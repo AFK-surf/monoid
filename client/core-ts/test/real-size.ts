@@ -774,6 +774,18 @@ function entryOf(now: number, n: number): J {
   };
 }
 
+/// The same page with one placed HTML report in place of its agent's screenshot. Keep the original
+/// picture workload as the control, including its words and file count (topic-bytes.test.ts).
+export function withInlineReport(value: J, report?: { text: string; inline: boolean }): J {
+  const entries = value.entries.map((e: J) => {
+    if (e.n !== 276) return e;
+    const inlinePreview = report?.text ?? "<p>Results</p>";
+    const file = { name: "report.html", path: ".stillfail/uploads/276-report.html", size: Buffer.byteLength(inlinePreview), ...(report?.inline === false ? {} : { inlinePreview }) };
+    return { ...e, text: e.text.replace("![](screenshot-276.png)", "[Results 1](report.html)"), attachments: [file] };
+  });
+  return { ...value, entries };
+}
+
 /// The chat's thread as its station's page of the last `count` of its messages has it (older ones before, `first`).
 export function chatPage(now: number, count = CHAT_MESSAGES): J {
   const first = CHAT_MESSAGES - count + 1;

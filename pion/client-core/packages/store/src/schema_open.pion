@@ -128,7 +128,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     sql::SqlResult::Ok(_) => db.verified_tables.set("pc_dirty", true)
     _ => ()
   }
-  match ensure_log_bytes(db, tables_present=Some(!missing(["log_bytes", "log_bytes_done"]))) {
+  match ensure_log_bytes(db, tables_present=Some(!missing(["log_bytes", "log_bytes_done", "entry_preview"]))) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }

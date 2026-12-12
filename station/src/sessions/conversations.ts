@@ -1,7 +1,8 @@
 // What agents do in their own conversations (the Rust station's hub.rs: chat_post, chat_state, chat_history, slack_api and
 // what they rest on): post (with files and a card, ending the turn or not), record how the turn ends, read a thread,
 // and call Slack as their bot. What a tool says of the turn reaches its session's actor, in turn with the rest.
-import { mkdir, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { PlaceRefused } from "../ops/places.ts";
 import { wall } from "../ops/fibers.ts";
@@ -36,6 +37,8 @@ import { type ChatSurface, callApi } from "./chat.ts";
 import { threadsToldOf } from "./afresh.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
+import { readAt } from "../drive/fs.ts";
+import { INLINE_PREVIEW_BYTES, previewFile, previewText } from "../store/rows.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 import { keepPosters } from "../drive/posters.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
@@ -299,6 +302,27 @@ export async function staged(hub: Hub, key: string, args: Args, links: boolean):
   }
 }
 
+/// Only the copies just made for a local chat_post, never paths from a message or the original files.
+/// One extra byte detects growth since stat. Leave placement to the core's Markdown parser.
+async function inlinePreviews(files: Attachment[]): Promise<void> {
+  let left = INLINE_PREVIEW_BYTES;
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (const file of files) {
+    if (!previewFile(file.name) || file.size <= 0 || file.size > left) continue;
+    try {
+      const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const bytes = await readAt(handle, 0, file.size + 1).finally(() => handle.close());
+      if (bytes.length !== file.size) continue;
+      const text = decoder.decode(bytes);
+      if (!previewText(text)) continue;
+      file.inlinePreview = text;
+      left -= file.size;
+    } catch {
+      // A file that cannot be read as text still goes with the post.
+    }
+  }
+}
+
 /// Copies files the agent attaches into the session's uploads (`into`'s, when it sends them to that session), so the
 /// message keeps them even if the originals change, and measures images so pages can hold their place.
 export async function attach(hub: Hub, key: string, paths: string[], into: string = key): Promise<Attachment[]> {
@@ -487,6 +511,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const thumbs = thumbsDir(hub.config().dataDir);
   const kept = await keep(paths.length === 0 ? [] : await attach(hub, key, paths), thumbs);
   const files = surface === STILLFAIL_SURFACE ? await keepPosters(kept, thumbs) : kept;
+  if (surface === STILLFAIL_SURFACE && files.length > 0) await inlinePreviews(files);
   checkQuestionTurn();
   let posted: string;
   // A chat's first post where it was relayed goes into the station's first message there (relay.ts).

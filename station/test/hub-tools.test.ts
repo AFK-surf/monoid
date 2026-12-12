@@ -20,6 +20,9 @@ import { presetCopyOf } from "../src/sessions/presets.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
 import { codeProblems } from "./notice-code-check.ts";
 import { forPeer } from "../src/sessions/others.ts";
+import { Readers } from "../src/read/pool.ts";
+import { makeStore as makeReadStore } from "../src/read/store.ts";
+import { entryViews } from "../src/read/views.ts";
 import { makeStore } from "./reference/store.ts";
 import { chats, untitled } from "./reference/views.ts";
 import { FETCHED, fileForPeer, putForPeer } from "../src/sessions/peer-files.ts";
@@ -863,6 +866,61 @@ test("web posts deliver local file links, and refuse missing files before postin
   await r.close();
 });
 
+test("inline preview travels with the web post in the thread event and the entries page only", async () => {
+  const r = new Rig();
+  const readers = new Readers(r.dir, 1);
+  try {
+    const [key, thread] = await newSession(r.hub, web("local"));
+    const to = `CHAT/${thread.threadTs}`;
+    const workspace = r.session(key).workspace;
+    const first = "\uFEFF<p>原文</p>\r\n";
+    const last = "🦊".repeat(4091) + "ok"; // 16366 bytes, exactly 16384 with first
+    assert.equal(Buffer.byteLength(first + last), 16384);
+    const files = {
+      "bad.html": Buffer.from([0xc3, 0x28]), "zero.htm": "", "nul.html": "a\0b", "demo.wasm": "module",
+      "shot.png": "png", "big.mbui": "x".repeat(16385), "page.HTmL": first, "skip.htm": last + "!", "last.MBUI": last, "extra.html": "x",
+    };
+    for (const [name, data] of Object.entries(files)) writeFileSync(join(workspace, name), data);
+    const live: Json[] = [];
+    const api = { store: makeReadStore(r.store.db, r.dir), connects: [], reviews: false, person: () => null };
+    const stop = r.store.subscribe((c) => {
+      if (c.type === "thread" && c.id === thread.id) live.push(...entryViews(api, thread.id, c.entries));
+    });
+    const text = "[page](page.HTmL) [skip](skip.htm) [last](last.MBUI)";
+    const result = await r.call(key, "chat_post", { to, text, files: Object.keys(files) });
+    stop();
+    writeFileSync(join(workspace, "page.HTmL"), "changed");
+    const page = async () => JSON.parse(await readers.read("entries", { thread: thread.id, params: [["limit", "1"]] }, "en")).entries.at(-1);
+    const posted = await page();
+    assert.equal(posted.text, text);
+    assert.deepEqual(posted.attachments, live.at(-1).attachments);
+    assert.deepEqual(posted.attachments.map((a: Json) => a.name), Object.keys(files));
+    assert.deepEqual(posted.attachments.filter((a: Json) => "inlinePreview" in a).map((a: Json) => a.name), ["page.HTmL", "last.MBUI"]);
+    assert.equal(posted.attachments[6].inlinePreview, first);
+    assert.equal(posted.attachments[8].inlinePreview, last);
+    assert.equal(readFileSync(posted.attachments[6].path, "utf8"), first);
+    assert.doesNotMatch(result + await r.call(key, "chat_history", { to }), /原文/);
+    assert.doesNotMatch(JSON.stringify(r.said(thread.id)), /inlinePreview/);
+    assert.doesNotMatch(JSON.stringify(chats(makeStore(r.store.db, r.dir), LIST_VIEWER, false)), /inlinePreview/);
+
+    // Old attachments and invalid optional fields still have a usable file in both views.
+    const old = { name: "old.htm", path: "old.htm", size: 3 };
+    const broken = [old, ...[42, "a", "a\0b", "a\x01b", "\ud800"].map((inlinePreview) => ({ ...old, inlinePreview }))];
+    r.store.db.prepare("UPDATE entries SET attachments=? WHERE thread=? AND n=?").run(JSON.stringify(broken), thread.id, posted.n);
+    const kept = r.store.entriesBefore(thread.id, null, 1);
+    assert.deepEqual((await page()).attachments, broken.map(() => old));
+    assert.deepEqual(entryViews(api, thread.id, kept)[0].attachments, broken.map(() => old));
+
+    r.store.insertMessage({ thread: thread.id, ts: r.hub.nextTs(), authorKind: "person", author: "lin@example.com", text, attachments: [posted.attachments[6]] });
+    const { name, path, size } = posted.attachments[6];
+    assert.deepEqual((await page()).attachments, [{ name, path, size }]);
+    assert.deepEqual(entryViews(api, thread.id, r.store.entriesBefore(thread.id, null, 1))[0].attachments, [{ name, path, size }]);
+  } finally {
+    readers.close();
+    await r.close();
+  }
+});
+
 test("files posted to Slack go into the thread; apps without files:write link to still.fail", async () => {
   const r = new Rig({ link: true });
   const m = say("<@UBOT> chart it");
@@ -880,6 +938,7 @@ test("files posted to Slack go into the thread; apps without files:write link to
   assert.deepEqual(r.chat.files.at(-1), ["shot.png", "weather.html"]);
   const last = r.said(r.thread("C1", m.threadTs).id).at(-1)!;
   assert.deepEqual([last.text, last.attachments.length], ["图表\n\n[weather.html](weather.html)", 2], "still.fail keeps both, the figure placed");
+  assert.doesNotMatch(JSON.stringify(r.store.entriesBefore(r.thread("C1", m.threadTs).id, null, 1)), /inlinePreview/);
   r.chat.noFiles = true;
   await r.call(key, "chat_post", { to, text: "再看", files: ["shot.png"] });
   assert.equal(r.chat.lastText(), `再看\n\n<${link}?file=shot.png|在 still.fail 中查看附件>`, "no files:write: linked as before");

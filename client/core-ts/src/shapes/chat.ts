@@ -359,6 +359,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["people", vec("Person")],
     ["agents", vec("ChatAgent")],
     ["messages", vec("ChatMessage")],
+    ["inlinePreviews", opt(map("String")), { doc: "Source of up to four previews placed in this page, by attachment path (16 KiB of UTF-8 in all)." }],
     ["elsewhere", vec("ChatSentElsewhere"), { default: true, doc: "What its agents said in Slack and were given from it before its first message (not in this chat): what came\nafter a message is that message's `elsewhere`. Not kept in it." }],
     ["more", "bool"],
     ["firstEntry", opt("i64"), { client: opt("I54"), doc: "The first entry loaded (letters and edits are not messages): the cursor for loading older pages." }],

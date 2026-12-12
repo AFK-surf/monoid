@@ -1465,7 +1465,7 @@ export function ensureKept(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// (account.ts countLogs), the only ones the triggers keep counting: a station's logs are counted before they are read,
 /// as they first are, never as the database opens; what changes of one not counted yet is nothing of the counts. Made where missing at every open, as `said`; a trigger that is not
 /// this core's (missing, or another's statement) made again and every count let go with it, to be counted anew.
-export const LOG_TABLES = { entry: "thread", transcript: "session" } as const;
+export const LOG_TABLES = { entry: "thread", transcript: "session", entry_preview: "thread" } as const;
 const logTriggers = (): [string, string][] =>
   (Object.entries(LOG_TABLES) as [string, string][]).flatMap(([table, key]) => {
     // (only where the station's logs of the table are counted: one not counted yet is counted whole as it is, so a
@@ -1475,7 +1475,7 @@ const logTriggers = (): [string, string][] =>
       `INSERT INTO log_bytes (tbl, station, id, bytes) SELECT '${table}', ${row}.station, ${row}.${key}, ${sign}length(${from === "" ? `${row}.json` : "w.json"}) ${from === "" ? "WHERE" : `${from} AND`} ${counted(row)}
           ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;`;
     const gone = (row: "new" | "old") => `DELETE FROM log_bytes WHERE tbl = '${table}' AND station = ${row}.station AND id = ${row}.${key} AND bytes = 0;`;
-    const n = table === "entry" ? "n" : "i";
+    const n = key === "thread" ? "n" : "i";
     return [
       [`log_bytes_${table}_was`, `CREATE TRIGGER log_bytes_${table}_was BEFORE INSERT ON ${table}
       BEGIN
@@ -1553,6 +1553,7 @@ export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] =
   ["entry", "thread", "n"],
   ["transcript", "session", "i"],
   ["md_kept", "of", "key"],
+  ["entry_preview", "thread", "n"],
 ];
 
 /// What a row of a table counted in `log_bytes` takes: the logs' characters of their JSON, a tree's `size` (the same).
@@ -1662,11 +1663,21 @@ export function resetLogCounts(sql: Sql, had: (trigger: string) => boolean): voi
   for (const [table] of LOG_CURSOR_TABLES) if (logCountCursorTriggers(table).some(([name]) => had(name))) dropLogCountCursor(sql, table);
 }
 
+// A replacement does not fire DELETE. Even an older core writing an entry must retire its previous
+// originals. Writers put the new ones after their entry, in the same transaction.
+const previewTriggers: [string, string][] = [
+  ["entry_preview_put", "CREATE TRIGGER entry_preview_put AFTER INSERT ON entry BEGIN DELETE FROM entry_preview WHERE station = new.station AND thread = new.thread AND n = new.n; END"],
+  ["entry_preview_set", "CREATE TRIGGER entry_preview_set AFTER UPDATE ON entry BEGIN DELETE FROM entry_preview WHERE station = old.station AND thread = old.thread AND n = old.n; END"],
+  ["entry_preview_drop", "CREATE TRIGGER entry_preview_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_preview WHERE station = old.station AND thread = old.thread AND n = old.n; END"],
+];
+
 export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const md = snap.tables.has(MD_COUNTED);
-  const triggers = md ? [...logTriggers(), ...mdKeptTriggers()] : logTriggers();
+  const logs = [...logTriggers(), ...previewTriggers];
+  const triggers = md ? [...logs, ...mdKeptTriggers()] : logs;
   if (
+    snap.tables.has("entry_preview") &&
     snap.tables.has("log_bytes") &&
     snap.tables.has("log_bytes_done") &&
     triggers.every(([name, statement]) => {
@@ -1679,21 +1690,29 @@ export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
   sql.exec("BEGIN IMMEDIATE");
   try {
     sql.exec(`
+      CREATE TABLE IF NOT EXISTS entry_preview (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS log_bytes (tbl TEXT NOT NULL, station TEXT NOT NULL, id NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (tbl, station, id)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS log_bytes_done (tbl TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (tbl, station)) WITHOUT ROWID;
     `);
-    const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'transcript', 'md_kept')").map((r) => [String(r[0]), String(r[1])]));
+    const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'entry_preview', 'transcript', 'md_kept')").map((r) => [String(r[0]), String(r[1])]));
     let remade = false;
-    for (const [name, statement] of logTriggers()) {
+    let previews = false;
+    for (const [name, statement] of logs) {
       const was = had.get(name);
       if (was !== undefined && spaced(was) === spaced(statement)) continue;
       if (was !== undefined) sql.exec(`DROP TRIGGER ${name}`);
       sql.exec(statement);
-      remade = true;
+      if (name.startsWith("log_bytes_entry_preview_")) previews = true;
+      else if (!name.startsWith("entry_preview_")) remade = true;
     }
     // (a trigger missing or not this core's: what was counted may have missed a write; and a station counted in parts
     // with them, its cursor and triggers let go of)
     if (remade) resetLogCounts(sql, (name) => had.has(name));
+    else if (previews) {
+      // Adding the empty log on upgrade never invalidates counts of the existing logs.
+      sql.exec("DELETE FROM log_bytes WHERE tbl = 'entry_preview'; DELETE FROM log_bytes_done WHERE tbl = 'entry_preview';");
+      if (logCountCursorTriggers("entry_preview").some(([name]) => had.has(name))) dropLogCountCursor(sql, "entry_preview");
+    }
     // (the trees' counts, where they are kept: let go of with the logs' above, or alone with a trigger of theirs made again)
     if (md) ensureMdKeptBytes(sql, had);
     sql.exec("COMMIT");

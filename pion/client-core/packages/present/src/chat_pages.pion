@@ -49,6 +49,19 @@ fn cp_field(entry : base_codec::Json, k : String) -> base_codec::Json {
   }
 }
 
+/// Thread summaries, secondary pages and a published picture only need attachment metadata.
+pub fn public_entry(e : base_codec::Json) -> base_codec::Json {
+  let files = match cj_get(e, "attachments") { Some(base_codec::Json::Arr(xs)) => xs; _ => return e }
+  let mut out = files
+  let mut changed = false
+  for i in 0..<files.length() {
+    if cj_get(files[i], "inlinePreview").is_none() { continue }
+    if !changed { out = files.copy(); changed = true }
+    out[i] = cj_without(files[i], "inlinePreview")
+  }
+  if changed { cj_with(e, "attachments", base_codec::json_arr(out)) } else { e }
+}
+
 /// The message entry `n` makes (`entries.ts` `messageOf`).
 fn cp_message_of(n : Int, entry : base_codec::Json, lang : String) -> base_codec::Json {
   let kind = cp_field(entry, "authorKind")
@@ -109,11 +122,11 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -
         if runs.get(n).is_none() {
           order.push(n)
         }
-        runs.set(n, (entry, []))
+        runs.set(n, (public_entry(entry), []))
       }
       Some("edit") => match cj_get(entry, "target") {
         Some(base_codec::Json::Num(t, _)) => match runs.get(t.to_int()) {
-          Some((_, edits)) => edits.push(entry)
+          Some((_, edits)) => edits.push(public_entry(entry))
           None => ()
         }
         _ => ()

@@ -50,7 +50,7 @@ struct FakeDb {
   mut derived_chats : Int
   mut chat_unread_idx : Bool
   triggers : Map[String, String]
-  // `log_bytes` and `log_bytes_done` made, and the triggers counting the logs by name (`transcript_room.pion`).
+  // `entry_preview`, `log_bytes` and `log_bytes_done` made, and the triggers counting the logs by name (`transcript_room.pion`).
   mut room_tables : Bool
   room_triggers : Map[String, String]
   mut chat_made : String
@@ -264,11 +264,11 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       self.room_triggers.remove(stmt.slice(13, stmt.length()))
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt.starts_with("CREATE TABLE IF NOT EXISTS log_bytes (") {
+    if stmt == log_tables_ddl() {
       self.room_tables = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == "DELETE FROM log_bytes; DELETE FROM log_bytes_done;" {
+    if stmt == "DELETE FROM log_bytes; DELETE FROM log_bytes_done;" || stmt == "DELETE FROM log_bytes WHERE tbl = 'entry_preview'; DELETE FROM log_bytes_done WHERE tbl = 'entry_preview';" {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     let room = log_triggers()
@@ -358,12 +358,13 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       rows.push(base_codec::json_arr([base_codec::json_str("chat_thread"), base_codec::json_str("CREATE INDEX chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_origin_thread"), base_codec::json_str("CREATE INDEX chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL")]))
     }
-  } else if stmt == "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('log_bytes', 'log_bytes_done')" {
+  } else if stmt == "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('log_bytes', 'log_bytes_done', 'entry_preview')" {
     if self.room_tables {
       rows.push(base_codec::json_arr([base_codec::json_str("log_bytes")]))
       rows.push(base_codec::json_arr([base_codec::json_str("log_bytes_done")]))
+      rows.push(base_codec::json_arr([base_codec::json_str("entry_preview")]))
     }
-  } else if stmt == "SELECT type, name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('entry', 'transcript', 'md_kept')) OR (type = 'table' AND name = 'md_kept')" {
+  } else if stmt == sql_log_trigger_inventory() {
     // (the logs' triggers; no `md_kept` table here)
     for name in self.room_triggers.keys() {
       rows.push(base_codec::json_arr([base_codec::json_str("trigger"), base_codec::json_str(name), base_codec::json_str(self.room_triggers.get(name).unwrap_or(""))]))

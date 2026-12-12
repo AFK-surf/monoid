@@ -579,7 +579,7 @@ fn post_state_core(
                 Some(p) => p
                 None => host_connects::Places::new(station_sys::os_name() == "darwin", "", own=owner_data)
               }
-              match copy_attachments(post_ws, uploads_real, post_paths, now_ms, post_places) {
+              match copy_attachments(post_ws, uploads_real, post_paths, now_ms, post_places, inline_previews=true) {
                 Ok(items) => {
                   for item in items {
                     let p = field(item, "path")

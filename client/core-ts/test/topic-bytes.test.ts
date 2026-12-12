@@ -7,7 +7,7 @@
 // 序列化的量」.
 //
 // Measured as the app asks (`keyed`, every way it asks each, `ASKED`): the value a subscription is sent whole as it
-// subscribes to a topic the workspace has come in for, as the JSON text the host hands over (its UTF-8 bytes), is at
+// subscribes to a topic the workspace has come in for, as the JSON text the host hands over plus its side bytes, is at
 // most `BAR_KB`; then, the subscriptions held, what goes out as the workspace changes (each cause of real-size-asked.ts
 // `CAUSES`: a station's host reading, a message in the chat, a minute passing, …), each message at most `DELTA_BAR_KB`. Those over a bar now are in `OVER` (by topic) and `OVER_DELTA` (by topic/cause),
 // each with what it weighs now in KB, rounded up to the next 8 so the fixture's drift does not flap it: one there must
@@ -37,6 +37,7 @@ import { base, started } from "./station-fixture.ts";
 import { applyKeyed } from "../src/collections.ts";
 import { setup } from "./views-rig.ts";
 import { ASKED, CAUSES, CHANGELOG_PAGE, LONG, causesOfAll, topicOf, held, firstOfAll } from "./real-size-asked.ts";
+import { frameBytes as bytes, logicalFrame, unpackChatFrame } from "./inline-preview-wire.ts";
 import { REAL_SIZE_APP_NAME, checkRealSizeApp } from "./real-size-app.ts";
 
 holdLanguage();
@@ -297,7 +298,6 @@ const LOADING: Record<string, string> = {};
 // ── weighing ──
 
 const enc = new TextEncoder();
-const bytes = (m: unknown) => enc.encode(JSON.stringify(m)).length;
 const kb = (n: number) => n / 1024;
 /// KB, rounded up to the next multiple of 8: what a table says.
 const tableKb = (n: number) => Math.max(8, Math.ceil(kb(n) / 8) * 8);
@@ -403,6 +403,67 @@ test("what each topic the app asks is sent whole holds to its bar on a workspace
   assert.deepEqual(faults, []);
 });
 
+// The app sweep exercises the source. Keep weighing the original placed screenshot too, with the
+// identical incoming message. An unchanged preview never needs to cross a second time.
+test("chat with and without inline previews holds to the same whole and change bars", async () => {
+  const first = await firstOfAll();
+  const causes = await causesOfAll();
+  for (const long of [false, true]) {
+    const h = await held(long);
+    try {
+      const sent = await h.during(() => CAUSES.message!.run(h), 1000);
+      for (const name of long ? LONG : ["chat", "chat compact"]) {
+        const change = causes.find((c) => c.cause === "message" && c.sent.has(name))!;
+        for (const inline of [false, true]) {
+          const frame = (inline ? first : h.first).get(name);
+          const { message, jsonBytes, sideBytes } = unpackChatFrame(frame);
+          const deltas = (inline ? change.sent : sent).get(name)!;
+          assert.equal(message.value.messages.length, h.chat);
+          assert.equal(sideBytes, inline ? Buffer.byteLength("<p>Results</p>") : 0);
+          assert.deepEqual(message.value.inlinePreviews, inline ? { ".stillfail/uploads/276-report.html": "<p>Results</p>" } : undefined);
+          assert.equal(jsonBytes + sideBytes, bytes(frame));
+          assert.ok(bytes(frame) <= (OVER[name] ?? BAR_KB) * 1024);
+          assert.ok(deltas.length > 0 && deltas.every((m) => m.delta && !m.bytes && bytes(m) <= DELTA_BAR_KB * 1024));
+          if (print) console.log(name, inline ? "report" : "picture", "JSON", jsonBytes, "side", sideBytes, "total", bytes(frame), "change", deltas.map(bytes));
+        }
+      }
+    } finally {
+      h.t.store.runner.shutdown();
+    }
+  }
+});
+
+// The same 16 KB attachment either way. The regular whole and delta tests still weigh both parts together.
+test("chat carries a maximum preview once beside the real-size JSON, with no change to the next delta", async () => {
+  const text = "<p>" + "x".repeat(16384 - 7) + "</p>";
+  for (const long of [false, true]) {
+    const ordinary = new Map<string, number[]>();
+    for (const inline of [false, true]) {
+      const h = await held(long, { inline: { text, inline } });
+      try {
+        const sent = await h.during(() => CAUSES.message!.run(h), 1000);
+        for (const name of long ? LONG : ["chat", "chat compact"]) {
+          const frame = h.first.get(name)!;
+          const { message, jsonBytes, sideBytes } = unpackChatFrame(frame);
+          assert.equal(message.value.messages.length, long ? 300 : 50);
+          assert.deepEqual(message.value.inlinePreviews, inline ? { ".stillfail/uploads/276-report.html": text } : undefined);
+          assert.ok(jsonBytes <= (OVER[name] ?? BAR_KB) * 1024);
+          assert.equal(sideBytes, inline ? 16384 : 0);
+          assert.equal(bytes(frame), jsonBytes + sideBytes);
+          const change = sent.get(name)!;
+          assert.equal(change.length, 1);
+          assert.ok(change.every((m) => m.delta && !m.bytes && bytes(m) <= DELTA_BAR_KB * 1024));
+          if (inline) assert.deepEqual(change.map(bytes), ordinary.get(name));
+          else ordinary.set(name, change.map(bytes));
+          if (print) console.log(name, "max", inline, "JSON", jsonBytes, "side", sideBytes, "total", bytes(frame), "change", change.map(bytes));
+        }
+      } finally {
+        h.t.store.runner.shutdown();
+      }
+    }
+  }
+});
+
 // ── what the fixture leaves empty ──
 
 /// `path` and a field of it, as the table says paths (`(whole)` the value itself).
@@ -476,7 +537,8 @@ const under = (path: string, outer: string) => path !== outer && (outer === "" |
 function emptyFaults(first: Map<string, J>): string[] {
   const faults: string[] = [];
   for (const name of Object.keys(ASKED)) {
-    const m = first.get(name);
+    const raw = first.get(name);
+    const m = raw && logicalFrame(raw);
     const listed = EMPTY[name] ?? {};
     if (m === undefined || !("value" in m) || m.value === null || m.value === undefined) {
       faults.push(`${name}: answered with no value (${m === undefined ? "nothing came" : JSON.stringify(m.error ?? m.value)})`);

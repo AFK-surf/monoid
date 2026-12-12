@@ -232,7 +232,7 @@ struct Later {
 /// What it holds as the core has it: its messages read and applied, as Client::take applies them to one let go of.
 /// Read once: what it read is its base after. If any queued frame fails to parse or is malformed (e.g. a lone UTF-16
 /// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
-fn Later::now(self : Later) -> Option[codec::Json] {
+fn Later::now(self : Later, chat : Bool = false) -> Option[codec::Json] {
   let mut v = self.base
   for i, text in self.raw {
     let msg = match parse_wire_json(text) { Some(x) => x, Option::None => {
@@ -247,6 +247,7 @@ fn Later::now(self : Later) -> Option[codec::Json] {
       self.whole = false
       return Option::None
     }
+    let m = if chat { preview_frame(m, None) } else { m }
     match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "delta"), v) {
       (Some(whole), _, _) if i == 0 && self.whole => v = Some(whole)
       (_, Some(Array(ops)), Some(had)) => v = Some(apply_delta(had, ops))
@@ -279,7 +280,7 @@ fn Sub::catch_up(self : Sub) -> Unit {
   match self.later {
     Some(l) => {
       self.later = Option::None
-      self.value = l.now()
+      self.value = l.now(chat=topic_name(self.topic) == "chat")
     }
     Option::None => ()
   }
@@ -2296,7 +2297,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
 /// kept read as nothing (forgotten then).
 fn Client::kept_of(self : Client, look : String) -> Option[(codec::Json, String, String)] {
   guard collections::ordered_map_get_mapkey(self.kept, look) is Some((l, v, name, _)) else { return Option::None }
-  match l.now() {
+  match l.now(chat=name == "chat") {
     Some(value) => Some((value, v, name))
     None => {
       self.kept.remove(look)
@@ -2916,6 +2917,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       }
       // (what came for it unread before this, read first: what this does, it does to what those did)
       s.catch_up()
+      let m = if topic_name(s.topic) == "chat" { preview_frame(m, self.beside) } else { m }
       // (let go of, kept as what one asked from it reads, or as what is kept: its value as the core has it)
       // (one shown as kept: the core's `same` says what it holds is the core's, what changed applies to it)
       match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "delta"), collections::ordered_map_get_mapkey(m, "error"), s.value) {
@@ -2936,6 +2938,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       if self.msg_stale_for(m, s) {
         return
       }
+      let m = if topic_name(s.topic) == "chat" { preview_frame(m, self.beside) } else { m }
       s.masked = false
       match collections::ordered_map_get_mapkey(m, "conn") {
         Some(codec::Json::Number(d, _)) => s.sub_conn = d.to_int64()
@@ -2974,7 +2977,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let kept = fn() -> Option[codec::Json] {
         match held {
           Some(h) => Some(h)
-          Option::None => collections::opt_bind(entry, fn(e) { e.0.now() })
+          Option::None => collections::opt_bind(entry, fn(e) { e.0.now(chat=e.2 == "chat") })
         }
       }
       s.held = Option::None

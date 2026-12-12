@@ -14,7 +14,7 @@ import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
   chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, thingsHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
   netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
-  usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf,
+  usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf, withInlineReport,
 } from "./real-size.ts";
 import { workloadWindow } from "../src/views/usage-workload.ts";
 import { logged } from "../src/log-lines.ts";
@@ -362,7 +362,7 @@ function devicesOf(base: number): J[] {
   return v;
 }
 
-export async function held(long = false, on: { host?: FakeHost; cold?: boolean } & HeldWith = {}) {
+export async function held(long = false, on: { host?: FakeHost; cold?: boolean; inline?: boolean | { text: string; inline: boolean } } & HeldWith = {}) {
   const chat = long ? CHAT_MESSAGES : OPENS;
   // (the workspace's devices as core.ts makes them: what each up station says, the rigs' none here)
   let devices: Devices | null = null;
@@ -422,6 +422,12 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
     },
   });
   if (on.host === undefined) t.host.origin = "https://app.still.fail";
+  if (on.inline) {
+    const report = typeof on.inline === "object" ? on.inline : undefined;
+    // All reads of the same entries use the same files, including letters and later events.
+    const set = t.set;
+    t.set = (topic, value) => set(topic, (topic.topic === "thread" || topic.topic === "letters") && topic.station === CHAT.station && topic.thread === CHAT.thread ? withInlineReport(value, report) : value);
+  }
   if (on.after !== undefined) {
     const after = on.after({ host: t.host, store: t.store, data: t.data, inner: innerFor(t) });
     const compute = t.router.compute.bind(t.router);
@@ -741,7 +747,7 @@ async function sweepOf(): Promise<Sweep> {
   const causes: Caused[] = [];
   for (const [cause, c] of Object.entries(CAUSES)) {
     for (const long of c.long ? [false, true] : [false]) {
-      const h = await held(long);
+      const h = await held(long, { inline: true });
       try {
         // (frozen before the cause runs: what it was sent whole stays as sent, whatever the cause or a test does)
         for (const m of h.first.values()) deepFreeze(m);

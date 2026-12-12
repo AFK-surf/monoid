@@ -789,3 +789,32 @@ test("a_not_there_read_before_the_station_it_left_said_so_goes_as_it_says_the_ch
   assert.ok(now !== undefined && "ok" in now && JSON.stringify(now).includes("m1"), JSON.stringify(now));
   s.core.close();
 });
+
+test("a moved chat reads inline previews from the resolved station and thread by either selector", async () => {
+  const w = world();
+  w.rows.st = [{ id: "k1", thread: 7, title: "studio", at: 5000 }];
+  w.rows.st2 = [{ id: "k1", thread: 21, title: "mini", at: 3000 }];
+  w.reply = (who, method, path) => {
+    const m = /^\/threads\/(\d+)\/entries\?/.exec(path);
+    if (method !== "GET" || !m) return;
+    const file = { name: "a.html", path: "/w/a.html", size: 3, inlinePreview: who === "st2" ? "new" : "old" };
+    return { last: 1, entries: [{ ...entry(1, "[page](a.html)"), thread: Number(m[1]), author: "k1", authorKind: "agent", attachments: [file] }] };
+  };
+  const s = await rig(w);
+  try {
+    const byThread = { topic: "chat", station: A, thread: 7, session: null };
+    const bySession = { topic: "chat", station: A, thread: null, session: "k1" };
+    subscribe(s.core, s.ui, 1, byThread);
+    subscribe(s.core, s.ui, 2, bySession);
+    await settle(s.host);
+    const check = (text: string) => {
+      for (const topic of [byThread, bySession]) assert.deepEqual((s.core.inner.store.value(topic) as J)?.ok?.inlinePreviews, { "/w/a.html": text });
+    };
+    check("old");
+    s.pushOn([AT, "st"], "chat-moved", movedTo("k1", "st2", 7, 21));
+    await settle(s.host);
+    check("new");
+  } finally {
+    s.core.close();
+  }
+});

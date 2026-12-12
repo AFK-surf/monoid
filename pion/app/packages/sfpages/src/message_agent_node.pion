@@ -353,7 +353,9 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             match here.picture {
               Some(pic) => (pic.viz)(d, ts, a, card(a))
               Option::None =>
-              message_viz_node(d, src, here.tips, here.station, here.session, owner_of(place.here(), a), ts, a, card(a))
+              message_viz_node(d, src, here.tips, here.station, here.session, owner_of(place.here(), a), ts, a, card(a), carried=fn() {
+                if m().author_kind == "agent" { (place.view)().preview_text(a) } else { None }
+              })
             }
           },
           image: Option::None,
