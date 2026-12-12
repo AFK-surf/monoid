@@ -429,6 +429,12 @@ test "connect.call on a Telegram connect: post, cardEnded and download are answe
     Ok(ans) => debug_assert(prop(ans.json(), "result") is Null, "working: nothing to say")
     Err(e) => panic("working failed: " + e)
   }
+  // the arm a World reaches (`telegram_peer_working`) sends "typing" with the connect's token to a chat with an address, and
+  // says nothing for a connect gone, a blank status or a chat with no address
+  debug_assert(telegram_peer_working_token(data, "tg-a", "tg_555", "tg_555", "Working") == Some("1:x"), "typing is sent with the connect's token")
+  debug_assert(telegram_peer_working_token(data, "gone", "tg_555", "tg_555", "Working") is None, "a connect gone: nothing")
+  debug_assert(telegram_peer_working_token(data, "tg-a", "tg_555", "tg_555", "  ") is None, "a blank status: nothing")
+  debug_assert(telegram_peer_working_token(data, "tg-a", "nope", "nope", "Working") is None, "no address: nothing")
   match ask("userName", [base_codec::json_str("555")]) {
     Ok(ans) => debug_assert(base_codec::json_stringify(prop(ans.json(), "result")) == "\"Alice\"", "the name kept")
     Err(e) => panic("userName failed: " + e)
@@ -500,5 +506,23 @@ test "telegram_peer_working: a connect with no token, or no words to say, asks T
   telegram_peer_working(data, "missing", "tg_555", "tg_555", "Working")
   telegram_peer_working(data, "b", "tg_555", "tg_555", "")
   debug_assert(telegram_config_of(data, "a").is_none() && telegram_config_of(data, "b").is_some(), "the token is what finds the connect")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a Telegram connect with no live bot id says the bot's id its entry keeps, as Node's describe does" {
+  let data = cp_test_dir("telegram-no-live")
+  let cfg = "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"claude\"},\"telegram\":{\"botToken\":\"123456:x\",\"botId\":\"123456\",\"username\":\"my_bot\",\"botName\":\"My Bot\",\"users\":[]}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
+  let entry = host_connects::read_connects_config_path(data)[0]
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "telegram", connect_id: "mybot", workspace: "", surface: "telegram:mybot", channel: "tg_555", thread_ts: "tg_555", message_ts: "7",
+    author: "555", text: "hi", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None,
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+    quoted: "",
+    from_bot: false,
+  }
+  // (no live id: the connect is not connected here yet, which is what the caller says as "")
+  let described = prop(build_forward_connect_event("st-here", "ws", entry, "", ev), "described")
+  debug_assert(field(described, "botUserId") == "123456" && field(described, "botId") == "123456", "the entry's bot id: " + base_codec::json_stringify(described))
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
