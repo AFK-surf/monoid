@@ -256,7 +256,9 @@ export function connectEdits(deps: ConnectEditDeps) {
   /// A connect added or edited: its kind's part as `deps.entry` makes it. Another runtime, model,
   /// effort or profile is what its new sessions start on, and reaches a single-session connect's session too, from its
   /// next turn on, as a chat's own change does (lifecycle.ts `configure`).
-  const putConnect = async (r: Request, id: string, i: Input) => {
+  /// `guard` runs on the config as it is where the connect is written (after any wait), to refuse what a check made
+  /// earlier could no longer see.
+  const putConnect = async (r: Request, id: string, i: Input, guard?: (raw: Json) => void) => {
     const hub = deps.hub();
     // A connect runs on one station of its workspace: one added here that runs on another already is refused.
     const current = (Array.isArray(raw().connects) ? raw().connects : []).find((c: Json) => c?.id === id);
@@ -277,6 +279,7 @@ export function connectEdits(deps: ConnectEditDeps) {
     const follow: { session?: string; run?: SessionChange } = {};
     await change(r, `connect ${id}`, (raw) => {
       const lang = r.lang;
+      guard?.(raw);
       const connects = connectsRaw(raw);
       const existing = connects.find((c) => c?.id === id);
       if (existing !== undefined && !ofViewer(r, existing)) throw new Refused(404, `unknown connect ${id}`);

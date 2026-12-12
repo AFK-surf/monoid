@@ -31,6 +31,8 @@ export const TelegramLive = Layer.effectDiscard(
         overview: (viewer, lang) => agents.overview(viewer, lang),
         place: () => agents.place(),
         heldBy: agents.heldBy,
+        busy: (id) => agents.workspaceConnects?.busy(id) ?? false,
+        claimedElsewhere: (ws, id) => agents.workspaceConnects?.claimedElsewhere(ws, id) ?? null,
       }),
     );
   }),

@@ -121,6 +121,10 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
           if (telegramConnects({ connects: [had] })[0]!.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
         }
         if (had !== undefined) return ok({ id: had.id, pairing: pair(had.id), overview: await deps.overview(r.viewer, r.lang) });
+        // A bot one Bot API reader serves: another workspace of this station connected it already, and two would read the
+        // same updates. Said without naming that workspace, its connect or its people (a person here may not see them).
+        const inUse = (doc: Json) => connectsRaw(doc).some((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && !ofViewer(r, c));
+        if (inUse(raw())) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
         const held = await deps.heldBy?.(r.viewer.workspace || home(), "telegram", { botId }, false);
         if (held != null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: held }));
         if (webhook !== "") {
@@ -135,7 +139,10 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         let id = base;
         for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
         const fields: Json = { botToken: token, botId, username, botName: String(me.first_name ?? ""), users: [] };
-        const overview = await putConnect(r, id, { ...i, kind: "telegram", telegram: fields });
+        // (checked again where it is written: Telegram and the webhook were asked meanwhile)
+        const overview = await putConnect(r, id, { ...i, kind: "telegram", telegram: fields }, (doc) => {
+          if (inUse(doc)) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
+        });
         return ok({ id, pairing: pair(id), overview });
       }),
     },
@@ -191,6 +198,8 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         if (String(me.id) !== String(had.telegram?.botId)) throw new Refused(400, tr(r.lang, "station.telegram.otherBot", { username: String(me.username ?? "") }));
         return ok(
           await save(r, `telegram token of ${id}`, (doc) => {
+            // (a move may have begun while Telegram was asked)
+            busy(id);
             const entry = connectsRaw(doc).find((c: Json) => c?.id === id && c?.kind === "telegram");
             if (entry) entry.telegram = { ...entry.telegram, botToken: token, username: String(me.username ?? entry.telegram.username), botName: String(me.first_name ?? entry.telegram.botName) };
           }),

@@ -871,11 +871,11 @@ describe("telegram pairing", () => {
 describe("telegram routes", () => {
   const route = (parts: TelegramParts, w: World, over: Json = {}) =>
     telegramRoutes({ telegram: parts, config: w.config, data: w.dir, hub: () => undefined, overview: async () => ({ ok: true }), place: () => null, heldBy: async () => null, ...over });
-  const call = async (routes: ReturnType<typeof route>, method: string, path: string, body: Json = {}) => {
+  const call = async (routes: ReturnType<typeof route>, method: string, path: string, body: Json = {}, as: typeof viewer = viewer) => {
     for (const r of routes) {
       const m = r.pattern.exec(path);
       if (r.method === method && m) {
-        const res = await r.handle({ method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer, lang: "en" }, m.slice(1));
+        const res = await r.handle({ method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: as, lang: "en" }, m.slice(1));
         return { status: res.status, body: JSON.parse(res.body.toString("utf8")) };
       }
     }
@@ -945,6 +945,58 @@ describe("telegram routes", () => {
     for (const bad of [{ botToken: OTHER_TOKEN }, { botId: "9" }, { username: "x_bot" }, { users: [{ id: "2" }] }]) assert.throws(() => telegramEntry(bad, had), /cannot be edited directly/);
     assert.deepEqual(telegramEntry({ botId: "123456", users: [{ id: "1", name: "A", by: null }] }, had), had);
     assert.throws(() => telegramEntry({ botToken: TOKEN }, null), /Telegram setup/);
+  });
+
+  it("refuses to change a moving connect's token, even when the move starts while Telegram is asked", async () => {
+    await withWorld({}, async (w) => {
+      let moving = false;
+      const routes = route(w.parts, w, { busy: () => moving });
+      // (the move begins while the fake getMe is pending: Telegram is asked after the first look at `busy`)
+      w.fake.handlers.getMe = () => {
+        moving = true;
+        return { id: 123456, is_bot: true, first_name: "My Bot", username: "my_bot", can_join_groups: true, can_read_all_group_messages: false };
+      };
+      const put = await call(routes, "PUT", "/telegram/connects/mybot/token", { botToken: TOKEN });
+      assert.equal(put.status, 409);
+      assert.equal(w.config.raw().connects[0].telegram.botToken, TOKEN, "the token is as it was");
+      // a connect that was moving before is refused at once
+      assert.equal((await call(routes, "POST", "/telegram/connects/mybot/pairings")).status, 409);
+    });
+  });
+
+  it("refuses a create whose id another station of the workspace already holds", async () => {
+    await withWorld({ connects: false }, async (w) => {
+      const routes = route(w.parts, w, { claimedElsewhere: (_ws: unknown, id: string) => (id === "my-bot" ? "desktop" : null) });
+      const made = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } });
+      assert.equal(made.status, 409);
+      assert.equal(made.body.error, tr("en", "station.connect.heldElsewhere", { station: "desktop" }));
+      assert.equal(w.config.raw().connects.length, 0);
+    });
+  });
+
+  it("refuses a bot another workspace of this station connected, naming nothing of it, and stays idempotent in its own", async () => {
+    await withWorld({ connects: false }, async (w) => {
+      const routes = route(w.parts, w, { place: () => ({ origin: "https://cloud.example", workspace: "wsHome", station: "Mac" }) });
+      const a = { ...viewer, workspace: "wsA" };
+      const b = { ...viewer, email: "bob@example.com", sub: "u2", workspace: "wsB" };
+      const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+      const first = await call(routes, "POST", "/telegram/connects", body, a);
+      assert.equal(first.status, 200);
+      const other = await call(routes, "POST", "/telegram/connects", body, b);
+      assert.equal(other.status, 409);
+      assert.equal(other.body.error, tr("en", "station.telegram.botInUse"));
+      const said = JSON.stringify(other.body);
+      assert.equal(said.includes("wsA") || said.includes(first.body.id), false, "nothing of the other connect is named");
+      assert.equal(w.config.raw().connects.length, 1);
+      // its own workspace: the same connect, with a new code
+      const again = await call(routes, "POST", "/telegram/connects", body, a);
+      assert.equal(again.status, 200);
+      assert.equal(again.body.id, first.body.id);
+      assert.notEqual(again.body.pairing.code, first.body.pairing.code);
+      // a create of the same bot that begins in two workspaces at once: the second is refused where it writes
+      const racing = await call(route(w.parts, w, { place: () => ({ origin: "https://cloud.example", workspace: "wsHome", station: "Mac" }) }), "POST", "/telegram/connects", { ...body, telegram: { botToken: TOKEN } }, b);
+      assert.equal(racing.status, 409);
+    });
   });
 
   it("makes codes and unbinds users for those who may, and keeps a bot's offset when its token changes, refusing another bot's", async () => {
