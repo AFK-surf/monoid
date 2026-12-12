@@ -1,0 +1,10 @@
+import "collections"
+
+///|
+test "phone composer file cards have room for their words at large system text sizes" {
+  let t = screen_in("chat-attach", ("phone", 360.0, 740.0, 2, ""), "zh", font_scale=2.0)
+  let file = "compare.png"
+  let faults = collections::arr_filter(t.fixed_outgrown(), fn(f) { f.contains(file) })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find(file) is Option::None { panic("The file name should be present") }
+}
