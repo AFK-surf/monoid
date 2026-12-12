@@ -69,6 +69,25 @@ test "a Telegram message whose new chat is refused for good is acked and told; a
   db3.close()
 }
 
+test "a Telegram message refused only because the station is full is not acked, nor are open circuits: the update comes again" {
+  let (db, owner) = tgi_station("full", tgi_connect("tg-a", "claude"), CAS_WEST_FIRST)
+  let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\",\"maxSessions\":1},\"profiles\":[" + CAS_WEST_FIRST + "],\"connects\":[" + tgi_connect("tg-a", "claude") + "]}")
+  sched_must(station_sys::write_file_atomic(owner.data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json with a cap of one")
+  let pool = WaitPool::new(1, 4)
+  owner.cmft.pool = Some(pool)
+  cas_enforce(db, 2L)
+  cas_turn(owner, "s-1", "acct-east")
+  let ack = Channel::new(1)
+  sched_must(!handle_connect_inbound(None, db, owner, tgi_event("tg-a", "claude", "tg_555", ack)), "the station is full: no chat")
+  sched_must(tgi_acked(ack) == "false", "full is a wait, not a refusal: not acked, so the update comes again")
+  sched_must(cas_sessions(db).length() == 0, "and no session was made")
+  db.close()
+  // what the placer words as full or circuit-open, and a policy store that cannot be read, are transient too
+  sched_must(!inbound_refused_for_good(CONNECT_REFUSED + CONNECT_FULL + " (" + SCHED_REFUSED + " of this station run claude here)"), "full, whatever its reason says")
+  sched_must(!inbound_refused_for_good(CONNECT_REFUSED + CONNECT_CIRCUIT_OPEN + " (why)"), "circuits open")
+  sched_must(!inbound_refused_for_good(CONNECT_REFUSED + "disk I/O error") && !inbound_refused_for_good(CONNECT_REFUSED + "config.json is unreadable"), "a store or a config that cannot be read")
+}
+
 test "inbound_refused_for_good: what only this chat's account can put right, and not a store's error" {
   sched_must(inbound_refused_for_good(CONNECT_REFUSED + SCHED_REFUSED), "the policy")
   sched_must(inbound_refused_for_good(ACP_REFUSED), "an ACP connect with no account")

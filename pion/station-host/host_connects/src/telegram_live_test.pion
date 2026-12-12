@@ -291,12 +291,13 @@ test "telegram status says the station cannot keep messages after three failed b
   debug_assert(!telegram_not_kept(4) && !telegram_not_kept(0), "said once, and not before any failed")
 }
 
-test "telegram: an update refused for good moves the offset on, the next chat's update is taken, and a restart asks after both" {
+test "telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept" {
   let data = make_temp_dir("tg_refused")
   let key = "ws|1|bot"
   let mem = TgOffsetMem::new()
   let seen : Array[Int64] = []
-  // (a refused chat's update is acked like a delivered one: the handler says Ok)
+  // (which answers are Ok is the sessions actor's: a delivered or a refused-for-good chat acks, a transient refusal does not,
+  // telegram_inbound_test.pion in host_sessions; this holds what the offset does with each)
   let take = fn(u : base_codec::Json) -> Result[Unit, String] {
     seen.push(tg_update_id(u).unwrap_or(0L))
     Ok(())
