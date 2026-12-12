@@ -60,3 +60,11 @@ test "words at 1.3: every screen in a phone's window fits and shows no words ove
 test "words at 1.3: every screen in a phone's window fits and shows no words over words, in English" {
   words_large_check("en")
 }
+
+///|
+test "phone vault recovery word numbers stay readable at large text sizes" {
+  let t = screen_in("settings-vault-words", ("phone", 360.0, 740.0, 2, ""), "zh", font_scale=1.6)
+  let numbers = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("secret_field_node.pion") && f.contains("cut to 0 characters") })
+  if !numbers.is_empty() { panic(numbers.join("\n")) }
+  if t.find("10") is Option::None { panic("The tenth recovery word needs its index") }
+}
