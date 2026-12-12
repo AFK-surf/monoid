@@ -556,8 +556,13 @@ pub fn board_draft_set(src : Source, ws : String, id : String, title : String, s
   let station_name = if station == "" { d.station_name } else { station_name }
   let station = if station == "" { d.station } else { station }
   guard d.title != title || d.station != station || d.station_name != station_name else { return }
-  // Moving an untouched legacy draft must still expand its @[title] when it is sent.
-  let encoding = if d.encoding >= 1 || d.title != title { 1 } else { d.encoding }
+  // Preserve legacy expansion across station changes and edits around an unresolved @[title].
+  let changed = words::js_space_trim(d.title) != title
+  let encoding = if d.encoding >= 1 || (changed && (!title.contains("@[") || !words::parse_mentions(title, origin=cloud_origin()).mentions.is_empty())) {
+    1
+  } else {
+    d.encoding
+  }
   let updated = BoardDraft::{ ..d, title, station, station_name, encoding }
   board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } }), changed=[updated])
 }

@@ -220,7 +220,7 @@ fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_
   let mut s = lo
   let mut plain_start = lo
   while s < hi {
-    if u[s] == 91 && !mn_escaped(u, lo, s) {
+    if u[s] == 91 && !mn_escaped(u, 0, s) {
       match wr_ref_link_at(u, s, hi) {
         Some(m) => {
           let href = words_str(u, m.g2s, m.g2e)
@@ -281,6 +281,31 @@ pub fn parse_mentions(serialized : String, origin~ : String = "") -> ShownDraft 
       }
     }
   }
+  ShownDraft::{ text: sb.to_string(), mentions }
+}
+
+/// Parse just the inserted UTF-16 range, keeping the full field's escapes and code delimiters.
+/// `code` is code_ranges_in(text), also used by the editor to demote spans wrapped in code.
+pub fn parse_pasted_mentions(text : String, start : Int, end : Int, code : Array[(Int, Int)], origin~ : String = "") -> ShownDraft {
+  let u = words_units(text)
+  let sb = StringBuilder::new()
+  let shown_len = [0]
+  let mentions : Array[MentionSpan] = []
+  let mut at = start
+  for range in code {
+    let (a, b) = range
+    if b <= at { continue }
+    if a >= end { break }
+    if a > at {
+      mn_parse_plain(u, at, a, sb, shown_len, mentions, origin~)
+      at = a
+    }
+    let stop = if b < end { b } else { end }
+    sb.write_string(words_str(u, at, stop))
+    shown_len[0] = shown_len[0] + stop - at
+    at = stop
+  }
+  if at < end { mn_parse_plain(u, at, end, sb, shown_len, mentions, origin~) }
   ShownDraft::{ text: sb.to_string(), mentions }
 }
 
@@ -398,7 +423,7 @@ pub fn bare_chat_links_in(text : String, origin~ : String = "") -> Array[(Int, I
                   None => {
                     for bit in wr_bare(u, seg.at, seg.end) {
                       let (a, b, is_url) = bit
-                      if is_url {
+                      if is_url && !mn_escaped(u, 0, a) {
                         let href = words_str(u, a, b)
                         match chat_link_id(href, origin~) {
                           Some(cid) => out.push((a, b, href, cid))

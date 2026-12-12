@@ -326,7 +326,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
   }
   // (its send asking the viewer where what it refers to must be shared (sfbase's outside.mbt): put up as it opens,
   // taken down as it is decided, as the asking says, whenever that changes)
-  v.reacts(fn() { collections::opt_map(sfbase::outside_asking(w.key), fn(s) { s.open.get() }) }, fn(_) { outside_shown(src, w.key) })
+  v.reacts(fn() { collections::opt_map(sfbase::outside_asking(w.key), fn(s) { (s.id, s.open.get()) }) }, fn(_) { outside_shown(src, w.key) })
   let roomy = fn() {
     match made {
       Some(m) => (m.roomy)()

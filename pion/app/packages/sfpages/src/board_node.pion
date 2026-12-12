@@ -2126,7 +2126,8 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
   guard signals::untracked(fn() { collections::ordered_map_get_mapkey((own.drafts_by)(), id) }) is Some(d0) else { return }
   let field = ui::Field::new()
   // (its own words, not the name of its first file standing in for them)
-  let edit_key = "board-edit:" + ws + ":" + id
+  board_edit_seq.v += 1
+  let edit_key = "board-edit:" + ws + ":" + id + ":" + board_edit_seq.v.to_string()
   sfbase::refs_follow(src, edit_key, field)
   if d0.encoding >= 1 {
     sfbase::refs_put(edit_key, field, d0.title)

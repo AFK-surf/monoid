@@ -4215,6 +4215,9 @@ let link_later : Array[String] = []
 // origin: open_links.mbt:87:1:44:44
 let links_waiting : signals::Signal[Int] = signals::signal(0)
 
+///|
+let outside_ask_seq : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: outside.mbt:49:5:54:61
 pub let outside_ask : signals::Signal[Option[OutsideAsk]] = signals::signal_ref(Option::None)
 

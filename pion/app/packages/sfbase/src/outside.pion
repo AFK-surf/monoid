@@ -30,6 +30,8 @@ pub struct OutsideRef {
 ///|
 /// A draft's send waiting on cross-workspace mention sharing (immutable snapshot once created).
 pub struct OutsideAsk {
+  pub id : Int
+  pub recalled : Bool
   pub key : String
   pub station : String
   pub words : String
@@ -66,6 +68,7 @@ fn outside_draft_rev(key : String) -> (String, Double, Int) {
 ///|
 /// Whether the draft for `s` changed since `s` started its cross-workspace check.
 fn outside_is_stale(s : OutsideAsk) -> Bool {
+  if collections::ordered_set_contains_mapkey(writing_recalled, s.key) != s.recalled { return true }
   match collections::ordered_map_get_mapkey(writings, s.key) {
     Some(w) => {
       if w.state.local_content_seq != s.local_seq {
@@ -159,7 +162,10 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     _ => ()
   }
   let (draft_id, content_rev, local_seq) = outside_draft_rev(key)
+  outside_ask_seq.v += 1
   let s : OutsideAsk = OutsideAsk::{
+    id: outside_ask_seq.v,
+    recalled: collections::ordered_set_contains_mapkey(writing_recalled, key),
     key: key,
     station: station,
     words: words,
@@ -205,8 +211,12 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
       (s.send)(s.words)
       signals::end_batch()
     } else {
+      // Publish the contents and open state together. A populated closed ask means dismissal.
+      signals::start_batch()
       s.chats.replace(chats, loc="src/sfbase/outside.pion@stillfail")
       s.open.set(true)
+      signals::end_batch()
+      if recheck { toast_later(sf::t("web-main.outside.changed")) }
     }
   })
 }
@@ -295,8 +305,12 @@ fn outside_recheck(src : Source, s : OutsideAsk) -> Unit {
   if !outside_is(s) { return }
   outside_abort(s)
   match collections::ordered_map_get_mapkey(writings, s.key) {
-    Some(w) => send_sharing(src, s.key, s.station, words::js_space_trim(refs_serialized(s.key, w.field)), s.send, arm_take=s.arm_take, recheck=true)
-    Option::None => toast_later(sf::t("web-main.outside.changed"))
+    Some(w) if collections::ordered_set_contains_mapkey(writing_recalled, s.key) == s.recalled => {
+      w.field.commit_composing() |> ignore
+      let current = words::js_space_trim(refs_serialized(s.key, w.field))
+      send_sharing(src, s.key, s.station, current, s.send, arm_take=s.arm_take, recheck=true)
+    }
+    _ => toast_later(sf::t("web-main.outside.changed"))
   }
 }
 
@@ -329,6 +343,7 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
   }
   (src.call)("chat.outsideShare", codec::Json::Object(params), fn(res) {
     s.busy.set(false)
+    if !outside_is(s) || !s.open.get() { return }
     match res {
       Ok(_) => {
         if outside_is_stale(s) {
@@ -339,7 +354,14 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
       }
       Err(e) => {
         if settings::text(Some(e), "code") == "draft_changed" {
-          outside_recheck(src, s)
+          // The refusal can arrive before the new topic. Never recheck the rejected snapshot.
+          let (id, rev, _) = outside_draft_rev(s.key)
+          if id == s.draft_id && rev == s.content_rev {
+            outside_abort(s)
+            toast_later(sf::t("web-main.outside.changed"))
+          } else {
+            outside_recheck(src, s)
+          }
         } else {
           s.error.set(sf::t("web-main.outside.failed", args=[("error", error_words(e))]))
         }

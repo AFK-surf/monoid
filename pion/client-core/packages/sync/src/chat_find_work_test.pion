@@ -213,6 +213,7 @@ fn cw_multi(core : ClientCore, n : Int) -> Array[views::StationBrief] {
   for i in 0..<n {
     let st = briefs[i % 6].address
     let id = "c-" + i.to_string()
+    // Disjoint common terms make "alpha beta" walk many candidates without a hit.
     let title = (if i % 4 < 2 { "alpha " } else { "beta " }) + (if i % 5 == 0 { "deploy " } else { "迁移 " }) + id
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\",\"lastActiveAt\":" + (1000 + i).to_string() + "}"
     match core.db.run(sql_chat_upsert(), params=[
@@ -252,6 +253,7 @@ test "chat_find work: three workspaces, two stations each, words, columns and co
     }
     let count = if bench { 100 } else { 5 }
     let label = "multi n=" + n.to_string() + " "
+    // "fizzbuzz" short-circuits on a missing gram (count 0), unlike "alpha beta".
     for q in ["迁", "deploy", "zzz", "龍", "alpha beta", "fizzbuzz"] {
       let samples = CwSamples::new()
       for _ in 0..<count {

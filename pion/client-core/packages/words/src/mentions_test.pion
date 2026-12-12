@@ -162,6 +162,16 @@ test "parse_mentions, mention_links_in, and bare_chat_links_in honor origin for 
   mn_must(bare_chat_links_in("see " + self_link, origin=self_origin).length() == 1, "self-hosted bare link detected")
 }
 
+test "words: paste boundaries respect existing escapes and code" {
+  let url = "https://app.still.fail/w/ws1/s/st1/chats/c2"
+  let ref_ = "[title](" + url + ")"
+  let text = "`foo` " + ref_ + " `" + ref_ + "` " + "\\" + ref_ + " " + ref_
+  let paste = parse_pasted_mentions(text, 4, words_units(text).length(), code_ranges_in(text))
+  mn_must(paste.text == "` @title `" + ref_ + "` " + "\\" + ref_ + " @title" && paste.mentions.length() == 2, "per-match paste")
+  let links = bare_chat_links_in("`" + url + "` \\" + url + " \\\\" + url + " \\" + ref_)
+  mn_must(links.length() == 1 && links[0].2 == url, "only the even escape is bare")
+}
+
 test "words: odd and even escapes agree with parse_mentions" {
   let token = "[title](https://app.still.fail/w/ws1/s/st1/chats/c2)"
   for prefix in ["\\", "\\\\", "\\\\\\"] {
