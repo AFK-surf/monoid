@@ -6,7 +6,28 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Station, Twins, addon, closers, commandOf, controlPlane, fresh, mcp, script, skip, turn, until, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, addon, closers, commandOf, controlPlane, events, fresh, mcp, script, skip, turn, until, type Made } from "./cross-engine-harness.ts";
+
+/// Start at the source stream's length before POST. Earlier moves of the same chat cannot satisfy this check.
+async function toldMove(stream: Awaited<ReturnType<typeof events>>, start: number, key: string, to: Station, way: string) {
+  type Moving = { sessions: string[]; to: string; held: boolean; stage?: string };
+  const seen = () => [...stream.text().slice(start).matchAll(/^event: overview\ndata: (.+)\n\n/gm)].map((m) => {
+    const chats: Moving[] = JSON.parse(m[1]!).move.chats;
+    return chats.find((chat) => chat.sessions.includes(key));
+  });
+  const snapshots = await until(way + ": moving, then released", () => {
+    const all = seen();
+    return all.some((chat) => chat?.stage) && !all.at(-1) && all;
+  }, () => JSON.stringify(seen()));
+  for (const chat of snapshots) {
+    if (!chat) continue;
+    assert.equal(chat.to, to.id, way);
+    assert.equal(typeof chat.held, "boolean", way);
+    if (chat.stage) assert.match(chat.stage, /^(begin|gather|lacking|put|place|turn|rows|prune|counts|show)$/, way);
+  }
+  const stages = snapshots.map((chat) => chat?.stage).filter(Boolean);
+  console.log(`[move] ${way} to ${to.kind}: ${stages.join(" → ")} → released`);
+}
 
 /// The files a test put in a chat's room (`paths`), by their path: each one's mode and its bytes' hash (what each
 /// station puts there of its own, its agents' skills, is that station's).
@@ -48,6 +69,7 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
     assert.ok(commandOf(node.takenOver().at(-1)!).includes("main.js"), `node: ${commandOf(node.takenOver().at(-1)!)}`);
     assert.ok(commandOf(pion.takenOver().at(-1)!).includes("stillfail-station-pion"), `pion: ${commandOf(pion.takenOver().at(-1)!)}`);
 
+    const streams = new Map([[node, await events(node)], [pion, await events(pion)]]);
     for (const [from, to] of [[node, pion], [pion, node]] as [Station, Station][]) {
       const way = `${from.kind} → ${to.kind}`;
       at = `${way}: a chat`;
@@ -80,6 +102,9 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
       const page = async (s: Station, other: Station) => (await s.ask("GET", `/move?to=${other.id}`)).json;
       const itemOf = (p: any) => p?.modules?.find((m: any) => m.id === "chats")?.items?.find((x: any) => x.id === made.key);
       await until(`${way}: the chat movable`, async () => itemOf(await page(from, to))?.state === "here", () => from.tail(), 30_000);
+      const outStream = streams.get(from)!;
+      const backStream = streams.get(to)!;
+      const outStart = outStream.text().length;
       const moved = await from.ask("POST", "/move", { to: to.id, module: "chats", item: made.key, withNeeds: true });
       assert.equal(moved.status, 202, `${way}: ${moved.text}`);
       await until(`${way}: the chat there`, async () => {
@@ -87,6 +112,7 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
         return p?.moving === null && itemOf(p)?.state === "there" ? p : null;
       }, () => `${from.tail()}\n--- ${to.kind} ---\n${to.tail()}`, 60_000);
       assert.equal(rowOf<{ station: string }>(from, "SELECT station FROM handed_over WHERE session = ?", made.key)?.station, to.id);
+      await toldMove(outStream, outStart, made.key, to, at);
       const there = await until(`${way}: its room there`, () => room(to), to.tail);
       assert.deepEqual(treeOf(there), files, `${way}: its files byte for byte`);
       const threadThere = rowOf<{ thread: number }>(to, "SELECT thread FROM thread_sessions WHERE session = ? ORDER BY thread LIMIT 1", made.key)!.thread;
@@ -104,6 +130,7 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
 
       // ── back: everything once, the files as they were, answered home ──
       at = `${way}: back`;
+      const backStart = backStream.text().length;
       const back = await from.ask("POST", "/move/back", { from: to.id, module: "chats", item: made.key });
       assert.equal(back.status, 202, `${way}: ${back.text}`);
       await until(`${way}: the chat home`, async () => {
@@ -112,6 +139,7 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
       }, () => `${from.tail()}\n--- ${to.kind} ---\n${to.tail()}`, 60_000);
       assert.equal(rowOf(from, "SELECT station FROM handed_over WHERE session = ?", made.key), undefined, `${way}: not handed away any more`);
       assert.deepEqual(treeOf(room(from)!), files, `${way}: its files as they were`);
+      await toldMove(backStream, backStart, made.key, from, at);
       const home = await texts(from, made.thread);
       for (const t of [...before, `answered on ${to.kind}`]) assert.equal(home.filter((x) => x === t).length, 1, `${way}: ${t} once: ${JSON.stringify(home)}`);
       assert.ok(usage(from) >= usage(to), `${way}: the usage made there home too`);
@@ -120,16 +148,21 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
 
       // ── the same chat there and back once more: another hand-over back, never the first one's answer again ──
       at = `${way}: again`;
+      const againStart = outStream.text().length;
       assert.equal((await from.ask("POST", "/move", { to: to.id, module: "chats", item: made.key, withNeeds: true })).status, 202);
       await until(`${way}: there again`, async () => {
         const p = await page(from, to);
         return p?.moving === null && itemOf(p)?.state === "there" ? p : null;
       }, () => `${from.tail()}\n--- ${to.kind} ---\n${to.tail()}`, 60_000);
+      await toldMove(outStream, againStart, made.key, to, at);
+      at = `${way}: back again`;
+      const backAgainStart = backStream.text().length;
       assert.equal((await from.ask("POST", "/move/back", { from: to.id, module: "chats", item: made.key })).status, 202);
       await until(`${way}: home again`, async () => {
         const p = await page(from, to);
         return p?.moving === null && itemOf(p)?.state === "here" ? p : null;
       }, () => `${from.tail()}\n--- ${to.kind} ---\n${to.tail()}`, 60_000);
+      await toldMove(backStream, backAgainStart, made.key, from, at);
       assert.equal(rowOf(from, "SELECT station FROM handed_over WHERE session = ?", made.key), undefined, `${way}: home again, not handed away`);
       assert.equal(rowOf<{ ws: string | null }>(to, "SELECT ws FROM sessions WHERE key = ?", made.key)?.ws, "handed:w1", `${way}: out of sight there again`);
       assert.deepEqual(treeOf(room(from)!), files, `${way}: its files as they were, again`);

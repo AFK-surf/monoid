@@ -164,6 +164,8 @@ pub enum Request {
   ReleaseStopped(String)
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // The chats handing over from here changed (stage, progress, held, end): the overview told (move_shown.pion).
+  MoveShown
   // The workspaces' stations may have changed: login cards waiting on one gone closed (logins_cards.pion).
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.

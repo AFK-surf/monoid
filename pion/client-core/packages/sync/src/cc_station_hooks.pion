@@ -511,7 +511,32 @@ fn ClientCore::wire_station_hooks(
       self.refresh_deferred_chats_changed(sc)
     })
   })
-  events.set_on_overview_read(fn(st : String, _seq : Int) -> Unit { self.puts_known(st) })
+  events.needs_move_read = fn(st : String, seq : Int) -> Bool {
+    match events.move_read_after {
+      Some(after) if after <= seq => return true
+      _ => ()
+    }
+    match self.device_pages.moves_asked.get(st) {
+      Some(by) => {
+        for key in by.keys() {
+          match by.get(key) {
+            Some(asked) => match asked.read_after {
+              Some(after) if after <= seq => return true
+              _ => ()
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    false
+  }
+  events.set_on_overview_read(fn(st : String, seq : Int) -> Unit {
+    self.puts_known(st)
+    // (a move of a chat asked here confirmed by a read begun after it: cc_moving_gate.pion)
+    self.moves_asked_confirmed(st, seq)
+  })
   events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
@@ -547,14 +572,8 @@ fn ClientCore::wire_station_hooks(
       } else if t.name == "stationPart" {
         let tst = topic_text(t, "station")
         (if tst.length() > 0 { tst } else { self.station }) == st && overview_changes_station_part(changed, topic_text(t, "part"), delta=delta)
-      } else if (t.name == "chatRow" || t.name == "chatWatch") && changed.contains("part") {
-        let address = topic_text(t, "station")
-        let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
-        if source == st { return true }
-        match store::resolve_chat_now(self.db, source, topic_text(t, "session")) {
-          sql::SqlResult::Ok(Some(to)) => to.station == st
-          _ => false
-        }
+      } else if (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch") && changed.contains("part") {
+        self.chat_topic_at(t, st)
       } else if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "usage" {
         // (an account's page is of the workspace's accounts whole, `views.ts` `#profileOf`)
         let sc = topic_text(t, "scope")

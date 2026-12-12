@@ -109,6 +109,11 @@ export type AccountOf = { share?: string; key?: string; own?: string; name: stri
 export type OutStep = "held" | "files" | "rows" | "gone" | "failed" | "done";
 /// The fine-grained stage of a hand-over on the station it leaves (shown on failure so people know where it stopped).
 export type HandoverStage = "begin" | "gather" | "lacking" | "put" | "place" | "turn" | "rows" | "prune" | "counts" | "show";
+/// A chat handing over from here now, as the overview's `move.chats` says it (`moving`).
+export type MovingChat = {
+  sessions: string[]; ws: string; to: string; toName: string; held: boolean;
+  stage?: HandoverStage; progress?: { done: number; total: number; unit: "bytes" | "files" }; stopping?: true;
+};
 export type Out = {
   id: string; keys: string[]; to: string; toName: string; ws: string; at: number; step: OutStep; stage?: HandoverStage; error: string | null;
   jobs: CarriedJob[]; dropOwed: boolean;
@@ -264,6 +269,11 @@ export type HandoverDeps = {
   told: Told;
   /// Told as a hand-over's state changes (the scheduler, move/).
   changed?: (id: string) => void;
+  /// What the overview's `move.chats` says changed (a hand-over begun, its stage, held, ended): told at once, not
+  /// behind `changed`'s debounce of a burst.
+  overviewChanged?: () => void;
+  /// A hand-over of `keys` of `ws` begun (`#active`): what was said moving of them before stands for it no more.
+  begun?: (ws: string, to: string, keys: string[]) => void;
   /// A chat that arrived here stopped, waiting for `need` (move/scheduler.ts `noteStopped`), held before it is shown.
   arrivedStopped?: (keys: string[], need: Need & { label?: string; at?: string }, ws: string) => Promise<void>;
   /// The messages written under a client's key to these threads here, each to its thread there (api/admin.ts
@@ -502,6 +512,7 @@ export class Handover {
   /// for a record it ended meanwhile let go.
   #reload(): void {
     const before = this.#heldAtLoad;
+    const hadOwed = this.#owedOuts.size > 0;
     for (const letGo of this.#inHeld.values()) letGo();
     this.#inHeld.clear();
     this.#outs.clear();
@@ -515,6 +526,7 @@ export class Handover {
     this.#rebooted.clear();
     this.#load();
     for (const key of before) if (!this.#heldAtLoad.has(key)) this.#d.hub.releaseChat(key);
+    if (hadOwed || this.#owedOuts.size > 0) this.#d.overviewChanged?.();
   }
 
   /// Begun (the mesh attached): each hand-over goes on where it stood. One cut before it went did not go: undone.
@@ -673,6 +685,8 @@ export class Handover {
           log.warn("handover", "a chat said gone whose hand-over failed is not there: in sight here again", { id: o.id, to: o.to, keys: back.length });
         }
         this.#unmended.delete(o);
+        // The peer settled a lost show or a drop. No active hand-over remains to tell its end.
+        this.#d.overviewChanged?.();
       } catch (e) {
         log.info("handover", "a chat said gone whose hand-over failed: its station not asked yet", { id: o.id, to: o.to, error: (e as Error).message });
       } finally {
@@ -798,8 +812,41 @@ export class Handover {
   /// The chats going from here now (`handOver` under way, its first pass with the chat working or held), each with
   /// its sessions, where it goes and whether it is held yet: the overview's `move.chats`, which a device's chat page
   /// shows over a composer shut till it ends. One at a time as a turn moves them; a handful at most.
-  moving(): { sessions: string[]; ws: string; to: string; toName: string; held: boolean }[] {
-    return [...this.#active.values()].map((o) => ({ sessions: [...o.keys], ws: o.ws, to: o.to, toName: o.toName, held: o.held === true }));
+  /// Each says the stage it is at (`turn` only while it waits for its chat's turn to end), what that stage measured
+  /// (the first pass's bytes as they go, the files placed there as that station tells), and whether its turn was asked
+  /// to stop; one that went and is not shown there yet (`#owedOuts`, told again till it is) says `show`, so a device
+  /// keeps its composer shut till the chat is there.
+  moving(): MovingChat[] {
+    const out: MovingChat[] = [];
+    const said = new Set<string>();
+    for (const o of this.#active.values()) {
+      said.add(o.id);
+      const progress = o.stage === "place" && o.placing !== undefined && o.placing.total > 0
+        ? { done: o.placing.done, total: o.placing.total, unit: "files" as const }
+        : (o.stage === "lacking" || o.stage === "put") && o.held !== true && o.total > 0
+          ? { done: Math.min(o.done, o.total), total: o.total, unit: "bytes" as const }
+          : undefined;
+      out.push({
+        sessions: [...o.keys], ws: o.ws, to: o.to, toName: o.toName, held: o.held === true,
+        ...(o.stage !== undefined ? { stage: o.stage } : {}), ...(progress !== undefined ? { progress } : {}), ...(o.abandoned === true ? { stopping: true as const } : {}),
+      });
+    }
+    for (const o of this.#owedOuts) {
+      if (said.has(o.id) || o.step !== "gone" || o.shown || o.ended === true) continue;
+      out.push({ sessions: [...o.keys], ws: o.ws, to: o.to, toName: o.toName, held: true, stage: "show" });
+    }
+    return out;
+  }
+
+  /// Hand-over `o` is at `stage` now: said at once as it moves on; asking what is lacking there and sending it go in
+  /// turns, a batch each, said as one stage behind `changed`'s debounce as its bytes are.
+  #at(o: Out, stage: HandoverStage): void {
+    if (o.stage === stage) return;
+    const sending = (x: HandoverStage | undefined) => x === "lacking" || x === "put";
+    const along = sending(o.stage) && sending(stage);
+    o.stage = stage;
+    this.#d.changed?.(o.id);
+    if (!along) this.#d.overviewChanged?.();
   }
 
   /// The latest hand-over of session `key` from here (none: never).
@@ -981,7 +1028,7 @@ export class Handover {
     if (opts.wait !== true) for (const k of keys) if (this.#d.hub.busy(k)) throw new Refused(why("inTurn", { chat: this.#chatName(k) }));
     const name = this.#d.roster(ws)?.find((s) => s.id === to)?.name ?? "";
     const o: Out = {
-      id: handoverId(keys, to, this.#d.fibers.now()), keys, to, toName: name, ws, at: this.#d.fibers.now(), step: "files", error: null, jobs: [], dropOwed: false,
+      id: handoverId(keys, to, this.#d.fibers.now()), keys, to, toName: name, ws, at: this.#d.fibers.now(), step: "files", stage: "begin", error: null, jobs: [], dropOwed: false,
       sent: {}, counts: null, there: {}, routes: [], routed: 0, shown: false, done: 0, total: 0, held: false, v: 2,
       ...(linked.size > 0 ? { aliases: [...new Set(linked.values())] } : {}),
       ...(opts.noHistory === true ? { noHistory: true } : {}),
@@ -989,14 +1036,15 @@ export class Handover {
     this.#keepOut(o);
     // (said as moving from here on, its page's composer shut, till it went or stayed: `moving`)
     this.#active.set(o.id, o);
-    await this.#save(o);
+    this.#d.begun?.(ws, to, keys);
+    this.#d.overviewChanged?.();
     try {
+      await this.#save(o);
       let begun: Json;
       try {
         // A first pass, the chat working all along: begun there, its files sent and placed, so that the second, held,
         // sends only what changed since (its pause does not grow with its room).
         this.#given(o);
-        o.stage = "begin";
         this.#mark(o, "begin");
         begun = await this.#beginThere(o, opts.stoppedFor ?? null);
         // (one from before calls went with a chat takes none: they stay here, and go as it is heard from once it does,
@@ -1037,11 +1085,12 @@ export class Handover {
         }
         this.#mark(o, "first");
         await this.#files(o, begun, opts.progress, false);
-        o.stage = "turn";
         this.#mark(o, "turn");
         for (const k of keys) {
           if (!this.#d.hub.busy(k)) continue;
           if (opts.wait !== true) throw new Said(whyCode("inTurn", { chat: this.#chatName(k) }));
+          // (said waiting for the turn only while it does)
+          this.#at(o, "turn");
           let late: () => void = () => {};
           const deadline = new Promise<"late">((resolve) => (late = this.#d.fibers.after(TURN_WAIT_MS, () => resolve("late")))); // timer: a deadline for the turn's end
           this.#waitingTurn.add(o.id);
@@ -1065,6 +1114,9 @@ export class Handover {
       this.#mark(o, "hold");
       for (const k of keys) await this.#d.hub.holdChat(k, `moving to ${name || to.slice(0, 8)}`);
       o.held = true;
+      // (held is past its turn: never said paused and waiting for the turn at once)
+      if (o.stage === "turn") delete o.stage;
+      this.#d.overviewChanged?.();
       o.step = "held";
       o.jobs = this.#d.jobs.of(keys);
       await this.#save(o);
@@ -1088,6 +1140,7 @@ export class Handover {
     } finally {
       this.#active.delete(o.id);
       this.#d.changed?.(o.id);
+      this.#d.overviewChanged?.();
     }
   }
 
@@ -1134,7 +1187,7 @@ export class Handover {
     const d = this.#d;
     const ask = (request: Json) => d.ask(o.to, { ...request, workspace: o.ws, origin: here, id: o.id });
     o.step = "files";
-    o.stage = "gather";
+    this.#at(o, "gather");
     await this.#save(o);
     const db = join(d.data, "stillfail.db");
     const g: Gathered = await this.#work.gather(d.data, db, o.ws, false, scratch(d.data, o.id), undefined, null, o.keys, o.noHistory === true).catch((e) => Promise.reject(carryWords(e)));
@@ -1155,7 +1208,7 @@ export class Handover {
     const carry = await sendGathered(g, {
       // (where each goes and how big, so that what is in place there already is not sent again)
       lacking: async (hashes, files) => {
-        o.stage = "lacking";
+        this.#at(o, "lacking");
         const asked = files.map((f) => ({ hash: f.hash, path: f.path, size: f.size, mtimeMs: f.mtimeMs ?? null, ...(f.room !== undefined ? { room: f.room } : {}) }));
         const answer = await ask({ method: "handover.lacking", hashes, files: asked });
         const lacking = new Set<string>(Array.isArray(answer?.lacking) ? answer.lacking : hashes);
@@ -1173,14 +1226,14 @@ export class Handover {
         return { lacking: [...lacking], ...(answer?.pack === PACK_ENCODING ? { pack: PACK_ENCODING } : {}) };
       },
       put: async (hash, bytes, path, size) => {
-        o.stage = "put";
+        this.#at(o, "put");
         const answer = await d.ask(o.to, withBytes({ method: "handover.put", workspace: o.ws, origin: here, id: o.id, name: hash }, bytes));
         if (carriedPlace(d.data, path)) o.sentBytes = (o.sentBytes ?? 0) + size;
         return answer;
       },
       // (a pack of one names its file, as a file's request does)
       putPack: (entries, bytes, strict) => {
-        o.stage = "put";
+        this.#at(o, "put");
         return d.ask(o.to, withBytes({
           method: "handover.put", workspace: o.ws, origin: here, id: o.id, pack: PACK_ENCODING, strict, count: entries.length,
           ...(entries.length === 1 ? { name: entries[0]!.hash } : {}),
@@ -1192,16 +1245,16 @@ export class Handover {
       // (what it lacks there asked first only where all of it might not fit: else no more is asked than it sends)
       ...(held || typeof begun?.free !== "number" || begun.free - whole >= HEADROOM ? {} : { adds: fits }),
       stopping: () => this.#closed || o.abandoned === true,
-      total: (bytes) => void (held || (o.total = bytes, o.done = 0, progress?.({ done: 0, total: bytes, unit: "bytes" }))),
-      done: (bytes) => void (held || (o.done += bytes, progress?.({ done: o.done, total: o.total, unit: "bytes" }))),
+      total: (bytes) => void (held || (o.total = bytes, o.done = 0, progress?.({ done: 0, total: bytes, unit: "bytes" }), d.changed?.(o.id))),
+      done: (bytes) => void (held || (o.done += bytes, progress?.({ done: o.done, total: o.total, unit: "bytes" }), d.changed?.(o.id))),
     }, held, [], true).catch((e) => Promise.reject(carryWords(e)));
     this.#given(o);
     if (carry === null) throw new Said(whyCode("stopping"));
     // (placed there by itself, told back as it goes and as it ends: a placing of minutes waits on no request's answer)
-    o.stage = "place";
+    this.#at(o, "place");
     const key = `place:${o.id}:${held ? "held" : "first"}:${carry}`;
     const placed = await this.#waitStep(o, key, () => ({ method: "handover.place", workspace: o.ws, origin: here, id: o.id, carry, held, told: key }), (p) => {
-      if (typeof p?.done !== "number" || typeof p?.total !== "number") return;
+      if (!Number.isSafeInteger(p?.done) || !Number.isSafeInteger(p?.total) || p.done < 0 || p.done > p.total) return;
       o.placing = { done: p.done, total: p.total };
       d.changed?.(o.id);
     }).finally(() => void delete o.placing);
@@ -1217,17 +1270,17 @@ export class Handover {
     await this.#files(o, begun, progress, true);
     // Its rows, a page at a time, then what B has compared with what was sent.
     this.#given(o);
-    o.stage = "rows";
+    this.#at(o, "rows");
     this.#mark(o, "rows");
     o.step = "rows";
     await this.#save(o);
     d.fail?.("rows");
     const sent = await this.#sendRows(o, ask, null);
     // (what the room there has that this one's lists no longer name goes there: a mirror of it)
-    o.stage = "prune";
+    this.#at(o, "prune");
     const pruning = `prune:${o.id}`;
     await this.#waitStep(o, pruning, () => ({ method: "handover.prune", workspace: o.ws, origin: here, id: o.id, told: pruning }));
-    o.stage = "counts";
+    this.#at(o, "counts");
     this.#mark(o, "counts");
     const counts = (await ask({ method: "handover.counts" }))?.counts as Counts | undefined;
     d.fail?.("counts");
@@ -1255,6 +1308,7 @@ export class Handover {
     if ((await decided(d.data, o.id, "gone")) !== "gone") throw new Said(code("station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
     this.#mark(o, "gone");
     o.step = "gone";
+    this.#at(o, "show");
     await this.#save(o);
     d.fail?.("gone");
     // (where it went, for what its platforms say; still in sight here, held, until it is shown there: a device is
@@ -1393,7 +1447,7 @@ export class Handover {
     const here = d.here()!;
     const ask = (request: Json) => d.ask(o.to, { ...request, workspace: o.ws, origin: here, id: o.id });
     if (!o.shown) {
-      o.stage = "show";
+      this.#at(o, "show");
       this.#mark(o, "show");
       // (its threads of this station's own connects point there at once: what comes from now on goes there; what came
       // before is waited for, and goes with the rest of its logs)
@@ -1409,6 +1463,7 @@ export class Handover {
       await ask({ method: "handover.show", sends: d.keptSends?.(threads) ?? [] });
       o.shown = true;
       await this.#save(o);
+      if (!this.#active.has(o.id)) d.overviewChanged?.();
     }
     // Shown there: out of sight here and devices told where, in one step; then what was taken here since its rows
     // were last sent goes after it (a message sent here meanwhile), and it is shown again there, to take that up.

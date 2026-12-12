@@ -44,7 +44,9 @@ export const MovesLive = Layer.effectDiscard(
       telling = fibers.after(500, () => { // timer: a debounce of a burst (each file's progress)
         telling = null;
         events.tell("move", { changed: true }, "move", {});
-        events.overviewSoon("move");
+        // The same burst carries the chat's bytes or files. Keep those on this timer while it moves.
+        if (moves.handover.moving().length > 0) events.overviewChanged("move");
+        else events.overviewSoon("move");
       });
     };
     const moves = new Moves({
@@ -102,7 +104,7 @@ export const MovesLive = Layer.effectDiscard(
       git: gitRun,
       hasGit: gitHere,
       changed: () => changed(),
-      overviewChanged: () => events.overviewSoon("move"),
+      overviewChanged: () => events.overviewChanged("move"),
       config: agents.config,
       keptSends: (threads) => {
         if (!agents.taken() || !hub.keptSendsRead()) throw new Error("station starting: kept sends not read yet");
@@ -189,7 +191,7 @@ export const MovesLive = Layer.effectDiscard(
       "move",
       (viewer) => {
         const ws = viewer.workspace ?? cloud.home();
-        const chats = moves.handover.moving().filter((c) => c.ws === ws).map(({ ws: _, ...c }) => c);
+        const chats = ws === null ? [] : moves.movingChats(ws);
         const failed = ws !== null && managesStation(viewer) ? moves.failedChats(ws) : [];
         return { offered: moves.on(), chats, ...(failed.length > 0 ? { failed } : {}) };
       },

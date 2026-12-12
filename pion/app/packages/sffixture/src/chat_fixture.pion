@@ -338,12 +338,17 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
             }
             v => v
           }
-        } else if f.mode == "chat-moving" {
-          // going to another station now (looks.ts movingOf): its composer shut, saying where, till it is there
+        } else if f.mode.starts_with("chat-moving") {
           match rich_chat(f.older) {
             codec::Json::Object(m) => {
               let o = m.copy()
-              o.set("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("Cedar")), ("text", codec::Json::String("正在迁移到「Cedar」，迁完前暂不能发送")), ("held", codec::Json::False)])))
+              if fixture_moving_step(f) == 3 {
+                o.set("offline", codec::Json::True)
+                o.set("offlineNote", codec::Json::String("暂时连不上「Willow」"))
+              }
+              if fixture_moving(f, false) is Some(moving) {
+                o.set("moving", moving)
+              }
               codec::Json::Object(o)
             }
             v => v
@@ -436,16 +441,17 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       Some(fix_window_of(with_sent(small_chat(title, session), session), session))
     }
     "stations" => {
+      let away = f.mode.starts_with("chat-handoff") || fixture_moving_step(f) == 3
       let rows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("Apple M1 Pro · 2 个 agent 在工作")), (// how it is, as the core says it (StationView stateText, problems)
-        "stateText", if f.mode.starts_with("chat-handoff") { codec::Json::String("18 分钟前在线") } else { codec::Json::String("2 个 agent 正在运行") }), ("stateBusy", (if (!f.mode.starts_with("chat-handoff")) { codec::Json::True } else { codec::Json::False })), ("problems", codec::Json::Array([])), ("version", codec::Json::String("0.1.4765")), ("online", (if (!f.mode.starts_with("chat-handoff")) { codec::Json::True } else { codec::Json::False })), (// its machine and network as its card (settings/station_peek.mbt) and its page (src/sfdesk
+        "stateText", if away { codec::Json::String("18 分钟前在线") } else { codec::Json::String("2 个 agent 正在运行") }), ("stateBusy", (if (!away) { codec::Json::True } else { codec::Json::False })), ("problems", codec::Json::Array([])), ("version", codec::Json::String("0.1.4765")), ("online", (if (!away) { codec::Json::True } else { codec::Json::False })), (// its machine and network as its card (settings/station_peek.mbt) and its page (src/sfdesk
         // station_page.mbt) show them
         "host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("MacBook Pro · Apple M1 Pro")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4052000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 72%")), ("big", codec::Json::String("72")), ("unit", codec::Json::String("%")), ("title", codec::Json::String("CPU 空闲")), ("total", codec::Json::String("负载 3.1"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("amber")), ("remaining", codec::Json::String("剩 5.8 G")), ("big", codec::Json::String("5.8")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("内存剩")), ("total", codec::Json::String("共 32 GB"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("磁盘")), ("left", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 420 G")), ("big", codec::Json::String("420")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("磁盘剩")), ("total", codec::Json::String("共 1 TB"))]))])), ("uptimeText", codec::Json::String("已运行 12 天")), ("madeOf", codec::Json::String("Apple M1 Pro · 10 核 · arm64 · macOS 26.1 · willow.local"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("38 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("1.4 MB/s")), ("up", codec::Json::String("96 KB/s")), ("downTotal", codec::Json::String("212 MB")), ("upTotal", codec::Json::String("9.6 MB"))]))), (// (drive-roots: a member's, who browses only the folders it pins)
         "overview", if f.mode == "drive-roots" { fixture_station_member() } else { fixture_station_overview() })])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), (// (in the chat-handoff modes marked by an emoji, as the workspace of real size's stations are: what its pick
         // lays out the same there as here, real_size_test's)
-        "icon", if f.mode.starts_with("chat-handoff") { codec::Json::String("") } else { codec::Json::String("glyph:laptop:teal") }), ("emoji", if f.mode.starts_with("chat-handoff") { codec::Json::String("🍁") } else { codec::Json::String("") }), (// (up in the chat-handoff modes, the station to go on with Willow's chat on)
-        "stateText", if f.mode.starts_with("chat-handoff") { codec::Json::String("") } else { codec::Json::String("3 小时前在线") }), ("problems", if f.mode.starts_with("chat-handoff") { codec::Json::Array([]) } else { codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("away")), ("level", codec::Json::String("red")), ("text", codec::Json::String("离线：在该机器上打开 still.fail 即可重新连接"))]))]) }), ("online", (if f.mode.starts_with("chat-handoff") { codec::Json::True } else { codec::Json::False })), ("version", codec::Json::String("0.1.4765")), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Max")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 84%")), ("big", codec::Json::String("84")), ("unit", codec::Json::String("%")), ("title", codec::Json::String("CPU 空闲")), ("total", codec::Json::String("负载 1.8"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4050800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 42 G")), ("big", codec::Json::String("42")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("内存剩")), ("total", codec::Json::String("共 64 GB"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("磁盘")), ("left", codec::Json::Number(Double::from_bits(0x404E000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 1.2 T")), ("big", codec::Json::String("1.2")), ("unit", codec::Json::String("TB")), ("title", codec::Json::String("磁盘剩")), ("total", codec::Json::String("共 2 TB"))]))])), ("uptimeText", codec::Json::String("已运行 5 天")), ("madeOf", codec::Json::String("Apple M2 Max · 12 核 · arm64 · macOS 26.1 · maple.local"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("24 ms")), ("level", codec::Json::String("ok"))])))]))), ("overview", fixture_station_drive(false))]))]
+        "icon", if away { codec::Json::String("") } else { codec::Json::String("glyph:laptop:teal") }), ("emoji", if away { codec::Json::String("🍁") } else { codec::Json::String("") }), (// (up in the chat-handoff modes, the station to go on with Willow's chat on)
+        "stateText", if away { codec::Json::String("") } else { codec::Json::String("3 小时前在线") }), ("problems", if away { codec::Json::Array([]) } else { codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("away")), ("level", codec::Json::String("red")), ("text", codec::Json::String("离线：在该机器上打开 still.fail 即可重新连接"))]))]) }), ("online", (if away { codec::Json::True } else { codec::Json::False })), ("version", codec::Json::String("0.1.4765")), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Max")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 84%")), ("big", codec::Json::String("84")), ("unit", codec::Json::String("%")), ("title", codec::Json::String("CPU 空闲")), ("total", codec::Json::String("负载 1.8"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4050800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 42 G")), ("big", codec::Json::String("42")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("内存剩")), ("total", codec::Json::String("共 64 GB"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("磁盘")), ("left", codec::Json::Number(Double::from_bits(0x404E000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 1.2 T")), ("big", codec::Json::String("1.2")), ("unit", codec::Json::String("TB")), ("title", codec::Json::String("磁盘剩")), ("total", codec::Json::String("共 2 TB"))]))])), ("uptimeText", codec::Json::String("已运行 5 天")), ("madeOf", codec::Json::String("Apple M2 Max · 12 核 · arm64 · macOS 26.1 · maple.local"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("24 ms")), ("level", codec::Json::String("ok"))])))]))), ("overview", fixture_station_drive(false))]))]
       // (the chat-handoff modes: others to go on with, as many to choose among as the workspace of real size has)
-      if f.mode.starts_with("chat-handoff") {
+      if f.mode.starts_with("chat-handoff") || f.mode.starts_with("chat-moving") {
         for x in [("st3", "Cedar", "🌲"), ("st4", "Birch", "🌳"), ("st5", "Ash", "🎛️")] {
           rows.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/" + x.0)), ("id", codec::Json::String(x.0)), ("name", codec::Json::String(x.1)), ("emoji", codec::Json::String(x.2)), ("stateText", codec::Json::String("")), ("problems", codec::Json::Array([])), ("online", codec::Json::True)])))
         }
@@ -1432,6 +1438,7 @@ pub fn seeded_draft(mode : String, key : String) -> codec::Json {
     return codec::Json::Null
   }
   match mode {
+    "chat-moving-film" | "home-move-held" => codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("还没发的草稿"))]))
     "chat-compose" =>
     codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("把发布清单再过一遍：\n1. 版本号和更新说明\n2. 安卓和 mac 的包都要签名\n3. 截图换成新的")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([]))]))
     // chat-attach-row: a station's file before them (drive_fixture.mbt), the row wider than the capsule;
@@ -3206,4 +3213,47 @@ fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
     }
     _ => Some(settings::obj([("setUp", codec::Json::True), ("locked", if joined { codec::Json::False } else { codec::Json::True }), ("requests", codec::Json::Array(if f.mode == "chat-vault-outside" { [request("r-demo")] } else { [] }))]))
   }
+}
+
+///|
+/// The file copy, wait for the turn, loss of contact, handover and arrival on Cedar.
+fn fixture_moving_step(f : Fixture) -> Int {
+  match f.mode {
+    "chat-moving-film" | "home-move-held" => f.step
+    "chat-moving-turn" => 2
+    "chat-moving-lost" => 3
+    _ => 0
+  }
+}
+
+///|
+/// The list gets the same destination and hold as the page. Only the page gets the current step and its measure.
+fn fixture_moving(f : Fixture, brief : Bool) -> Option[codec::Json] {
+  let step = fixture_moving_step(f)
+  guard step < 5 else { return Option::None }
+  let en = sf::language() == "en"
+  let o = collections::ordered_map_from_array([
+    ("to", codec::Json::String("Cedar")),
+    ("text", codec::Json::String(if en { "Moving to Cedar. You can send messages after the move." } else { "正在迁移到「Cedar」，迁完前暂不能发送" })),
+    ("held", if step == 4 { codec::Json::True } else { codec::Json::False }),
+  ])
+  if !brief {
+    let detail = match step {
+      2 => if en { "Waiting for the current reply to finish before the handover" } else { "正在等待本轮回复结束，随后自动交接" }
+      3 => if en { "The original station is offline. Checking the move status." } else { "连不上原 station，正在确认迁移状态" }
+      4 => if en { "Waiting for the new station to open the chat" } else { "正在等待新站打开对话" }
+      _ => if en { "Syncing workspace files to the destination station" } else { "正在同步工作区文件" }
+    }
+    o.set("detail", codec::Json::String(detail))
+    if step <= 1 {
+      let done = if step == 0 { 12 } else { 31 }
+      o.set("progress", codec::Json::Object(collections::ordered_map_from_array([
+        ("done", codec::Json::Number(done.to_double() * 1048576.0, Option::None)),
+        ("total", codec::Json::Number(40.0 * 1048576.0, Option::None)),
+        ("unit", codec::Json::String("bytes")),
+        ("text", codec::Json::String("\{done} MB / 40 MB")),
+      ])))
+    }
+  }
+  Some(codec::Json::Object(o))
 }

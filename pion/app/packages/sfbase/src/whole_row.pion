@@ -17,13 +17,14 @@ pub fn whole_params(station : String, session : String) -> collections::OrderedM
 
 ///|
 /// The whole row of list row `item` as `s` says it: None while not answered; the core's row, with what the list says
-/// of its station's state on the list's row (offline, updating, reconnecting, whether a swipe takes it: station_on's);
+/// of its station's state on the list's row (offline, updating, reconnecting, whether a swipe takes it: station_on's;
+/// going to another station, as the list says it, so a row and its menu are read only together);
 /// the list's row itself where the core has no such chat or could not say (what the list has is all there is).
 pub fn whole_of_state(item : ChatItem, s : TopicState) -> Option[ChatItem] {
   match (s.value, s.error) {
     (Some(v), _) if (match v { .Object(_) => true, _ => false }) => {
       let w = chat_item(v)
-      Some(ChatItem::{ ..w, offline: item.offline, updating: item.updating, reconnecting: item.reconnecting, swipe_archive: item.swipe_archive, swipe_ask: if item.swipe_archive { w.swipe_ask } else { Option::None } })
+      Some(ChatItem::{ ..w, offline: item.offline, updating: item.updating, reconnecting: item.reconnecting, moving: if item.moving is Some(_) { item.moving } else { w.moving }, swipe_archive: item.swipe_archive, swipe_ask: if item.swipe_archive { w.swipe_ask } else { Option::None } })
     }
     (Some(_), _) | (_, Some(_)) => Some(item)
     _ => Option::None

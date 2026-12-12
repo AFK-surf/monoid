@@ -285,7 +285,8 @@ fn ClientCore::with_chat_station(
   }
   let mv = present::cj_get(overview, "move").unwrap_or(base_codec::Json::Null)
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
-  match views::moving_of(present::cj_get(mv, "chats").unwrap_or(base_codec::Json::Null), move_keys, named, lang) {
+  // (or a move of it asked here its station took and has not said yet: cc_moving_gate.pion `moving_now`)
+  match self.moving_now(station, mv, move_keys, if offline { "offline" } else { self.move_unconfirmed(station) }, false, lang) {
     Some(m) => out = present::cj_with(out, "moving", m)
     None => {
       let gone = self.move_failed_dismissed(station)
@@ -880,13 +881,16 @@ fn ClientCore::chats_listed(self : ClientCore, station : String) -> Bool {
   }
 }
 
-/// Each row of the list whose station's overview says its chat's move failed (`move.failed`), not let be and not
-/// moving now, with that (`moveFailed`, `views::move_failed_row`); the list as it is where no station's did.
+/// Each row of the list whose chat goes to another station now (`moving`, as a list says it: its station's overview's
+/// `move.chats`, or a move of it asked here), else whose move failed (`move.failed`) not let be (`moveFailed`,
+/// `views::move_failed_row`); the list as it is where no station's did.
 fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : String, parts : Array[(String, base_codec::Json)]) -> base_codec::Json {
   let moves : Map[String, base_codec::Json] = Map::new()
   for part in parts {
     let (station, moving) = part
-    if present::cj_arr(moving, "failed").length() > 0 { moves.set(station, moving) }
+    if present::cj_arr(moving, "failed").length() > 0 || present::cj_arr(moving, "chats").length() > 0 || self.any_move_asked(station) {
+      moves.set(station, moving)
+    }
   }
   if moves.keys().length() == 0 {
     return v
@@ -905,7 +909,13 @@ fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : St
             d
           }
         }
-        views::move_failed_row(row, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) })
+        let confirming = cj_string(mv, "confirming").unwrap_or("")
+        views::move_failed_row(row, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) }, lang=self.lang, offline=confirming == "offline", checking=confirming == "checking", asked=Some(fn(session : String) -> Option[base_codec::Json] {
+          match self.move_asked_of(st, [session]) {
+            Some(a) => self.moving_asked_shown(st, mv, [session], a, confirming, self.lang)
+            None => None
+          }
+        }))
       }
       None => row
     }

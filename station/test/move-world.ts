@@ -84,6 +84,7 @@ export type Station = {
   /// Its own connects' surfaces, by their id here; git run as the station runs it.
   local: Map<string, Json>;
   git: (dir: string, args: string[]) => Promise<string>;
+  onOverview?: () => void;
   make(previous?: Promise<void>): Moves;
 };
 
@@ -163,6 +164,7 @@ export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?
       const hub = rig.hub;
       const moves = new Moves({
         previous,
+        overviewChanged: () => st.onOverview?.(),
         data: rig.dir, store: rig.store, fibers: st.fibers, here: () => id, home: () => WS, roster: () => roster,
         ask: (s, r) => st.bus.ask(s, r),
         hub: { holdChat: (k, w, n) => hub.holdChat(k, w, n), releaseChat: (k) => hub.releaseChat(k), wakeChat: (k) => hub.wakeChat(k), busy: (k) => hub.busy(k), turnEnded: (k) => hub.turnEnded(k), drained: (c, ch, ts) => hub.drained(c, ch, ts), wsOf: (k) => hub.wsOf(k), cloudHere: (k) => hub.cloudHere(k), systemCards: hub.systemCards },

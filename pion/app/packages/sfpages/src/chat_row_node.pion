@@ -178,7 +178,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let hover = fn() { !finger && (sf::lit_in_node(hover_in) || menu_on()) }
     // (said by its whole row: shown once that is answered, held meanwhile by what reads it here)
     let shows_time = fn() { (hover() || held.get() || (finger && menu_on())) && sfbase::whole_answered(src, item()) }
-    let archive_key = fn() { !finger && menu_ok() && hover() && !renaming() && !tray.parked.get() }
+    let archive_key = fn() { !finger && menu_ok() && !row_moving(item()) && hover() && !renaming() && !tray.parked.get() }
     // its ground: a finger's, held or its menu open the ink at 5%, its chat in view the selected one's; a mouse's, the
     // pointer's eased in and out, the selected one's while its chat is in view (nav_ground_by's)
     // a finger's: its chat's page in view, its ground on; gone back from it, the ground stays while the page slides off
@@ -346,10 +346,16 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
     }, fn(u) {
       sf::list_row_line_node(u, fn(m) {
+        let moving = fn() {
+          let row = item()
+          sfbase::chat_move_shown(row.station, row.session, row.moving)
+        }
         let state = fn() {
-          match item().state_text {
-            Some(s) => Some(s)
-            Option::None => item().decision_text
+          match (moving(), item().state_text) {
+            // (going to another station: that, small, how far it is with it; read only till it is there)
+            (Some(m), _) => Some(moving_row_words(m))
+            (_, Some(s)) => Some(s)
+            _ => item().decision_text
           }
         }
         if show_project is Some(_) {
@@ -357,7 +363,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         }
         // (its state or its last message: the one in the other's place at once, the row's line no way of its own)
         let text = fn() { state().unwrap_or("") }
-        let state_lead = fn() { sfbase::row_lead(item()) }
+        let state_lead = fn() { if moving() is Some(_) { "" } else { sfbase::row_lead(item()) } }
         let prefix = fn() { item().state_lead_text }
         m.switch_by(fn() {
           if state() is Some(_) { Some(state_line_kind(text, state_lead, prefix)) } else { Option::None }
@@ -373,7 +379,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           match kind {
             Some(which) => {
               state_at.v = Some(s)
-              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent }, fill_w=false)
+              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent && moving() is Option::None }, fill_w=false)
             }
             Option::None => sf::styled_words(s, fn() { item().last.unwrap_or("") }, fn() { t().chat_list.last }) |> ignore
           }
@@ -997,6 +1003,7 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
     }
     let i = signals::untracked(item)
     i.swipe_archive &&
+    !row_moving(i) &&
     swipe_archive_on(src) &&
     !collections::ordered_map_contains_mapkey(rows.swiped_off, swiped_key(i)) &&
     !tray.decided.untracked()

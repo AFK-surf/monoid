@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "settings"
 import "signals"
 
 // What a page put by at rest on the stack's kept left (Nav::try_park_left) shows as it is taken back: its topics asked
@@ -52,7 +53,22 @@ pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Optio
 /// The station at `address` as the workspace in view's marks show it (station_marks): what it last was while their rows
 /// are asked again (no value, or only a kept one, and no error), read as it changes.
 pub fn station_mark_held(src : Source, address : String) -> signals::Computed[Option[Station]] {
+  station_mark_at_held(src, fn() { address })
+}
+
+///|
+/// The chatRow topic follows a move even when the page and its draft still use the original key.
+pub fn chat_station_held(src : Source, r : ChatRef) -> signals::Computed[Option[Station]] {
+  station_mark_at_held(src, fn() {
+    let station = settings::text(chat_whole_held(src, r).value, "station")
+    if station == "" { r.station } else { station }
+  })
+}
+
+///|
+fn station_mark_at_held(src : Source, at : () -> String) -> signals::Computed[Option[Station]] {
   signals::computed(fn(was) {
+    let address = at()
     let w = match workspace_in_view(src).0 {
       Some(w) => w.id
       Option::None => ""
