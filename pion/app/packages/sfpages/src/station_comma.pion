@@ -1,0 +1,1766 @@
+import "codec"
+import "collections"
+import "headless"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+// Comma-styled Station detail page primitives (following Comma's SettingsDetailHeader,
+// SettingsPanel, and DeviceSettingsContent specification):
+// - Shared 16pt horizontal text inset across header, section headings, section notes, and card rows.
+// - Border-only 16pt-radius cards (`comma_card_corner`, 1pt `line`, zero drop shadow, `clips(true)`),
+//   with `#FFFFFF` light / `#18191B` (`card`) dark surface and `#FAFAFA` / `#26282B` (`card2`) inner tiles.
+// - Full-width 1pt `line` hairlines separating adjacent rows and card zones.
+// - Uniform 32x32pt bordered icon tiles (`8pt` radius) on icon-led rows and 40x40pt on the header.
+// - Quiet 13pt Medium `subtle` section headings above cards and 12pt `subtle` notes below cards.
+// - Equal-column resource hero metrics with 4pt rounded Comma progress bars.
+// All helpers are gated by `st_comma_on`, leaving the default Monoid look untouched.
+
+///|
+/// Whether the Station detail page should render with Comma's wide-screen detail layout.
+fn st_comma_on(p : view::View) -> Bool {
+  sf::comma_look_now() && sf::look_node(p) is .Wide
+}
+
+///|
+/// Comma card surface: pure white in light mode, elevated secondary `#18191B` (`card`) in dark mode
+/// so inner icon tiles and hover washes (`card2` `#26282B`) keep a clean 3-step surface hierarchy.
+fn st_comma_card_bg() -> Int64 {
+  let t = sf::theme()
+  if t.dark { t.p.card } else { t.p.raised }
+}
+
+///|
+/// Comma secondary surface for icon tiles, badges, and subtle card footers (`#FAFAFA` light / `#26282B` dark).
+fn st_comma_tile_bg() -> Int64 {
+  let t = sf::theme()
+  if t.dark { t.p.card2 } else { t.p.paper }
+}
+
+///|
+/// Border-only 16pt-radius Comma card (`SettingsPanel` / `.compute-panel`), zero drop shadow, clipped corners.
+fn st_comma_card_box(parent : view::View, body : (view::View) -> Unit) -> Unit {
+  parent.box(fn(card) {
+    card
+    .radius(.Is(sf::comma_card_corner), loc="src/sfpages/station_comma.pion@stillfail")
+    .ground(.By(st_comma_card_bg), loc="src/sfpages/station_comma.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/station_comma.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    body(card)
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Crisp full-width 1pt hairline divider (`--color-border-primary`) between rows or card zones.
+fn st_comma_rule(parent : view::View) -> Unit {
+  parent.box(fn(sep) {
+    sep
+    .height(.Is(Some(1.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma bordered square icon tile (`settingsListIconClassName`: 32x32, `settingsDetailIconClassName`: 40x40).
+fn st_comma_icon_tile(parent : view::View, size : Double, body : (view::View) -> Unit) -> Unit {
+  parent.box(fn(tile) {
+    tile
+    .width(.Is(Some(size)), loc="src/sfpages/station_comma.pion@stillfail")
+    .height(.Is(Some(size)), loc="src/sfpages/station_comma.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+    .radius(.Is(sf::comma_control_corner), loc="src/sfpages/station_comma.pion@stillfail")
+    .ground(.By(st_comma_tile_bg), loc="src/sfpages/station_comma.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/station_comma.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    body(tile)
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma `SettingsStatusText`: 6pt semantic dot paired with a quiet 12pt label (warning text uses
+/// `warn_ink`, danger uses `red`, healthy/neutral stays `subtle` so healthy rows do not shout green).
+fn st_comma_status_text(parent : view::View, dot_state : () -> String, label : () -> String, tone : () -> String) -> Unit {
+  parent.box(fn(st) {
+    st
+    .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+    .gap(.Is(6.0), loc="src/sfpages/station_comma.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    sf::state_dot_node(st, dot_state, size=6.0, loc="src/sfpages/station_comma.pion@stillfail")
+    sf::words_node(st, label, fn() {
+      let col : ui::Color = match tone() {
+        "warning" => .WarnInk
+        "danger" => .Danger
+        _ => .Subtle
+      }
+      ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=col, wrap=false)
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma quiet section chrome (`.compute-section`): 16pt inset 13pt Medium `subtle` heading with
+/// optional count and trailing meta/actions above the card, and 12pt `subtle` note cleanly below the card.
+fn st_comma_section_node(
+  b : view::View,
+  title : () -> String,
+  body : (view::View) -> Unit,
+  count? : () -> Int,
+  note? : () -> String,
+  trailing? : () -> String,
+  ends? : (() -> Bool, (view::View) -> Unit),
+) -> Unit {
+  let count = match count { Some(v) => v, None => fn() { 0 } }
+  let note = match note { Some(v) => v, None => fn() { "" } }
+  let trailing = match trailing { Some(v) => v, None => fn() { "" } }
+  b.box(fn(sec) {
+    sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+    sec.box(fn(head) {
+      head
+      .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+      .padding(.Is((16.0, 0.0, 16.0, 8.0)), loc="src/sfpages/station_comma.pion@stillfail")
+      .min_height(.Is(Some(24.0)), loc="src/sfpages/station_comma.pion@stillfail")
+      .gap(.Is(12.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+      .lies_along(.Is(.Between), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      head.box(fn(left) {
+        left
+        .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .gap(.Is(6.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(left, title, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Subtle, wrap=false)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        left.show(fn() { count() > 0 }, fn(n) {
+          sf::words_node(n, fn() { count().to_string() }, fn() {
+            ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, tabular=true, wrap=false)
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      head.show(fn() { trailing() != "" }, fn(tr) {
+        tr.shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+        sf::words_node(tr, trailing, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, wrap=false)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+        .cuts(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      match ends {
+        Some((shown, make)) =>
+        head.show(shown, fn(e) {
+          e
+          .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+          .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .margin(.Is((0.0, -4.0, -10.0, -4.0)), loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+          make(e)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        Option::None => ()
+      }
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    body(sec)
+    sec.show(fn() { note() != "" }, fn(n) {
+      n.padding(.Is((16.0, 8.0, 16.0, 0.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      sf::words_node(n, note, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma `SettingsDetailHeader` for a Station page: 40x40 bordered icon tile vertically centered
+/// beside a 2-line identity block (name + edit + `SettingsStatusText` on line 1; clean hardware/uptime
+/// subtitle on line 2), right-aligned page actions, and clean Comma warning banners below when present.
+fn st_comma_head_node(
+  h : view::View,
+  core : settings::Core,
+  here : () -> settings::Here,
+  s : () -> Option[codec::Json],
+  whole : () -> Option[codec::Json],
+  host : signals::Signal[String],
+  manager : Bool,
+  stint : () -> Int,
+  tips : sf::TipLayer,
+) -> Unit {
+  let address = settings::text(signals::untracked(s), "station")
+  let stopped = fn() { local_stopped_in(address, host.get()) }
+  let online = fn() { settings::flag(s(), "online") }
+  let dot = fn() { if online() { "online" } else { "offline" } }
+  let state = fn() {
+    match stopped() {
+      Option::Some(st) => (local_stopped_words(Some(st)), settings::text(Some(st), "doing") != "")
+      Option::None => (settings::text(s(), "stateText"), settings::flag(s(), "stateBusy"))
+    }
+  }
+  let name = fn() { settings::text(s(), "name") }
+  let facts_now = signals::computed(fn(_) { station_head_facts(whole()) }, loc="src/sfpages/station_comma.pion@stillfail")
+  let facts = fn() { facts_now.get() }
+  let warnings = fn() {
+    let out = collections::arr_map(settings::items(s(), "problems"), fn(p) {
+      (settings::text(Some(p), "text"), settings::text(Some(p), "level") == "red")
+    })
+    match local_failed_words(stopped()) {
+      "" => ()
+      words => out.push((words, true))
+    }
+    out
+  }
+  let mark_glyph = fn(m : view::View) {
+    m.pick(fn() { sf::has_station_mark(settings::text(s(), "emoji"), settings::text(s(), "icon")) }, fn(k, has) {
+      if has {
+        sf::station_mark_node(k, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, 20.0, fn() {
+          sf::theme().p.muted
+        }, stint, loc="src/sfpages/station_comma.pion@stillfail")
+      } else {
+        sf::words_node(k, fn() {
+          match collections::str_iter(name()).next() {
+            Some(ch) => utf16::to_upper(ch.to_string())
+            None => "?"
+          }
+        }, fn() { ui::text_style(size=.Title, weight=.Semibold, color=.Muted, wrap=false) }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+  }
+  h.box(fn(head) {
+    head.padding(.Is((16.0, 0.0, 16.0, 20.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+    head.box(fn(row) {
+      row
+      .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+      .gap(.Is(12.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+      .lies_along(.Is(.Between), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      row.box(fn(left) {
+        left
+        .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .gap(.Is(12.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        if manager {
+          sf::action_box_node(left, fn() { sf::t("android-settings.station.emoji") }, fn(_) {
+            let now = signals::untracked(s)
+            let workspace = signals::untracked(here)
+            if settings::flag(now, "online") {
+              let icon = if settings::flag(now, "osIcon") { "" } else { settings::text(now, "icon") }
+              settings::open_mark_pick(core, settings::text(now, "name"), settings::text(now, "emoji"), icon, sf::t("android-settings.station.emojiWhat"), fn(emoji, icon, done) {
+                (core.call)(
+                  "workspace.renameStation",
+                  settings::obj([("workspace", settings::str(workspace.workspace)), ("station", settings::str(settings::text(now, "id"))), ("emoji", settings::str(emoji)), ("icon", settings::str(icon)), ("account", settings::str(workspace.sub))]),
+                  done,
+                )
+              })
+            } else {
+              settings::mark_offline(core, settings::text(now, "name"))
+            }
+          }, fn(tile_host) { st_comma_icon_tile(tile_host, 40.0, mark_glyph) }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        } else {
+          st_comma_icon_tile(left, 40.0, mark_glyph)
+        }
+        left.box(fn(col) {
+          col
+          .grow(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+          .gap(.Is(2.0), loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+          col.box(fn(line1) {
+            line1
+            .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+            .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+            sf::words_node(line1, name, fn() {
+              ui::text_style(size=.Title, leading=.L6, weight=.Semibold, color=.Fg, wrap=false)
+            }, loc="src/sfpages/station_comma.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+            .cuts(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+            .allow_ellipsis(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+            if manager {
+              sf::icon_action_node(line1, "edit", fn() { sf::t("web-pages.settings.stations.rename") }, fn() {
+                station_rename(core, signals::untracked(here), signals::untracked(s))
+              }, loc="src/sfpages/station_comma.pion@stillfail")
+              |> ignore
+            }
+            st_comma_status_text(
+              line1,
+              fn() {
+                let (st_text, st_busy) = state()
+                if st_text != "" && st_busy && stopped() is Some(_) { "busy" } else { dot() }
+              },
+              fn() {
+                let (st_text, _) = state()
+                if st_text != "" {
+                  st_text
+                } else if online() {
+                  sf::t("web-pages.stations.online")
+                } else {
+                  sf::t("web-pages.stations.offline")
+                }
+              },
+              fn() {
+                let (st_text, st_busy) = state()
+                if st_text != "" && st_busy {
+                  "warning"
+                } else if online() {
+                  "good"
+                } else {
+                  "neutral"
+                }
+              },
+            )
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+          col.show(fn() { facts() != "" }, fn(sub) {
+            sf::words_node(sub, facts, fn() {
+              ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+            }, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      row.box(fn(acts) {
+        acts
+        .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        station_actions_node(acts, core, here, s, whole, stopped, manager, tips)
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    head.show(fn() { warnings().length() > 0 }, fn(ws) {
+      ws.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/station_comma.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      ws.each(fn() { collections::arr_mapi(warnings(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(banner, x) {
+        let is_red = fn() { x.get().1 .1 }
+        banner
+        .padding(.Is((14.0, 10.0, 14.0, 10.0)), loc="src/sfpages/station_comma.pion@stillfail")
+        .radius(.Is(sf::comma_float_corner), loc="src/sfpages/station_comma.pion@stillfail")
+        .ground(.By(fn() { if is_red() { sf::theme().p.red_bg } else { sf::theme().p.amber_bg } }), loc="src/sfpages/station_comma.pion@stillfail")
+        .edge(.By(fn() { (1.0, if is_red() { sf::alpha(sf::theme().p.red, 0.28) } else { sf::alpha(sf::theme().p.warn_ink, 0.28) }) }), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(banner, fn() { x.get().1 .0 }, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=if is_red() { .Danger } else { .WarnInk }, w=ui::Len::Full)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma single metric column inside the Resources hero card: muted label, 24pt tabular hero figure
+/// with baseline unit, full-column 4pt rounded Comma progress bar, and quiet caption. Clicking a
+/// turnable metric (CPU / percentage GPU) toggles idle/busy.
+fn st_comma_dial_col(
+  parent : view::View,
+  dial : () -> Option[sf::Dial],
+  detail : () -> Option[String],
+  press : () -> Unit,
+) -> Unit {
+  let blank : sf::Dial = sf::Dial::{ number: "", unit: "", fill: 0, level: "", label: "", note: "", label_short: "", note_short: "", turns: false }
+  let now = fn() { dial().unwrap_or(blank) }
+  let fill_share = fn() {
+    let f = now().fill
+    let clamped = if f < 0 { 0 } else if f > 100 { 100 } else { f }
+    clamped.to_double() / 100.0
+  }
+  let level_ink = fn() {
+    let t = sf::theme()
+    match now().level {
+      "amber" | "warn" => t.p.warn_ink
+      "red" => t.p.red
+      _ => sf::alpha(t.p.text, if t.dark { 0.78 } else { 0.72 })
+    }
+  }
+  let num_ink = fn() {
+    let t = sf::theme()
+    match now().level {
+      "amber" | "warn" => t.p.warn_ink
+      "red" => t.p.red
+      _ => t.p.text
+    }
+  }
+  let turns = signals::computed(fn(_) { now().turns }, loc="src/sfpages/station_comma.pion@stillfail")
+  parent.box(fn(col) {
+    col
+    .grow(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    col.box(fn(cell) {
+      cell
+      .gap(.Is(6.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .margin(.Is((-6.0, -6.0, -6.0, -6.0)), loc="src/sfpages/station_comma.pion@stillfail")
+      .padding(.Is((6.0, 6.0, 6.0, 6.0)), loc="src/sfpages/station_comma.pion@stillfail")
+      .radius(.Is(6.0), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      sf::hover_ground_node(cell, on=fn() { turns.get() })
+      headless::button(cell, fn() { now().label }, fn(_) { press() }, fn(_, _) { }, disabled=fn() { !turns.get() }, value=fn() { now().number + now().unit }, in_node=true, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      // Label on top for clear metric scanning
+      sf::words_node(cell, fn() { now().label }, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Subtle, wrap=false)
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      // Hero tabular number + baseline unit
+      let num_style = ui::text_style(size=.Display, leading=.L7, weight=.Semibold, tabular=true, wrap=false)
+      cell.box(fn(fig) {
+        fig
+        .words_runs(.By(fn() {
+          let t = sf::theme()
+          [
+            text::span(now().number, color=num_ink()),
+            text::span(now().unit, weight=500, scale=t.t.meta / t.t.display, color=t.p.subtle),
+          ]
+        }), loc="src/sfpages/station_comma.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(num_style) }), loc="src/sfpages/station_comma.pion@stillfail")
+        .words_tabular(.Is(Some(true)), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      // Full-column 4pt rounded Comma progress bar
+      cell.box(fn(track) {
+        track
+        .height(.Is(Some(4.0)), loc="src/sfpages/station_comma.pion@stillfail")
+        .radius(.Is(2.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .clips(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .ground(.By(fn() { sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.14 } else { 0.08 }) }), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        track.box(fn(bar) {
+          bar
+          .height_share(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .width_share(.By(fill_share), loc="src/sfpages/station_comma.pion@stillfail")
+          .radius(.Is(2.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .ground(.By(level_ink), loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      // Quiet caption (total / load) + optional GPU model
+      sf::words_node(cell, fn() {
+        let n = now().note
+        if n == "" { " " } else { n }
+      }, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, wrap=false)
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      cell.show(fn() { detail().unwrap_or("") != "" }, fn(det) {
+        sf::words_node(det, fn() { detail().unwrap_or("") }, fn() {
+          ui::text_style(size=.Caption, leading=.L4, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma Resources hero section: hardware spec (`madeOf`) aligned right in the section header,
+/// followed by a 3-zone bordered card (equal-column metrics grid -> hairline -> network strip ->
+/// hairline -> full-width hoverable `still.fail 占用` footer row).
+fn st_comma_resources_node(
+  b : view::View,
+  core : settings::Core,
+  src : sfbase::Source,
+  here : () -> settings::Here,
+  s : () -> Option[codec::Json],
+  processes : () -> Unit,
+) -> Unit {
+  let address = signals::untracked(fn() { settings::text(s(), "station") })
+  let net = fn() { station_part_read(core, address, station_net_ask(address)).value }
+  let uses = fn() { collections::arr_get(settings::items(station_part_read(core, address, resources_ask(here(), address)).value, "stations"), 0) }
+  let made_of = signals::computed(fn(_) { settings::text(settings::field(s(), "host"), "madeOf") }, loc="src/sfpages/station_comma.pion@stillfail")
+  let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_comma.pion@stillfail")
+  let all_dials = signals::computed(fn(_) {
+    let host = settings::field(s(), "host")
+    station_dials_of(settings::items(host, "meters"), settings::items(host, "gpus"), busy.get())
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  let row_count = fn() {
+    let n = all_dials.get().0.length()
+    if n <= 0 { 0 } else { (n + 2) / 3 }
+  }
+  st_comma_section_node(
+    b,
+    fn() { sf::t("web-pages.stations.page.resources") },
+    trailing=fn() { made_of.get() },
+    note=fn() {
+      if settings::flag(s(), "online") { "" } else { sf::t("web-pages.stations.resourcesSnapshot") }
+    },
+    fn(sec) {
+      st_comma_card_box(sec, fn(card) {
+        // Zone 1: Full-width equal-column metrics grid (3 per row)
+        card.box(fn(grid) {
+          grid
+          .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/station_comma.pion@stillfail")
+          .gap(.Is(18.0), loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+          grid.each(fn() { collections::arr_makei(row_count(), fn(r) { r }) }, fn(r) { r }, fn(row_box, rk) {
+            let start = rk.untracked() * 3
+            row_box
+            .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+            .gap(.Is(20.0), loc="src/sfpages/station_comma.pion@stillfail")
+            .lines_up(.Is(Some(.Start)), loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+            for k in 0..<3 {
+              let idx = start + k
+              row_box.pick(fn() { idx < all_dials.get().0.length() }, fn(slot, present) {
+                slot
+                .grow(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+                .basis(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+                |> ignore
+                if present {
+                  let one = signals::computed(fn(_) { collections::arr_get(all_dials.get().0, idx) }, loc="src/sfpages/station_comma.pion@stillfail")
+                  let det = signals::computed(fn(_) { collections::arr_get(all_dials.get().1, idx) }, loc="src/sfpages/station_comma.pion@stillfail")
+                  st_comma_dial_col(slot, fn() { one.get() }, fn() { det.get() }, fn() { cpu_dial_turn(src) })
+                }
+              }, loc="src/sfpages/station_comma.pion@stillfail")
+            }
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        // Zone 2: Network telemetry strip
+        card.show(fn() { settings::flag(s(), "online") && net() is Some(codec::Json::Object(_)) }, fn(zone) {
+          st_comma_rule(zone)
+          zone.box(fn(pad) {
+            pad.padding(.Is((16.0, 11.0, 16.0, 11.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+            settings::station_net_line_node(pad, net, look=settings::NetLook::Page, egress=fn() { settings::text(settings::field(s(), "host"), "egressText") }, loc="src/sfpages/station_comma.pion@stillfail")
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        // Zone 3: Interactive `still.fail 占用` footer row
+        card.show(fn() { uses() is Some(_) }, fn(zone) {
+          st_comma_rule(zone)
+          zone.box(fn(foot) {
+            foot.padding(.Is((16.0, 11.0, 16.0, 11.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+            sf::hover_ground_node(foot)
+            station_uses_node(foot, uses, processes)
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        card.show(fn() { uses() is Option::None && settings::items(settings::field(s(), "overview"), "processes").length() > 0 }, fn(zone) {
+          st_comma_rule(zone)
+          zone.box(fn(pad) {
+            pad.padding(.Is((16.0, 11.0, 16.0, 11.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+            sf::words_node(pad, fn() { settings::text(settings::field(s(), "overview"), "processesText") }, fn() { st_memory }, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      })
+    },
+  )
+}
+
+///|
+/// Comma list row inside a `st_comma_card_box`: 16pt horizontal inset, 12pt vertical padding,
+/// optional 32x32 bordered icon tile, 14pt Medium title + optional inline pill, 12pt subtle subtitle,
+/// optional quiet trailing value/custom tail, and 14pt chevron when interactive.
+fn st_comma_row_node(
+  parent : view::View,
+  title : () -> String,
+  press : () -> Unit,
+  note? : () -> String,
+  value? : () -> String,
+  goes? : Bool,
+  chevron? : Bool,
+  lacks? : Bool,
+  lead? : Option[(view::View) -> Unit],
+  title_after? : Option[(view::View) -> Unit],
+  tail? : Option[(view::View) -> Unit],
+  folds? : Option[() -> Bool],
+) -> Unit {
+  let note = match note { Some(v) => v, None => fn() { "" } }
+  let value = match value { Some(v) => v, None => fn() { "" } }
+  let goes = match goes { Some(v) => v, None => true }
+  let chevron = match chevron { Some(v) => v, None => goes }
+  let lacks = match lacks { Some(v) => v, None => false }
+  let lead = match lead { Some(v) => v, None => Option::None }
+  let title_after = match title_after { Some(v) => v, None => Option::None }
+  let tail = match tail { Some(v) => v, None => Option::None }
+  let folds = match folds { Some(v) => v, None => Option::None }
+  parent.box(fn(row) {
+    row
+    .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+    .padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    .gap(.Is(12.0), loc="src/sfpages/station_comma.pion@stillfail")
+    .min_height(.Is(Some(56.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    if goes {
+      sf::hover_ground_node(row)
+      sf::presses_node(row, press)
+      row.says(.By(fn() {
+        Some(view::said(view::Role::Link, label=title(), expanded?=collections::opt_map(folds, fn(f) { f() })))
+      }), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+    }
+    match lead {
+      Some(make_icon) => st_comma_icon_tile(row, 32.0, make_icon)
+      Option::None => ()
+    }
+    row.box(fn(mid) {
+      mid
+      .grow(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+      .gap(.Is(2.0), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      mid.box(fn(tline) {
+        tline
+        .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(tline, title, fn() {
+          ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=if lacks { .WarnInk } else { .Fg })
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        match title_after {
+          Some(after) => after(tline)
+          Option::None => ()
+        }
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      mid.show(fn() { note() != "" }, fn(n) {
+        sf::words_node(n, note, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    row.show(fn() { value() != "" }, fn(vr) {
+      vr.shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      sf::words_node(vr, value, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, wrap=false)
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    match tail {
+      Some(make_tail) =>
+      row.box(fn(t) {
+        t
+        .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        make_tail(t)
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      Option::None => ()
+    }
+    match folds {
+      Some(open) =>
+      row.box(fn(ch) {
+        ch.shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+        sf::icon_node(ch, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), name_now=fn() { if open() { "chevron-up" } else { "chevron-down" } }, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      Option::None =>
+      if chevron {
+        sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/station_comma.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }
+    }
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma unified `屏幕、浏览器与终端` section: one seamless 16pt bordered card with crisp hairlines
+/// between rows and 32x32 bordered icon tiles (never split across `card_piece_node` seams).
+fn st_comma_screens_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
+  let address = settings::text(signals::untracked(s), "station")
+  let v = fn() { all_screens_v(core, address) }
+  let rows = fn() { all_screens_rows(core, address, s()) }
+  let screen_of = fn(id : String) -> () -> Option[codec::Json] {
+    let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+    fn() {
+      match collections::arr_iter(settings::items(v(), "screens")).find_first(fn(sc) { settings::text(Some(sc), "id") == id }) {
+        Some(sc) => {
+          last.v = Some(sc)
+          Some(sc)
+        }
+        None => last.v
+      }
+    }
+  }
+  st_comma_section_node(
+    b,
+    fn() { all_screens_title(core, s()) },
+    count=fn() { all_screens_count(core, address, s) },
+    fn(sec) {
+      st_comma_card_box(sec, fn(card) {
+        card.each(rows, fn(k) { k }, fn(slot, k) {
+          let key = k.untracked()
+          slot.show(fn() {
+            match collections::arr_search(rows(), key) {
+              Option::Some(i) => i > 0
+              Option::None => false
+            }
+          }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+          match key {
+            rk if rk.starts_with("screen/") => {
+              let id = utf16::exact_view(rk, start=7)
+              let sv = screen_of(id)
+              let lacks = fn() {
+                let access = settings::field(sv(), "access")
+                access is Some(.Object(_)) && (!settings::flag(access, "capture") || !settings::flag(access, "control"))
+              }
+              slot.pick(fn() { (sfbase::own_screen(address, id), lacks()) }, fn(p, pair) {
+                let (own, is_lacks) = pair
+                st_comma_row_node(
+                  p,
+                  fn() { settings::text(sv(), "title") },
+                  fn() {
+                    if !own {
+                      let sr = signals::untracked(fn() { all_screens_read(core, address) })
+                      if sr.is_confirmed_known() &&
+                      collections::arr_iter(settings::items(sr.value, "screens")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") }) {
+                        sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: address, screen: id, title: settings::text(signals::untracked(sv), "title"), until_gone: false }))
+                      }
+                    }
+                  },
+                  note=fn() { if own { sf::t("android-misc.screen.here") } else { settings::text(sv(), "line") } },
+                  goes=!own,
+                  lacks=!own && is_lacks,
+                  lead=Some(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }),
+                )
+              }, loc="src/sfpages/station_comma.pion@stillfail")
+              screen_views_node(slot, core, here, address, sv)
+            }
+            rk if rk.starts_with("tab/") => {
+              let id = utf16::exact_view(rk, start=4)
+              let sv = screen_of(id)
+              slot.pick(fn() { settings::flag(sv(), "closable") }, fn(p, close_on) {
+                st_comma_row_node(
+                  p,
+                  fn() { settings::text(sv(), "title") },
+                  fn() {
+                    let sr = signals::untracked(fn() { all_screens_read(core, address) })
+                    if sr.is_confirmed_known() &&
+                    collections::arr_iter(settings::items(sr.value, "screens")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") }) {
+                      sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: address, screen: id, title: settings::text(signals::untracked(sv), "title"), until_gone: true }))
+                    }
+                  },
+                  note=fn() { settings::text(sv(), "line") },
+                  lead=Some(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }),
+                  tail=if close_on {
+                    Some(fn(e) {
+                      let on = [("station", address), ("screen", id)]
+                      let what = sf::t("web-pages.screen.closeTabWhat")
+                      sf::button_node(e, fn() { sf::t("web-pages.screen.closeTab") }, fn() {
+                        let sr = signals::untracked(fn() { all_screens_read(core, address) })
+                        if sr.is_confirmed_known() &&
+                        collections::arr_iter(settings::items(sr.value, "screens")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") && settings::flag(Some(x), "closable") }) {
+                          settings::act(core, what, "screen.close", settings::obj([("station", settings::str(address)), ("screen", settings::str(id))]))
+                        }
+                      }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["screen.close"], on) }, disabled=fn() { !all_screens_confirmed(core, address) }, loc="src/sfpages/station_comma.pion@stillfail")
+                      |> ignore
+                    })
+                  } else {
+                    Option::None
+                  },
+                )
+              }, loc="src/sfpages/station_comma.pion@stillfail")
+              screen_views_node(slot, core, here, address, sv)
+            }
+            "browser" => {
+              let user_tabs = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { is_user_screen(Some(sc)) }) }
+              st_comma_row_node(
+                slot,
+                fn() { sf::t("web-pages.screen.openBrowserRow") },
+                fn() {
+                  if signals::untracked(fn() { all_screens_confirmed(core, address) }) {
+                    settings::open_station_browser(core, address)
+                  }
+                },
+                note=fn() { browser_tabs_note(user_tabs().length()) },
+                lead=Some(fn(l) { st_mark_node(l, fn() { "web" }) }),
+              )
+            }
+            "terminals" => st_comma_terminal_rows_node(slot, core, address, s)
+            "note" =>
+            st_comma_row_node(
+              slot,
+              fn() { settings::text(v(), "note") },
+              fn() { },
+              goes=false,
+              lead=Some(fn(l) { st_mark_node(l, fn() { "monitor" }) }),
+            )
+            _ => ()
+          }
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      })
+    },
+  )
+}
+
+///|
+/// Comma terminal rows inside `st_comma_screens_node`: hairline-separated rows with 32x32 terminal tiles.
+fn st_comma_terminal_rows_node(g : view::View, core : settings::Core, address : String, s : () -> Option[codec::Json]) -> Unit {
+  guard (core.terminals_on)() else { return }
+  let tr = fn() { (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get() }
+  let v = fn() { tr().value }
+  let shown = fn() { terminals_offered(core, s()) && settings::flag(s(), "online") && terminals_shown(s(), v()) }
+  let terminals = fn() { if shown() { settings::items(v(), "terminals") } else { [] } }
+  g.each(terminals, fn(t) { settings::text(Some(t), "id") }, fn(row, t) {
+    let tv = fn() { Some(t.get()) }
+    let id = settings::text(signals::untracked(tv), "id")
+    row.show(fn() {
+      let ts = terminals()
+      let mut idx = 0
+      for i, item in ts {
+        if settings::text(Some(item), "id") == id {
+          idx = i
+          break
+        }
+      }
+      idx > 0
+    }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+    st_comma_row_node(
+      row,
+      fn() { terminal_title(tv()) },
+      fn() {
+        let cur = signals::untracked(tr)
+        if cur.is_confirmed_known() &&
+        collections::arr_iter(settings::items(cur.value, "terminals")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "ended") }) {
+          sfbase::open_page(.Terminal(sfbase::TerminalAt::{ station: address, terminal: id, watch: !settings::flag(cur.value, "open"), cwd: settings::text(signals::untracked(tv), "cwd") }))
+        }
+      },
+      note=fn() { terminal_note(tv()) },
+      goes=!settings::flag(signals::untracked(tv), "ended"),
+      lead=Some(fn(l) { st_mark_node(l, fn() { "terminal" }) }),
+    )
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  g.show(fn() { shown() && settings::flag(v(), "open") }, fn(n) {
+    n.show(fn() { terminals().length() > 0 }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+    st_comma_row_node(
+      n,
+      fn() { sf::t("web-pages.terminal.openRow") },
+      fn() {
+        let cur = signals::untracked(tr)
+        if cur.is_confirmed_known() && settings::flag(cur.value, "open") {
+          sfbase::open_page(.Terminal(sfbase::TerminalAt::{ station: address, terminal: "new", watch: false, cwd: "" }))
+        }
+      },
+      lead=Some(fn(l) { st_mark_node(l, fn() { "terminal" }) }),
+    )
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+}
+
+///|
+/// Comma `文件` section: quiet header with `打开文件` action, bordered card with 32x32 folder tiles and hairlines.
+fn st_comma_drive_node(b : view::View, s : () -> Option[codec::Json]) -> Unit {
+  let address = settings::text(signals::untracked(s), "station")
+  let drive = fn() { settings::field(settings::field(s(), "overview"), "drive") }
+  let roots = fn() { settings::items(drive(), "roots") }
+  let open = fn(root : Option[String]) { sfbase::open_page(.Drive(sfbase::DriveAt::{ station: address, root: root, path: "" })) }
+  b.pick(fn() { settings::flag(drive(), "anywhere") }, fn(p, anywhere) {
+    if anywhere {
+      st_comma_section_node(p, fn() { sf::t("web-pages.drive.title") }, fn(sec) {
+        st_comma_card_box(sec, fn(card) {
+          st_comma_row_node(
+            card,
+            fn() { sf::t("web-pages.stations.page.openFiles") },
+            fn() { open(Option::None) },
+            lead=Some(fn(l) { st_mark_node(l, fn() { "folder" }) }),
+          )
+        })
+      })
+    } else {
+      st_comma_section_node(
+        p,
+        fn() { sf::t("web-pages.drive.title") },
+        count=fn() { roots().length() },
+        ends=(fn() { true }, fn(e) {
+          sf::action_node(e, fn() { sf::t("web-pages.stations.page.openFiles") }, fn() { open(Option::None) }, icon="folder", loc="src/sfpages/station_comma.pion@stillfail")
+        }),
+        fn(sec) {
+          st_comma_card_box(sec, fn(card) {
+            card.show(fn() { roots().length() == 0 }, fn(n) {
+              st_comma_row_node(n, fn() { sf::t("web-pages.drive.noneYet") }, fn() { }, goes=false)
+            }, loc="src/sfpages/station_comma.pion@stillfail")
+            card.each(fn() { collections::arr_mapi(roots(), fn(i, r) { (i, r) }) }, fn(x) { settings::text(Some(x.1), "path") }, fn(row, x) {
+              let rv = fn() { Some(x.get().1) }
+              row.show(fn() { x.get().0 > 0 }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+              st_comma_row_node(
+                row,
+                fn() { settings::text(rv(), "name") },
+                fn() { open(Some(settings::text(signals::untracked(rv), "path"))) },
+                note=fn() { settings::text(rv(), "path") },
+                lead=Some(fn(l) { st_mark_node(l, fn() { "folder" }) }),
+              )
+            }, loc="src/sfpages/station_comma.pion@stillfail")
+          })
+        },
+      )
+    }
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+}
+
+///|
+/// Comma `Workspace` section: uniform 32x32 icon tiles (custom emoji/icon or neutral `"boxes"` icon,
+/// never a bare initial letter), inline `当前` badge, clean Owner subtitle, trailing membership role,
+/// hairlines between rows, and explanatory note below the card.
+fn st_comma_workspaces_node(b : view::View, core : settings::Core, address : String, station_name : () -> String) -> Unit {
+  let m = fn() { station_part_read(core, address, station_memberships_ask(address)).value }
+  let ws = fn() { settings::items(m(), "workspaces") }
+  let unavail = fn() { settings::text(m(), "unavailable") }
+  b.show(fn() { settings::flag(m(), "manages") && (unavail() != "" || ws().length() >= 1) }, fn(p) {
+    p.pick(fn() { unavail() != "" }, fn(q, is_unavail) {
+      if is_unavail {
+        st_comma_section_node(q, fn() { sf::t("android-settings.workspace.title") }, fn(sec) {
+          st_comma_card_box(sec, fn(card) {
+            st_comma_row_node(card, unavail, fn() { }, goes=false)
+          })
+        })
+        return
+      }
+      let has_tasks = fn() { collections::arr_iter(ws()).any(fn(w) { settings::text(Some(w), "mode") == "tasks" }) }
+      st_comma_section_node(
+        q,
+        fn() { sf::t("android-settings.workspace.title") },
+        count=fn() { ws().length() },
+        note=fn() {
+          if ws().length() <= 1 {
+            sf::t("web-pages.stations.workspacesLeadSingle")
+          } else if has_tasks() {
+            sf::t("web-pages.stations.workspacesLeadMixed")
+          } else {
+            sf::t("web-pages.stations.workspacesLead")
+          }
+        },
+        fn(sec) {
+          st_comma_card_box(sec, fn(card) {
+            card.each(fn() { collections::arr_mapi(ws(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
+              let wv = fn() { Some(x.get().1) }
+              row.show(fn() { x.get().0 > 0 }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+              let owner_note = fn() {
+                let parts : Array[String] = []
+                let owners = settings::text(wv(), "ownersText")
+                if owners != "" {
+                  parts.push(sf::t("web-pages.stations.workspaceOwner", args=[("owner", owners)]))
+                }
+                let ws_st_name = settings::text(wv(), "stationName")
+                let cur_name = station_name()
+                if ws_st_name != "" && cur_name != "" && ws_st_name != cur_name {
+                  parts.push(sf::t("web-pages.stations.workspaceStationName", args=[("name", ws_st_name)]))
+                }
+                settings::join(parts, " · ")
+              }
+              st_comma_row_node(
+                row,
+                fn() { settings::text(wv(), "name") },
+                fn() { },
+                note=owner_note,
+                value=fn() { settings::text(wv(), "line") },
+                goes=false,
+                lead=Some(fn(l) {
+                  l.pick(fn() { sf::has_station_mark(settings::text(wv(), "emoji"), settings::text(wv(), "icon")) }, fn(k, marked) {
+                    if marked {
+                      sf::station_mark_node(k, fn() { settings::text(wv(), "emoji") }, fn() { settings::text(wv(), "icon") }, 16.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/station_comma.pion@stillfail")
+                    } else {
+                      sf::icon_node(k, "boxes", 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+                    }
+                  }, loc="src/sfpages/station_comma.pion@stillfail")
+                }),
+                title_after=Some(fn(ta) {
+                  ta.show(fn() { settings::flag(wv(), "here") && ws().length() >= 2 }, fn(pill) {
+                    pill
+                    .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfpages/station_comma.pion@stillfail")
+                    .radius(.Is(4.0), loc="src/sfpages/station_comma.pion@stillfail")
+                    .ground(.By(st_comma_tile_bg), loc="src/sfpages/station_comma.pion@stillfail")
+                    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/station_comma.pion@stillfail")
+                    .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+                    |> ignore
+                    sf::words_node(pill, fn() { sf::t("web-pages.stations.workspaceCurrent") }, fn() {
+                      ui::text_style(size=.Caption, leading=.L4, weight=.Medium, color=.Subtle, wrap=false)
+                    }, loc="src/sfpages/station_comma.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfpages/station_comma.pion@stillfail")
+                }),
+              )
+            }, loc="src/sfpages/station_comma.pion@stillfail")
+          })
+        },
+      )
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+}
+
+///|
+/// Quiet bordered inline pill tag (e.g. `当前`, `测试版`, `已停用`) matching Comma's muted badge tokens.
+fn st_comma_pill_tag(parent : view::View, label : () -> String) -> Unit {
+  parent.box(fn(pill) {
+    pill
+    .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    .radius(.Is(4.0), loc="src/sfpages/station_comma.pion@stillfail")
+    .ground(.By(st_comma_tile_bg), loc="src/sfpages/station_comma.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/station_comma.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    sf::words_node(pill, label, fn() {
+      ui::text_style(size=.Caption, leading=.L4, weight=.Medium, color=.Subtle, wrap=false)
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Compact inline switch control inside Station's single-row recessed option strip (`测试版`, `自动更新`):
+/// quiet 13pt muted label tightly paired (8pt gap) with its toggle switch and hover tooltip.
+fn st_comma_sw_inline_switch(
+  parent : view::View,
+  tips : sf::TipLayer,
+  label : () -> String,
+  a11y_label : () -> String,
+  on : () -> Bool,
+  turn : (Bool) -> Unit,
+  busy : () -> Bool,
+  disabled : () -> Bool,
+  tip : () -> String,
+) -> Unit {
+  parent.box(fn(item) {
+    item
+    .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+    .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    item.box(fn(lbl) {
+      lbl.points(.Is(true)) |> ignore
+      sf::words_node(lbl, label, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Muted, wrap=false)
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      sf::tip_node(tips, lbl, tip) |> ignore
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    item.show(busy, fn(sp) { sf::spinner_node(sp, size=sf::spinner_inline, loc="src/sfpages/station_comma.pion@stillfail") |> ignore }, loc="src/sfpages/station_comma.pion@stillfail")
+    sf::switch_node(item, on, turn, a11y_label, disabled=fn() { busy() || disabled() }, loc="src/sfpages/station_comma.pion@stillfail")
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Subtle 1x14pt vertical hairline separator between inline controls in Station's option strip.
+fn st_comma_inline_vrule(parent : view::View) -> Unit {
+  parent.box(fn(sep) {
+    sep
+    .width(.Is(Some(1.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    .height(.Is(Some(14.0)), loc="src/sfpages/station_comma.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/station_comma.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma + Orca software row inside `st_comma_software_node`:
+/// - Primary row: 32x32 bordered icon tile, 14pt Medium title (+ optional muted pill), tabular 12pt
+///   version & update subtitle on the left; right-aligned action button (`更新`/`安装`/`重试`),
+///   compact 4pt progress bar while updating, or `···` runtime overflow menu on the right.
+/// - Station child controls (`测试版`, `自动更新`, `退回旧版本`): indented to 60pt with 60pt-inset
+///   hairlines and right-aligned switches flush with the card's right edge.
+fn st_comma_software_row_node(
+  parent : view::View,
+  core : settings::Core,
+  station : String,
+  v : () -> Option[codec::Json],
+  manager : Bool,
+  busy : () -> Bool,
+  beta : () -> Bool,
+  online : () -> Bool,
+  tips : sf::TipLayer,
+  supports_disable : () -> Bool,
+  disabled : () -> Bool,
+) -> Unit {
+  let id = settings::text(signals::untracked(v), "id")
+  let own = id == "station"
+  let has_beta_sw = fn() { own && beta() && settings::has(v(), "channel") }
+  let has_auto_sw = fn() { own && settings::has(v(), "auto") && !settings::flag(v(), "overridden") }
+  let has_earlier = fn() { own && software_earlier(v()).length() > 0 }
+  let switches = fn() { online() && own && manager && (has_beta_sw() || has_auto_sw() || has_earlier()) }
+  let runtime_switch = fn() { online() && !own && manager && supports_disable() && (settings::flag(v(), "installed") || disabled()) }
+  let removable = fn() { online() && !own && manager && settings::flag(v(), "installed") && settings::flag(v(), "uninstallable") }
+  let switching = fn() {
+    settings::is_doing(core, ["runtime.setEnabled"], [("station", station), ("runtime", id)]) ||
+    settings::is_doing(core, ["software.uninstall"], [("station", station), ("id", id)])
+  }
+  let call = fn(name : String, params : Array[(String, codec::Json)]) { software_call(core, station, name, params) }
+  let set_enabled = fn(now : Bool) {
+    call("runtime.setEnabled", [("runtime", settings::str(id)), ("enabled", if now { codec::Json::True } else { codec::Json::False })])
+  }
+  // Primary software row (tightens bottom padding when Station's inline option strip follows directly underneath)
+  parent.box(fn(row) {
+    row
+    .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+    .padding(.By(fn() { (16.0, 14.0, 16.0, if switches() { 10.0 } else { 14.0 }) }), loc="src/sfpages/station_comma.pion@stillfail")
+    .gap(.Is(12.0), loc="src/sfpages/station_comma.pion@stillfail")
+    .min_height(.By(fn() { if switches() { Some(56.0) } else { Some(60.0) } }), loc="src/sfpages/station_comma.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    // 32x32 bordered icon tile matching every other Comma list row
+    st_comma_icon_tile(row, 32.0, fn(tile) {
+      if own {
+        tile.pick(fn() { sf::theme().dark }, fn(k, dark) {
+          sf::drawable_node(k, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, 18.0, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      } else {
+        sf::maker_mark_node(tile, "", id, 18.0, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      }
+    })
+    // Left identity column: Title (+ quiet tag) + tabular version/status subtitle + optional status notes
+    row.box(fn(mid) {
+      mid
+      .grow(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/station_comma.pion@stillfail")
+      .gap(.Is(2.0), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      mid.box(fn(tline) {
+        tline
+        .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(tline, fn() { settings::text(v(), "name") }, fn() {
+          ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        tline.show(fn() { settings::text(v(), "channel") == "beta" && !switches() }, fn(tg) {
+          st_comma_pill_tag(tg, fn() { sf::t("web-main.versions.beta") })
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        tline.show(fn() { !own && disabled() }, fn(tg) {
+          st_comma_pill_tag(tg, fn() { sf::t("web-main.versions.disabled") })
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      // Line 2: tabular version + inline update/failure status (with tooltip on hover when provided)
+      let meta_style = ui::text_style(size=.Meta, leading=.L5, weight=.Normal, tabular=true)
+      mid.box(fn(sub) {
+        sub.points(.Is(true)) |> ignore
+        sub
+        .words_runs(.By(fn() {
+          let p = sf::theme().p
+          let base = settings::text(v(), "shownText")
+          let end = software_end(v())
+          let runs : Array[text::Run] = []
+          if base != "" {
+            runs.push(text::span(base, color=p.subtle))
+          }
+          match end {
+            "newer" => {
+              let latest = settings::text(v(), "latest")
+              if latest != "" {
+                if base != "" {
+                  runs.push(text::span(" · ", color=p.subtle))
+                }
+                runs.push(text::span(sf::t("web-main.versions.newerIs", args=[("version", latest)]), weight=500, color=p.accent_text))
+              }
+            }
+            "downgrade" => {
+              let latest = settings::text(v(), "latest")
+              if latest != "" {
+                if base != "" {
+                  runs.push(text::span(" · ", color=p.subtle))
+                }
+                runs.push(text::span(latest, color=p.subtle))
+              }
+            }
+            "failed" => {
+              let ft = settings::text(v(), "failedText")
+              if ft != "" {
+                if base != "" {
+                  runs.push(text::span(" · ", color=p.subtle))
+                }
+                runs.push(text::span(ft, weight=500, color=p.red))
+              }
+            }
+            _ => ()
+          }
+          runs
+        }), loc="src/sfpages/station_comma.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(meta_style) }), loc="src/sfpages/station_comma.pion@stillfail")
+        .words_tabular(.Is(Some(true)), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        if settings::text(signals::untracked(v), "tipText") != "" {
+          sf::tip_node(tips, sub, fn() { settings::text(v(), "tipText") }) |> ignore
+        }
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      // Optional status notes (updating progress text, done text, override notes, failure reason)
+      mid.show(fn() { software_said(v()) != "" }, fn(w) {
+        sf::words_node(w, fn() { software_said(v()) }, fn() {
+          ui::text_style(size=.Meta, leading=.L5, color=.Subtle, w=ui::Len::Full)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      mid.show(fn() { settings::text(v(), "note") != "" }, fn(w) {
+        sf::words_node(w, fn() { settings::text(v(), "note") }, fn() {
+          ui::text_style(size=.Meta, leading=.L5, color=.Subtle, w=ui::Len::Full)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      if own {
+        mid.show(fn() { settings::text(v(), "autoAfter") != "" }, fn(w) {
+          sf::words_node(w, fn() { sf::t("web-main.versions.autoAfter", args=[("version", settings::text(v(), "autoAfter"))]) }, fn() {
+            ui::text_style(size=.Meta, leading=.L5, color=.Subtle, w=ui::Len::Full)
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        mid.show(fn() { settings::text(v(), "overrideNote") != "" }, fn(w) {
+          sf::words_node(w, fn() { settings::text(v(), "overrideNote") }, fn() {
+            ui::text_style(size=.Meta, leading=.L5, color=.Subtle, w=ui::Len::Full)
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        mid.show(fn() { software_override_auto_note(v()) != "" }, fn(w) {
+          sf::words_node(w, fn() { software_override_auto_note(v()) }, fn() {
+            ui::text_style(size=.Meta, leading=.L5, color=.Subtle, w=ui::Len::Full)
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      }
+      mid.show(fn() { settings::text(v(), "state") == "failed" && settings::text(v(), "message") != "" }, fn(w) {
+        sf::words_node(w, fn() { settings::text(v(), "message") }, fn() {
+          ui::text_style(size=.Meta, leading=.L5, color=.Danger, w=ui::Len::Full)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+    // Right action slot: Primary `更新`, bordered `安装`/`重试`/`恢复`, updating progress bar, and runtime `···`
+    row.box(fn(end) {
+      end
+      .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      end.pick(fn() { (software_end(v()), manager && online()) }, fn(act, st) {
+        let (kind, can_act) = st
+        let can_update = fn() { can_act && settings::flag(signals::untracked(v), "updatable") }
+        let can_repair = fn() { can_act && settings::flag(signals::untracked(v), "repairable") }
+        match kind {
+          "updating" =>
+          act.show(fn() { settings::field(v(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
+            bar
+            .width(.Is(Some(72.0)), loc="src/sfpages/station_comma.pion@stillfail")
+            .height(.Is(Some(4.0)), loc="src/sfpages/station_comma.pion@stillfail")
+            .radius(.Is(2.0), loc="src/sfpages/station_comma.pion@stillfail")
+            .clips(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+            .ground(.By(fn() { sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.14 } else { 0.08 }) }), loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+            bar.box(fn(fill) {
+              fill
+              .height_share(.Is(1.0), loc="src/sfpages/station_comma.pion@stillfail")
+              .width_share(.By(fn() { sf::dclamp(settings::number(v(), "percent") / 100.0, 0.0, 1.0) }), loc="src/sfpages/station_comma.pion@stillfail")
+              .radius(.Is(2.0), loc="src/sfpages/station_comma.pion@stillfail")
+              .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfpages/station_comma.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          "newer" =>
+          if can_update() {
+            sf::button_node(act, fn() { sf::t("web-main.versions.update") }, fn() {
+              call("software.update", [("id", settings::str(id))])
+            }, tone=.Primary, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }
+          "install" =>
+          if can_update() {
+            sf::button_node(act, fn() { sf::t("web-main.versions.install") }, fn() {
+              call("software.update", [("id", settings::str(id))])
+            }, tone=.Plain, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }
+          "failed" =>
+          if can_repair() {
+            sf::button_node(act, fn() { sf::t("common.retry") }, fn() {
+              call("software.update", [("id", settings::str(id)), ("repair", codec::Json::True)])
+            }, tone=.Plain, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          } else if can_update() {
+            sf::button_node(act, fn() { sf::t("common.retry") }, fn() {
+              call("software.update", [("id", settings::str(id))])
+            }, tone=.Plain, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }
+          "restore" =>
+          if can_update() {
+            sf::button_node(act, fn() { sf::t("web-main.versions.restoreOfficial") }, fn() {
+              software_restore_ask(signals::untracked(v), call)
+            }, tone=.Plain, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }
+          "repair" =>
+          if can_repair() {
+            sf::button_node(act, fn() { sf::t("web-main.versions.repairNpm") }, fn() {
+              call("software.update", [("id", settings::str(id)), ("repair", codec::Json::True)])
+            }, tone=.Plain, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }
+          "downgrade" =>
+          if can_update() {
+            sf::button_node(act, fn() { sf::t("web-main.versions.backToStable") }, fn() {
+              call("software.update", [("id", settings::str(id))])
+            }, tone=.Plain, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+            |> ignore
+          }
+          _ => ()
+        }
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      end.show(fn() { runtime_switch() || removable() }, fn(m) {
+        m.row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/station_comma.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+        m.show(switching, fn(sp) { sf::spinner_node(sp, size=sf::spinner_inline, loc="src/sfpages/station_comma.pion@stillfail") |> ignore }, loc="src/sfpages/station_comma.pion@stillfail")
+        sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, disabled=fn() { busy() || switching() }, fn(at) {
+          let name = settings::text(signals::untracked(v), "name")
+          let switch_item = if !signals::untracked(runtime_switch) {
+            None
+          } else if signals::untracked(disabled) {
+            Some(sf::menu_item_of(sf::t("web-main.versions.runtimeEnable"), fn() { set_enabled(true) }))
+          } else {
+            Some(
+              sf::menu_item_of(sf::t("web-main.versions.runtimeDisable"), danger=true, fn() {
+                settings::confirm(sf::t("web-main.versions.runtimeDisableAsk"), sf::t("web-main.versions.runtimeDisableNote"), sf::t("web-main.versions.runtimeDisable"), fn() { set_enabled(false) }, facts=[(sf::t("common.confirmFact.runtime"), name)])
+              }),
+            )
+          }
+          let uninstall_item = if signals::untracked(removable) {
+            Some(
+              sf::menu_item_of(sf::t("web-main.versions.runtimeUninstall"), danger=true, fn() {
+                settings::confirm(sf::t("web-main.versions.runtimeUninstallAsk"), sf::t("web-main.versions.runtimeUninstallNote"), sf::t("web-main.versions.runtimeUninstall"), fn() { call("software.uninstall", [("id", settings::str(id))]) }, danger=true, facts=[(sf::t("common.confirmFact.runtime"), name)])
+              }),
+            )
+          } else {
+            None
+          }
+          sf::menu([switch_item, uninstall_item], from=.Node(at), along=.End)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> sf::menu_drag_button(count=fn() { 2 }, can=fn() { !busy() && !switching() })
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+  |> ignore
+  // Compact inline option strip directly inside Station's row block (`测试版`, `自动更新`, optional `退回旧版本`)
+  parent.show(switches, fn(sub) {
+    sub.box(fn(band) {
+      band
+      .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+      .padding(.Is((60.0, 0.0, 16.0, 14.0)), loc="src/sfpages/station_comma.pion@stillfail")
+      .gap(.Is(16.0), loc="src/sfpages/station_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+      .lies_along(.Is(.Between), loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      band.box(fn(left) {
+        left
+        .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+        .gap(.Is(16.0), loc="src/sfpages/station_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+        left.show(has_beta_sw, fn(r) {
+          st_comma_sw_inline_switch(
+            r,
+            tips,
+            fn() { sf::t("web-main.versions.beta") },
+            fn() { sf::t("web-main.versions.betaStation") },
+            fn() { settings::text(v(), "channel") == "beta" },
+            fn(now) { call("software.channel", [("channel", settings::str(if now { "beta" } else { "stable" }))]) },
+            fn() { settings::is_doing(core, ["software.channel"], [("station", station)]) },
+            busy,
+            fn() { sf::t("web-main.versions.betaNote") },
+          )
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        left.show(fn() { has_beta_sw() && has_auto_sw() }, st_comma_inline_vrule, loc="src/sfpages/station_comma.pion@stillfail")
+        left.show(has_auto_sw, fn(r) {
+          st_comma_sw_inline_switch(
+            r,
+            tips,
+            fn() { sf::t("web-main.versions.auto") },
+            fn() { sf::t("web-main.versions.auto") },
+            fn() { settings::flag(v(), "auto") },
+            fn(now) { call("software.auto", [("on", if now { codec::Json::True } else { codec::Json::False })]) },
+            fn() { settings::is_doing(core, ["software.auto"], [("station", station)]) },
+            busy,
+            fn() { sf::t(if settings::flag(v(), "idleOnly") { "web-main.versions.autoIdleTip" } else { "web-main.versions.autoTip" }) },
+          )
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      |> ignore
+      band.show(has_earlier, fn(r) {
+        sf::link_opens_node(r, fn() { sf::t("web-main.versions.back") }, chevron=true, ink=fn() { sf::theme().p.subtle }, on=fn() { !busy() }, fn(b) {
+          let now = signals::untracked(v)
+          sf::menu(collections::arr_map(software_earlier(now), fn(version) {
+            Some(sf::menu_item_of(version, further=true, fn() { software_back_ask(now, version, call) }))
+          }), from=.Node(b), title=sf::t("web-main.versions.backTo"))
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_comma.pion@stillfail")
+}
+
+///|
+/// Comma + Orca `软件与更新` section: compact `检查更新` action in the section header,
+/// uniform 32x32 icon-tiled software rows with right-aligned action controls, indented Station
+/// channel/auto-update child rows, and last-checked timestamp cleanly below the card.
+fn st_comma_software_node(
+  b : view::View,
+  core : settings::Core,
+  s : () -> Option[codec::Json],
+  manager : Bool,
+  online : () -> Bool,
+  tips : sf::TipLayer,
+) -> Unit {
+  let station = settings::text(signals::untracked(s), "station")
+  let updates = fn() { settings::items(settings::field(s(), "overview"), "updates") }
+  let disabled_runtimes = fn() { settings::field(settings::field(s(), "overview"), "disabledRuntimes") }
+  let supports_disable = fn() { disabled_runtimes() is Some(codec::Json::Array(_)) }
+  let is_disabled = fn(id : String) {
+    match disabled_runtimes() {
+      Some(codec::Json::Array(xs)) =>
+      collections::arr_iter(xs).any(fn(x) {
+        match x {
+          codec::Json::String(v) => v == id
+          _ => false
+        }
+      })
+      _ => false
+    }
+  }
+  let beta = fn() { settings::flag(s(), "betaOffered") }
+  let batch = fn() { settings::is_doing(core, ["software.updateAll"], [("station", station)]) }
+  let checked = fn() {
+    match settings::field(collections::arr_get(updates(), 0), "checkedAt") {
+      Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    }
+  }
+  let checking = fn() { settings::is_doing(core, ["software.check"], [("station", station)]) }
+  let checked_label = fn() {
+    if updates().length() == 0 {
+      ""
+    } else {
+      match checked() {
+        Option::None => sf::t("web-main.versions.checkingVersions")
+        Some(n) => sf::t("web-main.versions.lastChecked", args=[("time", settings::short_date_time(n))])
+      }
+    }
+  }
+  let can_check = fn() { updates().length() > 0 && online() && checked() is Some(_) }
+  st_comma_section_node(
+    b,
+    fn() { sf::t("web-pages.stations.software") },
+    ends=(fn() { updates().length() > 0 }, fn(e) {
+      e.show(fn() { checked_label() != "" }, fn(ts) {
+        ts.padding(.By(fn() { (0.0, 0.0, if can_check() { 4.0 } else { 10.0 }, 0.0) }), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+        sf::words_node(ts, checked_label, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, tabular=true, wrap=false)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      e.show(can_check, fn(sp) {
+        sp.box(fn(sep) {
+          sep
+          .width(.Is(Some(1.0)), loc="src/sfpages/station_comma.pion@stillfail")
+          .height(.Is(Some(11.0)), loc="src/sfpages/station_comma.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      e.show(can_check, fn(act) {
+        let check_label = fn() {
+          if checking() {
+            sf::t("web-main.versions.checking")
+          } else {
+            sf::t("web-main.versions.check")
+          }
+        }
+        sf::action_box_node(act, check_label, fn(_) {
+          software_call(core, station, "software.check", [])
+        }, disabled=checking, fn(btn) {
+          btn
+          .row(.Is(true), loc="src/sfpages/station_comma.pion@stillfail")
+          .gap(.Is(5.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .padding(.Is((6.0, 4.0, 10.0, 4.0)), loc="src/sfpages/station_comma.pion@stillfail")
+          .radius(.Is(6.0), loc="src/sfpages/station_comma.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+          sf::hover_ground_node(btn, on=fn() { !checking() })
+          btn.pick(checking, fn(ic, busy_now) {
+            if busy_now {
+              sf::spinner_node(ic, size=12.0, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+            } else {
+              sf::icon_node(ic, "refresh", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_comma.pion@stillfail")
+            }
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          sf::words_node(btn, check_label, fn() {
+            ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Muted, wrap=false)
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    }),
+    fn(sec) {
+      st_comma_card_box(sec, fn(card) {
+        card.each(fn() { collections::arr_mapi(updates(), fn(i, u) { (i, u) }) }, fn(x) { settings::text(Some(x.1), "id") }, fn(row, x) {
+          let id = settings::text(Some(x.untracked().1), "id")
+          row.show(fn() { x.get().0 > 0 }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+          st_comma_software_row_node(row, core, station, fn() { Some(x.get().1) }, manager, fn() {
+            batch() || settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+          }, beta, online, tips, supports_disable, fn() { is_disabled(id) })
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        card.show(fn() { !online() && updates().length() == 0 }, fn(r) {
+          st_comma_row_node(r, fn() { sf::t("web-pages.stations.softwareOffline") }, fn() { }, goes=false)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+        card.show(fn() { updates().length() == 0 && settings::text(s(), "version") != "" }, fn(r) {
+          st_comma_row_node(r, fn() { "Station " + settings::text(s(), "version") }, fn() { }, goes=false)
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      })
+      sec.show(fn() { software_failed.get(station) is Option::Some(_) }, fn(w) {
+        w.padding(.Is((16.0, 6.0, 16.0, 0.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+        sf::words_node(w, fn() { software_failed.get(station).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    },
+  )
+}
+
+///|
+/// Comma `权限` section: hairline-separated rows, 32x32 icon tiles, `SettingsStatusText` for granted/
+/// waiting/missing states, primary action button for requestable grants, and note cleanly below card.
+fn st_comma_permissions_node(b : view::View, core : settings::Core, address : String, p : () -> Option[codec::Json], online : () -> Bool) -> Unit {
+  st_comma_section_node(
+    b,
+    fn() { sf::t("web-pages.stations.permissions.section") },
+    note=fn() { settings::text(p(), "note") },
+    fn(sec) {
+      st_comma_card_box(sec, fn(card) {
+        card.each(fn() { collections::arr_mapi(settings::items(p(), "grants"), fn(i, gr) { (i, gr) }) }, fn(x) { settings::text(Some(x.1), "id") }, fn(row, x) {
+          let gv = fn() { Some(x.get().1) }
+          let gid = settings::text(signals::untracked(gv), "id")
+          row.show(fn() { x.get().0 > 0 }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+          let end = fn() {
+            if settings::flag(gv(), "granted") {
+              "granted"
+            } else if !online() {
+              "missing"
+            } else if settings::flag(gv(), "asking") {
+              if settings::text(p(), "screen") != "" { "open" } else { "waiting" }
+            } else if settings::flag(p(), "canRequest") {
+              "request"
+            } else {
+              "missing"
+            }
+          }
+          row.pick(end, fn(r, now) {
+            st_comma_row_node(
+              r,
+              fn() { settings::text(gv(), "name") },
+              fn() { },
+              note=fn() { settings::text(gv(), "line") },
+              goes=false,
+              lead=Some(fn(l) { st_mark_node(l, fn() { grant_icon(gid) }) }),
+              tail=Some(fn(t) {
+                match now {
+                  "granted" => st_comma_status_text(t, fn() { "online" }, fn() { sf::t("web-pages.stations.permissions.granted") }, fn() { "good" })
+                  "waiting" => st_comma_status_text(t, fn() { "busy" }, fn() { sf::t("web-pages.stations.permissions.waiting") }, fn() { "warning" })
+                  "missing" => st_comma_status_text(t, fn() { "offline" }, fn() { sf::t("web-pages.stations.permissions.missing") }, fn() { "neutral" })
+                  "open" =>
+                  sf::button_node(t, fn() { sf::t("web-pages.stations.permissions.openScreen") }, fn() {
+                    open_screen_link(core, settings::text(signals::untracked(p), "screen"))
+                  }, loc="src/sfpages/station_comma.pion@stillfail")
+                  |> ignore
+                  "request" => {
+                    let busy = fn() { settings::is_doing(core, ["permissions.request"], [("station", address), ("grant", gid)]) }
+                    sf::button_node(t, fn() { sf::t("web-pages.stations.permissions.request") }, fn() {
+                      let screen = settings::text(signals::untracked(p), "screen")
+                      settings::act(core, sf::t("web-pages.stations.permissions.requestWhat", args=[("name", settings::text(signals::untracked(gv), "name"))]), "permissions.request", settings::obj([("station", settings::str(address)), ("grant", settings::str(gid))]), then=fn(answer) {
+                        if settings::text(Some(answer), "window") == "up" && settings::flag(Some(answer), "screen") && screen != "" {
+                          open_screen_link(core, screen)
+                        }
+                      })
+                    }, tone=.Primary, busy=busy, disabled=busy, loc="src/sfpages/station_comma.pion@stillfail")
+                    |> ignore
+                  }
+                  _ => ()
+                }
+              }),
+            )
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      })
+    },
+  )
+}
+
+///|
+/// Comma switch row inside `st_comma_system_node`: 16pt inset, 14pt Medium title, 12pt subtle subtitle,
+/// right-aligned native switch with busy spinner.
+fn st_comma_switch_row(
+  parent : view::View,
+  core : settings::Core,
+  address : String,
+  title : () -> String,
+  on : () -> Bool,
+  note : () -> String,
+  call : String,
+  key : String,
+  what : () -> String,
+  can : () -> Bool,
+  busy? : () -> Bool,
+) -> Unit {
+  let extra_busy = match busy { Some(v) => v, None => fn() { false } }
+  let is_busy = fn() { settings::is_doing(core, [call], [("station", address)]) || extra_busy() }
+  st_comma_row_node(
+    parent,
+    title,
+    fn() { },
+    note=note,
+    goes=false,
+    tail=Some(fn(t) {
+      t.show(is_busy, fn(sp) { sf::spinner_node(sp, size=sf::spinner_size, loc="src/sfpages/station_comma.pion@stillfail") |> ignore }, loc="src/sfpages/station_comma.pion@stillfail")
+      sf::switch_node(t, on, fn(now) {
+        settings::act(core, what(), call, settings::obj([("station", settings::str(address)), (key, if now { codec::Json::True } else { codec::Json::False })]))
+      }, title, disabled=fn() { !can() || is_busy() }, loc="src/sfpages/station_comma.pion@stillfail")
+    }),
+  )
+}
+
+///|
+/// Comma `运行设置` section: border-only 16pt card with reactive 1pt hairlines between every visible
+/// runtime setting row and clean expandable Agent 环境变量 editor.
+fn st_comma_system_node(b : view::View, core : settings::Core, address : String, s : () -> Option[codec::Json], manager : Bool, online : () -> Bool) -> Unit {
+  let env_list = fn() { settings::items(settings::field(s(), "overview"), "agentEnv") }
+  let has_auto = fn() { settings::field(settings::field(s(), "overview"), "autoChats") is Some(codec::Json::Object(_)) }
+  let has_env = fn() { settings::field(settings::field(s(), "overview"), "agentEnv") is Some(codec::Json::Array(_)) && ((online() && manager) || env_list().length() > 0) }
+  let env_open = signals::signal(station_env_open.get(address).unwrap_or(false))
+  let search = fn() { settings::field(settings::field(s(), "overview"), "search") }
+  let diagnostics = fn() { settings::field(settings::field(s(), "overview"), "diagnostics") }
+  let elevation = fn() { settings::field(settings::field(s(), "overview"), "elevation") }
+  let screen_service = fn() { settings::field(settings::field(s(), "overview"), "screenService") }
+  let auto_chats = fn() { settings::field(settings::field(s(), "overview"), "autoChats") }
+  let has_search = fn() { search() is Some(codec::Json::Object(_)) && settings::text(search(), "files") == "spotlight" }
+  let has_elev = fn() { elevation() is Some(codec::Json::Object(_)) }
+  let has_ss = fn() { screen_service() is Some(codec::Json::Object(_)) }
+  let has_diag = fn() { diagnostics() is Some(codec::Json::Object(_)) }
+  st_comma_section_node(b, fn() { "运行设置" }, fn(sec) {
+    st_comma_card_box(sec, fn(card) {
+      card.show(has_auto, fn(ac) {
+        st_comma_switch_row(ac, core, address, fn() { sf::t("web-pages.stations.autoChats.label") }, fn() { settings::flag(auto_chats(), "enabled") }, fn() { sf::t("web-pages.stations.autoChats.line") }, "autoChats.save", "enabled", fn() { sf::t("web-pages.stations.autoChats.what") }, fn() { online() && settings::flag(auto_chats(), "canEdit") && manager })
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      card.show(has_env, fn(ev) {
+        ev.show(has_auto, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+        st_comma_row_node(
+          ev,
+          fn() { sf::t("web-pages.stations.agentEnv") },
+          fn() {
+            let now = !env_open.untracked()
+            station_env_open.put(address, now)
+            env_open.set(now)
+          },
+          note=fn() { station_env_summary(env_list()) },
+          folds=Some(fn() { env_open.get() }),
+        )
+        ev.show(fn() { env_open.get() }, fn(ed) {
+          st_comma_rule(ed)
+          ed.box(fn(pad) {
+            pad.padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+            pad.pick(fn() { manager && online() }, fn(p, editable) {
+              if editable {
+                station_env_editor_node(p, core, address, ui::Field::new())
+              } else {
+                p.each(fn() { collections::arr_mapi(env_list(), fn(i, e) { (i, e) }) }, fn(x) { x.0 }, fn(row, x) {
+                  said_row_node(row, fn() { settings::text(Some(x.get().1), "key") }, note=fn() { settings::text(Some(x.get().1), "value") })
+                }, loc="src/sfpages/station_comma.pion@stillfail")
+              }
+            }, loc="src/sfpages/station_comma.pion@stillfail")
+          }, loc="src/sfpages/station_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/station_comma.pion@stillfail")
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      card.show(has_search, fn(sr) {
+        sr.show(fn() { has_auto() || has_env() }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+        st_comma_switch_row(sr, core, address, fn() { sf::t("web-pages.stations.search.personal") }, fn() { settings::flag(search(), "personal") }, fn() { sf::t("web-pages.stations.search.personalLine") }, "search.setPersonal", "personal", fn() { sf::t("web-pages.stations.search.what") }, fn() { online() && manager })
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      card.show(has_elev, fn(el) {
+        el.show(fn() { has_auto() || has_env() || has_search() }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+        st_comma_switch_row(el, core, address, fn() { sf::t("web-pages.stations.elevation.admin") }, fn() { settings::flag(elevation(), "on") }, fn() { settings::text(elevation(), "line") }, "elevation.set", "on", fn() { sf::t("web-pages.stations.elevation.what") }, fn() { online() && settings::flag(elevation(), "canChange") }, busy=fn() { settings::flag(elevation(), "busy") })
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      card.show(has_ss, fn(ss) {
+        ss.show(fn() { has_auto() || has_env() || has_search() || has_elev() }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+        st_comma_switch_row(ss, core, address, fn() { sf::t("web-pages.stations.screenService.title") }, fn() { settings::flag(screen_service(), "on") }, fn() { settings::text(screen_service(), "line") }, "screenService.set", "on", fn() { sf::t("web-pages.stations.screenService.what") }, fn() { online() && settings::flag(screen_service(), "canChange") }, busy=fn() { settings::flag(screen_service(), "busy") })
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+      card.show(has_diag, fn(dg) {
+        dg.show(fn() { has_auto() || has_env() || has_search() || has_elev() || has_ss() }, st_comma_rule, loc="src/sfpages/station_comma.pion@stillfail")
+        st_comma_switch_row(dg, core, address, fn() { sf::t("web-pages.stations.diagnostics.logs") }, fn() { settings::flag(diagnostics(), "logs") }, fn() { settings::text(diagnostics(), "logsLine") }, "diagnostics.setLogs", "logs", fn() { sf::t("web-pages.stations.diagnostics.what") }, fn() { online() && manager })
+      }, loc="src/sfpages/station_comma.pion@stillfail")
+    })
+    sec.show(fn() { settings::text(elevation(), "failed") != "" }, fn(f) {
+      f.padding(.Is((16.0, 8.0, 16.0, 0.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      sf::words_node(f, fn() { settings::text(elevation(), "failed") }, fn() { st_problem_bad }, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+    sec.show(fn() { settings::text(screen_service(), "failed") != "" }, fn(f) {
+      f.padding(.Is((16.0, 8.0, 16.0, 0.0)), loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+      sf::words_node(f, fn() { settings::text(screen_service(), "failed") }, fn() { st_problem_bad }, loc="src/sfpages/station_comma.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_comma.pion@stillfail")
+  })
+}

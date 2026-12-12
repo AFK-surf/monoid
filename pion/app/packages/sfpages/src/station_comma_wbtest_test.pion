@@ -1,0 +1,138 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+///|
+/// Comma-styled Station detail page invariants: 16pt border-only cards (zero shadows),
+/// 4pt rounded Comma progress bars across equal-width metric columns, 32x32 bordered icon tiles,
+/// hairline row dividers, and aligned 16pt horizontal text inset across sections.
+
+fn st_comma_fail(fails : Array[String], ok : Bool, what : String) -> Unit {
+  if !ok {
+    fails.push(what)
+  }
+}
+
+fn st_comma_end(fails : Array[String]) -> Unit {
+  sf::set_comma_look(false)
+  sf::set_dark(Option::None)
+  if fails.length() > 0 {
+    panic("station comma: " + fails.join("; "))
+  }
+}
+
+///|
+/// Mounts the wide Station detail page for `address` on `part` with Comma look enabled.
+/// (Comma's 16pt cards sit outside Monoid's corner ladder, so `corners_held=false`, matching `comma_profiles_wbtest_test.pion`.)
+fn st_comma_tester(address : String, part : String, h : Double) -> ui::Tester {
+  me_stint.set(0)
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::account_pages_over(sffixture::fixture("settings"))
+  sf::set_comma_look(true)
+  settings::station_parts.put(address, part)
+  sfbase::app.nav.push(sfbase::Page::Settings)
+  sfbase::app.nav.push(sfbase::Page::Setting(.Station(address)))
+  let t = ui::Tester::new(
+    ui::old_views_here,
+    tree=fn(root) {
+      sf::set_comma_look(true)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::presented_nodes(root, loc="src/sfpages/station_comma_wbtest_test.pion@stillfail")
+    },
+    w=960.0,
+    h=h,
+    platform=0,
+    corners_held=false,
+    loc="src/sfpages/station_comma_wbtest_test.pion@stillfail",
+  )
+  t.check_looks(false)
+  sf::set_comma_look(true)
+  ui::set_view_app(
+    fn(root) {
+      sf::set_comma_look(true)
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.pick(fn() { sfbase::app.nav.top() }, fn(p, page) {
+        ui::words_picked(p)
+        match page {
+          .Setting(r) => setting_made(p, src, r, fn() { 960.0 })
+          _ => ()
+        }
+      }, loc="src/sfpages/station_comma_wbtest_test.pion@stillfail")
+      sf::presented_nodes(root, loc="src/sfpages/station_comma_wbtest_test.pion@stillfail")
+    },
+    around=fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    },
+  )
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t
+}
+
+test "station comma: wide overview renders border-only 16pt cards, 4pt progress bars, 32x32 icon tiles, hairline dividers, and shared 16pt inset" {
+  let fails : Array[String] = []
+  let t = st_comma_tester("ws1/st1", "overview", 1800.0)
+  let laid = t.boxes_held()
+  // Border-only 16pt cards: at least Resources, Screens, Drive, Devices, Workspace
+  let cards = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.radius - sf::comma_card_corner).abs() < 0.01 && b.w > 400.0
+  })
+  st_comma_fail(fails, cards.length() >= 5, "expected >= 5 bordered 16pt cards, got \{cards.length()}")
+  // Equal-column 4pt rounded progress bar tracks for CPU / Memory / Disk
+  let tracks = collections::arr_filter(laid, fn(b) {
+    (b.h - 4.0).abs() < 0.01 && (b.radius - 2.0).abs() < 0.01 && b.w > 120.0
+  })
+  st_comma_fail(fails, tracks.length() >= 3, "expected >= 3 full-column 4pt progress bars, got \{tracks.length()}")
+  // Uniform 32x32 bordered list icon tiles + 40x40 header mark tile
+  let tiles32 = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.w - 32.0).abs() < 0.01 && (b.h - 32.0).abs() < 0.01
+  })
+  let tiles40 = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.w - 40.0).abs() < 0.01 && (b.h - 40.0).abs() < 0.01
+  })
+  st_comma_fail(fails, tiles32.length() >= 5, "expected >= 5 32x32 list icon tiles, got \{tiles32.length()}")
+  st_comma_fail(fails, tiles40.length() >= 1, "expected 40x40 header icon tile, got \{tiles40.length()}")
+  // Crisp 1pt horizontal hairline dividers inside cards
+  let rules = collections::arr_filter(laid, fn(b) {
+    (b.h - 1.0).abs() < 0.01 && b.w > 400.0
+  })
+  st_comma_fail(fails, rules.length() >= 4, "expected >= 4 full-width 1pt hairlines, got \{rules.length()}")
+  // Shared 16pt horizontal inset: 40x40 header tile x matches 32x32 list tiles x
+  if tiles40.length() > 0 && tiles32.length() > 0 {
+    st_comma_fail(fails, (tiles40[0].x - tiles32[0].x).abs() < 0.5, "header tile x=\{tiles40[0].x} differs from list tile x=\{tiles32[0].x}")
+  }
+  // Workspace card shows structured owner line and trailing role cleanly
+  st_comma_fail(fails, t.find("主 workspace") is Some(_), "missing trailing workspace role")
+  st_comma_fail(fails, t.find("当前") is Some(_), "missing inline current workspace pill")
+  st_comma_end(fails)
+}
+
+test "station comma: wide settings tab renders hairline-separated software, permissions with status text, and runtime switches" {
+  let fails : Array[String] = []
+  let t = st_comma_tester("ws1/st1", "settings", 1400.0)
+  let laid = t.boxes_held()
+  let cards = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.radius - sf::comma_card_corner).abs() < 0.01 && b.w > 400.0
+  })
+  st_comma_fail(fails, cards.length() >= 2, "expected >= 2 bordered 16pt settings cards, got \{cards.length()}")
+  let rules = collections::arr_filter(laid, fn(b) {
+    (b.h - 1.0).abs() < 0.01 && b.w > 400.0
+  })
+  st_comma_fail(fails, rules.length() >= 3, "expected >= 3 full-width 1pt settings hairlines, got \{rules.length()}")
+  st_comma_fail(fails, t.find("软件与更新") is Some(_), "missing 软件与更新 heading")
+  st_comma_fail(fails, t.find("运行设置") is Some(_), "missing 运行设置 heading")
+  st_comma_end(fails)
+}

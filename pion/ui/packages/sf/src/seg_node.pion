@@ -149,7 +149,7 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
     }
   }
   let in_viewer_pill = parent.lent(viewer_tools_pill_lent).unwrap_or(false)
-  let seg_pad = if in_viewer_pill { 2.0 } else { segmented_pad }
+  let seg_pad = if in_viewer_pill || comma_look_set.untracked() { 2.0 } else { segmented_pad }
   let seg_base_h = if in_viewer_pill { tool_side - 2.0 * seg_pad } else { segmented_h }
   let gaps = fn() { segmented_gap * (labels().length() - 1).to_double() }
   // (as wide as its columns, its track round them: what it is laid out before it gives way)
