@@ -6,12 +6,14 @@ import "station_sessions_host"
 // Only the actor owns the callbacks and the room's most recent use. Workers
 // return by token, even if a full mailbox cannot take another wake-up.
 struct TreeWaiters {
+  // A slow filesystem must not take a worker from jobs, uploads or peer requests.
+  pool : WaitPool
   pending : Map[Int64, (Result[Int64, String]) -> Unit]
   done : Mutex[Array[(Int64, Result[Int64, String])]]
 }
 
 fn TreeWaiters::new() -> TreeWaiters {
-  TreeWaiters::{ pending: Map::new(), done: Mutex::new([]) }
+  TreeWaiters::{ pool: WaitPool::new(2, 16), pending: Map::new(), done: Mutex::new([]) }
 }
 
 fn TreeWaiters::drain(self : TreeWaiters) -> Unit {
@@ -29,6 +31,7 @@ fn TreeWaiters::drain(self : TreeWaiters) -> Unit {
 }
 
 fn TreeWaiters::close(self : TreeWaiters) -> Unit {
+  self.pool.stop()
   for token in self.pending.keys() {
     if let Some(cb) = self.pending.get(token) {
       let _ = self.pending.remove(token)
@@ -62,7 +65,7 @@ fn RemoteTreeJob::run(self : RemoteTreeJob, pool_stop : host_runtime::CancelToke
   if self.remove {
     let cursor = station_jobs::RemoveTreeCursor::new(fs, self.path)
     while !stopped() {
-      match cursor.step() {
+      match cursor.step(continue_at_limit=true) {
         station_jobs::RemoveTreeStep::Yielded(_) => ()
         station_jobs::RemoveTreeStep::Done(ok) => {
           if !ok { self.deliver(Err("could not remove the directory")); return }
@@ -80,7 +83,7 @@ fn Remoting::remote_tree(self : Remoting, op : String, path : String, reply : (R
   if host_runtime::cancelled(self.stop_tok) { reply(Err(rpc_err("station stopping"))); return }
   let remove = op == "removeMirror" || op == "removeTask"
   if remove && path == "" { reply(Ok(base_codec::json_null())); return }
-  let pool = match self.place_waits { Some(w) => w; None => { reply(Err(rpc_err("station worker pool unavailable"))); return } }
+  let pool = self.trees.pool
   let token = self.next_place
   self.next_place = token + 1L
   let seen = self.seen_at

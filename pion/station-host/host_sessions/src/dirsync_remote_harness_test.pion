@@ -565,6 +565,24 @@ fn DsHarness::take_local_upload_job(st : DsStation) -> Option[LocalUploadCopyJob
 
 fn DsHarness::pump_waits(st : DsStation) -> Bool {
   let mut did = false
+  let trees = st.remoting.trees.pool
+  while true {
+    match trees.queue.try_recv() {
+      Ok(Some(Job::WorkspaceWalk(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+      }
+      Ok(Some(Job::RemoteTree(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+        st.remoting.drain_place_checks()
+      }
+      Ok(Some(_)) => panic("unexpected job in tree pool")
+      _ => break
+    }
+  }
   match st.remoting.jobs_ends.waits {
     Some(waits) => {
       while true {
@@ -588,17 +606,6 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
               Err(r) => (r.reason, r.message)
             }
             job.deliver(reason, msg)
-            st.remoting.drain_place_checks()
-          }
-          Ok(Some(Job::WorkspaceWalk(job))) => {
-            let _ = waits.held.fetch_add(-1)
-            did = true
-            job.run(waits.stop_tok)
-          }
-          Ok(Some(Job::RemoteTree(job))) => {
-            let _ = waits.held.fetch_add(-1)
-            did = true
-            job.run(waits.stop_tok)
             st.remoting.drain_place_checks()
           }
           Ok(Some(Job::DiskLow(job))) => {

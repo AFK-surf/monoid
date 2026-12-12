@@ -150,8 +150,11 @@ struct Remoting {
   mut memory_watch_pressure : Option[String]
   // Temporary free-space threshold while `Remoting::relieve` is running (`station/src/jobs/remote.ts` `lowBelow`).
   mut relieve_below : Option[Int64]
-  // Throttled disk-relief schedule (`remote_back_tidy.pion`).
-  disk_relieve : DiskRelieveState
+  // Budget and pressure both change the remote program's eviction state.
+  mut upkeep_gen : Int64
+  mut upkeep_active_since : Int64
+  mut upkeep_active : Option[host_upkeep::RemoteMaintenance]
+  mut upkeep_next : Option[host_upkeep::RemoteMaintenance]
   // Cancelled on `Remoting::close` so off-actor `WaitPool` local upload copies stop cleanly.
   stop_tok : host_runtime::CancelToken
   now_fn : () -> Int64
@@ -174,7 +177,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let exe = match w { Some(ww) => { let argv = world_args(ww); if argv.length() > 0 { argv[0] } else { "" } }; None => "" }
   let probe_disk = match disk_fn { Some(f) => f; None => fn() -> Option[station_ops::DiskSpace] { station_ops::disk_space(data) } }
   let dhelper = match w { Some(ww) => host_connects::DesktopHelper::new(ww,data,assets); None => None }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,place_waits:None,place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),memory_watch_pressure:None,relieve_below:None,disk_relieve:DiskRelieveState::new(now_fn()),stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () }}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,place_waits:None,place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),memory_watch_pressure:None,relieve_below:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_active:None,upkeep_next:None,stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () }}
   // Register both the bounded non-blocking member queue and remote peer RPC sinks with `Plane`
   // eagerly during startup (before `ready.send(true)` and before `host_main` starts `run_presence`
   // or writes `run/mcp.json`), so early member asks and mixed-role peer RPCs (`task.prepare`, etc.)
@@ -301,8 +304,8 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
   let owed = self.logins.owed_delay(now)
   if owed >= 0L && (best < 0L || owed < best) { best = owed }
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
-  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion), hourly `station-back/` cleanup (remote_back_tidy.pion), and a sample of this machine (its disk).
-  for wait in [self.events.delay(now), self.events.samples_delay(now), self.computer_views.delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now), self.back_tidy.delay(now), self.disk_relieve.delay(now)] {
+  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion) and hourly `station-back/` cleanup (remote_back_tidy.pion).
+  for wait in [self.events.delay(now), self.events.samples_delay(now), self.computer_views.delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now), self.back_tidy.delay(now)] {
     if wait >= 0L && (best < 0L || wait < best) { best = wait }
   }
   best
@@ -319,7 +322,6 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   tick_left_behind_jobs(self.db, self.left_behind, now, fn(g : Int) -> Bool { alive(g, true) }, fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) })
   for ws in self.sched.due(now) { self.sched_sync(Some(ws)) }
   let _ = self.back_tidy.tick(self.db, self.jobs_ends.waits, now)
-  let _ = self.disk_relieve_tick(now)
   let hosts = match self.hosts { Some(h) => h; None => return }
   let _ = hosts.actors.fire_due_timers(now)
 }
@@ -703,11 +705,84 @@ fn Remoting::archived(self : Remoting, session : String) -> Unit {
 // Evicts idle remote mirrors (and optionally idle session rooms) while free space is under `below` (jobs/remote.ts `relieve`).
 fn Remoting::relieve(self : Remoting, now : Int64, below : Int64, recent_ms : Option[Int64], evict_rooms : Bool, done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => { done(Err("station stopping")); return } }
+  let gen = self.upkeep_gen
   self.relieve_below = Some(below)
   let _ = hosts.remote.relieve(now, fn(res : Result[base_codec::Json, String]) -> Unit {
+    if gen != self.upkeep_gen { return }
     self.relieve_below = None
     done(res)
   }, recent_ms=recent_ms, evict_rooms=evict_rooms)
+}
+
+// The patrol owns the clock. Keep the threshold on the actor across the async disk checks.
+// A lost callback must not disable remote upkeep until the station restarts.
+let MIRROR_LOW_RECENT_MS : Int64 = 120000L
+
+// Longer than the disk worker's 120s wait. Check on the next ask, without a second timer.
+let REMOTE_UPKEEP_TIMEOUT_MS : Int64 = 180000L
+
+fn Remoting::abandon_upkeep(self : Remoting) -> Unit {
+  self.upkeep_gen += 1L
+  self.relieve_below = None
+  if let Some(active) = self.upkeep_active { active.finish(false) }
+  if let Some(next) = self.upkeep_next { next.finish(false) }
+  self.upkeep_active = None
+  self.upkeep_next = None
+}
+
+fn Remoting::remote_upkeep(self : Remoting, task : host_upkeep::RemoteMaintenance) -> Unit {
+  if host_runtime::cancelled(self.stop_tok) { task.finish(false); return }
+  let hosts = match self.hosts { Some(h) => h; None => { task.finish(false); return } }
+  let started = clock_monotonic_us() / 1000L
+  if self.upkeep_active.is_some() && started - self.upkeep_active_since >= REMOTE_UPKEEP_TIMEOUT_MS {
+    if let Some(w) = self.w { host_upkeep::station_log_warn(w, "upkeep", "remote upkeep timed out, starting a new pass") }
+    self.abandon_upkeep()
+  }
+  // Keep at most the other kind of pass. No skipped request may authorize local eviction.
+  if let Some(active) = self.upkeep_active {
+    match (active, task) {
+      (Round(_, _), Relieve(_, _, _, _)) | (Relieve(_, _, _, _), Round(_, _)) => {
+        if let Some(old) = self.upkeep_next { old.finish(false) }
+        self.upkeep_next = Some(task)
+      }
+      _ => task.finish(false)
+    }
+    return
+  }
+  self.upkeep_active_since = started
+  self.upkeep_active = Some(task)
+  let gen = self.upkeep_gen
+  let report = fn(res : Result[base_codec::Json, String]) -> Unit {
+    match (res, self.w) {
+      (Err(e), Some(ww)) => io_eprintln(ww, "upkeep: remote tasks: " + e)
+      _ => ()
+    }
+  }
+  let finish = fn(res : Result[base_codec::Json, String]) -> Unit {
+    if gen != self.upkeep_gen { return }
+    report(res)
+    task.finish(res.is_ok() && !host_runtime::cancelled(self.stop_tok))
+    self.upkeep_active = None
+    if let Some(next) = self.upkeep_next {
+      self.upkeep_next = None
+      self.remote_upkeep(next)
+    }
+  }
+  match task {
+    Round(now, total) => hosts.remote.upkeep(now, total, finish, current=fn() -> Bool { gen == self.upkeep_gen })
+    Relieve(now, total, critical, _) => {
+      let soft = station_ops::disk_soft(total)
+      if critical {
+        self.relieve(now, station_ops::disk_low(total), Some(MIRROR_LOW_RECENT_MS), true, fn(res : Result[base_codec::Json, String]) -> Unit {
+          if res.is_ok() && !host_runtime::cancelled(self.stop_tok) {
+            self.relieve((self.now_fn)(), soft, None, false, finish)
+          } else { finish(res) }
+        })
+      } else {
+        self.relieve(now, soft, None, false, finish)
+      }
+    }
+  }
 }
 
 fn job_is_over(j : station_jobs::JobRecord) -> Bool {
@@ -780,6 +855,8 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
 }
 
 fn Remoting::close(self : Remoting) -> Unit {
+  host_runtime::cancel(self.stop_tok)
+  self.abandon_upkeep()
   self.workspace_sizes.close()
   let _ = self.computer_views.close_all()
   match self.device_pairs { Some(airplay) => airplay.close(); None => () }
@@ -790,7 +867,6 @@ fn Remoting::close(self : Remoting) -> Unit {
     Some(h) => { h.live.close(); h.remote.close(); h.jobs.close(); h.actors.close() }
     None => ()
   }
-  host_runtime::cancel(self.stop_tok)
   self.hosts = None
   self.pending_job_spawns = []
   flush_left_behind_jobs(self.left_behind)

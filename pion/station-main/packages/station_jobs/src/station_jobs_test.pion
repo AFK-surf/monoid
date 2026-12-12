@@ -1532,6 +1532,20 @@ test "step_sweep atomically renames to tombstone before yielding so concurrent p
   }
   expect(flat_done && flat_yields >= 3, "RemoveTreeCursor yielded mid-flat-dir per file budget")
   expect(!(fs.exists)("/flat"), "flat dir completely deleted")
+
+  // More child directories than the cap. Restarting from the root would never reach their files.
+  for i in 0..<8 { mfs.put_file("/wide/" + i.to_string() + "/file", "x") }
+  let capped = RemoveTreeCursor::new(fs, "/wide", max_entries=3)
+  expect(capped.step() is Done(false), "bounded callers still stop at their cap")
+  let worker = RemoveTreeCursor::new(fs, "/wide", max_entries=3)
+  let mut batches = 0
+  for _ in 0..<32 {
+    match worker.step(continue_at_limit=true) {
+      RemoveTreeStep::Yielded(n) => { expect(n == 3, "a bounded batch"); batches += 1 }
+      RemoveTreeStep::Done(ok) => { expect(ok, "resumed removal succeeded"); break }
+    }
+  }
+  expect(batches > 2 && !(fs.exists)("/wide"), "the cursor kept the pending subdirectories")
 }
 
 test "w17b2_shared_clone_packs_and_preview_frame_reader" {
