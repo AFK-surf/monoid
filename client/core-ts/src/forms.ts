@@ -412,7 +412,7 @@ const weixinBlank = (rebind: string | null = null): J => ({
 /// pairing code that binds the maker's Telegram account.
 const TELEGRAM_STEPS = ["telegramBind", "telegramToken", "telegramPair"];
 const telegramBlank = (): J => ({
-  token: "", checked: null, identity: null, webhook: null, takeOver: false, errors: [], creating: false, error: null, connect: null, pairing: null,
+  token: "", checked: null, identity: null, webhook: null, takeOver: false, errors: [], creating: false, error: null, connect: null, pairing: null, pairingSeen: false,
 });
 /// What BotFather hands out: the bot's id, a colon and a secret.
 const TELEGRAM_TOKEN = /^[0-9]{5,20}:[A-Za-z0-9_-]{30,64}$/;
@@ -504,10 +504,16 @@ function weixinRegistrationOf(overview: J, w: J): J {
   return arr(get(overview, "weixinRegistrations")).find((r) => get(r, "id") === w.registration) ?? w.registered ?? null;
 }
 
-/// A Telegram connect's pairing code as the station says it (the overview), else as it was last given.
+/// A Telegram connect's pairing code as the station says it (the overview), else as it was last given: only until an
+/// overview has shown that code once (`pairingSeen`, set as the flow hears of an overview, `ready`), for a code the
+/// station let go of (used, cancelled, replaced) is not one to show again.
 function telegramPairingOf(overview: J, tg: J): J {
+  return telegramPairingIn(overview, tg) ?? (typeof get(tg, "connect") === "string" && tg.pairingSeen !== true ? tg.pairing ?? null : null);
+}
+/// The code the overview has for the connect.
+function telegramPairingIn(overview: J, tg: J): J {
   if (typeof get(tg, "connect") !== "string") return null;
-  return arr(get(overview, "telegramPairings")).find((p) => get(p, "connect") === tg.connect) ?? tg.pairing ?? null;
+  return arr(get(overview, "telegramPairings")).find((p) => get(p, "connect") === tg.connect) ?? null;
 }
 
 /// What the wizard reads besides its own: the model control of the connect being added (choose.ts).
@@ -859,6 +865,15 @@ export class ConnectFlows {
   ready(topic: Topic): boolean {
     const d = this.#drafts.get(topicKey(topic));
     if (!d || d.pending) return false;
+    if (d.value.platform === "telegram" && d.value.step === "telegramPair" && d.value.telegram?.pairingSeen !== true) {
+      // (the overview has the code now: what it says from here on is the code, one it lets go of none)
+      try {
+        if (telegramPairingIn(overviewOf(this.#store, topic.station as string), d.value.telegram) !== null) d.value.telegram.pairingSeen = true;
+      } catch {
+        // (no overview yet)
+      }
+      return false;
+    }
     if (d.value.platform === "weixin" && d.value.step === "weixinScan") {
       let v: J;
       try {
@@ -945,11 +960,11 @@ export class ConnectFlows {
       else if (action === "create" && d.value.platform === "telegram" && d.value.step === "telegramToken") {
         // (the token is let go as soon as it is kept: the station has it)
         const w = (d.value.telegram ??= telegramBlank());
-        Object.assign(w, { connect: get(r, "id") ?? null, pairing: pairingOf(get(r, "pairing")), token: "", takeOver: false, error: null });
+        Object.assign(w, { connect: get(r, "id") ?? null, pairing: pairingOf(get(r, "pairing")), pairingSeen: false, token: "", takeOver: false, error: null });
         d.value.step = "telegramPair";
       }
       else if (action === "pair" && d.value.platform === "telegram" && d.value.step === "telegramPair") {
-        (d.value.telegram ??= telegramBlank()).pairing = pairingOf(r);
+        Object.assign((d.value.telegram ??= telegramBlank()), { pairing: pairingOf(r), pairingSeen: false });
       }
       else if (action === "verify" && d.value.platform === "weixin" && d.value.step === "weixinScan") {
         const w = (d.value.weixin ??= weixinBlank());

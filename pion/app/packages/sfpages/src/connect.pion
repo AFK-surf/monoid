@@ -689,16 +689,24 @@ fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv 
 }
 
 ///|
-/// A new pairing code for a Telegram connect (`telegram.pair`), shown in a dialog as the station gives it.
+/// A new pairing code for a Telegram connect (`telegram.pair`), shown in a dialog as the station gives it; its New code asks
+/// for another, which takes the place of the one shown (once its time is gone it is not drawn, and this is the way on).
 fn cd_telegram_pair(core : settings::Core, station : String, id : String) -> Unit {
-  (core.call)("telegram.pair", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), fn(r) {
-    match r {
-      Ok(pairing) =>
-      open_dialog_nodes(sf::t("web-pages.connect.telegram.pair"), fn(v, _) { telegram_pairing_node(v, core, fn() { Some(pairing) }) }, fn(v, shut) {
-        sf::button_node(v, fn() { sf::t("common.done") }, shut, tone=.Primary, loc="src/sfpages/connect.pion@stillfail") |> ignore
-      })
-      Err(e) => (core.say)(settings::error_text(e))
-    }
+  let ask = fn(shown : (codec::Json) -> Unit) {
+    (core.call)("telegram.pair", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), fn(r) {
+      match r {
+        Ok(pairing) => shown(pairing)
+        Err(e) => (core.say)(settings::error_text(e))
+      }
+    })
+  }
+  ask(fn(first) {
+    let pairing : signals::Signal[codec::Json] = signals::signal(first)
+    open_dialog_nodes(sf::t("web-pages.connect.telegram.pair"), fn(v, _) {
+      telegram_pairing_node(v, core, fn() { Some(pairing.get()) }, renew=fn() { ask(fn(next) { pairing.set(next) }) })
+    }, fn(v, shut) {
+      sf::button_node(v, fn() { sf::t("common.done") }, shut, tone=.Primary, loc="src/sfpages/connect.pion@stillfail") |> ignore
+    })
   })
 }
 

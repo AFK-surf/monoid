@@ -4053,10 +4053,23 @@ test("connect_wizard_checks_a_telegram_token_makes_the_connect_and_shows_its_pai
   await host.settle();
   view = flow.value(topic);
   assert.deepEqual([view.telegram.pairing.code, view.telegram.users.map((u: J) => u.name)], ["SECOND22", ["@alice"]]);
+  // The code was used (or cancelled): the station no longer says it, and the wizard never shows it again, neither the one
+  // it was first given nor the one the overview had since
   withOverview({ telegramPairings: [] });
+  await host.settle();
+  view = flow.value(topic);
+  assert.equal(view.telegram.pairing, undefined, "no used code is shown again");
+  // A code just asked for is shown before any overview has it
   await ask(host, core, ui, 14, "connect.flow.pair", form);
   assert.equal(stationPosted(host, "/telegram/connects/mybot/pairings").length, 1);
   assert.equal(flow.value(topic).telegram.pairing.code, "NEWCODE22");
+  // ... until an overview has shown it once and then not
+  withOverview({ telegramPairings: [{ ...pairing, code: "NEWCODE22" }] });
+  await host.settle();
+  assert.equal(flow.value(topic).telegram.pairing.code, "NEWCODE22");
+  withOverview({ telegramPairings: [] });
+  await host.settle();
+  assert.equal(flow.value(topic).telegram.pairing, undefined, "a code the station let go is gone");
   core.close();
 });
 

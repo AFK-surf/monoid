@@ -598,10 +598,46 @@ test "A pairing code whose time is gone says so and where to ask for a new one" 
   live.tap_text(sf::t("web-pages.connects.add"))
   live.run_for(ui::move_most_ms)
   if live.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("a code with time left does not say it expired") }
+  if live.find("K7M2").is_none() || live.find(sf::t("web-pages.connect.telegram.open")).is_none() { panic("a code with time left is drawn with its link") }
   let gone = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-telegram-pair-expired")
   gone.tap_text(sf::t("web-pages.connects.add"))
   gone.run_for(ui::move_most_ms)
   if gone.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("an expired code says it, and where to ask for a new one") }
+  // a dead code is no code to copy or to open Telegram with
+  if gone.find("K7M2").is_some() { panic("an expired code is not drawn") }
+  if gone.find(sf::t("web-pages.connect.telegram.open")).is_some() { panic("an expired code has no way to open Telegram with it") }
+  if gone.find(sf::t("web-pages.connect.telegram.newCode")).is_none() { panic("the wizard's New code stays") }
+}
+
+test "A connect page's pairing dialog has New code, which takes the place of a code whose time is gone" {
+  let asked : Array[String] = []
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-telegram", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "telegram.pair" {
+        // (the first code's time is gone already, the second's is not)
+        let code = if asked.length() == 0 { "FIRST111" } else { "SECOND22" }
+        asked.push(code)
+        done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(code)), ("link", settings::str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(if asked.length() == 1 { -1.0 } else { 600000.0 }, Option::None))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.tap_text(sf::t("web-pages.connect.telegram.pair"))
+  t.run_for(ui::move_most_ms)
+  if asked.length() != 1 { panic("the dialog asks for a code once") }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("a code whose time is gone says so") }
+  if t.find("FIRS").is_some() { panic("a dead code is not drawn") }
+  if t.find(sf::t("web-pages.connect.telegram.newCode")).is_none() { panic("the dialog has New code") }
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.connect.telegram.newCode"))).rect
+  let nx = bx + bw / 2.0
+  let ny = by + bh / 2.0
+  t.tap(nx, ny)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if asked.length() != 2 { panic("New code asks for another") }
+  if t.find("SECO").is_none() { panic("the new code takes the place of the old") }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("the new code is not expired") }
 }
 
 test "Telegram's wizard steps show the token check and the pairing code" {

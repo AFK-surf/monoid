@@ -1,5 +1,5 @@
 // The Telegram path of the connection wizard, 1:1 with `client/core-ts/src/forms.ts` (`telegramBlank`, `TELEGRAM_TOKEN`,
-// `telegramPairingOf`, `telegramView`): its blank, the token's shape, the pairing code as the station says it and the
+// `telegramPairingOf`, `telegramPairingIn`, `telegramView`): its blank, the token's shape, the pairing code as the station says it and the
 // path as drawn. The wizard (`forms_connect.pion`) calls them; nothing here moves it between steps.
 
 import "base_codec"
@@ -18,6 +18,7 @@ fn fm_telegram_blank() -> base_codec::Json {
     ("error", base_codec::Json::Null),
     ("connect", base_codec::Json::Null),
     ("pairing", base_codec::Json::Null),
+    ("pairingSeen", base_codec::json_bool(false)),
   ])
 }
 
@@ -37,8 +38,22 @@ fn fm_telegram_token_ok(s : String) -> Bool {
   rest.length() >= 30 && rest.length() <= 64 && fm_token_chars(rest)
 }
 
-/// `telegramPairingOf`: a Telegram connect's pairing code as the station says it (the overview), else as it was last given.
+/// `telegramPairingOf`: a Telegram connect's pairing code as the station says it (the overview), else as it was last
+/// given: only until an overview has shown that code once (`pairingSeen`, set as the flow hears of an overview), for a
+/// code the station let go of (used, cancelled, replaced) is not one to show again.
 fn fm_telegram_pairing_of(overview : base_codec::Json, tg : base_codec::Json) -> base_codec::Json {
+  let said = fm_telegram_pairing_in(overview, tg)
+  if !cj_none(said) {
+    return said
+  }
+  if cj_string(tg, "connect").is_some() && !cj_true(tg, "pairingSeen") {
+    return cj_at(tg, "pairing")
+  }
+  base_codec::Json::Null
+}
+
+/// `telegramPairingIn`: the code the overview has for the connect.
+pub fn fm_telegram_pairing_in(overview : base_codec::Json, tg : base_codec::Json) -> base_codec::Json {
   let id = match cj_string(tg, "connect") {
     Some(i) => i
     None => return base_codec::Json::Null
@@ -49,7 +64,7 @@ fn fm_telegram_pairing_of(overview : base_codec::Json, tg : base_codec::Json) ->
       return ps[i]
     }
   }
-  cj_at(tg, "pairing")
+  base_codec::Json::Null
 }
 
 /// `telegramView`: the Telegram path as drawn.

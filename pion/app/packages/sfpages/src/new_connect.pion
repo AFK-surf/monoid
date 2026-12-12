@@ -787,15 +787,18 @@ fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> Optio
 
 ///|
 /// A Telegram pairing code (`pairing` as the core or the station says it now), in `k`: how to use it, the code large (pressed:
-/// copied), how long it holds, and the way to open the bot with it in Telegram.
-fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json]) -> Unit {
+/// copied), how long it holds, and the way to open the bot with it in Telegram. Once its time is gone the code and the way
+/// to open Telegram with it are not drawn (a dead code is no code to copy), and the words say to press New code: where the
+/// page has no such button of its own, `renew` gives one.
+fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json], renew? : () -> Unit) -> Unit {
   let ends = fn() { settings::number(pairing(), "expiresAt") }
   // (the time, said again as each minute of the code's time goes)
   let now = sf::countdown_now_node(k, core.now, ends)
+  let code = fn() { settings::text(pairing(), "code") }
+  let live = fn() { code() != "" && ends() - now() > 0.0 }
   sf::words_node(k, fn() { sf::t("web-pages.connect.telegram.pairLead") }, fn() { sf::card_body }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-  k.show(fn() { settings::text(pairing(), "code") != "" }, fn(c) {
+  k.show(live, fn(c) {
     // pressed, copied, as a login's device code is (sfbase::login_code_node, login_card.pion's copy and its toast)
-    let code = fn() { settings::text(pairing(), "code") }
     sf::action_box_node(c, fn() { sf::t("web-pages.connect.telegram.copyCode") + " " + code() }, fn(_) {
       sfbase::copy_out(code(), said=sf::t("web-pages.connect.telegram.codeCopied"))
     }, fn(b) {
@@ -804,12 +807,21 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
     |> ignore
     sf::words_node(c, fn() {
       let minutes = ((ends() - now() + 59999.0) / 60000.0).floor().to_int()
-      if minutes > 0 { sf::t("web-pages.connect.telegram.expires", args=[("minutes", minutes.to_string())]) } else { sf::t("web-pages.connect.telegram.expired") }
+      sf::t("web-pages.connect.telegram.expires", args=[("minutes", minutes.to_string())])
     }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
   }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.show(fn() { settings::text(pairing(), "link") != "" }, fn(l) {
+  k.show(fn() { code() != "" && !live() }, fn(c) {
+    sf::words_node(c, fn() { sf::t("web-pages.connect.telegram.expired") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  k.show(fn() { settings::text(pairing(), "link") != "" && live() }, fn(l) {
     sf::link_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(settings::text(pairing(), "link")) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
   }, loc="src/sfpages/new_connect.pion@stillfail")
+  match renew {
+    Some(again) => {
+      sf::button_node(k, fn() { sf::t("web-pages.connect.telegram.newCode") }, again, tone=.Ghost, icon="refresh", loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+    }
+    None => ()
+  }
 }
 
 ///|
