@@ -515,6 +515,9 @@ pub fn ClientCore::new(
   local_outbox.on_outbox_db_changed = Some(fn(st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {
     workspace_marks.outbox_changed(st, th, before_gen, after_gen)
   })
+  local_outbox.on_changing_db_changed = Some(fn(db_id, writes, before_gen, after_gen) {
+    workspace_marks.changing_changed(db_id, writes, before_gen, after_gen)
+  })
   local_outbox.send_reports = Some(reports)
   let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
   let composers = ComposerManager::new(db)

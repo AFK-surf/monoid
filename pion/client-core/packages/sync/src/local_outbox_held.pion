@@ -37,12 +37,8 @@ fn LocalOutbox::hold_overlay(self : LocalOutbox, ov : ChangingOverlay) -> Unit {
   ov.releasing = false
   ov.raw_json = held_json(ov.raw_json, true)
   let raw = ov.raw_json
-  let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run(sql_changing_put(), params=[base_codec::json_str(ov.station), base_codec::json_int(ov.op_id), base_codec::json_str(raw)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
+  let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
+    w.write(ov.station, ov.op_id, Some(raw))
   })
   (self.on_overlay_changed)(ov.station)
   finish_overlay_done(ov, Ok(base_codec::json_obj([("waiting", base_codec::json_bool(true))])))
@@ -86,12 +82,8 @@ pub fn LocalOutbox::unhold_archive(self : LocalOutbox, station : String, session
     None => false
     Some(ov) => {
       let _ = self.remove_queued_overlay(ov.station, ov.op_id)
-      let burst = sql::Burst::new(self.db)
-      let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        match b.run(sql_changing_delete(), params=[base_codec::json_str(ov.station), base_codec::json_int(ov.op_id)]) {
-          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-        }
+      let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
+        w.write(ov.station, ov.op_id, None)
       })
       self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, ov.op_kind))
       (self.on_overlay_changed)(ov.station)

@@ -32,11 +32,14 @@ struct Attention {
 }
 
 ///|
-// moved to 00_init_order.pion: attention
+// Keep an item hidden while the core answers its calls. After the last reply, check the full list again.
+let attention_in_flight : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let attention_settled : signals::Signal[Int] = signals::signal(0)
 
 ///|
 fn attention_reset() -> Unit {
   attention.gone.clear(loc="src/sfdesk/attention.pion@stillfail")
+  attention_in_flight.clear()
   attention.trouble_seen = Option::None
   attention.trouble_forgotten.clear()
   attention.panels_open.set(0)
@@ -44,13 +47,75 @@ fn attention_reset() -> Unit {
 
 ///|
 fn attention_panel_opened() -> Unit {
-  attention.panels_open.set(signals::untracked(fn() { attention.panels_open.get() }) + 1)
+  let n = signals::untracked(fn() { attention.panels_open.get() })
+  if n == 0 {
+    attention.gone.retain(fn(k, _) { attention_in_flight.contains(k) }, loc="src/sfdesk/attention.pion@stillfail")
+  }
+  attention.panels_open.set(n + 1)
 }
 
 ///|
 fn attention_panel_closed() -> Unit {
   let n = signals::untracked(fn() { attention.panels_open.get() })
   attention.panels_open.set(if n > 1 { n - 1 } else { 0 })
+  // (what the core answered is its to list from here: opened again, the panel shows its marks as they are)
+  if n <= 1 {
+    attention.gone.retain(fn(k, _) { attention_in_flight.contains(k) }, loc="src/sfdesk/attention.pion@stillfail")
+  }
+}
+
+///|
+/// `key` hidden in 待处理 while an act of it is on its way.
+fn attention_hide_in_flight(key : String) -> Unit {
+  attention_in_flight.set(key, attention_in_flight.get(key).unwrap_or(0) + 1)
+  attention.gone.put(key, true)
+}
+
+///|
+fn attention_hide_answered(key : String) -> Unit {
+  let left = attention_in_flight.get(key).unwrap_or(0) - 1
+  if left > 0 { attention_in_flight.set(key, left) } else { attention_in_flight.remove(key) }
+}
+
+///|
+/// The core took it: still hidden until its marks no longer list it (`attention_let_go_settled`).
+fn attention_hide_ok(key : String) -> Unit {
+  attention_hide_answered(key)
+  attention_settled.set(signals::untracked(fn() { attention_settled.get() }) + 1)
+}
+
+///|
+/// It could not be done: listed again at once.
+fn attention_hide_failed(key : String) -> Unit {
+  attention_hide_answered(key)
+  if !attention_in_flight.contains(key) {
+    attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail")
+  }
+}
+
+///|
+/// While a panel shows 待处理: what was let go here and answered is let go of as the core's marks stop listing it, so
+/// what the core lists again later (a reply taken back before it went) is shown again. Never while the marks are not
+/// read yet.
+fn attention_let_go_settled(v : view::View, src : sfbase::Source) -> Unit {
+  let stop = signals::effect(fn() {
+    let _ = attention_settled.get()
+    let topic = src.topic("workspaceMarks", sfbase::marks_items_asked()).get()
+    if topic.waiting { return }
+    guard topic.error is Option::None && settings::field(topic.value, "workspaces") is Some(codec::Json::Object(by)) else { return }
+    if by.length() == 0 { return }
+    signals::untracked(fn() {
+      if attention.gone.length() == attention_in_flight.length() { return }
+      let listed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+      for ws in collections::ordered_map_keys_iter(by).to_array() {
+        for i in settings::items(collections::ordered_map_get_mapkey(by, ws), "items") {
+          listed.set(attention_key(i), true)
+        }
+      }
+      attention.gone.retain(fn(k, _) { attention_in_flight.contains(k) || listed.contains(k) }, loc="src/sfdesk/attention.pion@stillfail")
+    })
+  }, loc="src/sfdesk/attention.pion@stillfail")
+  v.owns(stop) |> ignore
 }
 
 ///|
@@ -287,8 +352,8 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
   for i in list {
     let v = Some(i)
     let key = attention_key(i)
-    attention.gone.put(key, true)
-    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
+    attention_hide_in_flight(key)
+    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
   }
 }
 
@@ -446,15 +511,15 @@ fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
   let failure = settings::text(v, "failure")
   if settings::text(v, "kind") == "alert" && failure != "" {
     Some(fn() {
-      attention.gone.put(key, true)
+      attention_hide_in_flight(key)
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       m.set(settings::text(v, "workspace"), codec::Json::Array([codec::Json::String(failure)]))
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
     })
   } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(codec::Json::Number(_, _)) {
     Some(fn() {
-      attention.gone.put(key, true)
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
+      attention_hide_in_flight(key)
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
     })
   } else {
     Option::None
@@ -485,9 +550,9 @@ fn attention_answer(src : sfbase::Source, i : codec::Json, label : String) -> Un
   let v = Some(i)
   let key = attention_key(i)
   guard settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) else { return }
-  attention.gone.put(key, true)
+  attention_hide_in_flight(key)
   ui::haptic(.Confirm)
-  sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", codec::Json::Number(seq, Option::None)), ("option", codec::Json::String(label))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
+  sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", codec::Json::Number(seq, Option::None)), ("option", codec::Json::String(label))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
 }
 
 ///|
@@ -649,6 +714,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
   let reviews = match reviews { Some(x) => x, None => false }
   attention_panel_opened()
   v.owns(fn() { attention_panel_closed() }) |> ignore
+  attention_let_go_settled(v, src)
   let plan = signals::computed(fn(_) {
     let gs = attention_groups(src, w, true)
     let tr = if railed { bell_trouble(src, w) } else { "" }
@@ -1077,6 +1143,7 @@ pub fn attention_page_node(v : view::View, src : sfbase::Source, w : sfbase::Wor
     attention.trouble_seen = Option::None
     attention_panel_closed()
   }) |> ignore
+  attention_let_go_settled(v, src)
   let plan = signals::computed(fn(_) {
     let gs = attention_groups(src, w, true)
     let tr = bell_trouble(src, w)

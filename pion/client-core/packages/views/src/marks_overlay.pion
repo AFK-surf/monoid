@@ -9,7 +9,7 @@
 struct MarksOverlaySummaryCache {
   by_row_delta : Map[String, MarksStationBase]
   delta : MarksStationBase
-  mut changing : MarksChanging
+  mut changing_rev : Int
   mut fails_gone : Array[String]
   ob_threads : Map[Int, Bool]
   /// The outbox revision `ob_threads` was taken at.
@@ -27,7 +27,7 @@ fn marks_overlay_names_row(row : MarkedRow, changing : MarksChanging, fg_set : M
     Some(fk) => if fg_set.contains(fk) { return true }
     None => ()
   }
-  if changing.fp.length() == 0 { return false }
+  if changing.rev == 0 { return false }
   if changing.by_id.contains(row.id) { return true }
   if row.session != row.id && changing.by_id.contains(row.session) { return true }
   match row.thread {
@@ -65,36 +65,6 @@ fn marks_overlay_add_rows(ids : Map[String, Bool], xs : Option[Array[MarkedRow]]
 }
 
 ///|
-/// The keys whose overlay differs between two `changing` reads of a station: rows they name are made again.
-fn marks_overlay_changed_rows(st : MarksStation, prev : MarksChanging, next : MarksChanging, ids : Map[String, Bool]) -> Unit {
-  let id_keys : Map[String, Bool] = Map::new()
-  for k in prev.by_id.keys() { id_keys.set(k, true) }
-  for k in next.by_id.keys() { id_keys.set(k, true) }
-  for k in id_keys.keys() {
-    let same = match (prev.by_id.get(k), next.by_id.get(k)) {
-      (Some(a), Some(b)) => overlay_fingerprint(a, false) == overlay_fingerprint(b, false)
-      _ => false
-    }
-    if same { continue }
-    match st.rows.get(k) {
-      Some(row) => ids.set(row.id, true)
-      None => ()
-    }
-    marks_overlay_add_rows(ids, st.by_session.get(k))
-  }
-  let th_keys : Map[Int, Bool] = Map::new()
-  for th in prev.by_thread.keys() { th_keys.set(th, true) }
-  for th in next.by_thread.keys() { th_keys.set(th, true) }
-  for th in th_keys.keys() {
-    let same = match (prev.by_thread.get(th), next.by_thread.get(th)) {
-      (Some(a), Some(b)) => overlay_fingerprint(a, false) == overlay_fingerprint(b, false)
-      _ => false
-    }
-    if !same { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
-  }
-}
-
-///|
 /// The overlays' and failures' sum for a station's summary, made again only for the rows that moved since: rows the
 /// station changed (`dirty_row_ids`), threads that came into or left the outbox, failures let go of or taken back, and
 /// overlays that differ from the last read.
@@ -115,7 +85,7 @@ fn MarksMemo::overlay_summary_delta(
       let c = MarksOverlaySummaryCache::{
         by_row_delta: Map::new(),
         delta: MarksStationBase::new(),
-        changing: marks_changing_none(),
+        changing_rev: changing.rev,
         fails_gone: [],
         ob_threads: Map::new(),
         outbox_rev,
@@ -123,7 +93,7 @@ fn MarksMemo::overlay_summary_delta(
       // (made whole once: every row an overlay or a failure names)
       let ids : Map[String, Bool] = Map::new()
       for fk in st_fg { marks_overlay_add_rows(ids, st.by_failure.get(fk)) }
-      if changing.fp.length() > 0 {
+      if changing.rev > 0 {
         for k in changing.by_id.keys() {
           match st.rows.get(k) {
             Some(row) => ids.set(row.id, true)
@@ -144,7 +114,7 @@ fn MarksMemo::overlay_summary_delta(
           None => ()
         }
       }
-      c.changing = changing
+      changing.overlay.clear()
       c.fails_gone = st_fg
       for th in ob_threads.keys() { c.ob_threads.set(th, true) }
       st.dirty_row_ids.clear()
@@ -193,9 +163,16 @@ fn MarksMemo::overlay_summary_delta(
     }
     cache.fails_gone = st_fg
   }
-  if cache.changing.fp != changing.fp {
-    marks_overlay_changed_rows(st, cache.changing, changing, ids)
-    cache.changing = changing
+  if cache.changing_rev != changing.rev {
+    let keys = changing.overlay
+    if keys.full_reloaded { keys.include_all(changing) }
+    for k in keys.ids.keys() {
+      if st.rows.contains(k) { ids.set(k, true) }
+      marks_overlay_add_rows(ids, st.by_session.get(k))
+    }
+    for th in keys.threads.keys() { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
+    keys.clear()
+    cache.changing_rev = changing.rev
   }
   for id in ids.keys() {
     match cache.by_row_delta.get(id) {

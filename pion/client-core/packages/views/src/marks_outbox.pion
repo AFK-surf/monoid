@@ -29,9 +29,7 @@ struct MarksUnsentRaw {
 /// avoiding O(F) point lookups, O(F) `changing` reloads, and O(F) JSON fingerprint serialization.
 struct MarksUnsentStation {
   mut outbox_gen : Int64
-  mut changing_gen : Int64
-  mut changing_fp : String
-  mut prev_changing : MarksChanging
+  mut changing_rev : Int
   mut chat_gen : Int64
   dirty_ids : Map[String, Bool]
   dirty_summary_threads : Map[Int, Bool]
@@ -47,8 +45,7 @@ struct MarksUnsentStation {
 struct MarksOutboxSummaryCache {
   mut outbox_rev : Int
   mut unsent_rev : Int
-  mut changing_fp : String
-  mut prev_changing : MarksChanging
+  mut changing_rev : Int
   mut fails_gone : Array[String]
   delta : MarksStationBase
   by_thread_delta : Map[Int, MarksStationBase]
@@ -183,50 +180,47 @@ fn MarksMemo::unsent_chats_for(
   st_changing : MarksChanging,
 ) -> sql::SqlResult[(Map[Int, MarksUnsentChat], Int)] {
   if st_unsent.length() == 0 {
+    st_changing.unsent.clear()
     self.unsent_chats_by_station.remove(st)
     self.dirty_unsent_outbox_threads.remove(st)
     self.outbox_full_reloaded_stations.remove(st)
     return sql::SqlResult::Ok((self.empty_unsent_chats, 0))
   }
   let outbox_gen = db.table_generation("outbox")
-  let changing_gen = db.table_generation("changing")
   let chat_gen = db.table_generation("chat")
   match self.unsent_chats_by_station.get(st) {
     Some(cached) => {
       let mut changed = false
       // 1. Changing overlay delta: 0 SQL, O(Δ_changing) in-memory re-evaluation of affected tracked threads.
-      if cached.changing_gen != changing_gen {
-        if cached.changing_fp != st_changing.fp {
-          let cand : Map[Int, Bool] = Map::new()
-          for ov in [cached.prev_changing, st_changing] {
-            for th in ov.by_thread.keys() {
-              if cached.tracked_threads.contains(th) { cand.set(th, true) }
-            }
-            for k in ov.by_id.keys() {
-              match cached.raw_by_chat_id.get(k) {
-                Some(th) => cand.set(th, true)
-                None => ()
-              }
-              match cached.raw_by_session.get(k) {
-                Some(ths) => { for th in ths { cand.set(th, true) } }
-                None => ()
-              }
-            }
-          }
-          for th in cand.keys() {
-            match cached.raw_by_thread.get(th) {
-              Some(raw) => {
-                if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
-                  changed = true
-                }
-              }
-              None => ()
-            }
-          }
-          cached.changing_fp = st_changing.fp
-          cached.prev_changing = st_changing
+      if cached.changing_rev != st_changing.rev {
+        let cand : Map[Int, Bool] = Map::new()
+        let keys = st_changing.unsent
+        if keys.full_reloaded { keys.include_all(st_changing) }
+        for th in keys.threads.keys() {
+          if cached.tracked_threads.contains(th) { cand.set(th, true) }
         }
-        cached.changing_gen = changing_gen
+        for k in keys.ids.keys() {
+          match cached.raw_by_chat_id.get(k) {
+            Some(th) => cand.set(th, true)
+            None => ()
+          }
+          match cached.raw_by_session.get(k) {
+            Some(ths) => { for th in ths { cand.set(th, true) } }
+            None => ()
+          }
+        }
+        for th in cand.keys() {
+          match cached.raw_by_thread.get(th) {
+            Some(raw) => {
+              if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
+                changed = true
+              }
+            }
+            None => ()
+          }
+        }
+        keys.clear()
+        cached.changing_rev = st_changing.rev
       }
       // 2. Outbox delta: O(Δ) single-thread refresh when incrementally notified; full diff only on full reload.
       if cached.outbox_gen != outbox_gen {
@@ -358,11 +352,10 @@ fn MarksMemo::unsent_chats_for(
       sql::SqlResult::Ok((cached.by_thread, cached.rev))
     }
     None => {
+      st_changing.unsent.clear()
       let fresh = MarksUnsentStation::{
         outbox_gen,
-        changing_gen,
-        changing_fp: st_changing.fp,
-        prev_changing: st_changing,
+        changing_rev: st_changing.rev,
         chat_gen,
         dirty_ids: Map::new(),
         dirty_summary_threads: Map::new(),
@@ -389,13 +382,13 @@ fn MarksMemo::unsent_chats_for(
         fresh.set_raw(th, Some(raw))
         let _ = fresh.set_thread(th, marks_unsent_eval_raw(raw, st_changing))
       }
-      fresh.dirty_summary_threads.clear()
+      // (the outbox summary kept for the station stays: only the threads read here are made again in it)
+      for th in st_unsent.keys() { fresh.dirty_summary_threads.set(th, true) }
       self.dirty_unsent_outbox_threads.remove(st)
       self.outbox_full_reloaded_stations.remove(st)
       self.next_rev += 1
       fresh.rev = self.next_rev
       self.unsent_chats_by_station.set(st, fresh)
-      self.outbox_summary_by_station.remove(st)
       sql::SqlResult::Ok((fresh.by_thread, fresh.rev))
     }
   }
@@ -516,45 +509,45 @@ fn MarksMemo::outbox_summary_delta(
         }
         st.dirty_threads.clear()
       }
-      if cache.changing_fp != st_changing.fp {
-        for ov in [cache.prev_changing, st_changing] {
-          for k in ov.by_id.keys() {
-            match st.rows.get(k) {
-              Some(row) => match row.thread {
-                Some(th) if cache.outbox_threads.contains(th) => dirty.set(th, true)
-                _ => ()
-              }
-              None => ()
+      if cache.changing_rev != st_changing.rev {
+        let keys = st_changing.outbox
+        if keys.full_reloaded { keys.include_all(st_changing) }
+        for k in keys.ids.keys() {
+          match st.rows.get(k) {
+            Some(row) => match row.thread {
+              Some(th) if cache.outbox_threads.contains(th) => dirty.set(th, true)
+              _ => ()
             }
-            match st.by_session.get(k) {
-              Some(xs) => {
-                for row in xs {
-                  match row.thread {
-                    Some(th) if cache.outbox_threads.contains(th) => dirty.set(th, true)
-                    _ => ()
-                  }
-                }
-              }
-              None => ()
-            }
+            None => ()
           }
-          for th in ov.by_thread.keys() {
-            if cache.outbox_threads.contains(th) { dirty.set(th, true) }
-            match st.by_thread.get(th) {
-              Some(xs) => {
-                for row in xs {
-                  match row.thread {
-                    Some(rth) if cache.outbox_threads.contains(rth) => dirty.set(rth, true)
-                    _ => ()
-                  }
+          match st.by_session.get(k) {
+            Some(xs) => {
+              for row in xs {
+                match row.thread {
+                  Some(th) if cache.outbox_threads.contains(th) => dirty.set(th, true)
+                  _ => ()
                 }
               }
-              None => ()
             }
+            None => ()
           }
         }
-        cache.changing_fp = st_changing.fp
-        cache.prev_changing = st_changing
+        for th in keys.threads.keys() {
+          if cache.outbox_threads.contains(th) { dirty.set(th, true) }
+          match st.by_thread.get(th) {
+            Some(xs) => {
+              for row in xs {
+                match row.thread {
+                  Some(rth) if cache.outbox_threads.contains(rth) => dirty.set(rth, true)
+                  _ => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        keys.clear()
+        cache.changing_rev = st_changing.rev
       }
       if !marks_strings_eq(cache.fails_gone, st_fg) {
         for fk in cache.fails_gone {
@@ -605,11 +598,11 @@ fn MarksMemo::outbox_summary_delta(
       for th in st_sent_in.keys() {
         outbox_threads.set(th, true)
       }
+      st_changing.outbox.clear()
       let cache = MarksOutboxSummaryCache::{
         outbox_rev,
         unsent_rev,
-        changing_fp: st_changing.fp,
-        prev_changing: st_changing,
+        changing_rev: st_changing.rev,
         fails_gone: st_fg,
         delta: MarksStationBase::new(),
         by_thread_delta: Map::new(),

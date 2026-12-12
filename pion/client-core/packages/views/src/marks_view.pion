@@ -308,6 +308,7 @@ fn build_station_mark_summary(
     c.add_scaled(ob_delta, 1)
     (ob_ths, moved)
   } else {
+    changing.outbox.clear()
     memo.outbox_summary_by_station.remove(st_addr)
     memo.dirty_outbox_summary_threads.remove(st_addr)
     st.dirty_threads.clear()
@@ -322,7 +323,7 @@ fn build_station_mark_summary(
     bk,
     fails_gone: st_fg,
     outbox_rev,
-    changing_fp: changing.fp,
+    changing_rev: changing.rev,
     unsent_rev,
     logins: [],
     alert: c.alert,
@@ -527,7 +528,7 @@ fn build_station_mark_slice(
     bk,
     fails_gone: st_fg,
     outbox_rev,
-    changing_fp: changing.fp,
+    changing_rev: changing.rev,
     unsent_rev,
     logins: st_logins,
     alert: c.alert,
@@ -733,8 +734,8 @@ pub fn project_workspace_marks(
       }
       let st_changing = changing_map.get(st).unwrap_or(kept.empty_changing)
       st_changing_all.push(st_changing)
-      if st_changing.fp.length() > 0 {
-        inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(st_changing.fp)]))
+      if st_changing.rev != 0 {
+        inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_arr([base_codec::json_str("changing"), base_codec::json_int(st_changing.rev)])]))
       }
       let unsent_chats = match kept.unsent_chats_for(db, st, st_unsent, st_changing) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -819,7 +820,7 @@ pub fn project_workspace_marks(
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
         prev.outbox_rev == st_ob_rev &&
         (summary || marks_logins_eq(prev.logins, st_logins)) &&
-        prev.changing_fp == st_changing.fp && prev.unsent_rev == unsent_rev => prev
+        prev.changing_rev == st_changing.rev && prev.unsent_rev == unsent_rev => prev
         _ => {
           let built_slice = if summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)

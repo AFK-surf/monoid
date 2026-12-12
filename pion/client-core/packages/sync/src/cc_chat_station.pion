@@ -544,7 +544,8 @@ pub fn ClientCore::check_restores(
             } else {
               match self.local_outbox.plan_restore_settled(st, op_id) {
                 Some((cur_ov, drop_ids, kept_ovs)) => {
-                  let tx_res = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                  let tx_res = self.local_outbox.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
+                    let b = w.burst
                     match b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(row_id)]) {
                       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                       sql::SqlResult::Ok(_) => ()
@@ -554,7 +555,7 @@ pub fn ClientCore::check_restores(
                       sql::SqlResult::Ok(_) => ()
                     }
                     for did in drop_ids {
-                      match b.run(sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(did)]) {
+                      match w.write(st, did, None) {
                         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                         sql::SqlResult::Ok(_) => ()
                       }

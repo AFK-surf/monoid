@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "settings"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "signals"
 import "ui"
@@ -247,4 +248,168 @@ test "大屏 待处理: closing panel immediately releases full workspaceMarks b
   t.run_for(ui::move_most_ms)
   if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item must remain hidden after reopen") }
   if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("bell_lit must agree with the reopened list") }
+}
+
+///|
+test "workspaceMarks: a dismissed card can return while the desktop panel stays open or reopens" {
+  bell_card_again(false)
+}
+
+test "workspaceMarks: a quick reply removed with chat.discard can be answered again in the open or reopened phone panel" {
+  bell_card_again(true)
+}
+
+fn bell_card_again(quick : Bool) -> Unit {
+  new_run()
+  let heard : Array[String] = []
+  let base = sffixture::fixture("home")
+  let replies = signals::ref_new(0)
+  let pending = signals::ref_new("")
+  let card_arr = match settings::field(settings::field(Some(sffixture::fix_triage_marks()), "workspaces"), "ws1") {
+    Some(m) => {
+      let out : Array[codec::Json] = []
+      for it in settings::items(Some(m), "items") {
+        if settings::text(Some(it), "what") == "选一个发布的时间" {
+          out.push(it)
+        }
+      }
+      out
+    }
+    Option::None => []
+  }
+  if !(card_arr.length() == 1) { panic("expected 1 fixture wait card") }
+  let has_card = signals::signal(true)
+  let placeholder = signals::signal(false)
+  let mk_marks = fn(present : Bool, is_summary : Bool) -> codec::Json {
+    let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
+    let fields : Array[(String, codec::Json)] = [
+      ("workspaceName", codec::Json::String("家里")),
+      ("alert", n(0.0)),
+      ("wait", n(if present { 1.0 } else { 0.0 })),
+      ("unread", n(0.0)),
+      ("badge", n(if present { 1.0 } else { 0.0 })),
+      ("items", codec::Json::Array(if present && !is_summary { card_arr } else { [] })),
+    ]
+    if present {
+      fields.push(("tone", codec::Json::String("wait")))
+    }
+    if is_summary {
+      fields.push(("itemCount", n(if present { 1.0 } else { 0.0 })))
+      if present {
+        fields.push(("itemTone", codec::Json::String("wait")))
+      }
+    }
+    let mark = codec::Json::Object(collections::ordered_map_from_array(fields))
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))),
+      ("badge", n(if present { 1.0 } else { 0.0 })),
+    ]))
+  }
+  let patched = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "workspaceMarks" {
+        let is_summary = match collections::ordered_map_get_mapkey(params, "summary") {
+          Some(codec::Json::True) => true
+          _ => false
+        }
+        if !is_summary && placeholder.get() {
+          let empty = codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_new()))]))
+          return sfbase::Topic::{ value: Some(empty), error: Option::None, version: 2 }
+        }
+        return sfbase::Topic::{ value: Some(mk_marks(has_card.get(), is_summary)), error: Option::None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      if name == "decision.dismiss" || name == "decision.answer" {
+        if quick {
+          if name != "decision.answer" || settings::text(Some(params), "option") != "今晚 8 点" ||
+          settings::number(Some(params), "seq") != 12.0 || settings::number(Some(params), "thread") != 7.0 ||
+          settings::text(Some(params), "station") != "ws1/st1" || pending.v != "" { panic("wrong quick reply") }
+          replies.v += 1
+          pending.v = "reply-" + replies.v.to_string()
+        } else if name != "decision.dismiss" { panic("expected dismiss") }
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+          ("queued", codec::Json::True),
+          ("action", codec::Json::String("reply")),
+        ]))))
+        return
+      }
+      if name == "chat.discard" {
+        if pending.v == "" || settings::text(Some(params), "id") != pending.v ||
+        settings::number(Some(params), "thread") != 7.0 || settings::text(Some(params), "station") != "ws1/st1" {
+          panic("discard must name the queued reply")
+        }
+        pending.v = ""
+        has_card.set(true)
+        done(Ok(codec::Json::Null))
+        return
+      }
+      (base.call)(name, params, done)
+    },
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(patched, 0.0, heard=fn(h) { heard.push(h) }), reads_ahead: fn() { true } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if quick { 390.0 } else { 1280.0 }, h=844.0, platform=if quick { 2 } else { 0 }, loc="src/sfapp/bell_reads_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+
+  let w = sfbase::Workspace::{ id: "ws1", name: "家里", emoji: "", icon: "", email: "" }
+  let lit = fn() { signals::untracked(fn() { sfdesk::bell_lit(src, w) }) }
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+  let let_go = fn() {
+    if !quick {
+      let (ix, iy) = collections::opt_unwrap(t.find("选一个发布的时间"))
+      t.move_to(ix, iy)
+      t.frame()
+    }
+    let (dx, dy) = collections::opt_unwrap(t.find(if quick { "今晚 8 点" } else { "忽略" }))
+    t.tap(dx, dy)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("选一个发布的时间") is Option::None) { panic("let go: hidden at once") }
+    // An empty placeholder followed by the old list must not undo a successful answer.
+    placeholder.set(true)
+    t.run_for(ui::move_most_ms)
+    placeholder.set(false)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("选一个发布的时间") is Option::None) { panic("an empty placeholder released a hidden card") }
+    // The core now confirms the removal in this workspace.
+    has_card.set(false)
+    t.run_for(ui::move_most_ms)
+  }
+
+  let take_back = fn() {
+    if quick {
+      (src.call)("chat.discard", codec::Json::Object(collections::ordered_map_from_array([
+        ("station", codec::Json::String("ws1/st1")),
+        ("thread", codec::Json::Number(7.0, Option::None)),
+        ("id", codec::Json::String("reply-" + replies.v.to_string())),
+      ])), sfbase::answer_unread)
+    } else {
+      has_card.set(true)
+    }
+  }
+
+  // 1. Panel kept open: let go, the core settles it, then lists it again (the reply taken back in its chat).
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let_go()
+  take_back()
+  t.run_for(ui::move_most_ms)
+  if t.find("选一个发布的时间") is Option::None { panic("listed again by the core: shown again in the open panel") }
+
+  // 2. Closed and opened again: the same, and the bell agrees with the list.
+  let_go()
+  t.key_told(ui::key_escape, 0, t.time())
+  t.run_for(ui::move_most_ms)
+  if lit() { panic("settled: the bell is out") }
+  take_back()
+  t.run_for(ui::move_most_ms)
+  if !lit() { panic("listed again: the bell is lit") }
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("选一个发布的时间") is Option::None { panic("the bell lit, the reopened list shows the card") }
+  // (and it can be let go again)
+  let_go()
+  if quick && replies.v != 3 { panic("both returned cards must accept a new answer") }
 }

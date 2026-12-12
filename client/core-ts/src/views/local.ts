@@ -838,6 +838,14 @@ export class Local {
     }
   }
 
+  /// Whether the card at `seq` in a chat is let go (`decision.dismiss`) or closed (`decision.close`) from here, until its
+  /// own row catches up (pion/client-core `MarksChanging::card_settled`).
+  cardSettled(station: string, thread: number, seq: number): boolean {
+    if (this.lettingGo(station, thread, seq)) return true;
+    this.#seen.changing.read(station);
+    return this.#changing.some((c) => c.station === station && c.thread === thread && c.seq === seq);
+  }
+
   /// Whether the card at `seq` in a chat is let go from here.
   lettingGo(station: string, thread: number, seq: number): boolean {
     this.#seen.letGo.read(`${station} ${thread}`);

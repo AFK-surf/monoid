@@ -419,7 +419,6 @@ fn ClientCore::wire_station_hooks(
     let drawn_pages = self.forget_drawn_chats_pages(st, ids)
     self.workspace_marks_changed(st, ids)
     self.classify_rows_changed(st)
-    self.local_outbox.settle_rows_changed(st)
     let batch_threads : Map[Int, Bool] = Map::new()
     for th in staged_row_threads.keys() { batch_threads.set(th, true) }
     staged_row_threads.clear()
@@ -427,10 +426,13 @@ fn ClientCore::wire_station_hooks(
     for sk in staged_row_sessions.keys() { batch_sessions.set(sk, true) }
     staged_row_sessions.clear()
     let changed : Array[(String, String)] = []
+    let ids_set : Map[String, Bool] = Map::new()
     for i in 0..<ids.length() {
       changed.push((st, ids[i]))
       batch_sessions.set(ids[i], true)
+      ids_set.set(ids[i], true)
     }
+    self.local_outbox.settle_rows_changed(st, changed_ids=Some(ids_set), changed_threads=Some(batch_threads), changed_sessions=Some(batch_sessions))
     let sc = self.prepare_chats_changed_scope(
       st, ids,
       preset_threads=Some(batch_threads),

@@ -452,7 +452,10 @@ function computeStationMark(
     const thread = get(row, "thread");
     const threadNum = typeof thread === "number" ? thread : null;
     // (words sent here settle no system card: its station keeps it waiting, and so do the badge and pending list)
-    const waits = made.asks && (made.system || !(threadNum !== null && local.answered(address, threadNum, typeof made.seq === "number" ? made.seq : 0)));
+    const cardSeq = typeof made.seq === "number" ? made.seq : 0;
+    // (a card let go or closed here asks no more, of any kind, until its row says so: pion `card_settled`)
+    const settled = made.asks && threadNum !== null && local.cardSettled(address, threadNum, cardSeq);
+    const waits = made.asks && !settled && (made.system || !(threadNum !== null && local.answered(address, threadNum, cardSeq)));
     const unsent = threadNum !== null && failed.size > 0 ? failed.get(threadNum) : undefined;
     if (unsent !== undefined && unsentSaid !== null) unsentSaid.add(threadNum!);
     // A chat they silenced (`chat.mute`) wants them only for what asks them by name: a card or need of theirs, a

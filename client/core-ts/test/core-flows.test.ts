@@ -4882,3 +4882,24 @@ test("review R13 saving an ordinary setting can create a device row without a wo
     core.close();
   }
 });
+
+// A card let go here (`decision.dismiss`) asks no more in the marks, summary and full alike, before its station's row
+// says so (pion/client-core `MarksChanging::card_settled`), a system card (a login) as much as one with options.
+test("a_card_let_go_counts_no_wait_in_the_marks_summary_or_full_before_its_station_echoes_it", async () => {
+  const message = (seq: number) => ({ seq, thread: 7, ts: `9.00000${seq}`, authorKind: "agent", author: "k1", authorName: "Claude", text: "登录？", attachments: [], quotes: [], createdAt: 1 });
+  const card = { seq: 4, card: { type: "login", login: "acct-1", assignee: "a@x.com" }, message: message(4), before: [] };
+  const { host, core } = await started({ ...base(), ...chatsOf([{ thread: 7, session: "k1", title: "部署", lastActiveAt: 1, mine: true, card }]), "PUT /threads/7/dismissed": {} });
+  const ui = core.connect();
+  const values = new Map();
+  subscribe(core, ui, 1, { topic: "workspaceMarks", summary: true } as never);
+  subscribe(core, ui, 2, { topic: "workspaceMarks" } as never);
+  await host.settle();
+  apply(host, values);
+  const waits = () => [v(values, 1).workspaces.ws?.wait ?? 0, v(values, 2).workspaces.ws?.wait ?? 0];
+  assert.deepEqual(waits(), [1, 1], "the card waits");
+  call(core, ui, 3, "decision.dismiss", { station: "ws/st", thread: 7, seq: 4 });
+  await host.settle();
+  apply(host, values);
+  assert.deepEqual(waits(), [0, 0], "let go, before the station's row says so");
+  core.close();
+});
