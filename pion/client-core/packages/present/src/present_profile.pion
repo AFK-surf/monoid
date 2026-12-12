@@ -691,6 +691,7 @@ pub fn api_credits(p : base_codec::Json, lang : String) -> Option[base_codec::Js
     )
   }
   Some(base_codec::json_obj([
+    ("maker", base_codec::json_str(maker)),
     ("title", base_codec::json_str(title)),
     ("claim", base_codec::json_str(claim)),
     ("amount", base_codec::json_str(i18n::tr(lang, "core-views.present.apiCredits.amount", args=[("n", n)]))),

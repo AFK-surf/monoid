@@ -1236,12 +1236,13 @@ const API_CREDITS_AT: Record<string, string> = {
   openai: "https://chatgpt.com/settings/billing",
 };
 
-export type ApiCredits = { title: string; claim: string; amount: string; text: string; url: string };
+export type ApiCredits = { maker: string; title: string; claim: string; amount: string; text: string; url: string };
 
-/// The API credits a subscription's page offers to claim (`ProfileDetail`'s `apiCredits`): its group's title, its row's
-/// title, how much in words, where and how in words, and the page to claim them on; none for any other profile, and none
-/// for another station's copy of one (`share.role` user: only the subscriber's own account claims them). Of the profile
-/// as its page shows it (its runtime, kind and `planText`).
+/// The API or cloud credits a subscription's page offers to claim (`ProfileDetail`'s `apiCredits`): which provider's
+/// they are (`maker`), its group's title, its row's title, how much in words, what they are for in a sentence, and the
+/// primary page to claim them on; none for any other profile, and none for another station's copy of one (`share.role`
+/// user: only the subscriber's own account claims them). Of the profile as its page shows it (its runtime, kind and
+/// `planText`).
 export function apiCredits(p: unknown): ApiCredits | null {
   if (get(get(p, "access"), "kind") !== "subscription") return null;
   if (get(get(p, "share"), "role") === "user") return null;
@@ -1253,6 +1254,7 @@ export function apiCredits(p: unknown): ApiCredits | null {
   if (found === null) return null;
   const [maker, n] = found;
   return {
+    maker,
     title: t(`core-views.present.apiCredits.${maker}.title`),
     claim: t(`core-views.present.apiCredits.${maker}.claim`),
     amount: t("core-views.present.apiCredits.amount", { n }),

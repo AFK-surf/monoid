@@ -4940,12 +4940,12 @@ test "a Colab machine a chat's task holds: its row names the chat first under it
   }
 }
 
-test "a subscription whose plan includes API credits: a section of its own titled by whose API, one row to claim them on its maker's site with how much as its value, where and how under it; none on Enterprise Ultra" {
+test "a subscription whose plan includes API credits: a section of its own titled by credit kind, one row opening a detail dialog with scope, expiry, requirements and links; none on Enterprise Ultra" {
   for c in [
-    ("settings-profile-ultra", "gp", "Gemini API 赠金", "领取赠金", "$100/月", "在 Google Developer Program 权益页"),
-    ("settings-profile-google", "gp", "Gemini API 赠金", "领取赠金", "$40/月", "在 Google Developer Program 权益页"),
-    ("settings-profile-claude-max", "cc", "Claude API 赠金", "在 claude.ai 领取", "$100/月", "在 claude.ai 的 Settings"),
-    ("settings-profile-codex-pro", "cx", "OpenAI API 赠金", "在 ChatGPT 领取", "$200/月", "在 ChatGPT 的 Settings"),
+    ("settings-profile-ultra", "gp", "Google Cloud 赠金", "查看与领取", "$100/月", "经 Google Developer Program 发到 GCP 结算账户", "可用范围（GCP 赠金）", "前往权益页领取"),
+    ("settings-profile-google", "gp", "Google Cloud 赠金", "查看与领取", "$40/月", "经 Google Developer Program 发到 GCP 结算账户", "可用范围（GCP 赠金）", "前往权益页领取"),
+    ("settings-profile-claude-max", "cc", "Claude API 赠金", "查看与领取", "$100/月", "发到绑定的 Claude Console 组织", "可用范围（仅 API 平台）", "前往 claude.ai 领取"),
+    ("settings-profile-codex-pro", "cx", "OpenAI API 赠金", "查看与领取", "$200/月", "发到绑定的 OpenAI API 组织", "可用范围（仅 API 平台）", "前往 ChatGPT 领取"),
   ] {
     for w in [1280.0, 390.0, 320.0] {
       let t = setting_tester(.Profile("ws1/st1", c.1), w, mode=c.0, h=1600.0)
@@ -4953,18 +4953,32 @@ test "a subscription whose plan includes API credits: a section of its own title
         if !(t.find(s) is Some(_)) { panic(c.0 + " must show: " + s) }
       }
       if !(t.lines_of(c.3) == [c.3]) { panic(c.0 + " at " + w.to_string() + " must not truncate claim: " + c.3) }
-      if !collections::arr_iter(t.words()).any(fn(x) { x.0.starts_with(c.5) }) { panic(c.0 + " must say where and how under the section: " + c.5) }
+      if !collections::arr_iter(t.words()).any(fn(x) { x.0.starts_with(c.5) }) { panic(c.0 + " must summarize credits under the section: " + c.5) }
       let y_of = fn(s : String) { match t.find(s) { Some(at) => at.1; None => 0.0 } }
       // (its own section, its row under its title, before the account's settings; its amount on its row's line wide)
       if !(y_of(c.2) < y_of(c.3) && y_of(c.3) < y_of("所在 station")) { panic(c.0 + ": the credits' section comes before the settings") }
       if w > 1000.0 && !((y_of(c.4) - y_of(c.3)).abs() < 4.0) { panic(c.0 + ": wide, how much is its row's value") }
       if !(t.audit() == []) { panic(c.0 + ": audit") }
+      // (tapping the row opens the detail dialog explaining scope, expiry, prerequisites and direct links)
+      match t.find(c.3) {
+        Some((x, y)) => {
+          t.press_at(x, y)
+          t.run_for(ui::tap_indication_ms)
+          t.release(x, y)
+          t.run_for(400.0)
+        }
+        None => panic(c.0 + ": row")
+      }
+      for s in [c.6, "官方说明文档", c.7] {
+        if !(t.find(s) is Some(_)) { panic(c.0 + " dialog must show: " + s) }
+      }
+      if !(t.audit() == []) { panic(c.0 + ": dialog audit") }
     }
   }
   // (a company's Gemini Enterprise Ultra: no Google AI plan, no section)
   for c in [("settings-profile-google", "gw")] {
     let t = setting_tester(.Profile("ws1/st1", c.1), 1280.0, mode=c.0, h=1600.0)
-    for s in ["API 赠金", "领取赠金", "在 claude.ai 领取", "在 ChatGPT 领取"] {
+    for s in ["Google Cloud 赠金", "API 赠金", "查看与领取"] {
       if collections::arr_iter(t.words()).any(fn(x) { x.0.contains(s) }) { panic(c.0 + " " + c.1 + " must not show: " + s) }
     }
   }
