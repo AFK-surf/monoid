@@ -746,28 +746,6 @@ fn schedule_overloaded_wait(
   true
 }
 
-fn failover_needs_borrowed_handoff(w_opt : Option[World], owner : TurnOwner, key : String, next_prof : String, rt : String, ws : String) -> Bool {
-  let is_bor = match w_opt {
-    Some(w) => borrowed_profile(w, owner.data, next_prof)
-    None => match failover_disk_json(None, owner.data + "/config.json") {
-      Ok(cfg) => match prop(cfg, "profiles") {
-        Arr(ps) => {
-          let mut found = false
-          for p in ps { if field(p, "id") == next_prof && is_borrowed(p) { found = true } }
-          found
-        }
-        _ => false
-      }
-      Err(_) => false
-    }
-  }
-  let login_waits = match w_opt {
-    Some(w) => owner.borrow.waits(w, owner, next_prof, rt, ws)
-    None => false
-  }
-  login_waits || (is_bor && owner.borrow.slot_held.get(key) != Some(next_prof))
-}
-
 fn switch_unsupported_with(
   w_opt : Option[World],
   group_opt : Option[Scope],
@@ -782,26 +760,13 @@ fn switch_unsupported_with(
 ) -> Bool {
   match switch_unsupported_target(w_opt, db, owner, key, run.profile, run.tried, now_ms) {
     None => false
-    Some((_from_label, next_label, next)) => {
+    Some((_from_label, _next_label, next)) => {
       let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms) {
         Some(pair) => pair
         None => return false
       }
-      owner.borrow.release_slot(key)
-      // (a borrowed login/slot is handed off to normal delivery with waits/waits_slot rather than bypassing slot claim)
-      if failover_needs_borrowed_handoff(w_opt, owner, key, next, text_column(updated, "runtime"), text_column(updated, "ws")) { return false }
-      let _ = turn_notice_at(db, key, run.turn, "The account does not support this model. Retrying on " + next_label + ".", now_ms, owner=Some(owner), w_opt=w_opt)
-      let res = match on_start {
-        Some(cb) => cb(updated, run.turn, run.prompt, run.tried)
-        None => match (w_opt, group_opt) {
-          (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, updated, key, run.turn, run.prompt, false, run.tried)
-          _ => Ok(())
-        }
-      }
-      match res {
-        Ok(_) => true
-        Err(err) => { let _ = turn_notice_at(db, key, run.turn, err, now_ms, owner=Some(owner), w_opt=w_opt); false }
-      }
+      let launch = failover_launch(updated, run, run.tried, on_start)
+      begin_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..launch, unsupported: true }, now_ms)
     }
   }
 }

@@ -205,6 +205,33 @@ test "cap choice: a mismatched notice timestamp cannot authorize a switch even a
   cap_close(store, owner)
 }
 
+test "cap choice: a suspended turn keeps its place until the same notice can switch once" {
+  for carry in [false, true] {
+    let (store, owner) = cap_example()
+    let db = store.db
+    debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "queued")
+    let queue = owner.failover.cap_queue
+    let paused = match queue.get("chat") { Some(i) => i; None => panic("missing pause") }
+    let launch = failover_launch(cap_row(db), nac_fake_running("cc", "chat", 1L), [], None)
+    if carry {
+      owner.failover.pending_afresh_carry.set("chat", ("job", launch))
+    } else {
+      owner.failover.pending_borrowed_failover.set("chat", launch)
+    }
+    debug_assert(!request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "suspended turn blocks the choice")
+    let kept = match queue.get("chat") { Some(i) => i; None => panic("lost queue position") }
+    debug_assert(queue.len() == 1 && kept.turn == paused.turn && kept.choice.is_none(), "same pause, no deferred choice")
+    debug_assert(text_column(cap_row(db), "profile") == "cc" && has_pending_delivery(db, "chat"), "original account and input")
+    let _ = owner.failover.pending_afresh_carry.remove("chat")
+    let _ = owner.failover.pending_borrowed_failover.remove("chat")
+    debug_assert(request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "same notice now accepted")
+    debug_assert(nac_run_deliver(db, owner, 110L).length() == 1 && owner.active["chat"].profile == "cc2", "switched")
+    let _ = owner.active.remove("chat")
+    debug_assert(!request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L) && nac_run_deliver(db, owner, 120L).length() == 0, "no replay")
+    cap_close(store, owner)
+  }
+}
+
 test "cap choice: only the latest bound request switches with original pending input" {
   let (store, owner) = cap_example()
   let db = store.db

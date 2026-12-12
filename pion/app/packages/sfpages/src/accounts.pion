@@ -619,29 +619,19 @@ fn runtime_tags_node(t : view::View, p : () -> Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// How it stands under its head (profileState) in node `st`: its check's pill where it is not well, what the check said
-/// and when, words of one line (short of room, cut from its end: when it was checked first; nothing of it moving under
-/// the rest as what the check said changes), checking again (its allowance read again with it), a spinner while it is.
+/// The last check and its age share one line with the refresh action. While checking the account and its
+/// allowance, keep the progress in full beside the spinner. A status pill takes the place of the last result
+/// when present. Either can end in an ellipsis to leave room for progress.
 fn profile_state_node(st : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], tips : Option[sf::TipLayer]) -> Unit {
   let on = [("station", address), ("id", id)]
   let acting = fn() { settings::is_doing(core, ["profile.check", "profile.quota"], on) }
   let checking = fn() { settings::is_doing(core, ["profile.check"], on) }
-  let refreshing_quota = fn() { settings::is_doing(core, ["profile.quota"], on) }
   let disabled_here = fn() { !(settings::has(p(), "enabled") && !settings::flag(p(), "enabled")) && settings::field(p(), "serves") is Some(codec::Json::False) }
-  let check_words = fn() {
+  let has_pill = fn() { settings::text(p(), "checkTone") != "green" || disabled_here() }
+  let result = fn() {
     let pv = p()
-    let ago = settings::text(settings::field(settings::field(settings::field(pv, "check"), "time"), "checkedAt"), "ago")
-    let when = if checking() {
-      sf::t("android-settings.version.checking")
-    } else if refreshing_quota() {
-      sf::t("android-settings.quota.checking")
-    } else if ago != "" {
-      sf::t("web-pages.profiles.checkedAt", args=[("time", ago)])
-    } else {
-      ""
-    }
-    let ok_idle = settings::text(pv, "checkTone") == "green" && !checking()
-    let line = if ok_idle {
+    let green = settings::text(pv, "checkTone") == "green"
+    let line = if green {
       let email = settings::text(pv, "email")
       let raw = settings::text(pv, "checkLine")
       let clean_check = if email != "" {
@@ -658,8 +648,13 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
     } else {
       ""
     }
-    let reauth = if ok_idle { settings::text(pv, "reauthText") } else { "" }
-    settings::join([line, reauth, when], " · ")
+    let reauth = if green { settings::text(pv, "reauthText") } else { "" }
+    settings::join([line, reauth], " · ")
+  }
+  let check_words = fn() {
+    let ago = settings::text(settings::field(settings::field(settings::field(p(), "check"), "time"), "checkedAt"), "ago")
+    let when = if ago == "" { "" } else { sf::t("web-pages.profiles.checkedAt", args=[("time", ago)]) }
+    settings::join([result(), when], " · ")
   }
   let summary_key = fn() {
     (settings::text(p(), "checkTone"), settings::text(p(), "checkText"), disabled_here(), check_words())
@@ -667,31 +662,65 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
   st.box(fn(b) {
     sf::style_node(b, fn() { pf_state() }, loc="src/sfpages/accounts.pion@stillfail")
     b.shrink(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-    b.box(fn(summary) {
+    // Exchange the words and their mark together. Only changes between idle results slide the button.
+    b.pick(at_once=true, acting, fn(summary, busy) {
       sf::style_node(summary, fn() { pf_state() }, loc="src/sfpages/accounts.pion:summary-style")
       summary.shrink(.Is(1.0), loc="src/sfpages/accounts.pion:summary-shrink").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion:summary-minw") |> ignore
-      summary.reacts(summary_key, at_start=false, fn(_) {
-        if view::answering_now() || !signals::untracked(ui::app_visible) {
-          summary.resizes(across=true, uncut=true) |> ignore
-        } else {
-          view::transition(within=summary.transitions_root(), fn() {
+      if !busy {
+        summary.reacts(summary_key, at_start=false, fn(_) {
+          if view::answering_now() || !signals::untracked(ui::app_visible) {
             summary.resizes(across=true, uncut=true) |> ignore
-          })
+          } else {
+            view::transition(within=summary.transitions_root(), fn() {
+              summary.resizes(across=true, uncut=true) |> ignore
+            })
+          }
+        }) |> ignore
+      }
+      summary.show(at_once=true, has_pill, fn(x) {
+        if busy {
+          x.shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        } else {
+          x.shrink(.Is(0.0)) |> ignore
         }
-      }) |> ignore
-      summary.show(at_once=true, fn() { settings::text(p(), "checkTone") != "green" || disabled_here() }, fn(x) {
-        x.shrink(.Is(0.0)) |> ignore
         // (its tone as the check has it now: the pill made again in it)
         x.pick(at_once=true, fn() { if disabled_here() { (sf::PillTone::Neutral, true) } else { (pill_tone(settings::text(p(), "checkTone")), false) } }, fn(y, state) {
           let (tone, here_off) = state
-          sf::pill_node(y, fn() { if here_off { sf::t("core-views.present.profile.disabledHere") } else { settings::text(p(), "checkText") } }, tone=tone, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          sf::pill_node(y, fn() {
+            if busy && here_off {
+              sf::t("web-pages.profiles.disabledHereShort")
+            } else if here_off {
+              sf::t("core-views.present.profile.disabledHere")
+            } else {
+              settings::text(p(), "checkText")
+            }
+          }, tone=tone, loc="src/sfpages/accounts.pion@stillfail") |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
-      sf::words_node(summary, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      if busy {
+        let progress = fn() { if checking() { sf::t("android-settings.version.checking") } else { sf::t("android-settings.quota.checking") } }
+        summary.pick(at_once=true, has_pill, fn(line, tagged) {
+          if tagged {
+            sf::styled_words(line, progress, fn() { pf_check_words }).shrink(.Is(0.0)) |> ignore
+          } else {
+            line.row(.Is(true)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+            sf::words_node(line, result, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+            sf::words_node(line, fn() {
+              if result() == "" { progress() } else { " · " + progress() }
+            }, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail").shrink(.Is(0.0)) |> ignore
+          }
+        }, loc="src/sfpages/accounts.pion@stillfail")
+      } else {
+        sf::words_node(summary, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      }
     }, loc="src/sfpages/accounts.pion:summary")
-    |> ignore
     b.pick(at_once=true, acting, fn(x, busy) {
       if busy {
+        let side = sf::icon_action_side()
+        x.size(side, side, loc="src/sfpages/accounts.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfpages/accounts.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
         sf::spinner_node(x, size=pf_spin, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       } else {
         sf::icon_action_node(x, "refresh", fn() { sf::t("web-pages.profiles.recheck") }, fn() {

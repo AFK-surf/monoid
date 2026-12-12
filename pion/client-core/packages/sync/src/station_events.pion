@@ -2,7 +2,7 @@
 // Strictly 1:1 aligned with `client/core-ts/src/station/sync.ts:1848-2164`,
 // `client/core-ts/src/station/thread-after.ts`, and `client/core-ts/src/db/{sessions-threads,jobs,docs,chats}.ts`.
 // Never polls on a timer, never fabricates event names, never clobbers existing SQLite columns,
-// and advances `last_event_id` ONLY after `sql::Burst` commits successfully.
+// and advances `last_event_id` after the burst succeeds. A cursor alone may commit later.
 
 import "base_codec"
 import "effect"
@@ -794,6 +794,9 @@ pub struct StationEvents {
   link : StreamLink
   // where the device is in the station's log, written down with what its events changed (`station_events_heard.pion`)
   mut cursor : store::EventCursor
+  mut heard_commit_timer : Option[(() -> Unit) -> (() -> Unit)]
+  mut heard_soon_losses : Int64
+  mut heard_pending_commit : Bool
   // the readings afresh under way, by their epoch: the lists each has yet to read
   heard_readings : Map[Int, Map[String, Bool]]
   // whether a job's card is shown (`Data.jobShown`): one over that was never held is written only then
@@ -942,6 +945,9 @@ pub fn StationEvents::new(
     woke: StreamWoke::new(),
     link: StreamLink::new(),
     cursor: store::EventCursor::new(None),
+    heard_commit_timer: None,
+    heard_soon_losses: db.soon_rollback_count(),
+    heard_pending_commit: false,
     heard_readings: Map::new(),
     job_shown: fn(_st : String, _id : String) -> Bool { false },
     closed_jobs: store::ClosedJobsCount::new(),
@@ -966,9 +972,9 @@ pub fn StationEvents::new(
 
 /// Clear all in-memory overview comparison baselines so the next write fails open
 /// (called on `reset_state()`, SQL rollback, or any out-of-band overview write bypassing `write_overview`).
-pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
+pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk : Bool = true) -> Unit {
   self.woke.overview_dirty_gen += 1
-  if self.db.verified_tables.contains("sync_tag") {
+  if clear_disk && self.db.verified_tables.contains("sync_tag") {
     let _ = self.db.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'overview'", params=[base_codec::json_str(self.station)])
   }
   self.last_page_fields = None

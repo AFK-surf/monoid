@@ -240,7 +240,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
   }
   let p = AcpProcess::{
     io: empty_io,
-    parts: pieces::Pieces::new(),
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     kept: KeptTranscript::new("/tmp", "agy"),
     state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "/tmp/state", leaf: "leaf-1", fd: -1, last_proxy_seq: 0L, proxy_rearms: 0 },
     session: "agy-conv-42",
@@ -276,7 +276,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
   // Adopt on next station with full snapshot
   let q = AcpProcess::{
     io: empty_io,
-    parts: pieces::Pieces::new(),
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     kept: KeptTranscript::new("/tmp", "agy"),
     state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "", leaf: "", fd: -1, last_proxy_seq: 0L, proxy_rearms: 0 },
     session: "",
@@ -346,7 +346,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
   // Crash adoption without snapshot: same_peers=false marks tools "(elsewhere)" and falls back to resume session id
   let r = AcpProcess::{
     io: empty_io,
-    parts: pieces::Pieces::new(),
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     kept: KeptTranscript::new("/tmp", "agy"),
     state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "", leaf: "", fd: -1, last_proxy_seq: 0L, proxy_rearms: 0 },
     session: "",

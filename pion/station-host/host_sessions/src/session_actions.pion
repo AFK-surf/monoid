@@ -301,7 +301,7 @@ fn chosen_speed(run : base_codec::Json) -> String {
 // The turn `switch_now` stopped, ended: the work goes on at once on the new run (GO_ON_AFTER_SWITCH), unless a message
 // waiting already started the next turn, or the chat was archived or handed over meanwhile.
 fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
-  if thread <= 0L || owner.active.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return }
+  if thread <= 0L || owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return
@@ -319,14 +319,14 @@ fn session_here(db : sql_db::Db, key : String) -> Bool {
 // The session's process ended if it is idle (hub.ts `evict`, the actor's `evict` not forced): a turn under way goes on,
 // and the next message starts it again.
 fn evict_idle(owner : TurnOwner, key : String) -> Unit {
-  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   owner.notices.clear(key)
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
 // End only an idle warm runner without dropping pending notices (e.g. when a profile's transport setting toggles).
 fn evict_idle_runner(owner : TurnOwner, key : String) -> Unit {
-  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
@@ -345,7 +345,7 @@ pub fn ask_evict_all_idle(box : host_runtime::Mailbox[Request]) -> Int {
 fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, body : String) -> Result[Unit,(Int,String)] {
   let (thread,seq) = match notice_of(body) { Some(n) => n; None => return Err((400,"invalid retry notice")) }
   if !session_here(db,key) { return Err((404,"unknown session " + key)) }
-  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return Ok(()) }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) { return Ok(()) }
   let last = match db.first("SELECT outcome,detail,declared,about_thread,about_n FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
@@ -383,7 +383,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Ok(None) => return Err((404,"unknown session " + key))
     Err(err) => return Err((500,err.message))
   }
-  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) || owner.rooms.held(key) { return Ok(()) }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return Ok(()) }
   if owner.failover.cap_queue.is_queued(key) || has_pending_delivery(db,key) {
     if request_cap_choice(db, owner, srow, key, thread, seq) {
       match deliver_pending(w, s, e, db, owner) { Err(err) => return Err((500, err)); Ok(_) => () }
@@ -645,7 +645,7 @@ fn resume_interrupted(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
   let mut n = 0
   for key in keys {
     let _ = owner.interrupted.remove(key)
-    if owner.active.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { continue }
+    if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { continue }
     let srow = match db.first("SELECT * FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
     let thread = match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",[base_codec::json_str(key)]) {
       Ok(Some(r)) => int_column(r,"thread")

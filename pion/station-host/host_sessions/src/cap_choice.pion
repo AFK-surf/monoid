@@ -102,7 +102,7 @@ fn cap_choice_current(
   info : Option[CapPausedInfo], choice : CapChoice,
 ) -> Option[CapPausedInfo] {
   let profile = text_column(row, "profile")
-  if profile == "" || row_flag(row, "profile_pinned") == Some(true) || int_column(row, "archived_at") >= 0L || owner.active.contains(key) || owner.stopping.contains(key) || has_auth_recheck_waiter(owner, key) || owner.rooms.held(key) { return None }
+  if profile == "" || row_flag(row, "profile_pinned") == Some(true) || int_column(row, "archived_at") >= 0L || owner.active.contains(key) || owner.stopping.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return None }
   let r = match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
   let turn = text_column(r, "id")
   if text_column(r, "profile") != profile || text_column(r, "outcome") != "failed" || text_column(r, "detail") != "other: session_cap" || int_column(r, "about_thread") != choice.thread || int_column(r, "about_n") != choice.seq { return None }

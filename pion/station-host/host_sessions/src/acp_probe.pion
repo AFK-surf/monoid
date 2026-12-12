@@ -2,7 +2,6 @@ import "base_codec"
 import "host_runtime"
 import "host_upkeep"
 import "nodepath"
-import "pieces"
 import "proc"
 import "station_common"
 import "station_drivers"
@@ -64,14 +63,23 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
       ("clientInfo",base_codec::json_obj([("name",base_codec::json_str("still.fail")),("version",base_codec::json_str("1"))])),
     ])
     write_line(w,child,fx_walk_ask("init","initialize",init))?
-    let parts = pieces::Pieces::new()
+    let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
     let mut opened = false
     let mut name = ""
     while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < deadline {
       let _ = proc::child_read_stderr_timeout(w,child,65536,0)
       match proc::child_read_stdout_timeout(w,child,65536,50)? {
         Data(bytes) => {
-          for raw in parts.lines(bytes) {
+          let (lines, _) = scanner.push(bytes)
+          for item in lines {
+            let raw = match item {
+              Whole(b) => b
+              Skipped(_,head,_) => {
+                let waiting = if opened { "open" } else { "init" }
+                if extract_json_rpc_str_id(head) == Some(waiting) && field(rpc_head(head),"method") == "" { return Err(failed) }
+                continue
+              }
+            }
             let frame = match base_codec::json_parse(raw.to_string()) { Ok(v) => v; Err(_) => continue }
             if field(frame,"method") != "" { continue }
             let id = field(frame,"id")

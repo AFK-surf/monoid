@@ -370,13 +370,16 @@ test "chat_body_shape encodes MdPiece.kind for single-block slices and allows no
     }
   }
   if !(mid_shapes.length() == 8) { panic("assert_eq failed: expected 8 distinct middle shapes, got \{mid_shapes.length()}") }
-  // Multi-slice agent message with unplaced attachment: non-last slices reusable, last slice None
+  // Multi-slice agent message with unplaced attachment: only the last slice holds the files
   let m_att = sfbase::message_of(rpc_mixed_message(2, true, false))
   let r_att = ChatBodyRow::{ entry: sfbase::Entry::Said(m_att), gap: .Apart, slices: 1 }
   let ps_att = collections::opt_unwrap(chat_body_pieces(r_att.entry))
   if !(chat_body_shape(here, r_att, Some(ps_att[0])) is Some(_)) { panic("expected first slice with unplaced attachment reusable") }
   if !(chat_body_shape(here, r_att, Some(ps_att[2])) is Some(_)) { panic("expected middle slice with unplaced attachment reusable") }
-  if !(chat_body_shape(here, r_att, Some(ps_att[ps_att.length() - 1])) is Option::None) { panic("expected last slice with attachment None") }
+  if !(chat_body_shape(here, r_att, Some(ps_att[ps_att.length() - 1])) == Some(chat_files_shape)) { panic("expected a separate pool for trailing files") }
+  let video = sfbase::Message::{ ..m_att, attachments: [media_one(), files_one("clip.mp4")] }
+  let video_row = ChatBodyRow::{ ..r_att, entry: .Said(video) }
+  if chat_body_shape(here, video_row, Some(ps_att[ps_att.length() - 1])) is Some(_) { panic("a trailing video would keep its decoder off screen") }
   // With placed inline file: all slices None
   let m_placed = sfbase::Message::{ ..m_att, placed: ["report-2.pdf"] }
   let r_placed = ChatBodyRow::{ entry: sfbase::Entry::Said(m_placed), gap: .Apart, slices: 1 }
@@ -387,13 +390,22 @@ test "chat_body_shape encodes MdPiece.kind for single-block slices and allows no
   let r_quote_att = ChatBodyRow::{ entry: sfbase::Entry::Said(m_quote_att), gap: .Apart, slices: 1 }
   if !(chat_body_shape(here, r_quote_att, Some(ps_att[0])) is Option::None) { panic("expected first slice with quote+attachment None") }
   if !(chat_body_shape(here, r_quote_att, Some(ps_att[2])) is Some(_)) { panic("expected middle slice with quote+attachment reusable") }
-  // Multi-slice agent message with card/options/asked/proposal: non-last slices reusable, last slice None
+  // A card on the last slice must never be taken for a plain message.
   let m_card = sfbase::message_of(rpc_mixed_message(3, false, true))
   let r_card = ChatBodyRow::{ entry: sfbase::Entry::Said(m_card), gap: .Apart, slices: 1 }
   let ps_card = collections::opt_unwrap(chat_body_pieces(r_card.entry))
   if !(chat_body_shape(here, r_card, Some(ps_card[0])) is Some(_)) { panic("expected first slice with card reusable") }
   if !(chat_body_shape(here, r_card, Some(ps_card[2])) is Some(_)) { panic("expected middle slice with card reusable") }
-  if !(chat_body_shape(here, r_card, Some(ps_card[ps_card.length() - 1])) is Option::None) { panic("expected last slice with card None") }
+  if !(chat_body_shape(here, r_card, Some(ps_card[ps_card.length() - 1])) == Some(chat_approval_shape)) { panic("expected a separate pool for approvals") }
+  let last = Some(ps_att[ps_att.length() - 1])
+  if chat_body_shape(here, r_placed, last) is Some(_) || chat_body_shape(here, r_quote_att, last) is Some(_) { panic("inline and quoted files cannot use the trailing pool") }
+  let typed = vault_card_post(vault_keep("file", typed=true))
+  let card = collections::opt_unwrap(typed.card)
+  let legacy = sfbase::Message::{ ..typed, card: Some(sfbase::Card::{ ..card, ask: Option::None }) }
+  let no_id = sfbase::Message::{ ..typed, card: Some(sfbase::Card::{ ..card, vault: "" }) }
+  for m in [dec_msg("text"), typed, legacy, no_id, sfbase::Message::{ ..m_att, card: m_card.card }] {
+    if chat_body_shape(here, ChatBodyRow::{ ..r0, entry: .Said(m) }, Option::None) is Some(_) { panic("editor or mixed card entered the pool") }
+  }
 }
 
 ///|
@@ -457,7 +469,7 @@ test "mixed block kinds and multi-slice attachments/cards scroll cleanly under c
     }
   }, None => break } } }
   if !(wrong == []) { panic("visual diff under check_looks(true): " + wrong.join("\n")) }
-  // With MdPiece.kind + non-last attachment/card reuse, only the non-reusable last slices of attachment/card messages create nodes
+  // A slot taken for a different message builds its controls again.
   if !(hot_made <= 350) { panic("hot-pool made too high: \{hot_made} (expected <= 350)") }
 }
 
@@ -537,4 +549,84 @@ test "agent_screens rebinds live screen Peek to new m().ts when a block is reuse
     Some(p) if p.run != .PeekOff => ()
     _ => panic("B's Peek was stopped or destroyed when A unmounted")
   }
+}
+
+///|
+test "approval slot rests off screen and returns to the same message without building it again" {
+  sfbase::reset()
+  reset()
+  let messages = collections::arr_makei(30, fn(i) { sfbase::message_of(reuse_message(i * 5 + 3)) })
+  messages.push(sfbase::Message::{ ..vault_card_post(vault_use()), seq: 151.0, ts: "approval" })
+  let chat = sfbase::ChatView::{ ..dec_view(), messages: messages }
+  let blocks : Array[view::View] = []
+  let probe = signals::signal(0)
+  let seen : Array[Int] = []
+  let t = body_new(vault_src(Option::None), 760.0, 650.0, 2, signals::signal(chat), signals::signal(sfbase::entries_of(chat)), made=fn(k, p) {
+    if k == "m:approval" {
+      blocks.push(p)
+      p.reacts(fn() { probe.get() }, fn(x) { seen.push(x) })
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  let before = t.get(.Button, label="允许").rect
+  if blocks.length() != 1 || !probe.watched_awake() { panic("missing live approval") }
+  for _ in 0..<10 {
+    t.wheel(380.0, 325.0, -300.0)
+    t.run_for(reuse_notch_ms)
+  }
+  t.run_for(ui::move_most_ms)
+  if !blocks[0].alive() || probe.watched_awake() { panic("approval must be parked and asleep") }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  if tree.subtree_timeline_count(blocks[0]) != 0 { panic("parked approval still has a timer") }
+  probe.set(1)
+  t.frame()
+  if seen != [0] { panic("parked approval ran a binding") }
+  for _ in 0..<12 {
+    t.wheel(380.0, 325.0, 300.0)
+    t.run_for(reuse_notch_ms)
+  }
+  t.run_for(ui::move_most_ms)
+  if blocks.length() != 1 || seen != [0, 1] || t.get(.Button, label="允许").rect != before { panic("approval was rebuilt or failed to resume in place") }
+  t.dispose()
+}
+
+///|
+test "a loading image drops its timer while parked and shows progress when scrolled back" {
+  sfbase::reset()
+  reset()
+  sfbase::file_viewer_reset()
+  let src = sfbase::Source::{ ..files_src(), file: fn(_, _, _) { "" } }
+  let chat = reuse_view(34)
+  chat.messages[33] = sfbase::Message::{ ..chat.messages[33], attachments: [media_one()] }
+  let blocks : Array[view::View] = []
+  let parked = signals::ref_new(false)
+  let t = body_new(src, 390.0, 650.0, 2, signals::signal(chat), signals::signal(sfbase::entries_of(chat)), made=fn(k, p) {
+    if k == "m:tr33" {
+      blocks.push(p)
+      p.on_rest(fn() { parked.v = true }, wake=fn() { parked.v = false }) |> ignore
+    }
+  })
+  t.draw()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  if blocks.length() != 1 || tree.subtree_timeline_count(blocks[0]) != 1 { panic("expected the image's progress timer") }
+  let start = t.time()
+  for _ in 0..<10 {
+    t.wheel(195.0, 325.0, -300.0)
+    t.frame()
+    if parked.v { break }
+  }
+  if !parked.v || !blocks[0].alive() || t.time() - start >= coming_after_ms { panic("image did not park before the progress delay") }
+  if tree.subtree_timeline_count(blocks[0]) != 0 { panic("parked image kept its progress timer") }
+  t.run_for(400.0)
+  if !parked.v || tree.subtree_timeline_count(blocks[0]) != 0 { panic("image woke off screen") }
+  for _ in 0..<12 {
+    t.wheel(195.0, 325.0, 300.0)
+    t.frame()
+    if !parked.v { break }
+  }
+  t.run_for(coming_in_ms + ui::move_most_ms)
+  let shade = match sf::video_shade { .Data(v) => v, _ => panic("expected the progress badge colour") }
+  let badges = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
+  if parked.v || blocks.length() != 1 || badges.length() != 1 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected one progress badge on the same image after wake") }
+  t.dispose()
 }

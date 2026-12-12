@@ -296,10 +296,8 @@ pub struct OverviewCache {
   /// The account's `/v1/me` record as one evaluation reads it (`me_doc`): parsed once.
   mut me_doc : Option[Option[base_codec::Json]]
   profiled_shown : Map[String, OverviewProfiledShown]
-  mut borrow_db_id : Int
-  mut borrow_st_gen : Int64
-  mut borrow_pp_gen : Int64
-  mut borrow_fit_gen : Int64
+  // The last station table versions for which every changed lender was removed.
+  mut borrow_accounted : String
   borrow_overviews : Map[String, base_codec::Json]
   fit_readable : Map[String, Option[Bool]]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
@@ -346,10 +344,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     stations_answers: Map::new(),
     me_doc: None,
     profiled_shown: Map::new(),
-    borrow_db_id: -1,
-    borrow_st_gen: -1L,
-    borrow_pp_gen: -1L,
-    borrow_fit_gen: -1L,
+    borrow_accounted: "",
     borrow_overviews: Map::new(),
     fit_readable: Map::new(),
     reading: None,
@@ -385,8 +380,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.kept.clear()
   self.kept_text = 0
   self.profiled_shown.clear()
-  self.borrow_overviews.clear()
-  self.fit_readable.clear()
+  self.reset_borrow("")
   self.new_chat_reads.clear()
   self.row_epoch += 1L
   self.row_versions.clear()
@@ -421,8 +415,7 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_
   self.agent.remove(station)
   self.connects.remove(station)
   self.profiled_shown.remove(station)
-  self.borrow_overviews.remove(station)
-  self.fit_readable.remove(station)
+  self.drop_borrow(station)
   // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
   if bump_row {
     self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
@@ -702,32 +695,46 @@ pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Opt
   }
 }
 
+fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
+  self.borrow_overviews.remove(station)
+  self.fit_readable.remove(station)
+}
+
+fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
+  self.borrow_overviews.clear()
+  self.fit_readable.clear()
+  self.borrow_accounted = tables
+}
+
+/// A known overview write removes one lender in rows_account_step. A gap can affect any lender.
+/// A read-only connection cannot observe another connection's writes through these generations.
 fn ClientCore::sync_borrow_cache(self : ClientCore) -> Unit {
-  let st_gen = self.db.table_generation("station")
-  let pp_gen = self.db.table_generation("station_part_profiles")
-  let fit_gen = self.db.table_generation("station_fit")
-  if self.overview_cache.borrow_db_id != self.db.id || self.overview_cache.borrow_st_gen != st_gen || self.overview_cache.borrow_pp_gen != pp_gen || self.overview_cache.borrow_fit_gen != fit_gen {
-    self.overview_cache.borrow_overviews.clear()
-    self.overview_cache.fit_readable.clear()
-    self.overview_cache.borrow_db_id = self.db.id
-    self.overview_cache.borrow_st_gen = st_gen
-    self.overview_cache.borrow_pp_gen = pp_gen
-    self.overview_cache.borrow_fit_gen = fit_gen
+  if self.db.is_read_only() {
+    self.overview_cache.reset_borrow("")
+    return
+  }
+  let tables = self.rows_tables()
+  if self.overview_cache.borrow_accounted != tables {
+    self.overview_cache.reset_borrow(tables)
   }
 }
 
-/// Cached `overview_readable(station)` across `pick` reopens & draft edits, invalidated by
-/// `(db.id, station/station_part_profiles/station_fit table_generation)` and explicit station drops.
 fn ClientCore::overview_readable_cached(self : ClientCore, station : String) -> Option[Bool] {
+  self.sync_borrow_cache()
+  self.borrow_fit_after_sync(station)
+}
+
+/// Both callers check the table versions once, even when the projection is missing.
+fn ClientCore::borrow_fit_after_sync(self : ClientCore, station : String) -> Option[Bool] {
   if !self.db.verified_tables.contains("station_fit") {
     return None
   }
-  self.sync_borrow_cache()
   match self.overview_cache.fit_readable.get(station) {
     Some(cached) => return cached
     None => ()
   }
   let res = self.overview_readable(station)
+  if self.db.is_read_only() { return res }
   if self.overview_cache.fit_readable.length() >= 512 {
     self.overview_cache.fit_readable.clear()
   }
@@ -736,8 +743,7 @@ fn ClientCore::overview_readable_cached(self : ClientCore, station : String) -> 
 }
 
 /// Cross-call cached borrow-relevant overview projection for `station` (`choose.ts` `#stationBorrowOverviewOf`):
-/// survives `with_overview_read_scope` exit so `pick` reopens & draft edits perform 0 SQLite reads while
-/// `station`/`station_part_profiles`/`station_fit` table generations stay unchanged. Short-circuits `!sharing`
+/// Repeated reads of an unchanged lender on a writable connection need no SQL. Short-circuits `!sharing`
 /// to `NOT_SHARING_BORROW_OVERVIEW`; for sharing stations, sorts & projects via `project_borrow_overview`
 /// (preserving `profile_name_of` fallback, `present_overview` profile order, and volatile `<100%` quota stripping
 /// for `choose_lent_models` cache isolation). While optimistic `profile_models.edits` are in flight, applies
@@ -755,7 +761,7 @@ pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -
       None => ()
     }
   }
-  let computed = if self.overview_readable_cached(station) == Some(false) {
+  let computed = if self.borrow_fit_after_sync(station) == Some(false) {
     base_codec::Json::Null
   } else {
     match self.overview_profiled_raw(station) {
@@ -773,7 +779,7 @@ pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -
       None => base_codec::Json::Null
     }
   }
-  if !has_edits {
+  if !has_edits && !self.db.is_read_only() {
     if self.overview_cache.borrow_overviews.length() >= 512 {
       self.overview_cache.borrow_overviews.clear()
     }

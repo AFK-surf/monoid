@@ -78,7 +78,8 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
 /// What the rows read of the stations' tables: their write generations (non-overview `station` docs preserve `station_ov_gen`).
 fn rows_tables_of(db : sql::Sql) -> String {
   db.id.to_string() + "/" + store::station_overview_gen_sync(db).to_string() + "/" +
-  db.table_generation("station_part").to_string() + "/" + db.table_generation("station_fit").to_string()
+  db.table_generation("station_part").to_string() + "/" + db.table_generation("station_fit").to_string() + "/" +
+  db.table_generation("station_part_profiles").to_string()
 }
 
 /// What the rows read of the stations' tables on this core.
@@ -88,12 +89,18 @@ fn ClientCore::rows_tables(self : ClientCore) -> String {
 
 /// Every write to the stations' tables up to now said by a full reset (`invalidate_overview_cache("")`).
 fn ClientCore::rows_accounted_now(self : ClientCore) -> Unit {
-  self.overview_cache.station_rows.accounted = self.rows_tables()
+  let tables = self.rows_tables()
+  self.overview_cache.station_rows.accounted = tables
+  self.overview_cache.borrow_accounted = if self.db.is_read_only() { "" } else { tables }
 }
 
 /// Conditionally advance `accounted` across a single accounted overview write (`before` -> `after`), so an earlier
 /// unaccounted write on another station is never swallowed.
-fn ClientCore::rows_account_step(self : ClientCore, before : String, after : String) -> Unit {
+fn ClientCore::rows_account_step(self : ClientCore, station : String, before : String, after : String) -> Unit {
+  self.overview_cache.drop_borrow(station)
+  if !self.db.is_read_only() && self.overview_cache.borrow_accounted == before {
+    self.overview_cache.borrow_accounted = after
+  }
   if self.overview_cache.station_rows.accounted == before {
     self.overview_cache.station_rows.accounted = after
   }

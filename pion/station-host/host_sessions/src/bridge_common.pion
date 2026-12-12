@@ -3,7 +3,6 @@ import "host_http"
 import "host_runtime"
 import "js_json"
 import "net"
-import "pieces"
 import "proc"
 import "station_drivers"
 
@@ -11,7 +10,6 @@ import "station_drivers"
 // `dsh`, `cursor`, `copilot` (`copilot->cursor` hosting), and `pi`.
 
 let BRIDGE_HANDSHAKE_TIMEOUT_US : Int64 = 30000000L
-let BRIDGE_MAX_FRAME_BYTES : Int = 1048576
 let BRIDGE_STDERR_TAIL_MAX : Int = 2048
 
 struct StderrTail {
@@ -43,26 +41,26 @@ fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) 
   }
 }
 
-// Cursor's, GitHub Copilot's or Pi's process as a session's turns go on it (own-process.ts `OwnProcessSession`): its
+// A bridge process as a session's turns go on it (own-process.ts `OwnProcessSession`): its
 // lines, what came of a line not whole yet, its session ("" until one is open on it: a turn then opens one, else it is
 // prompted at once), and the number its next request goes by. One taken up from the process before is open already, its
 // requests numbered apart from what that process sent it.
 struct BridgeProcess {
   io : AgentIo
-  parts : pieces::Pieces
+  scanner : BoundedLineScanner
   mut opened : Bool
   mut session : String
   mut seq : Int
   // Whether a turn is opening its session, its prompt not written yet: no next process could follow it.
   mut opening : Bool
   // Whole lines read after a turn's end in the chunk that ended it, not acknowledged yet: the next turn's first.
-  pending : Array[Bytes]
+  pending : Array[ScannedLine]
   // Whether a turn's prompt was given it and the turn has not ended (what a next station follows).
   mut busy : Bool
 }
 
 fn BridgeProcess::new(io : AgentIo, opened : Bool) -> BridgeProcess {
-  BridgeProcess::{ io: io, parts: pieces::Pieces::new(), opened: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
+  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
 }
 
 // Node's snapshot of the process on runner `runner` as it is left for the next station (cursor.ts, copilot.ts, pi.ts
@@ -87,9 +85,9 @@ fn BridgeProcess::snapshot(self : BridgeProcess, kind : station_drivers::Runtime
 }
 
 // What a turn reads next of its process: whole lines (with how many bytes they took, acknowledged once taken in), lines a
-// turn before left (none to acknowledge), stderr, its end, or nothing yet.
+// turn before left (still to acknowledge), stderr, its end, or nothing yet.
 enum BridgeRead {
-  BridgeLines(Array[Bytes], Int64)
+  BridgeLines(Array[ScannedLine], Int64)
   BridgeStderr(Bytes)
   BridgeGone
   BridgeNothing
@@ -97,15 +95,15 @@ enum BridgeRead {
 
 fn BridgeProcess::next(self : BridgeProcess) -> Result[BridgeRead, String] {
   if self.pending.length() > 0 {
-    let lines : Array[Bytes] = []
+    let lines : Array[ScannedLine] = []
     for l in self.pending { lines.push(l) }
     self.pending.clear()
     let mut taken = 0L
-    for l in lines { taken = taken + l.length().to_int64() + 1L }
+    for l in lines { taken = taken + l.wire_bytes() }
     return Ok(BridgeRead::BridgeLines(lines, taken))
   }
   match (self.io.read)()? {
-    Out(bytes) => { let (lines, taken) = whole_lines(self.parts, bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
+    Out(bytes) => { let (lines, taken) = self.scanner.push(bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
     ErrorStream(b) => Ok(BridgeRead::BridgeStderr(b))
     Closed => Ok(BridgeRead::BridgeGone)
     Idle => Ok(BridgeRead::BridgeNothing)
@@ -114,11 +112,11 @@ fn BridgeProcess::next(self : BridgeProcess) -> Result[BridgeRead, String] {
 
 // The turn ended on `lines[at]`: the lines up to it acknowledged (`taken`: what the whole of `lines` took), those after
 // it kept for the next turn, not acknowledged until taken in, so a station taking the process up meanwhile reads them.
-fn BridgeProcess::ended_at(self : BridgeProcess, lines : Array[Bytes], at : Int, taken : Int64) -> Unit {
+fn BridgeProcess::ended_at(self : BridgeProcess, lines : Array[ScannedLine], at : Int, taken : Int64) -> Unit {
   let mut rest = 0L
   for i in (at + 1)..<lines.length() {
     self.pending.push(lines[i])
-    rest = rest + lines[i].length().to_int64() + 1L
+    rest = rest + lines[i].wire_bytes()
   }
   self.busy = false
   if taken - rest > 0L { (self.io.consumed)(taken - rest) }

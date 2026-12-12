@@ -183,7 +183,7 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
   }
   let p_ho = AcpProcess::{
     io: empty_io,
-    parts: pieces::Pieces::new(),
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     kept: KeptTranscript::new("/tmp", "agy"),
     state: AgyState::unwatched(),
     session: "s1",
