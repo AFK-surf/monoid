@@ -42,15 +42,27 @@ test("MAR reports a failed refresh once and does not kill a frozen process for l
 test("MAR Codex grant replaced atomically with private permissions", async () => {
   const home = await mkdtemp(join(tmpdir(), "mar-grant-"));
   const path = join(home, "mar-codex.token");
+  const opts: OpenOptions = { ...options(home), profile: { id: "p", home, runtime: "codex", access: { kind: "subscription" } } };
+  let token = "first";
+  const driver = new MarDriver({ data: home, subscription: async profile => {
+    await writeMarCodexAccess(profile.home, token);
+    return { expiresAt: 4102444800000 };
+  } });
   try {
-    await writeMarCodexAccess(home, "first");
+    const { params } = await driver.binding(opts);
+    assert.deepEqual(params.execution.auth, { kind: "key_file", path });
+    assert.equal("expires_at_ms" in params.execution, false);
     const first = await stat(path);
-    await writeMarCodexAccess(home, "second");
+    token = "second";
+    await driver.renew(opts);
     const second = await stat(path);
     assert.notEqual(first.ino, second.ino);
     assert.equal(second.mode & 0o777, 0o600);
     assert.equal(await readFile(path, "utf8"), "second");
-  } finally { await rm(home, { recursive: true, force: true }); }
+  } finally {
+    await driver.shutdown();
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("MAR wire survives failed refresh, busy adoption, steer rejection, cancel, compact and cold recovery", { timeout: 45000 }, async () => {
