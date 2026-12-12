@@ -1,0 +1,76 @@
+// A Telegram message whose new chat cannot be begun here: refused for good (the policy lets no account of this station
+// run it, an ACP connect binding no one account) it is acked, so the bot's offset moves on and the next chat's update is
+// taken, and its thread is told; a store error is no refusal, never acked, so the update comes again.
+
+import "base_codec"
+import "host_connects"
+import "station_sys"
+
+fn tgi_station(tag : String, connect : String, profiles : String) -> (sql_db::Db, TurnOwner) {
+  let db = sched_db()
+  let dir = sched_scratch("telegram-inbound-" + tag)
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"},\"profiles\":[" + profiles + "],\"connects\":[" + connect + "]}")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  (db, wt_test_owner(dir))
+}
+
+fn tgi_connect(id : String, runtime : String) -> String {
+  "{\"id\":\"" + id + "\",\"kind\":\"telegram\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"" + runtime + "\"},\"telegram\":{\"botToken\":\"1:x\",\"botId\":\"1\",\"username\":\"b\",\"users\":[\"555\"]}}"
+}
+
+fn tgi_event(connect : String, runtime : String, thread : String, ack : Channel[Bool]) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind: "telegram", connect_id: connect, workspace: "w1", surface: "telegram:" + connect, channel: "tg_555", thread_ts: thread, message_ts: thread,
+    author: "555", text: "hello", attachments: None, is_mention: true, bind_runtime: runtime, bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: Some(ack), files_json: "", quoted: "",
+    from_bot: false,
+  }
+}
+
+fn tgi_acked(ack : Channel[Bool]) -> String {
+  match ack.recv() { Some(true) => "true"; Some(false) => "false"; None => "none" }
+}
+
+test "a Telegram message whose new chat is refused for good is acked and told; a store error is not acked" {
+  // (a) an ACP connect that binds no one account: refused for good
+  let (db, owner) = tgi_station("acp", tgi_connect("tg-acp", "acp"), CAS_WEST_ONLY)
+  let pool = WaitPool::new(1, 4)
+  owner.cmft.pool = Some(pool)
+  let ack = Channel::new(1)
+  sched_must(!handle_connect_inbound(None, db, owner, tgi_event("tg-acp", "acp", "tg_555", ack)), "an ACP connect with no profile begins no chat")
+  sched_must(tgi_acked(ack) == "true", "refused for good: acked, so the offset moves on")
+  sched_must(pool.held.load() == 1, "and its thread is told: one notice job")
+  sched_must(cas_sessions(db).length() == 0, "no session was made")
+  db.close()
+  // (b) the policy lets no account of this station run it: refused for good
+  let (db2, owner2) = tgi_station("policy", tgi_connect("tg-a", "claude"), CAS_WEST_ONLY)
+  let pool2 = WaitPool::new(1, 4)
+  owner2.cmft.pool = Some(pool2)
+  cas_enforce(db2, 2L)
+  let ack2 = Channel::new(1)
+  sched_must(!handle_connect_inbound(None, db2, owner2, tgi_event("tg-a", "claude", "tg_555", ack2)), "refused by the policy: no chat")
+  sched_must(tgi_acked(ack2) == "true", "the policy's refusal: acked")
+  sched_must(pool2.held.load() == 1, "and told")
+  // the refusal told once to a thread until it is mentioned again: the chat's next message is acked as well
+  let ack3 = Channel::new(1)
+  sched_must(!handle_connect_inbound(None, db2, owner2, tgi_event("tg-a", "claude", "tg_555", ack3)), "refused again")
+  sched_must(tgi_acked(ack3) == "true", "acked again")
+  db2.close()
+  // (c) a store error is no refusal: not acked, nothing told, so the update comes again
+  let (db3, owner3) = tgi_station("store", tgi_connect("tg-a", "claude"), CAS_WEST_FIRST)
+  let pool3 = WaitPool::new(1, 4)
+  owner3.cmft.pool = Some(pool3)
+  sched_must(db3.exec("CREATE TRIGGER tgi_boom BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END") is Ok(_), "a store that fails")
+  let ack4 = Channel::new(1)
+  sched_must(!handle_connect_inbound(None, db3, owner3, tgi_event("tg-a", "claude", "tg_555", ack4)), "a store error: no chat")
+  sched_must(tgi_acked(ack4) == "false", "not acked: the update comes again")
+  sched_must(pool3.held.load() == 0, "and nothing is told of it")
+  db3.close()
+}
+
+test "inbound_refused_for_good: what only this chat's account can put right, and not a store's error" {
+  sched_must(inbound_refused_for_good(CONNECT_REFUSED + SCHED_REFUSED), "the policy")
+  sched_must(inbound_refused_for_good(ACP_REFUSED), "an ACP connect with no account")
+  sched_must(!inbound_refused_for_good("disk I/O error") && !inbound_refused_for_good("could not create connect workspace") && !inbound_refused_for_good(""), "a store, a directory: transient")
+}

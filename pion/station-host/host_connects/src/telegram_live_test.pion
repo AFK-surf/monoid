@@ -290,3 +290,31 @@ test "telegram status says the station cannot keep messages after three failed b
   debug_assert(telegram_not_kept(3), "the third is said")
   debug_assert(!telegram_not_kept(4) && !telegram_not_kept(0), "said once, and not before any failed")
 }
+
+test "telegram: an update refused for good moves the offset on, the next chat's update is taken, and a restart asks after both" {
+  let data = make_temp_dir("tg_refused")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let seen : Array[Int64] = []
+  // (a refused chat's update is acked like a delivered one: the handler says Ok)
+  let take = fn(u : base_codec::Json) -> Result[Unit, String] {
+    seen.push(tg_update_id(u).unwrap_or(0L))
+    Ok(())
+  }
+  let got = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":10},{\"update_id\":11}]"), mem, take)
+  debug_assert(got is Ok(2) && seen == [10L, 11L], "both were taken")
+  debug_assert(telegram_state_offset(data, key) == Some(12L), "the offset is past the second")
+  let restarted = TgOffsetMem::new()
+  debug_assert(telegram_ask_offset(data, key, restarted) == Some(12L), "a restart asks after both")
+  // a transient failure keeps its offset and stops the batch: the next update is not taken
+  let data2 = make_temp_dir("tg_transient")
+  let mem2 = TgOffsetMem::new()
+  let seen2 : Array[Int64] = []
+  let flaky = fn(u : base_codec::Json) -> Result[Unit, String] {
+    seen2.push(tg_update_id(u).unwrap_or(0L))
+    Err("telegram inbound delivery not durably accepted")
+  }
+  let failed = telegram_process_updates(data2, key, tg_test_updates("[{\"update_id\":20},{\"update_id\":21}]"), mem2, flaky)
+  debug_assert(failed is Err(_) && seen2 == [20L], "the second is not taken")
+  debug_assert(telegram_state_offset(data2, key).is_none() && telegram_ask_offset(data2, key, mem2).is_none(), "its offset is kept: it comes again")
+}

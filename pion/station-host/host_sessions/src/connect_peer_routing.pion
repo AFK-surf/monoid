@@ -458,6 +458,9 @@ fn post_connect_route_notice(
     let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None)
   } else if kind == "group" {
     let _ = group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None)
+  } else if kind == "telegram" {
+    // (nothing stops a notice: the pool job holds no stop of its own)
+    let _ = telegram_peer_post(w, data, connect_id, host_runtime::CancelToken::new(), channel, thread_ts, "", marked, [], None)
   }
 }
 
