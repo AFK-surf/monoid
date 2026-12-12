@@ -33,6 +33,14 @@ const cx = (threads: J[], members: J[], slack: string[]): Context => ({
   workspaces: new Map([["T1", { name: "Acme", url: "https://acme.slack.com/" }]]),
 });
 
+test("history and activity use the last unfinished thinking step in an old station snapshot", () => {
+  const steps = Array.from({ length: 8 }, (_, i) => ({ id: "rs_" + i, step: "thinking", startedAt: i + 10 }));
+  const live = { timeline: [], steps: [...steps, { id: "child", step: "text", subagent: true }, { id: "cmd", step: "tool" }], phase: { phase: "requesting", since: 1 } };
+  assert.deepEqual(presentHistory(live, cx([], [], [])).live, [{ id: "rs_7", text: "正在思考…" }]);
+  assert.equal(activity(live).now.key, "think");
+  assert.equal(activity(live).now.since, 17);
+});
+
 test("a_web_call_in_history_says_how_many_pages_it_opens", () => {
   const text = JSON.stringify({ open: [{ ref_id: "turn8search2" }, { ref_id: "turn6search1" }] });
   const timeline = [

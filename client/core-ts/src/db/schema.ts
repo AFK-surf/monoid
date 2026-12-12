@@ -570,19 +570,19 @@ const triggerPutTable = (table: string, cols: [string, (j: string) => string][],
 /// changes or goes, whoever writes it, by name, as sqlite_master keeps them (no `IF NOT EXISTS`: SQLite keeps the
 /// statement without it). An overview that is not JSON has none.
 const overviewTriggers = (): [string, string][] => [
-  ["station_part_put", `CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview'
+  ["station_part_put", `CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL
       BEGIN
         DELETE FROM station_part WHERE address = new.address AND NOT json_valid(new.json);
         DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part", HOT_PART_COLUMNS)}
         ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS)}
       END`],
-  ["station_part_set", `CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json
+  ["station_part_set", `CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND old.made IS new.made
       BEGIN
         DELETE FROM station_part WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part", HOT_PART_COLUMNS)}
       END`],
-  ["station_part_profiles_set", `CREATE TRIGGER station_part_profiles_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json
+  ["station_part_profiles_set", `CREATE TRIGGER station_part_profiles_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND old.made IS new.made
       BEGIN
         DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS, true)}
@@ -653,6 +653,10 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
   }
   sql.exec("BEGIN IMMEDIATE");
   try {
+    // Pion changes made when it writes the projections itself. Other writers leave it alone.
+    if (!sql.all("PRAGMA table_info(station)").some((r) => r[1] === "made")) {
+      sql.exec("ALTER TABLE station ADD COLUMN made INTEGER");
+    }
     sql.exec(`
       CREATE TABLE IF NOT EXISTS station_part (address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT);
       CREATE TABLE IF NOT EXISTS station_part_profiles (address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER);

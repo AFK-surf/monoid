@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { Changelog } from "../src/changelog.ts";
 import { Choose } from "../src/choose.ts";
 import { Devices } from "../src/devices.ts";
-import type { PersonalLock } from "../src/personal-lock.ts";
+import { checkChain, type PersonalLock } from "../src/personal-lock.ts";
 import { pendingRow } from "../src/lock-pending.ts";
 import type { Rigs } from "../src/rigs.ts";
 import { parseTopic, type Topic } from "../src/protocol.ts";
@@ -215,7 +215,8 @@ function innerOf(parts: { host: FakeHost; store: Store; data: Data; views?: View
   const personal = {
     standing: () => "member",
     root: () => null,
-    chain: () => null,
+    chain: (sub: string) => checkChain(OWN_LOCK, sub),
+    keyId: () => OWN_LOCK[0]!.sig.key,
     pinnedOf: () => OWN_LOCK,
     nonCasHead: () => null,
     signerUnsaid: () => false,

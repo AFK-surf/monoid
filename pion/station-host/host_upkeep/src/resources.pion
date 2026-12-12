@@ -154,11 +154,13 @@ pub struct FootprintAsk {
 let WORKSPACE_CHECK_MS : Int64 = 300000L
 
 struct WorkspaceSizeReading {
+  truncated : Bool
   bytes : Int64
   complete : Bool
 }
 
 struct ReaderEntry {
+  truncated : Bool
   has_reading : Bool
   bytes : Int64
   complete : Bool
@@ -177,13 +179,14 @@ fn encode_reader_entry(e : ReaderEntry) -> String {
   e.asked.to_string() + "|" +
   (if e.measuring { "1" } else { "0" }) + "|" +
   (if e.queued { "1" } else { "0" }) + "|" +
-  e.stop_after.to_string()
+  e.stop_after.to_string() + "|" + (if e.truncated { "1" } else { "0" })
 }
 
 fn decode_reader_entry(s : String) -> Option[ReaderEntry] {
   let parts = s.split("|")
-  if parts.length() != 8 { return None }
+  if parts.length() != 9 { return None }
   Some(ReaderEntry::{
+    truncated: parts[8] == "1",
     has_reading: parts[0] == "1",
     bytes: sql_db::parse_int64_strict(parts[1]).unwrap_or(0L),
     complete: parts[2] == "1",
@@ -206,7 +209,7 @@ pub struct WorkspaceReader {
   closed : AtomicInt
 }
 
-fn WorkspaceReader::new() -> WorkspaceReader {
+pub fn WorkspaceReader::new() -> WorkspaceReader {
   WorkspaceReader::{ entries: Mutex::new(Map::new()), queue: Mutex::new([]), running: Mutex::new([]), closed: AtomicInt::new(0) }
 }
 
@@ -217,7 +220,7 @@ fn WorkspaceReader::kept(self : WorkspaceReader) -> Int {
   n
 }
 
-fn WorkspaceReader::close(self : WorkspaceReader) -> Unit {
+pub fn WorkspaceReader::close(self : WorkspaceReader) -> Unit {
   self.closed.store(1)
   let es = self.entries.lock()
   let q = self.queue.lock()
@@ -259,14 +262,14 @@ fn WorkspaceReader::size(self : WorkspaceReader, path : String, stop_after : Int
   let e0 = match es.get(path) {
     Some(raw) => match decode_reader_entry(raw) {
       Some(existing) => ReaderEntry::{ ..existing, asked: now }
-      None => ReaderEntry::{ has_reading: false, bytes: 0L, complete: false, at: 0L, asked: now, measuring: false, queued: false, stop_after: stop_after }
+      None => ReaderEntry::{ truncated: false, has_reading: false, bytes: 0L, complete: false, at: 0L, asked: now, measuring: false, queued: false, stop_after: stop_after }
     }
-    None => ReaderEntry::{ has_reading: false, bytes: 0L, complete: false, at: 0L, asked: now, measuring: false, queued: false, stop_after: stop_after }
+    None => ReaderEntry::{ truncated: false, has_reading: false, bytes: 0L, complete: false, at: 0L, asked: now, measuring: false, queued: false, stop_after: stop_after }
   }
   es.set(path, encode_reader_entry(e0))
   let mut hit : Option[WorkspaceSizeReading] = None
-  if e0.has_reading && now - e0.at < WORKSPACE_CHECK_MS && (e0.complete || e0.bytes > stop_after) {
-    hit = Some(WorkspaceSizeReading::{ bytes: e0.bytes, complete: e0.complete })
+  if e0.has_reading && now - e0.at < WORKSPACE_CHECK_MS && (e0.complete || e0.truncated || e0.bytes > stop_after) {
+    hit = Some(WorkspaceSizeReading::{ truncated: e0.truncated, bytes: e0.bytes, complete: e0.complete })
   }
   if hit.is_none() {
     let next_stop = if stop_after > e0.stop_after { stop_after } else { e0.stop_after }
@@ -312,7 +315,7 @@ fn WorkspaceReader::next_walk(self : WorkspaceReader) -> Option[(String, Int64)]
   out
 }
 
-fn WorkspaceReader::finish_walk(self : WorkspaceReader, path : String, bytes : Int64, complete : Bool, now : Int64) -> Unit {
+fn WorkspaceReader::finish_walk(self : WorkspaceReader, path : String, bytes : Int64, complete : Bool, now : Int64, truncated : Bool = false) -> Unit {
   let es = self.entries.lock()
   let run = self.running.lock()
   if run.length() > 0 && run[0] == path { run.clear() }
@@ -320,7 +323,7 @@ fn WorkspaceReader::finish_walk(self : WorkspaceReader, path : String, bytes : I
     Some(raw) => match decode_reader_entry(raw) {
       Some(e) => {
         if self.closed.load() == 0 {
-          es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false, has_reading: true, bytes: bytes, complete: complete, at: now }))
+          es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false, truncated: truncated, has_reading: true, bytes: bytes, complete: complete, at: now }))
         } else {
           es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false }))
         }

@@ -3,6 +3,7 @@
 
 import "admit"
 import "base_codec"
+import "host_shim"
 import "station_common"
 import "nodepath"
 import "station_sys"
@@ -954,8 +955,8 @@ fn JobManager::read_single_log_tail(
       None => return Ok([])
     }
     let nl = count_newlines(chunk)
-    text = (chunk).to_string()
     if off == 0.to_int64() || nl > lines || window >= TAIL_MAX_SCAN {
+      text = host_shim::decode_utf8_lossy_bytes(chunk)
       break
     }
     window = window * 2.to_int64()

@@ -160,7 +160,7 @@ test "wide: a row's menu from its right click pins it (chat.pin) and closes" {
   let t = wide_tester(calls)
   let (x, y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
   t.right_click(x, y)
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:149: expected true") }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:149: expected true") }
   if !(t.find("分享") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:150: expected true") }
   match t.find("固定") {
     Some(_) => {
@@ -1618,11 +1618,11 @@ test "wide: ⌘K and a row's menu open again right after Esc closed them" {
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
   t.right_click(x, y)
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1626: expected true") }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1626: expected true") }
   t.key(ui::key_escape)
   t.frame()
   t.right_click(x, y)
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1630: " + ("the menu again: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1630: " + ("the menu again: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
 }
 
 ///|

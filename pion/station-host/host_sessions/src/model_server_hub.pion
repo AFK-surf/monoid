@@ -49,7 +49,11 @@ fn ModelServerError::message(self : ModelServerError, lang : String) -> String {
 }
 
 fn station_lang_code(w : World, data : String) -> String {
-  match host_upkeep::config_lang(w, data).lang {
+  lang_code_of(host_upkeep::config_lang(w, data).lang)
+}
+
+fn lang_code_of(lang : station_ops::Lang) -> String {
+  match lang {
     station_ops::Lang::Zh => "zh"
     station_ops::Lang::ZhTw => "zh-TW"
     station_ops::Lang::Ja => "ja"

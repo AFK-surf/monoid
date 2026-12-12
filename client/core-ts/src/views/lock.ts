@@ -3564,10 +3564,10 @@ const unansweredOf = new WeakMap<Inner, Map<string, string[]>>();
 const UNANSWERED_STATIONS_MAX = 3;
 /// Of each person's own lock, per core (`personalStations` `carry`): what each station showed at its last read (by its
 /// address, the hashes of the chains it keeps), the entries a station showed or took this run, what was carried where.
-const personShown = new WeakMap<Inner, { last: Map<string, Map<string, Set<string>>>; shown: Map<string, Set<string>>; carried: Set<string> }>();
+const personShown = new WeakMap<Inner, { checks: Map<string, "reading" | "done">; last: Map<string, Map<string, Set<string>>>; shown: Map<string, Set<string>>; carried: Set<string> }>();
 function personShownOf(inner: Inner) {
   let m = personShown.get(inner);
-  if (m === undefined) personShown.set(inner, (m = { last: new Map(), shown: new Map(), carried: new Set() }));
+  if (m === undefined) personShown.set(inner, (m = { checks: new Map(), last: new Map(), shown: new Map(), carried: new Set() }));
   return m;
 }
 
@@ -3953,12 +3953,40 @@ const NONE = { available: false, locked: false, notice: false, role: "member", m
 const NO_PROMPTS = { waiting: [], prompt: null };
 const NO_DRAFT = { available: false, loading: false, canSign: false, owner: false, ready: false, members: [], devices: [], stations: [] };
 
-/// Shown: the lock read again now, what is held showing meanwhile; then what its stations keep (`readStations`), the
-/// devices that came to them (`readSeen`) and, behind a Hub, the person's own lock.
+/// A first read or a hint awaiting a decision. Finishing a page read, even offline, ends only the wait on
+/// screen. It says nothing about what the stations keep: personalOpen still needs its own fresh read.
+function needsPersonalRead(inner: Inner, sub: string): boolean {
+  const personal = inner.adb.personal();
+  return personal.lockKnown?.(sub) === "unverified" ||
+    (typeof personal.heardNone === "function" && !personal.heardNone(sub, true) && personStations(inner, sub).length > 0);
+}
+
+function readPersonalShown(inner: Inner, ws: string): void {
+  const sub = inner.workspaces.owner(ws);
+  if (sub === null) return;
+  const personal = inner.adb.personal();
+  const checks = personShownOf(inner).checks;
+  if (checks.get(sub) === "reading") return;
+  if (!inner.stations.wire.hubConfigured?.(ws) && (personal.standing(sub) !== "none" || !needsPersonalRead(inner, sub))) {
+    // A later background read can supersede the evidence. It must not put this page back into waiting.
+    checks.set(sub, "done");
+    return;
+  }
+  checks.set(sub, "reading");
+  const work = personal.lockKnown(sub) === "unverified" ? personal.verifyHint(sub) : Effect.asVoid(personal.refresh(sub));
+  inner.runner.fork(Effect.ensuring(Effect.ignore(work), Effect.sync(() => {
+    checks.set(sub, "done");
+    for (const [workspace, owner] of inner.workspaces.owned()) {
+      if (owner === sub) lockSeen(inner).touch(`lock ${workspace}`);
+    }
+  })));
+}
+
+/// A page shown reads the person's lock independently of the workspace read. A quiet Hub's passive
+/// `lock` never comes here. The page's `lockLive` does, even when the shell already holds `lock`.
 function readShown(inner: Inner, ws: string): void {
+  readPersonalShown(inner, ws);
   inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
-    const sub = inner.workspaces.owner(ws);
-    if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
     inner.runner.fork(readStations(inner, ws));
     // (and the devices that came to them, each one's last use shown there: `readSeen`)
     inner.runner.fork(readSeen(inner, ws));
@@ -4168,33 +4196,31 @@ export function lockView(inner: Inner, ws: string): J {
   const signs = mine !== undefined && typeof mine.sign_key === "string" && mine.sign_key === signer;
   // What each device last told the cloud of itself (the latest of its endpoints'): by its base key, or an older
   // client's by the endpoints it used.
-  const seen = h?.seen ?? null;
-  const told = (d: J): J | undefined => {
+  const seen = locked ? h?.seen ?? null : null;
+  const told = (d: J, metadata = seen): J | undefined => {
     let latest: J | undefined;
-    for (const r of seen ?? []) {
+    for (const r of metadata ?? []) {
       if (r.base !== d.id && !(Array.isArray(d.endpoints) && d.endpoints.includes(r.device))) continue;
       if (latest === undefined || (r.last_seen ?? 0) > (latest.last_seen ?? 0)) latest = r;
     }
     return latest;
   };
-  const device = (d: J) => {
+  const device = (d: J, mine = d.id === base, trusted = typeof d.sign_key === "string", metadata = seen) => {
     const kind = d.kind === "web" ? "web" : "app";
     const older = Array.isArray(d.endpoints);
-    const trusted = typeof d.sign_key === "string";
-    const mine = d.id === base;
     const left = typeof d.exp === "number" ? daysLeft(d.exp - at) : null;
     // A device of the viewer's own added lately, shown on their other devices.
     const recent = d.sub === sub && d.id !== base && at - (f.added.get(d.id) ?? 0) < RECENT_SECS;
     // Which one it is, as people tell their devices apart: what it calls itself now (the machine, in its language
     // now; else as when it was approved), and when it was last used: it asks the cloud for a credential at most once a
     // day, on its way to a station; one the cloud would say of and has not in 31 days, not since.
-    const said = told(d);
+    const said = told(d, metadata);
     const lastSeen = typeof said?.last_seen === "number" ? said.last_seen : null;
     if (lastSeen !== null) dayStep(lastSeen, false);
     const label = str(said?.label) || d.label || "";
     const used = mine ? t("web-pages.security.thisDevice")
       : lastSeen !== null ? usedText(at - lastSeen)
-      : seen !== null && (manages || d.sub === sub) ? t("web-pages.security.unused")
+      : metadata !== null && (manages || d.sub === sub) ? t("web-pages.security.unused")
       : null;
     const renewSoon = typeof d.exp === "number" && d.exp - at < RENEW_SECS;
     const { group, app } = prefs.deviceParts(label);
@@ -4271,7 +4297,7 @@ export function lockView(inner: Inner, ws: string): J {
   });
   // (those added who have not signed in yet are the workspace page's, `added`: no one here to show devices of)
   const members = [...f.members].filter(([s]) => !isPending(s)).map(([s, m]) => {
-    const theirs = allFoldedDevices(f).filter((d) => d.sub === s).map(device);
+    const theirs = allFoldedDevices(f).filter((d) => d.sub === s).map((d) => device(d));
     const picture = str(get(people.get(s), "picture"));
     return {
       sub: s, email: m.email, name: str(get(people.get(s), "name")) ?? "", role: m.role, you: s === sub,
@@ -4437,9 +4463,30 @@ export function lockView(inner: Inner, ws: string): J {
       }
     }
   }
+  // A personal device is identified by its key, even if two registrations name the same machine.
+  const personal = inner.adb.personal();
+  const checking = sub !== null && standing === "none" && personShownOf(inner).checks.get(sub) !== "done" && needsPersonalRead(inner, sub);
+  const ownDevices: J[] = [];
+  if (sub !== null && standing === "member") {
+    const key = personal.keyId?.(sub);
+    for (const d of personal.chain?.(sub)?.devices.values() ?? []) {
+      const mine = d.key === key;
+      const { id, kind, label, signs, machine, nameText, fullText, noteText, appText, lastSeen, usedText } =
+        device({ ...d, sub, kind: "app" }, mine, true, null);
+      ownDevices.push({
+        id, key: d.key, kind, label, signs, mine, machine, nameText, fullText, noteText,
+        ...(appText === undefined ? {} : { appText }),
+        ...(lastSeen === null ? {} : { lastSeen }),
+        ...(usedText === null ? {} : { usedText }),
+        removable: !mine && inner.host.appKeys === true,
+      });
+    }
+    ownDevices.sort(byUse);
+  }
   return {
     available: true,
     locked,
+    ...(sub !== null ? { own: { standing, devices: ownDevices, ...(checking ? { checking: true } : {}) } } : {}),
     // The one-line notice on the settings pages: the owner's, while it is off, until closed.
     notice: role === "owner" && !locked && !dismissed,
     role,

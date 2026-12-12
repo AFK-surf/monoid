@@ -524,14 +524,17 @@ test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memo
   b.hub_peer_welcome(2120L)
   let sync_out = hp_drain_outbox(b)
   let mut asked_after = -1L
+  let mut sync_id = ""
   for f in sync_out {
     if hub_text(f, "type") == "state.sync" && hub_text(f, "workspace") == ws {
       asked_after = hub_number(f, "afterSeq")
+      sync_id = hub_text(f, "id")
     }
   }
   hp_must(asked_after == 1L, "reconnect state.sync asked afterSeq=1, got " + asked_after.to_string())
+  hp_must(sync_id != "", "the sync has a request id")
   b.hub_peer_frame(base_codec::json_obj([
-    ("type", base_codec::json_str("state.sync.ok")),
+    ("type", base_codec::json_str("state.sync.ok")), ("id", base_codec::json_str(sync_id)),
     ("workspace", base_codec::json_str(ws)),
     ("items", base_codec::json_arr([
       base_codec::json_obj([

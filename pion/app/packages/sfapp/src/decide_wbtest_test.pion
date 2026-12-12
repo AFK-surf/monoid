@@ -120,7 +120,7 @@ test "the chat's \"…\": the menu a row has, pinning it from it" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-actions")
   if !(t.find("分享") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:109: expected true") }
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:110: expected true") }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:110: expected true") }
   t.tap_text("固定")
   let pinned = named(calls, "chat.pin")
   if !(pinned.length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:113") }

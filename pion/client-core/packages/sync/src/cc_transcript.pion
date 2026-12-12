@@ -23,6 +23,21 @@ pub let TRANSCRIPT_RETRY_MS : Int = 2000
 
 let TRANSCRIPT_RETRY_MAX_MS : Int = 60000
 
+let TRANSCRIPT_FLUSH_MS : Int = 2000
+
+fn transcript_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) {
+  fn(mark_due : () -> Unit) -> (() -> Unit) {
+    let timer = rt.fork_quiet_named("transcript:commit", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: commit a burst of transcript changes on the next owner turn
+      effect::sleep_k(TRANSCRIPT_FLUSH_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex { effect::Exit::Succeeded(_) => mark_due(); _ => () }
+        k(ex)
+      })
+    })
+    fn() -> Unit { timer.interrupt() }
+  }
+}
+
 /// One read of a transcript (`fill.ts` `Read`).
 pub enum TRead {
   Latest
@@ -123,6 +138,7 @@ pub struct TranscriptState {
   slack_said_order : Array[String]
   // how far this core's puts moved how many items each holds this run (`#page`'s `brought`, `transcript_put_db`)
   grown : Map[String, Int]
+  mut grown_under : Int64
 }
 
 pub fn TranscriptState::new() -> TranscriptState {
@@ -169,6 +185,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     slack_said_cache: Map::new(),
     slack_said_order: [],
     grown: Map::new(),
+    grown_under: 0L,
   }
 }
 
@@ -538,10 +555,23 @@ fn ClientCore::transcript_latest_window(self : ClientCore, st : String, key : St
   Some((window, head))
 }
 
+// ROLLBACK already advances the generations for indices, spans, probes and timelines.
+// These two caches can also have read uncommitted rows but have no table generation.
+fn ClientCore::transcript_sync_losses(self : ClientCore) -> Unit {
+  let losses = self.db.soon_rollback_count()
+  if self.transcripts.grown_under != losses {
+    self.transcripts.grown_under = losses
+    self.transcripts.grown.clear()
+    self.transcripts.slack_said_cache.clear()
+    self.transcripts.slack_said_order.clear()
+  }
+}
+
 /// How far this core's puts moved how many items a transcript holds this run (`transcript_put_db`: what each added
 /// less what its cut took): a read brought some where it grew (`#page`'s `span.count` grown), never a count of what is
 /// held, which reads every number of it.
 fn ClientCore::transcript_grown(self : ClientCore, st : String, key : String) -> Int {
+  self.transcript_sync_losses()
   match self.transcripts.grown.get(tk(st, key)) {
     Some(n) => n
     None => 0
@@ -954,7 +984,7 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
     self.transcript_raise(st, key, newest)
   }
   if items.length() > 0 || cut_after.is_some() {
-    self.transcript_put_db(st, key, items, cut_after)
+    self.transcript_put_db(st, key, items, cut_after, soon=cut_after.is_none() && !self.transcript_watched(st, key))
     self.transcript_room_written()
   }
   if self.transcript_behind(st, key) {
@@ -964,7 +994,7 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
 
 /// `putLog` of a transcript: its items written, what is past `cut_after` cut, and what they say of Slack kept with them in
 /// the same transaction (`cc_elsewhere.pion` `transcript_slack`). The one way this core writes a transcript.
-fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int]) -> Unit {
+fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false) -> Unit {
   self.ensure_search_chat_observer()
   let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
   let before = self.db.write_generation()
@@ -972,7 +1002,10 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
   let said = [false]
   let fresh : Array[Int] = []
   let cut : Array[Int] = []
-  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said), added=fresh, cut=cut) {
+  let deferred = if soon {
+    Some((Some(self.rt.now() + TRANSCRIPT_FLUSH_MS.to_int64()), transcript_commit_timer(self.rt)))
+  } else { None }
+  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said), added=fresh, cut=cut, soon=deferred) {
     sql::SqlResult::Ok(_) if !self.db.is_read_only() => {
       let moved = fresh.length() - (if cut.length() > 0 { cut[0] } else { 0 })
       if moved != 0 {
@@ -1001,23 +1034,14 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
   }
 }
 
-/// `forgetLog` of a transcript: its items and what they said in Slack gone.
-fn ClientCore::transcript_forget_db(self : ClientCore, st : String, key : String) -> Unit {
-  self.transcripts.timelines.remove(tk(st, key))
-  self.transcripts.spans.remove(tk(st, key))
-  self.transcripts.unbroken.remove(tk(st, key))
-  self.transcripts.probing.remove(tk(st, key))
-  store::transcript_forget(self.db, st, key)
-  self.slack_forget_session(st, key)
-}
-
 /// `skipTranscript`: the station wrote a transcript anew from `start` while nothing showed it: what is held past it
 /// goes, and a read under way of it answers nothing (its revision).
 fn ClientCore::transcript_skip(self : ClientCore, st : String, key : String, start : Int, end : Int) -> Unit {
-  if start > 0 {
-    self.transcript_put_db(st, key, [], Some(start - 1))
-  } else {
-    self.transcript_forget_db(st, key)
+  match store::transcript_has_from(self.db, st, key, start) {
+    sql::SqlResult::Ok(false) => ()
+    // Indices start at zero. Cutting after -1 also removes all Slack rows
+    // and recomputes their senders in the same transaction.
+    _ => self.transcript_put_db(st, key, [], Some(start - 1), soon=true)
   }
   let k = tk(st, key)
   let head = match self.transcripts.heads.get(k) { Some(h) => h; None => 0 }

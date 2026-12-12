@@ -152,7 +152,7 @@ fn SiteSigninLookup::run(self : SiteSigninLookup, w : World) -> Unit {
     }
   }
   if self.db_path != "" {
-    if let Ok(db) = sql_db::Db::attach(self.db_path) {
+    if let Ok(db) = attach_host_db(self.db_path) {
       let prep = prepare_signin_latest_thread_on(db, self.session, self.stop)
       db.close()
       if let Err(e) = prep { answer(self.rid, Err(e), self.done); return }
