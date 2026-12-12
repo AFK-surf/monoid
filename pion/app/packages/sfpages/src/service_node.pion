@@ -677,6 +677,7 @@ fn service_stage_node(parent : view::View, p : sfbase::ServicePage, site : ui::N
           |> ignore
           pill.box(fn(w) {
             sf::style_node(w, fn() { service_restart_words() }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
+            w.shrink(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
             sf::words_node(w, fn() {
               p.said()
               sf::t("web-main.preview.restarting", args=[("name", p.name)])

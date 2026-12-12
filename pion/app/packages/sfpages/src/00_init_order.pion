@@ -9332,10 +9332,10 @@ fn service_restart_words() -> ui::Style {
 }
 
 // origin: service.mbt:181:1:45:45
-let service_restart_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
+let service_restart_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, w=.Full)
 
 // origin: service.mbt:185:1:44:44
-let service_restart_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
+let service_restart_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
 
 // origin: service.mbt:363:1:30:30
 fn sizes_room() -> ui::Style {
