@@ -251,13 +251,16 @@ export class AccountDb {
 
     const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
     this.#legacyEntryThings = snapshot.indexes.has("entry_things");
+    let keptMakings: Map<string, unknown> | undefined;
     if (!this.readOnly) {
       try {
         this.sql.exec("PRAGMA journal_size_limit = 8388608");
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
-      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+      // (what is kept beside records, as each was made: `kept <table>`, read here for `kept.open`)
+      const keptKeys = KEPT_ALL.map((d) => `kept ${d.table}`);
+      const metaKeys = [
         SLACK_SAID_BOT_BACKFILL_KEY,
         CHAT_REMAKE,
         CHAT_COUNTS_REMAKE,
@@ -267,7 +270,10 @@ export class AccountDb {
         SLACK_FILL_KEY,
         SLACK_WHO_FILL_KEY,
         SLACK_IDENTITY_FILL_KEY,
-      ]);
+        ...keptKeys,
+      ];
+      const metaRows = this.sql.all(`SELECT key, value FROM meta WHERE key IN ('account', ${metaKeys.map(() => "?").join(", ")})`, metaKeys);
+      keptMakings = new Map(metaRows.filter((r) => keptKeys.includes(String(r[0]))).map((r) => [String(r[0]), r[1]]));
       let hadAccount = false;
       let botBackfillDone = false;
       let chatRemake = false;
@@ -319,7 +325,7 @@ export class AccountDb {
         // No room to make it: the first threads are found by FIRST this time.
       }
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
-      timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot));
+      timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot, keptMakings));
       try {
         // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
         timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
@@ -1068,7 +1074,8 @@ export class AccountDb {
     return out;
   }
 
-  /// Background backfill of missing `usage_rollup` rows on upgraded or timezone-changed DBs, 1 station per step.
+  /// Background backfill of missing `usage_rollup` / `usage_rollup_30` rows on upgraded or timezone-changed DBs, 1 station
+  /// per step.
   usageRollupTask(
     onStationDone?: (address: string, fallback: boolean) => void,
     validate?: (built: J) => boolean,
@@ -1079,12 +1086,13 @@ export class AccountDb {
     return {
       name: "usage.rollup",
       step: () => {
-        const curKey = this.kept.makerKeyOf(KEPT.usageRollup) ?? "";
+        const curKey = `${this.kept.makerKeyOf(KEPT.usageRollup) ?? ""}\u0001${this.kept.makerKeyOf(KEPT.usageRollup30) ?? ""}`;
         if (curKey !== lastKey) {
           lastKey = curKey;
           after = "";
         }
-        const res = this.kept.backfillOne(KEPT.usageRollup, ([addr]) => this.stationDoc(addr, "usage"), after, validate);
+        // (a station's 7- and 30-day rollups made of its 60 days read once)
+        const res = this.kept.backfillSome([KEPT.usageRollup, KEPT.usageRollup30], ([addr]) => this.stationDoc(addr, "usage"), after, validate);
         after = res.nextAfter;
         if (res.addr !== undefined) onStationDone?.(res.addr, res.fallback === true);
         return { more: res.more };
@@ -1191,6 +1199,7 @@ export class AccountDb {
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
   preloadWorkspaceStationDocs(workspace: string, kind: string, addresses: readonly string[]): void { this.#docs.preloadWorkspaceStationDocs(workspace, kind, addresses); }
+  nearestWindowDocs(addresses: readonly string[], prefix: string, from: number, to: number, stepMs: number): Map<string, J> { return this.#docs.nearestWindowDocs(addresses, prefix, from, to, stepMs); }
   stationConfirmed(station: string, kind: string): number | null { return this.#docs.stationConfirmed(station, kind); }
   allStationsWithUsage(): string[] {
     const rows = this.sql.all("SELECT address FROM station WHERE kind = 'usage'", []);
@@ -1199,6 +1208,7 @@ export class AccountDb {
     return out;
   }
   stationUsageMeta(station: string): UsageDocMeta | null { return this.#docs.stationUsageMeta(station); }
+  usageConfirmedWhole(station: string, heldFrom: number | null): { confirmed: number | null; wholeAt: number | null; tz: number | null } { return this.#docs.usageConfirmedWhole(station, heldFrom); }
   usageDocRev(station: string): number { return this.#docs.usageDocRev(station); }
   touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void { this.#docs.touchStationConfirmed(station, kind, confirmed, tag); }
   touchStationConfirmedIfTagMatches(station: string, kind: "overview" | "usage", confirmed: number, sentEtag: string, sentScope: string) {

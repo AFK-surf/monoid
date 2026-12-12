@@ -130,6 +130,35 @@ export const routes = (tools: Tools): Route[] => {
 };
 
 const USAGE_ETAG_CACHE_CAP = 32;
+/// The `asOf` a 304 of `GET /usage/workload` stands for: the asker moves the window it holds on to it, its buckets
+/// unchanged (the Pion station's `WORKLOAD_AS_OF_HEADER`).
+export const WORKLOAD_AS_OF_HEADER = "x-stillfail-as-of";
+/// Workload windows answered, kept for a read again with nothing written since (`workloadTag`): at most this many.
+const WORKLOAD_CACHE_CAP = 32;
+
+/// A workload window's ETag: of its window and the asker, and of what it says but `asOf` (the read's own clock, moving
+/// with every read of a window still running), so a window nothing was written to since is answered 304 (0 B) however
+/// late it is asked again; `matches s1a_etag`'s `workload` in the Pion station (`member_ops.pion` `workload_tag`).
+export function workloadTag(viewer: Parameters<typeof s1aTag>[1], extra: string, body: Buffer): string {
+  let said: unknown;
+  try {
+    said = JSON.parse(body.toString("utf8"));
+  } catch {
+    return s1aTag("workload", viewer, extra, body);
+  }
+  const plain = said !== null && typeof said === "object" && !Array.isArray(said) ? { ...(said as Record<string, unknown>), asOf: null } : said;
+  return s1aTag("workload", viewer, extra, JSON.stringify(plain));
+}
+
+/// Keeps `value` under `key` in a map held to `cap` entries, the one used longest ago going first.
+function keepRecent<V>(cache: Map<string, V>, key: string, value: V, cap: number): void {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= cap) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
 
 async function fileSig(path: string): Promise<string> {
   try {
@@ -170,6 +199,7 @@ async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<strin
 /// GET /usage and /usage/workload, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
 export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: () => boolean): Route[] => {
   const etagCache = new Map<string, { etag: string; dbSig: string; auxSig: string }>();
+  const workloadCache = new Map<string, { etag: string; dbSig: string; asOf: string; body: Buffer }>();
   return [
   // A bounded page of one session's original calls; aggregates remain a separate, statistics-only read.
   {
@@ -276,13 +306,30 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       if (to > serverNow - quarter) {
         await host.flushWorkload();
       }
-      return read(r, "usageWorkload", {
+      // Asked again as of the same moment with nothing written since (the store's change counter as it was): 304 where
+      // the asker holds it, else what was answered, with no read. A window still running asked as of later is read again
+      // (a turn or job under way writes nothing yet counts to its `asOf`): its tag, which leaves `asOf` out, still 304s
+      // where what it says did not move. Otherwise read, its ETag kept beside it.
+      const extra = `${String(from)}\0${String(to)}\0${String(stepMs)}`;
+      const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
+      const dbSig = store ? store.usageDbSig() : null;
+      const cached = workloadCache.get(cacheKey);
+      if (dbSig !== null && cached !== undefined && cached.dbSig === dbSig && cached.asOf === String(asOf)) {
+        if (matchesIfNoneMatch(r.headers, cached.etag)) return { status: 304, headers: { etag: cached.etag, [WORKLOAD_AS_OF_HEADER]: String(asOf) }, body: Buffer.alloc(0) };
+        return { status: 200, headers: { "content-type": "application/json", etag: cached.etag }, body: cached.body };
+      }
+      const ans = await read(r, "usageWorkload", {
         from: String(from),
         to: String(to),
         stepMs: String(stepMs),
         asOf: String(asOf),
         viewer: r.viewer,
       });
+      if (ans.status !== 200 || !Buffer.isBuffer(ans.body)) return ans;
+      const tag = workloadTag(r.viewer, extra, ans.body);
+      if (dbSig !== null && store?.usageDbSig() === dbSig) keepRecent(workloadCache, cacheKey, { etag: tag, dbSig, asOf: String(asOf), body: ans.body }, WORKLOAD_CACHE_CAP);
+      if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag, [WORKLOAD_AS_OF_HEADER]: String(asOf) }, body: Buffer.alloc(0) };
+      return { ...ans, headers: { ...ans.headers, etag: tag } };
     },
   },
 ];

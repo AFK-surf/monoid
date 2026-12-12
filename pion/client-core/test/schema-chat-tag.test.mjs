@@ -1534,7 +1534,7 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
     return rows;
   } };
   const read = (topic, lang = "en") => pion.call(traced, "l5real.kept", { topic, lang });
-  const topics = { chat_row: "chats", station_fit: "stations", profile_row: "profiles", usage_rollup: "usage" };
+  const topics = { chat_row: "chats", station_fit: "stations", profile_row: "profiles", usage_rollup: "usage", usage_rollup_30: "usage30" };
   const count = d => Number(db.all("SELECT count(*) FROM " + d.table)[0][0]);
   try {
     assert.deepEqual(Object.keys(topics).sort(), KEPT_ALL.map(d => d.table).sort());
@@ -1551,9 +1551,10 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
     // Once usage.rollup maintenance (or policy:written write-through) persists usage_rollup, cold read reuses it with 0 station.json reads.
     const builtRollup = buildUsageRollup(usageDoc, 0);
     db.run("INSERT OR REPLACE INTO usage_rollup(address,key,json) VALUES ('ws/st',?,?)", [usageRollupKey(0), JSON.stringify(builtRollup)]);
+    db.run("INSERT OR REPLACE INTO usage_rollup_30(address,key,json) VALUES ('ws/st',?,?)", [usageRollupKey(0, 30), JSON.stringify(buildUsageRollup(usageDoc, 0, 30))]);
     for (const d of KEPT_ALL) {
       const first = await read(topics[d.table]);
-      assert.ok(JSON.stringify(first).includes({chat_row: "Kept chat", station_fit: "Station", profile_row: "Kept profile", usage_rollup: "Kept usage chat"}[d.table]), JSON.stringify(first));
+      assert.ok(JSON.stringify(first).includes({chat_row: "Kept chat", station_fit: "Station", profile_row: "Kept profile", usage_rollup: "Kept usage chat", usage_rollup_30: "Kept usage chat"}[d.table]), JSON.stringify(first));
       assert.equal(count(d), 1, d.table);
       const source = db.all("SELECT " + (d.source.by ?? "json") + " FROM " + d.source.table + (d.source.kind ? " WHERE kind = '" + d.source.kind + "'" : ""))[0][0];
       cells.clear();

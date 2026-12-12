@@ -66,6 +66,9 @@ export const work = {
   usageRollupKept: 0,
   usageRollupWritten: 0,
   usageRollupMade: 0,
+  usageRollup30Kept: 0,
+  usageRollup30Written: 0,
+  usageRollup30Made: 0,
   /// Items of keyed lists put through their shape as they go out (output.ts), not taken as made beside them
   /// (conform.ts shapedBeside).
   conformed: 0,

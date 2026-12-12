@@ -2380,10 +2380,54 @@ export class Data {
     this.of(workspace)?.preloadWorkspaceStationDocs(workspace, `${MEMORY}${key}`, addresses);
   }
 
+  /// Each station's kept workload window nearest `[from, to)` of `stepMs` (docs.ts `nearestWindowDocs`), by address:
+  /// what a window just moved on shows while it is read.
+  /// Read once a workspace and window for every station asked (each station's kept, as found: none too); a station's
+  /// read again as a window of its that could be nearest this one is written (`keepStationMemory`), so stations
+  /// answering one by one read it no more.
+  nearestStationWindows(workspace: string, addresses: readonly string[], from: number, to: number, stepMs: number): Map<string, unknown> {
+    if (addresses.length === 0) return new Map();
+    const window = `${from}\n${to}\n${stepMs}`;
+    const at = `${workspace}\u0001${window}`;
+    let known = this.#nearestWindows.get(at);
+    if (known === undefined) {
+      if (this.#nearestWindows.size >= 16) this.#nearestWindows.delete(this.#nearestWindows.keys().next().value!);
+      this.#nearestWindows.set(at, (known = { ws: workspace, window, from, to, stepMs, found: new Map(), asked: new Set() }));
+    }
+    const ask = addresses.filter((a) => !known!.asked.has(a));
+    if (ask.length > 0) {
+      const found = this.of(workspace)?.nearestWindowDocs(ask, `${MEMORY}workload\n`, from, to, stepMs) ?? new Map();
+      for (const a of ask) {
+        known.asked.add(a);
+        if (found.has(a)) known.found.set(a, found.get(a));
+      }
+    }
+    const out = new Map<string, unknown>();
+    for (const a of addresses) if (known.found.has(a)) out.set(a, known.found.get(a));
+    return out;
+  }
+
+  readonly #nearestWindows = new Map<string, { ws: string; window: string; from: number; to: number; stepMs: number; found: Map<string, unknown>; asked: Set<string> }>();
+
+  /// `station`'s nearest windows let go of where one of its could be another now: every one (`window` null), or those
+  /// of the workspace and step a window of `window` (`<from>\n<to>\n<step>`) overlaps on their grid.
+  #nearestForget(station: string, window: string | null): void {
+    const ws = ofAddress(station);
+    const [wFrom, wTo, wStep] = window === null ? [NaN, NaN, NaN] : window.split("\n").map(Number);
+    for (const e of this.#nearestWindows.values()) {
+      if (e.ws !== ws) continue;
+      if (window !== null && (e.window === window || e.stepMs !== wStep || !(wFrom! < e.to && wTo! > e.from) || (wFrom! - e.from) % wStep! !== 0)) continue;
+      e.asked.delete(station);
+      e.found.delete(station);
+    }
+  }
+
   /// `undefined`: none any more.
   keepStationMemory(station: string, key: string, value: unknown, soonMs?: number): void {
     const db = this.of(station);
     if (!db) return;
+    // (a window of the station kept anew that could be nearest another: that one is read again, of this station alone)
+    if (key.startsWith("workload\n")) this.#nearestForget(station, key.slice("workload\n".length));
     if (value !== undefined) {
       const write = () => db.putStationDoc(station, `${MEMORY}${key}`, value, this.#host.nowMs(), null, false);
       if (soonMs !== undefined) db.soon(soonMs, write);
@@ -2393,6 +2437,7 @@ export class Data {
 
   boundStationMemory(station: string, prefix: string, most: number): void {
     this.of(station)?.boundStationDocs(station, `${MEMORY}${prefix}`, most);
+    if ("workload\n".startsWith(prefix) || prefix.startsWith("workload")) this.#nearestForget(station, null);
   }
 
   /// Best-effort cleanup of persisted station memory entries matching any of `prefixes` across `ws` (or all workspaces when `ws === null`).
@@ -2401,6 +2446,10 @@ export class Data {
       for (const prefix of prefixes) {
         db.dropWorkspaceStationDocs(ws, `${MEMORY}${prefix}`);
       }
+    }
+    // (the windows found nearest gone with what they were found of)
+    if (prefixes.some((p) => "workload\n".startsWith(p) || p.startsWith("workload"))) {
+      for (const [at, e] of this.#nearestWindows) if (ws === null || e.ws === ws) this.#nearestWindows.delete(at);
     }
   }
 
@@ -2697,15 +2746,16 @@ export class Data {
     );
   }
 
-  /// Whether `station`'s account DB is writable and has an active maintainer that can backfill `usage.rollup`.
-  canBackfillUsageRollup(station: string): boolean {
+  /// Whether `station`'s account DB is writable and has an active maintainer that can backfill `usage.rollup`, the table of
+  /// the window of `days` made (a 30 days' one that could not be made reads the 60 days as before, never waits on it).
+  canBackfillUsageRollup(station: string, days = 7): boolean {
     const db = this.of(station);
     return (
       db !== undefined &&
       !db.readOnly &&
       !db.full &&
       !db.failedWrite() &&
-      db.kept.keeps(BESIDE.usageRollup) &&
+      db.kept.keeps(days === 30 ? BESIDE.usageRollup30 : BESIDE.usageRollup) &&
       this.#maints.has(db) &&
       !this.#usageRollupFailed.has(db)
     );
@@ -2725,13 +2775,31 @@ export class Data {
     }
   }
 
-  putUsageWithTag(station: string, value: unknown, confirmed = true, tag?: SyncTagRecord | null, reuseFrozen = false): void {
+  /// Whether it was written down (false: no database for it, one only read, or SQLite refused it). `whole`: read whole then, in that zone,
+  /// said in a few bytes beside the 60 days (`usage_meta`, in their transaction; nothing made of them says it), the 60
+  /// days kept as the station said them; a part leaves it as it is.
+  putUsageWithTag(station: string, value: unknown, confirmed = true, tag?: SyncTagRecord | null, reuseFrozen = false, whole?: { at: number; tz: number }): boolean {
     const db = this.of(station);
-    if (!db) return;
+    if (!db) return false;
     this.#clearUsageRollupFallback(station);
+    const from = isObject(value) && typeof get(value, "from") === "number" ? (get(value, "from") as number) : null;
     const at = confirmed ? this.#host.nowMs() : null;
-    db.putStationDoc(station, "usage", value, at, { topic: "stationUsage", station }, true, tag, reuseFrozen);
-    this.#usageRollupFailed.delete(db);
+    // (the two rows in the one transaction: neither is written where it cannot begin; taken only where SQLite took
+    // them, so a write refused leaves what it would have covered pending)
+    let applied = false;
+    db.batch(() => {
+      if (whole !== undefined && from !== null) db.putStationDoc(station, "usage_meta", { wholeAt: whole.at, tz: whole.tz, from }, null, null, false);
+      db.putStationDoc(station, "usage", value, at, { topic: "stationUsage", station }, true, tag, reuseFrozen);
+      applied = !db.failedWrite();
+    });
+    if (applied) this.#usageRollupFailed.delete(db);
+    return applied;
+  }
+
+  /// When `station`'s usage was confirmed, and when what is held (`heldFrom` its `from`) was last read whole and in what
+  /// zone (`docs.ts` `usageConfirmedWhole`): read as a read of it is decided, never as it is written.
+  usageConfirmedWhole(station: string, heldFrom: number | null): { confirmed: number | null; wholeAt: number | null; tz: number | null } {
+    return this.of(station)?.usageConfirmedWhole(station, heldFrom) ?? { confirmed: null, wholeAt: null, tz: null };
   }
 
   hasOverviewDoc(station: string): boolean {

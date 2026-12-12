@@ -149,6 +149,7 @@ fn ClientCore::collect_usage_sources(
   include_workspace_doc : Bool,
   online_only_values : Bool = false,
   rollup_day : Option[(String, Int)] = None,
+  rollup_days : Int = 7,
 ) -> (Array[present::UsageSource], Array[Option[present::StationUsageIndex]], String, Option[Int64]) {
   let can_trust_gen = self.ensure_usage_memo_synced()
   let sources : Array[present::UsageSource] = []
@@ -173,7 +174,7 @@ fn ClientCore::collect_usage_sources(
   let mut rollup_key_opt : Option[String] = None
   match rollup_day {
     Some((rday, roff)) => {
-      let rkey = present::usage_rollup_key(roff)
+      let rkey = present::usage_rollup_key(roff, days=rollup_days)
       rollup_key_opt = Some(rkey)
       let db_fetch_addrs : Array[String] = []
       for i in 0..<briefs.length() {
@@ -185,7 +186,7 @@ fn ClientCore::collect_usage_sources(
         }
         let mut hit_in_mem = false
         if can_trust_gen {
-          match self.usage_memo.get_rollup(b.address) {
+          match self.usage_memo.get_rollup(b.address, rkey) {
             Some((k, hit)) if k == rkey && present::rollup_covers_today(hit.raw_doc, rday) => {
               mem_hits.set(b.address, hit)
               hit_in_mem = true
@@ -209,7 +210,7 @@ fn ClientCore::collect_usage_sources(
           }
           _ => ()
         }
-        if self.can_backfill_usage_rollup() {
+        if self.can_backfill_usage_rollup(rkey) {
           let check_local_addrs : Array[String] = []
           for a in db_fetch_addrs {
             if !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
@@ -503,9 +504,9 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let use_rollup = !want_prices && days == 7 && only.is_none() && day.is_none() && !show_all && raw_now >= 946684800000L
+  let use_rollup = !want_prices && (days == 7 || days == 30) && only.is_none() && day.is_none() && !show_all && raw_now >= 946684800000L
   let rollup_day = if use_rollup { Some((present::usage_local_day(raw_now, offset), offset)) } else { None }
-  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok, rollup_day=rollup_day)
+  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok, rollup_day=rollup_day, rollup_days=days)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
@@ -759,6 +760,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
       }
     }
   }
+  let nearest = if scope_ok && !win.day_picked { Some(self.nearest_station_workloads(ws_scope, briefs, win.from_ms, win.to_ms, win.step_ms)) } else { None }
   match views::project_usage_workload(
     self.db,
     ws_scope,
@@ -774,6 +776,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
       self.get_station_workload(st, f_ms, t_ms, s_ms)
     }),
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    nearest=nearest,
   ) {
     sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

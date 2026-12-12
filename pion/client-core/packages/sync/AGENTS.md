@@ -17,6 +17,7 @@ Rules only; the root `pion/client-core/AGENTS.md` holds the rest.
 
 ## What is read of a station
 
+- `/usage` and `/usage/workload` reads go a few at a time across stations, their places handed on however a read ends, and a station's usage is read again by its last days alone: as `client/core-ts/src/station/AGENTS.md` says ("The usage page's reads"), 1:1 (`read_slots.pion`, `cc_station_usage_part.pion`).
 - A thread's entries are read after what is held, a page at a time and a few pages at most (`fetch_thread_k`, `thread_entries_path`), never a bare `/threads/:id/entries`, which answers the log whole; `client.focus` only raises a thread, as `attention.ts` does.
 - A station's vault (`vault_read_station_k`) and each vault's uses (`vault_read_uses`) are read one at a time a station, as the TypeScript core's scheduler keys them: one asked while one runs is read once after it.
 - A station's readings (`machine`, `disk`, `processes`, `copies`), told raw with every overview patch, are held in memory over the overview kept when a patch moves nothing else (`overview_readings.pion`, `client/core-ts/src/overview-readings.ts`): no statement, no `station` write, nothing kept made again, said by `overview_readings_changed` alone; `invalidate_overview_cache` stays the one word that the overview changed. A disk across its step or a copy's `formerly` writes it whole, as what is kept of it reads them.

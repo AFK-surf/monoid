@@ -30,9 +30,7 @@ after(async () => {
 async function start(root) {
   await mkdir(join(root, "run"));
   await mkdir(join(root, "mesh"));
-  await writeFile(join(root, "mesh/cloud.json"), JSON.stringify({
-    origin: "https://cloud.example", workspace: "workspace", station: "station",
-  }));
+  await writeFile(join(root, "mesh/cloud.json"), JSON.stringify({ workspace: "workspace", station: "station" }));
   await writeFile(join(root, "config.json"), JSON.stringify({
     profiles: [{ id: "local", runtime: "claude", home: join(root, "account") }],
   }));
@@ -41,7 +39,11 @@ async function start(root) {
   let port;
   try {
     child = spawn(process.argv[2], ["run", "--data", root, "--app", root], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" }, stdio: "inherit",
+      env: {
+        ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0", STILLFAIL_TEST_HOST: "1",
+        STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+      },
+      stdio: "inherit",
     });
     await once(child, "spawn");
     ended = once(child, "exit");

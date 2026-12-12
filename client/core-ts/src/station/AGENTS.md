@@ -19,6 +19,11 @@
 - `CAUSES` emit keyed list events (`client/core-ts/test/real-size-asked.ts` `listTold`). Whole-list writes happen only at initial fixture load (`UNTOLD` lists exceptions).
 - Core rule 4 (`topics.ts` `start` / `#raise`): subscribing to a topic never opens an independent network channel; it only raises the priority of the existing station sync lane (`Priority.focused`). While a station is `catching` before `/threads` has tallied (`link.catching && !link.catching.tallied`), `prioritizeOpenedThread` schedules the opened thread's summary and bounded continuation pages on that same lane (deduplicated per catching epoch and thread) without altering the opening window or `unreadLine`.
 
+## The usage page's reads
+
+- At most `MAX_CONCURRENT_USAGE` `/usage` and `MAX_CONCURRENT_WORKLOAD` `/usage/workload` reads are out at once across stations (`read-slots.ts`, Pion `read_slots.pion`), the rest waiting in the order they asked; a place is handed on however a read ends (answered, failed, cancelled, its link or workspace gone), never held by a task waiting in a lane. A station's windows wait while its `/usage` read is out or waiting its turn, whatever is kept of them.
+- What is held of a station's usage is brought up to date by its last days alone (`usage-part.ts` `usageDelta`): a part never stitched over a baseline that moved, a coverage that differs or a history missing across midnight (read whole instead), its own `ETag` kept for its path; a `usage` event's day stays pending (`#usagePending`) until a read covering it is taken, whatever link it came on.
+
 ## Serverless stations
 
 - With Hub enabled and safe mode off, a known sleeping station serves cached browsing without dialing iroh. Writes and explicit foreground reads can ask the Hub to wake it. The `stillfail-wake` header is consumed by the client wire. Automatic read receipts and catch-up stay passive.

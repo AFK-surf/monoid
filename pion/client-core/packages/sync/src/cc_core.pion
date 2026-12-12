@@ -424,6 +424,14 @@ pub struct ClientCore {
   station_workloads_deferred : Map[String, (String, Int64, Int64, Int)]
   station_usage_http_inflight : Map[String, (Int64, (Int64, Int64))]
   station_workloads_inflight : Map[String, WorkloadInflight]
+  /// `/usage/workload` reads out at once across stations (by window key), the rest waiting their turn (`read_slots.pion`).
+  workload_places : ReadSlots
+  /// The windows waiting a workload place, by window key: `(station, from, to, step, force)`.
+  workload_waiting : Map[String, (String, Int64, Int64, Int, Bool)]
+  /// Each window's ETag as its station answered it (by window key), asked with it again (`sync.ts` `#workloadTags`).
+  workload_tags : Map[String, String]
+  /// The kept windows nearest a window, by workspace and window (`data.ts` `#nearestWindows`).
+  workload_nearest : Map[String, WorkloadNearest]
   mut workload_req_next : Int64
   mut station_sync_gen_next : Int64
   station_sync_gen : Map[String, Int64]
@@ -807,6 +815,10 @@ pub fn ClientCore::new(
     station_workloads_deferred: Map::new(),
     station_usage_http_inflight: Map::new(),
     station_workloads_inflight: Map::new(),
+    workload_places: ReadSlots::new(MAX_CONCURRENT_WORKLOAD),
+    workload_waiting: Map::new(),
+    workload_tags: Map::new(),
+    workload_nearest: Map::new(),
     workload_req_next: 0L,
     station_sync_gen_next: 0L,
     station_sync_gen: Map::new(),
