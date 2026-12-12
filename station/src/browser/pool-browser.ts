@@ -2,6 +2,7 @@
 import type { PoolBrowserEnd, PoolBrowserFit, PoolBrowserNav, PoolBrowserTabs } from "./pool-browser-wire.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
+import { BEHIND } from "./gate.ts";
 import { poolRequestAllowed, poolTabUrl } from "./pool-navigation.ts";
 import { TabView } from "./view.ts";
 
@@ -129,7 +130,7 @@ export class PoolBrowser {
 
   async #newPage(): Promise<Target> {
     const { cdp, context } = this.#p;
-    const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId: context, background: true });
+    const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId: context, ...BEHIND });
     if (typeof targetId !== "string" || targetId === "" || this.#end !== null) throw new Error("the browser is closed");
     const attached = this.#pages.get(targetId);
     const tab = attached ?? await wall.within(ATTACH_MS, new Promise<Target | null>((resolve) => {
@@ -194,6 +195,8 @@ export class PoolBrowser {
       await page.ready;
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: id, flatten: true });
       if (!this.open || this.#pages.get(id) !== page) throw new Error("the browser tab closed");
+      // Headless Chromium paints no screencast frame for a tab hidden behind another (a second one, or the first after it).
+      await cdp.send("Target.activateTarget", { targetId: id }).catch(() => {});
       const view = new TabView({ cdp, session: sessionId, targetId: id, now: this.#p.now, used: this.#p.used });
       await view.start({ codecs: ["jpeg"], maxWidth: fit.width, maxHeight: fit.height, fit, control: true, passkeys: false }, undefined, { mobile: false, quality: 78 });
       return view;

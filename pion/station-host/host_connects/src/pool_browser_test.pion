@@ -100,3 +100,11 @@ test "pool browser skips CSS and ordinary scripts and rewrites Chromium's worker
     debug_assert((params.length() > 1) == protect)
   }
 }
+
+test "pool browser opens tabs behind in their own window and brings one forward before casting it" {
+  let created = base_codec::json_obj(pool_tab_create_args("pool-context"))
+  debug_assert(station_common::json_bool_field(created,"newWindow").unwrap_or(false))
+  debug_assert(station_common::json_bool_field(created,"background").unwrap_or(false))
+  debug_assert(tab_string(created,"browserContextId") == "pool-context" && tab_string(created,"url") == "about:blank")
+  debug_assert(tab_string(base_codec::json_obj(pool_tab_activate_args("tab-2")),"targetId") == "tab-2")
+}
