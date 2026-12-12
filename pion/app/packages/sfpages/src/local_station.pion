@@ -149,6 +149,11 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[codec
       }, loc="src/sfpages/local_station.pion@stillfail")
       |> ignore
     })
+    k.show(fn() { pc && settings::field(s(), "gitBash") is Some(codec::Json::False) && !settings::flag(s(), "uninstalled") && (settings::flag(s(), "installed") || running()) }, fn(p) {
+      local_past_dot_node(p, fn(u) {
+        sf::words_node(u, fn() { sf::t("android-settings.station.joinedWindowsGitNote") }, fn() { sf::list_note }, loc="src/sfpages/local_station.pion@stillfail") |> ignore
+      })
+    }, loc="src/sfpages/local_station.pion@stillfail")
     k.show(fn() { doing() == "install" || doing() == "update" || doing() == "move" }, fn(p) {
       local_past_dot_node(p, fn(u) { local_progress_node(u, s, doing) })
     }, loc="src/sfpages/local_station.pion@stillfail")

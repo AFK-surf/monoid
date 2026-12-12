@@ -274,7 +274,7 @@ function EnrollDialog({ account, workspace, onClose }: { account: Account; works
       {made && shown ? (
         <>
           {offered.length > 1 && <Segmented<Platform> label={t("web-pages.admin.ws.platform")} value={shown.value} onChange={setPlatform} options={offered.map((c) => ({ value: c.value, label: c.label }))} />}
-          <Field label={t("web-pages.settings.enroll.run")}><div className={css.command}><CopyCommand text={shown.text} /></div></Field>
+          <Field label={t("web-pages.settings.enroll.run")} hint={shown.value === "windows" ? t("web-pages.settings.enroll.windowsNote") : undefined}><div className={css.command}><CopyCommand text={shown.text} /></div></Field>
         </>
       ) : (
         <Field label={t("web-pages.admin.ws.stationName")} htmlFor="station-name">
