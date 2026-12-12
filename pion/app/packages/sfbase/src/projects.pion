@@ -2107,9 +2107,25 @@ fn classify_tag_base(key : String, current_tags : Array[String]) -> (Array[Strin
 }
 
 ///|
+/// The list can omit the row when a tag filter no longer matches.
+pub fn acted_here_tag(r : ChatRef, tag : String, add : Bool) -> String {
+  acted_here_row("tag\u{1}" + tag, r, fn(x) { x.tags.contains(tag) == add }, absent=!add)
+}
+
+///|
+fn classify_tag_change(src : Source, station : String, thread : Double, chat : Option[ChatRef], tag : String, next : Array[String], on_done : (ClassifyResult) -> Unit) -> Unit {
+  // Use the queued target. The list can still show an earlier click.
+  let acted = collections::opt_map(chat, fn(r) { acted_here_tag(r, tag, next.contains(tag)) })
+  chat_classify(src, station, thread, tags=Some(next), on_done=fn(res) {
+    if acted is Some(action) { acted_here_done(action, res.ok) }
+    on_done(res)
+  })
+}
+
+///|
 /// Toggle a single tag on `(station, thread)` against the per-chat desired tag set (falling back to `current_tags`),
 /// preserving rapid clicks across late echoes while adopting authoritative external member updates and fresh chat visits.
-pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, on_done? : (ClassifyResult) -> Unit) -> Unit {
+pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
   let key = station + "\u{1}" + thread.to_int().to_string()
@@ -2132,12 +2148,12 @@ pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_
   }
   sent_sets.push(next.copy())
   classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
-  chat_classify(src, station, thread, tags=Some(next), on_done=on_done)
+  classify_tag_change(src, station, thread, chat, tag, next, on_done)
 }
 
 ///|
 /// Remove a single tag on `(station, thread)` through the same per-chat desired tag queue as `chat_toggle_tag`.
-pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, on_done? : (ClassifyResult) -> Unit) -> Unit {
+pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, chat? : ChatRef, on_done? : (ClassifyResult) -> Unit) -> Unit {
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
   let key = station + "\u{1}" + thread.to_int().to_string()
@@ -2145,7 +2161,7 @@ pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_
   let next = collections::arr_filter(base, fn(t) { t != tag })
   sent_sets.push(next.copy())
   classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
-  chat_classify(src, station, thread, tags=Some(next), on_done=on_done)
+  classify_tag_change(src, station, thread, chat, tag, next, on_done)
 }
 
 ///|

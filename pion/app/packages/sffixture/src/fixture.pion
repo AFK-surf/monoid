@@ -1047,9 +1047,10 @@ fn fixture_chat_row(f : Fixture, params : collections::OrderedMap[String, codec:
   let rows = collections::arr_flatten(collections::arr_map(fixture_days_head(f), fn(d) { settings::items(Some(d), "items") }))
   let hide = f.mode == "home-hide"
   for hidden in [false, true] {
-    for r in rows {
+    for idx, r in rows {
       if (!hide || settings::flag(Some(r), "hidden") == hidden) && asked(r) {
-        return Some(r)
+        // A menu reads chatRow. Give it the same project and tags as the list.
+        return Some(if fx_projects_on.v { fx_decorate_chat_item(r, idx) } else { r })
       }
     }
     if !hide {
