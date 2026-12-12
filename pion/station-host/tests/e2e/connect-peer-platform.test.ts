@@ -549,7 +549,7 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
     const gr = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "grp", origin: host.id }, op, args, whole: true });
     assert.notEqual(gr.error, "that connect has no such call", `group ${op} must dispatch through GroupBridge`);
   }
-  // R16 P1: Slack & Feishu `connect.call working` dispatch to real platform endpoints (`agents.sessions.setStatus`, CardKit + interactive + recall).
+  // R16 P1: Slack & Feishu `connect.call working` dispatch to real platform endpoints (`agents.sessions.setStatus`, CardKit + interactive + done, never DELETE: FB-145).
   const beforeWork = plat.calls.length;
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CWORK", threadTs: "1700.5" }, "1700.5", "Thinking", null] });
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CWORK", threadTs: "1700.5" }, "1700.5", "", null] });
@@ -564,8 +564,9 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
     "/open-apis/cardkit/v1/cards",
     "/open-apis/im/v1/messages/om_reply/reply",
     "/open-apis/cardkit/v1/cards/card_work_1",
-    "/open-apis/im/v1/messages/om_file_1",
+    "/open-apis/cardkit/v1/cards/card_work_1",
   ]);
+  assert.equal(JSON.parse(fsWorkCalls[3]!.body).sequence, 2);
   assert.equal(JSON.parse(fsWorkCalls[1]!.body).msg_type, "interactive");
 
   // R17 P2: Slack `missing_scope` fallback adds & removes eyes on the SAME reply message `100.09` (never root `100.01`).
