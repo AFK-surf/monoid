@@ -446,7 +446,7 @@ export type StoreChange =
   /// Anything about that session changed; `pending`: how many messages it has yet to take, as it took some.
   | { type: "session"; key: string; pending?: number }
   /// It was deleted; `ws` the workspace its chat was in (null: the home one).
-  | { type: "sessionRemoved"; key: string; ws?: string | null }
+  | { type: "sessionRemoved"; key: string; ws?: string | null; tails?: { entries: number; letters: number } }
   /// Entries were appended there (contiguous, in order), or its sessions changed (none); `closed`: the post (its n)
   /// whose card was closed or withdrawn without a message (closed_cards).
   /// `answered`: a person's message handed to a session in a platform's thread that settled the conversational card

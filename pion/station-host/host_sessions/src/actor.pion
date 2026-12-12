@@ -224,6 +224,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       waits.start(w,s,runs,devices=devices,with_put_fwd=true)
+      let unbind_replay = match bind_session_replay(db, box) {
+        Ok(f) => f
+        Err(e) => { io_eprintln(w, "Cannot receive backup deletions: " + e); fn() -> Unit {} }
+      }
       match start_member_read_lane(w,s,data,station_sys::available_parallelism()) { Ok(_) => (); Err(e) => io_eprintln(w,"the members' read lane did not start: " + e) }
       remoting.place_waits = Some(waits)
       remote_meta_bind_runtime(data,waits,plane)
@@ -884,6 +888,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 fn() { match local_claude_login(w, owner.data, profile) { Some(l) => owner.borrow.unread.set(profile, l); None => () } },
                 fn() { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
               )
+              Some(CommitShared(req)) => {
+                if req.claimed.fetch_add(1) == 0 {
+                  let job = req.job
+                  let result = start_delete_local_session_at(Some(w),clock_now_ms(w),db,jobs,owner,job.key,connects,passwords,copies,devices=devices,retention=job.retention,replay=job.replay,prepared=Some(req.uploads.lock()))
+                  req.uploads.unlock()
+                  let _ = req.answer.send(result)
+                }
+              }
+              Some(ReplayDeletion(item)) => replay_session_at(Some(w),clock_now_ms(w),db,jobs,owner,item,connects,passwords,copies,devices)
               Some(DeleteSessionDone(op_id, key, rep)) => finish_delete_session_done(owner, op_id, key, rep)
               Some(TarLockAcquired(req_id, res)) => match take_tar_lock_waiter(owner, req_id) {
                 Some(cb) => cb(res)
@@ -1270,6 +1283,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
+      unbind_replay()
       watch.at(STEP_STOPPING)
       let stopping_since = clock_monotonic_us()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)

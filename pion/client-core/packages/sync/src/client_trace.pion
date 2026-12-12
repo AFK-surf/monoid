@@ -367,7 +367,7 @@ fn ClientCore::call_answered_now(self : ClientCore, id : Int64, answer : Option[
 fn ClientReports::finish_call_span(r : ClientReports, event : protocol::CoreEvent) -> Unit {
   let (id, error) = match event {
     protocol::CoreEvent::Ok(id, _, _) => (id, "")
-    protocol::CoreEvent::Err(id, e) => (id, e.code)
+    protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, e.code)
     _ => return
   }
   let span = match r.calls.get(id) { Some(s) => s; None => return }

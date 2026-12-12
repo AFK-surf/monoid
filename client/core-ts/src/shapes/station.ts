@@ -119,6 +119,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["acceptOthers", "bool", { doc: "Whether this station accepts backups from other stations in the workspace." }],
     ["uploadMbps", opt("f64"), { doc: "The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it." }],
     ["evictArchivedAfterDays", opt("f64"), { doc: "Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive." }],
+    ["canCompact", opt("bool"), { doc: "Whether this viewer can request early cleanup of deleted cloud backup content in this workspace." }],
+    ["s3Version", opt("String"), { doc: "Snapshot version of the station's S3 backup targets, sent back as expectedS3Version on S3 updates. Absent from older stations." }],
     ["peers", vec("CopyPeerChoice"), { doc: "Other stations in the workspace available as backup targets." }],
     ["s3", vec("CopyS3Target"), { doc: "Configured external R2/S3 backup targets and their sync status." }],
     ["settingsSummary", "String", { doc: "Concise one-line summary of this station's current backup configuration." }],

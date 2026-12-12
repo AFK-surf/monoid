@@ -65,7 +65,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "connect.flow.config" | "connect.flow.create" | "connect.flow.make" | "connect.flow.register" | "connect.flow.verify" |
     "connect.hubDelete" | "connect.hubMoveIn" | "connect.hubMoveOut" | "connect.hubReconnect" | "connect.hubResume" |
     "connect.hubUpsert" | "connect.hubVerify" | "connect.move" | "connect.putSlackApp" | "connect.reconnect" |
-    "connect.takeover" | "copies.handoff" | "copies.restore" | "copies.retire" | "copies.retireAgain" |
+    "connect.takeover" | "copies.compact" | "copies.handoff" | "copies.restore" | "copies.retire" | "copies.retireAgain" |
     "copies.retireCancel" | "copies.setSettings" | "copies.testS3" | "decision.answer" | "decision.close" |
     "decision.dismiss" | "decision.reply" | "dev.signIn" | "device.add" | "device.installAirplay" |
     "device.pairCancel" | "device.pairFinish" | "device.pairStart" | "device.rebindPair" | "device.remove" |
@@ -244,7 +244,7 @@ fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent) -> Unit 
 pub fn ClientCore::finish_call_doing(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
   let (id, err) = match ev {
     protocol::CoreEvent::Ok(id, _, _) => (id, None)
-    protocol::CoreEvent::Err(id, e) => (id, Some(e))
+    protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, Some(e))
     _ => return
   }
   let c = match self.doing_calls.get(id) {

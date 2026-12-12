@@ -110,7 +110,7 @@ test "a keeper gets the chats' files and whole heads; the same source's S3 targe
   let client = station_replica::S3Client::new(target, fn() -> Int64 { 1700000000000L },
     fn(method : String, url : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       if method == "PUT" { puts.push(url.slice(url_base.length(), url.length())); return test_s3_reply(200, Bytes::new(0)) }
-      if url.contains("list-type=2") { return test_s3_reply(200, "<ListBucketResult></ListBucketResult>".to_bytes()) }
+      if url.contains("list-type=2") { return test_s3_reply(200, "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>".to_bytes()) }
       test_s3_reply(404, Bytes::new(0))
   })
   let known = match list_s3(client, base) { Ok(k) => k; Err(e) => panic(e.why) }
@@ -120,7 +120,7 @@ test "a keeper gets the chats' files and whole heads; the same source's S3 targe
     Err(e) => panic(e.why)
   }
   for c in [f.c1, f.c2] {
-    let object = base + "files/" + station_replica::s3_file_tag(key, c) + ".enc"
+    let object = station_replica::cas_key(target.prefix,key,"w1",ORIGIN,c)
     debug_assert(puts.contains(object), "S3 got chunk " + c)
   }
   kt_clean(f)
@@ -194,4 +194,23 @@ test "a backup's requests are counted by what the plane says each carried, by ki
   // (what is left said as the station stops)
   let _ = sent_ask(m, "sync", OTHER, put, at, say, carried(5, 1, 1, true))
   debug_assert(m.due(now).length() == 0 && m.due(now, all=true).length() == 1, "all of it as it stops")
+}
+
+test "a keeper replaces the last batch with a later empty head but skips an unused generation" {
+  let f = kt_fixture()
+  let seen : Array[String] = []
+  let ask = kt_keeper(f, seen)
+  let unused = test_head(0L, [], Map::new())
+  debug_assert(!publishable_head(unused), "nothing exported yet")
+  let first = kt_head(f, 2L)
+  debug_assert(publishable_head(first), "first copy")
+  kt_level(f, first, ask, false)
+  let last = station_replica::Head::{ ..test_head(3L, [], Map::new()), chats:0, messages:0 }
+  debug_assert(publishable_head(last) && head_said(last) != head_said(first), "new head after a fold")
+  kt_level(f, last, ask, false)
+  let gen = kept_held(f.root, "w1", ORIGIN).gens[0]
+  let kept = match gen.head { Some(h) => h; None => panic("no head") }
+  debug_assert(kept.to == 3L && kept.batches.length() == 0 && gen.batches.length() == 0, "last batch gone")
+  debug_assert(!kt_has(f.root, f.att), "last file gone")
+  kt_clean(f)
 }

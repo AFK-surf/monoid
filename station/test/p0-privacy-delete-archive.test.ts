@@ -10,14 +10,19 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { idOf as thumbIdOf } from "../src/drive/thumbs.ts";
 import { hash as remoteHash } from "../src/jobs/remote.ts";
-import { readBackupConfig } from "../src/replica/backup-config.ts";
-import { CloudArchive, DAY_MS, type Manifest } from "../src/replica/cloud-archive.ts";
-import { parseEncryptionKey, sfb1Open, sfb1Seal } from "../src/replica/crypto.ts";
+import { ArchiveRead } from "../src/replica/archive-read.ts";
+import { readBackupConfig, type NormalizedS3Target } from "../src/replica/backup-config.ts";
+import { casKey } from "../src/replica/cas.ts";
+import { deleteRoutes } from "../src/replica/catalog-access.ts";
+import { CloudArchive, DAY_MS } from "../src/replica/cloud-archive.ts";
+import { parseEncryptionKey, sfb1Seal } from "../src/replica/crypto.ts";
 import { type Head } from "../src/replica/format.ts";
+import { readStreamBounded } from "../src/replica/manifest.ts";
 import { level } from "../src/replica/places.ts";
 import { S3Place } from "../src/replica/s3.ts";
 import { packed } from "../src/sessions/archive.ts";
@@ -26,27 +31,30 @@ import { sessionKey } from "../src/sessions/hub.ts";
 import { archive, deleteSession, expireArchived, transcriptCopy } from "../src/sessions/lifecycle.ts";
 import { sessionUploadsDir, sessionUploadTag } from "../src/sessions/uploads-dir.ts";
 import { Store } from "../src/store/store.ts";
-import { Bucket, KEY, targetConfig } from "./cloud-archive-fakes.ts";
+import { archiveCatalog, archivedObject, published } from "./cloud-archive-catalog.ts";
+import { Bucket, KEY, ORIGIN, targetConfig } from "./cloud-archive-fakes.ts";
 import { Rig, message, settle } from "./hub-fakes.ts";
 import { encodeBatch } from "./reference/replica-format.ts";
 import { build as buildReferenceRestore } from "./reference/replica-restore.ts";
 
-function makeRig() {
+function makeRig(opts: Partial<Pick<ConstructorParameters<typeof CloudArchive>[0], "backup" | "client">> = {}) {
   let r!: Rig;
   const cold = new ColdRooms(() => r.hub);
   r = new Rig({ cold });
   const bucket = new Bucket();
+  const backup = opts.backup ?? (() => readBackupConfig(targetConfig()));
+  r.store.cloudDeleteRoutes = () => deleteRoutes(backup(), ORIGIN, [], "ws");
   let now = 0;
   const cloud = new CloudArchive({
     store: r.store,
     config: () => r.config,
-    backup: () => readBackupConfig(targetConfig()),
+    backup,
     home: () => "ws",
-    origin: () => "st",
+    origin: () => ORIGIN,
     now: () => now,
     restoring: (k) => r.hub.restoring(k),
     transcriptCopy: (k) => transcriptCopy(r.hub, k),
-    client: () => bucket.client(),
+    client: opts.client ?? ((target) => bucket.client(target)),
   });
   r.hub.cloudArchive = cloud;
   return { r, bucket, cloud, at: (ms: number) => (now = ms) };
@@ -84,59 +92,68 @@ async function makeArchived(r: Rig, ts: string, opts: { sharedPayload?: string; 
 }
 
 test("cloudEvict then deleteSession erases remote manifest/chat/exclusive CAS while protecting shared CAS and failing closed", async () => {
-  const { r, bucket, cloud } = makeRig();
+  const { r, bucket, cloud, at } = makeRig();
+  cloud.kick = () => {};
   try {
     const s1 = await makeArchived(r, "1700000001.000100", { sharedPayload: "SHARED-BYTES", uniquePayload: "UNIQUE-S1" });
     const s2 = await makeArchived(r, "1700000002.000100", { sharedPayload: "SHARED-BYTES", uniquePayload: "UNIQUE-S2" });
     const tSeal = Math.max(s1.archivedAt, s2.archivedAt) + 14 * DAY_MS;
 
+    at(tSeal);
     assert.deepEqual(await cloud.upkeep(tSeal), { sealed: 2, evicted: 0 });
+    at(tSeal + DAY_MS);
     assert.deepEqual(await cloud.upkeep(tSeal + DAY_MS), { sealed: 0, evicted: 2 });
 
     const r1 = r.store.cloudReceipts(s1.key)[0]!;
     const r2 = r.store.cloudReceipts(s2.key)[0]!;
     assert.ok(r1.evictedAt !== null && r2.evictedAt !== null);
 
-    // Inspect manifests before deletion to record expected blob/chunk keys.
-    const encKey = parseEncryptionKey(KEY);
-    const m1 = JSON.parse(sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/conv/${r1.archiveId}/manifest` }, bucket.objects.get(r1.manifestKey)!).toString("utf8")) as Manifest;
-    const m2 = JSON.parse(sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/conv/${r2.archiveId}/manifest` }, bucket.objects.get(r2.manifestKey)!).toString("utf8")) as Manifest;
+    const { catalog, manifest: m1 } = await published(bucket, r1);
+    const { manifest: m2 } = await published(bucket, r2);
     const sharedBlobKey = m1.attachments.find((a) => a.name === "shared.bin")!.key;
     const uniqueS1BlobKey = m1.attachments.find((a) => a.name === "unique.bin")!.key;
     const uniqueS2BlobKey = m2.attachments.find((a) => a.name === "unique.bin")!.key;
     const s1ChunkKey = m1.transcripts[0]!.chunks[0]!.key;
     assert.equal(sharedBlobKey, m2.attachments.find((a) => a.name === "shared.bin")!.key);
-
-    // Fail-closed test: corrupt S2's manifest before deleting S1 so that even when deleteSession kicks
-    // remote drain immediately, S1's manifest & chat are deleted, candidates are persisted, and NO CAS
-    // blob/chunk is deleted until S2's manifest is readable again.
-    const savedM2 = bucket.objects.get(r2.manifestKey)!;
-    bucket.objects.set(r2.manifestKey, Buffer.from("corrupted-ciphertext"));
+    const removed = [m1.chatBlob.key, uniqueS1BlobKey, s1ChunkKey];
+    const oldObjects = await Promise.all(removed.map((ref) => archivedObject(catalog, ref)));
+    const sharedObject = await archivedObject(catalog, sharedBlobKey);
+    const state = await catalog.fence.read(null, async () => {});
+    assert.ok(state?.root);
+    const rootKey = `${catalog.base}/idx/${state.root}.enc`;
+    const savedRoot = bucket.objects.get(rootKey)!;
+    assert.ok(savedRoot);
+    bucket.objects.set(rootKey, Buffer.from("corrupted-ciphertext"));
 
     // Delete S1 while S2 is still alive and evicted.
     await deleteSession(r.hub, s1.key);
     assert.equal(r.store.cloudReceipts(s1.key).length, 0);
     assert.equal(await cloud.drainDeleteQueue(), 0);
     assert.equal(r.store.cloudDeletePending(["r2"]), 1, "delete outbox blocks S3 target removal before drain");
-    assert.ok(!bucket.objects.has(r1.manifestKey), "S1 manifest deleted immediately");
-    assert.ok(!bucket.objects.has(m1.chatBlob.key), "S1 chat deleted immediately");
-    assert.ok(bucket.objects.has(uniqueS1BlobKey), "CAS deletion deferred when RootSet fails closed");
-    assert.ok(bucket.objects.has(sharedBlobKey), "shared CAS protected when RootSet fails closed");
+    assert.ok(oldObjects.every((key) => bucket.objects.has(key)), "an unreadable root blocks physical deletion");
+    assert.ok(bucket.objects.has(sharedObject), "an unreadable root keeps shared data");
 
-    // Restore S2's manifest and drain again: S1's exclusive blob & chunk are now erased, shared blob stays!
-    bucket.objects.set(r2.manifestKey, savedM2);
+    bucket.objects.set(rootKey, savedRoot);
     assert.equal(await cloud.drainDeleteQueue(), 1);
     assert.equal(r.store.cloudDeletePending(["r2"]), 0);
-    assert.ok(!bucket.objects.has(uniqueS1BlobKey), "S1 exclusive blob physically deleted");
-    assert.ok(!bucket.objects.has(s1ChunkKey), "S1 exclusive transcript chunk physically deleted");
-    assert.ok(bucket.objects.has(sharedBlobKey), "shared blob preserved because S2 still references it");
-    assert.ok(bucket.objects.has(uniqueS2BlobKey), "S2 exclusive blob untouched");
+    const after = await archiveCatalog(bucket, r1);
+    assert.equal(await after.get(r1.manifestKey), null, "the deleted manifest is no longer published");
+    for (const ref of removed) assert.equal(await after.get(ref), null, "the deleted content is no longer reachable");
+    await cloud.compact(tSeal + DAY_MS, true, "ws");
+    assert.ok(oldObjects.every((key) => !bucket.objects.has(key)), "physical objects are reclaimed after compaction");
+    const kept = await archiveCatalog(bucket, r2);
+    const remaining = await Promise.all([sharedBlobKey, uniqueS2BlobKey].map((ref) => archivedObject(kept, ref)));
+    assert.ok(remaining.every((key) => bucket.objects.has(key)), "shared and surviving data still exists");
+    await cloud.bringBack(s2.key);
+    assert.equal(readFileSync(join(s2.workspace, "uploads", "shared.bin"), "utf8"), "SHARED-BYTES");
+    assert.equal(readFileSync(join(s2.workspace, "uploads", "unique.bin"), "utf8"), "UNIQUE-S2");
 
-    // Now delete S2 and drain: shared blob and S2's objects are completely erased.
     await deleteSession(r.hub, s2.key);
     await cloud.drainDeleteQueue();
     assert.equal(r.store.cloudDeletePending(["r2"]), 0);
-    assert.equal(bucket.objects.size, 0, "all remote archive objects erased after last conversation deleted");
+    await cloud.compact(tSeal + DAY_MS, true, "ws");
+    assert.deepEqual(await (await archiveCatalog(bucket, r2)).entries("a:"), []);
+    assert.ok([...bucket.objects.keys()].every((key) => !key.includes("/objects/")), "no archive data objects remain");
   } finally {
     await r.close();
   }
@@ -253,7 +270,14 @@ test("deleteSession cascades lazy cloud_channel tables and guards external Git r
       { name: "exclusive.png", path: exclusiveLegacyFile, size: 9 },
     ]);
     r.store.db.prepare("UPDATE entries SET attachments = ? WHERE thread = ?").run(attJson, t1);
-    r.store.db.prepare("UPDATE entries SET attachments = ? WHERE thread = ?").run(JSON.stringify([{ name: "shared.png", path: sharedLegacyFile, size: 6 }]), t2);
+    const setPaths = r.store.db.prepare("UPDATE entries SET attachments = ? WHERE thread = ?");
+    const surviving = [{ name: "shared.png", path: sharedLegacyFile, size: 6 }, { name: "old.png", path: "", size: 9 }];
+    for (const invalid of ["{", JSON.stringify([null]), JSON.stringify([{ path: 4 }]), JSON.stringify([{ path: "a\0b" }])]) {
+      setPaths.run(invalid, t2);
+      assert.equal(r.store.attachmentPathsForSessions([k2]).truncated, true);
+    }
+    setPaths.run(JSON.stringify(surviving), t2);
+    assert.deepEqual(r.store.attachmentPathsForSessions([k2]), { paths: [sharedLegacyFile], truncated: false });
 
     // Create derivative caches for exclusiveLegacyFile.
     const thumbsRoot = join(r.config.dataDir, "thumbs");
@@ -304,17 +328,16 @@ test("cold-stored .jsonl.zst transcript is not double-compressed in CloudArchive
     assert.deepEqual(await cloud.upkeep(tSeal), { sealed: 1, evicted: 0 });
     const [receipt] = r.store.cloudReceipts(s.key);
     assert.ok(receipt !== undefined);
-    const encKey = parseEncryptionKey(KEY);
-    const manifest = JSON.parse(
-      sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/conv/${receipt.archiveId}/manifest` }, bucket.objects.get(receipt.manifestKey)!).toString("utf8"),
-    ) as Manifest;
+    const { catalog, manifest } = await published(bucket, receipt);
     const zstEntry = manifest.transcripts.find((t) => t.path.endsWith(".jsonl.zst"));
     assert.ok(zstEntry !== undefined, "packed .jsonl.zst transcript recorded in manifest");
     assert.equal(zstEntry.chunks.length, 1);
     const chunk = zstEntry.chunks[0]!;
     assert.equal(chunk.raw, true, "chunk marked raw: true (no double zstd.compress)");
     assert.equal(chunk.compSize, chunk.rawSize, "no re-compression overhead");
-    const opened = sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/chunks-raw/${chunk.sha256}` }, bucket.objects.get(chunk.key)!);
+    const ref = await catalog.get(chunk.key);
+    assert.match(ref ?? "", /^b:s:[0-9a-f]{64}$/);
+    const opened = await catalog.readSmall(ref!);
     assert.deepEqual(opened, origBytes, "stored bytes match original .jsonl.zst without double zstd");
 
     // Evict and bring back: restored .jsonl.zst must match original bytes identically.
@@ -329,26 +352,10 @@ test("cold-stored .jsonl.zst transcript is not double-compressed in CloudArchive
 
 test("S3Place retires old head/<oldGen>.enc once current gen syncs and reclaims deleted attachments", async () => {
   const target = readBackupConfig(targetConfig()).s3[0]!;
-  const place = new S3Place(target, { now: () => 1700000000000 });
-  const objects = new Map<string, Buffer>();
-  // Wire in-memory S3Client methods onto place.client
-  const fakeClient = place.client as unknown as Record<string, unknown>;
-  fakeClient.listPrefix = async (prefix: string) => [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
-  fakeClient.getObject = async (key: string) => {
-    const b = objects.get(key);
-    if (!b) throw new Error(`404 ${key}`);
-    return b;
-  };
-  fakeClient.putObject = async (key: string, bytes: Buffer) => { objects.set(key, bytes); };
-  fakeClient.putStream = async (key: string, stream: AsyncIterable<Buffer>) => {
-    const parts: Buffer[] = [];
-    for await (const p of stream) parts.push(p);
-    objects.set(key, Buffer.concat(parts));
-  };
-  fakeClient.deleteObjects = async (keys: string[]) => {
-    for (const k of keys) objects.delete(k);
-    return { deleted: keys, errors: [] };
-  };
+  const now = () => 1700000000000;
+  const bucket = new Bucket();
+  const place = new S3Place(target, { now }, bucket.s3Client(target, now));
+  const objects = bucket.objectsFor(target.bucket);
 
   const ws = "ws1";
   const origin = "a".repeat(64);
@@ -389,7 +396,14 @@ test("S3Place retires old head/<oldGen>.enc once current gen syncs and reclaims 
     assert.ok(!objects.has(`${base}/log/${gen1}/0000000001-0000000001-11111111.ndjson.zst.enc`), "old gen1 batch retired from S3");
     assert.ok(!objects.has(`${base}/files/${place.fileTag(oldFileHash)}.enc`), "deleted attachment from gen1 reclaimed after k.others cleared");
     assert.ok(objects.has(`${base}/head/${gen2}.enc`), "current gen2 head present");
-    assert.ok(objects.has(`${base}/files/${place.fileTag(newFileHash)}.enc`), "live attachment present");
+    const held = await place.held(ws, origin);
+    assert.deepEqual(held.gens.map((item) => item.gen), [gen2]);
+    const head = held.gens[0]?.head;
+    assert.ok(head, "the current generation has a readable head");
+    const storedHash = head.fileMeta?.[newFileHash]?.storedSha256;
+    assert.ok(storedHash && objects.has(casKey(target.prefix, encKey, ws, origin, storedHash)), "new attachment is in shared CAS");
+    const read = await place.read(ws, origin, null, newFileHash);
+    assert.deepEqual(await readStreamBounded(read, newFileBytes.length), newFileBytes, "the new attachment reads byte for byte");
   } finally {
     rmSync(tmpFile, { force: true });
   }
@@ -529,24 +543,26 @@ test("multi-target recovery: newly added target Y verifies cleanly without deadl
   };
   let useBoth = false;
   let now = 0;
-  const clientFor = (t: { id: string }) => {
+  const backup = () => readBackupConfig(useBoth ? targetYCfg : targetXCfg);
+  r.store.cloudDeleteRoutes = () => deleteRoutes(backup(), ORIGIN, [], "ws");
+  const clientFor = (t: NormalizedS3Target) => {
     const b = t.id === "r2y" ? bucketY : bucketX;
-    const baseClient = b.client();
+    const baseClient = b.client(t);
     if (t.id !== "r2y") return baseClient;
     return {
       ...baseClient,
-      listPrefix: async (prefix: string) => {
+      listPrefixPages: async (...args: Parameters<typeof baseClient.listPrefixPages>) => {
         if (failListY) throw new Error("transient listPrefix failure on target Y");
-        return baseClient.listPrefix(prefix);
+        return baseClient.listPrefixPages(...args);
       },
     };
   };
   const cloud = new CloudArchive({
     store: r.store,
     config: () => r.config,
-    backup: () => readBackupConfig(useBoth ? targetYCfg : targetXCfg),
+    backup,
     home: () => "ws",
-    origin: () => "st",
+    origin: () => ORIGIN,
     now: () => now,
     restoring: (k) => r.hub.restoring(k),
     transcriptCopy: (k) => transcriptCopy(r.hub, k),
@@ -567,148 +583,155 @@ test("multi-target recovery: newly added target Y verifies cleanly without deadl
     await cloud.upkeep(tSeal2);
     const r2y = r.store.cloudReceipts(s2.key).find((x) => x.targetId === "r2y");
     assert.ok(r2y !== undefined, "s2 sealed on target Y");
-    const encKey = parseEncryptionKey(KEY);
-    const m2y = JSON.parse(sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/conv/${r2y.archiveId}/manifest` }, bucketY.objects.get(r2y.manifestKey)!).toString("utf8")) as Manifest;
-    const s2BlobY = m2y.attachments[0]!.key;
+    const targetY = backup().s3.find((target) => target.id === "r2y")!;
+    const { catalog, manifest } = await published(bucketY, r2y, targetY);
+    const s2BlobY = await archivedObject(catalog, manifest.attachments[0]!.key);
+    const remoteY = bucketY.objectsFor(targetY.bucket);
 
     await deleteSession(r.hub, s2.key);
     // While target Y listPrefix fails, target Y GC stays fail-closed (deferred).
     now = tSeal2 + 1000;
     await cloud.upkeep(now);
-    assert.ok(bucketY.objects.has(s2BlobY), "target Y blob preserved while target Y recovery fails");
+    assert.ok(remoteY.has(s2BlobY), "target Y blob preserved while target Y recovery fails");
 
     // Once target Y listPrefix succeeds, target Y scope is verified and GC completes without deadlocking on s1.
     failListY = false;
     now = tSeal2 + 2000;
     await cloud.upkeep(now);
-    assert.ok(!bucketY.objects.has(s2BlobY), "target Y blob reclaimed once target Y recovery verifies cleanly");
+    assert.ok(!remoteY.has(s2BlobY), "target Y blob reclaimed once target Y recovery verifies cleanly");
     assert.equal(r.store.cloudDeletePending(["r2y"]), 0);
+    await cloud.bringBack(s1.key);
+    assert.equal(readFileSync(join(s1.workspace, "uploads", "unique.bin"), "utf8"), "S1-ON-X");
   } finally {
     r.close();
   }
 });
 
-test("cloud_delete_queue rotates deferred items behind fresh items so 64 protected items never starve item 65", async () => {
-  let r!: Rig;
-  const cold = new ColdRooms(() => r.hub);
-  r = new Rig({ cold });
-  const bucket = new Bucket();
-  const protectedHash = createHash("sha256").update("PROTECTED").digest("hex");
-  const cloud = new CloudArchive({
-    store: r.store,
-    config: () => r.config,
-    backup: () => readBackupConfig(targetConfig()),
-    home: () => "ws",
-    origin: () => "st",
-    now: () => 1000,
-    restoring: () => false,
-    liveHeadFiles: async () => new Set([protectedHash]),
-    client: () => bucket.client(),
-  });
+test("64 deferred deletions cannot starve an orphan on another backup target", async () => {
+  const remote = new Bucket();
+  const base = targetConfig().backup.s3[0]!;
+  const backup = () => readBackupConfig({ backup: { s3: [
+    { ...base, id: "r2x", bucket: "archive-x" }, { ...base, id: "r2y", bucket: "archive-y" },
+  ] } });
+  const { r, cloud, at } = makeRig({ backup, client: (target) => remote.client(target) });
   try {
-    // Seed 64 items referencing the transiently protected blob key + item #65 referencing an unprotected blob key.
-    const encKey = parseEncryptionKey(KEY);
-    const wsTag = createHash("sha256").update(Buffer.concat([Buffer.from("stillfail-s3-v1\0ws\0"), encKey, Buffer.from("ws")])).digest("hex").slice(0, 16);
-    // Derive the exact blob key via a quick seed or put a fake unprotected key directly.
-    const protectedKey = `live/${wsTag}/blobs/protected.enc`;
-    const unprotectedKey = `live/${wsTag}/blobs/item65-unprotected.enc`;
-    bucket.objects.set(protectedKey, Buffer.from("prot"));
-    bucket.objects.set(unprotectedKey, Buffer.from("unprot"));
-    // Use real liveHeadFiles blob key by letting CloudArchive pin the hash:
     const s1 = await makeArchived(r, "1700000040.000100", { uniquePayload: "PROTECTED" });
-    const tSeal = s1.archivedAt + 14 * DAY_MS;
-    await cloud.upkeep(tSeal);
-    const r1 = r.store.cloudReceipts(s1.key)[0]!;
-    const m1 = JSON.parse(sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/conv/${r1.archiveId}/manifest` }, bucket.objects.get(r1.manifestKey)!).toString("utf8")) as Manifest;
-    const realProtectedKey = m1.attachments[0]!.key;
-    // Remove s1 receipt so only liveHeadFiles transiently protects realProtectedKey.
-    r.store.db.prepare("DELETE FROM cloud_archives").run();
+    at(s1.archivedAt + 14 * DAY_MS);
+    const receipt = await cloud.seal(s1.key, "r2x");
+    const [targetX, targetY] = backup().s3;
+    const { catalog, manifest } = await published(remote, receipt, targetX);
+    const protectedKey = await archivedObject(catalog, manifest.attachments[0]!.key);
+    const protectedObjects = remote.objectsFor(targetX!.bucket);
+    const protectedCiphertext = protectedObjects.get(protectedKey);
+    assert.ok(protectedCiphertext);
+    const state = await catalog.fence.read(null, async () => {});
+    assert.ok(state?.root);
+    const rootKey = `${catalog.base}/idx/${state.root}.enc`;
+    const root = protectedObjects.get(rootKey);
+    assert.ok(root);
+    protectedObjects.set(rootKey, Buffer.from("unreadable root"));
 
-    for (let i = 0; i < 64; i++) {
-      r.store.cloudDeleteQueueEnqueueOne({
-        targetId: "r2", ws: "ws", origin: "st", conversationKey: `c-${i}`, archiveId: `a-${i}`,
-        manifestKey: "", manifestSha256: "", chatKey: "", candidates: [realProtectedKey],
-      });
-    }
-    r.store.cloudDeleteQueueEnqueueOne({
-      targetId: "r2", ws: "ws", origin: "st", conversationKey: "c-65", archiveId: "a-65",
-      manifestKey: "", manifestSha256: "", chatKey: "", candidates: [unprotectedKey],
+    const other = await archiveCatalog(remote, receipt, targetY);
+    const orphan = `${other.base}/blobs/${"23".repeat(32)}.enc`;
+    remote.objectsFor(targetY!.bucket).set(orphan, Buffer.from("orphan"));
+    const add = (targetId: string, candidate: string, conversationKey: string) => r.store.cloudDeleteQueueEnqueueOne({
+      targetId, ws: "ws", origin: ORIGIN, conversationKey, archiveId: "", manifestKey: "", manifestSha256: "", candidates: [candidate],
     });
-
-    // Pass 1 processes items 1..64 (deferred, attempts bumped from 0 -> 1).
-    await cloud.drainDeleteQueue();
-    assert.ok(bucket.objects.has(realProtectedKey), "protected blob kept");
-    // Pass 2 rotates item 65 (attempts=0) to the front and deletes unprotectedKey.
-    await cloud.drainDeleteQueue();
-    assert.ok(!bucket.objects.has(unprotectedKey), "item 65 rotated ahead and reclaimed without starvation");
-    assert.ok(bucket.objects.has(realProtectedKey), "protected blob still kept");
+    for (let i = 0; i < 64; i++) add("r2x", protectedKey, `pending-${i}`);
+    add("r2y", orphan, "orphan");
+    assert.equal(await cloud.drainDeleteQueue(), 0);
+    assert.ok(r.store.cloudDeleteQueueList().some((item) => item.attempts > 0));
+    assert.equal(r.store.cloudDeletePending(["r2x"]), 64);
+    assert.equal(await cloud.drainDeleteQueue(), 1);
+    assert.equal(r.store.cloudDeletePending(["r2y"]), 0);
+    assert.equal(remote.objectsFor(targetY!.bucket).has(orphan), false);
+    assert.deepEqual(protectedObjects.get(protectedKey), protectedCiphertext, "the unreadable target's data stays");
+    protectedObjects.set(rootKey, root);
+    assert.equal(await cloud.evictNow(s1.key), true);
+    await cloud.bringBack(s1.key);
+    assert.equal(readFileSync(join(s1.workspace, "uploads", "unique.bin"), "utf8"), "PROTECTED");
   } finally {
-    r.close();
+    await r.close();
   }
 });
 
-test("cancelled seal persists newly uploaded exclusive CAS to cloud_delete_queue while keeping shared CAS intact", async () => {
-  let r!: Rig;
-  const cold = new ColdRooms(() => r.hub);
-  r = new Rig({ cold });
-  const bucket = new Bucket();
-  let cancelOnManifestPut = false;
-  const baseClient = bucket.client();
-  const cloud = new CloudArchive({
-    store: r.store,
-    config: () => r.config,
-    backup: () => readBackupConfig(targetConfig()),
-    home: () => "ws",
-    origin: () => "st",
-    now: () => 2000,
-    restoring: (k) => r.hub.restoring(k),
-    transcriptCopy: (k) => transcriptCopy(r.hub, k),
-    client: () => ({
-      ...baseClient,
-      putObject: async (key: string, body: Buffer) => {
-        if (cancelOnManifestPut && key.endsWith("/manifest.json.enc")) {
-          throw new Error("simulated seal cancellation on manifest put");
+for (const failure of ["bundle PUT", "final check", "cleanup"] as const) test(`seal discards unpublished objects after ${failure}`, async () => {
+  const remote = new Bucket();
+  let interrupt = false;
+  let failedKey = "";
+  let cancel = () => {};
+  const uploaded: string[] = [];
+  const cleanup: string[][] = [];
+  const { r, cloud, at } = makeRig({ client: (target) => {
+    const client = remote.client(target);
+    return {
+      ...client,
+      putObject: async (key, body) => {
+        await client.putObject(key, body);
+        if (!interrupt) return;
+        uploaded.push(key);
+        if (failure === "final check" && key.includes("/idx/")) cancel();
+        if (failure !== "final check" && key.includes("/objects/bundle/")) {
+          failedKey = key;
+          throw new Error("simulated response loss after bundle PUT");
         }
-        return baseClient.putObject(key, body);
       },
-    }),
-  });
-  r.hub.cloudArchive = cloud;
+      deleteObjects: async (keys) => {
+        if (!interrupt) return client.deleteObjects(keys);
+        cleanup.push(keys);
+        if (failure !== "cleanup") return client.deleteObjects(keys);
+        const result = await client.deleteObjects(keys.filter((key) => key !== failedKey));
+        return { ...result, errors: [{ key: failedKey, code: "AccessDenied", message: "simulated cleanup error" }] };
+      },
+    };
+  } });
   try {
-    // Seal s1 cleanly with SHARED-CANCEL.
-    const s1 = await makeArchived(r, "1700000050.000100", { sharedPayload: "SHARED-CANCEL", uniquePayload: "S1-ONLY" });
-    const tSeal1 = s1.archivedAt + 14 * DAY_MS;
-    assert.deepEqual(await cloud.upkeep(tSeal1), { sealed: 1, evicted: 0 });
-    const r1 = r.store.cloudReceipts(s1.key)[0]!;
-    const encKey = parseEncryptionKey(KEY);
-    const m1 = JSON.parse(sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/conv/${r1.archiveId}/manifest` }, bucket.objects.get(r1.manifestKey)!).toString("utf8")) as Manifest;
-    const sharedKey = m1.attachments.find((a) => a.name === "shared.bin")!.key;
-    const keysBeforeS2 = new Set(bucket.objects.keys());
+    const first = await makeArchived(r, "1700000050.000100", { sharedPayload: "SHARED-CANCEL", uniquePayload: "FIRST" });
+    const firstSeal = first.archivedAt + 14 * DAY_MS;
+    at(firstSeal);
+    const receipt = await cloud.seal(first.key, "r2");
+    const { catalog, manifest } = await published(remote, receipt);
+    const shared = manifest.attachments.find((attachment) => attachment.name === "shared.bin")!.key;
+    assert.ok(remote.objects.has(await archivedObject(catalog, shared)));
+    const before = new Map(remote.objects);
 
-    // Create s2 and cancel its seal on manifest PUT (after chunks, blobs, and chat blob were uploaded).
-    const s2 = await makeArchived(r, "1700000051.000100", { sharedPayload: "SHARED-CANCEL", uniquePayload: "S2-EXCLUSIVE-CANCEL" });
-    const tSeal2 = s2.archivedAt + 14 * DAY_MS;
-    cancelOnManifestPut = true;
-    await cloud.upkeep(tSeal2);
-    assert.equal(r.store.cloudReceipts(s2.key).length, 0, "cancelled seal wrote no receipt");
-    const uploadedByS2 = [...bucket.objects.keys()].filter((k) => !keysBeforeS2.has(k));
-    assert.ok(uploadedByS2.length > 0, "s2 uploaded exclusive CAS objects before cancellation");
-    assert.ok(r.store.cloudDeletePending(["r2"]) >= 1, "cancelled seal enqueued exclusive CAS candidates");
+    const second = await makeArchived(r, "1700000051.000100", { sharedPayload: "SHARED-CANCEL", uniquePayload: "EXCLUSIVE-CANCEL" });
+    const cancelledAt = second.archivedAt + 14 * DAY_MS;
+    at(cancelledAt);
+    cancel = () => { void cloud.cancelConversation(second.key); };
+    interrupt = true;
+    await assert.rejects(cloud.seal(second.key, "r2"), failure === "final check" ? /Archive cancelled/ : /after bundle PUT/);
+    interrupt = false;
+    cloud.releaseConversation(second.key);
+    assert.equal(r.store.cloudReceipts(second.key).length, 0);
+    assert.equal(cleanup.length, 1);
+    assert.deepEqual([...cleanup[0]!].sort(), [...uploaded].sort());
+    assert.ok(uploaded.some((key) => key.includes("/objects/bundle/")));
+    if (failure === "final check") assert.equal(uploaded.filter((key) => key.includes("/idx/")).length, 2);
+    assert.equal((await (await archiveCatalog(remote, receipt)).entries("a:")).length, 1);
 
-    // Drain delete queue: exclusive CAS objects uploaded by cancelled s2 are deleted, while s1's shared blob stays readable.
-    await cloud.drainDeleteQueue();
-    for (const k of uploadedByS2) {
-      assert.ok(!bucket.objects.has(k), `cancelled seal exclusive CAS object ${k} reclaimed`);
+    if (failure === "cleanup") {
+      assert.ok(failedKey && remote.objects.has(failedKey));
+      assert.ok(uploaded.every((key) => key === failedKey || !remote.objects.has(key)));
+      await cloud.compact(cancelledAt, false);
+      assert.ok(remote.objects.has(failedKey), "the failed key gets the grace period");
+      at(cancelledAt + DAY_MS);
+      await cloud.compact(cancelledAt + DAY_MS, false);
+      assert.equal(remote.objects.has(failedKey), false, "the sweep reclaims the failed key");
+    } else {
+      assert.deepEqual(remote.objects, before);
     }
-    assert.ok(bucket.objects.has(sharedKey), "shared CAS blob referenced by s1 remains intact");
-    assert.equal(r.store.cloudDeletePending(["r2"]), 0);
+    assert.equal(await cloud.evictNow(first.key), true);
+    await cloud.bringBack(first.key);
+    assert.equal(readFileSync(join(first.workspace, "uploads", "shared.bin"), "utf8"), "SHARED-CANCEL");
   } finally {
-    r.close();
+    await r.close();
   }
 });
 
 test("re-anchored multi-member archive recovers via manifest.members, protects shared CAS on C delete, and reads back from B", async () => {
   const { r, bucket, cloud, at } = makeRig();
+  cloud.kick = () => {};
   try {
     // Create multi-member conversation A + B (B joined to conv=A) and separate conversation C sharing a blob.
     const a = await makeArchived(r, "1700000060.000100", { sharedPayload: "SHARED-REANCHOR", uniquePayload: "A-ONLY" });
@@ -725,89 +748,171 @@ test("re-anchored multi-member archive recovers via manifest.members, protects s
 
     const rA = r.store.cloudReceipts(a.key)[0]!;
     const rC = r.store.cloudReceipts(c.key)[0]!;
-    const encKey = parseEncryptionKey(KEY);
-    const mA = JSON.parse(sfb1Open(encKey, { ws: "ws", origin: "st", logicalPath: `archive/conv/${rA.archiveId}/manifest` }, bucket.objects.get(rA.manifestKey)!).toString("utf8")) as Manifest;
+    const { catalog, manifest: mA } = await published(bucket, rA);
     const sharedKey = mA.attachments.find((x) => x.name === "shared.bin")!.key;
+    const aOnly = mA.attachments.find((x) => x.session === a.key && x.name === "unique.bin")!.key;
+    const aObject = await archivedObject(catalog, aOnly);
     assert.ok(mA.members.includes(a.key) && mA.members.includes(b.key), "manifest lists both A and B");
 
-    // Delete original anchor A -> conversation re-anchors to surviving member B.
     await deleteSession(r.hub, a.key);
+    assert.equal(await cloud.drainDeleteQueue(), 1);
     assert.equal(r.store.cloudReceipts(b.key).length, 1, "evicted receipt re-anchored to B");
+    const replacement = await published(bucket, r.store.cloudReceipts(b.key)[0]!);
+    assert.deepEqual(replacement.manifest.members, [b.key]);
+    assert.equal(replacement.manifest.threads.includes(a.thread), false);
+    assert.equal(replacement.manifest.attachments.some((item) => item.session === a.key), false);
+    assert.equal(await replacement.catalog.get(aOnly), null, "A's attachment is detached");
 
     // Simulate station restore without cloud_archives receipt for B.
     r.store.db.prepare("DELETE FROM cloud_archives WHERE conversation_key = ?").run(b.key);
     assert.equal(r.store.cloudReceipts(b.key).length, 0);
 
-    // Delete C (which shares SHARED-REANCHOR) and run upkeep:
-    // recovery must map manifest(conversationKey=A, members=[A, B]) to surviving anchor B, protect sharedKey, and delete C.
     await deleteSession(r.hub, c.key);
     at(tSeal + 2 * DAY_MS);
     await cloud.upkeep(tSeal + 2 * DAY_MS);
-    assert.equal(r.store.cloudReceipts(b.key).length, 1, "B's receipt recovered via manifest.members");
-    assert.ok(bucket.objects.has(sharedKey), "shared CAS blob protected by B's recovered receipt");
-    assert.ok(!bucket.objects.has(rC.manifestKey), "C's manifest deleted");
+    assert.equal(r.store.cloudReceipts(b.key).length, 1, "the survivor's receipt is recovered");
+    await cloud.compact(tSeal + 2 * DAY_MS, true, "ws");
+    const recovered = await archiveCatalog(bucket, rA);
+    assert.ok(bucket.objects.has(await archivedObject(recovered, sharedKey)), "B still holds the shared attachment");
+    assert.equal(await recovered.get(rC.manifestKey), null, "C's manifest is gone");
+    assert.equal(bucket.objects.has(aObject), false, "the bundle that held A's bytes is reclaimed");
 
     // Read back B from its recovered re-anchored archive.
     await cloud.bringBack(b.key);
     assert.equal(cloud.evicted(b.key), false, "B restored cleanly from re-anchored cloud archive");
     assert.ok(existsSync(join(b.workspace, "uploads", "shared.bin")), "B's shared attachment restored");
     assert.equal(readFileSync(join(b.workspace, "uploads", "shared.bin"), "utf8"), "SHARED-REANCHOR");
+    assert.equal(existsSync(join(a.workspace, "uploads", "unique.bin")), false, "restore does not materialize A's data");
+    assert.equal(r.store.db.prepare("SELECT 1 FROM threads WHERE id=?").get(a.thread), undefined, "restore does not revive A's thread");
   } finally {
-    r.close();
+    await r.close();
   }
 });
 
-test("seal() pre-marks chatAttempted and manifestAttempted so write-then-throw timeouts still clean up remote objects", async () => {
-  let r!: Rig;
-  const cold = new ColdRooms(() => r.hub);
-  r = new Rig({ cold });
-  const bucket = new Bucket();
-  const baseClient = bucket.client();
-  let mode: "none" | "throw-after-chat" | "throw-after-manifest" = "none";
-  const cloud = new CloudArchive({
-    store: r.store,
-    config: () => r.config,
-    backup: () => readBackupConfig(targetConfig()),
-    home: () => "ws",
-    origin: () => "st",
-    now: () => 3000,
-    restoring: (k) => r.hub.restoring(k),
-    transcriptCopy: (k) => transcriptCopy(r.hub, k),
-    client: () => ({
-      ...baseClient,
-      putStream: async (key: string, body: AsyncIterable<Buffer>) => {
-        await baseClient.putStream(key, body);
-        if (mode === "throw-after-chat" && key.endsWith("/chat.jsonl.zst.enc")) {
-          throw new Error("simulated response timeout after chat write");
+test("a restored hot receipt keeps C when A needs a retry before B", async () => {
+  const { r, bucket, cloud, at } = makeRig();
+  cloud.kick = () => {};
+  try {
+    const a = await makeArchived(r, "1700000063.000100");
+    const b = await makeArchived(r, "1700000064.000100");
+    const c = await makeArchived(r, "1700000065.000100");
+    r.store.db.prepare("UPDATE sessions SET conv=? WHERE key IN (?,?)").run(a.key, b.key, c.key);
+    at(Math.max(a.archivedAt, b.archivedAt, c.archivedAt) + 15 * DAY_MS);
+    const original = await cloud.seal(a.key, "r2");
+    assert.equal(await cloud.evictNow(a.key), true);
+    await cloud.bringBack(a.key);
+    const [hot] = r.store.cloudReceipts(a.key);
+    assert.equal(hot?.evictedAt, null);
+    assert.ok(hot?.touchedAt);
+
+    await deleteSession(r.hub, a.key);
+    assert.equal(r.store.cloudReceipts(b.key)[0]?.archiveId, original.archiveId);
+    await deleteSession(r.hub, b.key);
+    assert.equal(r.store.cloudReceipts(c.key)[0]?.archiveId, original.archiveId);
+    const [first, second] = r.store.cloudDeleteQueueList();
+    assert.deepEqual([first?.sessionKey, first?.survivor, second?.sessionKey, second?.survivor],
+      [a.key, b.key, b.key, c.key]);
+    r.store.db.prepare("UPDATE cloud_delete_queue SET attempts=1 WHERE id=?").run(first!.id);
+    assert.equal(await cloud.drainDeleteQueue(1), 1);
+    assert.deepEqual(r.store.cloudDeleteQueueList().map(i => i.sessionKey), [b.key]);
+    const remote = await archiveCatalog(bucket, original);
+    const afterA = JSON.parse((await remote.get(original.manifestKey))!);
+    assert.deepEqual(afterA.members, [b.key, c.key]);
+    assert.equal(afterA.conversationKey, b.key);
+
+    assert.equal(await cloud.drainDeleteQueue(1), 1);
+    const [receipt] = r.store.cloudReceipts(c.key);
+    assert.equal(receipt?.evictedAt, null);
+    assert.equal(receipt?.touchedAt, hot!.touchedAt);
+    const { catalog, manifest } = await published(bucket, receipt!);
+    assert.deepEqual(manifest.members, [c.key]);
+    assert.equal(manifest.conversationKey, c.key);
+    const rows = await buffer(new ArchiveRead(catalog, manifest).chat());
+    assert.match(rows.toString(), /reply-1700000065\.000100/);
+  } finally {
+    await r.close();
+  }
+});
+
+test("lost PUT responses preserve a committed archive and remove an unpublished chat", async () => {
+  const remote = new Bucket();
+  let mode: "none" | "chat" | "fence" = "chat";
+  let lostChat = "";
+  let lostFence = false;
+  const { r, cloud, at } = makeRig({ client: (target) => {
+    const client = remote.client(target);
+    return {
+      ...client,
+      putStream: async (key, bytes) => {
+        await client.putStream(key, bytes);
+        if (mode === "chat" && key.includes("/objects/chat/")) {
+          lostChat = key;
+          throw new Error("simulated response loss after chat PUT");
         }
       },
-      putObject: async (key: string, body: Buffer) => {
-        await baseClient.putObject(key, body);
-        if (mode === "throw-after-manifest" && key.endsWith("/manifest.json.enc")) {
-          throw new Error("simulated response timeout after manifest write");
+      putConditional: async (key, bytes, etag) => {
+        const tag = await client.putConditional(key, bytes, etag);
+        if (mode === "fence" && etag !== null && key.endsWith("/fence.enc")) {
+          lostFence = true;
+          throw new Error("simulated response loss after fence PUT");
         }
+        return tag;
       },
-    }),
-  });
-  r.hub.cloudArchive = cloud;
+    };
+  } });
   try {
     const s1 = await makeArchived(r, "1700000070.000100", { uniquePayload: "TIMEOUT-CHAT" });
+    const message = "long chat ".repeat(60_000);
+    r.store.db.prepare("UPDATE entries SET text=? WHERE thread=? AND n=1").run(message, s1.thread);
     const tSeal = s1.archivedAt + 14 * DAY_MS;
+    at(tSeal);
+    await assert.rejects(cloud.seal(s1.key, "r2"), /after chat PUT/);
+    assert.ok(lostChat && !remote.objects.has(lostChat), "the unpublished chat is removed before seal returns");
+    const domain = { ws: "ws", origin: ORIGIN };
+    const during = await archiveCatalog(remote, domain);
+    assert.deepEqual(await during.entries("a:"), [], "the unpublished chat has no manifest");
+    assert.equal(r.store.cloudReceipts(s1.key).length, 0);
 
-    // Case 1: putStream writes chat.jsonl.zst.enc to S3 and then throws timeout -> chatKey must be cleaned up!
-    mode = "throw-after-chat";
-    await cloud.upkeep(tSeal);
-    assert.equal([...bucket.objects.keys()].filter((k) => k.endsWith("/chat.jsonl.zst.enc")).length, 0, "chatKey cleaned up after write-then-throw timeout");
-    await cloud.drainDeleteQueue();
-    assert.equal(bucket.objects.size, 0, "all exclusive CAS from timed-out chat seal reclaimed");
+    mode = "fence";
+    await assert.rejects(cloud.seal(s1.key, "r2"), /after fence PUT/);
+    assert.equal(lostFence, true);
+    const publishedAfterTimeout = await archiveCatalog(remote, domain);
+    const committed = await publishedAfterTimeout.entries("a:");
+    assert.equal(committed.length, 1, "the lost response follows a successful commit");
+    for (const path of await Promise.all((await publishedAfterTimeout.entries("q:")).map((entry) => archivedObject(publishedAfterTimeout, entry[0])))) {
+      assert.ok(remote.objects.has(path), "the committed archive still has its chat");
+      assert.notEqual(path, lostChat, "a retry allocates a fresh key");
+    }
+    mode = "none";
+    await cloud.compact(tSeal, false);
+    assert.equal(await (await archiveCatalog(remote, domain)).get(committed[0]![0]), committed[0]![1]);
 
-    // Case 2: putObject writes manifest.json.enc to S3 and then throws timeout -> both manifestKey and chatKey must be cleaned up!
-    mode = "throw-after-manifest";
-    await cloud.upkeep(tSeal + 1000);
-    assert.equal([...bucket.objects.keys()].filter((k) => k.endsWith("/manifest.json.enc") || k.endsWith("/chat.jsonl.zst.enc")).length, 0, "manifestKey and chatKey cleaned up after write-then-throw timeout");
-    await cloud.drainDeleteQueue();
-    assert.equal(bucket.objects.size, 0, "all exclusive CAS from timed-out manifest seal reclaimed");
+    r.store.db.prepare("UPDATE sessions SET cloud_evicted_at=1 WHERE key=?").run(s1.key);
+    r.store.db.prepare("UPDATE threads SET cloud_evicted_at=1 WHERE id=?").run(s1.thread);
+    r.store.db.prepare("DELETE FROM entries WHERE thread=? AND n=1").run(s1.thread);
+    rmSync(join(s1.workspace, "uploads", "unique.bin"));
+    await cloud.bringBack(s1.key);
+    assert.equal(r.store.cloudReceipts(s1.key)[0]?.manifestKey, committed[0]![0]);
+    assert.equal(r.store.db.prepare("SELECT text FROM entries WHERE thread=? AND n=1").get(s1.thread)?.text, message);
+    assert.equal(readFileSync(join(s1.workspace, "uploads", "unique.bin"), "utf8"), "TIMEOUT-CHAT");
   } finally {
-    r.close();
+    await r.close();
   }
+});
+
+test("deleting one conversation queues all 65 targets before the first page is drained", async () => {
+  const { r } = makeRig();
+  try {
+    const { key } = await makeArchived(r, "1700000071.000100", {});
+    const db = r.store.db;
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<65)
+INSERT INTO cloud_archives(conversation_key,target_id,ws,archive_id,manifest_key,manifest_sha256,max_archived_at,max_entry_n_json,has_chat,has_transcripts,uploaded_at)
+SELECT ?,'target-'||i,'ws','a','manifest-'||i,'sha',1,'{}',1,1,1 FROM n`).run(r.store.conversationOf(key));
+    r.store.cloudDeleteRoutes = () => ({ home: "ws", owner: ORIGIN, origins: [], targets: [] });
+    r.store.deleteSession(key);
+    assert.equal(r.store.getSession(key), null);
+    assert.equal(r.store.cloudDeleteQueueList().length, 64);
+    assert.equal(r.store.cloudDeleteQueueList(65).length, 65);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM cloud_archives").get()!.n, 0);
+  } finally { await r.close(); }
 });

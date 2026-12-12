@@ -4945,6 +4945,13 @@ export class StationsSync {
           // A file of the memory changed since it was read (`memory.put`'s 409): the memory read again, so the page
           // offering to read it again has the newer version, the station telling nothing of it otherwise.
           if (result.failure.status === 409 && current.effect.kind === "memory") yield* Effect.ignore(this.afterWrite(address, current.effect, null, readGen));
+          if (result.failure.status === 409 && current.path === "/copies/settings") {
+            const expected = get(current.body, "expectedS3Version");
+            const cleanupConfirmation = result.failure.coded?.key === "station.refused.copies.cleanupPending" && !!result.failure.forceToken;
+            if (get(current.body, "forceRemovePending") === true || (typeof expected === "string" && expected !== "" && !cleanupConfirmation)) {
+              this.#core.runner.fork(this.afterWrite(address, current.effect, null, readGen), this.#links.get(address)?.scoped);
+            }
+          }
           return yield* Effect.fail(result.failure);
         }
         yield* this.afterWrite(address, current.effect, result.success, readGen);

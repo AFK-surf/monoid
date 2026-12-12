@@ -621,12 +621,18 @@ fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, 
         self.coalesce_settle(key, run, r)
       })
     }
-    CallConcurrencyPolicy::Normal =>
-    self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      match r {
-        Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
-        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    CallConcurrencyPolicy::Normal => {
+      let coded_refusal = if call_name == "copies.setSettings" {
+        Some(fn(e : protocol::CoreError, c : base_codec::Json, token : Option[String]) { self.reply_later(protocol::CoreEvent::CodedErr(id, e, c, token)) })
+      } else {
+        None
       }
-    })
+      self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match r {
+          Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        }
+      }, coded_refusal?=coded_refusal)
+    }
   }
 }

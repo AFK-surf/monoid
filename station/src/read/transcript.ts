@@ -223,8 +223,8 @@ export const homesFirst = (profiles: readonly { id: string; home: string }[], fi
 /// directory moved, or in a terminal's directory): what the live view of the sessions at work asks (sessions/hub.ts).
 /// There each new chat, its transcript not written yet, had every project looked in (many on a station), every device
 /// held 22 s and 45 s while memory was short and all their connections lost (2026-11-02). A session at work writes in
-/// its places.
-export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, homes: string[], ids: string[], places: readonly string[] = [], { anywhere = true }: { anywhere?: boolean } = {}): Looking<{ paths: string[]; current: boolean }> {
+/// its places. The archive checks again after a miss because a file can appear later in another project.
+export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, homes: string[], ids: string[], places: readonly string[] = [], { anywhere = true, retryMisses = false }: { anywhere?: boolean; retryMisses?: boolean } = {}): Looking<{ paths: string[]; current: boolean }> {
   // Each directory once, however it is reached (a home's that links to the shared place is that place), the homes' made
   // out only once one is to be looked in: nearly every transcript is in the shared place, the first.
   const shared = sharedTranscripts(dataDir, runtime);
@@ -248,7 +248,7 @@ export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, h
     }
     return null;
   }
-  const placed = places.length > 0;
+  const cacheMisses = places.length > 0 && !retryMisses;
   function* one(id: string): Looking<string | null> {
     let reported: { suffix: string; seen: boolean } | undefined;
     if (runtime === "codex") {
@@ -263,7 +263,7 @@ export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, h
         // History also looks elsewhere: a file may have moved before this process saw it at the reported path.
       }
     }
-    const path = (yield* inDirs((dir) => placedIn(runtime, dir, id, places))) ?? (yield* inDirs((dir) => transcriptInLooking(runtime, dir, id, placed, anywhere)));
+    const path = (yield* inDirs((dir) => placedIn(runtime, dir, id, places))) ?? (yield* inDirs((dir) => transcriptInLooking(runtime, dir, id, cacheMisses, anywhere)));
     // If a history read found the file elsewhere, later live reads may use that cached location too.
     if (path !== null && reported && !reported.seen) { reported.seen = true; hintChanged(id); }
     return path;

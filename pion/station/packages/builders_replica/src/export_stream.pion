@@ -251,21 +251,13 @@ fn ordered_attached_paths(cols : Array[(String, base_codec::Json)]) -> Array[Str
   out
 }
 
-fn record_export_attached_ordered(
-  db : sql_db::Db,
-  files : Files,
-  data_dir : String,
-  thread_roots : Map[String, Array[String]],
+fn record_export_attachments(
+  paths : Array[String],
+  roots : Array[String],
   files_said : Array[(String, Array[String])],
   files_said_roots : Map[String, Array[String]],
   ws : String,
-  cols : Array[(String, base_codec::Json)],
 ) -> Unit {
-  let paths = ordered_attached_paths(cols)
-  if paths.length() == 0 {
-    return
-  }
-  let troots = export_thread_roots(db, files, data_dir, thread_roots, ordered_col_num(cols, "thread"))
   for pi in 0..<paths.length() {
     let path = paths[pi]
     let rkey = ws + "\u{0}" + path
@@ -277,8 +269,8 @@ fn record_export_attached_ordered(
         xs
       }
     }
-    for ri in 0..<troots.length() {
-      arr_push_unique_str(existing, troots[ri])
+    for ri in 0..<roots.length() {
+      arr_push_unique_str(existing, roots[ri])
     }
     let mut found_idx = -1
     for i in 0..<files_said.length() {

@@ -1024,7 +1024,7 @@ pub fn Finder::sources(
 }
 
 /// Load one batch's hints from what the station sent (`useTranscriptLocationHints`).
-pub fn Finder::use_hints(self : Finder, hints : base_codec::Json) -> Unit {
+pub fn Finder::use_hints(self : Finder, hints : base_codec::Json, retry_misses : Bool = false) -> Unit {
   self.elsewhere = Map::new()
   self.elsewhere_keys = []
   self.rollouts = Map::new()
@@ -1039,7 +1039,7 @@ pub fn Finder::use_hints(self : Finder, hints : base_codec::Json) -> Unit {
             if p.length() == 2 {
               match (p[0], p[1]) {
                 (base_codec::Json::Str(k), base_codec::Json::Str(v)) => self.set_elsewhere(k, Some(v))
-                (base_codec::Json::Str(k), base_codec::Json::Null) => self.set_elsewhere(k, None)
+                (base_codec::Json::Str(k), base_codec::Json::Null) if !retry_misses => self.set_elsewhere(k, None)
                 _ => ()
               }
             }

@@ -11,6 +11,7 @@ import "js_json"
 import "sql_db"
 import "station_replica"
 import "station_sys"
+import "host_runtime"
 
 fn rs_put_copy(root : String, gen_dir : String, ws : String, origin : String, head_json : base_codec::Json, batch_names : Array[String]) -> Unit {
   let gen = jstr(head_json, "gen")
@@ -37,14 +38,14 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
   let inbox = host_mesh::PlaneInbox::new()
   let handle = rw3_make_handle(data)
   let c = Copies::{
-    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
     here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // Initial targets pick the first 2 rendezvous peers (replica_copies == 2).
@@ -107,14 +108,14 @@ test "replica-low-disk: an answer of accepting to a hello asked before a refusal
   let inbox = host_mesh::PlaneInbox::new()
   let handle = rw3_make_handle(data)
   let c = Copies::{
-    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
     here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   let low_peer = c.targets(ws)[0]
 
@@ -255,14 +256,14 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
   let of_map : Map[String, Array[String]] = Map::new()
   of_map.set(ws, [origin])
   let c = Copies::{
-    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
     here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // 1. Session change schedules transcript sweep at now + TRANSCRIPT_GATHER_MS (30s) and gather at now + GATHER_MS (1s).
@@ -312,7 +313,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
   // 3. In-flight pass cancellation while ask_export is actively waiting on reply (replica-transcript.test.ts:1078):
   // stopped() is false on entry and first poll, so ask_export queues ExportAsk and enters reply.recv_timeout(250ms),
   // then stopped() flips true mid-wait -> exits immediately with "station stopping".
-  let mid_exports : Channel[ExportAsk] = Channel::new(2)
+  let mid_exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(2)
   let mut checks = 0
   let mid_res = ask_export(mid_exports, fn() -> Bool {
     checks += 1
@@ -548,14 +549,14 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
   let inbox = host_mesh::PlaneInbox::new()
   let handle = rw3_make_handle(data)
   let c = Copies::{
-    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
     here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   let initial_keepers = c.keepers_of(ws)
   debug_assert(initial_keepers.length() == 2, "2 initial keepers")
@@ -628,14 +629,14 @@ test "a station found off the local network is left out a while, longer each tim
   of_map.set(ws, [origin, p1])
   let handle = rw3_make_handle(data)
   let c = Copies::{
-    data: data, real: data, plane: host_mesh::PlaneInbox::new(), handle: handle, stop: handle.stop, exports: Channel::new(1),
+    data: data, real: data, plane: host_mesh::PlaneInbox::new(), handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
     here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   debug_assert(c.targets(ws) == [p1], "the other station is a place")
   // (its first copy asked while its connection's path is not direct yet: its place's record let go as it left them)

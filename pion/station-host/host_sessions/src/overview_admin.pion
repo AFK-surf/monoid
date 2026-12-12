@@ -310,6 +310,13 @@ fn build_overview_fields(
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
+  if manages {
+    if let Some(copies) = owner.copies {
+      let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }
+      let backup = host_upkeep::compact_status(copies.s3_settings(w, data, workspace), true)
+      overview.push(("copies", base_codec::json_obj([("manage", base_codec::json_bool(true)), ("backup", backup)])))
+    }
+  }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
   match host_upkeep::station_scheduling_of(cfg) {

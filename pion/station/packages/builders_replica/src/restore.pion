@@ -214,6 +214,7 @@ fn restore_build(
   merge : Bool,
   connects : js_json::JValue,
   ws : Option[js_json::JValue],
+  ready : js_json::JValue,
 ) -> Result[(js_json::JValue, Int, Int), RestoreError] {
   let head_raw = match read_json(files, files.join([dir, "head.json"])) {
     Ok(v) => v
@@ -240,7 +241,7 @@ fn restore_build(
     Ok(db) => db
     Err(e) => return Err(RestoreError::Other(e.message))
   }
-  let res = restore_build_in_db(files, d, db_path, dir, from_files, data_dir, now, merge, connects, ws, head, origin, gen, head_dir, head_tr_files)
+  let res = restore_build_in_db(files, d, db_path, dir, from_files, data_dir, now, merge, connects, ws, head, origin, gen, head_dir, head_tr_files, ready)
   d.close()
   res
 }
@@ -261,6 +262,7 @@ fn restore_build_in_db(
   gen : String,
   head_dir : String,
   head_tr_files : Map[String, Bool],
+  ready : js_json::JValue,
 ) -> Result[(js_json::JValue, Int, Int), RestoreError] {
   let head_files = obj_key_set(head, "files")
   match d.exec("CREATE TABLE IF NOT EXISTS replica_restored (origin TEXT NOT NULL, gen TEXT NOT NULL, at INTEGER NOT NULL, rows TEXT NOT NULL, PRIMARY KEY (origin, gen))") {
@@ -374,6 +376,8 @@ fn restore_build_in_db(
               Err(e) => return Err(e)
             }
           }
+          // The local restore request carries the authenticated deletion pages. Never take them from a remote head.
+          filter_live_restore(folded, files, data_dir, dir, ready, head)?
           folded.records(fn(line : String) -> Result[Unit, String] {
             if !merging {
               let has_s = fn(t : String) -> Result[Bool, String] { match has(t) { Ok(b) => Ok(b); Err(e) => Err(restore_error_msg(e)) } }
@@ -733,7 +737,7 @@ fn restore_build_in_db(
     Err(e) => return Err(RestoreError::Other(e.message))
   }
   if !auth_v_ok {
-    match refilter_legacy_pending_restore(files, d, head_dir, data_dir) {
+    match refilter_legacy_pending_restore(files, d, head_dir, data_dir, merge) {
       Ok(dropped) => stripped_missing = stripped_missing + dropped
       Err(e) => return Err(RestoreError::Other(e))
     }
@@ -1035,13 +1039,19 @@ pub fn take_back(
     Some(v) => v
     None => jval_obj([])
   }
-  match restore_build(files, db, files.join([dir, gen]), files.join([dir, "files"]), data, now, merge, connects, jval_get(ready, "ws")) {
+  match restore_build(files, db, files.join([dir, gen]), files.join([dir, "files"]), data, now, merge, connects, jval_get(ready, "ws"), ready) {
     Ok((rows, placed, missing)) => {
       match add_formerly(files, data, origin) {
         Ok(()) => {
           outcome = jval_set(outcome, "rows", rows)
           outcome = jval_set(outcome, "files", jval_num(placed.to_double()))
           outcome = jval_set(outcome, "missing", jval_num(missing.to_double()))
+          if missing == 0 && !merge {
+            match jval_get(ready, "liveSource") {
+              Some(value) => outcome = jval_set(outcome, "liveSource", value)
+              None => ()
+            }
+          }
         }
         Err(msg) => {
           outcome = jval_set(outcome, "error", jval_str(msg))

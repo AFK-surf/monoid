@@ -710,12 +710,26 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   self.pool_check_revocations(revoked, still_any)
 }
 
+fn Plane::end_close_ask(self : Plane, q : Exchange, now : Int64) -> Unit {
+  self.remove_active(q)
+  if q.stream >= 0L {
+    let _ = self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED))
+    q.stream = -1L
+  }
+  self.end_unreached(q,CLOSE_ASK_STOPPED,now)
+}
+
 fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
   self.pool_tick_dials(now)
   let net = self.net
   for id in net.active.keys() {
     let q = match net.active.get(id) { Some(v) => v; None => continue }
     if (q.stage is AcceptStream && self.net.pool.inbound.contains(q.connection)) || (q.pooled && q.stage is Connect) {
+      continue
+    }
+    if q.close_stopped(now) {
+      // Keep the outstanding Open until its completion can release a late stream.
+      if !(q.stage is Open) { self.end_close_ask(q,now) }
       continue
     }
     if host_runtime::cancelled(q.cancel) {

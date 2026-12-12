@@ -280,13 +280,15 @@ let EXPIRE_ARCHIVED_PAGE_SIZE : Int = 64
 let EXPIRE_ARCHIVED_MAX_WAIT_MS : Int64 = 3600000L
 
 struct ExpireArchivedCursor {
+  mut retention_at : Int64
+  mut retention_key : String
   mut active : Bool
   mut at : Int64
   mut key : String
 }
 
 fn ExpireArchivedCursor::new() -> ExpireArchivedCursor {
-  ExpireArchivedCursor::{ active: false, at: 0L, key: "" }
+  ExpireArchivedCursor::{ retention_at:0L, retention_key:"", active: false, at: 0L, key: "" }
 }
 
 fn ExpireArchivedCursor::reset(self : ExpireArchivedCursor) -> Unit {
@@ -424,6 +426,11 @@ fn expire_archived_workspaces(
   cursor : ExpireArchivedCursor,
   waits : WaitPool,
 ) -> Option[Int64] {
+  for key in cmft_due(db,now,cursor) {
+    if !waits.has_room() { break }
+    if owner.active.contains(key) || owner.waiting.contains(key) || owner.cmft.has_settling(key) || has_auth_recheck_waiter(owner, key) || owner.rooms.held(key) { continue }
+    let _ = delete_session_deferred_at(Some(w),now,db,jobs,owner,key,None,None,owner.copies,CloseWaiter::Retention,waits=Some(waits))
+  }
   if waits.empty_inflight.load() != 0 { return None }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let days = archived_workspace_days_from_cfg(cfg)

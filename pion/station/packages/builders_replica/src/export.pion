@@ -25,7 +25,7 @@ pub let TRANSCRIPT_PASS_BYTES : Int = 33554432
 pub let TRANSCRIPT_PASS_DELETES : Int = 2000
 pub let CHUNK_GC_GRACE_MS : Double = 600000.0
 
-let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID;"
+let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID;"
 
 /// Exact `floor(ln(max(sz, 4096) / 4096) / ln(4))` using exact IEEE-754 division by 4.0.
 pub fn fold_level_of(sz : Double) -> Int {
@@ -436,7 +436,7 @@ fn Exporter::set_meta(self : Exporter, k : String, v : String) -> Result[Unit, S
 }
 
 fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
-  match self.state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;") {
+  match self.state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;") {
     Ok(()) => ()
     Err(e) => return Err(e.message)
   }
@@ -595,7 +595,7 @@ fn Exporter::read_head(self : Exporter, dir : String) -> Option[js_json::JValue]
 }
 
 fn Exporter::has_ws_progress(self : Exporter, ws : String) -> Result[Bool, String] {
-  let tables = ["digests", "threads", "sent", "entering", "transcript_files"]
+  let tables = ["digests", "threads", "sent", "entering", "replaying", "transcript_files"]
   for i in 0..<tables.length() {
     match self.state.all("SELECT 1 FROM " + tables[i] + " WHERE ws = ? LIMIT 1", [base_codec::json_str(ws)]) {
       Ok(rows) => if rows.length() > 0 { return Ok(true) }
@@ -957,7 +957,7 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  let reset_tables = ["digests", "threads", "sent", "entering"]
+  let reset_tables = ["digests", "threads", "sent", "entering", "replaying"]
   for i in 0..<reset_tables.length() {
     match self.state.run("DELETE FROM " + reset_tables[i] + " WHERE ws = ?", [base_codec::json_str(ws)]) {
       Ok(_) => ()
@@ -1085,10 +1085,7 @@ pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json
 fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> Result[js_json::JValue, String] {
   let names = self.places.workspaces
   let ws_of_session = fn(ws : Option[js_json::JValue]) -> String {
-    match text_of(ws) {
-      Some(s) => if s.length() > 0 { s } else { home }
-      None => home
-    }
+    text_of(ws).unwrap_or(home)
   }
   let fresh_head = fn(ws : String, gen : String, w_name : js_json::JValue) -> js_json::JValue {
     jval_obj([
@@ -1253,9 +1250,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => return
     }
     out_push_line(self.files, self.replica, self.run, out.ws_idx, out, js_json::stringify(rec))
-    match jval_get(rec, "gone") {
-      Some(_) => out.gone = true
-      None => ()
+    if jval_get(rec, "gone").is_some() || jval_get(rec, "tr_del").is_some() {
+      out.gone = true
     }
     match text_of(jval_get(rec, "file")) {
       Some(h) => {
@@ -1311,10 +1307,26 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
   let drop_thread = fn(ws : String, thread : Double) -> Result[Unit, String] {
-    match self.state.run("DELETE FROM threads WHERE ws = ? AND thread = ?", [base_codec::json_str(ws), sql_db::double_to_json(thread)]) {
-      Ok(_) => Ok(())
-      Err(e) => Err(e.message)
+    let tables = ["threads", "entering", "replaying"]
+    for i in 0..<tables.length() {
+      match self.state.run("DELETE FROM " + tables[i] + " WHERE ws = ? AND thread = ?", [base_codec::json_str(ws), sql_db::double_to_json(thread)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
     }
+    Ok(())
+  }
+  let holders = fn(thread : Double) -> Result[Array[String],String] {
+    let rows = match self.state.all("SELECT ws FROM threads WHERE thread = ?", [sql_db::double_to_json(thread)]) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    let workspaces : Array[String] = []
+    for row in rows {
+      let ws = field_text(row,"ws")
+      if outs.contains(ws) { workspaces.push(ws) }
+    }
+    Ok(workspaces)
   }
   let drop_digest = fn(ws : String, k : String) -> Result[Unit, String] {
     match self.state.run("DELETE FROM digests WHERE ws = ? AND k = ?", [base_codec::json_str(ws), base_codec::json_str(k)]) {
@@ -1322,19 +1334,80 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Err(e) => Err(e.message)
     }
   }
-  let changed = fn(ws : String, table : String, row : js_json::JValue) -> Result[Unit, String] {
+  let mut cursor_entries = match self.meta("entries") {
+    Ok(Some(v)) => parse_double_or(v, 0.0)
+    Ok(None) => 0.0
+    Err(e) => return Err(e)
+  }
+  let mut cursor_letters = match self.meta("letters") {
+    Ok(Some(v)) => parse_double_or(v, 0.0)
+    Ok(None) => 0.0
+    Err(e) => return Err(e)
+  }
+  // A deletion can free the end of either log. Start at the earliest tail
+  // the writer observed, before a surviving thread could reuse those rowids.
+  let rem_sess = list_of(jval_get(told, "removedSessions"))
+  for removal in rem_sess {
+    if let Some(tails) = jval_get(removal, "tails") {
+      if jval_get(tails, "entries") is Some(js_json::JValue::Num(n)) && n >= 0.0 && n < cursor_entries { cursor_entries = n }
+      if jval_get(tails, "letters") is Some(js_json::JValue::Num(n)) && n >= 0.0 && n < cursor_letters { cursor_letters = n }
+    }
+  }
+  // A restored log can straddle the rowid cursor. Keep its thread until both readers catch up,
+  // even if the exporter restarts between pages. Never keep paths as proof of ownership.
+  let replaying : Map[String, Bool] = Map::new()
+  let pending = match self.state.all("SELECT ws, thread FROM replaying", []) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for i in 0..<pending.length() {
+    replaying.set(export_thread_key(field_text(pending[i], "ws"), field_num(pending[i], "thread")), true)
+  }
+  let replay = fn(ws : String, thread : Double) -> Result[Unit, String] {
+    let w = base_codec::json_str(ws)
+    let t = sql_db::double_to_json(thread)
+    replaying.set(export_thread_key(ws, thread), true)
+    match self.state.run("INSERT OR IGNORE INTO replaying (ws, thread) VALUES (?, ?)", [w, t]) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    let logs = [("entries", cursor_entries), ("letters", cursor_letters)]
+    for i in 0..<logs.length() {
+      let (table, upto) = logs[i]
+      if upto > 0.0 {
+        match self.state.run(
+          "INSERT OR REPLACE INTO entering (ws, thread, tbl, after, upto) VALUES (?, ?, ?, 0, ?)",
+          [w, t, base_codec::json_str(table), sql_db::double_to_json(upto)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+    }
+    Ok(())
+  }
+  let emitted_this_pass : Map[String, Bool] = Map::new()
+  let emit_row = fn(ws : String, table : String, row : js_json::JValue, republish : Bool) -> Result[Unit, String] {
     let clean = jval_without(row, "_rowid")
     let key_str = match key_of(table, clean) {
       Ok(ks) => ks
       Err(e) => return Err(e)
     }
     let k = table + "|" + key_str
-    let d = row_digest(clean)
+    let emitted_key = ws + "\u{0}" + k
+    let hash = row_digest(clean)
+    let tracked = table == "threads" || table == "sessions"
+    let cold = tracked && jval_get(clean, "cloud_evicted_at") is Some(js_json::JValue::Num(_))
+    let d = if !tracked { hash } else if cold { "cold:" + hash } else { "live:" + hash }
     let prev = match get_digest(ws, k) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
     if opt_str_is(prev, d) {
+      if republish && !map_has(emitted_this_pass, emitted_key) {
+        say(ws, rec2("r", jval_str(table), "row", clean))
+        emitted_this_pass.set(emitted_key, true)
+      }
       return Ok(())
     }
     match self.state.run(
@@ -1344,8 +1417,49 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
+    // Older digests have no state tag. Adopt an unchanged live row without a write to the copy.
+    if tracked && prev is Some(old) {
+      if !cold && old == hash {
+        if republish && !map_has(emitted_this_pass, emitted_key) {
+          say(ws, rec2("r", jval_str(table), "row", clean))
+          emitted_this_pass.set(emitted_key, true)
+        }
+        return Ok(())
+      }
+      if cold && !str_has_prefix(old, "cold:") {
+        match outs.get(ws) { Some(o) => o.gone = true; None => () }
+      } else if !cold && !str_has_prefix(old, "live:") {
+        // The thread brings back the rows. Its sessions can bring back their files in a later pass.
+        if table == "threads" {
+          match replay(ws, num_of(jval_get(clean, "id"))) {
+            Ok(()) => ()
+            Err(e) => return Err(e)
+          }
+        } else {
+          let key = text_or(jval_get(clean, "key"), "")
+          let links = match all("SELECT * FROM thread_sessions WHERE session = ?", [base_codec::json_str(key)]) {
+            Ok(rs) => rs
+            Err(e) => return Err(e)
+          }
+          for i in 0..<links.length() {
+            match replay(ws, num_of(jval_get(links[i], "thread"))) {
+              Ok(()) => ()
+              Err(e) => return Err(e)
+            }
+          }
+        }
+      }
+    }
     say(ws, rec2("r", jval_str(table), "row", clean))
+    emitted_this_pass.set(emitted_key, true)
     Ok(())
+  }
+  let changed = fn(ws : String, table : String, row : js_json::JValue) -> Result[Unit, String] {
+    emit_row(ws, table, row, false)
+  }
+  let retire_thread = fn(ws : String, thread : Double) -> Result[Unit,String] {
+    say(ws, rec2("gone", jval_str("thread"), "id", jval_num(thread)))
+    drop_thread(ws, thread)
   }
   let thread_ws : Map[String, Array[String]] = Map::new()
   let ws_of_thread = fn(thread : Double) -> Result[Array[String], String] {
@@ -1382,19 +1496,35 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   }
   let files_said : Array[(String, Array[String])] = []
   let files_said_roots : Map[String, Array[String]] = Map::new()
-  let thread_roots : Map[String, Array[String]] = Map::new()
-  let attached = fn(ws : String, cols : Array[(String, base_codec::Json)]) -> Unit {
-    record_export_attached_ordered(self.db, self.files, self.data_dir, thread_roots, files_said, files_said_roots, ws, cols)
-  }
-  let cursor_entries = match self.meta("entries") {
-    Ok(Some(v)) => parse_double_or(v, 0.0)
-    Ok(None) => 0.0
-    Err(e) => return Err(e)
-  }
-  let cursor_letters = match self.meta("letters") {
-    Ok(Some(v)) => parse_double_or(v, 0.0)
-    Ok(None) => 0.0
-    Err(e) => return Err(e)
+  let thread_roots : Map[String, ExportThreadRoots] = Map::new()
+  let foreign_paths : Map[String, Map[String, Bool]] = Map::new()
+  let resend : Map[String, Bool] = Map::new()
+  let attached = fn(ws : String, cols : Array[(String, base_codec::Json)], historic : Bool) -> Unit {
+    let checking = replaying.length() > 0
+    let paths = ordered_attached_paths(cols)
+    if !checking && paths.length() == 0 { return }
+    let thread = ordered_col_num(cols, "thread")
+    let again = checking && map_has(replaying, export_thread_key(ws, thread))
+    if again {
+      // Recount by (thread, n), including rows that the copy already held before eviction.
+      match outs.get(ws) { Some(o) => o.gone = true; None => () }
+    }
+    if paths.length() == 0 { return }
+    let roots = export_thread_roots(self.db, self.files, self.data_dir, thread_roots, thread, ws, home, checking)
+    if again || historic {
+      for path in paths {
+        resend.set(ws + "\u{0}" + path, true)
+        if again && roots.complete && roots.foreign.length() > 0 && self.files.absolute(path) && !has_nul(path) &&
+        self.files.resolve(path) == path && export_path_under(self.files,path,roots.foreign) {
+          let found = match foreign_paths.get(ws) {
+            Some(m) => m
+            None => { let m : Map[String,Bool] = Map::new(); foreign_paths.set(ws,m); m }
+          }
+          found.set(path,true)
+        }
+      }
+    }
+    record_export_attachments(paths, roots.local, files_said, files_said_roots, ws)
   }
   let has_ep = match self.db.has_schema("table", "entry_proposals") {
     Ok(b) => b
@@ -1452,13 +1582,16 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
     Ok(())
   }
-  let thread_rows = fn(ws : String, thread : Double) -> Result[Unit, String] {
+  let thread_rows = fn(ws : String, thread : Double, republish : Bool) -> Result[Unit, String] {
+    let emit = fn(table : String, row : js_json::JValue) -> Result[Unit,String] {
+      emit_row(ws,table,row,republish)
+    }
     let ts = match all("SELECT * FROM threads WHERE id = ?", [sql_db::double_to_json(thread)]) {
       Ok(rs) => rs
       Err(e) => return Err(e)
     }
     if ts.length() > 0 {
-      match changed(ws, "threads", ts[0]) {
+      match emit("threads", ts[0]) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -1467,8 +1600,32 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Ok(rs) => rs
       Err(e) => return Err(e)
     }
+    // A departing member can leave uploads with another session. Their messages
+    // keep their numbers, so the append cursor alone cannot see the new paths.
+    if tss.length() > 0 {
+      let prefix = "thread_sessions|[" + js_json::num_text(thread) + ","
+      let previous = match self.state.all("SELECT k FROM digests WHERE ws = ? AND k >= ? AND k < ?",
+        [base_codec::json_str(ws),base_codec::json_str(prefix),base_codec::json_str(prefix + utf8_ffff())]) {
+        Ok(rows) => rows
+        Err(e) => return Err(e.message)
+      }
+      let members : Map[String,Bool] = Map::new()
+      for row in tss {
+        let suffix = key_of("thread_sessions",row)?
+        members.set("thread_sessions|"+suffix,true)
+      }
+      let mut left = false
+      for row in previous {
+        let k = field_text(row,"k")
+        if !members.contains(k) {
+          drop_digest(ws,k)?
+          left = true
+        }
+      }
+      if left { replay(ws,thread)? }
+    }
     for i in 0..<tss.length() {
-      match changed(ws, "thread_sessions", tss[i]) {
+      match emit("thread_sessions", tss[i]) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -1498,7 +1655,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Err(e) => return Err(e)
     }
     for i in 0..<ccs.length() {
-      match changed(ws, "closed_cards", ccs[i]) {
+      match emit("closed_cards", ccs[i]) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -1509,7 +1666,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Err(e) => return Err(e)
       }
       for i in 0..<eps.length() {
-        match changed(ws, "entry_proposals", eps[i]) {
+        match emit("entry_proposals", eps[i]) {
           Ok(()) => ()
           Err(e) => return Err(e)
         }
@@ -1521,7 +1678,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Err(e) => return Err(e)
       }
       for i in 0..<pos.length() {
-        match changed(ws, "proposal_outcomes", pos[i]) {
+        match emit("proposal_outcomes", pos[i]) {
           Ok(()) => ()
           Err(e) => return Err(e)
         }
@@ -1533,7 +1690,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Err(e) => return Err(e)
       }
       for i in 0..<dfs.length() {
-        match changed(ws, "deferred_files", dfs[i]) {
+        match emit("deferred_files", dfs[i]) {
           Ok(()) => ()
           Err(e) => return Err(e)
         }
@@ -1547,7 +1704,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Err(e) => return Err(e)
       }
       for i in 0..<mrs.length() {
-        match changed(ws, table, mrs[i]) {
+        match emit(table, mrs[i]) {
           Ok(()) => ()
           Err(e) => return Err(e)
         }
@@ -1573,7 +1730,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
-      match thread_rows(ws, thread) {
+      // A previous retirement removed these rows, even if their digests still match.
+      match thread_rows(ws, thread, true) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -1649,7 +1807,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             return
           }
           say_line(ws, ordered_row_record_line(tbl, r))
-          attached(ws, r)
+          attached(ws, r, true)
           count_message(ws, tbl, r)
         },
       ) {
@@ -1691,19 +1849,9 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => return Ok(())
       Some(_) => ()
     }
-    let before_lines = match outs.get(ws) { Some(o) => o.lines.length(); None => 0 }
     match changed(ws, "sessions", sess) {
       Ok(()) => ()
       Err(e) => return Err(e)
-    }
-    let after_lines = match outs.get(ws) { Some(o) => o.lines.length(); None => 0 }
-    if after_lines > before_lines {
-      match jval_get(sess, "cloud_evicted_at") {
-        Some(js_json::JValue::Num(_)) => {
-          match outs.get(ws) { Some(o) => o.gone = true; None => () }
-        }
-        _ => ()
-      }
     }
     let tss = match all("SELECT * FROM thread_sessions WHERE session = ?", [base_codec::json_str(key)]) {
       Ok(rs) => rs
@@ -1748,7 +1896,6 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   match self.db.deferred_tx_err(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[Unit, String] {
-      let rem_sess = list_of(jval_get(told, "removedSessions"))
       for i in 0..<rem_sess.length() {
         let r = rem_sess[i]
         let key = text_or(jval_get(r, "key"), "")
@@ -1767,25 +1914,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       for i in 0..<rem_threads.length() {
         let r = rem_threads[i]
         let id = num_of(jval_get(r, "id"))
-        let wss = match jval_get(r, "ws") {
-          None => out_keys
-          Some(js_json::JValue::Null) => out_keys
-          ws => [ws_of_session(ws)]
-        }
-        for wi in 0..<wss.length() {
-          let w = wss[wi]
-          let has_t = match has_thread(w, id) {
-            Ok(b) => b
-            Err(e) => return Err(e)
-          }
-          if !has_t {
-            continue
-          }
-          say(w, rec2("gone", jval_str("thread"), "id", jval_num(id)))
-          match drop_thread(w, id) {
-            Ok(()) => ()
-            Err(e) => return Err(e)
-          }
+        for ws in holders(id)? {
+          retire_thread(ws,id)?
         }
       }
       if !self.known {
@@ -1907,12 +2037,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
               say(ws, rec2("gone", jval_str("session"), "key", jval_str(key_txt)))
             } else if table == "threads" {
               let id = if key_items.length() > 0 { num_of(Some(key_items[0])) } else { 0.0 }
-              say(ws, rec2("gone", jval_str("thread"), "id", jval_num(id)))
-              match drop_thread(ws, id) {
-                Ok(()) => ()
-                Err(e) => return Err(e)
-              }
+              retire_thread(ws,id)?
             } else {
+              if table == "thread_sessions" && key_items.length() > 0 {
+                let thread = num_of(Some(key_items[0]))
+                if map_has(sset, "threads|[" + js_json::num_text(thread) + "]") { replay(ws,thread)? }
+              }
               let cols = match key_columns(table) {
                 Ok(c) => c
                 Err(e) => return Err(e)
@@ -1953,8 +2083,11 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Ok(w) => w
           Err(e) => return Err(e)
         }
+        for held in holders(thread)? {
+          if !arr_contains_str(wss, held) { retire_thread(held,thread)? }
+        }
         for wi in 0..<wss.length() {
-          match thread_rows(wss[wi], thread) {
+          match thread_rows(wss[wi], thread, false) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
@@ -2069,7 +2202,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
                 for wi in 0..<wss.length() {
                   let ws = wss[wi]
                   say_line(ws, line)
-                  attached(ws, r)
+                  attached(ws, r, false)
                   count_message(ws, table, r)
                 }
               }
@@ -2091,6 +2224,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         match self.set_meta(table, js_json::stringify(jval_num(at))) {
           Ok(()) => ()
           Err(e) => return Err(e)
+        }
+      }
+      if !more && replaying.length() > 0 {
+        match self.state.run("DELETE FROM replaying", []) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
         }
       }
       // Turns & ended turns.
@@ -2205,7 +2344,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Ok(rs) => rs.length() > 0
         Err(e) => return Err(e.message)
       }
-      if already {
+      let again = map_has(resend, ws + "\u{0}" + path)
+      if already && !again {
         continue
       }
       let allowed_roots = match files_said_roots.get(ws + "\u{0}" + path) {
@@ -2215,7 +2355,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       if !self.files.export_attachment_allowed(self.data_dir, path, allowed_roots) {
         continue
       }
-      let hashed_opt = match self.hashed(path) {
+      let hashed_opt = match self.hashed(path, again) {
         Ok(v) => v
         Err(e) => return Err(e)
       }
@@ -2279,7 +2419,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => continue
     }
     if out.line_count > 0 {
-      match self.write(ws, out) {
+      match self.write(ws, out, foreign_paths.get(ws), thread_roots) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -2355,7 +2495,7 @@ fn Exporter::session_ws(
   }
 }
 
-fn Exporter::hashed(self : Exporter, path : String) -> Result[Option[(String, Double)], String] {
+fn Exporter::hashed(self : Exporter, path : String, again : Bool) -> Result[Option[(String, Double)], String] {
   // Reject final-component symlinks/non-regular files (path ancestry & cross-disk uploads symlink
   // are already validated by `export_attachment_allowed` before calling `hashed`).
   match self.files.lstat(path) {
@@ -2368,7 +2508,7 @@ fn Exporter::hashed(self : Exporter, path : String) -> Result[Option[(String, Do
   }
   match self.state.all("SELECT size, mtime, hash FROM files WHERE path = ?", [base_codec::json_str(path)]) {
     Ok(rows) => {
-      if rows.length() > 0 && field_num(rows[0], "size") == size && field_num(rows[0], "mtime") == mtime {
+      if !again && rows.length() > 0 && field_num(rows[0], "size") == size && field_num(rows[0], "mtime") == mtime {
         return Ok(Some((field_text(rows[0], "hash"), size)))
       }
     }
@@ -2411,7 +2551,8 @@ fn Exporter::write_batch(
   }
 }
 
-fn Exporter::write(self : Exporter, ws : String, out : Out) -> Result[Unit, String] {
+fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map[String,Bool]],
+  thread_roots : Map[String,ExportThreadRoots]) -> Result[Unit, String] {
   let head = out.head
   let gen = text_or(jval_get(head, "gen"), "")
   let dir = self.gen_dir(ws, gen)
@@ -2489,7 +2630,7 @@ fn Exporter::write(self : Exporter, ws : String, out : Out) -> Result[Unit, Stri
   }
   next = jval_set(next, "chats", jval_num(chats))
   next = jval_set(next, "messages", jval_num(num_of(jval_get(head, "messages")) + out.messages))
-  match self.fold_gen(dir, next, out.gone) {
+  match self.fold_gen(dir, next, out.gone, ws, foreign, thread_roots) {
     Ok(h) => {
       out.head = h
       match self.save_committed_head_state(ws, h) {
@@ -2574,7 +2715,35 @@ fn Exporter::write_head(self : Exporter, dir : String, head : js_json::JValue) -
   }
 }
 
-fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, everything : Bool) -> Result[js_json::JValue, String] {
+fn Exporter::drop_foreign_files(self : Exporter, folded : Folded, ws : String, paths : Map[String,Bool],
+  thread_roots : Map[String,ExportThreadRoots]) -> Result[Unit,String] {
+  for path in paths.keys() {
+    let param = base_codec::json_str(path)
+    // Use the path index. A missing snapshot for any reference keeps the record.
+    let refs = live_db(folded.db.all(
+      "SELECT DISTINCT r.thread FROM files f JOIN attached a ON a.path=f.path LEFT JOIN rows r ON r.tbl=a.tbl AND r.k=a.k WHERE f.path=?",
+      [param]))?
+    let mut keep = false
+    let mut foreign = false
+    for ref in refs {
+      let thread = match ref.get("thread") { Some(base_codec::Json::Num(n,_)) => n; _ => { keep = true; break } }
+      match thread_roots.get(export_thread_key(ws,thread)) {
+        Some(roots) if roots.complete => {
+          if export_path_under(self.files,path,roots.local) { keep = true; break }
+          if export_path_under(self.files,path,roots.foreign) { foreign = true }
+        }
+        _ => { keep = true; break }
+      }
+    }
+    if keep || !foreign { continue }
+    let _ = live_db(folded.db.run("DELETE FROM files WHERE path=?",[param]))?
+    let _ = live_db(self.state.run("DELETE FROM sent WHERE ws=? AND path=?",[base_codec::json_str(ws),param]))?
+  }
+  Ok(())
+}
+
+fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, everything : Bool, ws : String,
+  foreign : Option[Map[String,Bool]], thread_roots : Map[String,ExportThreadRoots]) -> Result[js_json::JValue, String] {
   let log = self.files.join([dir, "log"])
   let mut h = head
   while self.fold {
@@ -2645,6 +2814,7 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
         }
       })
       if whole {
+        if let Some(paths) = foreign { self.drop_foreign_files(folded,ws,paths,thread_roots)? }
         match folded.records(fn(line : String) -> Result[Unit, String] { runs.push(line) }) {
           Ok(()) => ()
           Err(e) => return Err(e)

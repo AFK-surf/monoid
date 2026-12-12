@@ -80,6 +80,10 @@ pub fn main(w : World) -> Int {
     kept_copies(w,args[2])
     return 0
   }
+  if args.length() == 3 && (args[1] == "copies-close-slow-s3" || args[1] == "copies-close-slow-peer") {
+    close_parallel(w,args[2],args[1] == "copies-close-slow-s3")
+    return 0
+  }
   if args.length() == 3 && args[1] == "copies-live" {
     match copies_live_all(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }

@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { Cloud } from "../src/cloud/state.ts";
-import { LAN_ONLY, NotLan } from "../src/mesh/bus.ts";
+import { CHECK_BYTES, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, withBytes } from "../src/mesh/bus.ts";
 import { isLanAddress, onLan } from "../src/mesh/lan.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, PeerGone, peerCall, servePeer } from "../src/mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, PeerGone, mayHaveRun, peerCall, servePeer } from "../src/mesh/peer.ts";
 import type { Connection, Endpoint } from "../src/mesh/native.ts";
 import { given } from "./hub-fakes.ts";
 import { memoryMesh } from "./memory-mesh.ts";
@@ -95,6 +95,83 @@ test("a request that may go only on the local network is not sent through a rela
     assert.deepEqual(await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }), "sent on the local network"), { ok: true });
     assert.deepEqual(heard, ["replica.hello", "replica.put"], "on the local network it goes, on the same connection");
   } finally {
+    await Promise.all([source.close(), target.close()]);
+  }
+});
+
+test("a final LAN copy neither dials after a recent hello nor waits for another dial", async t => {
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN], relayUrls: [], discovery: false });
+  const [source, target] = await Promise.all([bind(), bind()]);
+  const path = goingBy(source, () => [{ selected: true, ip: "192.168.1.20:7000" }]);
+  const call = peerCall(path, cloudOf(source.id(), [target.id()]), id => ({ id }));
+  const heard: string[] = [];
+  const remote: any = { handle: async (_ws: string, _peer: string, request: any) => { heard.push(request.method); return {}; } };
+  const serve = async () => {
+    const conn = (await target.accept())!;
+    void servePeer(conn, cloudOf(target.id(), [source.id()]), remote).catch(() => {});
+    return conn;
+  };
+  const dial = t.mock.method(source, "connect");
+  const final = () => call(target.id(), "ws", { method: "replica.held", [LAN_ONLY]: true, [REUSE_ONLY]: true });
+  try {
+    const hello = call(target.id(), "ws", { method: "replica.hello" });
+    const conn = await serve();
+    await hello;
+    conn.close(0, "gone");
+    await assert.rejects(given(final(), "no open connection"), NoLink);
+    assert.equal(dial.mock.callCount(), 1);
+    assert.deepEqual(heard, ["replica.hello"]);
+
+    const normal = call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true, [CHECK_BYTES]: () => {} });
+    await assert.rejects(given(final(), "no wait for the dial"), NoLink);
+    await serve();
+    await normal;
+    await final();
+    assert.deepEqual(heard, ["replica.hello", "replica.put", "replica.held"]);
+    assert.equal(dial.mock.callCount(), 2);
+  } finally {
+    call.close?.();
+    await Promise.all([source.close(), target.close()]);
+  }
+});
+
+for (const alpn of [PEER_ALPN, PEER_BYTES_ALPN]) test(`a queued LAN request can expire before its first byte (${alpn})`, async () => {
+  const mesh = memoryMesh({ streams: 1 });
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [alpn], relayUrls: [], discovery: false });
+  const [source, target] = await Promise.all([bind(), bind()]);
+  const path = goingBy(source, () => [{ selected: true, ip: "192.168.1.20:7000" }]);
+  const call = peerCall(path, cloudOf(source.id(), [target.id()]), id => ({ id }));
+  const ask = (request: object) => call(target.id(), "ws", { method: "replica.held", [LAN_ONLY]: true, ...request });
+  try {
+    const first = ask({});
+    const conn = (await target.accept())!;
+    const busy = (await conn.acceptBi())!;
+    assert.ok(await busy.read());
+    const stopped = new Error("stopped");
+    let checks = 0;
+    const request = { [REUSE_ONLY]: true, [CHECK_BYTES]: () => { checks++; throw stopped; } };
+    const queued = ask(alpn === PEER_ALPN ? request : withBytes(request, (async function* () { yield Buffer.from("body"); })()))
+      .catch(e => e);
+    assert.equal(checks, 0);
+    await busy.write(Buffer.from('{"result":1}\n'));
+    await busy.finish();
+    assert.equal(await first, 1);
+    assert.equal(await given(queued, "local rejection"), stopped);
+    assert.equal(checks, 1);
+    assert.equal(mayHaveRun(stopped), false);
+    const cancelled = (await conn.acceptBi())!;
+    await assert.rejects(cancelled.read(), /stream reset/);
+    await cancelled.reset(0);
+    // The same connection and its only stream slot still work.
+    const next = ask({});
+    const free = (await given(conn.acceptBi(), "stream slot released"))!;
+    assert.ok(await free.read());
+    await free.write(Buffer.from('{"result":2}\n'));
+    await free.finish();
+    assert.equal(await next, 2);
+  } finally {
+    call.close?.();
     await Promise.all([source.close(), target.close()]);
   }
 });

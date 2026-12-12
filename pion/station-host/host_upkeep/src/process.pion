@@ -1,16 +1,21 @@
 import "host_runtime"
 
 extern "C" fn upkeep_command_stdin(packed : Ptr, len : Int, argc : Int, stdin_path : Ptr, cancel : Int, timeout : Int, size : Ptr) -> Ptr
+extern "C" fn upkeep_git_query(packed : Ptr, len : Int, argc : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
 
-fn command_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, timeout : Int) -> Result[String,String] {
-  if stdin_path.contains("\x00") { return Err("invalid stdin path") }
+fn pack_command(args : Array[String]) -> Result[String, String] {
   let sb = StringBuilder()
   for arg in args {
     if arg.contains("\x00") { return Err("invalid process argument") }
     sb.write_string(arg)
     sb.write_char(0.unsafe_to_char())
   }
-  let buf = sb.to_string()
+  Ok(sb.to_string())
+}
+
+fn command_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, timeout : Int) -> Result[String,String] {
+  if stdin_path.contains("\x00") { return Err("invalid stdin path") }
+  let buf = pack_command(args)?
   let size = ptr_alloc(4L)
   let p = upkeep_command_stdin(buf.as_cstr(),buf.to_bytes().length(),args.length(),stdin_path.as_cstr(),fd,timeout,size)
   let n = ptr_read_i32(size,0L)
@@ -27,6 +32,22 @@ fn command_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, ti
 
 fn command_with_fd(args : Array[String], fd : Int, timeout : Int) -> Result[String,String] {
   command_with_stdin_fd(args, "", fd, timeout)
+}
+
+// The Git probe keeps its output together with the exit code, including diagnostics.
+fn git_query(args : Array[String], timeout : Int) -> Option[(Int, String)] {
+  let buf = match pack_command(args) { Ok(packed) => packed; Err(_) => return None }
+  let size = ptr_alloc(4L)
+  let exit_code = ptr_alloc(4L)
+  let p = upkeep_git_query(buf.as_cstr(), buf.to_bytes().length(), args.length(), timeout, size, exit_code)
+  let n = ptr_read_i32(size, 0L)
+  let code = ptr_read_i32(exit_code, 0L)
+  ptr_free(size)
+  ptr_free(exit_code)
+  if ptr_is_null(p) { return None }
+  let text = bytes_from_ptr(p, n).to_string()
+  ptr_free(p)
+  Some((code, text))
 }
 
 pub fn command(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {

@@ -807,6 +807,10 @@ class Loopback {
       return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "POST" && p === "/copies/compact") {
+      if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
+      return this.#json(res, 202, { accepted: true }, headers);
+    }
     // the workspace's scheduling policy and what it would decide (pion/station-host scheduling_door.pion), read-only
     if (method === "GET" && p === "/scheduling/policy") {
       return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
@@ -1308,6 +1312,9 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
+    const compact = await core.call(11, "copies.compact", { station: STATION_ID });
+    assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
+    await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });

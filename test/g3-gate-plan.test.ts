@@ -453,14 +453,26 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     rmSync(rootPkgHome, { recursive: true, force: true });
   }
 
-  // Station scope positive/negative proof as well (all 9 station-main revs, including mime).
-  const stationLock = readFileSync(join(root, "pion/station-main/pion.lock"), "utf8");
-  const stationPairs: [string, string][] = [];
-  for (const block of stationLock.split("[[package]]").slice(1)) {
-    const rev = /^rev = "([0-9a-f]{40})"$/m.exec(block)?.[1];
-    const subdir = /^subdir = "([^"]*)"$/m.exec(block)?.[1] ?? "";
-    if (rev) stationPairs.push([rev, subdir]);
+  // The reader, station and test harness share one cache. Omit exactly one manifest across all their locks.
+  const lockGlobs = ["station", "station-main", "station-test-harness"].flatMap(dir => [
+    `pion/${dir}/pion.lock`, `pion/${dir}/**/pion.lock`,
+  ]);
+  const locks = spawnSync("git", ["ls-files", "-z", "--", ...lockGlobs], {
+    cwd: root, env: cleanGitEnv(), encoding: "utf8",
+  });
+  assert.equal(locks.status, 0, locks.stderr);
+  const manifests = new Map<string, [string, string]>();
+  for (const file of locks.stdout.split("\0").filter(Boolean)) {
+    const lock = readFileSync(join(root, file), "utf8").replaceAll("\r", "");
+    for (const block of lock.split("[[package]]").slice(1)) {
+      const rev = /^rev = "([0-9a-f]{40})"$/m.exec(block)?.[1];
+      if (!rev) continue;
+      const subdir = (/^subdir = "([^"]*)"$/m.exec(block)?.[1] ?? "").replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+      manifests.set(rev + "\t" + subdir, [rev, subdir]);
+    }
   }
+  const stationPairs = [...manifests.values()];
+  assert.ok(stationPairs.length > 0, "station cache has pinned manifests");
   const fakeStationHome = mkdtempSync(join(tmpdir(), "pion-cas-station-git-"));
   try {
     const gitRoot = join(fakeStationHome, ".cache/pion/git");

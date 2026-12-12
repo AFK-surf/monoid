@@ -17,6 +17,8 @@ export class NotLan extends NoLink {}
 /// Set on a request that may go only direct on the local network (a backup's, replica/copies.ts): the transport asks
 /// its connection's chosen path as its stream opens, and sends nothing (`NotLan`) where that is not one.
 export const LAN_ONLY = Symbol("lan-only");
+/// A final backup may use an open connection, but never start or wait for a dial.
+export const REUSE_ONLY = Symbol("reuse-only");
 
 /// Bytes that follow a request's or an answer's head on its stream (`stillfail/station/2`, mesh/peer.ts): a file as it
 /// is read, at the pace the other end takes it. A request or an answer carries them under this symbol, so they go

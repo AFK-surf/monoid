@@ -164,3 +164,49 @@ test "an ask whose connection names no path chosen by its wait's end fails as a 
     _ => panic("no answer")
   }
 }
+
+test "an ask's meter for shutdown uses a ready connection and rejects expired, stopped and non-LAN continuations" {
+  let h = pp_make("shutdown-meter")
+  let p = h.plane
+  let stop = AtomicInt::new(-1)
+  let meter = AskMeter::new(lan_only=true).during_close(1100000L,stop,-1)
+  let queue = ReplyQueue::new(1)
+  let ask = fn(token : Int64, now : Int64) -> Unit {
+    p.ask(Some("w1"), PP_PEER, pp_req("replica.held"), None, None,
+      Reply::{ queue:queue, token:token, wake:0L }, now, PP_SECS, meter=Some(meter))
+  }
+  ask(1L, 1000L)
+  debug_assert(queue.try_recv() is Ok(Some(_)) && p.net.pool.dialing.length() == 0, "an offline keeper is refused without a dial")
+
+  zz_ask(p, ReplyQueue::new(1), 2L, 1010L)
+  meter_done(p,pp_active_call_for_token(p,2L),"{\"id\":21}","",1020L,PP_SECS)
+  meter_done(p,pp_active_call_for_token(p,2L),"{\"id\":31}","",1030L,PP_SECS)
+  debug_assert(meter_call_of(p,PP_PEER,Step::Write) != 0L, "an ordinary ask writes as before")
+  let conn = p.net.pool.conns[pool_key("w1",PP_PEER,false)]
+  conn.check_call_id = 999L
+  ask(3L,1040L)
+  debug_assert(queue.try_recv() is Ok(Some(_)) && conn.pending_probe.length() == 0 && p.net.bus.slot_waiting.length() == 0, "a busy connection is refused immediately")
+  conn.check_call_id = 0L
+
+  ask(4L,1050L)
+  meter_done(p,pp_active_call_for_token(p,4L),"{\"id\":32}","",1060L,PP_SECS)
+  let direct = "{\"paths\":[{\"selected\":true,\"ip\":\"192.168.1.2:7000\"}]}"
+  let relay = "{\"paths\":[{\"selected\":true,\"relay\":\"https://r.example/\"}]}"
+  meter_done(p,pp_active_call_for_token(p,4L),relay,"",1061L,PP_SECS)
+  debug_assert(queue.try_recv() is Ok(Some(_)) && pp_active_call_for_token(p,4L) == 0L && meter.sent() == 0L, "the relay path neither writes nor waits to turn direct")
+
+  ask(5L,1062L)
+  meter_done(p,pp_active_call_for_token(p,5L),"{\"id\":33}","",1063L,PP_SECS)
+  meter_done(p,pp_active_call_for_token(p,5L),direct,"",1100L,PP_SECS)
+  debug_assert(queue.try_recv() is Ok(Some(_)) && pp_active_call_for_token(p,5L) == 0L && meter.sent() == 0L, "a late LAN answer cannot start a write")
+  ask(6L,1100L)
+  debug_assert(queue.try_recv() is Ok(Some(_)) && pp_active_call_for_token(p,6L) == 0L, "an expired ask never opens a stream")
+
+  let force = AskMeter::new(lan_only=true).during_close(1200000L,stop,-1)
+  p.ask(Some("w1"),PP_PEER,pp_req("replica.held"),None,None,Reply::{queue:queue,token:7L,wake:0L},
+    1101L,PP_SECS,meter=Some(force))
+  let late = pp_active_call_for_token(p,7L)
+  stop.store(1)
+  meter_done(p,late,"{\"id\":34}","",1102L,PP_SECS)
+  debug_assert(queue.try_recv() is Ok(Some(_)) && pp_active_call_for_token(p,7L) == 0L && force.sent() == 0L, "a forced stop releases a late open without sending")
+}

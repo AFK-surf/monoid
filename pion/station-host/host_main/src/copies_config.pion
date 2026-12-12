@@ -25,6 +25,7 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
     if !r.add(w, fd, true, net::EV_READ) { return Err("cannot watch backup settings") }
     let mut previous = backup_config(w, data)
     // Read the current settings again once the watch is in place.
+    host_upkeep::refresh_delete_routes(w, data)
     copies.config_changed()
     while !host_runtime::cancelled(stop) {
       let mut watch_failed = false
@@ -44,6 +45,7 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
             let next = backup_config(w, data)
             if !base_codec::json_eq(previous, next) {
               previous = next
+              host_upkeep::refresh_delete_routes(w, data)
               copies.config_changed()
             }
           }

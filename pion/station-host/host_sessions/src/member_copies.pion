@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "http"
+import "station_ops"
 
 // The copies of this station's chats as a member's settings ask them (station/src/api/routes/copies.ts): their history
 // (any member), the backup settings changed and an S3 target tried (the workspace's owners and admins). Answered on the
@@ -95,6 +96,22 @@ fn copies_said(status : Int, text : String) -> host_http::Reply {
   said(status, text)
 }
 
+fn copies_refused(reason : host_upkeep::BackupRefusal) -> host_http::Reply {
+  match reason {
+    Invalid(why) => copies_said(400,why)
+    Conflict(why) => copies_said(409,why)
+    ArchiveHeld(why,n) => copies_archive_held(why,n)
+    CleanupPending(why,p,token) => {
+      let code = station_ops::notice_code("station.refused.copies.cleanupPending",args=[
+        ("deletes",base_codec::json_int(p.deletes)),("legacy",base_codec::json_int(p.legacy)),("compaction",base_codec::json_int(p.compaction)),
+      ])
+      reply(409,base_codec::json_stringify(base_codec::json_obj([
+        ("error",base_codec::json_str(why)),("errorCode",code),("forceToken",base_codec::json_str(token)),
+      ])))
+    }
+  }
+}
+
 // Backup settings in config.json are station-wide (all workspaces), so only the home workspace's owners/admins may mutate or test them.
 fn manages_backup(viewer : host_mesh::Viewer) -> Bool { viewer.home && viewer.manages() }
 
@@ -116,11 +133,12 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
             if self.box.send(Request::PublishOverview) { wake() }
             reply(200,base_codec::json_stringify(v))
           }
-          Err((409,why,held)) => copies_archive_held(why,held)
-          Err((status,why,_)) => copies_said(status,why)
+          Err(reason) => copies_refused(reason)
         }
       }
     }
+    ("POST","/copies/compact") => compact_reply(viewer.manages(), ws, self.ask.body,
+      fn(space : String) -> Result[Unit, (Int, String)] { host_upkeep::request_compaction(self.data, space) })
     ("POST","/copies/s3/test") => {
       if !manages_backup(viewer) { coded(403,"only the workspace's owners and admins test backup targets","station.refused.copies.testManagersOnly") }
       else {
@@ -176,4 +194,12 @@ fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   let (here,_) = here_of(plane)
   let from_name = if from_station != "" { host_upkeep::peer_name_in(w,self.data,ws,from_station) } else { host_upkeep::s3_target_name(w,self.data,from_s3) }
   self.copies.restore_bring(w,self.data,plane,here,ws,origin,g,from,from_name,fn() -> Bool { self.copies.restarts.send(true) })
+}
+
+fn compact_reply(manage : Bool, workspace : String, raw : String,
+  submit : (String) -> Result[Unit, (Int, String)]) -> host_http::Reply {
+  match host_upkeep::compact_request(manage, workspace, raw, submit) {
+    Ok(_) => reply(202, "{\"accepted\":true}")
+    Err((status, message)) => said(status, message)
+  }
 }
