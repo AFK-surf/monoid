@@ -205,6 +205,25 @@ function hardened(answer: Response, formTo: string | null, packed: boolean): Res
   return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers, encodeBody: packed ? "manual" : "automatic" });
 }
 
+/**
+ * The operator's console's answer (stillfail-admin: src/admin-web.ts, wrangler.admin.jsonc), from its files (`assets`,
+ * the console's routes falling back to its page): a hashed file kept for good (`built`), the page never (`unkept`),
+ * both as hardened as the app's. A file of /assets/ that is not there (one of a build since replaced, asked by a page
+ * still open) is a 404 kept nowhere, never the page: kept for good under that name, it would stand in for the file
+ * again once a rollback brings the build back.
+ */
+export async function serveAdmin(request: Request, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
+  const url = new URL(request.url);
+  const file = await assets(request);
+  if (url.pathname.startsWith("/assets/") && /^text\/html/i.test(file.headers.get("content-type") ?? "")) {
+    void file.body?.cancel();
+    return hardened(new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
+  }
+  const answer = hardened(unkept(file), null, false);
+  built(url, answer);
+  return answer;
+}
+
 export default {
   fetch(request: Request, env: WebEnv): Response | Promise<Response> {
     return serveWeb(request, env, (r) => env.ASSETS.fetch(r));

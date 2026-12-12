@@ -87,6 +87,7 @@ fn ClientCore::station_get_k(
   dial : Bool = false,
   if_none_match : Option[String] = None,
   on_etag : Option[(Option[String]) -> Unit] = None,
+  on_raw : Option[(String) -> Unit] = None,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -137,7 +138,10 @@ fn ClientCore::station_get_k(
             }
             let raw = bytes_to_str(reply.body)
             match base_codec::json_parse(raw) {
-              base_codec::JsonParseResult::Ok(body) => k(StationGot::Answered(reply.status, body))
+              base_codec::JsonParseResult::Ok(body) => {
+                match on_raw { Some(take) => take(raw); None => () }
+                k(StationGot::Answered(reply.status, body))
+              }
               base_codec::JsonParseResult::Err(_) =>
               if reply.status >= 200 && reply.status < 300 && require_json {
                 k(StationGot::NotAnswered("bad_response"))
@@ -166,9 +170,16 @@ fn ClientCore::station_get_k(
       fk(effect::Exit::Succeeded(()))
     }
     if bounded {
-      let on_wire_bytes = fn(n : Int) -> Unit { self.status_receive(waiting, n.to_int64()) }
+      let cap = ReadCap::json()
+      let on_wire_bytes = fn(n : Int) -> Unit {
+        cap.wire(n)
+        self.status_receive(waiting, n.to_int64())
+      }
       let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
-      read_json_reply_k(streams, "GET", path, headers, Bytes::new(0), answer, may)
+      match on_request {
+        Some(started) => started(read_json_cancelable_k(self.rt, label + ":http", streams, "GET", path, headers, Bytes::new(0), answer, may, cap=cap))
+        None => read_json_reply_k(streams, "GET", path, headers, Bytes::new(0), answer, may, cap=cap)
+      }
     } else {
       match on_request {
         Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))
@@ -568,6 +579,8 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.transcript_live_told(st, data)
   } else if name == "live-rates-opened" {
     self.push_station_rates(st)
+    // (a stream opened, a seamless handover too: what open chats miss asked again on it)
+    self.chat_gaps_stream_opened(st)
   } else if name == "host" {
     // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
     self.host_told(st, data)

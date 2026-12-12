@@ -1387,11 +1387,9 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
       state: p.state,
       what: p.what,
       why: p.why,
-      cloud_mirrored: p.cloud_mirrored,
-      tries: p.tries,
       shown_as: p.shown_as,
     }
-    rows.push(views::pending_row_json(row, [], "", self.lang))
+    rows.push(views::pending_row_json(row, self.lang))
   }
   let out : Array[(String, base_codec::Json)] = [
     ("sub", base_codec::json_str(sub)),

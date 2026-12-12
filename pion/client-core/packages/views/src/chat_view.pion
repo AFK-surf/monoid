@@ -547,7 +547,7 @@ pub fn md_for_origin(tree : base_codec::Json, origin : String) -> base_codec::Js
 
 /// `md_of`, and whether the tree is of an older reading, taken till its own is read anew in the background
 /// (`markdown.ts` `isProvisionalMarkdown`).
-fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Bool) {
+pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Bool) {
   // (read once this run while kept in memory, `markdown.ts` `kept`: no key, no row read or touched, nothing parsed)
   let trees = md_store.trees()
   match trees.get(text) {

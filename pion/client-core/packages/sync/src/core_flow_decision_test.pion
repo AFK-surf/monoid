@@ -120,7 +120,7 @@ test "core-flows: a need followed by a new message remains marked at its post" {
 
 fn flow_decision_overlays(core : ClientCore, station : String) -> Int {
   let mut n = 0
-  for ov in core.local_outbox.queued_overlays {
+  for ov in core.local_outbox.queued_overlays.values() {
     if ov.station == station && ov.op_kind == "decision.dismiss" { n += 1 }
   }
   n

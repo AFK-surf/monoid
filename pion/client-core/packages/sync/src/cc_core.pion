@@ -283,7 +283,6 @@ pub struct ClientCore {
   mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_session_invalidated : Option[(String) -> Unit]
   mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
-  pub lock_pending : views::LockPendingQueue
   lock_writes : LockWrites
   pub auth_store : views::AccountStore
   pub account_sessions : Map[String, String]
@@ -700,7 +699,6 @@ pub fn ClientCore::new(
     on_accounts_persisted: None,
     on_session_invalidated: None,
     cloud_op_exec: None,
-    lock_pending: views::LockPendingQueue::new(),
     lock_writes: LockWrites::new(),
     auth_store: views::AccountStore::new(),
     account_sessions: Map::new(),
@@ -1038,19 +1036,15 @@ fn ClientCore::resolve_composer_alias(self : ClientCore, st : String, sess : Str
     }
     return None
   }
-  for i in 0..<self.local_outbox.queued_pending.length() {
-    let op = self.local_outbox.queued_pending[i]
-    let op_canon = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
-    let op_st = if op_canon.length() > 0 { op_canon } else { op.station }
-    if op_st == eff_st || op.station == st {
-      match op.made {
-        Some((ms, _)) => if ms == sess && op.client_key.starts_with("new:") {
-          return Some((op.client_key, sess))
-        }
-        None => ()
-      }
-    }
+  // The qualified name and its bare spelling are the only possible
+  // aliases. Resolve the latter against membership *now*, as before.
+  let made = self.local_outbox.made_sessions
+  let bare = bare_station_id(eff_st)
+  let mut first = made.first(outbox_pair(eff_st, sess))
+  if bare != eff_st && (bare == st || self.membership.canonicalize(bare, fallback_ws=self.workspace) == eff_st) {
+    first = earlier_outbox_slot(first, made.first(outbox_pair(bare, sess)))
   }
+  if first is Some(slot) { return Some((slot.value.client_key, sess)) }
   let chat_rec = match store::get_chat_by_key(self.db, eff_st, 0, sess) {
     sql::SqlResult::Ok(Some(r)) => Some(r)
     _ => match store::get_chat_by_key(self.db, eff_st, 1, sess) {

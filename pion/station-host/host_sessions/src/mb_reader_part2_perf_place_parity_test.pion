@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_core"
 import "builders_legacy"
 import "builders_replica"
+import "builders_requested"
 import "host_native"
 import "host_runtime"
 import "nodepath"
@@ -193,10 +194,20 @@ test "mb-reader-shared-rows-perf: D68 edge cases, Unicode White_Space/BOM, >64 s
   }
   debug_assert(known == 1, "thread_state.said_other_known became 1 after member_reads auto-heal")
 
-  // EXPLAIN QUERY PLAN: LATEST_LETTER_TASK_AT_SQL + all 5 shared_sql constants on BOTH standard & legacy-edits stores
-  let letter_plan = mb_v_join_plan(mb_v_plan_rows(db, "SELECT " + readops_core::LATEST_LETTER_TASK_AT_SQL + " FROM threads t WHERE id = 1", []))
-  debug_assert(letter_plan.contains("sqlite_autoindex_letter_deliveries_1") && letter_plan.contains("sqlite_autoindex_letters_1") && !letter_plan.contains("TEMP B-TREE"), "latest_letter_task_at_sql seeks by PK: " + letter_plan)
+  // Both the inclusive first page and each exclusive continuation seek by thread and n.
+  let check_seek = fn(legacy : Bool) -> Unit {
+    let args = [base_codec::json_int(1), base_codec::json_int(10), base_codec::json_int(builders_requested::SAID_BATCH)]
+    let index = if legacy { "sqlite_autoindex_entries_1" } else { "entries_said" }
+    for started in [false, true] {
+      let sql = builders_requested::sidebar_page_sql(legacy, started)
+      let plan = mb_v_join_plan(mb_v_plan_rows(db, sql, args))
+      let indexed = plan.contains("SEARCH entries USING INDEX " + index + " (thread=? AND n<?)")
+      debug_assert(indexed && !plan.contains("SCAN entries") && !plan.contains("TEMP B-TREE"), "sidebar seeks by thread and n: " + plan)
+    }
+  }
+  check_seek(false)
   let d68_queries : Array[(String, String, Array[base_codec::Json])] = [
+    ("listed_last_said_at_sql", readops_core::LISTED_LAST_SAID_AT_SQL, [base_codec::json_int(1), base_codec::json_int(2)]),
     ("listed_last_said_all_sql", readops_core::LISTED_LAST_SAID_ALL_SQL, []),
     ("listed_last_said_of_sql", readops_core::LISTED_LAST_SAID_OF_SQL, [base_codec::json_str("[1,2]")]),
     ("listed_first_text_all_sql", readops_core::LISTED_FIRST_TEXT_ALL_SQL, []),
@@ -231,6 +242,8 @@ test "mb-reader-shared-rows-perf: D68 edge cases, Unicode White_Space/BOM, >64 s
   mb2_exec(db, "UPDATE legacy_edit_meta SET scanned=0 WHERE id=1;")
   let leg_unprep = mb_c_read_ok(db, dir, "chats", base_codec::json_obj([("viewer", viewer), ("archived", base_codec::json_bool(false))]), "en")
   debug_assert(leg_unprep.contains("wait-job"), "legacy-edits scanned=0 fallback read ok")
+  mb2_exec(db, "DROP INDEX entries_said")
+  check_seek(true)
   db.close()
 
   // Medium-scale regression: 500 archived + 100 live chats in Db::tx

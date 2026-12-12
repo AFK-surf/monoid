@@ -7,7 +7,11 @@
   service's way back to the vault, a console's request to add a machine's station, a station's web service on a page;
   `src/admin/` the operator's console), in Preact.
 - No page makes a request of a station or the cloud: it names what it wants done (`src/core/operations.ts`, made
-  from the core's `ops.ts`, not edited) and draws the topics the core keeps current.
+  from the core's `ops.ts`, not edited) and draws the topics the core keeps current. The operator's console
+  (`src/admin/`) is the one exception: it loads no core worker (no SQLite, iroh or whole catalog: `admin-build.ts`
+  puts stand-ins in their place) and calls its origin's `/v1/admin/*` and `/v1/events` itself, keeping the core's
+  accounts store, operation paths and views (`client/core-ts/src/views/admin.ts`), so a change to those is made there
+  and held by `test/admin-runtime.test.ts`.
 - `ui/` (`@stillfail/ui`) is the design system and stands alone: nothing of `src/` (its core, station, cloud,
   preferences); the app gives it what it needs through its setters. `ui/src/palette.ts` is the web's colours and
   `ui/src/tokens.ts` its type scale, lines and corners, the app's (`pion/ui`'s `sf` palette and tokens) kept the same by

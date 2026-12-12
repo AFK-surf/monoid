@@ -130,7 +130,7 @@ export class Directory extends DurableObject<Env> {
       lockRequestCount: (workspace, sub, role) => this.#locks.lockRequestCount(workspace, sub, role),
       lockTurnedOff: (workspace, genesis, after) => this.#locks.lockTurnedOff(workspace, genesis, after),
       lockAfter: (workspace, after) => this.#locks.lockAfter(workspace, after),
-      appendLockInternal: (workspace, raw, fork) => this.#locks.appendLockInternal(workspace, raw, fork),
+      appendLockInternal: (workspace, raw) => this.#locks.appendLockInternal(workspace, raw),
       stationSeesSub: (station, sub, workspace) => this.#locks.stationSeesSub(station, sub, workspace),
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
@@ -389,10 +389,8 @@ export class Directory extends DurableObject<Env> {
     sub: string,
     workspace: string,
     entries: unknown,
-    keep = false,
-    cas = false,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
-    return this.#locks.appendLock(sub, workspace, entries, keep, cas);
+    return this.#locks.appendLock(sub, workspace, entries);
   }
 
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {

@@ -1,0 +1,179 @@
+// F2a catching priority for an opened chat (`client/core-ts/src/station/sync.ts` `prioritizeOpenedThread`,
+// `f2a-catching-priority.test.ts`): its summary and bounded `after=` continuation pages on the station's sync lane,
+// once per `catching.epoch`; split from `cc_chat_open_sync.pion`, which decides when to ask.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+
+/// F2a: when opening a cached thread while `st` is catching up, schedule a focused `GET /threads/<th>` summary refresh
+/// + bounded `after=` continuation on `sy.lane` once per `catching.epoch` (`f2a-catching-priority.test.ts` `[1]`).
+fn ClientCore::maybe_prioritize_catching_thread(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  slot : ChatOpenSlot,
+  catch_up_entries : Bool,
+) -> Unit {
+  let link = match self.history.links.get(st) {
+    Some(l) => l
+    None => return
+  }
+  let c = match link.catching {
+    Some(catching) => catching
+    None => return
+  }
+  if slot.f2a_boosted_epoch == c.epoch || c.boosted.get(th) == Some(true) {
+    return
+  }
+  let sy = match self.station_sync(st) {
+    Some(s) => s
+    None => return
+  }
+  slot.f2a_boosted_epoch = c.epoch
+  c.boosted.set(th, true)
+  let my_slot_id = slot.slot_id
+  let acct = self.account_epoch
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
+  let slot_alive = fn() -> Bool {
+    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(cur) => cur.slot_id == my_slot_id
+      None => false
+    }
+  }
+  let lane_key = st + ":f2a:" + th.to_string()
+  let _ = self.rt.fork_quiet_named(lane_key, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.lane.run_k(lane_key, effect::priority_focused(), fn(_preempt : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !slot_alive() {
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
+      let sent = self.station_get_k(st, "/threads/" + th.to_string(), "f2a-thread", fn(got : StationGot) -> Unit {
+        if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !slot_alive() {
+          tk(effect::Exit::Succeeded(()))
+          return
+        }
+        match got {
+          StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
+            let _ = self.put_station_thread_summary(st, th, body)
+            if catch_up_entries {
+              self.run_f2a_continuation_k(st, th, acct, my_slot_id, ws, gen, 0, fn() -> Unit {
+                if self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && slot_alive() {
+                  self.refresh_open_chat_subs(st, th)
+                }
+                tk(effect::Exit::Succeeded(()))
+              })
+              return
+            }
+            self.refresh_open_chat_subs(st, th)
+            tk(effect::Exit::Succeeded(()))
+          }
+          _ => tk(effect::Exit::Succeeded(()))
+        }
+      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) }, may=slot_alive, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit {
+        self.f2a_read_held(st, th, my_slot_id, h)
+      }))
+      if !sent {
+        tk(effect::Exit::Succeeded(()))
+      }
+    }, fn(_ex : effect::Exit[Unit]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn ClientCore::run_f2a_continuation_k(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  acct : Int64,
+  slot_id : Int64,
+  ws : String,
+  gen : Int,
+  pages_done : Int,
+  done : () -> Unit,
+  previous : Int = 0,
+) -> Unit {
+  let cur_slot = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) if s.slot_id == slot_id => s
+    _ => {
+      done()
+      return
+    }
+  }
+  if pages_done >= 20 || self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+    done()
+    return
+  }
+  let held_max = match self.entry_max(st, th) { Some(n) => n; None => { done(); return } }
+  let target_last = match store::history_thread_last_read(self.db, st, th) { Some(n) => n; None => { done(); return } }
+  if held_max <= previous || held_max >= target_last {
+    self.history_caught_up(st, th, false)
+    done()
+    return
+  }
+  // Avoid duplicating an identical `after=` read already in flight from `schedule_chat_open_after`.
+  match cur_slot.after_in_flight {
+    Some((a_seq, _)) if a_seq == held_max => {
+      done()
+      return
+    }
+    _ => ()
+  }
+  let walk = self.entry_walk(st)
+  let current = fn() -> Bool {
+    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(s) => s.slot_id == slot_id && self.entry_current(st, walk) && self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
+      None => false
+    }
+  }
+  let path = entries_path(th, TRead::After(held_max))
+  let sent = self.station_get_k(st, path, "f2a-entries", fn(got : StationGot) -> Unit {
+    if !current() { done(); return }
+    match got {
+      StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
+        let came = present::hw_arr(body, "entries").length()
+        let ok = match self.station_events(st) {
+          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
+            sql::SqlResult::Ok(_) => true
+            sql::SqlResult::Err(_) => false
+          }
+          None => false
+        }
+        if ok && came > 0 {
+          self.page_thread_changed(st, th)
+          match base_codec::json_get(body, "last") {
+            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            _ => ()
+          }
+          match self.chat_pages.get(chat_page_key(st, th)) {
+            Some(p) => if p.last.is_none() { p.entries = None }
+            None => ()
+          }
+        }
+        if ok {
+          self.run_f2a_continuation_k(st, th, acct, slot_id, ws, gen, pages_done + 1, done, previous=held_max)
+          return
+        }
+        self.history_caught_up(st, th, false)
+        done()
+      }
+      _ => done()
+    }
+  }, on_drop=done, may=current, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit { self.f2a_read_held(st, th, slot_id, h) }))
+  if !sent {
+    done()
+  }
+}
+
+/// An F2a read on its way held by its chat's slot (`f2a_cancel`), so the chat's last subscription gone lets go of it at
+/// once (its lane's turn ended then); a slot gone or another's: let go of now.
+fn ClientCore::f2a_read_held(self : ClientCore, st : String, th : Int, slot_id : Int64, h : RequestHandle) -> Unit {
+  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) if s.slot_id == slot_id && !h.is_over() => s.f2a_cancel = Some(fn() -> Unit { h.cancel() })
+    _ => h.cancel()
+  }
+}

@@ -40,13 +40,13 @@ let NDJSON : String = "application/x-ndjson"
 
 /// One read of a station's history: a page of a thread's entries, or a session's detail.
 pub enum HistoryRead {
-  Entries(Int, String)
+  Entries(Int, TRead)
   Detail(String, String)
 }
 
 pub fn HistoryRead::path(self : HistoryRead) -> String {
   match self {
-    HistoryRead::Entries(_, p) => p
+    HistoryRead::Entries(id, read) => entries_path(id, read)
     HistoryRead::Detail(_, p) => p
   }
 }
@@ -55,7 +55,9 @@ pub fn HistoryRead::path(self : HistoryRead) -> String {
 /// of its first threads is known, `behind` those until each one's latest is here.
 pub struct HistoryCatching {
   epoch : Int
-  mut tallied : Bool
+  tallied : Bool
+  mut tallying : Bool
+  caught : Map[Int, Bool]
   behind : Map[Int, Bool]
   boosted : Map[Int, Bool]
 }
@@ -133,6 +135,8 @@ pub struct HistoryState {
   station_epochs : Map[String, Int64]
   // what was asked of the stations this run, in order (for the tests: `ClientCore::history_asked_log`)
   asked_log : Array[String]
+  // Known upserts in one database, independent of suffix eviction.
+  mut entry_upserts : Option[(Int, Int64, Int64)]
   active_suffixes : Map[String, EntrySuffix]
   suffixes : Map[String, EntrySuffix]
   entry_spans : Map[String, Option[(Int, Int, Int)]]
@@ -142,13 +146,14 @@ pub struct HistoryState {
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], entry_upserts: None, suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
   self.links.clear()
   self.station_epochs.clear()
   self.entry_spans.clear()
+  self.entry_upserts = None
   self.suffixes.clear()
   self.active_suffixes.clear()
   self.epoch += 1L
@@ -198,16 +203,17 @@ fn ClientCore::history_stands(self : ClientCore, st : String, f : HistoryFence) 
     return false
   }
   let se = match self.history.station_epochs.get(st) { Some(v) => v; None => 0L }
-  if se != f.station_epoch || self.auth.workspace_auth_gen(f.ws) != f.gen {
-    return false
-  }
-  if self.membership.has_pending_auth_confirm(f.ws) || !self.station_read_open(st) {
+  if se != f.station_epoch || !self.history_read_permitted(st, f) {
     return false
   }
   match self.history.links.get(st) {
     Some(link) => link.sweep == f.sweep
     None => false
   }
+}
+
+fn ClientCore::history_read_permitted(self : ClientCore, st : String, f : HistoryFence) -> Bool {
+  self.auth.workspace_auth_gen(f.ws) == f.gen && !self.membership.has_pending_auth_confirm(f.ws) && self.station_read_open(st)
 }
 
 fn ClientCore::history_link(self : ClientCore, st : String) -> HistoryLink {
@@ -297,7 +303,7 @@ fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : B
   self.client_reports.first_round_begins(st, resumed)
   let link = self.history_link(st)
   link.catching_epoch += 1
-  link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, behind: Map::new(), boosted: Map::new() })
+  link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, tallying: false, caught: Map::new(), behind: Map::new(), boosted: Map::new() })
   self.fresh_link(st)
   self.history_told(station=st)
 }
@@ -313,22 +319,13 @@ fn ClientCore::history_tally(self : ClientCore, st : String) -> Unit {
     Some(c) => c
     None => return
   }
-  if c.tallied {
+  if c.tallied || c.tallying { return }
+  if !self.history_link_busy(st, link) {
+    self.history_tally_end(st, link, None)
     return
   }
-  let behind = store::history_threads_behind(self.db, st, PRIORITY_THREADS)
-  let busy = link.queued > 0 || (match self.station_sync(st) { Some(sy) => sy.lane.busy(); None => false })
-  if behind.length() == 0 || !busy {
-    link.catching = None
-  } else {
-    let m : Map[Int, Bool] = Map::new()
-    for id in behind {
-      m.set(id, true)
-    }
-    link.catching = Some(HistoryCatching::{ epoch: c.epoch, tallied: true, behind: m, boosted: c.boosted })
-  }
-  self.fresh_link(st)
-  self.history_told(station=st)
+  c.tallying = true
+  self.history_tally_start(st, link, c)
 }
 
 /// `#lull`: a station's lane with nothing left to run: done catching up, whatever is still behind.
@@ -339,7 +336,7 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
     // the next first-layer read. Only history_rest can close that gap.
     Some(link) => if link.queued == 0 && !link.each_busy {
       match link.catching {
-        Some(c) => if c.tallied {
+        Some(c) => if c.tallied || c.tallying {
           link.catching = None
           self.fresh_link(st)
           self.history_told(station=st)
@@ -370,7 +367,13 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
     Some(c) => c
     None => return
   }
-  if !c.tallied || c.behind.get(id).is_none() || (!gone && self.history_thread_behind(st, id)) {
+  if !c.tallied {
+    if c.tallying && !c.caught.contains(id) && (gone || !self.history_thread_behind(st, id)) {
+      c.caught.set(id, true)
+    }
+    return
+  }
+  if c.behind.get(id).is_none() || (!gone && self.history_thread_behind(st, id)) {
     return
   }
   c.behind.remove(id)
@@ -598,10 +601,10 @@ pub fn ClientCore::history_entries_read_summary(
     return self.history_long_read(st, sum, probes, window)
   }
   if sum.cnt == 0 {
-    return Some(HistoryRead::Entries(sum.id, entries_path(sum.id, TRead::Latest)))
+    return Some(HistoryRead::Entries(sum.id, TRead::Latest))
   }
   if sum.last > sum.max_n {
-    return Some(HistoryRead::Entries(sum.id, entries_path(sum.id, TRead::After(sum.max_n))))
+    return Some(HistoryRead::Entries(sum.id, TRead::After(sum.max_n)))
   }
   if sum.min_n >= 1 && (sum.max_n.to_int64() - sum.min_n.to_int64() + 1L) == sum.cnt.to_int64() {
     if sum.min_n == 1 {
@@ -609,11 +612,11 @@ pub fn ClientCore::history_entries_read_summary(
     }
     let hole = sum.min_n - 1
     let a = hole - ENTRIES_PAGE + 1
-    return Some(HistoryRead::Entries(sum.id, entries_path(sum.id, TRead::Range(if a > 1 { a } else { 1 }, hole, false))))
+    return Some(HistoryRead::Entries(sum.id, TRead::Range(if a > 1 { a } else { 1 }, hole, false)))
   }
   let held = self.entry_numbers(st, sum.id)
   match fill_next(held, sum.last, ENTRIES_PAGE) {
-    Some(read) => Some(HistoryRead::Entries(sum.id, entries_path(sum.id, read)))
+    Some(read) => Some(HistoryRead::Entries(sum.id, read))
     None => None
   }
 }
@@ -648,17 +651,6 @@ fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int, wi
       self.history_entries_read_summary(st, s, link.hole_probes, window)
     }
     _ => None
-  }
-}
-
-/// `channel-kinds.ts` `ENTRIES.path`.
-pub fn entries_path(id : Int, read : TRead) -> String {
-  let entries = "/threads/" + id.to_string() + "/entries"
-  match read {
-    TRead::Latest => entries + "?limit=" + ENTRIES_PAGE.to_string()
-    TRead::After(a) => entries + "?after=" + a.to_string() + "&limit=" + ENTRIES_PAGE.to_string()
-    TRead::Before(b) => entries + "?before=" + b.to_string() + "&limit=" + ENTRIES_PAGE.to_string()
-    TRead::Range(f, t, _) => entries + "?from=" + f.to_string() + "&to=" + t.to_string()
   }
 }
 
@@ -727,7 +719,7 @@ fn ClientCore::history_finish_entries_page(
   self : ClientCore,
   st : String,
   id : Int,
-  path : String,
+  read : TRead,
   entries : Array[base_codec::Json],
   idle : Bool,
   window : Array[Bool],
@@ -780,7 +772,7 @@ fn ClientCore::history_finish_entries_page(
         sql::SqlResult::Ok(m) => m
         sql::SqlResult::Err(_) => 0
       }
-      let is_ranged = path.contains("from=") || path.contains("before=")
+      let is_ranged = match read { TRead::Range(_, _, _) | TRead::Before(_) => true; _ => false }
       let should_warm = if !is_ranged {
         local_max > 0
       } else {
@@ -818,6 +810,8 @@ fn ClientCore::history_finish_entries_page(
         self.md_ahead_thread(st, id, max_n_hint=Some(local_max), entries_hint=Some(entries))
       }
     }
+  }
+  if self.entry_progress(st, id, read) {
     self.history_entries_read(st, id, window=window)
   } else {
     None
@@ -829,7 +823,7 @@ fn ClientCore::history_finish_entries_page(
 fn ClientCore::history_apply_entries_group(
   self : ClientCore,
   st : String,
-  group : Array[(Int, String, base_codec::Json)],
+  group : Array[(Int, TRead, base_codec::Json)],
   idle : Bool,
   window : Array[Bool] = [false],
 ) -> Array[HistoryRead] {
@@ -849,7 +843,7 @@ fn ClientCore::history_apply_entries_group(
   let before = self.db.write_generation()
   let before_entry_gen = self.db.table_generation("entry")
   let burst = sql::Burst::new(self.db)
-  let committed_entries : Array[(Int, String, Array[base_codec::Json])] = []
+  let committed_entries : Array[(Int, TRead, Array[base_codec::Json])] = []
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for g in group {
       let (id, path, body) = g
@@ -1071,7 +1065,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
   let take_many = fn(items : Array[base_codec::Json]) -> Unit {
-    let pending_entries : Array[(Int, String, base_codec::Json)] = []
+    let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
     let flush_entries = fn() -> Unit {
       if pending_entries.length() == 0 {
         return

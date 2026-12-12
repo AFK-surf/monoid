@@ -15,7 +15,13 @@ import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
 import { hex, utf8 } from "../src/util.ts";
 import { PERSON_RECOVERY_GENESIS_TAG, personRecoveryGenesisDigest } from "../../../shared/lock.ts";
-import "../src/i18n.ts";
+import { t } from "../src/i18n.ts";
+import { tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "../src/tofu.ts";
+import { dialer, personalBegin, personalProve } from "../src/views/pair.ts";
+import { pakeKeys, pakeStart, pairSession } from "../src/pair.ts";
+import { ME, pipe, rig } from "./lock-rig.ts";
+import { stationReplies } from "./station-fixture.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
 
 const SUB = "s1";
 const KEPT = `personal-join-roots-${hex(utf8(SUB))}`;
@@ -23,7 +29,7 @@ const body = { station: "ws/st", request: "p1", session: "sess", chat: "chat", s
 
 /// A cloud that keeps one chain, as cloud/src/personal-lock.ts does.
 function cloud() {
-  const kept = { entries: [] as Entry[] };
+  const kept = { entries: [] as Entry[], archive: [] as Entry[], serves: [] as string[] };
   return {
     kept,
     head: () => {
@@ -32,7 +38,7 @@ function cloud() {
     },
     call: (_sub: string, method: string, _path: string, body: unknown) =>
       Effect.sync(() => {
-        if (method === "GET") return { entries: JSON.parse(JSON.stringify(kept.entries)) as Entry[] };
+        if (method === "GET") return { serves: kept.serves, entries: JSON.parse(JSON.stringify(_path.includes("?root=") && kept.archive.length > 0 ? kept.archive : kept.entries)) as Entry[] };
         const adding = (body as { entries: Entry[] }).entries;
         kept.entries = adding[0]!.seq === 0 ? adding : [...kept.entries.slice(0, adding[0]!.seq), ...adding];
         return { entries: kept.entries };
@@ -61,8 +67,9 @@ function stations() {
 }
 
 /// A device: what it keeps is its host's (`host`, given again for a restart), its cloud `c`, its stations `at`.
-function device(name: string, opts: { host?: FakeHost; c?: ReturnType<typeof cloud>; at?: ReturnType<typeof stations> } = {}) {
-  const id = name.charCodeAt(0).toString(16).repeat(32);
+function device(name: string, opts: { host?: FakeHost; c?: ReturnType<typeof cloud>; vouchers?: Set<string>; baseSeed?: Uint8Array; lookup?: (id: string) => Effect.Effect<string>; at?: ReturnType<typeof stations> } = {}) {
+  const base = opts.baseSeed;
+  const id = base ? hex(ed25519.getPublicKey(base)) : name.charCodeAt(0).toString(16).repeat(32);
   const fresh = opts.host === undefined;
   const host = opts.host ?? new FakeHost();
   if (fresh) {
@@ -75,7 +82,15 @@ function device(name: string, opts: { host?: FakeHost; c?: ReturnType<typeof clo
   }
   const runner = new Runner(host.time.clock);
   const c = opts.c ?? cloud();
-  const lock = new PersonalLock({ host, runner, cloud: c.call, device: () => Effect.succeed(id), label: () => name, changed: () => {}, ...(opts.at ? { stations: opts.at.env } : {}) });
+  const lock = new PersonalLock({
+    host, runner, cloud: c.call, device: () => opts.lookup?.(id) ?? Effect.succeed(id), label: () => name, changed: () => {},
+    ...(opts.vouchers ? { vouchers: () => opts.vouchers! } : {}),
+    ...(opts.at ? { stations: opts.at.env } : {}),
+    ...(base ? {
+      signKey: () => `ed25519:${hex(ed25519.getPublicKey(new Uint8Array(32).fill(94)))}`,
+      signBase: (bytes: Uint8Array) => Effect.succeed(hex(ed25519.sign(bytes, base))),
+    } : {}),
+  });
   return { host, runner, lock, id, cloud: c };
 }
 
@@ -290,5 +305,358 @@ test("a station telling the root said retired, another serving it from before: n
     assert.equal(await keptOf(n), null, "the root said let go");
   } finally {
     n.runner.shutdown();
+  }
+});
+
+const suffix = hex(utf8(SUB));
+const LEFT = `personal-lock-left-${suffix}`;
+const NON_CAS = `personal-lock-non-cas-head-${suffix}`;
+const saved = async (host: FakeHost, key: string) => {
+  const bytes = await Effect.runPromise(host.storageGet(key));
+  return bytes === null ? null : JSON.parse(new TextDecoder().decode(bytes));
+};
+
+test("elsewhere PAKE loses its line after confirm, reports pairSignLater and switches on a cloud event 216 s later", async () => {
+  const a = device("a");
+  const b = device("b");
+  const w = await rig(() => ({}));
+  const inner = w.core.inner;
+  const open = dialer.open;
+  const lock = inner.adb.personal();
+  try {
+    const key = await Effect.runPromise(lock.makeKey());
+    await a.runner.run(a.lock.signGrant(SUB, body, "why"));
+    await b.runner.run(b.lock.signGrant(SUB, body, "why"));
+    const old = await a.runner.run(a.lock.addDevice(SUB, { id: ME, key, label: "phone" }, "why"));
+    const from = entryHash(old[0]!);
+    const root = b.lock.root(SUB)!;
+    const notify = () => lock.cloudNotified(SUB, b.cloud.head());
+    stationReplies(w.host, (req) => req.url.includes("/v1/me/personal-lock")
+      ? { entries: req.url.includes("?root=") ? old : b.cloud.kept.entries }
+      : w.cloud.reply(req));
+    await Effect.runPromise(lock.refresh(SUB));
+    await Effect.runPromise(lock.joined(SUB, old));
+    notify();
+    await w.host.time.pass(500);
+    assert.equal(lock.nonCasHead(SUB)?.cloudRoot, root);
+    const code = "135791";
+    const [here, there] = await pipe();
+    dialer.open = () => Effect.succeed(here);
+    inner.runner.fork(Effect.gen(function* () {
+      yield* there.next();
+      const workspaces = [`person:${SUB}`];
+      yield* there.send({ t: "code", workspaces });
+      const request = (yield* there.next()) as { y: string };
+      const pk = pakeStart(code, pairSession(ME, b.id, workspaces), (bytes) => bytes.fill(5));
+      const keys = pakeKeys(pk, Uint8Array.from(Buffer.from(request.y, "hex")), "trusted")!;
+      yield* there.send({ t: "pake", y: hex(pk.share), mac: hex(keys.mine), roots: { [SUB]: root } });
+      yield* there.next();
+      there.close();
+    }));
+    await Effect.runPromise(personalBegin(inner, [SUB], lock.nonCasHeadApprovers(SUB)));
+    await w.host.time.pass(500);
+    let ended: CoreError | undefined;
+    inner.runner.fork(Effect.catch(personalProve(inner, code), (e) => Effect.sync(() => void (ended = e))));
+    await w.host.time.passUntil(120_000, () => ended !== undefined);
+    assert.equal(ended?.message, t("core-misc.lock.pairSignLater"));
+    assert.equal(lock.root(SUB), from);
+    assert.deepEqual((await saved(w.host, KEPT)).roots.map(({ at, ...r }: { at: number }) => r), [{ root, from, by: b.id }]);
+    await w.host.time.pass(216_000);
+    await b.runner.run(b.lock.addDevice(SUB, { id: ME, key, label: "phone" }, "why"));
+    notify();
+    await w.host.time.pass(500);
+    assert.equal(lock.root(SUB), root);
+    assert.equal(lock.nonCasHead(SUB), null);
+    assert.equal(lock.standing(SUB), "member");
+    assert.equal(await saved(w.host, KEPT), null);
+    assert.equal(await saved(w.host, NON_CAS), null);
+    assert.deepEqual(await saved(w.host, LEFT), [from]);
+  } finally {
+    dialer.open = open;
+    inner.runner.shutdown();
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
+
+async function recoverable(d: ReturnType<typeof device>) {
+  d.cloud.kept.serves.push("person-retire");
+  const seed = new Uint8Array(32).fill(93);
+  const pub = `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+  await d.runner.run(d.lock.open(SUB, "why", (key) => {
+    const digest = personRecoveryGenesisDigest(SUB, key, pub);
+    const msg = Buffer.concat([Buffer.from(`${PERSON_RECOVERY_GENESIS_TAG}\0`), Buffer.from(digest, "hex")]);
+    return { pub, sig: hex(ed25519.sign(msg, seed)) };
+  }));
+  return (chain: Entry[], successor: string): Entry => {
+    const e = { v: 1 as const, ws: `person:${SUB}`, seq: chain.length, prev: entryHash(chain.at(-1)!), at: chain.at(-1)!.at + 1, kind: "chain.retire", body: { by: "recovery", successor } };
+    return { ...e, sig: { key: pub, alg: "Ed25519", sig: hex(ed25519.sign(signedBytes(entryHash(e)), seed)) } };
+  };
+}
+
+async function replacing(lookup?: (id: string) => Effect.Effect<string>) {
+  const st = stations();
+  const a = device("a");
+  const b = device("b");
+  const n = device("n", { at: st, lookup });
+  await n.runner.run(n.lock.refresh(SUB));
+  const key = await n.runner.run(n.lock.makeKey());
+  await a.runner.run(a.lock.signGrant(SUB, body, "why"));
+  const retire = await recoverable(b);
+  const old = await a.runner.run(a.lock.addDevice(SUB, { key, id: n.id, label: "phone" }, "why"));
+  await n.runner.run(n.lock.joined(SUB, old));
+  const from = entryHash(old[0]!);
+  const root = b.lock.root(SUB)!;
+  st.kept.push(old, b.lock.pinnedOf(SUB) as Entry[]);
+  await n.runner.run(n.lock.refresh(SUB));
+  assert.equal(await n.runner.run(n.lock.noteJoinRoot(SUB, root, b.id)), false);
+  assert.equal(await n.runner.run(n.lock.noteJoinRoot(SUB, from, b.id, true)), false);
+  assert.equal(await keptOf(n), null);
+  assert.equal(await n.runner.run(n.lock.noteJoinRoot(SUB, root, b.id, true)), true);
+  const joined = await b.runner.run(b.lock.addDevice(SUB, { key, id: n.id, label: "phone" }, "why"));
+  return { n, a, b, st, old, joined, from, root, retire, done: () => [n, a, b].forEach((d) => d.runner.shutdown()) };
+}
+
+for (const how of ["stations", "restart app", "different pin", "reject", "retired"] as const) {
+  test(`a pending replacement bound to the old genesis: ${how}`, async () => {
+    const w = await replacing();
+    const { n, a, b, st, old, joined, from, root } = w;
+    let d = n;
+    try {
+      const grown = await a.runner.run(a.lock.addDevice(SUB, { key: await b.runner.run(b.lock.makeKey()), id: b.id, label: "another" }, "why"));
+      st.kept[0] = grown;
+      await n.runner.run(n.lock.refresh(SUB));
+      assert.equal(n.lock.pinnedOf(SUB).length, old.length + 1);
+      assert.equal((await saved(n.host, KEPT)).roots[0].from, from);
+      if (how === "restart app") {
+        n.runner.shutdown();
+        d = device("n", { host: n.host, at: st });
+      } else if (how === "different pin") {
+        await n.runner.run(n.lock.restart(SUB, "why"));
+        assert.notEqual(n.lock.root(SUB), from);
+      } else if (how === "reject") {
+        const remove = n.host.storageDelete.bind(n.host);
+        n.host.storageDelete = (k) => k === KEPT ? Effect.fail(new HostError("disk full")) : remove(k);
+        const failed = await n.runner.run(Effect.result(n.lock.rejectElsewhere(SUB, [root])));
+        assert.equal(failed._tag === "Failure" && failed.failure.code, "storage");
+        assert.equal((await saved(n.host, KEPT)).roots[0].from, from);
+        n.host.storageDelete = remove;
+        await n.runner.run(n.lock.rejectElsewhere(SUB, [root]));
+      } else if (how === "retired") {
+        // Same approver and phone on a new genesis. Only the retired genesis was authenticated.
+        const other = device("b");
+        let successor: Entry[];
+        try {
+          await other.runner.run(other.lock.signGrant(SUB, body, "why"));
+          successor = await other.runner.run(other.lock.addDevice(SUB, { key: await n.runner.run(n.lock.makeKey()), id: n.id, label: "phone" }, "why"));
+        } finally {
+          other.runner.shutdown();
+        }
+        const nextRoot = entryHash(successor[0]!);
+        assert.notEqual(nextRoot, root);
+        const retired = w.retire(joined, nextRoot);
+        st.kept.splice(1, 1, joined, [...joined, retired]);
+        await n.runner.run(n.lock.refresh(SUB));
+        assert.equal(n.lock.root(SUB), from);
+        assert.equal(await keptOf(n), null);
+        st.kept.splice(1, 2, successor);
+        await n.runner.run(n.lock.refresh(SUB));
+        assert.equal(n.lock.root(SUB), from);
+      }
+      const previous = n.lock.root(SUB);
+      const cancelled = how !== "stations" && how !== "restart app";
+      if (cancelled) assert.equal(await keptOf(n), null);
+      st.kept.splice(1, st.kept.length - 1, joined);
+      await d.runner.run(d.lock.refresh(SUB));
+      assert.equal(d.lock.root(SUB), cancelled ? previous : root);
+      assert.equal(await keptOf(d), null);
+      if (!cancelled) {
+        assert.deepEqual(await saved(d.host, LEFT), [from]);
+        assert.equal(d.lock.standing(SUB), "member");
+      }
+    } finally {
+      if (d !== n) d.runner.shutdown();
+      w.done();
+    }
+  });
+}
+
+test("invalid from fields never become unpinned approvals", async () => {
+  const w = await begun();
+  try {
+    const { n, x, nKey } = w;
+    const record = await saved(n.host, KEPT);
+    const item = record.roots[0];
+    record.roots = ["not-hex", item.root, null, 1].map((from) => ({ ...item, from }));
+    await n.runner.run(n.host.storageSet(KEPT, utf8(JSON.stringify(record))));
+    n.runner.shutdown();
+    n.cloud.kept.entries = await x.runner.run(x.lock.addDevice(SUB, { key: nKey, id: n.id, label: "n" }, "why"));
+    const again = device("n", { host: n.host, c: n.cloud });
+    try {
+      await again.runner.run(again.lock.refresh(SUB));
+      assert.equal(again.lock.root(SUB), null);
+      assert.equal(await keptOf(again), null);
+    } finally {
+      again.runner.shutdown();
+    }
+  } finally {
+    w.done();
+  }
+});
+
+test("verified recovery retains only the approval for its successor while the new signature is pending", async () => {
+  const a = device("a");
+  const b = device("b");
+  try {
+    const retire = await recoverable(a);
+    await b.runner.run(b.lock.signGrant(SUB, body, "why"));
+    const root = b.lock.root(SUB)!;
+    const key = await a.runner.run(a.lock.makeKey());
+    const old = a.lock.pinnedOf(SUB) as Entry[];
+    await a.runner.run(a.lock.noteJoinRoot(SUB, "cd".repeat(32), b.id, true));
+    await a.runner.run(a.lock.noteJoinRoot(SUB, root, b.id, true));
+    a.cloud.kept.archive = [...old, retire(old, root)];
+    a.cloud.kept.entries = b.lock.pinnedOf(SUB) as Entry[];
+    a.lock.cloudNotified(SUB, a.cloud.head());
+    await a.host.time.pass(500);
+    assert.equal(a.lock.root(SUB), null);
+    assert.equal(a.lock.standing(SUB), "outside");
+    const roots = (await saved(a.host, KEPT)).roots;
+    assert.equal(roots.length, 1);
+    assert.equal(roots[0].root, root);
+    assert.equal("from" in roots[0], false);
+    a.cloud.kept.entries = await b.runner.run(b.lock.addDevice(SUB, { key, id: a.id, label: "a" }, "why"));
+    a.lock.cloudNotified(SUB, a.cloud.head());
+    await a.host.time.pass(500);
+    assert.equal(a.lock.root(SUB), root);
+    assert.equal(a.lock.standing(SUB), "member");
+    assert.equal(await keptOf(a), null);
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
+
+test("a mismatched claimed digest blocks a workspace voucher but still permits explicit PAKE", async () => {
+  const st = stations();
+  const b = device("b", { baseSeed: new Uint8Array(32).fill(95) });
+  const vouchers = new Set<string>();
+  const n = device("n", { at: st, vouchers });
+  try {
+    const key = await n.runner.run(n.lock.makeKey());
+    await b.runner.run(b.lock.signGrant(SUB, body, "why"));
+    const chain = await b.runner.run(b.lock.addDevice(SUB, { key, id: n.id, label: "n" }, "why"));
+    const root = entryHash(chain[0]!);
+    const { device: dev } = chain[0]!.body as { device: { key: string; sign_key: string; base_sig: string } };
+    const fields = { sub: SUB, base: b.id, key: dev.key, sign_key: dev.sign_key };
+    assert.ok(verifyTofuGenesisBaseSig({ ...fields, base_sig: dev.base_sig }));
+    assert.notEqual(tofuLockCodeDigest({ ...fields, root }), "ab".repeat(32));
+    vouchers.add(chain[0]!.sig.key);
+    st.kept.push(chain);
+    const claim = { v: 1, sub: SUB, key, base: n.id, key_sig: "aa".repeat(64), claimed: true, claimedRoot: root, claimedCodeDigest: "ab".repeat(32) };
+    await n.runner.run(n.host.storageSet(`personal-prereg-meta-${suffix}`, utf8(JSON.stringify(claim))));
+    await n.runner.run(n.lock.refresh(SUB));
+    assert.equal(n.lock.root(SUB), null);
+    await n.runner.run(n.lock.noteJoinRoot(SUB, root, b.id));
+    await n.runner.run(n.lock.refresh(SUB));
+    assert.equal(n.lock.root(SUB), root);
+    assert.equal(n.lock.standing(SUB), "member");
+  } finally {
+    b.runner.shutdown();
+    n.runner.shutdown();
+  }
+});
+
+test("a failed unpin cannot promote a pending approval for a recovery successor", async () => {
+  const a = device("a");
+  const b = device("b");
+  try {
+    const retire = await recoverable(a);
+    await b.runner.run(b.lock.signGrant(SUB, body, "why"));
+    const root = b.lock.root(SUB)!;
+    const old = a.lock.pinnedOf(SUB) as Entry[];
+    const from = entryHash(old[0]!);
+    const key = await a.runner.run(a.lock.makeKey());
+    assert.equal(await a.runner.run(a.lock.noteJoinRoot(SUB, root, b.id, true)), true);
+    const remove = a.host.storageDelete.bind(a.host);
+    let refused = false;
+    a.host.storageDelete = (k) => {
+      if (k !== `personal-lock-${suffix}`) return remove(k);
+      refused = true;
+      return Effect.fail(new HostError("disk full"));
+    };
+    a.cloud.kept.archive = [...old, retire(old, root)];
+    a.cloud.kept.entries = b.lock.pinnedOf(SUB) as Entry[];
+    a.lock.cloudNotified(SUB, a.cloud.head());
+    await a.host.time.pass(500);
+    assert.ok(refused);
+    assert.equal((await saved(a.host, KEPT)).roots[0].from, from);
+    a.cloud.kept.entries = await b.runner.run(b.lock.addDevice(SUB, { key, id: a.id, label: "phone" }, "why"));
+    a.lock.cloudNotified(SUB, a.cloud.head());
+    await a.host.time.pass(500);
+    assert.notEqual(a.lock.root(SUB), root);
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
+
+test("a different PAKE pin clears a stale claim only when its key is absent", async () => {
+  for (const present of [false, true]) {
+    const st = stations();
+    const n = device("n", { at: st });
+    const b = device("b");
+    try {
+      const key = await n.runner.run(n.lock.makeKey());
+      const claimedKey = present ? key : `ed25519:${hex(ed25519.getPublicKey(new Uint8Array(32).fill(77)))}`;
+      const meta = `personal-prereg-meta-${suffix}`;
+      const claim = { v: 1, sub: SUB, key: claimedKey, base: n.id, key_sig: "aa".repeat(64),
+        claimed: true, claimedRoot: "ac".repeat(32), claimedCodeDigest: "ab".repeat(32) };
+      await n.runner.run(n.host.storageSet(meta, utf8(JSON.stringify(claim))));
+      await n.runner.run(n.lock.refresh(SUB));
+      assert.equal(n.lock.preRegMeta(SUB)?.key, claimedKey);
+      await b.runner.run(b.lock.signGrant(SUB, body, "why"));
+      const root = b.lock.root(SUB)!;
+      assert.equal(await n.runner.run(n.lock.noteJoinRoot(SUB, root, b.id)), true);
+      st.kept.push(await b.runner.run(b.lock.addDevice(SUB, { key, id: n.id, label: "phone" }, "why")));
+      await n.runner.run(n.lock.refresh(SUB));
+      assert.equal(n.lock.root(SUB), root);
+      assert.equal(n.lock.preRegMeta(SUB) !== null, present);
+      assert.equal((await saved(n.host, meta)) !== null, present);
+    } finally {
+      n.runner.shutdown();
+      b.runner.shutdown();
+    }
+  }
+});
+
+test("a missed replacement still applies a station removal after the old pin advanced during verification", async () => {
+  const checking = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let hold = false;
+  const w = await replacing((id) => {
+    if (!hold) return Effect.succeed(id);
+    checking.resolve();
+    return Effect.promise(async () => { await resume.promise; return id; });
+  });
+  const { a, b, n, st } = w;
+  try {
+    const grown = await a.runner.run(a.lock.addDevice(SUB, { key: await b.runner.run(b.lock.makeKey()), id: b.id, label: "another" }, "why"));
+    const phone = await n.runner.run(n.lock.makeKey());
+    await a.runner.run(a.lock.removeDevice(SUB, phone, "why"));
+    const revoked = a.lock.pinnedOf(SUB) as Entry[];
+    assert.equal(revoked.at(-1)!.kind, "device.remove");
+    st.kept[0] = revoked;
+    hold = true;
+    const read = n.runner.run(n.lock.refresh(SUB));
+    await checking.promise;
+    await n.runner.run(n.lock.joined(SUB, grown));
+    resume.resolve();
+    await read;
+    assert.equal(entryHash(n.lock.pinnedOf(SUB).at(-1)!), entryHash(revoked.at(-1)!));
+    assert.equal(n.lock.chain(SUB)?.devices.has(phone), false);
+  } finally {
+    resume.resolve();
+    w.done();
   }
 });

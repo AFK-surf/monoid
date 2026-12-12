@@ -8,6 +8,9 @@ import { LogIndex, LogIndices } from "./log-index.ts";
 import { type SchemaSnapshot, ENTRY_THINGS, asBuilt, ensureKept, ensureSaidOnOpen } from "./schema.ts";
 import type { SlackSaidStore } from "./slack-said.ts";
 
+/// One count and two endpoint seeks in the same snapshot (Pion store's entry_coverage).
+export const ENTRY_COVERAGE = "SELECT count(*), (SELECT min(n) FROM entry WHERE station = ?1 AND thread = ?2), (SELECT max(n) FROM entry WHERE station = ?1 AND thread = ?2) FROM entry WHERE station = ?1 AND thread = ?2 HAVING count(*) > 0";
+
 /// How many items of a log a read takes from SQLite one by one, beside those parsed already; more, it reads the range.
 const LOG_READ_ALONE = 16;
 /// How many entries a statement reads by their numbers at once (`peopleEntries`): a few hundred parameters, well within
@@ -35,6 +38,33 @@ type UnbrokenState =
 /// without touching `entry.json`, edits, or JSON.parse.
 export type PersonMeta = { seq: number; at: number | null; author: string };
 
+/// A fixed end in the private append-only candidate buffer. No link to
+/// previous snapshots. A replacement (including an edit) starts a new buffer.
+export class ThingsSnapshot {
+  readonly #rows: [number, J][];
+  readonly size: number;
+  #items?: Map<number, J>;
+
+  constructor(rows: [number, J][]) {
+    this.#rows = rows;
+    this.size = rows.length;
+    Object.freeze(this);
+  }
+
+  readonly read = () => this;
+
+  after(older?: ThingsSnapshot): J[] | null {
+    if (older && (older.#rows !== this.#rows || older.size > this.size)) return null;
+    const added: J[] = [];
+    for (let i = older?.size ?? 0; i < this.size; i++) added.push(this.#rows[i]![1]);
+    return added;
+  }
+
+  items(): Map<number, J> {
+    return this.#items ??= new Map(this.#rows.slice(0, this.size));
+  }
+}
+
 export class LogsStore {
   readonly #env: DbEnv;
   readonly #slack: SlackSaidStore;
@@ -58,13 +88,13 @@ export class LogsStore {
   #hasEntryThings = false;
   #entryGeneration: number | undefined;
   /// Each chat's things last read (`logThings`), up to which entry, let go of as its log changes (as `#logSpans`).
-  readonly #thingsRead = new Map<string, { to: number; items: Map<number, J> }>();
+  readonly #thingsRead = new Map<string, { to: number; rev: number; rows: [number, J][]; snapshot: ThingsSnapshot; ordered: boolean }>();
   /// Net rows added to each log this run (`putLog` added minus cut), avoiding O(N) `logSpan` count checks.
   readonly #logGrown = new Map<string, number>();
   /// What was put in each log lately (`logPutSince`), so what is made of a long log reads again only what changed: by
   /// the log, each change's number (`#logRev`, one count for every log) and the numbers it put (null: another change,
   /// a cut or a delete). Of the changes before `from` (a log's, else `#logPutsFrom`) nothing is known.
-  #logRev = 0;
+  #logRev = 1;
   #logPutsFrom = 0;
   /// What `findSaid` found last and for what, kept while no thread's entries changed (`#saidRev`): a search is made
   /// again as each station answers and as the sidebar's rows change, and each scan reads the whole of `said`.
@@ -85,6 +115,7 @@ export class LogsStore {
     const gen = this.#env.sql.entryGeneration;
     if (gen === this.#entryGeneration) return;
     this.#entryGeneration = gen;
+    this.logPutsForgotten();
     this.#thingsRead.clear();
     this.#logSpans.clear();
     this.#logIndices.clear();
@@ -219,6 +250,7 @@ export class LogsStore {
   /// The numbers put in a log since change `since` (`rev` of an answer before; 0: none), and the change it is at now;
   /// `put` null where that is not known (it changed otherwise, or long ago): all of it is to be read again.
   logPutSince(table: LogTable, station: string, id: string, since: number): { rev: number; put: number[] | null } {
+    if (table === "entry") this.#checkEntries();
     const rev = this.#logRev;
     const log = this.#logPuts.get(K(table, station, id));
     if (since <= 0 || since < (log?.from ?? this.#logPutsFrom)) return { rev, put: null };
@@ -669,46 +701,61 @@ export class LogsStore {
   /// `entry_rows_at`): a long chat's plain words never leave SQLite nor are parsed. A superset of what `#thingsMade`
   /// keeps once merged.
   logThings(station: string, thread: number, to: number): Map<number, J> {
+    return this.thingsSnapshot(station, thread, to).items();
+  }
+
+  thingsSnapshot(station: string, thread: number, to: number): ThingsSnapshot {
     this.#checkEntries();
-    const out = new Map<number, J>();
-    if (to <= 0) return out;
+    if (to <= 0) return new ThingsSnapshot([]);
     const cacheKey = K("entry", station, String(thread));
     const kept = this.#thingsRead.get(cacheKey);
     this.#thingsRead.delete(cacheKey);
-    const keep = (items: Map<number, J>) => {
-      this.#thingsRead.set(cacheKey, { to, items });
+    const { rev, put } = this.logPutSince("entry", station, String(thread), kept?.rev ?? 0);
+    const keep = (rows: [number, J][], ordered: boolean, snapshot = new ThingsSnapshot(rows)) => {
+      this.#thingsRead.set(cacheKey, { to, rev, rows, snapshot, ordered });
       if (this.#thingsRead.size > 6) this.#thingsRead.delete(this.#thingsRead.keys().next().value!);
-      return items;
+      return snapshot;
     };
-    if (kept !== undefined && kept.to === to) return keep(kept.items);
+    if (kept && kept.to === to && put?.length === 0) return keep(kept.rows, kept.ordered, kept.snapshot);
+    const prefix = kept?.ordered && put && kept.to + put.length === to && put.every((n, i) => n === kept.to + i + 1) ? kept : undefined;
+    const out = new Map<number, J>();
     const rows = this.#env.sql.all(
-      `SELECT n, json FROM entry${this.#hasEntryThings ? " INDEXED BY entry_things" : ""} WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND (json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit') ORDER BY n`,
-      [station, thread, to],
+      `SELECT n, json FROM entry${this.#hasEntryThings ? " INDEXED BY entry_things" : ""} WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND (json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit') ORDER BY n`,
+      [station, thread, (prefix?.to ?? 0) + 1, to],
     );
     work.logRows += rows.length;
     for (const r of rows) out.set(r[0] as number, this.#logItem("entry", station, String(thread), r[0] as number, r[1]));
+    if (prefix) {
+      if (!out.size) return keep(prefix.rows, true, prefix.snapshot);
+      for (const [n, item] of out) {
+        if (get(item, "kind") !== "message" || get(item, "n") !== n) return this.thingsSnapshot(station, thread, to);
+      }
+      for (const row of out) prefix.rows.push(row);
+      return keep(prefix.rows, true);
+    }
     const missing = new Set<number>();
     for (const item of out.values()) {
       if (get(item, "kind") !== "edit") continue;
       const n = get(item, "target");
       if (typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= to && !out.has(n)) missing.add(n);
     }
-    if (missing.size === 0) return keep(out);
+    const ordered = [...out].every(([n, item]) => get(item, "n") === n);
+    if (missing.size === 0) return keep([...out], ordered);
     const more = this.#env.sql.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n", [station, thread, JSON.stringify([...missing])]);
     work.logRows += more.length;
     for (const r of more) out.set(r[0] as number, this.#logItem("entry", station, String(thread), r[0] as number, r[1]));
-    const items = new Map([...out.entries()].sort((a, b) => a[0] - b[0]));
-    return keep(items);
+    const items = [...out.entries()].sort((a, b) => a[0] - b[0]);
+    return keep(items, ordered && items.every(([n, item]) => get(item, "n") === n));
   }
 
   /// People's messages in a chat up to entry `upTo`, returning only `(seq, at, author)` from covering index
   /// `entry_person` (zero `entry` table reads, zero `JSON.parse`, zero edit lookups), excluding external bots (`fromBot`).
-  peopleOutline(station: string, thread: number, upTo: number): PersonMeta[] {
-    if (upTo <= 0) return [];
+  peopleOutline(station: string, thread: number, upTo: number, low = 1): PersonMeta[] {
+    if (upTo < low) return [];
     const from = this.#hasEntryPerson ? "FROM entry INDEXED BY entry_person" : "FROM entry";
     const rows = this.#env.sql.all(
-      `SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') ${from} WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n`,
-      [station, thread, upTo],
+      `SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') ${from} WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n`,
+      [station, thread, low, upTo],
     );
     work.logNumbers += rows.length;
     const out: PersonMeta[] = [];
@@ -957,9 +1004,15 @@ export class LogsStore {
     if (index?.whole) return index.span;
     const kept = this.#logSpans.get(cacheKey);
     if (kept !== undefined) return kept === null ? null : { ...kept };
-    const [key, col] = logColumns(table);
-    const r = this.#env.sql.all(`SELECT min(${col}), max(${col}), count(*) FROM ${table} WHERE station = ? AND ${key} = ?`, [station, logId(table, id)])[0];
-    const span = r && r[2] !== 0 ? { min: r[0] as number, max: r[1] as number, count: r[2] as number } : null;
+    let span: { min: number; max: number; count: number } | null;
+    if (table === "entry") {
+      const r = this.#env.sql.all(ENTRY_COVERAGE, [station, Number(id)])[0];
+      span = r && r[0] !== 0 ? { min: r[1] as number, max: r[2] as number, count: r[0] as number } : null;
+    } else {
+      const [key, col] = logColumns(table);
+      const r = this.#env.sql.all(`SELECT min(${col}), max(${col}), count(*) FROM ${table} WHERE station = ? AND ${key} = ?`, [station, logId(table, id)])[0];
+      span = r && r[2] !== 0 ? { min: r[0] as number, max: r[1] as number, count: r[2] as number } : null;
+    }
     work.logSpans += span?.count ?? 0;
     this.#logSpans.set(cacheKey, span);
     return span === null ? null : { ...span };
@@ -983,6 +1036,17 @@ export class LogsStore {
     this.#logSpans.set(cacheKey, span === null ? null : { ...span });
   }
 
+  /// Whether any entry is held in the inclusive range. Stop at its first key.
+  entryPresent(station: string, id: string, from: number, to: number): boolean {
+    this.#checkEntries();
+    const index = this.#logIndices.get(K("entry", station, id));
+    if (index?.covers(from)) return index.count(from, to) > 0;
+    const sql = this.#env.sql;
+    return from === to
+      ? sql.all("SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n = ?", [station, Number(id), from]).length > 0
+      : sql.all("SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? LIMIT 1", [station, Number(id), from, to]).length > 0;
+  }
+
   /// How many of `from ..= to` a log holds.
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {
     if (table === "entry") this.#checkEntries();
@@ -995,6 +1059,10 @@ export class LogsStore {
   /// Items into a log, by number; those it holds the same are not written. `cutAfter`: nothing past it is kept.
   /// `keep`: what is held stays (an import: what the sync brought is newer).
   putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void {
+    if (table === "entry" && id !== String(Number(id))) {
+      this.putLog(table, station, String(Number(id)), items, cutAfter, keep);
+      return;
+    }
     if (table === "entry") this.#checkEntries();
     if (items.length === 0 && cutAfter === null) return;
     this.#env.write(() => {
@@ -1005,6 +1073,7 @@ export class LogsStore {
       // A failed SQL write must never leave a cached index (or span) of a different transaction state.
       this.#logIndices.delete(cacheKey);
       this.#logSpans.delete(cacheKey);
+      const prefix = this.#thingsRead.get(cacheKey);
       this.#thingsRead.delete(cacheKey);
       this.#unbrokenLow.delete(cacheKey);
       this.#probing.delete(cacheKey);
@@ -1028,6 +1097,10 @@ export class LogsStore {
           const json = JSON.stringify(value);
           const was = held.get(n);
           if (was === json || (keep && was !== undefined)) continue;
+          // INSERT OR REPLACE applies a batch in order. Compare repeated
+          // entry numbers against the preceding write, including A → B → A.
+          // An import protects only rows held before the batch began.
+          if (table === "entry" && !keep) held.set(n, json);
           toWrite.push([n, json]);
           this.#logCache.delete(K(table, station, id, n));
           if (was === undefined) added.push(n);
@@ -1057,6 +1130,9 @@ export class LogsStore {
       }
       // (what was put, unless something was cut too)
       if (changed) this.tellLog(table, station, id, cutAfter === null ? written.map(([n]) => n) : null);
+      // Publish the old read only if every write added a distinct number.
+      // logPutSince checks that the run continues exactly at the old end.
+      if (prefix && cutAfter === null && written.length === added.length && (items.length === 1 || new Set(items.map(([n]) => n)).size === items.length)) this.#thingsRead.set(cacheKey, prefix);
       // (a cut below where a window's index starts leaves it nothing to say: it goes, the next window read makes it anew)
       if (index && (cutAfter === null || index.whole || cutAfter >= index.from)) {
         index.put(written.map(([n]) => n), cutAfter);

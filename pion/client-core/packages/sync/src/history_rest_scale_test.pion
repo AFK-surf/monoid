@@ -308,13 +308,13 @@ test "duplicate idle batch drains two long threads with one probe per batch answ
   let duplicate = HistoryRead::Detail("x", "/duplicate")
   link.asked.set(duplicate.path(), true)
   for _ in 0..<45 { link.rest.push(duplicate) }
-  let group : Array[(Int, String, base_codec::Json)] = []
+  let group : Array[(Int, TRead, base_codec::Json)] = []
   for id in [1, 2] {
     let params = [base_codec::json_str(DL_ST), base_codec::json_int(id)]
     let _ = core.db.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?, ?, 1, 514,'{}')", params=params)
     let _ = core.db.run("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<513) INSERT INTO entry(station,thread,n,json) SELECT ?1,?2,n,'{}' FROM seq UNION ALL SELECT ?1,?2,-1,'{}'", params=params)
     let item = base_codec::json_obj([("thread", base_codec::json_int(id)), ("n", base_codec::json_int(514))])
-    group.push((id, "/after", base_codec::json_obj([("entries", base_codec::json_arr([item])), ("last", base_codec::json_int(514))])))
+    group.push((id, TRead::After(513), base_codec::json_obj([("entries", base_codec::json_arr([item])), ("last", base_codec::json_int(514))])))
   }
   let start = sh.ran.length()
   let reads = core.history_apply_entries_group(DL_ST, group, true)

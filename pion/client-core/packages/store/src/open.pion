@@ -13,6 +13,11 @@ pub fn sql_window_end() -> String {
   "SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?"
 }
 
+/// Whether an entry is held after `?` up to `?` (one row at most).
+pub fn sql_entry_between_any() -> String {
+  "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n > ? AND n <= ? LIMIT 1"
+}
+
 pub fn sql_window_at() -> String {
   "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
 }
@@ -140,28 +145,64 @@ fn preload_chat_markdown(store : MdStore, entries : Array[Entry], every : Bool =
   keys
 }
 
+/// Entries read at once by `chat_entry_range`: a window held unbroken past it is read a chunk more at a time, never what
+/// is held past a gap (a chat of `1..38` and `5001..10000` reads 38 entries, not 5000 more).
+let ENTRY_RANGE_CHUNK : Int = 512
+
 /// Read the consecutive entries from an explicit boundary. A missing entry ends the page.
-/// The flag says that the same read found another held entry beyond a gap.
+/// The flag says that an entry is held past the gap, up to `last`.
 pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
-  match store.db.all(sql_window_at(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(first), base_codec::json_int(last)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => {
-      let raw : Array[(Int, base_codec::Json)] = []
-      let entries : Array[Entry] = []
-      for r in rs {
-        let n = sql::col_int(r, 0)
-        if n != first + raw.length() { break }
-        let item = match base_codec::json_parse(sql::col_text(r, 1)) {
-          base_codec::JsonParseResult::Ok(j) => j
-          _ => base_codec::json_null()
-        }
-        raw.push((n, item))
-        entries.push(Entry::of_json(n, item))
-      }
-      let _ = preload_chat_markdown(store, entries)
-      sql::SqlResult::Ok((raw, raw.length() < rs.length()))
+  let raw : Array[(Int, base_codec::Json)] = []
+  let entries : Array[Entry] = []
+  let mut lo = first
+  let mut gap = false
+  while lo <= last {
+    let hi = if last - lo >= ENTRY_RANGE_CHUNK { lo + ENTRY_RANGE_CHUNK - 1 } else { last }
+    let rs = match store.db.all(sql_window_at(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(lo), base_codec::json_int(hi)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
     }
+    let before = raw.length()
+    for r in rs {
+      let n = sql::col_int(r, 0)
+      if n != first + raw.length() { break }
+      let item = match base_codec::json_parse(sql::col_text(r, 1)) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => base_codec::json_null()
+      }
+      raw.push((n, item))
+      entries.push(Entry::of_json(n, item))
+    }
+    if raw.length() - before < rs.length() {
+      // (a later one of this chunk past the gap)
+      gap = true
+      break
+    }
+    if raw.length() - before < hi - lo + 1 {
+      // (it ends in this chunk with nothing after it here: anything held past it up to `last`, by one row looked for;
+      // a window to the chat's end, by the highest held, the key's last)
+      if hi < last {
+        if last == 2147483647 {
+          match log_max_n(store.db, "entry", store.station, thread) {
+            sql::SqlResult::Ok(top) => gap = top > hi
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        } else {
+          match store.db.all(sql_entry_between_any(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(hi), base_codec::json_int(last)]) {
+            sql::SqlResult::Ok(rows) => gap = rows.length() > 0
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        }
+      }
+      break
+    }
+    if hi >= last {
+      break
+    }
+    lo = hi + 1
   }
+  let _ = preload_chat_markdown(store, entries)
+  sql::SqlResult::Ok((raw, gap))
 }
 
 pub fn older_chat_entries(store : MdStore, thread : Int, before : Int, rows : Option[Int]) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {

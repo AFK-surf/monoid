@@ -297,7 +297,7 @@ test "7G-4 chat.cc: the chat's threads each where it is and ticked or not, its p
     None => ()
   }
   let mut held = ""
-  for m in core.local_outbox.queued_messages {
+  for m in core.local_outbox.queued_messages.values() {
     if m.station == DL_ST && m.thread == 7 {
       held = w7_s(m.raw_json)
     }

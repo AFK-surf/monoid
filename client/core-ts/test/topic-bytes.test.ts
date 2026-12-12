@@ -272,7 +272,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   // (`upgrade`: a handover of safe mode under way on the owner's device, which none is while it is not done by itself)
   // (waitingPeople: newcomers waiting to be let in, of an owner's or admin's device, read of the cloud only as its
   // `requests` event says or 设置 › 安全 shows: none waits in the fixture's workspace; 16 at most, views/lock-newcomers.ts)
-  "lock": { "me.pair.approvers": STATE, "upgrade.lines": STATE, waitingPeople: STATE },
+  "lock": { "pending[].stations": "Failed actions have no stations left to wait for.", "me.pair.approvers": STATE, "upgrade.lines": STATE, waitingPeople: STATE },
   "vaults": { refused: ERROR, "vaults[].pendingDevices": STATE },
   // (a simulator's panels and case: none is up)
   "screens": { "screens[].panels": STATE, "screens[].chrome": STATE },
