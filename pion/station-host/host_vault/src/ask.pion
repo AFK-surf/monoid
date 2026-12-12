@@ -80,7 +80,7 @@ fn lasts_scopes(lasts : String) -> Array[String] {
 
 // The longest grant the item allows (`#lastsOf`): its own word, else its plain library owner's or its vault's.
 fn VaultDoor::lasts_of(self : VaultDoor, ws : String, vault : String, item : String, owner : String, cross_session : String = "") -> String {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return "" }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return "" }
   let out = if cross_session != "" {
     match db.first("SELECT json_extract(body,'$.listing.lasts') AS item_lasts, json_extract(body,'$.vaultLasts') AS v_lasts FROM vault_cross_listings WHERE ws=? AND session=? AND item=? LIMIT 1", [text(ws), text(cross_session), text(item)]) {
       Ok(Some(r)) => match row_text(r, "item_lasts") { "" => row_text(r, "v_lasts"); v => v }
@@ -146,7 +146,7 @@ fn VaultDoor::ask_with(
       None => return Err("workspace authorization unavailable")
     }
   }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool), GrantError] {
     let session = authenticate(s, caller, home)?
     let owner = listing_owner(s, session, field(args, "person"))?
@@ -199,7 +199,7 @@ fn VaultDoor::ask_with(
     let asked_hosts = if hosts.length() > 0 { hosts } else if mode == "proxy" { found.hosts } else { [] }
     match self.actor.reuse_mine(caller.workspace, MineAsk::{ session: resolved_session, vault: vault, item: item, hosts: asked_hosts, sub: mine_sub, q: q, lock: lock_fn() }, now / 1000L) {
       Some(source) => {
-        let granted = match sql_db::Db::attach(self.actor.path) {
+        let granted = match self.foreground_db() {
           Ok(rdb) => {
             let d = self.decided_in(rdb, caller.workspace, id)
             rdb.close()
@@ -223,7 +223,7 @@ fn VaultDoor::ask_with(
     }
     match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, cross=found.cross, cross_owner=resolved_owner, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else if vault == "plain" {
-    let wdb = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+    let wdb = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
     let r = request_plain(wdb, caller, home, q, now / 1000L, plain_fn, run_on=run_on)
     wdb.close()
     match r { Ok(_) => Ok(()); Err(e) => Err(e) }
@@ -256,7 +256,7 @@ pub fn VaultDoor::cancel_request(
   home : String,
   request_id : String,
 ) -> Result[String, String] {
-  let db = match sql_db::Db::attach(self.actor.path) {
+  let db = match self.foreground_db() {
     Ok(d) => d
     Err(_) => return Err("vault storage unavailable")
   }
@@ -309,7 +309,7 @@ fn cancel_request_in_db(
 }
 
 fn VaultDoor::plain_owner(self : VaultDoor, ws : String, item : String) -> String {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return "" }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return "" }
   let out = match db.first("SELECT owner FROM vault_plain WHERE ws=? AND id=?", [text(ws), text(item)]) { Ok(Some(r)) => jscase::lower(row_text(r, "owner")); _ => "" }
   db.close()
   out
