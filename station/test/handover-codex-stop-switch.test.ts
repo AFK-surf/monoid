@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { test } from "node:test";
 import { runnerId } from "../src/agents/process.ts";
 import type { Snapshot } from "../src/sessions/actor.ts";
+import { GO_ON_AFTER_SWITCH } from "../src/agents/instructions.ts";
 import { type Handover, handoverFile } from "../src/sessions/hub.ts";
+import { configure, newSession, say as sayIn } from "../src/sessions/lifecycle.ts";
 import { FakeDriver, Rig, settle } from "./hub-fakes.ts";
 
 test("Pion -> Node handover: stopRequested=true with exited Codex runner finishes stopped and never auto-resumes", async () => {
@@ -1238,6 +1240,62 @@ test("Pion -> Node handover: stopRequested session that already queued turnEnded
   await rig.close();
 });
 
+for (const [scenario, actual, expected] of [
+  ["after a queued end and a new turn", null, 0],
+  ["with a different runtime turn id", "next", 0],
+  ["with the same runtime turn id", "original", 1],
+] as const) test(`Codex handover: stopRequested ${scenario}`, async () => {
+  const rig = new Rig();
+  const thread = rig.store.openThread("chat", "CHAT", "codex-own-next", null, null).id;
+  const key = "chat:codex-own-next";
+  rig.store.insertSession({ key, connect: "chat", runtime: "codex", profile: "cx", model: "gpt-5", workspace: rig.dir, token: "tok-on", createdAt: 1, lastActiveAt: 1 });
+  rig.store.setRuntimeSessionId(key, "thread-on");
+  rig.store.joinThread(thread, key, "chat");
+  rig.store.startTurnFor("t-on", key, "message", { profile: "cx", person: "u@example.com", thread });
+  rig.store.setRunning(key, true);
+
+  const codex = new FakeDriver("codex");
+  codex.left = { id: "thread-on", busy: true };
+  const adoptedSessions: Array<Awaited<ReturnType<FakeDriver["adopt"]>>> = [];
+  const origAdopt = codex.adopt.bind(codex);
+  codex.adopt = async (opts, snap, events) => {
+    const sess = await origAdopt(opts, snap, events);
+    if (actual === null) {
+      events({ type: "turnEnded", outcome: { kind: "aborted" } });
+      sess.busyNow = true;
+      events({ type: "turnStarted" });
+    } else {
+      Object.assign(sess, { runningTurnId: () => actual });
+    }
+    adoptedSessions.push(sess);
+    return sess;
+  };
+  const next = rig.newHub({ chats: (id) => (id === "cl" ? rig.chat : undefined), drivers: [new FakeDriver("claude"), codex], internal: true, handedOver: () => true });
+  const handed: Handover = {
+    sessions: [
+      {
+        key,
+        runtime: "codex",
+        agent: actual === null ? null : { id: "thread-on", busy: true, turnId: "original" },
+        turn: { id: "t-on", authRetried: false, codexRetried: false, by: { profile: null, person: null, thread: null }, declared: null, wait: null },
+        workingFor: [],
+        notices: [],
+        waitingMs: null,
+        waitingSeconds: 0,
+        nudges: 0,
+        stopRequested: true,
+        idleMs: 0,
+      },
+    ],
+  };
+  await next.adopt(handed, new Set());
+  next.recover();
+  await settle();
+  assert.equal(adoptedSessions[0]!.aborts, expected);
+  await next.shutdown();
+  await rig.close();
+});
+
 test("Pion -> Node handover: stopRequested session that only queued closed (no turnEnded) before returning busy=false finalizes stopped and drops closed agent", async () => {
   const rig = new Rig();
   const thread = rig.store.openThread("chat", "CHAT", "codex-queued-closed", null, null).id;
@@ -1345,4 +1403,220 @@ test("Pion -> Node handover: stopRequested session that only queued closed (no t
 
   await next.shutdown();
   await rig.close();
+});
+
+/// Two Codex sessions of one profile (one app-server: Codex runs one per profile), each with a turn running.
+async function twoCodexTurns(r: Rig) {
+  r.edit((raw) => raw.profiles.filter((p: { id: string }) => p.id === "cx").forEach((p: { models?: string[] }) => (p.models = ["gpt-old", "gpt-new"])));
+  const [a, threadA] = await newSession(r.hub, { runtime: "codex", model: "gpt-old", createdBy: "ada@example.com" });
+  const [b, threadB] = await newSession(r.hub, { runtime: "codex", model: "gpt-old", createdBy: "ada@example.com" });
+  sayIn(r.hub, threadA.id, "ada@example.com", "fix the build");
+  await settle();
+  const sessionA = r.codex.last();
+  sayIn(r.hub, threadB.id, "ada@example.com", "write the tests");
+  await settle();
+  const sessionB = r.codex.last();
+  assert.ok(sessionA.busyNow && sessionB.busyNow && sessionA !== sessionB, "both turns run");
+  return { a, b, threadA: threadA.id, sessionA, sessionB };
+}
+
+/// Its jobs stopped by the station (hub `stopJobs`), recorded.
+function jobsStopped(r: Rig, hub = r.hub) {
+  const stopped: string[] = [];
+  hub.setJobs({
+    stop: async (id) => {
+      stopped.push(id);
+      r.store.jobEnded(id, "stopped", null);
+      return r.store.getJob(id)!;
+    },
+  });
+  return stopped;
+}
+
+/// A watch the session started that runs past its turns.
+function watching(r: Rig, key: string) {
+  r.store.insertJob({ id: `watch-${key}`, sessionKey: key, name: "盯 CI", command: "sleep 600", cwd: "/", port: null, token: `tw-${key}`, state: "running", pgid: null, exitCode: null, startedAt: Date.now(), endedAt: null, restarts: 0, log: "/dev/null", watch: true });
+  return `watch-${key}`;
+}
+
+/// How many times its chat was told its turn stopped.
+const stoppedSaid = (r: Rig, thread: number) =>
+  (r.store.db.prepare("SELECT notice FROM entries WHERE thread = ? AND notice IS NOT NULL").all(thread) as Array<{ notice: string }>).filter((e) => e.notice.includes('"station.notice.stopped"')).length;
+
+/// The station after a handover, on fresh drivers over the same store: its jobs' stops recorded.
+async function nextStation(r: Rig) {
+  const codex = new FakeDriver("codex");
+  const hub = r.newHub({ chats: () => undefined, drivers: [new FakeDriver("claude"), codex] });
+  const stopped = jobsStopped(r, hub);
+  await hub.takeUp();
+  hub.recover();
+  await settle();
+  return { hub, codex, stopped };
+}
+
+/// What the handover file says, changed by `edit` before the next station reads it.
+function editHanded(r: Rig, edit: (handed: Handover) => void) {
+  const file = handoverFile(r.dir);
+  const handed = JSON.parse(readFileSync(file, "utf8")) as Handover;
+  edit(handed);
+  writeFileSync(file, JSON.stringify(handed));
+}
+
+test("Node -> Node handover: a pending switch resumes once after the interrupted turn ends", async () => {
+  const r = new Rig();
+  const { a, b, threadA, sessionA, sessionB } = await twoCodexTurns(r);
+  const stoppedHere = jobsStopped(r);
+  const job = watching(r, a);
+  await configure(r.hub, a, { model: "gpt-new", effort: "low" }, undefined, true);
+  await settle();
+  assert.equal(sessionA.aborts, 1, "its turn asked to stop for the switch");
+  const turnA = r.store.latestTurn(a)!.id;
+
+  const handed = await r.hub.handOver();
+  const snapA = handed.sessions.find((s) => s.key === a)!;
+  const snapB = handed.sessions.find((s) => s.key === b)!;
+  assert.ok(snapA.agent !== null, "its thread handed on");
+  assert.equal(snapA.turn?.id, turnA, "with the turn it stops");
+  assert.equal(snapA.switchAfter, turnA, "as the one the switch waits on");
+  assert.equal(snapA.stopRequested, false, "never a person's stop, a station from before reading it too");
+  assert.ok(!("switching" in snapA), "the program's mark is not in the file");
+  assert.ok(snapB.agent !== null && snapB.turn !== null && !snapB.stopRequested && snapB.switchAfter === undefined, "the other handed as ever");
+
+  const { hub: next, codex, stopped: stoppedThere } = await nextStation(r);
+  const takenA = codex.sessions.find((s) => s.sessionId === sessionA.sessionId)!;
+  const takenB = codex.sessions.find((s) => s.sessionId === sessionB.sessionId)!;
+  assert.ok(takenA.busyNow && takenA.aborts === 0, "its turn taken up as it stops, its stop not asked again");
+  assert.ok(takenB.busyNow && takenB.aborts === 0, "the other's turn runs on");
+  assert.equal(codex.sessions.filter((s) => s.options.key === a).length, 1, "nothing opened before its turn ends");
+  takenA.end({ kind: "aborted" });
+  await settle();
+  const runs = codex.sessions.filter((s) => s.options.key === a);
+  const prompts = runs.flatMap((s) => s.prompts);
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]!.endsWith(GO_ON_AFTER_SWITCH), prompts[0]);
+  const resumed = runs.find((s) => s.prompts.length)!;
+  assert.ok(resumed.busyNow);
+  assert.deepEqual(resumed.retuned.at(-1) ?? [resumed.options.model, resumed.options.effort], ["gpt-new", "low"]);
+  assert.equal(stoppedSaid(r, threadA), 0, "never said stopped");
+  assert.deepEqual([...stoppedHere, ...stoppedThere], [], "its watch goes on");
+  assert.equal(r.store.getJob(job)!.state, "running");
+  await next.shutdown();
+  await r.close();
+});
+
+test("Node -> Node handover: an idle thread with no queued end resumes on the new settings", async () => {
+  const r = new Rig();
+  const { a, threadA } = await twoCodexTurns(r);
+  await configure(r.hub, a, { model: "gpt-new", effort: "low" }, undefined, true);
+  await settle();
+  await r.hub.handOver();
+  // (its runtime ended the turn after the snapshot: taken up idle, its end said to nobody)
+  editHanded(r, (h) => {
+    const snap = h.sessions.find((s) => s.key === a)!;
+    snap.agent = { ...(snap.agent as object), busy: false };
+  });
+  const { hub: next, codex } = await nextStation(r);
+  const opened = codex.sessions.filter((s) => s.options.key === a && s.busyNow);
+  assert.equal(opened.length, 1, `the new run opened once: ${codex.sessions.filter((s) => s.options.key === a).length}`);
+  assert.equal(opened[0]!.options.model, "gpt-new");
+  assert.equal(stoppedSaid(r, threadA), 0, "never said stopped");
+  await next.shutdown();
+  await r.close();
+});
+
+test("Node -> Node handover: a stop after a switch stops the watch and leaves the other session running", async () => {
+  const r = new Rig();
+  const { a, threadA, sessionA, sessionB } = await twoCodexTurns(r);
+  const stoppedHere = jobsStopped(r);
+  const job = watching(r, a);
+  await configure(r.hub, a, { model: "gpt-new", effort: "low" }, undefined, true);
+  await settle();
+  await r.hub.stop(a);
+  await settle();
+  const turnA = r.store.latestTurn(a)!.id;
+
+  const handed = await r.hub.handOver();
+  const snapA = handed.sessions.find((s) => s.key === a)!;
+  assert.equal(snapA.stopRequested, true, "a stop of a person's");
+  assert.equal(snapA.turn?.id, turnA);
+  assert.equal(snapA.switchAfter, undefined);
+
+  const { hub: next, codex, stopped: stoppedThere } = await nextStation(r);
+  const takenA = codex.sessions.find((s) => s.sessionId === sessionA.sessionId)!;
+  const takenB = codex.sessions.find((s) => s.sessionId === sessionB.sessionId)!;
+  assert.equal(takenA.aborts, 1);
+  takenA.end({ kind: "aborted" });
+  await settle();
+  assert.equal(r.store.lastTurn(a)!.outcome, "aborted");
+  assert.equal(r.store.getSession(a)!.running, false);
+  assert.equal(stoppedSaid(r, threadA), 1, "said stopped, once");
+  assert.deepEqual([...stoppedHere, ...stoppedThere], [job], "its watch stopped with it, once");
+  assert.equal(codex.sessions.filter((s) => s.options.key === a && s !== takenA).length, 0, "nothing taken up again after it");
+  assert.ok(takenB.busyNow && takenB.aborts === 0, "the other's turn runs on");
+  await next.shutdown();
+  await r.close();
+});
+
+test("Node -> Node handover: a switch with a closed thread resumes on the new settings", async () => {
+  const r = new Rig();
+  const { a, threadA, sessionA, sessionB } = await twoCodexTurns(r);
+  await configure(r.hub, a, { model: "gpt-new", effort: "low" }, undefined, true);
+  await settle();
+  // Its app-server let go of its thread under the stop (its end never told here).
+  sessionA.events({ type: "closed", why: "its app-server is being replaced" });
+  await settle();
+
+  const handed = await r.hub.handOver();
+  const snapA = handed.sessions.find((s) => s.key === a);
+  assert.ok(snapA, "handed with what it was yet to be told");
+  assert.equal(snapA!.agent, null);
+  assert.equal(snapA!.turn, null, "no turn of the old run handed");
+  assert.equal(snapA!.stopRequested, false, "no stop of a person's");
+  assert.ok(!("switching" in snapA!) && snapA!.switchAfter === undefined);
+
+  const { hub: next, codex } = await nextStation(r);
+  const openedA = codex.sessions.filter((s) => s.options.key === a);
+  assert.equal(openedA.length, 1, "opened again once");
+  assert.equal(openedA[0]!.options.model, "gpt-new");
+  assert.ok(openedA[0]!.busyNow && openedA[0]!.aborts === 0, "its work goes on");
+  assert.equal(stoppedSaid(r, threadA), 0, "never said stopped");
+  const takenB = codex.sessions.find((s) => s.sessionId === sessionB.sessionId)!;
+  assert.ok(takenB.busyNow && takenB.aborts === 0, "the other's turn runs on");
+  await next.shutdown();
+  await r.close();
+});
+
+test("Node -> Node handover: a job starts a new turn without inheriting a switch or stopping its watch", async () => {
+  const r = new Rig();
+  const { a, threadA, sessionA } = await twoCodexTurns(r);
+  const stoppedHere = jobsStopped(r);
+  const job = watching(r, a);
+  await configure(r.hub, a, { model: "gpt-new", effort: "low" }, undefined, true);
+  await settle();
+  const turn1 = r.store.latestTurn(a)!.id;
+  // Its end lost (the program dropped it as its thread was let go of): its thread closed here, then its job's notice
+  // starts the next turn, as on the station (2026-12-11).
+  sessionA.events({ type: "closed", why: "its app-server is being replaced" });
+  await settle();
+  r.hub.notify(a, "Job watch ended");
+  await settle();
+  const turn2 = r.store.latestTurn(a)!;
+  const runningA = r.codex.sessions.filter((s) => s.options.key === a && s !== sessionA && s.busyNow);
+  assert.notEqual(turn2.id, turn1, "the job's notice began a turn of its own");
+  assert.equal(runningA.length, 1, "on a process of its own");
+
+  const handed = await r.hub.handOver();
+  const snapA = handed.sessions.find((s) => s.key === a)!;
+  assert.equal(snapA.turn?.id, turn2.id, "its own turn handed on");
+  assert.equal(snapA.stopRequested, false, "with no stop of the turn before");
+  assert.equal(snapA.switchAfter, undefined, "nor its switch");
+  const { hub: next, codex, stopped: stoppedThere } = await nextStation(r);
+  const takenA = codex.sessions.find((s) => s.options.key === a)!;
+  assert.ok(takenA.busyNow && takenA.aborts === 0, "its turn runs on there, never stopped");
+  assert.equal(r.store.latestTurn(a)!.summary.endedAt, null);
+  assert.equal(stoppedSaid(r, threadA), 0, "never said stopped");
+  assert.deepEqual([...stoppedHere, ...stoppedThere], [], "its watch goes on");
+  assert.equal(r.store.getJob(job)!.state, "running");
+  await next.shutdown();
+  await r.close();
 });
