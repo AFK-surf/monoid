@@ -66,7 +66,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       sf::style_node(h, fn() { wh_head() }, loc="src/sfdesk/history.mbt:54:7-54:42@stillfail")
       h.box(fn(id) {
         sf::style_node(id, fn() { wh_identity() }, in_row=true, loc="src/sfdesk/history.mbt:56:9-56:62@stillfail")
-        id.min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:57:9-57:36@stillfail") |> ignore
+        id.min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:57:9-57:36@stillfail").fits(.Is(true), loc="src/sfdesk/history.pion@stillfail") |> ignore
         sfpages::model_triple_node(id, src, station, "session:" + key, saved=sf::t("web-pages.chat.pickSaved"))
         id.show(at_once=true, fn() { settings::items(a(), "attention").length() > 0 }, fn(s) { wh_summary_node(s, a, tips) }, loc="src/sfdesk/history.mbt:59:9-59:116@stillfail")
       }, loc="src/sfdesk/history.mbt:55:7-60:9@stillfail")
@@ -138,17 +138,21 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 ///|
 /// What needs seeing to now, beside the control (HistorySummary), as `a` says it: sfpages' history_attention_node in a
 /// row of its own. Placed directly on the `show` node `v` so `wh_identity` shrinks text warnings before squeezing
-/// `model_triple_node`, while keeping quota-only chips unshrunk.
+/// `model_triple_node`, and drops overflowing quota chips whole after `model_triple_node`'s own droppable parts (1..6)
+/// instead of crushing the model button or truncating quota chips.
 fn wh_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
   sf::style_node(v, fn() { wh_summary_row() }, in_row=true, loc="src/sfdesk/history.mbt:164:3-164:58@stillfail")
   let shrinks = fn() {
     collections::arr_iter(settings::items(a(), "attention")).any(fn(n) { !(settings::field(Some(n), "quota") is Some(codec::Json::Object(_))) })
   }
   v
+  .fits(.Is(true), loc="src/sfdesk/history.pion@stillfail")
+  .drops(.By(fn() { if shrinks() { 0 } else { 8 } }), loc="src/sfdesk/history.pion@stillfail")
+  .grow(.By(fn() { if shrinks() { 1.0 } else { 0.0 } }), loc="src/sfdesk/history.pion@stillfail")
   .shrink(.By(fn() { if shrinks() { 100.0 } else { 0.0 } }), loc="src/sfdesk/history.mbt:168:3-169:60@stillfail")
   .min_width(.By(fn() { if shrinks() { Some(0.0) } else { Option::None } }), loc="src/sfdesk/history.mbt:168:3-170:68@stillfail")
   |> ignore
-  sfpages::history_attention_node(v, a, tips, wh_amber, wh_red)
+  sfpages::history_attention_node(v, a, tips, wh_amber, wh_red, quota_drop=7)
 }
 
 ///|

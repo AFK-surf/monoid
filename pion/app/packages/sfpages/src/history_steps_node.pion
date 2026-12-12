@@ -4964,8 +4964,11 @@ pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Ar
 ///|
 /// What needs seeing to in an agent's history now (HistorySummary), as `a` (the chat's agent) says it, in `parent`'s
 /// row: a quota running out (its chip, what it says and more over it while it is pointed at, in `tips`), the disk
-/// filling up (in `amber`), an account that cannot run (in `red`).
-pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle) -> Unit {
+/// filling up (in `amber`), an account that cannot run (in `red`). When `quota_drop > 0`, quota chips drop at that
+/// priority inside a `fits` row before squeezing siblings or truncating their own labels, while text warnings keep
+/// enough room to stay legible before shrinking.
+pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle, quota_drop? : Int) -> Unit {
+  let quota_drop = match quota_drop { Some(v) => v, None => 0 }
   let notes = fn() { settings::items(a(), "attention") }
   let cut = ui::style_cut(amber) || ui::style_cut(red)
   parent.each(fn() { collections::arr_makei(notes().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
@@ -4980,6 +4983,12 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json]
     .shrink(.By(fn() { if is_quota() { 0.0 } else { 1.0 } }), loc="src/sfpages/history_steps_node.mbt:5563:5-5564:61@stillfail")
     .min_width(.By(fn() { if is_quota() { Option::None } else { Some(0.0) } }), loc="src/sfpages/history_steps_node.mbt:5563:5-5565:71@stillfail")
     |> ignore
+    if quota_drop > 0 {
+      c
+      .drops(.By(fn() { if is_quota() { quota_drop } else { 0 } }), loc="src/sfpages/history_steps_node.pion@stillfail")
+      .fit_keeps(.By(fn() { if is_quota() { Option::None } else { Some(24.0) } }), loc="src/sfpages/history_steps_node.pion@stillfail")
+      |> ignore
+    }
     c.pick(is_quota, fn(x, quota) {
       if quota {
         sf::fill_chip_node(x, fn() { settings::number(q(), "left").to_int() }, fn() { settings::text(q(), "level") }, fn() { sfbase::quota_mark(q()) }, fn() { sfbase::quota_figure(q()) }, small=true, label_muted=true, refill=fn() { sfbase::quota_is_refill(q()) }, said=fn() {
