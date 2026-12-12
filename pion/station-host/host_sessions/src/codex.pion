@@ -4,7 +4,6 @@ import "sessions_actors"
 import "js_json"
 import "host_runtime"
 import "host_upkeep"
-import "pieces"
 import "proc"
 import "station_drivers"
 import "station_sys"
@@ -234,6 +233,43 @@ fn codex_dispatch_single_frame_for_turn(
   Ok(None)
 }
 
+fn codex_opened(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String) -> Result[Unit,String] {
+  if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+  if tid == "" { codex_finish(state,turn,Some("Codex could not open its thread")); return Ok(()) }
+  let input = turn.request.input
+  if rollout_path != "" && input.profile_home != "" {
+    let _ = host_upkeep::remember_codex_rollout(input.profile_home,tid,rollout_path)
+  }
+  turn.thread_id = tid
+  if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,"Codex still refused the conversation (Bad Request), so the context started afresh")) }
+  codex_prompt(write,state,turn)?
+  state.loaded.set(input.key,(tid,turn.request.options))
+  let _ = input.report(Request::RuntimeId(input.key,input.turn,tid))
+  Ok(())
+}
+
+// A request from the server can use the same id as one of ours.
+fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, head : String) -> Result[Unit,String] {
+  let frame = rpc_head(head)
+  // Never dispatch a partial notification. Its thread id may be missing.
+  if prop(frame,"id") is Null { return Ok(()) }
+  if field(frame,"method") != "" { return write(unsupported_rpc(prop(frame,"id"))) }
+  let id = match rpc_int_id(frame) { Some(n) => n; None => return Ok(()) }
+  if id == 1 && !state.ready { return Err("Codex initialization failed") }
+  let answer = match state.pending.get(id) { Some(a) => a; None => return Ok(()) }
+  let _ = state.pending.remove(id)
+  match answer {
+    // As for an RPC error, leave the message for the next turn.
+    Steer(_) => ()
+    Renew => if state.sessions.send(Request::Renewed(state.profile,"oversized Codex reply")) { wake() }
+    // A successful resume can include the whole history. We already know which thread we resumed.
+    Open(turn) if turn.thread_id != "" && !matches_null(prop(frame,"result")) && matches_null(prop(frame,"error")) =>
+    return codex_opened(write,state,turn,turn.thread_id,"")
+    Open(turn) | Release(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
+  }
+  Ok(())
+}
+
 fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, frame : base_codec::Json) -> Result[Unit,String] {
   if codex_handle_notification(state, frame) {
     return Ok(())
@@ -245,8 +281,7 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
   if method != "" {
     // The station advertises only its MCP server. Unsupported app-server
     // requests must be answered, including requests from a detached thread.
-    let failure = RpcFailure::{jsonrpc:"2.0",id:id_val,error:RpcError::{code:-32601,message:"unsupported app-server request"}}
-    return write(failure.to_json()+"\n")
+    return write(unsupported_rpc(id_val))
   }
   if id < 0 { return Ok(()) }
   if id == 1 && !state.ready {
@@ -279,21 +314,8 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       codex_open(write,state,turn)
     }
     Open(turn) => {
-      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
-      let thread_obj = prop(prop(frame,"result"),"thread")
-      let tid = field(thread_obj,"id")
-      if tid == "" { codex_finish(state,turn,Some("Codex could not open its thread")); return Ok(()) }
-      let rollout_path = field(thread_obj,"path")
-      if rollout_path != "" && turn.request.input.profile_home != "" {
-        let _ = host_upkeep::remember_codex_rollout(turn.request.input.profile_home, tid, rollout_path)
-      }
-      turn.thread_id = tid
-      let input = turn.request.input
-      if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,"Codex still refused the conversation (Bad Request), so the context started afresh")) }
-      codex_prompt(write,state,turn)?
-      state.loaded.set(input.key,(tid,turn.request.options))
-      let _ = input.report(Request::RuntimeId(input.key,input.turn,tid))
-      Ok(())
+      let thread = prop(prop(frame,"result"),"thread")
+      codex_opened(write,state,turn,field(thread,"id"),field(thread,"path"))
     }
     Started(turn) => {
       let tid = field(prop(prop(frame,"result"),"turn"),"id")
@@ -336,7 +358,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))]))])
     (io.write)(CodexRequest::{id:Some(1),method:"initialize",params:init}.to_json()+"\n")?
   }
-  let parts = pieces::Pieces::new()
+  let scanner = BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
   let mut first_turn = first
   while !host_runtime::cancelled(account.stop) {
     // (one taken up as being replaced: ended once the turns it was left with are done, codex_runner.pion)
@@ -409,15 +431,17 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     match (io.read)() {
       Ok(Out(bytes)) => {
         let at = (run.at)()
-        let (lines, taken) = whole_lines(parts, bytes)
-        for raw in lines {
-          if raw.length()>1048576 { return Err("oversized Codex reply") }
-          match base_codec::json_parse(raw.to_string()) { Ok(f) => codex_frame(io.write,state,f)?; _ => () }
+        let (lines, taken) = scanner.push(bytes)
+        for line in lines {
+          match line {
+            Whole(raw) => match base_codec::json_parse(raw.to_string()) { Ok(f) => codex_frame(io.write,state,f)?; _ => () }
+            Skipped(_,head,true) => codex_oversized(io.write,state,head)?
+            Skipped(_,_,false) => ()
+          }
         }
         // (taken in whole: acknowledged, what a crash reads again kept from where the earliest turn on it began)
         (run.keep)(codex_keep(state, run, if at < 0L { -1L } else { at + taken }))
         (io.consumed)(taken)
-        if parts.size>1048576 { return Err("oversized Codex reply") }
       }
       Ok(ErrorStream(_)) => ()
       Ok(Closed) => return Err("Codex app-server disconnected")
