@@ -151,6 +151,7 @@ export async function withPreparedUploads<T>(store: Store, data: string, key: st
         if (typeof f?.path !== "string") continue;
         const to = paths.get(thread + ":" + f.path);
         if (to !== undefined) f.path = to;
+        if (to === "") delete f.inlinePreview;
       }
       if (store.db.prepare(`UPDATE ${table} SET attachments=? WHERE thread=? AND n=? AND attachments=?`)
         .run(JSON.stringify(items), thread, n, raw).changes !== 1) throw changed();

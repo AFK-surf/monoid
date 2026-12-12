@@ -30,8 +30,9 @@ fn replay_uploads(data : String, key : String, external : Bool) -> String {
   else { data+"/sessions/chat/"+key+"/workspace/uploads" }
 }
 
-fn replay_session_workspaces(shell : builders_core::ShellClient, data : String, head : station_replica::Head,
-  workspaces : Map[String,String]) -> station_replica::Head {
+fn replay_rewrite_batches(shell : builders_core::ShellClient, data : String, head : station_replica::Head,
+  rewrite : (js_json::JValue) -> Option[js_json::JValue], expected : Int,
+  extra_rows : (js_json::JValue) -> Array[js_json::JValue] = fn(_) { [] }) -> station_replica::Head {
   let files = builders_replica::Files::new(shell,"/")
   let log = data+"/replica/own/"+head.workspace+"/"+head.gen+"/log/"
   let batches : Array[String] = []
@@ -43,10 +44,10 @@ fn replay_session_workspaces(shell : builders_core::ShellClient, data : String, 
     for line in raw.split("\n") {
       if line == "" { continue }
       let item = live_ok(js_json::parse(line))
-      match rw3_jget(item,"row") {
-        Some(row) if rw3_jstr(item,"r") == "sessions" && workspaces.contains(rw3_jstr(row,"key")) => {
-          let other = builders_replica::jval_set(row,"ws",builders_replica::jval_str(workspaces[rw3_jstr(row,"key")]))
-          lines.push(js_json::stringify(builders_replica::jval_set(item,"row",other)))
+      match rewrite(item) {
+        Some(row) => {
+          for extra in extra_rows(row) { lines.push(js_json::stringify(extra)) }
+          lines.push(js_json::stringify(row))
           changed += 1
           replaced = true
         }
@@ -61,8 +62,21 @@ fn replay_session_workspaces(shell : builders_core::ShellClient, data : String, 
     debug_assert(station_sys::rename(temp,log+name),"keep a hash-valid old batch")
     batches.push(name)
   }
-  debug_assert(changed == workspaces.length(),"the old batch contains the expected session rows")
+  debug_assert(changed == expected,"the old batch contains the expected rows")
   station_replica::Head::{..head,batches:batches}
+}
+
+fn replay_session_workspaces(shell : builders_core::ShellClient, data : String, head : station_replica::Head,
+  workspaces : Map[String,String]) -> station_replica::Head {
+  replay_rewrite_batches(shell,data,head,fn(item) {
+    match rw3_jget(item,"row") {
+      Some(row) if rw3_jstr(item,"r") == "sessions" && workspaces.contains(rw3_jstr(row,"key")) => {
+        let other = builders_replica::jval_set(row,"ws",builders_replica::jval_str(workspaces[rw3_jstr(row,"key")]))
+        Some(builders_replica::jval_set(item,"row",other))
+      }
+      _ => None
+    }
+  },workspaces.length())
 }
 
 fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : String = "'w1'", successor_ws : String = "'w1'",
@@ -355,6 +369,670 @@ test "Replica export limits shared-thread files to their workspace in both expor
     host_native::release_shell()
     brd_rm_rf(root)
   }
+}
+
+fn replay_preview_log(files : builders_replica::Files, rep : String, ws : String, head : js_json::JValue) -> String {
+  let lines : Array[String] = []
+  let prefix = rep+"/own/"+ws+"/"+rw3_jstr(head,"gen")+"/log/"
+  for batch in rw3_jarr(head,"batches") {
+    let name = match batch {
+      js_json::JValue::Str(u) => js_json::sanitize_str(u)
+      _ => panic("batch name")
+    }
+    for line in live_ok(builders_replica::batch_lines(files,prefix+name)) { lines.push(line) }
+  }
+  lines.join("\n")
+}
+
+fn replay_preview_upload(root : String, key : String, name : String, text : String) -> (String,String) {
+  let dir = replay_uploads(root,key,false)
+  let file = dir+"/"+name
+  debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_atomic(file,text.to_bytes()),"write preview attachment")
+  (file,text)
+}
+
+fn replay_preview_attachments(items : Array[(String,String)]) -> String {
+  let fields : Array[String] = []
+  for pair in items {
+    let (path,preview) = pair
+    fields.push("json_object('path','"+path+"','inlinePreview','"+preview+"')")
+  }
+  "json_array("+fields.join(",")+")"
+}
+
+fn replay_export_previews(history : Bool) -> Unit {
+  let (_,root) = rw3_tmp("preview-export")
+  debug_assert(host_native::acquire_shell(root),"acquire shell")
+  let shell = builders_core::ShellClient::new()
+  let files = builders_replica::Files::new(shell,"/")
+  let db = rw3_open_db(root+"/stillfail.db")
+  let thread = rw3_insert_chat(db,root,"chat:a",None,1)
+  let tid = thread.to_string()
+  let _ = rw3_insert_chat(db,root,"chat:b",Some(RW3_OTHER),0)
+  let _ = rw3_insert_chat(db,root,"chat:cold",None,0)
+  cb_run(db,"UPDATE sessions SET cloud_evicted_at=2 WHERE key='chat:cold'")
+  cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES("+tid+",'chat:cold','chat',1)")
+  let member = "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES("+tid+",'chat:b','chat',1)"
+  let attachments = replay_preview_attachments([
+    replay_preview_upload(root,"chat:a","source.html","preview-source-a"),
+    replay_preview_upload(root,"chat:b","source.html","preview-source-b"),
+    (replay_uploads(root,"chat:a",false)+"/missing.html","preview-source-missing"),
+    (replay_uploads(root,"chat:cold",false)+"/cold.html","preview-source-cold"),
+    (replay_uploads(root,"chat:b",false)+"/./source.html","preview-source-noncanonical"),
+    ("","preview-source-empty"),
+  ])
+  if history {
+    cb_run(db,"UPDATE entries SET text='preview message',attachments="+attachments+" WHERE thread="+tid)
+  } else {
+    cb_run(db,member)
+  }
+  let rep = root+"/replica"
+  let exp = live_ok(builders_replica::Exporter::new(shell,"/",root+"/stillfail.db",rep,root,ORIGIN,fn() { 1700000000000.0 }))
+  rw7_ask_places(exp,rw3_places([(RW3_HOME,"Home"),(RW3_OTHER,"Other")]))
+  let initial = rw7_drain_bounded(exp,rw3_nothing_told())
+  let told = if history {
+    let old = replay_preview_log(files,rep,RW3_OTHER,rw7_head(initial,RW3_OTHER))
+    debug_assert(!old.contains("preview message"),"foreign workspace has no message before joining")
+    cb_run(db,member)
+    builders_replica::jval_set(rw3_nothing_told(),"threads",js_json::JValue::Arr([js_json::JValue::Num(thread.to_double())]))
+  } else {
+    cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES("+tid+
+      ",2,'preview-new','message','person','p@x','preview message',"+attachments+",2)")
+    rw3_nothing_told()
+  }
+  let out = rw7_drain_bounded(exp,told)
+  let home = replay_preview_log(files,rep,RW3_HOME,rw7_head(out,RW3_HOME))
+  let other = replay_preview_log(files,rep,RW3_OTHER,rw7_head(out,RW3_OTHER))
+  debug_assert(home.contains("preview message") && other.contains("preview message"),"both workspaces keep the message")
+  debug_assert(home.contains("preview-source-a") && home.contains("preview-source-missing"),"home keeps its previews even when a file is missing")
+  debug_assert(home.contains("preview-source-cold"),"home keeps the preview of a cold member")
+  debug_assert(other.contains("preview-source-b"),"other workspace keeps its same-workspace preview")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+  debug_assert(!other.contains("preview-source-a") && !other.contains("preview-source-missing") &&
+    !other.contains("preview-source-cold"),"foreign preview source is absent from all published batches")
+  debug_assert(!home.contains("preview-source-b"),"home excludes the other workspace's preview")
+  debug_assert(!home.contains("preview-source-empty") && !other.contains("preview-source-empty"),"empty attachment paths carry no preview")
+  debug_assert(!home.contains("preview-source-noncanonical") && !other.contains("preview-source-noncanonical"),
+    "noncanonical attachment paths carry no preview")
+}
+
+test "Replica preview export filters history on workspace entry" {
+  replay_export_previews(true)
+}
+
+test "Replica preview export filters incremental batches" {
+  replay_export_previews(false)
+}
+
+test "Replica preview export retries an ownership read failure without advancing the head" {
+  let (_,root) = rw3_tmp("preview-retry")
+  debug_assert(host_native::acquire_shell(root),"acquire shell")
+  let shell = builders_core::ShellClient::new()
+  let files = builders_replica::Files::new(shell,"/")
+  let db = rw3_open_db(root+"/stillfail.db")
+  let tid = rw3_insert_chat(db,root,"chat:a",None,1).to_string()
+  let local = replay_preview_upload(root,"chat:a","retry.html","preview-source-retry")
+  let rep = root+"/replica"
+  let exp = live_ok(builders_replica::Exporter::new(shell,"/",root+"/stillfail.db",rep,root,ORIGIN,fn() { 1700000000000.0 }))
+  rw7_ask_places(exp,rw3_places([(RW3_HOME,"Home")]))
+  let told = builders_replica::jval_set(rw3_nothing_told(),"noTranscripts",js_json::JValue::Bool(true))
+  let before = rw7_head(rw7_drain_bounded(exp,told),RW3_HOME)
+  let head_path = rep+"/own/"+RW3_HOME+"/"+rw3_jstr(before,"gen")+"/head.json"
+  let original = rw3_read_text(head_path)
+  cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES("+tid+
+    ",2,'preview-retry','message','person','p@x','preview retry message',"+replay_preview_attachments([local])+",2)")
+  let columns = match db.all("SELECT name FROM pragma_table_info('sessions')",[]) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  let select : Array[String] = []
+  for col in columns {
+    match col.get("name") {
+      Some(base_codec::Json::Str("workspace")) => select.push("json('fixture read error') AS workspace")
+      Some(base_codec::Json::Str(name)) => select.push("\""+name+"\"")
+      _ => panic("session column")
+    }
+  }
+  // SQLite only evaluates the broken view column when the query reads workspace.
+  cb_run(db,"PRAGMA legacy_alter_table=ON; ALTER TABLE sessions RENAME TO preview_sessions; CREATE VIEW sessions AS SELECT "+
+    select.join(",")+" FROM preview_sessions")
+  let denied = match rw7_ask_pass_res(exp,told) {
+    Err(why) => why.contains("attachment preview ownership") && why.contains("malformed JSON")
+    Ok(_) => false
+  }
+  let unchanged = rw3_read_text(head_path) == original
+  cb_run(db,"DROP VIEW sessions; ALTER TABLE preview_sessions RENAME TO sessions; PRAGMA legacy_alter_table=OFF")
+  let next = rw7_head(rw7_drain_bounded(exp,told),RW3_HOME)
+  let retried = replay_preview_log(files,rep,RW3_HOME,next)
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+  debug_assert(denied && unchanged,"preview ownership query failure aborts the pass before it writes a head")
+  debug_assert(rw3_jnum(next,"to") > rw3_jnum(before,"to") && retried.contains("preview retry message") &&
+    retried.contains("preview-source-retry"),"retry publishes the same-workspace preview")
+}
+
+fn replay_preview_head(head : js_json::JValue) -> station_replica::Head {
+  match station_replica::as_head(json_of(js_json::stringify(head))) {
+    Some(value) => value
+    None => panic("missing preview head")
+  }
+}
+
+fn replay_legacy_previews(shell : builders_core::ShellClient, src : String, head : station_replica::Head,
+  text : String, attachments : String) -> station_replica::Head {
+  replay_rewrite_batches(shell,src,head,fn(item) {
+    match rw3_jget(item,"row") {
+      Some(row) if rw3_jstr(item,"r") == "entries" && rw3_jstr(row,"text") == text => {
+        let changed = builders_replica::jval_set(row,"attachments",builders_replica::jval_str(attachments))
+        Some(builders_replica::jval_set(item,"row",changed))
+      }
+      _ => None
+    }
+  },1)
+}
+
+fn replay_preview_json(items : Array[(String,String)]) -> String {
+  let values : Array[js_json::JValue] = []
+  for pair in items {
+    let (path,text) = pair
+    values.push(builders_replica::jval_obj([
+      ("path",builders_replica::jval_str(path)),("inlinePreview",builders_replica::jval_str(text)),
+    ]))
+  }
+  values.push(builders_replica::jval_obj([("inlinePreview",builders_replica::jval_str("preview-source-no-path"))]))
+  js_json::stringify(js_json::JValue::Arr(values))
+}
+
+test "Replica preview restore scrubs unauthorized and empty attachment paths from an old head" {
+  let (_,root) = rw3_tmp("preview-restore")
+  let src = root+"/src"
+  let dest = root+"/dest"
+  debug_assert(station_sys::mkdir_p(src) && station_sys::mkdir_p(dest) && host_native::acquire_shell(src),"create stations")
+  let shell = builders_core::ShellClient::new()
+  let db = rw3_open_db(src+"/stillfail.db")
+  let thread = rw3_insert_chat(db,src,"chat:b",None,1).to_string()
+  let b = replay_preview_upload(src,"chat:b","local.html","preview-source-b")
+  let foreign = replay_uploads(src,"chat:a",false)+"/foreign.html"
+  let text = "legacy preview message"
+  cb_run(db,"UPDATE entries SET text='"+text+"',attachments="+replay_preview_attachments([b])+" WHERE thread="+thread)
+  let rep = src+"/replica"
+  let exp = live_ok(builders_replica::Exporter::new(shell,"/",src+"/stillfail.db",rep,src,ORIGIN,fn() { 1700000000000.0 }))
+  rw7_ask_places(exp,rw3_places([(RW3_HOME,"Home")]))
+  let initial = replay_preview_head(rw7_head(rw7_drain_bounded(exp,rw3_nothing_told()),RW3_HOME))
+  let old = replay_legacy_previews(shell,src,initial,text,replay_preview_json([(foreign,"preview-source-a"),b,("","preview-source-empty")]))
+  exp.close()
+  db.close()
+  let target_db = dest+"/stillfail.db"
+  rw3_open_db(target_db).close()
+  let log = rep+"/own/"+RW3_HOME+"/"+old.gen+"/log/"
+  let get = fn(gen : String,name : String) -> Result[Option[Bytes],(String,String)] {
+    if gen != "" { Ok(Some(rw3_read_bytes(log+name))) }
+    else if name == crypto::sha256_hex(b.1.to_bytes()) { Ok(Some(b.1.to_bytes())) }
+    else { Ok(None) }
+  }
+  match stage_restore_copy(dest,RW3_HOME,ORIGIN,old.gen,"peer",old,true,Map::new(),get) {
+    Ok(_) => ()
+    Err((_,why)) => panic(why)
+  }
+  let _ = live_ok(builders_replica::take_back(shell,"/",dest,target_db,1700000002000.0))
+  let restored = rw3_open_db(target_db)
+  let rows = match restored.all("SELECT attachments FROM entries WHERE text=?", [base_codec::json_str(text)]) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  debug_assert(rows.length() == 1,"restore the old message")
+  let value = match rows[0].get("attachments") {
+    Some(base_codec::Json::Str(raw)) => raw
+    _ => panic("restored attachments are missing")
+  }
+  let parsed = match live_ok(js_json::parse(value)) {
+    js_json::JValue::Arr(items) => items
+    _ => panic("expected restored attachments")
+  }
+  debug_assert(parsed.length() == 4 && rw3_jstr(parsed[0],"path") == "","restore clears the unauthorized path")
+  let valid = replay_uploads(dest,"chat:b",false)+"/local.html"
+  debug_assert(rw3_jstr(parsed[1],"path") == valid && rw3_jstr(parsed[1],"inlinePreview") == b.1 &&
+    rw3_read_bytes(valid) == b.1.to_bytes(),"restore keeps the local attachment and its source")
+  let foreign_leaks = rw3_jget(parsed[0],"inlinePreview").is_some()
+  let empty_leaks = rw3_jget(parsed[2],"inlinePreview").is_some()
+  let missing_leaks = rw3_jget(parsed[3],"inlinePreview").is_some()
+  restored.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+  debug_assert(!foreign_leaks && !empty_leaks && !missing_leaks,"old head preview must vanish with a stripped, empty, or absent path, got "+
+    foreign_leaks.to_string()+"/"+empty_leaks.to_string()+"/"+missing_leaks.to_string())
+}
+
+fn replay_upgrade_previews(append : Bool, reenter : Bool, missing_source : Bool = false, publish : Bool = false) -> Unit {
+  let (_,root) = rw3_tmp("preview-upgrade")
+  debug_assert(host_native::acquire_shell(root),"acquire shell")
+  let shell = builders_core::ShellClient::new()
+  let files = builders_replica::Files::new(shell,"/")
+  let db_path = root+"/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let a_thread = rw3_insert_chat(db,root,"chat:a",None,1).to_string()
+  let b_thread = rw3_insert_chat(db,root,"chat:b",Some(RW3_OTHER),1).to_string()
+  cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES("+a_thread+",'chat:b','chat',1)")
+  if reenter { cb_run(db,"UPDATE sessions SET cloud_evicted_at=2 WHERE key='chat:b'") }
+  let a = replay_preview_upload(root,"chat:a","foreign.html","preview-source-a")
+  let b = replay_preview_upload(root,"chat:b","local.html","preview-source-b")
+  let budget = 2048
+  let a_letter = replay_preview_upload(root,"chat:a","foreign-letter.html","foreign-letter-preview-source")
+  let b_letter = replay_preview_upload(root,"chat:b","local-letter.html","local-letter-preview-source")
+  let text = "old shared preview entry"
+  let letter = "old shared preview letter"
+  cb_run(db,"UPDATE entries SET text='"+rw3_str_repeat("x",4096)+"' WHERE thread="+a_thread)
+  let rep = root+"/replica"
+  let places = rw3_places([(RW3_HOME,"Home"),(RW3_OTHER,"Other")])
+  let start = fn() -> builders_replica::Exporter {
+    let exp = live_ok(builders_replica::Exporter::new(shell,"/",db_path,rep,root,ORIGIN,fn() { 1700000000000.0 },batch_bytes=budget))
+    rw7_ask_places(exp,places)
+    exp
+  }
+  let first = start()
+  let _ = rw7_drain_bounded(first,rw3_nothing_told())
+  cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES("+a_thread+
+    ",2,'legacy-preview-entry','message','person','p@x','"+text+"',"+replay_preview_attachments([a,b])+",2)")
+  cb_run(db,"INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES("+a_thread+
+    ",1,'legacy-preview-letter','agent','chat:a','"+letter+"',2,'{}',"+replay_preview_attachments([a_letter,b_letter])+")")
+  cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES("+b_thread+
+    ",2,'preview-anchor','message','person','p@x','later entry anchors the source cursor','[]',2)")
+  let initial = rw7_drain_bounded(first,rw3_nothing_told())
+  let head = replay_preview_head(rw7_head(initial,RW3_OTHER))
+  first.close()
+  let old = replay_rewrite_batches(shell,root,head,fn(record) {
+    let row = rw3_jget(record,"row").unwrap_or(js_json::JValue::Null)
+    let raw = if rw3_jstr(record,"r") == "entries" && rw3_jstr(row,"text") == text {
+      replay_preview_json([a,b,("","preview-source-empty")])
+    } else if rw3_jstr(record,"r") == "letters" && rw3_jstr(row,"text") == letter {
+      replay_preview_json([a_letter,b_letter])
+    } else { return None }
+    Some(builders_replica::jval_set(record,"row",builders_replica::jval_set(row,"attachments",builders_replica::jval_str(raw))))
+  },2,extra_rows=fn(record) {
+    let row = rw3_jget(record,"row").unwrap_or(js_json::JValue::Null)
+    if !publish || rw3_jstr(record,"r") != "entries" { return [] }
+    let key = rw3_jobj([("thread",rw3_jget(row,"thread").unwrap_or(js_json::JValue::Null)),("n",js_json::JValue::Num(99.0))])
+    let deleted = builders_replica::jval_set(builders_replica::jval_set(row,"n",js_json::JValue::Num(99.0)),
+      "text",builders_replica::jval_str("explicitly deleted snapshot row"))
+    let overwritten = builders_replica::jval_set(row,"text",builders_replica::jval_str("overwritten snapshot row"))
+    [
+      builders_replica::jval_set(record,"row",deleted),
+      rw3_jobj([("del",builders_replica::jval_str("entries")),("key",key)]),
+      builders_replica::jval_set(record,"row",overwritten),
+    ]
+  })
+  let previous = live_ok(js_json::parse(station_replica::head_to_bytes(old).to_string()))
+  let head_file = rep+"/own/"+RW3_OTHER+"/"+old.gen+"/head.json"
+  let old_bytes = station_replica::head_to_bytes(old)
+  debug_assert(station_sys::write_file_atomic(head_file,old_bytes),
+    "install the version of the head that carries old previews")
+  let state = match sql_db::Db::attach(rep+"/export.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let batches : Array[base_codec::Json] = []
+  for name in old.batches { batches.push(base_codec::json_str(name)) }
+  debug_assert(state.run("UPDATE meta SET v=json_set(v,'$.batches',json(?)) WHERE k=?",[
+    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batches))),
+    base_codec::json_str("head_state:"+RW3_OTHER),
+  ]).is_ok(),"record the old head's committed batch names")
+  let old_workspace_key = base_codec::json_str("inline_preview_v1:"+RW3_OTHER)
+  debug_assert(state.run("DELETE FROM meta WHERE k=?", [old_workspace_key]).is_ok(),"seed state from before the other workspace upgrade")
+  if !publish {
+    debug_assert(state.run("DELETE FROM meta WHERE k=?", [base_codec::json_str("inline_preview_v1:"+RW3_HOME)]).is_ok(),
+      "also scan the unchanged old home head")
+  }
+  state.close()
+  let initial_home = rw7_head(initial,RW3_HOME)
+  let home_path = rep+"/own/"+RW3_HOME+"/"+rw3_jstr(initial_home,"gen")+"/head.json"
+  let home_bytes = rw3_read_bytes(home_path)
+  debug_assert(replay_preview_log(files,rep,RW3_OTHER,previous).contains("preview-source-a"),"old head really contains the foreign preview")
+  let target = test_s3_target()
+  let client = station_replica::S3Client::new(target,fn() -> Int64 { 1700000000000L },CaBucket::new().send(target.bucket))
+  let open = fn() { replay_catalog(db,client,ws=RW3_OTHER) }
+  let put = fn(h : station_replica::Head) -> Unit {
+    let sources = fn(hashes : Array[String]) -> Result[Map[String,String],String] {
+      let paths : Map[String,String] = Map::new()
+      for pair in [a,b,a_letter,b_letter] {
+        let hash = crypto::sha256_hex(pair.1.to_bytes())
+        if hashes.contains(hash) { paths.set(hash,pair.0) }
+      }
+      Ok(paths)
+    }
+    let _ = live_ok(live_publish(replay_level(client,ws=RW3_OTHER),root,h,open,sources,fn(_) { () },false,fn(_) { () },None,"",fn(_) { () }))
+  }
+  if publish { put(old) }
+  let told = if reenter {
+    if missing_source {
+      let last_entry = fn() -> String {
+        match db.all("SELECT CAST(MAX(rowid) AS TEXT) AS cursor FROM entries",[]) {
+          Ok(rows) => match rows[0].get("cursor") { Some(base_codec::Json::Str(v)) => v; _ => panic("entry cursor") }
+          Err(e) => panic(e.message)
+        }
+      }
+      let cursor = last_entry()
+      cb_run(db,"DELETE FROM entries WHERE thread="+a_thread+" AND n=2")
+      debug_assert(last_entry() == cursor,"removing the source row leaves the entries cursor valid")
+    }
+    cb_run(db,"UPDATE sessions SET cloud_evicted_at=NULL WHERE key='chat:b'")
+    builders_replica::jval_set(rw3_nothing_told(),"sessions",js_json::JValue::Arr([builders_replica::jval_str("chat:b")]))
+  } else {
+    if append {
+      cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES("+b_thread+
+        ",3,'preview-unrelated','message','person','p@x','unrelated preview test row','[]',2)")
+    }
+    rw3_nothing_told()
+  }
+  let mut clean_boundary = ""
+  if publish || append {
+    let mut scan_bytes = 0
+    let log = rep+"/own/"+RW3_OTHER+"/"+old.gen+"/log/"
+    for name in old.batches {
+      let raw = live_ok(files.read(log+name,zstd=true)).unwrap_or("")
+      debug_assert(!raw.contains(a.1) && !raw.contains(a_letter.1),
+        "the initial scan reaches its budget before the first foreign source")
+      for line in live_ok(builders_replica::batch_lines(files,log+name)) {
+        scan_bytes += line.length()+1
+      }
+      if scan_bytes >= budget {
+        clean_boundary = name
+        break
+      }
+    }
+    debug_assert(clean_boundary != "" && clean_boundary != old.batches[old.batches.length()-1],
+      "the fixture has an unscanned suffix")
+  }
+  let pass = start()
+  let page = rw7_ask_pass(pass,told)
+  if publish || append {
+    let heads = rw3_jget(page,"heads").unwrap_or(js_json::JValue::Null)
+    debug_assert(rw3_jbool(page,"more") && rw3_jget(heads,RW3_OTHER).is_none(),
+      "withhold the unverified workspace head from peers until the scan finishes")
+    let progress = match sql_db::Db::attach(rep+"/export.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    let rows = match progress.all("SELECT v FROM meta WHERE k=?", [old_workspace_key]) {
+      Ok(value) => value
+      Err(e) => panic(e.message)
+    }
+    let saved = match rows[0].get("v") { Some(base_codec::Json::Str(v)) => v; _ => panic("scan checkpoint") }
+    debug_assert(saved == old.gen+"\n"+clean_boundary,"persist the clean batch that reaches the scan budget")
+    progress.close()
+    if publish {
+      debug_assert(rw3_jnum(page,"wrote") == 0.0 && rw3_read_bytes(head_file) == old_bytes &&
+        rw3_jget(heads,RW3_HOME).is_some(),"hold the old head on disk while the verified workspace can continue")
+    } else {
+      debug_assert(rw3_jnum(page,"wrote") > 0.0 && rw3_read_bytes(head_file) != old_bytes,
+        "save the unrelated append locally and withhold its unverified head until restart resumes the scan")
+    }
+  }
+  let before_resume = rw3_jnum(live_ok(js_json::parse(rw3_read_text(head_file))),"to")
+  pass.close()
+  let resumed = start()
+  let output = rw7_drain_bounded(resumed,rw3_nothing_told())
+  let next = rw7_head(output,RW3_OTHER)
+  let after = replay_preview_log(files,rep,RW3_OTHER,next)
+  let home = replay_preview_log(files,rep,RW3_HOME,rw7_head(output,RW3_HOME))
+  debug_assert(after.contains(text),"keep the shared snapshot entry")
+  debug_assert(after.contains(b.1),"keep the other workspace's preview on the shared entry")
+  debug_assert(home.contains(a.1),"keep the home workspace's preview on the shared entry")
+  debug_assert(!append || after.contains("unrelated preview test row"),"append the unrelated entry")
+  debug_assert(!after.contains("preview-source-a") && !after.contains("preview-source-empty") && !after.contains("preview-source-no-path"),
+    "no legacy preview source remains in any batch named by the final head")
+  debug_assert(after.contains(letter) && after.contains(b_letter.1) && home.contains(a_letter.1) && !after.contains(a_letter.1),
+    "letters keep only the same-workspace preview source")
+  let next_head = replay_preview_head(next)
+  debug_assert(next_head.gen == old.gen && next_head.to > old.to,"publish the clean replacement in the same generation at a higher to")
+  if publish || append {
+    debug_assert(next_head.to.to_double() > before_resume,"the resumed cleanup advances beyond the held head")
+  }
+  if publish {
+    debug_assert(rw3_read_bytes(home_path) == home_bytes,"leave the clean workspace head byte-for-byte unchanged")
+    debug_assert(!after.contains("explicitly deleted snapshot row") && !after.contains("overwritten snapshot row"),
+      "the whole fold respects newer deletes and overwrites")
+    put(next_head)
+    let (view,remote) = live_ok(live_restore(client,RW3_OTHER,ORIGIN,old.gen))
+    debug_assert(remote.head.batches == next_head.batches && remote.head.to == next_head.to &&
+      !remote.head.batches.contains(old.batches[old.batches.length()-1]),"the active S3 head uses the replacement batches")
+    let dest = root+"/restore"
+    debug_assert(station_sys::mkdir_p(dest),"create restore destination")
+    let target_db = dest+"/stillfail.db"
+    rw3_open_db(target_db).close()
+    let get = fn(gen : String,name : String) -> Result[Option[Bytes],(String,String)] {
+      match view.read(remote,gen,name) { Ok(value) => Ok(value); Err(e) => Err(("error",e)) }
+    }
+    match stage_restore_copy(dest,RW3_OTHER,ORIGIN,old.gen,"s3:test",remote.head,true,Map::new(),get,catalog=Some(view.cat)) {
+      Ok(_) => ()
+      Err((_,why)) => panic(why)
+    }
+    let _ = live_ok(builders_replica::take_back(shell,"/",dest,target_db,1700000002000.0))
+    let restored = rw3_open_db(target_db)
+    let rows = match restored.all("SELECT attachments FROM letters WHERE text=?", [base_codec::json_str(letter)]) {
+      Ok(value) => value
+      Err(e) => panic(e.message)
+    }
+    debug_assert(rows.length() == 1,"restore the letter from the replacement head")
+    let attachments = match rows[0].get("attachments") {
+      Some(base_codec::Json::Str(raw)) => raw
+      _ => panic("missing restored letter attachments")
+    }
+    debug_assert(attachments.contains(b_letter.1) && !attachments.contains(a_letter.1) &&
+      rw3_read_bytes(replay_uploads(dest,"chat:b",false)+"/local-letter.html") == b_letter.1.to_bytes(),
+      "restore the same-workspace letter source and its relocated file")
+    restored.close()
+  }
+  if append {
+    let state = replay_handover_state(root)
+    debug_assert(replay_handover_meta(state,REPLAY_HANDOVER_MARKER) == "done:"+next_head.gen+":"+next_head.to.to_string(),
+      "a resumed scan with an intervening append marks the final head")
+    state.close()
+  }
+  let finished_bytes = rw3_read_bytes(head_file)
+  let quiet = rw7_ask_pass(resumed,rw3_nothing_told())
+  debug_assert(rw3_jnum(quiet,"wrote") == 0.0 && !rw3_jbool(quiet,"more") && rw3_read_bytes(head_file) == finished_bytes,
+    "the next idle pass leaves the migrated generation alone")
+  resumed.close()
+  db.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "Replica legacy previews are scrubbed on a pass with no new entries" {
+  replay_upgrade_previews(false,false,publish=true)
+}
+
+test "Replica legacy previews are scrubbed when an unrelated entry is appended" {
+  replay_upgrade_previews(true,false)
+}
+
+test "Replica legacy previews are scrubbed by replay of an existing source row" {
+  replay_upgrade_previews(false,true)
+}
+
+test "Replica legacy previews are scrubbed when replay has no source row" {
+  replay_upgrade_previews(false,true,missing_source=true)
+}
+
+let REPLAY_HANDOVER_TEXT : String = "entry committed by the old replica writer"
+let REPLAY_HANDOVER_FOREIGN : String = "old-writer-foreign-preview"
+let REPLAY_HANDOVER_LOCAL : String = "old-writer-local-preview"
+let REPLAY_HANDOVER_MARKER : String = "inline_preview_v1:ws-other"
+
+fn replay_handover_writer(
+  shell : builders_core::ShellClient, root : String, stamp : Double,
+) -> builders_replica::Exporter {
+  let exp = live_ok(builders_replica::Exporter::new(shell,"/",root+"/stillfail.db",root+"/replica",root,ORIGIN,fn() { stamp }))
+  rw7_ask_places(exp,rw3_places([(RW3_HOME,"Home"),(RW3_OTHER,"Other")]))
+  exp
+}
+
+fn replay_handover_seed(root : String) -> Unit {
+  let db = rw3_open_db(root+"/stillfail.db")
+  let shared = rw3_insert_chat(db,root,"chat:a",None,1)
+  let _ = rw3_insert_chat(db,root,"chat:b",Some(RW3_OTHER),1)
+  cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES("+shared.to_string()+",'chat:b','chat',1)")
+  db.close()
+}
+
+fn replay_handover_append(root : String, text : String) -> String {
+  let db = rw3_open_db(root+"/stillfail.db")
+  let a = replay_preview_upload(root,"chat:a","handover-foreign.html",REPLAY_HANDOVER_FOREIGN)
+  let b = replay_preview_upload(root,"chat:b","handover-local.html",REPLAY_HANDOVER_LOCAL)
+  let attachments = replay_preview_attachments([a,b])
+  cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES("+
+    "(SELECT thread FROM thread_sessions WHERE session='chat:a'),"+
+    "(SELECT MAX(n)+1 FROM entries WHERE thread=(SELECT thread FROM thread_sessions WHERE session='chat:a')),\'"+text+
+    "\','message','person','p@x',\'"+text+"\',"+attachments+",2)")
+  db.close()
+  replay_preview_json([a,b])
+}
+
+fn replay_handover_state(root : String) -> sql_db::Db {
+  match sql_db::Db::attach(root+"/replica/export.db") { Ok(db) => db; Err(e) => panic(e.message) }
+}
+
+fn replay_handover_meta(state : sql_db::Db, key : String) -> String {
+  let rows = match state.all("SELECT v FROM meta WHERE k=?", [base_codec::json_str(key)]) {
+    Ok(value) => value
+    Err(e) => panic(e.message)
+  }
+  debug_assert(rows.length() == 1,"missing replica export state "+key)
+  match rows[0].get("v") { Some(base_codec::Json::Str(v)) => v; _ => panic("invalid replica export state "+key) }
+}
+
+fn replay_handover_json(head : station_replica::Head) -> js_json::JValue {
+  live_ok(js_json::parse(station_replica::head_to_bytes(head).to_string()))
+}
+
+fn replay_handover_finish(shell : builders_core::ShellClient, root : String, old : station_replica::Head) -> Unit {
+  let rep = root+"/replica"
+  let files = builders_replica::Files::new(shell,"/")
+  let exp = replay_handover_writer(shell,root,1700000002000.0)
+  let pass = rw7_ask_pass(exp,rw3_nothing_told())
+  let heads = rw3_jget(pass,"heads").unwrap_or(js_json::JValue::Null)
+  let advertised_foreign = match rw3_jget(heads,RW3_OTHER) {
+    Some(head) => replay_preview_log(files,rep,RW3_OTHER,head).contains(REPLAY_HANDOVER_FOREIGN)
+    None => false
+  }
+  let completed = if rw3_jbool(pass,"more") { rw7_drain_bounded(exp,rw3_nothing_told()) } else { pass }
+  let wire = rw7_head(completed,RW3_OTHER)
+  let clean = replay_preview_head(wire)
+  let after = replay_preview_log(files,rep,RW3_OTHER,wire)
+  let home_after = replay_preview_log(files,rep,RW3_HOME,rw7_head(completed,RW3_HOME))
+  let quiet = rw7_ask_pass(exp,rw3_nothing_told())
+  let again = replay_preview_head(rw7_head(quiet,RW3_OTHER))
+  exp.close()
+  debug_assert(after.contains(REPLAY_HANDOVER_TEXT) && after.contains(REPLAY_HANDOVER_LOCAL) &&
+    home_after.contains(REPLAY_HANDOVER_FOREIGN),"both workspaces retain their own old writer preview and shared entry")
+  debug_assert(rw3_jnum(quiet,"wrote") == 0.0 && !rw3_jbool(quiet,"more") && again.to == clean.to &&
+    again.batches == clean.batches,"the next idle pass performs zero writes")
+  debug_assert(!advertised_foreign && !after.contains(REPLAY_HANDOVER_FOREIGN) && clean.gen == old.gen && clean.to > old.to,
+    "old writer head is withheld until foreign preview disappears from every active batch; returned_foreign="+advertised_foreign.to_string()+
+    " final_foreign="+after.contains(REPLAY_HANDOVER_FOREIGN).to_string()+" old_to="+old.to.to_string()+" final_to="+clean.to.to_string())
+}
+
+fn replay_handover_case(disk_ahead : Bool, legacy_marker : Bool = false) -> Unit {
+  let (_,root) = rw3_tmp("preview-writer-handover")
+  debug_assert(host_native::acquire_shell(root),"acquire shell")
+  let shell = builders_core::ShellClient::new()
+  let rep = root+"/replica"
+  replay_handover_seed(root)
+  let seed = replay_handover_writer(shell,root,1700000000000.0)
+  let before = replay_preview_head(rw7_head(rw7_drain_bounded(seed,rw3_nothing_told()),RW3_OTHER))
+  seed.close()
+  let state_file = rep+"/export.db"
+  let head_key = "head_state:"+RW3_OTHER
+  let state = replay_handover_state(root)
+  if legacy_marker {
+    debug_assert(state.run("UPDATE meta SET v=? WHERE k=?", [
+      base_codec::json_str(before.gen), base_codec::json_str(REPLAY_HANDOVER_MARKER),
+    ]).is_ok(), "simulate a generation-only marker left by a previous upgrade")
+  }
+  let mark = replay_handover_meta(state,REPLAY_HANDOVER_MARKER)
+  let cursor = replay_handover_meta(state,"entries")
+  state.close()
+  debug_assert(!rw3_exists(state_file+"-wal"),"copy the closed writer state")
+  let before_db = rw3_read_bytes(state_file)
+
+  let raw = replay_handover_append(root,REPLAY_HANDOVER_TEXT)
+  let writer = replay_handover_writer(shell,root,1700000001000.0)
+  let produced = replay_preview_head(rw7_head(rw7_drain_bounded(writer,rw3_nothing_told()),RW3_OTHER))
+  writer.close()
+  let old = replay_legacy_previews(shell,root,produced,REPLAY_HANDOVER_TEXT,raw)
+  debug_assert(old.gen == before.gen && old.to > before.to,"the old writer commits a higher head in the same generation")
+  let head_file = rep+"/own/"+RW3_OTHER+"/"+old.gen+"/head.json"
+  debug_assert(station_sys::write_file_atomic(head_file,station_replica::head_to_bytes(old)),"install old writer's hash-valid head")
+  let batches = rw3_jget(replay_handover_json(old),"batches").unwrap_or(js_json::JValue::Null)
+  if disk_ahead {
+    debug_assert(!rw3_exists(state_file+"-wal") && station_sys::write_file_atomic(state_file,before_db),
+      "simulate a crash after writing the head and before committing export.db")
+  } else {
+    let state = replay_handover_state(root)
+    debug_assert(state.run("UPDATE meta SET v=json_set(v,'$.batches',json(?)) WHERE k=?",[
+      base_codec::json_str(js_json::stringify(batches)),base_codec::json_str(head_key),
+    ]).is_ok(),"commit the exact ordered batch names")
+    debug_assert(state.run("UPDATE meta SET v=? WHERE k=?",[
+      base_codec::json_str(mark),base_codec::json_str(REPLAY_HANDOVER_MARKER),
+    ]).is_ok(),"the old writer leaves the preview marker unchanged")
+    state.close()
+  }
+  let state = replay_handover_state(root)
+  let committed = live_ok(js_json::parse(replay_handover_meta(state,head_key)))
+  let expected_to = if disk_ahead { before.to } else { old.to }
+  debug_assert(rw3_jnum(committed,"to") == expected_to.to_double() && replay_handover_meta(state,REPLAY_HANDOVER_MARKER) == mark,
+    "the old writer did not advance the marker")
+  let entries_cursor = replay_handover_meta(state,"entries")
+  if disk_ahead {
+    debug_assert(entries_cursor == cursor,"the interrupted writer did not commit its entries cursor")
+  } else {
+    debug_assert(entries_cursor != cursor && js_json::stringify(rw3_jget(committed,"batches").unwrap_or(js_json::JValue::Null)) == js_json::stringify(batches),
+      "the old writer committed the cursor and all ordered batch names")
+  }
+  state.close()
+  let files = builders_replica::Files::new(shell,"/")
+  debug_assert(replay_preview_log(files,rep,RW3_OTHER,replay_handover_json(old)).contains(REPLAY_HANDOVER_FOREIGN),
+    "the old writer head really references a foreign preview")
+  replay_handover_finish(shell,root,old)
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "Replica preview writer handover rescans a newer committed head" {
+  replay_handover_case(false)
+}
+
+test "Replica preview writer handover rescans a newer head after an interrupted commit" {
+  replay_handover_case(true)
+}
+
+test "Replica preview writer handover rescans a generation-only marker" {
+  replay_handover_case(false,legacy_marker=true)
+}
+
+test "Replica preview writer handover advances the marker on a normal write" {
+  let (_,root) = rw3_tmp("preview-writer-advance")
+  debug_assert(host_native::acquire_shell(root),"acquire shell")
+  let shell = builders_core::ShellClient::new()
+  replay_handover_seed(root)
+  let exp = replay_handover_writer(shell,root,1700000000000.0)
+  let before = replay_preview_head(rw7_head(rw7_drain_bounded(exp,rw3_nothing_told()),RW3_OTHER))
+  let _ = replay_handover_append(root,"ordinary preview write")
+  let answer = rw7_ask_pass(exp,rw3_nothing_told())
+  let written = replay_preview_head(rw7_head(answer,RW3_OTHER))
+  debug_assert(written.gen == before.gen && written.to > before.to && !rw3_jbool(answer,"more"),"write a normal batch in the checked generation")
+  let state = replay_handover_state(root)
+  debug_assert(replay_handover_meta(state,REPLAY_HANDOVER_MARKER) == "done:"+written.gen+":"+written.to.to_string(),
+    "the completion marker follows the normal write to its new head")
+  cb_run(state,"CREATE TRIGGER assert_no_preview_meta_update BEFORE UPDATE ON meta WHEN NEW.k='"+REPLAY_HANDOVER_MARKER+
+    "' BEGIN SELECT RAISE(ABORT,'unexpected preview marker write during idle pass'); END")
+  let quiet = rw7_ask_pass(exp,rw3_nothing_told())
+  let again = replay_preview_head(rw7_head(quiet,RW3_OTHER))
+  debug_assert(rw3_jnum(quiet,"wrote") == 0.0 && !rw3_jbool(quiet,"more") && again.to == written.to &&
+    again.batches == written.batches,"the checked head and marker survive an idle pass without a write")
+  state.close()
+  exp.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
 }
 
 test "Replica replay retires a foreign file from the same old head" {

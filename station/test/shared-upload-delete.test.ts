@@ -426,11 +426,15 @@ for (const [authorWs, survivorWs] of [["home", null], [null, "home"]] as const) 
   test(`the shared picture follows a survivor in the home workspace (${authorWs ?? "implicit"} author)`, async t => {
     const r = new Rig({ workspaces: ["home", "other"] });
     t.after(() => r.close());
-    const { a, b, from, path, roomB } = pairedRooms(r, authorWs, survivorWs);
+    const { a, b, from, path, roomB, thread } = pairedRooms(r, authorWs, survivorWs);
+    const raw = [{ path: from, name: "pic.png", size: png.length, inlinePreview: "keep" }];
+    r.store.db.prepare("UPDATE entries SET attachments=? WHERE thread=? AND ts='1'").run(JSON.stringify(raw), thread);
     await deleteSession(r.hub, a);
     assert.equal(r.store.getSession(a), null);
     assert.ok(r.store.getSession(b));
     assert.equal(dirname(path()), join(roomB, "workspace", "uploads"));
+    const row = r.store.db.prepare("SELECT attachments FROM entries WHERE thread=? AND ts='1'").get(thread)!;
+    assert.deepEqual(JSON.parse(String(row.attachments)), [{ ...raw[0], path: path() }]);
     assert.deepEqual(readFileSync(path()), png);
     assert.equal(existsSync(from), false);
   });
@@ -533,8 +537,9 @@ for (const external of [false, true]) {
       writeFileSync(legacy, png);
       keep.push({ path: legacy, name: "legacy.png", size: png.length });
     }
-    const unchanged = [...keep, { path: [from], name: "malformed.png", size: 1 }];
-    const original = [{ ...photo, note: { caption: "keep this metadata" } }, ...unchanged];
+    const unchanged = [{ ...other, inlinePreview: "keep" }, ...keep.slice(1), { path: [from], name: "malformed.png", size: 1 }];
+    const owned = { ...photo, note: { caption: "keep this metadata" } };
+    const original = [{ ...owned, inlinePreview: "drop" }, ...unchanged];
     const attachmentJson = JSON.stringify(original);
     const letterTs = "1700000000.000300";
     store.db.prepare("UPDATE entries SET attachments=? WHERE thread=? AND n=?").run(attachmentJson, thread, Number(posted.n));
@@ -548,7 +553,7 @@ for (const external of [false, true]) {
       return { text: found.text, author: found.author, attachments: JSON.parse(String(found.attachments)) };
     });
     const before = keptRows();
-    const after = before.map(row => ({ ...row, attachments: [{ ...original[0], path: "" }, ...unchanged] }));
+    const after = before.map(row => ({ ...row, attachments: [{ ...owned, path: "" }, ...unchanged] }));
     const thumbs = join(r.dir, "thumbs"), served = join(r.dir, "remote", "served");
     mkdirSync(thumbs, { recursive: true });
     mkdirSync(served, { recursive: true });

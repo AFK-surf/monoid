@@ -169,8 +169,8 @@ fn shaped(files : Files, table : String, row : js_json::JValue, from : String, t
               for i in 0..<list.length() {
                 let x = list[i]
                 match text_of(jval_get(x, "path")) {
-                  Some(p) => moved_list.push(jval_set(x, "path", jval_str(moved(files, p, from, to))))
-                  None => moved_list.push(x)
+                  Some(p) if p != "" => moved_list.push(jval_set(x, "path", jval_str(moved(files, p, from, to))))
+                  _ => moved_list.push(jval_without(x, "inlinePreview"))
                 }
               }
               out = jval_set(out, "attachments", jval_str(js_json::stringify(jval_arr(moved_list))))

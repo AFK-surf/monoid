@@ -10,6 +10,7 @@ import { compactRequests } from "../src/replica/cloud-deletes.ts";
 import { catalogAccess, deleteRoutes, deleteTargetScope } from "../src/replica/catalog-access.ts";
 import { CloudArchive, DAY_MS } from "../src/replica/cloud-archive.ts";
 import { Catalog } from "../src/replica/catalog.ts";
+import { withPreparedUploads } from "../src/sessions/shared-uploads.ts";
 import * as upkeep from "../src/store/cloud-archive.ts";
 import { Store } from "../src/store/store.ts";
 import { Bucket, ORIGIN, targetConfig } from "./cloud-archive-fakes.ts";
@@ -90,6 +91,47 @@ test("one upkeep publishes twelve conversations together and restores one with b
   assert.equal(s.bucket.ranges.length, 3, "directory, solid frame and stored attachment");
   assert.equal(s.reads.length, 3, "fence, root and shard");
   assert.equal(s.clients(), 1);
+});
+
+test("restoring a resealed thread does not bring back a deleted session's preview from another workspace", async t => {
+  const { store, cloud, target, add, copies } = scheduler(t);
+  const { db } = store;
+  const b = add(1);
+  const initial = await cloud.seal(b.key, target.id);
+  const a = add(2);
+  db.prepare("UPDATE sessions SET ws='elsewhere' WHERE key=?").run(a.key);
+  db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?,'stillfail',5)").run(a.key);
+  const inlinePreview = "<p>备忘</p>";
+  const file = { path: join(dirname(a.file), "memo.html"), name: "memo.html", size: Buffer.byteLength(inlinePreview), inlinePreview };
+  writeFileSync(file.path, inlinePreview);
+  db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,attachments) VALUES(1,3,'message','added','agent',?,'note',6,?)")
+    .run(a.key, JSON.stringify([file]));
+  // Eviction leaves the last entry on disk. Make the attachment come back from the archive.
+  db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,4,'message','tail','person','lin@example.com','tail',7)");
+  const entry = () => db.prepare("SELECT attachments FROM entries WHERE thread=1 AND n=3").get();
+  assert.deepEqual(JSON.parse(String(entry()!.attachments)), [file]);
+
+  for (const reason of ["shared thread", "several workspaces"]) {
+    if (reason === "several workspaces") db.prepare("UPDATE sessions SET conv=? WHERE key=?").run(b.key, a.key);
+    assert.equal(store.cloudConversation(b.key).blocked, reason);
+    assert.equal(await cloud.evictNow(b.key), false);
+    await assert.rejects(cloud.seal(b.key, target.id), /changed during seal/);
+  }
+  db.prepare("UPDATE sessions SET conv=NULL WHERE key=?").run(a.key);
+  await withPreparedUploads(store, dirname(copies(b.key)), a.key, "ws", (transfers, apply) => {
+    assert.deepEqual(transfers, []);
+    store.deleteSession(a.key, true, undefined, undefined, transfers, apply);
+  });
+  const detached = [{ path: "", name: file.name, size: file.size }];
+  assert.deepEqual(JSON.parse(String(entry()!.attachments)), detached);
+  assert.equal(upkeep.receiptFresh(initial, store.cloudConversation(b.key)), false);
+  assert.equal(await cloud.evictNow(b.key), false);
+  await cloud.seal(b.key, target.id);
+  assert.equal(await cloud.evictNow(b.key), true);
+  assert.equal(entry(), undefined);
+  await cloud.bringBack(b.key);
+  assert.deepEqual(JSON.parse(String(entry()!.attachments)), detached);
+  assert.equal(store.getSession(a.key), null);
 });
 
 test("without a receipt only upload transfers wait for each other", t => {

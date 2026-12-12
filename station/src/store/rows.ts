@@ -564,7 +564,10 @@ export function entryAttachment(author: string, kind: string, letter: unknown): 
   if (author !== "agent" || kind !== "message" || letter != null) return attachment;
   let left = INLINE_PREVIEW_BYTES;
   return (a) => {
-    const file = attachment(a);
+    // An agent post can have a detached file with no path. Keep its metadata, but never
+    // its source. A path of the wrong type still invalidates the list.
+    const file = attachment(isObj(a) && a.path === undefined ? { ...a, path: "" } : a);
+    if (file.path === "") return file;
     const text = a.inlinePreview;
     if (typeof text === "string" && file.size > 0 && file.size <= left && previewFile(file.name) &&
       Buffer.byteLength(text) === file.size && previewText(text)) {

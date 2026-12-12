@@ -108,7 +108,8 @@ fn visit_shared(db : sql_db::Db, data : String, key : String, home : String, app
               _ => { if same { return Err(shared_changed()) }; continue }
             }
             let mut found = false
-            for item in items {
+            for i in 0..<items.length() {
+              let item = items[i]
               let from = match base_codec::json_get(item,"path") { Some(Str(p)) => p; _ => continue }
               if from.contains("\x00") { continue }
               let name = nodepath::basename("/",from)
@@ -116,7 +117,12 @@ fn visit_shared(db : sql_db::Db, data : String, key : String, home : String, app
               found = true
               if !same {
                 if let Some(paths) = removed {
-                  if let Obj(fields) = item { base_codec::json_obj_set(fields,"path",base_codec::json_str("")) }
+                  if let Obj(fields) = item {
+                    let kept : Array[(String,base_codec::Json)] = []
+                    for field in fields { if field.0 != "inlinePreview" { kept.push(field) } }
+                    base_codec::json_obj_set(kept,"path",base_codec::json_str(""))
+                    items[i] = base_codec::json_obj(kept)
+                  }
                   paths.set(from,true)
                 }
                 continue

@@ -769,6 +769,40 @@ fn export_path_under(files : Files, path : String, roots : Array[String]) -> Boo
   false
 }
 
+// Inline text belongs to the attachment's workspace even when a cold session has no local file.
+fn export_preview_roots(
+  db : sql_db::Db, files : Files, data_dir : String, thread : Double, ws : String, home : String,
+) -> Result[Array[String], String] {
+  let rows = match db.all(
+    "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ? AND COALESCE(s.ws, ?) = ?",
+    [sql_db::double_to_json(thread), base_codec::json_str(home), base_codec::json_str(ws)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err("could not read attachment preview ownership: " + e.message)
+  }
+  let roots : Array[String] = []
+  for row in rows {
+    let key = field_text(row, "key")
+    let workspace = field_text(row, "workspace")
+    if key == "" || !files.absolute(workspace) || has_nul(workspace) { continue }
+    match files.session_room_of_path(data_dir, workspace) {
+      Some(room) => arr_push_unique_str(roots, room)
+      None => if let Some(tag) = external_session_upload_tag(files, data_dir, key, workspace) {
+        arr_push_unique_str(roots, files.join([files.resolve(data_dir), "session-uploads", tag]))
+      }
+    }
+  }
+  Ok(roots)
+}
+
+fn export_preview_path_allowed(files : Files, data_dir : String, path : String, roots : Array[String]) -> Bool {
+  if !files.absolute(path) { return false }
+  match files.valid_restore_attachment_shape(data_dir, path) {
+    Ok(resolved) => resolved == path && export_path_under(files, path, roots)
+    Err(_) => false
+  }
+}
+
 fn export_thread_roots(
   db : sql_db::Db,
   files : Files,

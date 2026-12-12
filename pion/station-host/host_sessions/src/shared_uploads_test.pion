@@ -39,8 +39,8 @@ test "shared uploads follow surviving members without changing the writer" {
     let no_home = cold_ok(db.first(SHARED_OWNERS,[base_codec::json_str("a"),sql_db::int64_to_json(0L),base_codec::json_str("")]),"no home")
     debug_assert(!(no_home is Some(row) && station_store::json_i64(sql_db::row_val(row,"same_ws"))==Some(1L)),"without a home, NULL and an explicit workspace differ")
     let raw = base_codec::json_str(path)
-    debug_assert(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at,attachments) VALUES(1,1,'message','agent','a','pic',1,json_array(json_object('path',?1)))",[raw]).is_ok(),"entry")
-    debug_assert(db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(1,1,'1','agent','a','pic',1,'{}',json_array(json_object('path',?1)))",[raw]).is_ok(),"letter")
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at,attachments) VALUES(1,1,'message','agent','a','pic',1,json_array(json_object('path',?1,'inlinePreview','keep')))",[raw]).is_ok(),"entry")
+    debug_assert(db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(1,1,'1','agent','a','pic',1,'{}',json_array(json_object('path',?1,'inlinePreview','keep')))",[raw]).is_ok(),"letter")
     let remove = fn(key : String) -> Result[DeleteSessionCleanup,String] { delete_session_db_and_plan_at(10L,db,jobs,owner,key) }
     let source_room = del_dirname(a)
     let dest_room = del_dirname(b)
@@ -85,9 +85,10 @@ test "shared uploads follow surviving members without changing the writer" {
       debug_assert(station_sys::lstat_raw(prev).is_none(),"old file gone")
       let mut next = ""
       for table in ["entries","letters"] {
-        let row = match db.first("SELECT author,json_extract(attachments,'$[0].path') AS path FROM "+table+" WHERE thread=1",[]) { Ok(Some(r)) => r; _ => panic("missing message") }
+        let row = match db.first("SELECT author,json_extract(attachments,'$[0].path') AS path,json_extract(attachments,'$[0].inlinePreview') AS preview FROM "+table+" WHERE thread=1",[]) { Ok(Some(r)) => r; _ => panic("missing message") }
         let p = text_column(row,"path")
         debug_assert(text_column(row,"author") == "a" && p.starts_with(ws+"/uploads/") && lw_read(p) == "image","read original")
+        debug_assert(text_column(row,"preview")=="keep","same-workspace transfer keeps inlinePreview")
         debug_assert(next == "" || next == p,"one copy")
         next = p
       }
@@ -165,9 +166,11 @@ test "shared upload paths are cleared for a surviving Slack member in another wo
       cold_ok(db.exec("UPDATE "+table+" SET cloud_evicted_at=NULL WHERE "+selector),"restore cold flags")
     }
     let attachments = fn(first : String) -> String {
+      let owned = [("path",base_codec::json_str(first)),("name",base_codec::json_str("original.png")),("size",base_codec::json_int(7)),("kind",base_codec::json_str("image"))]
+      if first != "" { owned.push(("inlinePreview",base_codec::json_str("drop"))) }
       base_codec::json_stringify(base_codec::json_arr([
-        base_codec::json_obj([("path",base_codec::json_str(first)),("name",base_codec::json_str("original.png")),("size",base_codec::json_int(7)),("kind",base_codec::json_str("image"))]),
-        base_codec::json_obj([("path",base_codec::json_str(other)),("name",base_codec::json_str("other.png"))]),
+        base_codec::json_obj(owned),
+        base_codec::json_obj([("path",base_codec::json_str(other)),("name",base_codec::json_str("other.png")),("inlinePreview",base_codec::json_str("keep"))]),
         base_codec::json_obj([("path",base_codec::json_str(nested))]),
         base_codec::json_obj([("path",base_codec::json_str(legacy))]),
       ]))
@@ -186,7 +189,7 @@ test "shared upload paths are cleared for a surviving Slack member in another wo
         match cold_ok(db.first("SELECT author,text,attachments FROM "+table+" WHERE thread=1 AND n=1",[]),"keep row") {
           Some(r) => {
             let body = if table=="entries" { "entry text" } else { "letter text" }
-            debug_assert(text_column(r,"author")=="a" && text_column(r,"text")==body && text_column(r,"attachments")==attachments(expected),"keep author, text, name, size, metadata and other attachments")
+            debug_assert(text_column(r,"author")=="a" && text_column(r,"text")==body && text_column(r,"attachments")==attachments(expected),"drop inlinePreview only when clearing its path and keep all other fields")
           }
           None => panic("Slack row disappeared")
         }

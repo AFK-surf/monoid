@@ -511,7 +511,7 @@ fn strip_untrusted_attachment_paths(raw_json : String, strip_set : Map[String, B
     match text_of(jval_get(items[i], "path")) {
       Some(p) if map_has(strip_set, p) => {
         changed = true
-        out.push(jval_set(items[i], "path", jval_str("")))
+        out.push(jval_set(jval_without(items[i], "inlinePreview"), "path", jval_str("")))
       }
       _ => out.push(items[i])
     }
