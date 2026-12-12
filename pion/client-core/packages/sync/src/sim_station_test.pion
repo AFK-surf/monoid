@@ -8,6 +8,7 @@ import "effect"
 import "form"
 import "lock"
 import "outbox"
+import "present"
 import "protocol"
 import "shell"
 import "sql"
@@ -431,6 +432,16 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
+  } else if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? AND n <= ? ORDER BY n DESC LIMIT ?" {
+    match self.entries.get(p_str(p, 0) + " " + p_str(p, 1)) {
+      Some(all) => {
+        for i in 0..<all.length() {
+          let n = all[all.length() - i - 1].0
+          if n <= p_int(p, 2) && rows.length() < p_int(p, 3) { rows.push(base_codec::json_arr([base_codec::json_int(n)])) }
+        }
+      }
+      None => ()
+    }
   } else if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" {
     let k = p_str(p, 0) + " " + p_str(p, 1)
     match self.entries.get(k) {
@@ -459,6 +470,27 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
       None => ()
+    }
+  } else if stmt.starts_with("SELECT n, json FROM entry") && stmt.contains("n BETWEEN 1 AND ? AND (json_array_length") {
+    let hi = p_int(p, 2)
+    for e in self.entries.get(p_str(p, 0) + " " + p_str(p, 1)).unwrap_or([]) {
+      let (en, ej) = e
+      let item = match base_codec::json_parse(ej) { base_codec::JsonParseResult::Ok(v) => v; _ => continue }
+      let candidate = j_opt_str(item, "text").unwrap_or("").contains("://") || j_opt_str(item, "kind") == Some("edit") || present::hw_arr(item, "attachments").length() > 0
+      if en >= 1 && en <= hi && candidate {
+        rows.push(base_codec::json_arr([base_codec::json_int(en), base_codec::json_str(ej)]))
+      }
+    }
+  } else if stmt.starts_with("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (") {
+    for e in self.entries.get(p_str(p, 0) + " " + p_str(p, 1)).unwrap_or([]) {
+      let (en, ej) = e
+      let hit = match base_codec::json_parse(p_str(p, 2)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ids)) => ids.contains(base_codec::json_int(en))
+        _ => false
+      }
+      if hit {
+        rows.push(base_codec::json_arr([base_codec::json_int(en), base_codec::json_str(ej)]))
+      }
     }
   } else if stmt == store::sql_entry_by_seq() {
     let all = self.entries.get(p_str(p, 0) + " " + p_str(p, 1)).unwrap_or([])

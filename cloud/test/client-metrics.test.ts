@@ -78,6 +78,23 @@ test("extraction counts reported events and takes latency only from successful s
   assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
+test("cancelled station opens count only as attempts, regardless of status", () => {
+  const delta = extractClientMetrics(resources([
+    span("station.connect", { cancelled: true }, 1),
+    span("station.reconnect", { cancelled: true, resumed: true }),
+    span("station.reconnect", { cancelled: true, resumed: false }, 2),
+    span("station.connect", { resumed: false }, 1, 180),
+    span("station.reconnect", { resumed: true }, 1, 90),
+    span("station.reconnect", {}, 1, 90),
+    span("station.reconnect", { cancelled: false }, 2),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, {
+    station_samples: 2, station_reconnects: 5, station_open_ok: 3, station_open_failures: 1,
+    station_resumed: 1, station_afresh: 1,
+  });
+  assert.deepEqual(delta.metrics.histograms, { station_open: [0, 0, 2, 1] });
+});
+
 test("an interaction that waited is timed whole, one cut by its most counted as such, one given up counted alone", () => {
   const delta = extractClientMetrics(resources([
     span("ui.interaction", { duration_ms: 90, page: "Setting Usage", via: "stack" }),

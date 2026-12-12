@@ -5,6 +5,7 @@ import { type Sql, type SqlRow, type SqlValue, sqlError } from "../host.ts";
 import { sqlTimed } from "../spent.ts";
 
 export class NodeSql implements Sql {
+  entryGeneration = 0;
   readonly db: DatabaseSync;
   readonly #statements = new Map<string, StatementSync>();
   #closed = false;
@@ -40,6 +41,7 @@ export class NodeSql implements Sql {
   }
 
   exec(sql: string): void {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     try {
       sqlTimed(() => this.db.exec(sql), true);
     } catch (e) {
@@ -48,6 +50,7 @@ export class NodeSql implements Sql {
   }
 
   run(sql: string, params: readonly SqlValue[] = []): number {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     try {
       return sqlTimed(() => Number(this.#prepare(sql).run(...(params as SqlValue[])).changes), true);
     } catch (e) {

@@ -51,6 +51,22 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  let reads = self.chat_page_reads
+  let db = self.db
+  let history = self.history
+  events.on_entry_numbers = fn(before, after, numbers) -> Unit {
+    if !db.is_read_only() { history.entry_suffix_committed(db.id, station, before, after, numbers) }
+  }
+  events.on_entries_committed = fn(before, after, threads) -> Unit {
+    if db.is_read_only() || reads.things_kept.length() == 0 { return }
+    for th in threads { reads.things_kept.remove(station + "\u{1}" + th.to_string()) }
+    for key in reads.things_kept.keys() {
+      match reads.things_kept.get(key) {
+        Some(c) if c.db_id == db.id && c.entry_gen == before => c.entry_gen = after
+        _ => ()
+      }
+    }
+  }
   let pages = self.chat_pages
   events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
   events.log_indices = Some(self.log_indices)
@@ -223,6 +239,8 @@ fn ClientCore::wire_station_hooks(
     is_removal : Bool,
   ) -> Unit {
     if is_removal {
+      // A pending detail can answer after the deletion commits but before the frame drains.
+      for key in sessions { self.transcripts.detail_reading.remove(tk(station, key)) }
       for th in threads {
         let key = chat_page_key(station, th)
         if self.chat_pages.get(key).is_some() {
@@ -654,6 +672,10 @@ pub fn ClientCore::prepare_chats_changed_scope(
               }
               let rs = j_str(doc, "session")
               if rs.length() > 0 { batch_sessions.set(rs, true) }
+              for agent in present::cj_arr(doc, "agents") {
+                let key = j_str(agent, "key")
+                if key.length() > 0 { batch_sessions.set(key, true) }
+              }
             }
             base_codec::JsonParseResult::Err(_) => ()
           }

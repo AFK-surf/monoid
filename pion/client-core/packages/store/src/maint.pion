@@ -336,7 +336,10 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
   let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { maint_log_index_in(d, name) }), fn(_ : Unit) -> Bool { false })
   // (`thread_unread` made and committed: the first threads found by it from now on, account.ts `#indexStep`)
   match s {
-    MaintStepped::More(_) => if name == THREAD_UNREAD_NAME { thread_unread_seen(db) }
+    MaintStepped::More(_) => {
+      if name == THREAD_UNREAD_NAME { thread_unread_seen(db) }
+      if name == "entry_things" { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
+    }
     _ => ()
   }
   s
@@ -348,6 +351,7 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
       return db.exec(l.1)
     }
   }
+  if name == "entry_things" { return db.exec(ENTRY_THINGS) }
   if name == "entry_edit" {
     let res = db.exec(sql_entry_edit_index())
     match res { sql::SqlResult::Ok(_) => db.indexes_later.remove("entry_edit"); _ => () }
@@ -404,12 +408,14 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
       sql::SqlResult::Err(_) => false
     }
   }
+  if has_table("thread") && !has_index(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
   for l in log_numbers() {
     if !has_index(l.0) {
       out.push(l.0)
     }
   }
   if has_table("entry") {
+    if !has_index("entry_things") { out.push("entry_things") }
     if !has_index("entry_edit") { out.push("entry_edit") }
     match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
       sql::SqlResult::Ok(rows) => if rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0)) { out.push("entry_person") }
@@ -423,9 +429,6 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   if has_slack_said(db) {
     if !has_index("slack_said_at") { out.push("slack_said_at") }
     if has_slack_who(db) && !has_index("slack_said_user") { out.push("slack_said_user") }
-  }
-  if has_table("thread") && !has_index(THREAD_UNREAD_NAME) {
-    out.push(THREAD_UNREAD_NAME)
   }
   out
 }

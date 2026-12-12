@@ -289,6 +289,21 @@ pub fn pc_account_same(db : sql::Sql, ws : String, a : PcAccount) -> sql::SqlRes
   }
 }
 
+/// Read the previous account and position of a profile in one lookup.
+pub fn pc_member_with_key(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[(String, PcMember)]] {
+  match db.all("SELECT key, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", params=[base_codec::json_str(address), base_codec::json_str(pid)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 {
+        return sql::SqlResult::Ok(None)
+      }
+      let r = rows[0]
+      let m = PcMember::{ address, pid, ord: sql::col_int(r, 1), owns: sql::col_bool(r, 2), twin: sql::col_int(r, 3) }
+      sql::SqlResult::Ok(Some((sql::col_text(r, 0), m)))
+    }
+  }
+}
+
 /// One member as kept, by its station and profile.
 pub fn pc_member_of(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[PcMember]] {
   match db.all("SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", params=[base_codec::json_str(address), base_codec::json_str(pid)]) {

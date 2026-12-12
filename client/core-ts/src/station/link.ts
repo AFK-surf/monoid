@@ -199,7 +199,7 @@ function openWithKept(shown: string[], recent: string[]): string[] {
 
 /// A read of a station's history (sync.ts `#history`): its path, how much of a batch it takes, and what its answer
 /// does (and the read after it, as a channel has more to bring).
-export type HistoryRead = { path: string; apply: (answer: { status: number; body: unknown }, readGen: number) => HistoryRead | null };
+export type HistoryRead = { path: string; detail?: boolean; apply: (answer: { status: number; body: unknown }, readGen: number, window: { used: boolean }) => HistoryRead | null };
 
 /// Local link diagnostics recorded as `#follow` connects, disconnects and backs off (`Link.diag`).
 export type LinkDiag = {
@@ -220,6 +220,44 @@ export type OwedRead = "screens" | "terminals" | "machineLogins";
 /// One station's link and what is held of it beyond the records.
 /// The streams opened of all links, each numbered by it (`Link.stream`).
 let streamsOpened = 0;
+
+/// A batch can put back only reads it took from the front. Release consumed slots as we go.
+export class HistoryQueue<T> {
+  #head = 0;
+  #tail = 0;
+  readonly #items = new Map<number, T>();
+  get length() { return this.#tail - this.#head; }
+  push(item: T) { this.#items.set(this.#tail++, item); }
+  take(): T {
+    const item = this.#items.get(this.#head)!;
+    this.#items.delete(this.#head++);
+    return item;
+  }
+  putBack(items: T[]) {
+    for (let i = items.length - 1; i >= 0; i--) this.#items.set(--this.#head, items[i]!);
+  }
+  snapshot(): T[] {
+    const out: T[] = [];
+    for (let i = this.#head; i < this.#tail; i++) out.push(this.#items.get(i)!);
+    return out;
+  }
+}
+
+export class HoleProbes {
+  readonly #queue = new HistoryQueue<number>();
+  readonly #ids = new Set<number>();
+  get length() { return this.#queue.length; }
+  push(id: number) {
+    if (this.#ids.has(id)) return;
+    this.#ids.add(id);
+    this.#queue.push(id);
+  }
+  take() {
+    const id = this.#queue.take();
+    this.#ids.delete(id);
+    return id;
+  }
+}
 
 export class Link {
   readonly address: string;
@@ -354,12 +392,16 @@ export class Link {
   /// When the station said it has no POST /batch (one from before): its history is read a request a read a while.
   batchRefused: number | null = null;
   /// What is left of the sweep of its history under way (#history), and what the sweep asked (each read once).
-  history: HistoryRead[] = [];
+  history = new HistoryQueue<HistoryRead>();
+  historyDetails = new HistoryQueue<HistoryRead>();
   /// What is left of the rest of it, brought only while the lane has nothing else to do (#history `idle`).
-  idleHistory: HistoryRead[] = [];
+  idleHistory = new HistoryQueue<HistoryRead>();
+  restCursor: Generator<void | "busy", HistoryQueue<HistoryRead>> | null = null;
   /// The rest of the sweep not looked for yet: its workspace was out of view as the sweep was prepared (sync.ts
   /// `#workspaceInView`). Looked for, and brought, once it is in view.
   idleHistoryOwed = false;
+  /// Long threads' holes still to look for, a window a turn, as the rest is looked for (sync.ts `#probe`).
+  holeProbes = new HoleProbes();
   /// The sweep whose first is all asked (sync.ts `#historyRest`): from then on its rest may go while in view.
   historyFirstDone = 0;
   /// Done as its workspace goes out of view: a batch of the rest under way gives way, what did not come put back.

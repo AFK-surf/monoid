@@ -26,6 +26,14 @@ export type SessionsThreadsHooks = {
   forgetEntries(station: string, thread: number): void;
 };
 
+/// The most entries a thread may hold, numbered from 0 up, for `entriesFillBatch` to count them (Pion
+/// `HISTORY_COUNTED_MOST`): past it, or below 0, counting would walk all of a long chat's numbers.
+export const COUNTED_MOST = 512;
+const LOWEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)";
+const HIGHEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)";
+/// `entriesFillBatch`'s statement (Pion `sql_history_entries_batch`, byte for byte).
+export const ENTRIES_FILL_BATCH = `SELECT k.value, COALESCE(t.last, 0), CASE WHEN COALESCE(${LOWEST}, 0) >= 0 AND COALESCE(${HIGHEST}, 0) <= ${COUNTED_MOST} THEN (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = k.value) ELSE -1 END, COALESCE(${LOWEST}, 0), COALESCE(${HIGHEST}, 0) FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid`;
+
 export class SessionsThreadsStore {
   readonly #env: DbEnv;
   readonly #hooks: SessionsThreadsHooks;
@@ -413,6 +421,22 @@ export class SessionsThreadsStore {
     return r ? (r[0] as number) : null;
   }
 
+  /// Read the latest and pinned threads first. Page unread ids separately in thread_unread order.
+  priorityThreads(station: string, first: number): number[] {
+    const q = "SELECT t.id, t.sort_at, t.created_at FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (SELECT id FROM (SELECT id FROM thread WHERE station = ?1 AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?2) UNION ALL SELECT thread FROM chat INDEXED BY chat_recent WHERE archived = 0 AND pinned_at IS NOT NULL AND station = ?1 AND thread IS NOT NULL)";
+    return this.#rankedThreads(q, station, first);
+  }
+
+  #rankedThreads(q: string, station: string, first: number): number[] {
+    const rows = this.#env.sql.all(asBuilt(q, this.#env.unbuilt), [station, first]);
+    rows.sort((a, b) => (b[1] as number) - (a[1] as number) || (b[2] as number) - (a[2] as number) || (b[0] as number) - (a[0] as number));
+    return rows.map((r) => r[0] as number);
+  }
+
+  unreadPage(station: string, before: number, most: number): number[] {
+    return this.#env.sql.all("SELECT id FROM thread WHERE station = ? AND listed = 1 AND unread > 0 AND id < ? ORDER BY id DESC LIMIT ?", [station, before, most]).map((r) => Number(r[0]));
+  }
+
   /// A station's listed threads the sync brings first (FIRST: its `first` latest, and those with something unread;
   /// `older`: every other), the latest first. When `thread_unread` and `chat_recent` are built, uses `FIRST_FOUND_IDS`
   /// so `older=false` touches only O(first) rows (sorted in memory to avoid a SQL temp B-tree) and `older=true` scans
@@ -430,15 +454,7 @@ export class SessionsThreadsStore {
           )
           .map((r) => r[0] as number);
       }
-      const rows = this.#env.sql.all(
-        asBuilt(
-          `SELECT t.id, t.sort_at, t.created_at FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (${FIRST_FOUND_IDS})`,
-          this.#env.unbuilt,
-        ),
-        [station, first],
-      );
-      rows.sort((a, b) => (b[1] as number) - (a[1] as number) || (b[2] as number) - (a[2] as number) || (b[0] as number) - (a[0] as number));
-      return rows.map((r) => r[0] as number);
+      return this.#rankedThreads(`SELECT t.id, t.sort_at, t.created_at FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (${FIRST_FOUND_IDS})`, station, first);
     }
     return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${older ? "NOT " : ""}${FIRST} ORDER BY sort_at DESC, created_at DESC, id DESC`, [station, station, first]).map((r) => r[0] as number);
   }
@@ -464,14 +480,13 @@ export class SessionsThreadsStore {
   }
 
   /// Batch summary of `ids`'s `thread.last` and held `entry` span (`count`, `min`, `max`), preserving input order
-  /// (1:1 with Pion `history_reads.pion` `history_entries_batch`).
+  /// (1:1 with Pion `history_reads.pion` `history_entries_batch`, `ENTRIES_FILL_BATCH`). `count` is -1 for a thread
+  /// past `COUNTED_MOST` (`max > 512` or `min < 0`): its holes are looked for a window at a time (`numbersBelow`), so a
+  /// 60,000-entry chat costs a few steps, not a walk of its numbers.
   entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] {
     if (ids.length === 0) return [];
     return this.#env.sql
-      .all(
-        "SELECT k.value, COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value LEFT JOIN entry AS e ON e.station = ?2 AND e.thread = k.value GROUP BY k.rowid ORDER BY k.rowid",
-        [JSON.stringify(ids), station],
-      )
+      .all(ENTRIES_FILL_BATCH, [JSON.stringify(ids), station])
       .map((r) => ({
         id: r[0] as number,
         last: r[1] as number,
@@ -479,6 +494,29 @@ export class SessionsThreadsStore {
         min: r[3] as number,
         max: r[4] as number,
       }));
+  }
+
+  /// Of a thread's entries held at or below `top`, the highest `most` numbers, highest first (Pion
+  /// `history_entry_numbers_window_desc`): one window of a long chat looked through for a hole, by `entry_n`.
+  numbersBelow(station: string, id: number, top: number, most: number): number[] {
+    return this.#env.sql.all("SELECT n FROM entry WHERE station = ? AND thread = ? AND n <= ? ORDER BY n DESC LIMIT ?", [station, id, top, most]).map((r) => r[0] as number);
+  }
+
+  /// A page of a station's threads by their key (Pion `history_thread_page`): `[id, listed]` below `before`, the highest
+  /// first. The key never moves, so a thread whose `sort_at` changes meanwhile is neither missed nor read twice.
+  threadPage(station: string, before: number | null, most: number): [number, number][] {
+    const rows = before === null
+      ? this.#env.sql.all("SELECT id, listed FROM thread WHERE station = ? ORDER BY id DESC LIMIT ?", [station, most])
+      : this.#env.sql.all("SELECT id, listed FROM thread WHERE station = ? AND id < ? ORDER BY id DESC LIMIT ?", [station, before, most]);
+    return rows.map((r) => [r[0] as number, r[1] as number]);
+  }
+
+  /// A page of a station's sessions by their key (Pion `history_session_page`): `[key, listed]` after `after`.
+  sessionPage(station: string, after: string | null, most: number): [string, number][] {
+    const rows = after === null
+      ? this.#env.sql.all("SELECT key, listed FROM session WHERE station = ? ORDER BY key ASC LIMIT ?", [station, most])
+      : this.#env.sql.all("SELECT key, listed FROM session WHERE station = ? AND key > ? ORDER BY key ASC LIMIT ?", [station, after, most]);
+    return rows.map((r) => [String(r[0]), r[1] as number]);
   }
 
   /// How far a thread goes as its summary says (0 when none is held).

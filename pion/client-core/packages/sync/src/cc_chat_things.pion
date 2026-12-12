@@ -1,0 +1,239 @@
+// A chat's entries as its pages of all of it read them, 1:1 with `client/core-ts/src/station/topics.ts` `#letters`
+// (`entries`, `#wholes`) and `client/core-ts/src/views/views.ts` `#things` / `#thingsMade` / `#thingsKept`: how far it
+// goes and whether all is held (one window per turn), all of them for its letters,
+// and for what it said besides words only those that may say it (`store::entry_things_rows`, then the messages their
+// edits change, `store::entry_rows_at`), merged and kept for a few chats till its entries, how far it goes, its people
+// or the language change. Its letters' table is never read for them.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+/// How many chats' things are kept (`views.ts` `#thingsKept`: those open, and the last ones left).
+let THINGS_KEPT : Int = 6
+
+/// One chat's things merged (`things_merged`), as of what they were made of.
+pub struct ThingsKept {
+  db_id : Int
+  mut entry_gen : Int64
+  latest : Int
+  lang : String
+  keys : String
+  some : Array[base_codec::Json]
+  mut used : Int
+}
+
+/// Reuse the history cursor. Only numbers down to 1 prove the page complete.
+fn ClientCore::page_entry_step(self : ClientCore, st : String, th : Int, high : Int) -> HoleStep {
+  let suffix = self.history_suffix(st, th, high)
+  let step = self.history_hole_window(st, th, suffix)
+  self.history_keep_suffix(entry_span_key(st, th), suffix, step is HoleStep::Below)
+  step
+}
+
+/// Pause before each subsequent window. Recheck the endpoint even if a raw write skipped the hooks.
+fn ClientCore::page_probe(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  key : String,
+  token : Int,
+  current : () -> Bool,
+) -> Unit {
+  self.fork_after_message("things:" + key, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let probes = self.chat_page_reads.things_probes
+    if probes.get(key) == Some(token) {
+      if current() {
+        match store::log_max_n(self.db, "entry", st, th) {
+          sql::SqlResult::Ok(n) if n > 0 => {
+            if self.page_entry_step(st, th, n) is HoleStep::Below {
+              self.page_probe(st, th, key, token, current)
+              done(effect::Exit::Succeeded(()))
+              return
+            }
+          }
+          _ => ()
+        }
+        probes.remove(key)
+        self.page_thread_changed(st, th)
+      } else {
+        probes.remove(key)
+      }
+    }
+    done(effect::Exit::Succeeded(()))
+  })
+}
+
+/// A pending probe renders the indexed candidates immediately, without asking for the entire log.
+fn ClientCore::page_entries_ask(self : ClientCore, st : String, th : Int) -> Option[(base_codec::Json, Int, Bool)] {
+  let (summary, last) = match self.page_summary(st, th) {
+    Some(s) => s
+    None => return None
+  }
+  let held_last = match store::log_max_n(self.db, "entry", st, th) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(_) => return None
+  }
+  let listed_last = last.unwrap_or(0)
+  let latest = if listed_last > held_last { listed_last } else { held_last }
+  if latest <= 0 { return Some((summary, latest, true)) }
+  let tk = st + "\u{1}" + th.to_string()
+  let pages = self.chat_page_reads
+  if held_last >= latest {
+    if pages.things_probes.contains(tk) { return Some((summary, latest, false)) }
+    match self.page_entry_step(st, th, latest) {
+      HoleStep::Found(None) => return Some((summary, latest, true))
+      HoleStep::Found(Some(_)) => ()
+      HoleStep::Error => return None
+      HoleStep::Below => {
+        pages.things_tick += 1
+        let token = pages.things_tick
+        pages.things_probes.set(tk, token)
+        let epoch = self.account_epoch
+        let run = self.run_epoch
+        let db_id = self.db.id
+        let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+        let gen = self.auth.workspace_auth_gen(ws)
+        self.page_probe(st, th, tk, token, fn() -> Bool {
+          self.run_epoch == run && self.account_epoch == epoch && self.db.id == db_id && self.auth.workspace_auth_gen(ws) == gen
+        })
+        return Some((summary, latest, false))
+      }
+    }
+  }
+  if (match self.chat_page_reads.wholes.get(tk) { Some(w) => w; None => 0 }) < latest {
+    self.chat_page_reads.wholes.set(tk, latest)
+    self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=1&to=" + latest.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(_) => self.page_thread_changed(st, th)
+        // (not read: asked again as it is shown again or goes further)
+        Err(_) => self.page_whole_failed(tk, latest)
+      }
+    })
+  }
+  Some((summary, latest, false))
+}
+
+/// All of a chat's entries held (`#letters`' `entries`) and whether all of it is.
+fn ClientCore::page_entries_held(self : ClientCore, st : String, th : Int) -> Option[(base_codec::Json, Array[(Int, base_codec::Json)], Bool)] {
+  let (summary, latest, _) = match self.page_entries_ask(st, th) {
+    Some(h) => h
+    None => return None
+  }
+  let entries = page_items(self.db, "entry", st, th, latest, counted=Some(self.chat_page_reads))
+  Some((summary, entries, entries.length() >= latest))
+}
+
+fn things_parsed(rows : Array[(Int, String)], out : Array[(Int, base_codec::Json)]) -> Unit {
+  for r in rows {
+    let (n, json) = r
+    match base_codec::json_parse(json) {
+      base_codec::JsonParseResult::Ok(v) => out.push((n, v))
+      _ => ()
+    }
+  }
+}
+
+/// Of a chat's entries `1..latest` held, its messages that say something besides words, merged with their edits
+/// (`present::things_merged`): kept for a few chats (`#thingsKept`), read again only as its entries, how far it goes, who
+/// takes part in it or the language change; read of only the entries that may say it and the messages their edits
+/// change.
+fn ClientCore::page_things_merged(self : ClientCore, st : String, th : Int, summary : base_codec::Json, latest : Int) -> Option[Array[base_codec::Json]] {
+  let pages = self.chat_page_reads
+  let k = st + "\u{1}" + th.to_string()
+  let entry_gen = self.db.table_generation("entry")
+  let keys = present::thread_members(summary).join("\u{1}")
+  pages.things_tick += 1
+  match pages.things_kept.get(k) {
+    Some(c) if c.db_id == self.db.id && c.entry_gen == entry_gen && c.latest == latest && c.lang == self.lang && c.keys == keys => {
+      c.used = pages.things_tick
+      return Some(c.some)
+    }
+    _ => ()
+  }
+  let entries : Array[(Int, base_codec::Json)] = []
+  if latest > 0 {
+    pages.things_sql_reads += 1
+    match store::entry_things_rows(self.db, st, th, latest) {
+      sql::SqlResult::Ok(rows) => {
+        pages.count_history("entry", rows.length())
+        things_parsed(rows, entries)
+      }
+      sql::SqlResult::Err(_) => return None
+    }
+  }
+  // (the messages an edit of them changes that said nothing besides words before it: read too, so it comes out as all
+  // of them merged would)
+  let have : Map[Int, Bool] = Map::new()
+  for e in entries {
+    have.set(e.0, true)
+  }
+  let missing : Array[Int] = []
+  for e in entries {
+    if present::cj_text(e.1, "kind") != Some("edit") {
+      continue
+    }
+    match base_codec::json_get(e.1, "target") {
+      Some(base_codec::Json::Num(t, _)) => {
+        let n = t.to_int()
+        if n >= 1 && n <= latest && have.get(n).is_none() {
+          have.set(n, true)
+          missing.push(n)
+        }
+      }
+      _ => ()
+    }
+  }
+  let all = if missing.length() == 0 {
+    entries
+  } else {
+    let more : Array[(Int, base_codec::Json)] = []
+    match store::entry_rows_at(self.db, st, th, missing) {
+      sql::SqlResult::Ok(rows) => {
+        pages.count_history("entry", rows.length())
+        things_parsed(rows, more)
+      }
+      sql::SqlResult::Err(_) => return None
+    }
+    things_in_order(entries, more)
+  }
+  let some = present::things_merged(summary, all, self.lang)
+  if self.db.table_generation("entry") == entry_gen {
+    if pages.things_kept.get(k).is_none() && pages.things_kept.length() >= THINGS_KEPT {
+      let mut oldest_key = ""
+      let mut oldest = 2147483647
+      for ok in pages.things_kept.keys() {
+        match pages.things_kept.get(ok) {
+          Some(o) if o.used < oldest => {
+            oldest = o.used
+            oldest_key = ok
+          }
+          _ => ()
+        }
+      }
+      pages.things_kept.remove(oldest_key)
+    }
+    pages.things_kept.set(k, ThingsKept::{ db_id: self.db.id, entry_gen, latest, lang: self.lang, keys, some, used: pages.things_tick })
+  }
+  Some(some)
+}
+
+/// Two runs of entries each in order, as one in order.
+fn things_in_order(a : Array[(Int, base_codec::Json)], b : Array[(Int, base_codec::Json)]) -> Array[(Int, base_codec::Json)] {
+  let out : Array[(Int, base_codec::Json)] = []
+  let mut i = 0
+  let mut j = 0
+  while i < a.length() || j < b.length() {
+    if j >= b.length() || (i < a.length() && a[i].0 < b[j].0) {
+      out.push(a[i])
+      i += 1
+    } else {
+      out.push(b[j])
+      j += 1
+    }
+  }
+  out
+}

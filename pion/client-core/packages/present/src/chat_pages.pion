@@ -703,8 +703,15 @@ pub fn things_messages(
   lang : String,
   brand : String,
 ) -> Array[base_codec::Json] {
+  things_shown(things_merged(thread, entries, lang), agents, p, md_of, lang, brand)
+}
+
+/// The messages of `entries` merged with their edits (`merge`) that say something besides words: not letters, not
+/// still.fail's, those with files or a web address; not yet drawn. Of the same entries, or of only those that may
+/// (`entry_things_rows` and the messages their edits change), it comes out the same.
+pub fn things_merged(thread : base_codec::Json, entries : Array[(Int, base_codec::Json)], lang : String) -> Array[base_codec::Json] {
   let keys = thread_members(thread)
-  let shown : Array[base_codec::Json] = []
+  let some : Array[base_codec::Json] = []
   for m in merge_messages(entries, lang) {
     if is_letter(m, keys) || is_station_author(cj_text(m, "authorKind")) {
       continue
@@ -714,6 +721,22 @@ pub fn things_messages(
     if !has_files && !text.contains("://") {
       continue
     }
+    some.push(m)
+  }
+  some
+}
+
+/// `things_merged`'s messages as the chat's page draws them (`shownMessage`, `drawn`).
+pub fn things_shown(
+  some : Array[base_codec::Json],
+  agents : Array[base_codec::Json],
+  p : PagePeople,
+  md_of : (String) -> base_codec::Json,
+  lang : String,
+  brand : String,
+) -> Array[base_codec::Json] {
+  let shown : Array[base_codec::Json] = []
+  for m in some {
     shown.push(page_shown(m, agents, PagePeople::{ viewer: p.viewer, slack_users: [], members: p.members, bots: [], creator: p.creator }, lang, brand))
   }
   page_drawn(shown, agents, md_of)
