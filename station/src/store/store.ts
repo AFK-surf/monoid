@@ -820,6 +820,16 @@ export const CUT_OFF_LET_BE =
 // host_sessions `cap_queue.pion`. Read by its key.
 export const CAP_ADMITTED = "SELECT profile FROM cap_admitted WHERE session = ?1";
 export const CAP_ADMIT = "INSERT OR REPLACE INTO cap_admitted (session, profile, at) VALUES (?1, ?2, ?3)";
+// Accounts whose allowance a turn ran into (profile_spent): one text each with host_sessions failover_state.pion.
+// (its rows past strike decay are deleted first, then the latest by their end read, by `profile_spent_until`)
+export const PROFILE_SPENT_PURGE = "DELETE FROM profile_spent WHERE until_at < ?1";
+export const PROFILE_SPENT_LIST = "SELECT account, scope, spent_at, until_at, strikes, is_api FROM profile_spent ORDER BY until_at DESC LIMIT 1000";
+export const PROFILE_SPENT_SET =
+  "INSERT OR REPLACE INTO profile_spent (account, scope, spent_at, until_at, strikes, is_api) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+export const PROFILE_SPENT_DELETE = "DELETE FROM profile_spent WHERE account = ?1 AND scope = ?2";
+export const PROFILE_SPENT_DELETE_ALL = "DELETE FROM profile_spent WHERE account = ?1";
+export const PROFILE_SPENT_DELETE_API = "DELETE FROM profile_spent WHERE account = ?1 AND scope = '' AND is_api = 1";
+export type ProfileSpentRow = { account: string; scope: string; spentAt: number; untilAt: number; strikes: number; isApi: boolean };
 export { writeCompressed } from "./archive.ts";
 export type { UsageCall, UsageFile, UsageFor, UsageGroup, UsageTurn } from "./usage.ts";
 
@@ -2609,6 +2619,39 @@ export class Store {
     this.#run(CAP_ADMIT, key, profile, this.now());
     if (this.db.isTransaction) this.#capAdmittedOf.delete(key);
     else this.#capAdmittedOf.set(key, profile);
+  }
+
+  /// The persisted post-rate-limit cooldown marks (`profile_spent`) ending at `since` or later, loaded once by
+  /// `Accounts`: those ending before are deleted.
+  listProfileSpent(since: number): ProfileSpentRow[] {
+    this.#run(PROFILE_SPENT_PURGE, Math.trunc(since));
+    const out: ProfileSpentRow[] = [];
+    for (const r of this.#all(PROFILE_SPENT_LIST)) {
+      const account = typeof r.account === "string" ? r.account : "";
+      const scope = typeof r.scope === "string" ? r.scope : "";
+      const spentAt = Number(r.spent_at);
+      const untilAt = Number(r.until_at);
+      const strikes = Math.max(1, Math.trunc(Number(r.strikes) || 1));
+      if (account === "" || !Number.isFinite(spentAt) || !Number.isFinite(untilAt)) continue;
+      out.push({ account, scope, spentAt, untilAt, strikes, isApi: Number(r.is_api) === 1 });
+    }
+    return out;
+  }
+
+  /// Persists an account's post-rate-limit cooldown mark (`profile_spent`).
+  setProfileSpent(row: ProfileSpentRow): void {
+    this.#run(PROFILE_SPENT_SET, row.account, row.scope, Math.trunc(row.spentAt), Math.trunc(row.untilAt), Math.max(1, Math.trunc(row.strikes)), row.isApi ? 1 : 0);
+  }
+
+  /// Removes a persisted cooldown mark (`scope` omitted: every scope of `account`).
+  deleteProfileSpent(account: string, scope?: string): void {
+    if (scope === undefined) this.#run(PROFILE_SPENT_DELETE_ALL, account);
+    else this.#run(PROFILE_SPENT_DELETE, account, scope);
+  }
+
+  /// Removes only a persisted API-key credit cooldown mark for `account`.
+  deleteProfileApiSpent(account: string): void {
+    this.#run(PROFILE_SPENT_DELETE_API, account);
   }
 
   /// Who opened session `child` of this station, if another agent did.

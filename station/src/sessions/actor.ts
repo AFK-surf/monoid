@@ -193,8 +193,9 @@ export type SessionDeps = {
   /// `{ retry, credit: true }` when a billed-per-use key should wait and retry before failing over,
   /// or `{ paused: "session_cap", ... }` when only capped accounts remain.
   spend(key: string, ranOn: string | null, model?: string | null, message?: string, reason?: string, tried?: readonly string[]): [string, string] | { paused: "session_cap"; profile: string; profileId: string; active: number; cap: number } | { retry: number; credit: true } | null;
-  /// A turn completed on session `key`: clears transient credit-failure strikes on its profile.
-  turnSucceeded?(key: string): void;
+  /// A turn completed on session `key`, its process on `profile` running `model` (null: the profile's default), begun
+  /// at `startedAt`: clears what it says is over of that account's limits.
+  turnSucceeded?(key: string, profile?: string, model?: string | null, startedAt?: number): void;
   /// When session `key`'s profile, its allowance run out, is expected to run again (absent: in an hour).
   refillsAt?(key: string): number;
   /// A runtime failed to sign in on `profile`: it is checked again (the pool passes over one whose login is over);

@@ -292,6 +292,9 @@ export type AccountsDeps = {
       setRefreshModels?(refresh: (id: string) => unknown): void;
       setQuotaAgain?(read: (id: string) => Promise<unknown>): void;
       clearCreditCooldown?(id: string): void;
+      resetAllowance?(id: string): void;
+      forgetProfileSpent?(id: string, accountKey?: string): void;
+      accountKeyOf?(id: string): string;
       /// Whether a turn runs on the profile now.
       profileActive?(id: string): boolean;
     };
@@ -1468,6 +1471,7 @@ export class Accounts {
     checkAcpDelete(this.rawProfile(id));
     this.own(id, lang, code("station.refused.profile.borrowedDelete"));
     const gone = this.profile(id);
+    const goneAccount = this.deps.hub?.accounts.accountKeyOf?.(id);
     await this.save(viewer, `delete profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
       const profile = list.find((p) => p?.id === id);
@@ -1481,6 +1485,8 @@ export class Accounts {
     }
     this.#pendingStatusWrites.delete(id);
     this.deps.store.forgetProfileHours(id);
+    this.deps.store.deleteProfileSpent?.(id);
+    this.deps.hub?.accounts.forgetProfileSpent?.(id, goneAccount);
     this.#applyQuotaMutation({ kind: "delete", profile: id });
     this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a deleted profile failed", { profile: id, error: (error as Error).message }));
   }
@@ -2154,6 +2160,7 @@ export class Accounts {
   /// shows them at once.
   private afterSignIn(id: string, loginStartedAt?: number) {
     this.authRevoked.delete(id);
+    this.deps.hub?.accounts.resetAllowance?.(id);
     if (this.quotas.get(id)?.restricted === true) {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);

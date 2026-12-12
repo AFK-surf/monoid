@@ -4198,7 +4198,7 @@ export class Hub {
         reason === "model_unsupported"
           ? this.accounts.modelUnsupported(key, ranOn, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : [])
           : this.accounts.spend(key, ranOn, model, typeof message === "string" ? message : ""),
-      turnSucceeded: (key) => this.accounts.noteTurnSucceeded(key),
+      turnSucceeded: (key, profile, model, startedAt) => this.accounts.noteTurnSucceeded(key, profile === undefined ? undefined : { profile, model: model ?? null, startedAt }),
       refillsAt: (key) => this.accounts.refillsAt(key),
       recheck: (profile, force, reason) => this.accounts.recheck(profile, force === true, typeof reason === "string" ? reason : undefined),
       canAuthRetry: (key, failedProfile, tried) => this.accounts.canAuthRetry(key, failedProfile, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : []),

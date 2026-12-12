@@ -2281,6 +2281,22 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w95], 2000L, None), 3000L, cooldown), "newer 95% poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w100_past], 2000L, None), 6000L, cooldown), "past resets_at with newer poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w99], 2000L, None), spent_at + cooldown + 1L, cooldown), "cooldown expiry clears spent")
+
+  let monthly = "429 You've reached your monthly Google AI Ultra allowance in third-party apps."
+  expect(is_monthly_limit_message(monthly), "detects monthly allowance message")
+  expect(!is_monthly_limit_message("Rate limit reached, try again later"), "generic rate limit is not monthly")
+  expect(is_monthly_limit_message("Monthly quota exceeded"), "noun then exhaustion word")
+  expect(is_monthly_limit_message("You have hit your monthly usage limit."), "hit ... monthly usage limit")
+  expect(is_monthly_limit_message("Your monthly budget is used up"), "used up")
+  expect(!is_monthly_limit_message("429 Rate limit per minute exceeded. Monthly quota remaining: 90%"), "what is left of a monthly quota is no monthly limit")
+  expect(!is_monthly_limit_message("Rate limit exceeded; monthly quota left: 12 requests"), "monthly quota left")
+  expect(!is_monthly_limit_message("Your monthly limit resets on the 1st"), "a monthly limit named, none said used up")
+  expect(spent_cooldown_ms(true, 900000L, monthly, 3) == 900000L, "ok-quota account keeps default cooldown")
+  expect(spent_cooldown_ms(false, 900000L, "rate limit", 1) == UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 1 is 1h")
+  expect(spent_cooldown_ms(false, 900000L, "rate limit", 2) == 2L * UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 2 is 2h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 1) == MONTHLY_LIMIT_SPENT_BASE_MS, "monthly strike 1 is 6h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 2) == 2L * MONTHLY_LIMIT_SPENT_BASE_MS, "monthly strike 2 is 12h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 3) == SPENT_BACKOFF_MAX_MS, "monthly strike 3 caps at 24h")
 }
 
 test "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable" {

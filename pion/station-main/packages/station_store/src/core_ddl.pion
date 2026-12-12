@@ -4,6 +4,10 @@
 // they take a station up: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
 pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);"
 
+// Accounts whose allowance a turn ran into (host_sessions `failover_state.pion`, station `accounts.ts`), by account and
+// model group (`scope`, '' the whole account), kept across restarts and handovers; read by `until_at`.
+pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (account TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', spent_at INTEGER NOT NULL, until_at INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 1, is_api INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, scope)) WITHOUT ROWID;CREATE INDEX IF NOT EXISTS profile_spent_until ON profile_spent(until_at);"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
   "CREATE TABLE IF NOT EXISTS archive_suggestions (" +
@@ -279,6 +283,7 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS cap_admitted (" +
   "  session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL" +
   ") WITHOUT ROWID;" +
+  PROFILE_SPENT_DDL +
   "CREATE TABLE IF NOT EXISTS moved_in_sessions (" +
   "  session TEXT PRIMARY KEY" +
   ") WITHOUT ROWID;" +
