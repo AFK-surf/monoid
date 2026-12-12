@@ -3877,6 +3877,9 @@ let held_read_now : signals::Ref[Array[HeldTopic]] = signals::ref_new([])
 // origin: held.mbt:32:1:33:45
 let held_building : signals::Ref[Bool] = signals::ref_new(false)
 
+// kept across runs: only a change matters to readers that still wait for a page to hold its row.
+let chat_row_opened : signals::Signal[Int] = signals::signal(0)
+
 // origin: held.mbt:170:5:32:32
 pub let drive_scope : String = "drive"
 

@@ -914,3 +914,107 @@ test "a chat's move asked after another agent's account panel opened blocks chan
   let saves = named(calls, "pick.save")
   if saves.length() != 1 || settings::text(Some(saves[0].params), "of") != "session:s-c1" { panic("agent's own pick was not restored") }
 }
+
+///|
+fn check_remote_move(cold : Bool) -> Unit {
+  new_run()
+  let clock = signals::ref_new(0.0)
+  sffixture::fix_clock.v = Some(fn() { clock.v })
+  let base = sffixture::fixture("home-move-held")
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "move.start" { panic("unexpected local move.start") }
+    (base.call)(name, params, done)
+  } }
+  let key = "ws1/st1:s-c1"
+  let words = "还没发的草稿。"
+  sfbase::writing_set_text(src, key, words)
+  if cold { sffixture::fix_clock_set(clock, 9000.0) }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/station_move_wbtest.pion:remote@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+
+  let check = fn(station : String) {
+    if sfbase::chat_move_asked("ws1/st1", "s-c1") { panic("unexpected local ask") }
+    let cap = collections::arr_iter(t.semantics()).find_first(fn(g) { g.role == .Button && !g.hidden && g.rect.1 > 400.0 && g.label == station + " · Claude" })
+    guard cap is Some(button) else { panic("missing station button for " + station) }
+    if bar_words_inks(t, station, button.rect).is_empty() { panic("station name not drawn in its button") }
+    let field = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.value == words }))
+    let (left, top, width, height) = field.rect
+    t.tap(left + width / 2.0, top + height / 2.0)
+    t.run_for(ui::move_most_ms)
+    let focused = collections::opt_unwrap(t.focused())
+    if focused.role != .TextField || focused.value != words { panic("draft did not take focus") }
+  }
+  if !cold {
+    check("Willow")
+    sffixture::fix_clock_set(clock, 9000.0)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+  }
+  check("Cedar")
+  t.type_text("好")
+  t.run_for(ui::move_most_ms)
+  let edited = collections::opt_unwrap(t.focused())
+  let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key))
+  let topic = src.topic("composer", collections::ordered_map_from_array([("key", codec::Json::String(key))])).get()
+  if edited.role != .TextField || !edited.value.contains("好") || utf16::replace_first(edited.value, old="好", new="") != words { panic("not editable on Cedar: " + edited.value) }
+  if w.text.get() != edited.value || w.field.text() != edited.value || settings::text(topic.value, "text") != edited.value { panic("draft mismatch") }
+  sffixture::fix_clock.v = Option::None
+}
+
+///|
+test "remote Cedar without local ask on the already open Willow page" {
+  check_remote_move(false)
+}
+
+///|
+test "remote Cedar without local ask when opening the old key after landing" {
+  check_remote_move(true)
+}
+
+///|
+test "remote Cedar without local ask when the page holds its row after the composer mounts" {
+  new_run()
+  sf::set_words(sfbase::fill)
+  let clock = signals::ref_new(0.0)
+  sffixture::fix_clock.v = Some(fn() { clock.v })
+  let src = sffixture::fixture("home-move-held")
+  sffixture::fix_clock_set(clock, 9000.0)
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let held = sfbase::read_held_found(src)
+  let params = sfbase::whole_params(r.station, r.session)
+  let inputs : Array[(String, collections::OrderedMap[String, codec::Json])] = [("workspaces", collections::ordered_map_new()), ("prefs", collections::ordered_map_new()), sfbase::station_rows_ask("ws1"), ("chat", sfbase::chat_params(r))]
+  let warm = collections::arr_map(inputs, fn(p) { sfbase::hold(src, "late-row", p.0, p.1).get() })
+  if held("chatRow", params) is Some(_) { panic("row already held") }
+  let mounts = signals::ref_new(0)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(o) {
+      mounts.v += 1
+      o.width(.Is(Some(390.0)), loc="src/sfapp/station_move_wbtest.pion@stillfail") |> ignore
+      chat_composer_bar_node(o, src, r, fn() { true }, fn() { 0 })
+    }, loc="src/sfapp/station_move_wbtest.pion@stillfail") |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/station_move_wbtest.pion:late@stillfail")
+  let check = fn(station : String, other : String) {
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if mounts.v != 1 || clock.v != 9000.0 || sfbase::chat_move_asked(r.station, r.session) { panic("composer or move changed") }
+    for i, p in inputs {
+      let state = warm[i]
+      if !state.is_confirmed() || state.waiting || state.error is Some(_) || held(p.0, p.1) != Some(state) { panic("expected a fixed answer for " + p.0) }
+    }
+    let buttons = collections::arr_filter(t.semantics(), fn(g) { g.role == .Button && !g.hidden })
+    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == station + " · Claude" }) is Some(cap) else { panic("missing " + station) }
+    if bar_words_inks(t, station, cap.rect).is_empty() || collections::arr_iter(buttons).any(fn(g) { g.label.starts_with(other + " · ") || !bar_words_inks(t, other, g.rect).is_empty() }) { panic("wrong station in composer") }
+  }
+  check("Willow", "Cedar")
+  if held("chatRow", params) is Some(_) { panic("composer asked for the row") }
+  let row = sfbase::chat_whole_held(src, r)
+  if !row.is_confirmed() || row.waiting || row.error is Some(_) || settings::text(row.value, "station") != "ws1/st3" || settings::text(row.value, "stationName") != "Cedar" { panic("expected Cedar") }
+  check("Cedar", "Willow")
+  if held("chatRow", params) != Some(row) { panic("row changed") }
+  sfbase::let_go(src, "late-row")
+  sfbase::let_go(src, sfbase::chat_scope(r.station, r.session))
+  sffixture::fix_clock.v = Option::None
+}
