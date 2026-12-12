@@ -846,15 +846,17 @@ pub let CLOUD_SOCKET_IDLE_MS : Int = 60000
 
 /// Wake state shared between `CloudSync` and its active `/v1/events` WebSocket loop (`cloud.ts:2612, 2677`).
 pub struct CloudWsWake {
+  mut run : Int64
   mut backoff_waiting : Option[effect::Deferred[Unit]]
   mut suspect_waiting : Option[effect::Deferred[Unit]]
 }
 
 pub fn CloudWsWake::new() -> CloudWsWake {
-  CloudWsWake::{ backoff_waiting: None, suspect_waiting: None }
+  CloudWsWake::{ run: 0L, backoff_waiting: None, suspect_waiting: None }
 }
 
 pub fn CloudWsWake::clear(self : CloudWsWake) -> Unit {
+  self.run += 1L
   self.backoff_waiting = None
   self.suspect_waiting = None
 }
@@ -1101,6 +1103,26 @@ fn watch_open_cloud_ws_k(
   let replaced_ws_id : Array[Option[Int64]] = [None]
   let wake_open_call_id : Array[Int64] = [0L]
   let done_sig : effect::Deferred[Unit] = effect::Deferred::new()
+  // A stop can run after the timer is ready but before this watcher handles its interrupt.
+  let run = match ws_wake { Some(ww) => ww.run; None => 0L }
+  let ping_fiber = sh.rt.fork_quiet_named("cloud-ws-ping", fn(pk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    loop_unit(fn(again : () -> Unit) -> Unit {
+      // timer: scoped text heartbeat on /v1/events (bridge.ts websocket, SOCKET_PING_MS).
+      effect::sleep_later_k(25000, true, fn(slept : effect::Exit[Unit]) -> Unit {
+        let stopped = match ws_wake { Some(ww) => ww.run != run; None => false }
+        if effect::exit_is_interrupted(slept) || socket_done[0] || stopped {
+          pk(effect::Exit::Interrupted)
+          return
+        }
+        sh.ws_send_text_k(ws_id, "ping", fn(sent : effect::Exit[Unit]) -> Unit {
+          match sent {
+            effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+            _ => again()
+          }
+        })
+      })
+    })
+  })
   let read_fiber = sh.rt.fork_quiet_named("cloud-ws-read", fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
     ws_read_loop_k(sh, ws_id, last_heard_ms, on_event, fn(rex : effect::Exit[Unit]) -> Unit {
       if !socket_done[0] {
@@ -1174,6 +1196,7 @@ fn watch_open_cloud_ws_k(
       sh.give_up(wake_open_call_id[0])
       wake_open_call_id[0] = 0L
     }
+    ping_fiber.interrupt()
     read_fiber.interrupt()
     idle_fiber.interrupt()
     match wake_fiber {
