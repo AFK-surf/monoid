@@ -210,7 +210,7 @@ pub fn board_lane_of(i : ChatItem) -> String {
 /// failed or stopped), and started by the viewer, since archiving takes a chat off the whole workspace's lists; while its
 /// station is there to archive it.
 pub fn board_archivable_settled(items : Array[ChatItem]) -> Array[ChatItem] {
-  collections::arr_filter(items, fn(i) { board_lane_of(i) == "done" && i.archive_read && !i.pending && i.swipe_archive })
+  collections::arr_filter(items, fn(i) { board_lane_of(i) == "done" && i.archive_read && !i.pending && i.swipe_archive && i.moving is None && !chat_move_asked(i.station, i.session) })
 }
 
 ///|

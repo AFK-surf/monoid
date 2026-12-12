@@ -151,12 +151,10 @@ fn said_changes_marks(payload : base_codec::Json) -> Bool {
   }
 }
 
-/// The chats of a station whose ID or session is `?2`, listed or archived: each half a step down its own index, never
-/// one `id = ? OR session = ?`, which the planner takes by `station` alone and so reads every chat of the station. The
-/// ID's half names the key's index (every database has it); the session's names none: the planner takes
-/// `chat_session` of itself, and where an open dropped it to make it again later it walks the station's chats, slower
-/// but right (an `INDEXED BY` of an index not there fails to prepare).
-let CHAT_OF_ID_OR_SESSION : String = "SELECT archived, id, json FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id, json FROM chat WHERE station = ?1 AND session = ?2"
+/// Find rowids by ID and session before reading JSON. To merge a UNION of full rows in order, SQLite can
+/// scan every chat at the station for the session. Each index covers its rowids, and IN reads each match once
+/// even if both keys match. Leave the session index optional so the query also works while it is rebuilt.
+let CHAT_OF_ID_OR_SESSION : String = "SELECT archived, id, json FROM chat WHERE rowid IN (SELECT rowid FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION ALL SELECT rowid FROM chat WHERE station = ?1 AND session = ?2)"
 
 /// `CHAT_OF_ID_OR_SESSION`'s keys alone.
 let CHAT_KEYS_OF_ID_OR_SESSION : String = "SELECT archived, id FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id FROM chat WHERE station = ?1 AND session = ?2"
@@ -569,6 +567,7 @@ fn StationEvents::apply_one_sse_event(
   newly_dirty : Array[Int],
   lock_payloads : Array[base_codec::Json],
   staged_job_ops : Array[StagedJobOp],
+  live_moves : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty)
@@ -846,9 +845,13 @@ fn StationEvents::apply_one_sse_event(
     return sql::SqlResult::Ok(0)
   }
   if ev_name == "overview-patch" {
-    return self.apply_overview_patch(b, payload, pending_events)
+    return self.apply_overview_patch(b, payload, pending_events, live_moves)
   }
   if ev_name == "overview" {
+    match live_moves {
+      Some(seen) if payload is base_codec::Json::Obj(_) => seen[0] = true
+      _ => ()
+    }
     self.woke.overview_dirty_gen += 1
     return self.write_overview(b, payload, pending_events)
   }
@@ -1116,7 +1119,7 @@ fn StationEvents::write_overview(
 /// `overview-patch` (`client/core-ts/src/station/sync.ts` `#held`, `data.ts` `patchOverview`): its `set` fields put on
 /// the overview held, its `del` ones taken off it, and its `profilesPatch.set` entries replaced in place by `id`; none
 /// held or unapplicable `profilesPatch` falls back to reading the overview whole once the batch is in.
-fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
+fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent], live_moves : Option[Array[Bool]]) -> sql::SqlResult[Int] {
   let prev = match self.overview_kept_fields(b) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(p) => p
@@ -1170,6 +1173,10 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   }
   // (a station tells its machine's, disk's, processes' and copies' raw values with every patch: where they and the rest
   // are as held, nothing is written nor told, `data.ts` `patchOverview`)
+  match live_moves {
+    Some(seen) if edits.contains("move") => seen[0] = true
+    _ => ()
+  }
   if overview_edits_same(fields, edits) {
     return sql::SqlResult::Ok(0)
   }
@@ -1258,39 +1265,6 @@ fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[Str
   true
 }
 
-/// The overview read whole again after a write that changed it (`afterWrite`'s `overview`), as where a patch found
-/// none to patch.
-pub fn StationEvents::read_overview_again(self : StationEvents) -> Unit {
-  self.overview_unread = true
-  self.read_overview_unread()
-}
-
-/// The overview read whole (`GET /overview`) where a patch found none to patch, written as `overview` writes it; an
-/// answer that comes after the stream, its workspace's access or its account moved on is dropped.
-fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
-  if !self.overview_unread || self.stopped {
-    return
-  }
-  match self.overview_fetch {
-    Some(read) if read.stands(self) => return
-    _ => ()
-  }
-  self.overview_unread = false
-  self.overview_reads_begun += 1
-  let read = OverviewRead::{
-    seq: self.overview_reads_begun,
-    epoch: self.stream_epoch,
-    auth: self.overview_auth(),
-    account: self.current_account_epoch(),
-    whole: None,
-    edits: Map::new(),
-    profile_edits: [],
-    profile_patch_failed: false,
-  }
-  self.overview_fetch = Some(read)
-  self.fetch_overview_k(read, 0)
-}
-
 fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int, force_whole : Bool = false) -> Unit {
   let req_fn = self.transport.request_k
   let want_scope = self.overview_sync_scope()
@@ -1330,7 +1304,10 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
           None => true
         }
         if concurrent {
-          if read.whole.is_some() {
+          let needs = self.needs_move_read
+          if read.whole.is_some() && needs(self.station, read.seq) {
+            self.retry_move_overview(read, attempt)
+          } else if read.whole.is_some() {
             self.overview_fetch = None
             let base = read.whole.unwrap_or([])
             if read.profile_patch_failed {
@@ -1369,28 +1346,18 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
               None
             }
             self.overview_fetch = None
-            // (its answer is the station's word alone only where nothing came over it while it was out)
-            if clean {
-              self.overview_read_done = if read.seq > self.overview_read_done { read.seq } else { self.overview_read_done }
-            }
             let base = read.whole.unwrap_or(fields)
             if read.profile_patch_failed {
               self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
               self.overview_unread = true
             } else {
               match overview_with_profile_edits(base, read.edits, read.profile_edits) {
-                Some(merged) => self.finish_overview_read(merged, overview_tag=next_tag)
+                Some(merged) => self.finish_overview_read(merged, overview_tag=next_tag, applied=Some(read.seq), clean=clean)
                 None => {
                   self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
                   self.overview_unread = true
                 }
               }
-            }
-            if clean {
-              self.overview_answered(read.seq)
-            } else {
-              let cb = self.on_overview_read
-              cb(self.station, read.seq)
             }
             self.read_overview_unread()
           }
@@ -1406,17 +1373,9 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
   })
 }
 
-/// Whole read `seq` of the overview answered (what it said written, where it said anything new): told.
-fn StationEvents::overview_answered(self : StationEvents, seq : Int) -> Unit {
-  if seq > self.overview_read_done {
-    self.overview_read_done = seq
-  }
-  let cb = self.on_overview_read
-  cb(self.station, seq)
-}
-
 fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead, attempt : Int, status : Int, body : Bytes) -> Unit {
-  if read.whole.is_some() {
+  let needs = self.needs_move_read
+  if read.whole.is_some() && !needs(self.station, read.seq) {
     // A complete overview told while the read was out has already been committed.
     self.overview_fetch = None
     self.read_overview_unread()
@@ -1425,7 +1384,9 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
       // timer: retry a failed overview read with the station read backoff (sync.ts READ_RETRIES).
       effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
         if ex is effect::Exit::Succeeded(_) && read.stands(self) {
-          if read.whole.is_some() {
+          if read.whole.is_some() && needs(self.station, read.seq) {
+            self.retry_move_overview(read, attempt + 1)
+          } else if read.whole.is_some() {
             self.overview_fetch = None
             self.read_overview_unread()
           } else {
@@ -1437,13 +1398,20 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
     })
   } else {
     self.overview_fetch = None
+    // A move accepted during this older request already queued one separate read.
+    if self.overview_unread && needs(self.station, read.seq + 1) {
+      self.read_overview_unread()
+      return
+    }
     self.overview_unread = false
     self.overview_refused = Some((status, body))
     self.outbox.tell(overview_changed(self.station))
   }
 }
 
-fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None) -> Unit {
+/// Only a committed overview confirms a read. A merged answer confirms a move, but an optimistic write
+/// still needs the station's own answer without concurrent edits (cc_puts.pion).
+fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None, applied : Option[Int] = None, clean : Bool = false) -> Unit {
   let burst = sql::Burst::new(self.db)
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
@@ -1453,6 +1421,10 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
+      match applied {
+        Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
+        _ => ()
+      }
       let was_refused = self.overview_refused.is_some()
       self.readings_batch_ended(true)
       self.tell_readings(n > 0 || was_refused)
@@ -1490,6 +1462,13 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
         cb(self.station, changed, batch_updates)
       }
       self.burst_overview_delta = None
+      match applied {
+        Some(seq) => {
+          let cb = self.on_overview_read
+          cb(self.station, seq)
+        }
+        None => ()
+      }
     }
     sql::SqlResult::Err(_) => {
       self.readings_batch_ended(false)

@@ -1362,6 +1362,10 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
+  match self.moving_share_refusal(station, session, row) {
+    Some(e) => { k(Err(e)); return }
+    None => ()
+  }
   let names = self.xshare_places()
   let before : Array[(String, String)] = []
   for i in 0..<was_to.length() {

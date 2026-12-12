@@ -2096,3 +2096,23 @@ test("a_held_turn_says_its_thread_cpu_time_when_known_and_omits_it_when_unavaila
     threadCpuBy(() => null);
   }
 });
+
+test("flushSubscribed takes one snapshot of first values and updates for the caller and leaves the pump running", async () => {
+  const { host, store, pass } = setup();
+  const topic = (station: string): Topic => ({ topic: "overview", station });
+  store.subscribe(1, 1, topic("ws/a"));
+  store.set(topic("ws/a"), { ok: 1 });
+  await pass(COALESCE_MS * 2);
+  host.takeEmitted();
+  store.set(topic("ws/a"), { ok: 2 });
+  store.subscribe(1, 2, topic("ws/b"));
+  store.set(topic("ws/b"), { ok: 3 });
+  store.subscribe(2, 3, topic("ws/c"));
+  store.set(topic("ws/c"), { ok: 4 });
+  store.subscribe(1, 4, topic("other/d"));
+  store.set(topic("other/d"), { ok: 5 });
+  store.flushSubscribed(1, (t) => t.station !== "other/d");
+  assert.deepEqual(host.takeEmitted(), [[1, value(2, 3)], [1, value(1, 2)]]);
+  await pass(COALESCE_MS * 2);
+  assert.deepEqual(host.takeEmitted(), [[2, value(3, 4)], [1, value(4, 5)]]);
+});

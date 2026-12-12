@@ -4,6 +4,7 @@ import "paint"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -61,6 +62,13 @@ fn chat_rows_reset() -> Unit {
 ///|
 /// How long a finger holds a row before its time shows.
 // moved to 00_init_order.pion: hold_ms
+
+///|
+/// Whether a row's chat goes to another station now (its `moving`) or its move is asked: read only, its menu, swipe and
+/// keys offering nothing that changes it.
+fn row_moving(item : sfbase::ChatItem) -> Bool {
+  item.moving is Some(_) || sfbase::chat_move_asked(item.station, item.session)
+}
 
 ///|
 /// A row's chat as a page's.
@@ -288,6 +296,24 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }),))
     return items
   }
+  // going to another station now: read only till it is there (its page's and its row's alike), so only what changes
+  // nothing of it: the chat it was opened from, its link copied
+  if row_moving(item) {
+    match item.opener {
+      Some(o) =>
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.openOpener", args=[("title", o.chat.title)]), icon="spawned", fn() {
+        sfbase::open_page(sfbase::Page::Chat(o.chat))
+      }),))
+      Option::None => ()
+    }
+    let link = sfbase::chat_link(item.station, item.session)
+    if link != "" {
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.copyLink"), icon="copy", fn() {
+        sfbase::copy_chat_link(item.title, link)
+      }),))
+    }
+    return items
+  }
   // its station not there: what asks it nothing now (open in window/tab on row, gone on with elsewhere on page,
   // archived once its station is back: the core holds it till then, its row out of the lists meanwhile)
   if item.offline is Some(_) {
@@ -308,6 +334,16 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       }),))
     }
     return items
+  }
+  // A menu and its open submenu can outlive the start of a move. Recheck each press.
+  let guard_writes = fn(entries : Array[Option[sf::MenuItem]]) {
+    for i in 0..<entries.length() {
+      if entries[i] is Some(m) {
+        entries[i] = Some(sf::MenuItem::{ ..m, select: fn() {
+          if !sfbase::chat_moving_refused(src, r) { (m.select)() }
+        } })
+      }
+    }
   }
   // Only the actions the station supports. A lone Archive stays a list row.
   match item.pinned {
@@ -367,6 +403,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   // A single title action stays directly reachable. Native menus and sheets invoke select,
   // while a wide Comma menu reads the same choices through submenu.
   let group = fn(key : String, icon : String, choices : Array[Option[sf::MenuItem]]) {
+    guard_writes(choices)
     let title = sf::t(key)
     items.push(Some(sf::menu_item_of(title, icon=icon, submenu=fn() { choices }, fn() {
       sf::menu(choices, from=share_from(), title=title, along=along)
@@ -427,6 +464,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       sfbase::live_watch_toggle(src, r)
     }),))
   }
+  guard_writes(items)
   // the chat an agent opened it from: gone to (its own page, its row as it is)
   match item.opener {
     Some(o) =>
@@ -482,6 +520,7 @@ fn hide_thread_of(item : sfbase::ChatItem) -> Option[Double] {
 
 /// Hide only from this person's lists, or put the chat back; undo uses the same personal mark.
 fn hide_row(src : sfbase::Source, item : sfbase::ChatItem, hidden : Bool) -> Unit {
+  guard !sfbase::chat_moving_refused(src, row_ref(item)) else { return }
   guard hide_thread_of(item) is Some(thread) else { return }
   let words = sf::t(if hidden { "web-main.chat.hide" } else { "web-main.chat.unhide" })
   sfbase::act(src, words, "", "chat.hide", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("hidden", (if hidden { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if hidden { "web-main.chat.hiddenNotice" } else { "web-main.chat.unhiddenNotice" }), done_action=if hidden { sf::t("android-chat.archived.undo") } else { "" }, done_run=fn() { hide_row(src, item, false) }, at_once=true)
@@ -502,6 +541,12 @@ fn rename(src : sfbase::Source, item : sfbase::ChatItem, title : String) -> Unit
   if words == "" || words == item.title {
     return
   }
+  // (gone to another station as it was being renamed: read only till it is there)
+  if row_moving(item) {
+    sfbase::moving_refused_said()
+    return
+  }
+  guard !sfbase::chat_moving_refused(src, row_ref(item)) else { return }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("title", codec::Json::String(words))])
   match item.thread {
     Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
@@ -574,6 +619,16 @@ fn archive_row(src : sfbase::Source, item : sfbase::ChatItem, ask? : Option[Stri
   let here = match here { Some(x) => x, None => false }
   let then = match then { Some(x) => x, None => fn() { } }
   let failed = match failed { Some(x) => x, None => fn() { } }
+  // (going to another station: read only till it is there, whatever asked it)
+  if row_moving(item) {
+    sfbase::moving_refused_said()
+    failed()
+    return
+  }
+  if sfbase::chat_moving_refused(src, row_ref(item)) {
+    failed()
+    return
+  }
 
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("archived", codec::Json::True)])
   match item.thread {
@@ -581,6 +636,7 @@ fn archive_row(src : sfbase::Source, item : sfbase::ChatItem, ask? : Option[Stri
     Option::None => ()
   }
   let run = fn() {
+    if sfbase::chat_moving_refused(src, row_ref(item)) { failed(); return }
     then()
     leave_archived(item)
     // (one its station never made: the core gives it up here, and there is nothing to ask back, so no 撤销)
@@ -804,7 +860,14 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
   }
   let goes_on = chat_handoff_item(src, r, from=share_from)
   let items : Array[Option[sf::MenuItem]] = match found {
-    Some(item) => chat_menu_items(src, item, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
+    Some(item) => {
+      // (going to another station as its page says, its row not yet: read only all the same)
+      let moving = match item.moving {
+        Some(_) => item.moving
+        Option::None => collections::opt_bind(signals::untracked(fn() { sfbase::chat_view_now(src, r) }), fn(v) { v.moving })
+      }
+      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
+    }
     Option::None => {
       let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))
       let shared : Array[Option[sf::MenuItem]] = []
@@ -813,7 +876,7 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
           sfbase::copy_chat_link(r.title, link)
         }),))
       }
-      shared.extend(extra)
+      if !sfbase::chat_moving(src, r) { shared.extend(extra) }
 
       let own : Array[Option[sf::MenuItem]] = match goes_on {
         Some(g) => [Some(g)]
@@ -822,6 +885,7 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
       collections::arr_concat(own, share_menu(shared, share_from, along=along))
     }
   }
+  if sfbase::chat_moving(src, r) { return Some(items) }
   let reports = feedback_reports(src, r)
   if reports.length() > 0 {
     if items.length() > 0 {

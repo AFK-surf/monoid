@@ -1562,7 +1562,7 @@ if (process.argv.includes("--self-test")) {
   };
   const pionNames = pionCallNames(pionFunctions(files, read));
   const names = operationNames(needTs("ops.ts"), pionNames, tsCallNames(needTs("core/calls.ts"), (imp) => needTs(path.join("core", imp))));
-  const classes = JSON.parse(read("write-classes.json"));
+  const classes = JSON.parse(needTs("write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
   const errors = [
     ...writes,

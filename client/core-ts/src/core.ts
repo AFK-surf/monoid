@@ -99,6 +99,7 @@ import * as progressCalls from "./views/progress.ts";
 import * as workspaceSettingsCalls from "./views/workspace-settings.ts";
 import * as gitIdentityCalls from "./views/git-identity.ts";
 import * as movedChats from "./views/moved.ts";
+import * as movingGate from "./views/moving-gate.ts";
 import { MOVED } from "./station/requests.ts";
 import * as transferCalls from "./views/transfers.ts";
 import * as browseCalls from "./views/browse.ts";
@@ -423,6 +424,7 @@ export class Core {
       // (an archive held for a station that left its workspace is never sent: local.ts `held`)
       inner.data.onForgotten = (station) => inner.views?.local.forgetStation(station);
       inner.data.onSignedOut = (sub, me) => {
+        inner.views?.local.forgetMoves(sub);
         inner.cloudSync?.signedOut(sub, me);
         pluginModules.forgetAccount(inner, sub);
         vaultCalls.forgetAccount(inner);
@@ -596,6 +598,7 @@ export class Core {
       inner.workspaceSettings = workspaceSettingsCalls.install(inner);
       inner.gitIdentity = gitIdentityCalls.install(inner);
       movedChats.install(inner);
+      movingGate.install(inner);
       transferCalls.install(inner);
       browseCalls.install(inner);
       downloads.install(inner);
@@ -1250,7 +1253,7 @@ export class Core {
     const asked = heavy(name) ? null : params;
     let call: Call;
     // (what it names aimed where its chat is now: views/moved.ts)
-    const aimed = movedChats.aimed(inner, params);
+    const aimed = name === "copies.handoff" ? params : movedChats.aimed(inner, params);
     try {
       call = parseCall(name, aimed, bytes);
     } catch (e) {
@@ -1305,6 +1308,14 @@ export class Core {
               : {}),
           }
         : undefined;
+    // (what a move of one chat asked now must fail after to have failed: views/moving-gate.ts)
+    const moveBefore = name === "move.start" ? movingGate.beforeMove(inner, aimed) : null;
+    // (a write of a chat going to another station now: refused, saying where it goes: views/moving-gate.ts)
+    const moving = movingGate.movingRefusal(inner, name, aimed);
+    if (moving !== null) {
+      inner.store.emitClient(client, answer(id, { err: moving }, callGen), true);
+      return;
+    }
     // Under way from now until it answers, for every page to show where it is (doing.ts).
     // What people use (use-counts.ts): each call by its name, but what the UI says of itself (`client.*`).
     if (!name.startsWith("client.")) inner.useCounts.used(name);
@@ -1348,7 +1359,7 @@ export class Core {
     // Its station answered that the chat it names went to another (views/moved.ts): asked there, once.
     const again = (error: CoreError): Effect.Effect<unknown, CoreError> => {
       if (error.code !== MOVED) return Effect.fail(error);
-      const there = movedChats.aimed(inner, params);
+      const there = name === "copies.handoff" ? params : movedChats.aimed(inner, params);
       if (get(there, "station") === get(aimed, "station") && get(there, "thread") === get(aimed, "thread")) return Effect.fail(error);
       return Effect.try({ try: () => parseCall(name, there, bytes), catch: asCoreError }).pipe(
         Effect.flatMap((c) => {
@@ -1424,6 +1435,8 @@ export class Core {
               failed = doing;
             } else inner.doing.end(doing);
           }
+          // (one chat's move its station took: that chat shut from now, views/moving-gate.ts)
+          if (moveBefore !== null && "ok" in result) movingGate.moveTaken(inner, client, moveBefore);
           inner.store.emitClient(client, answer(id, result, callGen), true);
           if (failed !== null) {
             yield* Effect.sleep(FAILED_SHOWN_MS);

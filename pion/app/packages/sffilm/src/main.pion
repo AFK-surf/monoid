@@ -170,6 +170,8 @@ fn main() -> Unit {
     // window beside the first is not drawn here)
     // (after the source is made: making it starts the run anew)
     let src = src_fn()
+    // Tester::tree omits sfapp::view. Give the fixture the frame so it can schedule its pending changes.
+    (sfbase::made_frame.v)(ui::current())
     let own = native_env("MBUI_FILM_WORKSPACE")
     if own != "" {
       sfbase::workspace_window_drawn(own)

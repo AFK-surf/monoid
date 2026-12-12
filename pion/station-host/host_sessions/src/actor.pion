@@ -592,6 +592,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
+        match moves {
+          Some(m) => {
+            let (delay,due) = m.shown.progress_delay(clock_monotonic_us() / 1000L)
+            if due { publish() }
+            if delay >= 0L && (wait_ms < 0L || delay < wait_ms) { wait_ms = delay }
+          }
+          None => ()
+        }
         let cap_delay = borrowed_cap_delay(owner, clock_now_ms(w))
         if cap_delay == 0L {
           settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
@@ -744,6 +752,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys)
+              Some(MoveShown) => {
+                match owner.moves { Some(m) => m.shown.taken(); None => () }
+                publish()
+              }
               Some(RostersChanged) => {
                 if serving { remoting.login_cards_gone() }
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)

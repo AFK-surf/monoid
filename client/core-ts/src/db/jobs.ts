@@ -23,6 +23,14 @@ export class JobsStore {
     }, fromDb);
   }
 
+  /// For job.stop only. The list keeps chat separately, while an event can carry it in the job.
+  jobForMove(station: string, id: string): J {
+    const row = this.#env.sql.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [station, id])[0];
+    if (!row) return undefined;
+    const job = parse(row[1]);
+    return { session: get(job, "session"), chat: get(job, "chat") ?? (row[2] == null ? null : parse(row[2])) };
+  }
+
   /// A job as it is now.
   job(station: string, id: string): J {
     const kept = this.#env.cache.get(K("job", station, id));

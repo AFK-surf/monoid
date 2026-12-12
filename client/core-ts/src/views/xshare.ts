@@ -3,6 +3,7 @@
 // given it is told, through one of its own stations, to trust that station (`PUT /xshare/hosts`). Each workspace's part
 // stays its own: what was asked here and not answered yet is kept in the chat's workspace (workspace.ts `part`), and
 // shown at once over what its station holds (rule 4).
+import { movingRefusal } from "./moving-gate.ts";
 import { SignalMap } from "../reactive.ts";
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
@@ -375,6 +376,9 @@ export function install(inner: Inner): void {
     // told again)
     if ((was.to.includes(c.workspace) && !owes(inner, c.station, askedKey(c.station, session), c.workspace)) || c.workspace === ofAddress(c.station)) return Effect.succeed(null);
     const thread = typeof get(row, "thread") === "number" ? (get(row, "thread") as number) : null;
+    // Both a direct call and outsideShare reach this point with the source row resolved.
+    const refusal = movingRefusal(inner, "chat.xshareAdd", { station: c.station, session, thread });
+    if (refusal !== null) return Effect.fail(refusal);
     const names = places(inner);
     const before = { to: was.to.map((w) => ({ workspace: w, name: names.find((p) => p.id === w)?.name ?? w })), write: was.write };
     return share(inner, { station: c.station, session, thread, to: [...was.to, c.workspace], write: was.write, before, prefer: c.prefer, add: c.workspace }, ctx);

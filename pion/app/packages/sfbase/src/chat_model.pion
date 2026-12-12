@@ -967,6 +967,77 @@ pub fn agent_json_badge(a : Option[codec::Json]) -> String {
 }
 
 ///|
+/// How far a chat's move to another station has gone in the step it is at (the core's ChatMoving `progress`): what is
+/// done of `total` (`unit` "bytes" or "files", as measured there), and that in the core's words. Never more than the
+/// step's own measure: none where the step measures nothing.
+
+#derive(Eq)
+pub struct MoveProgress {
+  pub done : Double
+  pub total : Double
+  pub unit : String
+  pub text : String
+}
+
+///|
+/// A chat going to another station now (the core's ChatMoving, on its page's view and on its row alike): where it goes
+/// (`to`, by name), what its composer said of it (`text`, from a core before `detail`), whether its agent is held for the
+/// last of it (`held`), the step it is at or what it waits on in words (`detail`, "" where the core says none) and how
+/// far that step is (`progress`). While it is so the chat is read only here: it is browsed, nothing of it is changed.
+
+#derive(Eq)
+pub struct ChatMoving {
+  pub to : String
+  pub text : String
+  pub held : Bool
+  pub detail : String
+  pub progress : Option[MoveProgress]
+}
+
+///|
+/// Its `moving` as the core says it (`m`), None where it says none. A progress with nothing to measure (no total, or
+/// one done past it) is none: no share made up.
+pub fn chat_moving_of(m : Option[codec::Json]) -> Option[ChatMoving] {
+  guard m is Some(codec::Json::Object(_)) else { return Option::None }
+  let p = settings::field(m, "progress")
+  let progress = match p {
+    Some(codec::Json::Object(_)) => {
+      let done = settings::number(p, "done")
+      let total = settings::number(p, "total")
+      let unit = settings::text(p, "unit")
+      if settings::field(p, "done") is Some(codec::Json::Number(_, _)) && (unit == "bytes" || unit == "files") && total > 0.0 && done >= 0.0 && done <= total {
+        Some(MoveProgress::{ done, total, unit, text: settings::text(p, "text") })
+      } else {
+        Option::None
+      }
+    }
+    _ => Option::None
+  }
+  Some(ChatMoving::{ to: settings::text(m, "to"), text: settings::text(m, "text"), held: settings::flag(m, "held"), detail: settings::text(m, "detail"), progress })
+}
+
+///|
+/// How far `p` is, 0 to 1.
+pub fn move_progress_share(p : MoveProgress) -> Double {
+  if p.total <= 0.0 {
+    0.0
+  } else {
+    move_clamp01(p.done / p.total)
+  }
+}
+
+///|
+fn move_clamp01(x : Double) -> Double {
+  if x < 0.0 {
+    0.0
+  } else if x > 1.0 {
+    1.0
+  } else {
+    x
+  }
+}
+
+///|
 /// A chat's page (ChatView): its chat with the viewer's read position, its agents and people.
 
 #derive(Eq)
@@ -994,7 +1065,7 @@ pub struct ChatView {
   pub offline : Bool
   pub offline_note : Option[String]
   pub updating : Bool
-  pub moving : Option[(String, String)]
+  pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
@@ -1151,10 +1222,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     offline: settings::flag(s, "offline"),
     offline_note: settings::opt_text(s, "offlineNote"),
     updating: settings::flag(s, "updating"),
-    moving: match settings::field(s, "moving") {
-      m if (match m { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(m, "to"), settings::text(m, "text")))
-      _ => Option::None
-    },
+    moving: chat_moving_of(settings::field(s, "moving")),
     move_failed: match settings::field(s, "moveFailed") {
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))
       _ => Option::None

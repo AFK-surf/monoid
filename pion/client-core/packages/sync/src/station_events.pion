@@ -749,6 +749,8 @@ pub struct StationEvents {
   /// is known to be in what is kept once a read begun after its answer is answered (`cc_puts.pion`).
   mut overview_reads_begun : Int
   mut overview_read_done : Int
+  mut move_read_after : Option[Int]
+  mut needs_move_read : (String, Int) -> Bool
   mut on_overview_read : (String, Int) -> Unit
   /// Its readings held over its overview kept, and the overview kept as last written or read (`overview_readings.pion`).
   rd : StationReadings
@@ -920,6 +922,8 @@ pub fn StationEvents::new(
     overview_fetch: None,
     overview_reads_begun: 0,
     overview_read_done: 0,
+    move_read_after: None,
+    needs_move_read: fn(_st : String, _seq : Int) -> Bool { false },
     on_overview_read: fn(_st : String, _seq : Int) -> Unit {},
     rd: StationReadings::new(),
     overview_refused: None,
