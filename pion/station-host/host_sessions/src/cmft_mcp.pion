@@ -260,10 +260,7 @@ fn CmftMcpConn::list_tools(self : CmftMcpConn, w : World) -> Result[base_codec::
       let name = field(t, "name")
       if name.trim() == "" { continue }
       if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok(base_codec::json_arr(all)) }
-      let schema = match prop(t, "inputSchema") {
-        Obj(fs) => if base_codec::json_get(base_codec::json_obj(fs), "type").is_some() { base_codec::json_obj(fs) } else { let o = [("type", base_codec::json_str("object"))]; for f in fs { o.push(f) }; base_codec::json_obj(o) }
-        _ => base_codec::json_obj([("type", base_codec::json_str("object")), ("properties", base_codec::json_obj([]))])
-      }
+      let schema = station_tools::normalize_tool_schema(base_codec::json_get(t, "inputSchema"))
       all.push(base_codec::json_obj([("name", base_codec::json_str(name)), ("description", base_codec::json_str(field(t, "description"))), ("inputSchema", schema)]))
     }
     cursor = field(r, "nextCursor")

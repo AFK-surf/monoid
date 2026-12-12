@@ -74,6 +74,69 @@ export type ManagedMcpServerView = {
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
+/// Adapt only schema positions. Defaults, examples and enum values can contain arbitrary JSON.
+/// Keep this in sync with station_tools::normalize_tool_schema.
+export function normalizeToolSchema(schema: unknown): Record<string, unknown> {
+  const root = isObject(schema) ? schema : {};
+  const out: Record<string, unknown> = { type: "object", ...root };
+  out.type = "object";
+  if (!isObject(out.properties)) out.properties = {};
+  for (const key of ["anyOf", "oneOf", "allOf", "not", "$schema"]) delete out[key];
+  return normalizeSchemaNode(out, 0);
+}
+
+function normalizeSchemaNode(schema: Record<string, unknown>, depth: number): Record<string, unknown> {
+  // Cut off the subtree so later catalog hashing also has bounded recursion.
+  if (depth >= 32) return {};
+  const out = { ...schema };
+  const child = (v: unknown) => isObject(v) ? normalizeSchemaNode(v, depth + 1) : v;
+
+  if (Object.hasOwn(out, "const")) {
+    const v = out.const;
+    delete out.const;
+    if (!Object.hasOwn(out, "enum")) {
+      out.enum = [v];
+      if (!Object.hasOwn(out, "type")) out.type = v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+    }
+  }
+
+  const props = out.properties;
+  if (Object.hasOwn(out, "required")) {
+    const keys = isObject(props) && Array.isArray(out.required)
+      ? out.required.filter((k) => typeof k === "string" && Object.hasOwn(props, k))
+      : [];
+    if (keys.length) out.required = [...new Set(keys)];
+    else delete out.required;
+  }
+  const unions = ["anyOf", "oneOf", "allOf"];
+  if (isObject(props) && !Object.hasOwn(out, "type") && !unions.some((k) => Object.hasOwn(out, k))) {
+    out.type = "object";
+  }
+
+  if (out.type === "array" || (Array.isArray(out.type) && out.type.includes("array"))) {
+    const prefix = out.prefixItems;
+    if (Array.isArray(prefix)) delete out.prefixItems;
+    if (!Object.hasOwn(out, "items")) {
+      const types = Array.isArray(prefix) ? prefix.map(child).map((v) => isObject(v) ? v.type : undefined) : [];
+      const type = types[0];
+      out.items = typeof type === "string" && types.every((t) => t === type) ? { type } : {};
+    }
+  }
+
+  for (const key of ["properties", "$defs", "definitions"]) {
+    const fields = out[key];
+    if (isObject(fields)) out[key] = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, child(v)]));
+  }
+  for (const key of ["items", "additionalProperties"]) {
+    if (isObject(out[key])) out[key] = child(out[key]);
+  }
+  for (const key of unions) {
+    const choices = out[key];
+    if (Array.isArray(choices)) out[key] = choices.filter(isObject).map(child);
+  }
+  return out;
+}
+
 export function isRemoteConfig(entry: ManagedMcpServerConfig): entry is RemoteMcpServerConfig {
   return "type" in entry && (entry.type === "http" || entry.type === "sse");
 }
