@@ -690,6 +690,7 @@ fn execute_connect_call(
           }
         }
         (Some(w), "feishu", _) => feishu_working_dispatch(w, data, local, workspace, home_str, stands, ch, tts, mts, status_text, page_url)
+        (Some(_), "telegram", _) => telegram_peer_working(data, local, ch, tts, status_text)
         (Some(_), "group", Some(bridge)) if ch != "" => {
           let _ = bridge.send_outbound(local, host_connects::GroupOutboundCmd::Live(workspace, ch, host_connects::group_topic_of_thread(ch, tts), status_text, mts))
         }

@@ -2520,6 +2520,16 @@
           ]
         },
         {
+          "assertion": "a Telegram connect described to another station: its mention, link, calls, bot identity and no begin, and a person mentioned by a station that runs the chat for it",
+          "why": "Node's describe and its remote surface in process; the binary builds the same `described` for its forwarded events",
+          "node_tests": [
+            "describes a Telegram connect to another station as its surface is"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/connect_peer_test.pion::a Telegram connect is described to another station as Node describes it"
+          ]
+        },
+        {
           "assertion": "a person with no username named to the agent by their numeric id",
           "why": "the agent's prompt is made by Node's formatInbound; the binary's prompt for a person with a username is the black-box case's",
           "node_tests": [

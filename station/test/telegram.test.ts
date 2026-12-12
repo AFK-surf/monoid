@@ -19,6 +19,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { tr } from "../src/ops/i18n.ts";
 import type { ChatEvent, Handler } from "../src/sessions/chat.ts";
 import { Hub } from "../src/sessions/hub.ts";
+import { RemoteSurface, describe as describeConnect } from "../src/connects/remote.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Store } from "../src/store/store.ts";
 import { FakeDriver, given, settle, testClock } from "./hub-fakes.ts";
@@ -573,6 +574,40 @@ describe("telegram posting", () => {
       assert.deepEqual([...(await w.surface().download({ id: "u", name: "a", size: 1, url: "tg-file:f9" }))], [7]);
       await assert.rejects(() => w.surface().download({ id: "u", name: "big.zip", size: 1, url: null }), /big\.zip/);
     });
+  });
+});
+
+describe("telegram described to another station", () => {
+  it("describes a Telegram connect to another station as its surface is", async () => {
+    // (the Pion station's `connect_peer_test.pion` holds its own describing to this one literal)
+    const dir = makeTemp();
+    const time = testClock();
+    const fake = makeFake();
+    const state = new TelegramState(join(dir, "telegram-state.json"));
+    const cfg = hubConfig({ profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h") }], connects: [{ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "claude" } }] }, dir);
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", botName: "My Bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+    const described = describeConnect(cfg.connects.find((c) => c.id === "mybot")!, "ws", surface);
+    assert.deepEqual(described, {
+      kind: "telegram",
+      workspace: "ws",
+      mode: "multi-session",
+      requireMention: true,
+      bind: { runtime: "claude" },
+      botUserId: "123456",
+      botId: "123456",
+      botName: "My Bot",
+      identity: { team: "", teamId: "", url: "https://t.me/my_bot", botUserId: "123456", botName: "My Bot", botImage: null, botId: "123456" },
+      platform: "telegram",
+      team: "123456",
+      cards: true,
+      loginCards: false,
+      mention: ["[", "](tg://user?id=\u0001)"],
+      link: "[\u0002](\u0001)",
+      has: ["cardEnded", "download", "userName", "working"],
+    });
+    // a station that runs the chat says a person as Telegram does: the id is in the link once the person is known
+    const remote = new RemoteSurface("mybot@st", { id: "mybot", origin: "st" } as never, "st", described, (async () => null) as never, null);
+    assert.equal(remote.mention("555"), "[555](tg://user?id=555)");
   });
 });
 

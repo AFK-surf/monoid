@@ -176,87 +176,29 @@ fn build_forward_connect_event(
   quoted_files_json : String = "",
 ) -> base_codec::Json {
   let (known_id, known_origin) = connect_known_of(entry.id, here)
-  let is_feishu = entry.kind == "feishu"
-  let is_group = entry.kind == "group"
-  let mention = if is_feishu {
-    base_codec::json_arr([base_codec::json_str("<at user_id=\""), base_codec::json_str("\"></at>")])
-  } else if is_group {
-    base_codec::json_arr([base_codec::json_str("@"), base_codec::json_str("")])
-  } else {
-    base_codec::json_arr([base_codec::json_str("<@"), base_codec::json_str(">")])
-  }
-  let link = if is_feishu || is_group { base_codec::json_null() } else { base_codec::json_str("<\u{1}|\u{2}>") }
-  let has_list : Array[base_codec::Json] = if is_feishu {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("api"),
-      base_codec::json_str("userEmail"),
-      base_codec::json_str("userOf"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  } else if is_group {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  } else {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("standsAt"),
-      base_codec::json_str("api"),
-      base_codec::json_str("userEmail"),
-      base_codec::json_str("userOf"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  }
-  let described = base_codec::json_obj([
+  let parts = described_parts_of(entry, bot_user_id, surface_team_of(ev.surface))
+  let described_fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str(entry.kind)),
     ("workspace", base_codec::json_str(ws)),
     ("mode", base_codec::json_str(if entry.mode != "" { entry.mode } else { "threads" })),
     ("requireMention", base_codec::json_bool(entry.require_mention)),
     ("bind", entry.bind_json),
     ("botUserId", base_codec::json_str(bot_user_id)),
-    ("botName", base_codec::json_str(entry.name)),
-    ("identity", base_codec::json_null()),
-    ("platform", base_codec::json_str(entry.kind)),
-    ("team", base_codec::json_str(surface_team_of(ev.surface))),
-    ("cards", base_codec::json_bool(true)),
-    ("loginCards", base_codec::json_bool(entry.kind == "slack")),
-    ("mention", mention),
-    ("link", link),
-    ("has", base_codec::json_arr(has_list)),
-    ("beginPost", base_codec::json_bool(true)),
-  ])
+  ]
+  // (a Telegram bot's id too, as Node's `describe` says it)
+  if parts.bot_id != "" { described_fields.push(("botId", base_codec::json_str(parts.bot_id))) }
+  described_fields.push(("botName", base_codec::json_str(parts.bot_name)))
+  described_fields.push(("identity", parts.identity))
+  described_fields.push(("platform", base_codec::json_str(entry.kind)))
+  described_fields.push(("team", base_codec::json_str(parts.team)))
+  described_fields.push(("cards", base_codec::json_bool(true)))
+  described_fields.push(("loginCards", base_codec::json_bool(entry.kind == "slack")))
+  described_fields.push(("mention", parts.mention))
+  described_fields.push(("link", parts.link))
+  described_fields.push(("has", parts.has))
+  // (a Telegram surface has no `begin`)
+  if parts.begin_post { described_fields.push(("beginPost", base_codec::json_bool(true))) }
+  let described = base_codec::json_obj(described_fields)
   let event_json = if ev.kind == "slack-edit" {
     base_codec::json_obj([
       ("type", base_codec::json_str("changed")),
