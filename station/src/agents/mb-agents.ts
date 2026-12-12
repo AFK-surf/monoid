@@ -48,6 +48,14 @@ export type Router = { program: SessionsProgram; took: (batch: number, proc?: nu
 /// driver's lines (dsh-bridge.mjs, cursor-bridge.mjs; copilot-bridge.mjs speaks Cursor's), an ACP runtime's JSON-RPC, Pi's RPC.
 export type HostedKind = "claude" | "codex" | "dsh" | "cursor" | "acp" | "pi";
 
+/// A driver can stop while the runner starts. Only a handover leaves the runner for another station.
+/// Register the process in the same step that attaches it, before the driver can hand over.
+export type StartGuard<T> = {
+  wanted: () => boolean;
+  detached: () => boolean;
+  started: (value: T) => void;
+};
+
 export type HostedOptions = {
   label: string;
   /// true: a batch of it was taken by its actor in the program, which acknowledges it then; a promise: it is, once
@@ -372,17 +380,23 @@ export class HostedProcess {
   /// Starts `program` under a runner `id` (one of that id left by an earlier station ended first), read by `host`.
   /// Not once `host` is closed (its drivers shut down while this was on its way): the runner of that id may be the next
   /// station's by then, and what would be started now nobody would read or end.
-  static async start(host: AgentsHost, data: string, id: string, program: string, args: string[], env: Record<string, string>, cwd: string, options: HostedOptions, turn: Json) {
+  static async start(host: AgentsHost, data: string, id: string, program: string, args: string[], env: Record<string, string>, cwd: string, options: HostedOptions, turn: Json, guard?: StartGuard<HostedProcess>) {
     const closed = () => new Error(`${options.label} not started: the station's agents were let go`);
-    if (host.closed) throw closed();
-    await endRunner(data, id, options.label);
-    const info = await startRunner(data, id, program, args, env, cwd, undefined, undefined, () => !host.closed);
-    if (host.closed) {
+    // Drivers share a host. A driver can hand over its runners while the host still reads other processes.
+    const running = () => !host.closed && (!guard || guard.wanted());
+    if (!running()) throw closed();
+    await endRunner(data, id, options.label, undefined, { wanted: running });
+    if (!running()) throw closed();
+    const info = await startRunner(data, id, program, args, env, cwd, undefined, undefined, running);
+    // After handover the new station can already own this runner. Do not attach to it or end it.
+    if (guard?.detached()) throw closed();
+    if (!running()) {
       await endRunner(data, id, options.label, info);
       throw closed();
     }
     const p = new HostedProcess(host, info, options, turn, null);
     host.attach(p);
+    guard?.started(p);
     return p;
   }
 
