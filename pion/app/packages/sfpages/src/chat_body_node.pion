@@ -1022,6 +1022,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         Option::None => (whole.row)(k)
       }
     },
+    said_seqs: fn(k) {
+      match by_key() {
+        Some(l) => (l.said_seqs)(k)
+        Option::None => (whole.said_seqs)(k)
+      }
+    },
     slices: fn(k) {
       match by_key() {
         Some(l) => (l.slices)(k)
@@ -1437,6 +1443,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
         _ => r
       }
+    },
+    said_seqs: fn(k) {
+      let lk = stage.unalias(k)
+      if lk == "feedback" || stage.is_lingering(lk) { None } else { (listed.said_seqs)(lk) }
     },
     slices: fn(k) {
       let lk = stage.unalias(k)

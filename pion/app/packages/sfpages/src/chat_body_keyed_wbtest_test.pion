@@ -55,11 +55,16 @@ fn keyed_faults(chat : codec::Json, name : String, sending? : Array[sfbase::Loca
   let watch = signals::watch(fn() { })
   let faults : Array[String] = []
   watch.read(fn() {
-    let keys = (keyed.keys)()
+    let now = keyed.read()
+    let all = ChatBodyList::of_made(fn() { made }).read()
+    let keys = now.keys
     if keys != made.keys {
       faults.push("\{name}: keys \{repr_array(collections::arr_map(keys, fn(x) { utf16::debug_quote(x) }))} for \{repr_array(collections::arr_map(made.keys, fn(x) { utf16::debug_quote(x) }))}")
     }
     for k in made.keys {
+      if now.said_seqs(k) != all.said_seqs(k) {
+        faults.push("\{name}: row \{k} has different message seqs")
+      }
       match ((keyed.row)(k), collections::ordered_map_get_mapkey(made.rows, k)) {
         (Some(a), Some(b)) => {
           let followed = fn(e : sfbase::Entry) {
@@ -186,6 +191,42 @@ test "a chat's rows by key are its rows made whole" {
       if !(faults == []) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:173") }
     } else { { panic("abort: fail at chat_body_keyed_wbtest.mbt:99: no message") } }
   } else { { panic("abort: fail at chat_body_keyed_wbtest.mbt:96: no messages") } }
+}
+
+///|
+test "a jump prefers the first exact row to a folded notice and reads updated bounds without reading bodies" {
+  sfbase::reset()
+  reset()
+  let notice = bluedot_json("{\"seq\":-3,\"ts\":\"notice\",\"notice\":{\"lastSeq\":0}}")
+  let messages = [
+    notice,
+    scale_message(7, "last by seq"),
+    bluedot_json("{\"seq\":-1,\"ts\":\"first\",\"outgoing\":\"a\"}"),
+    bluedot_json("{\"seq\":-1,\"ts\":\"second\",\"outgoing\":\"b\"}"),
+  ]
+  let chat = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(messages))]))
+  let items = keyed_of(chat)
+  let head = sfbase::chat_view_made(scale_chat(0))
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:210@stillfail")
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let answered = signals::signal(false)
+  let list = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(items), card=fn() {
+    if answered.get() { Some((keyed_key(notice), sfbase::chat_card_answered(sfbase::message_of(notice)))) } else { None }
+  })
+  let before = sfbase::chat_messages_read.v
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    let rows = list.read()
+    if chat_jump_target(rows, -1.0) != (Some(-3.0), Some(7.0), Some("o:a")) { panic("first exact row") }
+    if chat_jump_target(rows, 0.0).2 != Some("m:notice") { panic("zero is a folded bound") }
+    if chat_jump_target(rows, 1.0).2 != None { panic("past the notice") }
+    items.put(keyed_key(notice), bluedot_json("{\"seq\":-3,\"ts\":\"notice\",\"notice\":{\"lastSeq\":2}}"))
+    if chat_jump_target(list.read(), 1.0).2 != Some("m:notice") { panic("updated notice") }
+    answered.set(true)
+    if list.read().said_seqs("m:notice") != Some((-3.0, 0.0)) { panic("answered card overrides the raw message") }
+  })
+  watch.stop()
+  if sfbase::chat_messages_read.v != before { panic("looking up a target read a message body") }
 }
 
 ///|
@@ -353,11 +394,13 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
     let out1 = codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("out-1")), ("seq", codec::Json::Number(4.0, Option::None)), ("text", codec::Json::String("为啥不做成大圆角")), ("state", codec::Json::String("sending")), ("createdAt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])
     head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", out1)]; collections::ordered_map_from_array(pairs) }))))
     keys1 = (keyed.keys)()
+    if keyed.read().said_seqs("o:local:1") != None { panic("outbox is not a message") }
     sending_sig.set([])
     // Frame 2: m4 (outgoing="out-1") enters messages while out-1 is STILL in outbox!
     let m4 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t4")), ("outgoing", codec::Json::String("out-1")), ("authorKind", codec::Json::String("person")), ("mine", codec::Json::True), ("text", codec::Json::String("为啥不做成大圆角"))]))
     list.put(keyed_key(m4), m4)
     keys2 = (keyed.keys)()
+    if keyed.read().said_seqs("o:local:1") != Some((4.0, 4.0)) { panic("message took over the outbox key") }
     row2 = (keyed.row)("o:local:1")
     // Frame 3: outbox clears to []
     head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))))

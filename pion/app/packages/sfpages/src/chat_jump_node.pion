@@ -335,6 +335,32 @@ fn chat_piece_sought(rs : ChatBodyNow, k : String, m : sfbase::Message, card : B
 }
 
 ///|
+/// The window's first and greatest seq (a local message can have a negative seq), and the first row
+/// at target, falling back to the first notice folding it. Only the chosen row needs its message.
+fn chat_jump_target(rs : ChatBodyNow, target : Double) -> (Option[Double], Option[Double], Option[String]) {
+  let mut first : Option[Double] = None
+  let mut last : Option[Double] = None
+  let mut at : Option[String] = None
+  let mut folded : Option[String] = None
+  for k in rs.keys {
+    guard rs.said_seqs(k) is Some((seq, end)) else { continue }
+    if first is None {
+      first = Some(seq)
+    }
+    match last {
+      Some(l) if seq <= l => ()
+      _ => last = Some(seq)
+    }
+    if seq == target && at is None {
+      at = Some(k)
+    } else if folded is None && seq < target && target <= end {
+      folded = Some(k)
+    }
+  }
+  (first, last, if at is Some(_) { at } else { folded })
+}
+
+///|
 /// The message each chat's ⌘F last went to (chat_nodes_find_list's `go`), by chat: gone to without flashing, its
 /// time the reader is at brought before the eyes (find_at_in), taken as it is gone to.
 // moved to 00_init_order.pion: find_goes
@@ -556,37 +582,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
       }
       _ => ()
     }
-    // (the first and the last message the window holds, none where it holds none (a message's seq may be below 0: one
-    // sent from here); the row of the one gone to, else of a notice folding it)
-    let mut first : Option[Double] = Option::None
-    let mut last : Option[Double] = Option::None
-    let mut at : Option[(String, sfbase::Message)] = Option::None
-    let mut folded : Option[(String, sfbase::Message)] = Option::None
-    for k in rs.keys {
-      match collections::opt_map(rs.get(k), fn(row) { row.entry }) {
-        Some(.Said(m)) => {
-          if first is Option::None {
-            first = Some(m.seq)
-          }
-          match last {
-            Some(l) if m.seq <= l => ()
-            _ => last = Some(m.seq)
-          }
-          if m.seq == target && at is Option::None {
-            at = Some((k, m))
-          } else if folded is Option::None && m.seq < target && target <= m.notice_last_seq {
-            folded = Some((k, m))
-          }
-        }
-        _ => ()
-      }
-    }
-    let at = match at {
-      Some(_) => at
-      Option::None => folded
-    }
+    let (first, last, found) = chat_jump_target(rs, target)
+    let at = collections::opt_bind(found, fn(k) {
+      guard rs.get(k) is Some(row) && row.entry is .Said(m) else { return None }
+      Some((k, m, row.gap))
+    })
     match at {
-      Some((k, m)) => {
+      Some((k, m, row_gap)) => {
         // When jumping to an external `elsewhere` row whose `"s:<key>"` isn't in this window yet (e.g. many agent
         // replies separate the anchor person message from the external message), step forward one window via
         // `chat.around` before falling back to the anchor row.
@@ -646,10 +648,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // (where it is put, as kept: a message gone to with what is read in it at the list's top, under the bar and its
         // room, the room over its block over that; a slice after its first has none over it)
         let c = signals::untracked(cover)
-        let gap = match rs.get(k) {
-          Option::Some(row) if pk == 0 => chat_body_gap_room(row.gap, signals::untracked(width))
-          _ => 0.0
-        }
+        let gap = if pk == 0 { chat_body_gap_room(row_gap, signals::untracked(width)) } else { 0.0 }
         let off = match back {
           Some(off) => off
           Option::None => sfbase::kept_place_of(signals::untracked(top) - c - gap, c)
