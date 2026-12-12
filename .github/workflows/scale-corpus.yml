@@ -36,12 +36,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       - id: key
         run: echo "key=pion-scale-corpus-v1-$(node pion/client-core/test/pion-scale-corpus.mjs --key)" >> "$GITHUB_OUTPUT"
       - id: kept
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/stillfail-scale-corpus
           key: ${{ steps.key.outputs.key }}
@@ -60,7 +60,7 @@ jobs:
           node pion/client-core/test/pion-scale-corpus.mjs --make ~/.cache/stillfail-scale-corpus
           echo "[timing] pion-scale-corpus: $(( $(date +%s) - t0 )) s"
       - if: steps.kept.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/stillfail-scale-corpus
           key: ${{ steps.key.outputs.key }}

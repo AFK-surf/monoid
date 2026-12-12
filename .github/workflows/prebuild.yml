@@ -28,7 +28,7 @@ jobs:
     outputs:
       builds: ${{ steps.what.outputs.builds }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       # One job a Windows part (each its own build, minutes): x64's on windows-2025, ARM64's on windows-11-arm (its
       # MSVC, Rust and LLVM for arm64, natively), but ghostty-vt's, which zig cross-builds from x64 Windows (its zig is
@@ -67,7 +67,7 @@ jobs:
     steps:
       # the keys are git's blobs: the checkout as git has it
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       - if: runner.os == 'Windows'
         uses: ./.github/actions/msvc
@@ -81,7 +81,7 @@ jobs:
       # The NDK from the Actions cache the setup action keeps it in (a gigabyte from Google's servers otherwise)
       - if: matrix.name == 'android-arm64'
         id: ndk
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: /usr/local/lib/android/sdk/ndk/28.2.13676358
           key: android-ndk-28.2.13676358-${{ runner.os }}-${{ runner.arch }}

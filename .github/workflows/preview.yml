@@ -92,7 +92,7 @@ jobs:
       - run: |
           git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           filter: "blob:none"
@@ -118,7 +118,7 @@ jobs:
           done
       - id: updater-cache
         if: steps.what.outputs.linux == 'yes' || steps.what.outputs.win == 'yes' || steps.what.outputs.win_arm64 == 'yes'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             out/preview-updater
@@ -135,7 +135,7 @@ jobs:
           fi
       - name: Upload cached preview updater binaries
         if: steps.updater-ready.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: preview-updater-${{ github.sha }}
           path: out/preview-updater/
@@ -151,7 +151,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             pion/updater
@@ -159,7 +159,7 @@ jobs:
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
       - id: updater-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             out/preview-updater
@@ -167,12 +167,12 @@ jobs:
           key: mbui-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
           restore-keys: mbui-preview-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
       - if: steps.updater-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
@@ -209,7 +209,7 @@ jobs:
           test -x out/preview-updater/stillfail-updater-linux-arm64
           test -s out/preview-updater/stillfail-updater-win32-x64.exe
           test -s out/preview-updater/stillfail-updater-win32-arm64.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: preview-updater-${{ github.sha }}
           path: out/preview-updater/
@@ -249,7 +249,7 @@ jobs:
           git config --global http.lowSpeedTime 20
           # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again: 44991143294)
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # (GTK 4 and what the host and the core link beside it: libsoup, libsecret)
       - uses: ./.github/actions/apt
         with:
@@ -263,7 +263,7 @@ jobs:
       - name: The Linux natives' keys
         id: native-keys
         run: echo "key=natives-linux-${{ matrix.arch }}-$(node scripts/native.ts key shell linux-${{ matrix.arch }})-$(node scripts/native.ts key engine linux-${{ matrix.arch }})-$(node scripts/native.ts key ghostty-vt linux-${{ matrix.arch }})" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -298,7 +298,7 @@ jobs:
       # core.hbc by its inputs (HBC_CACHE) in a cache of its own, as the windows job's, not of the image's: GitHub giving
       # the runs two images in turn, the store of the other image held no core.hbc made with the same hermesc, and pnpm and
       # Hermes ran again, ~25 s (x64 44367062557, arm64 44369994771, 2026-11-18). The names in it are their contents' keys.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: hbc
         with:
           path: .ci/hbc
@@ -364,11 +364,11 @@ jobs:
           [ "$GITHUB_REF" = refs/heads/main ] || exit 0
           [ -z "$(ls -A .ci/hbc 2>/dev/null)" ] || echo "HBC_KEY=mbui-linux-hbc-${{ matrix.arch }}-$(sh pion/app/scripts/held.sh .ci/hbc)" >> "$GITHUB_ENV"
       - if: always() && !cancelled() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .ci/hbc
           key: ${{ env.HBC_KEY }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
@@ -387,7 +387,7 @@ jobs:
           dl=$(( JOB_END - $(date +%s) - 45 ))
           [ "$dl" -le 25 ] || dl=25
           STILLFAIL_DELTAS_SECONDS=$dl bash pion/app/scripts/beta.sh publish ${{ matrix.part }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.ref != 'refs/heads/main'
         with: { name: "mbui-linux-${{ matrix.arch }}-${{ github.sha }}", path: ".ci/release/release/${{ matrix.part }}", retention-days: 7 }
 
@@ -411,7 +411,7 @@ jobs:
       - if: github.event_name == 'push'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - if: github.event_name == 'push'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - if: github.event_name == 'push'
         uses: ./.github/actions/node
       - id: have
@@ -462,7 +462,7 @@ jobs:
           v=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # (the build's mark: every process of it carries it (MBUI_BUILD_TREE), for the step after the build to stop what a
       # cut one left running)
       - name: The build's mark
@@ -471,14 +471,14 @@ jobs:
       # (Hermes for Apple and its hermesc by the versions core.sh pins, as pipeline.yml's desktop job keeps them)
       - id: hermes
         run: echo "key=$(grep -E '^HERMES_(RN|APPLE_URL|APPLE_SHA256)=' pion/app/scripts/core.sh | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/Library/Caches/stillfail-build
             pion/app/out/core/hermesc
           key: mbui-hermes-apple-${{ steps.hermes.outputs.key }}
       # core.hbc in a cache of its own, as the linux and windows jobs keep it
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: hbc
         with:
           path: .ci/hbc
@@ -505,7 +505,7 @@ jobs:
           echo "$!" > "$H/pid"
       # (its icon, drawn by scripts/mac-icon.swift run with swift and compiled by actool, made once for that script, as
       # the build does, not again on each fresh runner)
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: pion/app/out/ios-assets-*
           key: mbui-ios-icon-${{ hashFiles('pion/app/scripts/mac-icon.swift', 'pion/app/scripts/ios.sh') }}
@@ -515,7 +515,7 @@ jobs:
       - name: The iOS shell's key
         id: native-keys
         run: echo "key=natives-shell-apple-ios-arm64-$(node scripts/native.ts key shell-apple ios-arm64)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: shell
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
@@ -536,7 +536,7 @@ jobs:
             client/hermes-host/listen_api.h pion/app/scripts/core.sh)
           key=$(printf '%s\n' 'ios 17.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
           echo "key=mbui-ios-engine-dual-$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: ios-engine
         with:
           path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
@@ -552,7 +552,7 @@ jobs:
       # Always unsigned. TestFlight signing/upload is a separate manual workflow.
       # (the shell's cargo build, its dependencies kept, as main's newest that built it left it)
       - if: steps.shell.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: pion/app/out/core-target*/native/shell-apple-ios-arm64
           key: shell-apple-target-v2-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
@@ -585,7 +585,7 @@ jobs:
             zip -1qry stillfail-mbui.ipa Payload && mv Payload/MBUI.app . && rm -rf Payload && ls -la stillfail-mbui.ipa'
       # (for people: no later job downloads it, so a reset of the artifact service fails nothing that passed, main
       # 391fece4's ios, its CreateArtifact timed out five times, 2026-11-11)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: mbui-ios-unsigned-${{ github.sha }}
@@ -594,7 +594,7 @@ jobs:
           retention-days: 14
       # (main's, when it built the shell here)
       - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core-target*/native/shell-apple-ios-arm64/**/libstillfail_shell.a') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: pion/app/out/core-target*/native/shell-apple-ios-arm64
           key: shell-apple-target-v2-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
@@ -625,7 +625,7 @@ jobs:
             echo "the core's bytecode not saved (${left} s left)"
           fi
       - if: always() && !cancelled() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         timeout-minutes: 1
         with:
@@ -650,7 +650,7 @@ jobs:
             echo "the iOS engine not saved (${left} s left, ${room} needed)"
           fi
       - if: always() && steps.ios-engine-room.outputs.save == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         timeout-minutes: 1
         with:
@@ -708,7 +708,7 @@ jobs:
           git config --global core.autocrlf false
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: bash scripts/git-history.sh
       # Node alone first (the natives' fetch, the build's scripts), the image's from its tool cache where it has it, kept
       # in the Actions cache by its version where it has not: the setup's pnpm and its store only for a core.hbc not kept
@@ -719,7 +719,7 @@ jobs:
           echo "key=node-win32-x64-$v" >> "$GITHUB_OUTPUT"
           [ ! -x "$(cygpath -u "$d")/node.exe" ] || echo "kept=true" >> "$GITHUB_OUTPUT"
       - if: steps.node-keep.outputs.kept != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ steps.node-keep.outputs.dir }}
@@ -732,9 +732,9 @@ jobs:
           cygpath -w "$d" >> "$GITHUB_PATH"
           echo "kept=true" >> "$GITHUB_OUTPUT"
       - if: steps.node.outputs.kept != 'true'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with: { node-version-file: .node-version, package-manager-cache: false }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
@@ -746,7 +746,7 @@ jobs:
         id: native-keys
         run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"
       - id: win-natives-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -792,7 +792,7 @@ jobs:
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # core.hbc by its inputs (HBC_CACHE), main's newest
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: hbc
         with:
           path: .ci/hbc
@@ -812,7 +812,7 @@ jobs:
       # (the installer's own program by its exact sources, shared with pipeline.yml's desktop-win; checked every run by
       # check_crt and check_machine inside win.sh setup)
       - id: setup-bare-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: pion/app/out/setup-bare/setup-bare.exe
           key: mbui-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh') }}
@@ -829,7 +829,7 @@ jobs:
           cat "$RUNNER_TEMP/setup-bare.log"
           [ "$core_rc" = 0 ] && [ "$setup_rc" = 0 ]
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
@@ -934,7 +934,7 @@ jobs:
         continue-on-error: true
         with: { mode: save, slot: preview-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", partial: "${{ steps.build.outcome == 'failure' }}" }
       - if: always() && !cancelled() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .ci/hbc
           key: ${{ env.HBC_KEY }}
@@ -947,7 +947,7 @@ jobs:
           cat "$Z/summary" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           [ "$(cat "$Z/status")" = 0 ]
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: mbui-windows-${{ github.sha }}
@@ -969,7 +969,7 @@ jobs:
             echo "Windows natives cache not saved: ${left} s left"
           fi
       - if: always() && !cancelled() && steps.win-natives-save-room.outputs.ok == '1'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: ~/AppData/Local/stillfail-native
@@ -1027,7 +1027,7 @@ jobs:
           git config --global core.autocrlf false
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/node
       - uses: ./.github/actions/msvc
@@ -1036,7 +1036,7 @@ jobs:
       - name: The Windows natives' keys
         id: native-keys
         run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -1067,7 +1067,7 @@ jobs:
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
@@ -1080,7 +1080,7 @@ jobs:
           nohup bash -c 'MBUI_WIN_CORE=0 MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$(git rev-list --count HEAD)" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # core.hbc: the windows job's (the same bytecode, made by the same x64 hermesc), kept by its inputs
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: hbc
         with:
           path: .ci/hbc
@@ -1098,7 +1098,7 @@ jobs:
       # x64 + arm64 setup-bare.exe by exact source hash (shared with pipeline.yml's desktop-win-arm64; win-compiler.sh
       # holds arm64_env; the runner image's MSVC is checked every run by check_crt and check_machine in win.sh setup)
       - id: setup-bare-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             pion/app/out/setup-bare/setup-bare.exe
@@ -1112,7 +1112,7 @@ jobs:
       # contend with the ARM64 app building in the background (128-168+ s cold there); its machine and runtime checked
       # every run all the same. windows-arm64-setup runs both on ARM64 Windows.
       - id: reports-arm64-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             pion/app/out/reports-arm64/reports_test_win-arm64.exe
@@ -1142,7 +1142,7 @@ jobs:
           [ "$setup_rc" -eq 0 ] || exit "$setup_rc"
           [ "$reports_rc" -eq 0 ] || exit "$reports_rc"
       - if: github.ref == 'refs/heads/main' && steps.reports-arm64-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
@@ -1151,7 +1151,7 @@ jobs:
             pion/app/out/reports-arm64/reports_test_win-x64.exe
           key: mbui-win-reports-arm64-pion-v1-${{ hashFiles('pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c', 'pion/app/packages/stillfail_host/native/stillfail_reports_win.c', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
@@ -1201,7 +1201,7 @@ jobs:
           bash pion/app/scripts/beta.sh publish win-arm64
       # (windows-arm64-setup runs it on ARM64 Windows: its upload's failure is this job's)
       - if: steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mbui-windows-arm64-${{ github.sha }}
           path: |
@@ -1239,13 +1239,13 @@ jobs:
       # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
       - shell: pwsh
         run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             pion/app/e2e/win
             pion/app/scripts/waitfor.mjs
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: mbui-windows-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/setup
@@ -1265,7 +1265,7 @@ jobs:
           [ -s "$exe.raw.sha256" ] || { echo "::error::no $(basename "$exe").raw.sha256 beside the installer"; exit 1; }
           bash pion/app/e2e/win/setup.sh "$exe"
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: mbui-windows-arm64-setup-${{ github.sha }}

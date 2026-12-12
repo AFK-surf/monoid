@@ -583,7 +583,7 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
 
       - name: Plan pion-station jobs from changed paths
@@ -712,7 +712,7 @@ jobs:
 
       - name: Cache pinned Pion toolchain
         if: steps.plan.outputs.run_pion_unit == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -771,7 +771,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       - name: Wait for same-SHA shell-station:linux-x64
         env:
@@ -804,7 +804,7 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
@@ -812,7 +812,7 @@ jobs:
 
       - name: Restore Cargo registry cache (mesh)
         if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -824,7 +824,7 @@ jobs:
 
       - name: Restore Cargo registry cache (other)
         if: matrix.slot == 'other'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -835,14 +835,14 @@ jobs:
       # (stillfail-cli is pure Pion: the pinned pionc, as pipeline.yml's natives-build keeps it)
       - name: Restore the pinned Pion toolchain (cli)
         if: contains(matrix.parts, 'cli:')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
 
       - name: Restore Zig cache (linux-x64)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
@@ -854,7 +854,7 @@ jobs:
 
       - name: Restore mesh Cargo target cache
         if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-linux-x64
           key: native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
@@ -876,7 +876,7 @@ jobs:
           ls -lh "$out"
 
       - name: Upload Linux gate natives artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pion-station-gate-natives-${{ matrix.slot }}
           path: ${{ runner.temp }}/gate-natives
@@ -903,7 +903,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
 
@@ -923,13 +923,13 @@ jobs:
 
       - name: Cache pinned Pion toolchain
         id: pion-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
       - name: Restore shared Zig 0.16.0 toolchain
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
@@ -1047,7 +1047,7 @@ jobs:
 
       - name: Restore Zig sysroot cache (linux-x64)
         id: zig-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
@@ -1252,7 +1252,7 @@ jobs:
           cat "$STAGE/SHA256SUMS"
 
       - name: Upload Linux binaries artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pion-station-linux-bins
           path: ${{ runner.temp }}/pion-station-bins
@@ -1271,7 +1271,7 @@ jobs:
 
       - name: Save Zig sysroot cache (linux-x64)
         if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         timeout-minutes: 1
         with:
@@ -1299,7 +1299,7 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
 
@@ -1425,7 +1425,7 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
 
@@ -1703,7 +1703,7 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
 
@@ -1888,7 +1888,7 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
 
@@ -1998,7 +1998,7 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
 

@@ -51,7 +51,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 175 ))" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github
@@ -70,13 +70,13 @@ jobs:
             pion/app/linux/install.sh
 
       - name: Cache pinned Pion toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
       - name: Restore shared Zig 0.16.0 toolchain
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
@@ -90,7 +90,7 @@ jobs:
           fi
 
       - name: Restore Pion git checkouts
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
@@ -132,7 +132,7 @@ jobs:
           test "$(machine "$out/stillfail-updater-win32-arm64.exe")" = aa64
           "$out/stillfail-updater-linux-x64" --version
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: "stillfail-updater-win32-arm64-${{ github.sha }}", path: "${{ runner.temp }}/updater-bins/stillfail-updater-win32-arm64.exe", if-no-files-found: error, retention-days: 3 }
 
       - name: Warn if job exceeded 60s budget
@@ -156,7 +156,7 @@ jobs:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: "stillfail-updater-win32-arm64-${{ github.sha }}", path: updater }
 
       - name: Run stillfail-updater-win32-arm64.exe
@@ -186,7 +186,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 175 ))" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github
@@ -205,13 +205,13 @@ jobs:
             pion/app/linux/install.sh
 
       - name: Cache pinned Pion toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
       - name: Restore Pion git checkouts
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
@@ -259,7 +259,7 @@ jobs:
           fi
 
       - if: github.ref == 'refs/heads/main' && steps.updater-save-room.outputs.ok == '1'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         timeout-minutes: 1
         with:

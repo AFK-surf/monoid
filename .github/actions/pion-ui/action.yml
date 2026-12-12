@@ -109,7 +109,7 @@ runs:
         } >> "$GITHUB_OUTPUT"
     - id: toolchain
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/${{ steps.pin.outputs.dir }}
         key: ${{ steps.pin.outputs.key }}
@@ -119,7 +119,7 @@ runs:
     # directory presence); fall back to full v1 checkouts instead.
     - id: git-win
       if: inputs.mode == 'restore' && runner.os == 'Windows'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
         key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
@@ -131,7 +131,7 @@ runs:
     # when v7 has not yet been populated.
     - id: git
       if: inputs.mode == 'restore' && runner.os != 'Windows'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
         key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
@@ -143,7 +143,7 @@ runs:
     # toolchain's slot CAS (whose C/C++ stubs still help when no same-toolchain seed exists yet).
     - id: cas
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.pin.outputs.cas_key }}
@@ -263,7 +263,7 @@ runs:
         echo "pion-ui: Windows unzip shim smoke ok"
     # (main only, and only a toolchain built here: a pin's first push runs this beside pion-ui.yml, whichever saves first kept)
     - if: inputs.mode == 'restore' && github.ref == 'refs/heads/main' && steps.build.outputs.built == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/${{ steps.pin.outputs.dir }}
@@ -302,7 +302,7 @@ runs:
         fi
         echo "save_key=$save_key" >> "$GITHUB_OUTPUT"
     - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs.key != '' && inputs.hit != 'true' && steps.prune-cas.outputs.skip != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/cas
@@ -329,7 +329,7 @@ runs:
           echo "ok=false" >> "$GITHUB_OUTPUT"
         fi
     - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true' && steps.prune-git.outputs.ok == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/git

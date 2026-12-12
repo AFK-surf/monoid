@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/moonbit
       - name: rules/js is what rules/src builds to
         run: |
@@ -45,12 +45,12 @@ jobs:
     outputs:
       key: ${{ steps.key.outputs.key }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { sparse-checkout: .github/actions }
       - uses: ./.github/actions/moonbit
       - id: key
         run: echo "key=rules-prove-z3-5.3.3-$(cat "$RUNNER_TOOL_CACHE/moon-ci.key")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: had
         with:
           path: ~/prove-tools
@@ -64,7 +64,7 @@ jobs:
           python3 -m venv ~/prove-tools/z3
           ~/prove-tools/z3/bin/pip -q install z3-solver==5.3.3.0
       - if: steps.had.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/prove-tools
           key: ${{ steps.key.outputs.key }}
@@ -73,10 +73,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/moonbit
       - id: prove-tools
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/prove-tools
           key: ${{ needs.tools.outputs.key }}
@@ -101,10 +101,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/moonbit
       - id: prove-tools
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/prove-tools
           key: ${{ needs.tools.outputs.key }}
@@ -128,9 +128,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: had
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/tamarin
           key: tamarin-1.12.0-maude-3.5.1

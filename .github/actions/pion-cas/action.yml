@@ -134,7 +134,7 @@ runs:
         echo "key=pion-cas-v2-$SLOT-$tc-$sources" >> "$GITHUB_OUTPUT"
     - id: restore-git
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
         key: ${{ steps.key.outputs.git_key }}
@@ -154,7 +154,7 @@ runs:
         echo "PION_CAS_GIT_SCOPE=$GIT_SCOPE" >> "$GITHUB_ENV"
     - id: restore
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.key.outputs.key }}
@@ -275,7 +275,7 @@ runs:
         echo "pion-cas: saving $scope git $(du -sh "$d/git" 2>/dev/null | cut -f1) ($(printf '%s\n' "$revs" | wc -l | tr -d ' ') revs) with ${left}s before JOB_END"
         echo "ok=true" >> "$GITHUB_OUTPUT"
     - if: inputs.mode == 'save' && steps.git-budget.outputs.ok == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/git
@@ -303,7 +303,7 @@ runs:
         echo "pion-cas: saving cas $(du -sh "$d/cas" 2>/dev/null | cut -f1) with ${left}s before JOB_END"
         echo "ok=true" >> "$GITHUB_OUTPUT"
     - if: inputs.mode == 'save' && steps.budget.outputs.ok == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/cas

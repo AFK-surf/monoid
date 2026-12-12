@@ -8,12 +8,12 @@ runs:
   using: composite
   steps:
     - if: contains(inputs.parts, ':linux-') || contains(inputs.parts, ':win32-')
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ runner.tool_cache }}/zig-0.16.0
         key: zig-linux-x64-0.16.0-zb-0.24.1
     - if: contains(inputs.parts, ':android-arm64')
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: /usr/local/lib/android/sdk/ndk/28.2.13676358
         key: android-ndk-28.2.13676358-${{ runner.os }}-${{ runner.arch }}
