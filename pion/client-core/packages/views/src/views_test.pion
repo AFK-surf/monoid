@@ -91,6 +91,9 @@ struct ViewsFakeDb {
   /// Chats asking nothing (`tone IS NULL AND asks = 0`), by `station + "\u{1}" + id`: none of the marked
   /// (`chat_marked`) though active.
   quiet : Map[String, Bool]
+  fail_by_thread : Map[String, Bool]
+  /// `sql_outbox_one` reads that fail, by `station + ":" + thread`.
+  fail_outbox_one : Map[String, Bool]
   ran : Array[String]
 }
 
@@ -122,6 +125,8 @@ fn ViewsFakeDb::new() -> ViewsFakeDb {
     stations: [],
     account_docs: Map::new(),
     quiet: Map::new(),
+    fail_by_thread: Map::new(),
+    fail_outbox_one: Map::new(),
     ran: [],
   }
   holder.push(db)
@@ -213,6 +218,31 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
       if c.station == st && c.archived == 0 && c.led == 0 && !self.quiet.contains(c.station + "\u{1}" + c.id) {
+        let u_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(c.id),
+          base_codec::json_int64(c.last_active),
+          base_codec::json_str(c.json),
+          u_j,
+        ]))
+      }
+    }
+    return shell::AskResult::Ok(base_codec::json_arr(rows))
+  }
+  if stmt == "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)" {
+    let wanted : Map[String, Bool] = Map::new()
+    match base_codec::json_parse(vt_param_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          match x { base_codec::Json::Str(id) => wanted.set(id, true); _ => () }
+        }
+      }
+      _ => ()
+    }
+    let st = vt_param_str(p, 1)
+    for i in 0..<self.chats.length() {
+      let c = self.chats[i]
+      if c.station == st && wanted.contains(c.id) && c.archived == 0 && c.led == 0 && !self.quiet.contains(c.station + "\u{1}" + c.id) {
         let u_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(c.id),
@@ -576,6 +606,9 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
   } else if stmt == store::sql_chat_by_thread() {
     let st = vt_param_str(p, 0)
     let th = vt_param_int(p, 1)
+    if self.fail_by_thread.contains(st + ":" + th.to_string()) {
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected transient sql error" })
+    }
     for c in self.chats {
       if c.station == st && c.archived == 0 && c.thread == Some(th) {
         let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
@@ -621,6 +654,9 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
   } else if stmt == store::sql_outbox_one() {
     let st = vt_param_str(p, 0)
     let th = vt_param_int(p, 1)
+    if self.fail_outbox_one.contains(st + ":" + th.to_string()) {
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected transient sql error" })
+    }
     match self.outbox.get(st + ":" + th.to_string()) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(j)]))
       None => ()

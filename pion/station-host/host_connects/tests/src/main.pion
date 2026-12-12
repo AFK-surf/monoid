@@ -679,9 +679,12 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: feishu_api_files_e2e")
     Err(e) => return fail(w, e)
   }
-  match test_comma_ws_inflight_and_surface_scope(w, base) {
-    Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
-    Err(e) => return fail(w, e)
+  let without_comma_ws = args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws"
+  if !without_comma_ws {
+    match test_comma_ws_inflight_and_surface_scope(w, base) {
+      Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
+      Err(e) => return fail(w, e)
+    }
   }
   match test_search_job_bg_start_with_gate(w, base) {
     Ok(_) => io_println(w, "PASS: search_job_bg_start_with_gate")

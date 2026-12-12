@@ -22,7 +22,7 @@ export const MOST_ENTRIES = 32;
 /// Maximum command arguments per stdio server.
 export const MOST_ARGS = 64;
 /// Maximum tools exposed by a single managed MCP server.
-export const MOST_TOOLS_PER_SERVER = 128;
+export const MOST_TOOLS_PER_SERVER = 512;
 /// Maximum length of an exported tool name (leaves room for runtime prefixes like `mcp__stillfail__`, 16 chars, under Claude's 64-char limit).
 export const MAX_TOOL_NAME_LEN = 48;
 /// Maximum serialized bytes of a single tool call result before truncation.
@@ -68,6 +68,7 @@ export type ManagedMcpServerView = {
   status: ManagedMcpStatus;
   toolCount: number;
   tools: string[];
+  toolsTruncated: boolean;
   error: string | null;
 };
 
@@ -261,10 +262,11 @@ function maskMap(map: Record<string, string> | undefined): Record<string, string
 export function maskServerView(
   name: string,
   entry: ManagedMcpServerConfig,
-  runtime: { status: ManagedMcpStatus; tools: string[]; error: string | null },
+  runtime: { status: ManagedMcpStatus; tools: string[]; toolsTruncated?: boolean; error: string | null },
 ): ManagedMcpServerView {
   const enabled = entry.enabled !== false;
   const shared = entry.shared === true;
+  const toolsTruncated = enabled ? runtime.toolsTruncated === true : false;
   if (isRemoteConfig(entry)) {
     const headers = maskMap(entry.headers);
     return {
@@ -277,6 +279,7 @@ export function maskServerView(
       status: enabled ? runtime.status : "disabled",
       toolCount: runtime.tools.length,
       tools: runtime.tools,
+      toolsTruncated,
       error: runtime.error,
     };
   }
@@ -292,6 +295,7 @@ export function maskServerView(
     status: enabled ? runtime.status : "disabled",
     toolCount: runtime.tools.length,
     tools: runtime.tools,
+    toolsTruncated,
     error: runtime.error,
   };
 }
@@ -306,6 +310,7 @@ export function managedMcpConfigView(raw: unknown): ManagedMcpServerView[] {
       return maskServerView(name, entry, {
         status: entry.enabled === false ? "disabled" : "stopped",
         tools: [],
+        toolsTruncated: false,
         error: null,
       });
     });

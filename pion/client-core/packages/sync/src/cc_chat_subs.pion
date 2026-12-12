@@ -548,6 +548,13 @@ pub fn ClientCore::set_cloud_origin(self : ClientCore, origin : String) -> Unit 
   if origin.length() > 0 {
     self.cloud_origin = origin
     self.local_outbox.origin = origin
+    self.events.shared_origin = origin
+    for st in self.extra_events.keys() {
+      match self.extra_events.get(st) {
+        Some(ev) => ev.shared_origin = origin
+        None => ()
+      }
+    }
   }
 }
 

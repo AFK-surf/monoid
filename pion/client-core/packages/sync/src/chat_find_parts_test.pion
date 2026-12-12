@@ -1,4 +1,4 @@
-// A page's search that few or no chats take (`zzz`) walks `chat_find` in bounded parts (`cc_chat_find.pion`
+// A page's search that no chat takes despite common terms (`alpha beta`) walks `chat_find` in bounded parts (`cc_chat_find.pion`
 // `chat_find_parts`): at most `CHAT_FIND_WALK_PARTS` as it is asked and each turn after, its page answered with what it
 // took so far as `reading` and said again once walked; the next letter typed drops the walk before it, and a page let go
 // of stops its walk. With `CHAT_FIND_BENCH=1`: how long `chat.send` waits on a turn while such a search walks 10,000
@@ -246,76 +246,96 @@ fn cfp_dist(xs : Array[Int64]) -> String {
   " max=" + cfp_pct(xs, 100).to_string()
 }
 
-fn cfp_send(core : ClientCore, k : Int) -> String {
-  cfp_wire(core, "{\"id\":" + (5000 + k).to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"thread\":7,\"text\":\"hi " + k.to_string() + "\",\"clientKey\":\"ck-" + k.to_string() + "\"}}")
+fn cfp_send(core : ClientCore, k : Int, mention : Bool, compose : Bool) -> Unit {
+  let station = CF_WS + "/maple"
+  let key = station + ":c-6"
+  let body = if mention { "hi [标题](https://app.still.fail/w/ws-find/s/maple/chats/c-2)" } else { "hi 标题" }
+  let text = if compose {
+    let reply = cfp_wire(core, "{\"id\":4001,\"call\":\"composer.text\",\"params\":{\"key\":\"" + key + "\",\"text\":\"" + body + "\",\"encoding\":1}}")
+    cf_must(reply.contains("\"ok\""), "text: " + reply)
+    let taken = cs_take(core, 4002, key, station)
+    let actual = present::cj_text(taken, "text").unwrap_or("")
+    cf_must(actual == body, "composer.take: " + actual)
+    actual
+  } else { body }
+  let said = cfp_wire(core, "{\"id\":" + (5000 + k).to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + station + "\",\"thread\":6,\"text\":\"" + text + "\",\"serialized\":true,\"clientKey\":\"ck-" + k.to_string() + "\"}}")
+  cf_must(said.contains("\"ok\""), "send: " + said)
 }
 
 fn cfp_discard(core : ClientCore, k : Int) -> Unit {
-  let _ = cfp_wire(core, "{\"id\":" + (9000 + k).to_string() + ",\"call\":\"chat.discard\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"clientKey\":\"ck-" + k.to_string() + "\"}}")
+  let reply = cfp_wire(core, "{\"id\":" + (9000 + k).to_string() + ",\"call\":\"chat.discard\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"thread\":6,\"id\":\"ck-" + k.to_string() + "\"}}")
+  cf_must(reply.contains("\"ok\"") && core.local_outbox.queued_messages.is_empty(), "discard left a queued send: " + reply)
 }
 
-test "chat_find parts bench (CHAT_FIND_BENCH=1): chat.send while a search nothing takes walks 10,000 and 100,000 chats" {
-  if !cw_bench_on() {
-    return
-  }
+/// Clear a finished walk before asking again so neither a cached miss nor an empty gram is timed.
+fn cfp_start_disjoint(core : ClientCore, id : Int) -> Unit {
+  core.station_searches.find_kept.clear()
+  core.station_searches.find_kept_order.clear()
+  let first = cfp_wire(core, cfp_menu(id, "alpha beta"))
+  cf_must(first.contains("\"reading\":true") && core.station_searches.find_walks.length() > 0, "expected a live walk: " + first)
+}
+
+test "chat_find parts bench: send behind a live disjoint walk" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  for n in [10000, 100000] {
-    let core = cfp_core(rt, s, "acct-parts-bench-" + n.to_string(), n)
-    // (alone: a send with nothing else on the thread; discarded after each sample so the outbox stays 1 message)
-    let alone : Array[Int64] = []
-    for k in 0..<200 {
-      let t = clock_monotonic_us()
-      let _ = cfp_send(core, k)
-      alone.push(clock_monotonic_us() - t)
-      cfp_discard(core, k)
-      let _ = rt.run_ready()
-    }
-    // (a send coming as a turn of the walk begins waits for that turn, then is answered: the worst it waits)
-    let waits : Array[Int64] = []
-    let turns : Array[Int64] = []
-    let sends : Array[Int64] = []
-    let asks : Array[Int64] = []
-    let mut q = "zzz"
+  let bench = cw_bench_on()
+  let sizes = if bench { [10000, 100000] } else { [1000] }
+  for n in sizes {
+    let core = cfp_core_disjoint(rt, s, "acct-parts-bench-" + n.to_string(), n)
     let mut id = 100
-    let t = clock_monotonic_us()
-    let _ = cfp_wire(core, cfp_menu(id, q))
-    asks.push(clock_monotonic_us() - t)
-    let mut said = ""
-    // (what SQLite steps a turn of the walk takes: the same whatever the chats, if its parts are bounded)
-    let turn_steps : Array[Int64] = []
-    let _ = cw_meter(s, "chat_find")
-    for k in 0..<400 {
-      let t0 = clock_monotonic_us()
-      let more = core.chat_find_turn()
-      let t1 = clock_monotonic_us()
-      said = cfp_send(core, 1000 + k)
-      let t2 = clock_monotonic_us()
-      let (st, _, _, _) = cw_meter(s, "chat_find")
-      turn_steps.push(st)
-      turns.push(t1 - t0)
-      sends.push(t2 - t1)
-      waits.push(t2 - t0)
-      cfp_discard(core, 1000 + k)
-      let _ = rt.run_ready()
-      let _ = core.drain_pending_wire_events()
-      if !more {
-        // (walked: the next letter typed, walked afresh)
-        let _ = cfp_wire(core, cfp_drop(id))
-        id += 1
-        q = q + "z"
-        let a = clock_monotonic_us()
-        let _ = cfp_wire(core, cfp_menu(id, q))
-        asks.push(clock_monotonic_us() - a)
-        let _ = cw_meter(s, "chat_find")
+    let mut k = 0
+    for compose in [false, true] {
+      for mention in [false, true] {
+        let label = "send n=" + n.to_string() + " compose=" + compose.to_string() + " mention=" + mention.to_string()
+        let alone = CwSamples::new()
+        let turns = CwSamples::new()
+        let waits = CwSamples::new()
+        let sends = CwSamples::new()
+        for busy in [false, true] {
+          for _ in 0..<(if bench { 200 } else { 2 }) {
+            k += 1
+            if busy && core.station_searches.find_walks.length() == 0 {
+              let _ = cfp_wire(core, cfp_drop(id))
+              id += 1
+              cfp_start_disjoint(core, id)
+            }
+            let _ = cw_meter(s, "")
+            let mut turn_us = 0L
+            let mut turn_steps = 0L
+            if busy {
+              let before = cfp_parts(core)
+              let t0 = clock_monotonic_us()
+              let _ = core.chat_find_turn()
+              turn_us = clock_monotonic_us() - t0
+              turn_steps = cw_meter(s, "").0
+              cf_must(cfp_parts(core) > before && turn_steps > 0L, "empty walk turn")
+              turns.add(turn_us, turn_steps)
+            }
+            let t = clock_monotonic_us()
+            cfp_send(core, k, mention, compose)
+            let us = clock_monotonic_us() - t
+            let steps = cw_meter(s, "").0
+            if busy {
+              // Sum matched samples, excluding the meter read between the turn and the send.
+              waits.add(turn_us + us, turn_steps + steps)
+              sends.add(us, steps)
+            } else { alone.add(us, steps) }
+            cfp_discard(core, k)
+            let _ = rt.run_ready()
+            let _ = core.drain_pending_wire_events()
+          }
+          if busy {
+            let _ = cfp_wire(core, cfp_drop(id))
+            let _ = core.chat_find_turn()
+            cf_must(core.station_searches.find_walks.length() == 0, "walk still active after drop")
+          }
+        }
+        alone.report(label + " alone")
+        turns.report(label + " turn")
+        sends.report(label + " after")
+        waits.report(label + " total")
       }
     }
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send alone us " + cfp_dist(alone))
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send behind alone us " + cfp_dist(sends))
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send behind a walk's turn us " + cfp_dist(waits))
-    cw_say("chat_find parts bench n=" + n.to_string() + " walk turn sqlite steps " + cfp_dist(turn_steps))
-    cw_say("chat_find parts bench n=" + n.to_string() + " walk turn us " + cfp_dist(turns) + " ask us " + cfp_dist(asks) + " walks=" + (id - 99).to_string())
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send said: " + said.slice(0, if said.length() < 120 { said.length() } else { 120 }))
     core.stop()
   }
 }

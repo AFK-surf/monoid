@@ -29,6 +29,7 @@ pub struct Sql {
   pub row_caches : Map[String, (Int64, Map[String, (Option[Int64], String)])]
   pub list_caches : Map[String, (Int64, Array[(String, Option[Int64], String)])]
   mut occupied : Option[Int64]
+  mut bin_supported : Bool
   mut closed : Bool
   mut soon_open : Bool
   mut soon_ready : Option[Array[Bool]]
@@ -56,7 +57,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -77,7 +78,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -394,22 +395,38 @@ pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = [])
     ("sql", base_codec::json_str(self.as_built(sql))),
     ("params", base_codec::json_arr(params)),
   ])
-  match self.shell.ask("sql.all", args) {
-    shell::AskResult::Err(e) => self.failed(e)
-    shell::AskResult::Ok(ans) =>
-    match ans {
-      base_codec::Json::Arr(rows) => {
-        let out : Array[Array[base_codec::Json]] = []
-        for i in 0..<rows.length() {
-          match rows[i] {
-            base_codec::Json::Arr(cols) => out.push(cols)
-            _ => out.push([])
-          }
-        }
-        SqlResult::Ok(out)
+  match self.read_rows(args) {
+    SqlResult::Err(e) => self.failed(e)
+    SqlResult::Ok(rows) => SqlResult::Ok(rows)
+  }
+}
+
+/// Both kinds of read use the same transport. Only an old host's unknown operation can be retried:
+/// a statement that failed or returned a malformed frame may already have run.
+fn Sql::read_rows(self : Sql, args : base_codec::Json) -> SqlResult[Array[Array[base_codec::Json]]] {
+  if self.bin_supported {
+    match self.shell.ask_bin("sql.all.bin", args) {
+      Some(shell::AskBinResult::Ok(raw)) => return decode_rows(raw)
+      Some(shell::AskBinResult::Err(e)) => {
+        if !e.message.contains("no operation sql.all.bin") { return SqlResult::Err(e) }
+        self.bin_supported = false
       }
-      _ => SqlResult::Err(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
+      None => self.bin_supported = false
     }
+  }
+  match self.shell.ask("sql.all", args) {
+    shell::AskResult::Err(e) => SqlResult::Err(e)
+    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
+      let out : Array[Array[base_codec::Json]] = []
+      for r in rows {
+        match r {
+          base_codec::Json::Arr(cols) => out.push(cols)
+          _ => out.push([])
+        }
+      }
+      SqlResult::Ok(out)
+    }
+    shell::AskResult::Ok(ans) => SqlResult::Err(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
   }
 }
 

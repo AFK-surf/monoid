@@ -230,7 +230,7 @@ fn ClientCore::read_entries_page_k(
       }
       let res : Result[Unit, protocol::CoreError] = match ex {
         effect::Exit::Interrupted => Err(host_failure(lang, "interrupted"))
-        effect::Exit::Failed(e) => if effect_error_text(e) == "offline" { Err(offline) } else { Err(host_failure(lang, effect_error_text(e))) }
+        effect::Exit::Failed(e) => if effect_error_text(e) == "offline" { Err(offline) } else { Err(station_transport_failure(e, lang, self.cloud_origin)) }
         effect::Exit::Succeeded(reply) =>
         if reply.status >= 200 && reply.status < 300 {
           match base_codec::json_parse(bytes_to_str(reply.body)) {

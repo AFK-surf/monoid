@@ -814,6 +814,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["status", "String", { doc: "disabled | connecting | ready | reconnecting | failed | stopped" }],
     ["toolCount", "u32"],
     ["tools", vec("String"), { default: true }],
+    ["toolsTruncated", "bool", { default: true, doc: "Whether the server's tool list was truncated at the per-server limit (false from older stations)." }],
     ["error", opt("String"), { said: true }],
   ], { doc: "A station-managed third-party MCP server as shown in the station's settings (secrets masked)." }),
   AgentEnvDraft: struct([

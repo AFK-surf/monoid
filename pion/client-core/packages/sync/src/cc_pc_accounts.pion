@@ -1192,7 +1192,10 @@ fn ClientCore::pc_settle_soon(self : ClientCore, ws : String) -> Unit {
 /// where they are kept or being made.
 fn ClientCore::pc_station_written(self : ClientCore, ws : String) -> Unit {
   if self.pc.built.get(ws).is_some() || self.pc.building.get(ws).is_some() {
-    self.pc_settle_soon(ws)
+    match store::pc_dirty_any(self.db, ws) {
+      sql::SqlResult::Ok(false) => return
+      _ => self.pc_settle_soon(ws)
+    }
   }
 }
 

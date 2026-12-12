@@ -23,7 +23,8 @@ pub struct ChatPagesState {
   outline_people : Map[String, (Int64, Int, Array[present::PersonMeta], Int)]
   mut outline_lru_tick : Int
   mut outline_sql_reads : Int
-  mut touched : Bool
+  pub mut work : Option[Map[String, Int]]
+  mut deps : PageDependencies
   mut outline_midnight_at : Int64
   mut outline_midnight_turn : Int
 }
@@ -35,13 +36,15 @@ pub fn ChatPagesState::new() -> ChatPagesState {
     outline_people: Map::new(),
     outline_lru_tick: 0,
     outline_sql_reads: 0,
-    touched: false,
+    work: None,
+    deps: PageDependencies::new(),
     outline_midnight_at: 0L,
     outline_midnight_turn: 0,
   }
 }
 
 fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
+  self.deps = PageDependencies::new()
   self.wholes.clear()
   self.things_cards.clear()
   self.outline_people.clear()
@@ -50,6 +53,8 @@ fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
 }
 
 fn ChatPagesState::drop_sub(self : ChatPagesState, id : Int64) -> Unit {
+  self.deps.dirty.remove(id)
+  self.deps.forget(id)
   self.things_cards.remove(id)
 }
 
@@ -149,32 +154,23 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
   }
 }
 
-/// Whether what the pages show changed since last asked (an entries' or letters' read landed, a `letters` event).
-pub fn ClientCore::take_chat_pages_touched(self : ClientCore) -> Bool {
-  let t = self.chat_page_reads.touched
-  self.chat_page_reads.touched = false
-  t
-}
-
 /// The chat a page's topic names, where it is now (`#movedTo`), once both stations may be read and its `chat:` key is
 /// confirmed there; else what the topic answers meanwhile.
 fn ClientCore::page_chat(self : ClientCore, id : Int64, topic : protocol::Topic) -> Result[(String, Int), protocol::CoreEvent] {
-  let st = topic_text(topic, "station")
+  let raw = topic_text(topic, "station")
   let th = match topic.param("thread") {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => return Err(protocol::CoreEvent::Waiting(id))
   }
-  let (final_st, final_th, _) = match self.resolve_consistent_chat_target(st, Some(th), None) {
+  if !self.page_station_open(raw, Some(th)) { return Err(protocol::CoreEvent::Waiting(id)) }
+  let st = self.page_station(raw)
+  let (final_st, final_th, final_session) = match self.resolve_consistent_chat_target(st, Some(th), None) {
     Ok(t) => t
     Err(msg) => return Err(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
   }
   let eff_th = match final_th { Some(t) => t; None => th }
-  if !self.can_read_station(st) || !self.can_read_station(final_st) {
-    return Err(protocol::CoreEvent::Waiting(id))
-  }
-  let key = "chat:" + final_st + "/" + eff_th.to_string()
-  if !self.can_read_station_key(final_st, key) {
-    self.ensure_confirmed_station_refresh(final_st, key, thread=Some(eff_th))
+  self.page_read_target(final_st, Some(eff_th), final_session)
+  if !self.page_station_open(final_st, Some(eff_th)) || !self.page_chat_confirmed(final_st, Some(eff_th)) {
     return Err(protocol::CoreEvent::Waiting(id))
   }
   // A deleted thread has no log to wait for. A later summary makes the thread readable again.
@@ -188,16 +184,10 @@ fn ClientCore::page_chat(self : ClientCore, id : Int64, topic : protocol::Topic)
 }
 
 fn ClientCore::refresh_removed_chat_pages(self : ClientCore, station : String, threads : Array[Int]) -> Unit {
-  let names = chat_page_topic_names()
-  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
-    if !names.contains(topic.name) || self.membership.canonicalize(topic_text(topic, "station"), fallback_ws=self.workspace) != station {
-      return false
-    }
-    match topic.param("thread") {
-      Some(base_codec::Json::Num(n, _)) => threads.contains(n.to_int())
-      _ => false
-    }
-  })
+  for th in threads {
+    self.page_thread_changed(station, th, whole=true)
+    self.push_dirty_pages(false, source=Some(chat_thread_key(self.page_station(station), th)))
+  }
 }
 
 /// A thread's summary as held (`summary`), none where it is not.
@@ -232,13 +222,17 @@ pub fn ClientCore::chat_held(self : ClientCore, st : String, th : Int) -> (Int, 
   (count, latest, count >= latest)
 }
 
-fn page_items(db : sql::Sql, table : String, st : String, th : Int, to : Int) -> Array[(Int, base_codec::Json)] {
+fn page_items(db : sql::Sql, table : String, st : String, th : Int, to : Int, counted : Option[ChatPagesState] = None) -> Array[(Int, base_codec::Json)] {
   let out : Array[(Int, base_codec::Json)] = []
   if to <= 0 {
     return out
   }
   match store::log_range(db, table, st, th, 1, to) {
     sql::SqlResult::Ok(rows) => {
+      match counted {
+        Some(state) => state.count_history(table, rows.length())
+        None => ()
+      }
       for r in rows {
         let (n, json) = r
         match base_codec::json_parse(json) {
@@ -265,13 +259,13 @@ fn ClientCore::page_letters_held(self : ClientCore, st : String, th : Int) -> Op
   }
   let listed_last = last.unwrap_or(0)
   let latest = if listed_last > held_last { listed_last } else { held_last }
-  let entries = page_items(self.db, "entry", st, th, latest)
+  let entries = page_items(self.db, "entry", st, th, latest, counted=Some(self.chat_page_reads))
   let tk = st + "\u{1}" + th.to_string()
   if entries.length() < latest && (match self.chat_page_reads.wholes.get(tk) { Some(w) => w; None => 0 }) < latest {
     self.chat_page_reads.wholes.set(tk, latest)
     self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=1&to=" + latest.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
-        Ok(_) => self.chat_page_reads.touched = true
+        Ok(_) => self.page_thread_changed(st, th)
         // (not read: asked again as it is shown again or goes further)
         Err(_) => self.page_whole_failed(tk, latest)
       }
@@ -281,7 +275,7 @@ fn ClientCore::page_letters_held(self : ClientCore, st : String, th : Int) -> Op
   let said = match cj_num_opt(summary, "lettersLast") { Some(n) => n; None => 0 }
   let (_, held_max) = page_span(self.db, "letter", st, th)
   let letters_last = if held_max > said { held_max } else { said }
-  let letters = page_items(self.db, "letter", st, th, letters_last)
+  let letters = page_items(self.db, "letter", st, th, letters_last, counted=Some(self.chat_page_reads))
   let lk = tk + "\u{1}letters"
   if letters.length() < letters_last && (match self.chat_page_reads.wholes.get(lk) { Some(w) => w; None => 0 }) < letters_last {
     self.chat_page_reads.wholes.set(lk, letters_last)
@@ -359,7 +353,7 @@ fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base
     return
   }
   match store::log_put(self.db, "letter", st, th, items) {
-    sql::SqlResult::Ok(_) => self.chat_page_reads.touched = true
+    sql::SqlResult::Ok(_) => self.page_thread_changed(st, th)
     sql::SqlResult::Err(_) => ()
   }
 }
@@ -379,7 +373,7 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
   match thread_after_letters(held, present::cj_arr(data, "letters")) {
     Some(next) => if !present::cj_eq(next, held) {
       match store::put_thread_json(self.db, st, id, base_codec::json_stringify(next)) {
-        sql::SqlResult::Ok(_) => self.chat_page_reads.touched = true
+        sql::SqlResult::Ok(_) => self.page_thread_changed(st, id)
         sql::SqlResult::Err(_) => ()
       }
     }
@@ -432,6 +426,7 @@ pub fn thread_after_letters(held : base_codec::Json, letters : Array[base_codec:
 fn ClientCore::page_viewer(self : ClientCore, st : String) -> (base_codec::Json, Array[String]) {
   let me = self.viewer_marks.me
   let overview = self.choose_overview_or_null(st)
+  self.page_overview_read(st, overview, ["slackUsers"])
   let slack_users : Array[String] = []
   for u in present::cj_arr(overview, "slackUsers") {
     match u {
@@ -444,9 +439,13 @@ fn ClientCore::page_viewer(self : ClientCore, st : String) -> (base_codec::Json,
 
 /// Who a chat's page shows its messages for and by (`#peopleOf`).
 fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_codec::Json], summary : base_codec::Json) -> present::PagePeople {
-  let ws_of = present::choose_scope_of(st)
+  let canon = self.page_station(st)
+  let ws_of = self.membership.station_workspace(canon, fallback_ws=self.workspace)
+  self.chat_page_reads.deps.read("names:" + canon)
+  self.chat_page_reads.deps.read("workspace:" + ws_of)
   let me = self.viewer_marks.me
   let overview = self.choose_overview_or_null(st)
+  self.page_overview_read(st, overview, ["slackUsers", "connects"])
   let slack_users : Array[String] = []
   for u in present::cj_arr(overview, "slackUsers") {
     match u {
@@ -470,7 +469,7 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
 /// The chat's own page as its `chat` topic has it (its title, agents and outbox), none until it is said.
 fn ClientCore::page_chat_view(self : ClientCore, id : Int64, st : String, th : Int) -> Option[base_codec::Json] {
   let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))] }
-  match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false) {
+  match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
     Some(protocol::CoreEvent::Value(_, v, _)) => Some(v)
     _ => None
   }
@@ -513,6 +512,7 @@ fn ClientCore::outline_people_cached(self : ClientCore, st : String, th : Int, o
     }
     sql::SqlResult::Err(_) => []
   }
+  self.chat_page_reads.count_history("person", metas.length())
   self.chat_page_reads.outline_lru_tick += 1
   self.chat_page_reads.outline_people.set(key, (gen, of, metas, self.chat_page_reads.outline_lru_tick))
   if self.chat_page_reads.outline_people.length() > 16 {
@@ -560,6 +560,7 @@ fn ClientCore::evaluate_chat_outline_topic(self : ClientCore, id : Int64, topic 
   let now_ms = self.choose_now()
   let (viewer, slack_users) = self.page_viewer(st)
   let v = present::chat_outline_value_meta(people, viewer, slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang, elsewhere=ext_tuples)
+  self.chat_page_reads.deps.read("midnight")
   self.arm_chat_outline_midnight_wake(now_ms)
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatOutlineView", v), None))
 }
@@ -586,8 +587,8 @@ fn ClientCore::arm_chat_outline_midnight_wake(self : ClientCore, now_ms : Int64)
       return
     }
     self.chat_page_reads.outline_midnight_at = 0L
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chatOutline" })
-    self.device_touch("chatOutline")
+    self.chat_page_reads.deps.changed("midnight", whole=true)
+    self.push_dirty_pages(false, source=Some("midnight"))
   }, true, "chatOutline:midnight")
 }
 
@@ -624,6 +625,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
 /// A page's value as it goes out: its times in words (`present.ts` `times`), then its shape; said of the moment it went
 /// out while `topic`'s page is made the same in its minute (`output.ts` `kept`, the store's `share`), else of now.
 fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : String, v : base_codec::Json) -> base_codec::Json {
+  self.chat_page_reads.deps.read("minute")
   let now = self.made_now_json("page", protocol::topic_key(topic), v, self.choose_now())
   let c = present::PresentClock::{ now, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
   present::as_shaped(ty, present::present_times(v, c))
@@ -668,6 +670,8 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
       params: [("station", base_codec::json_str(st)), ("url", base_codec::json_str(url))],
     }
     let lp_tkey = protocol::topic_key(lp_topic)
+    self.chat_page_reads.deps.read(self.page_card_source(st, url))
+    self.chat_page_reads.deps.read("cards:" + self.page_station(st))
     let gen = self.station_gen(st)
     let live_opt = self.card_now(st, kept_key)
     let card_opt = match live_opt {
@@ -758,8 +762,10 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
     }
     _ => {
       // (by its session alone: its page as the `chat` topic says it, `SESSION_FOLLOWS_KEY`)
-      let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(topic_text(topic, "station"))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
-      match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false) {
+      let raw = topic_text(topic, "station")
+      if !self.page_station_open(raw, None) { return Some(protocol::CoreEvent::Waiting(id)) }
+      let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(self.page_station(raw))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
+      match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
         Some(protocol::CoreEvent::Value(_, v, _)) => {
           let agents = present::cj_arr(v, "agents")
           let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
@@ -790,9 +796,9 @@ pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic)
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => return
   }
-  let st = topic_text(topic, "station")
+  let st = self.page_station(topic_text(topic, "station"))
   for t in self.all_active_topics() {
-    if chat_page_topic_names().contains(t.name) && topic_text(t, "station") == st {
+    if chat_page_topic_names().contains(t.name) && self.page_station(topic_text(t, "station")) == st {
       match t.param("thread") {
         Some(base_codec::Json::Num(n, _)) => if n.to_int() == th {
           return
@@ -804,4 +810,21 @@ pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic)
   let tk = st + "\u{1}" + th.to_string()
   self.chat_page_reads.wholes.remove(tk)
   self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
+}
+
+/// Opt-in view-work counters. A diff that produces no frame still paid for its read.
+fn ChatPagesState::count_history(self : ChatPagesState, kind : String, n : Int) -> Unit {
+  if self.work.is_none() || n == 0 { return }
+  self.count_work("history", n)
+  match self.deps.reading {
+    Some(reader) => self.count_work(kind + "/" + reader.id.to_string(), n)
+    None => self.count_work(kind, n)
+  }
+}
+
+fn ChatPagesState::count_work(self : ChatPagesState, key : String, n : Int) -> Unit {
+  match self.work {
+    Some(m) => m.set(key, m.get(key).unwrap_or(0) + n)
+    None => ()
+  }
 }

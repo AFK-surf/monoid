@@ -177,13 +177,12 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
       "chats", "chatRow", "chatWatch", "chatPeek", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
       "profiles", "profilesOverview", "profilePace", "modelCache", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "stationRates", "settings",
       "projects", "project", "tags", "station", "stationPart", "overview", "agentCard", "live", "history", "session", "sessions",
-      "chatSubchats", "imageNear", "shareIn", "connects", "driveBrowse", "connect", "connectCandidates", "profile",
+      "chatSubchats", "shareIn", "connects", "driveBrowse", "connect", "connectCandidates", "profile",
       "profileDetail", "profileModels", "profilePlaces",
     ]
   } else if key.starts_with("chat:") {
-    let xs = ["chat"]
-    push_new(xs, chat_page_topic_names())
-    xs
+    // Pages follow their own resolved confirmation key (cc_gates).
+    ["chat"]
   } else if key.starts_with("chatJobs:") {
     ["chatJobs", "longJobs", "fleet"]
   } else if key.starts_with("jobs:") {

@@ -71,7 +71,7 @@ import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
 import { hubConnectShown, type HubConnectors } from "../station/hub-connectors.ts";
 import * as directory from "./connect-directory.ts";
-import type { LinkDiag } from "../station/link.ts";
+import { type LinkDiag, workloadKey } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
@@ -1404,6 +1404,8 @@ export type ViewsEnv = {
   lastSeen?: (station: string) => number | null;
   /// Local reconnect diagnostics of a station's link (`station/link.ts` `Link.diag`).
   linkDiag?: (station: string) => LinkDiag | null;
+  /// Whether the station's link already holds, or already read from the database, its memory's `key` this run.
+  memoryLooked?: (station: string, key: string) => boolean;
   /// Local mesh dial diagnostics of a station (`mesh.ts` `Mesh.diag`).
   peerDiag?: (station: string) => PeerDiag | null;
   /// Whether still.fail cloud is currently unreachable (`status.cloudDown`).
@@ -1449,6 +1451,7 @@ export function envOf(core: Inner): ViewsEnv {
     waits: (topic) => core.stationTopics.waits(topic),
     lastSeen: (station) => core.stations.lastSeen(station),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
+    memoryLooked: (station, key) => core.stations.link(station)?.memory.looked(key) ?? false,
     peerDiag: (station) => {
       try {
         return core.stations.wire.diag?.(StationAddr.parse(station)) ?? null;
@@ -1644,6 +1647,8 @@ function sameMark(a: J, b: J): boolean {
     a.label !== b.label ||
     a.mineTone !== b.mineTone ||
     a.watchingTone !== b.watchingTone ||
+    a.itemCount !== b.itemCount ||
+    a.itemTone !== b.itemTone ||
     a.workspaceName !== b.workspaceName ||
     a.workspaceEmoji !== b.workspaceEmoji ||
     a.workspaceIcon !== b.workspaceIcon ||
@@ -1836,7 +1841,7 @@ export class Views implements Owner {
   /// function for each, by which the store keeps that part): made again only as its own rows or that part change. Made
   /// in the one topic that asks for the workspace shown, every workspace's was made anew at every switch (13-20 ms in
   /// Hermes, 2 workspaces of 420 chats, 2026-11-11).
-  readonly #marks = new Map<string, Derived<J>>();
+  readonly #marks = new Map<string, { full: Derived<J>; summary: Derived<J> }>();
   /// What reads how the vault of a workspace answers agents' requests (a chat's cards): made again as it changes.
   readonly #vaultSeen = new Marks();
   readonly #passwordsSeen = new Marks();
@@ -3185,19 +3190,23 @@ export class Views implements Owner {
 
   /// A workspace's mark (views/marks.ts `workspaceMark`), kept for the workspace (`#marks`): the same object while
   /// what it is made of says the same.
-  markOf(workspace: string): J {
+  markOf(workspace: string, summary = false): J {
     let kept = this.#marks.get(workspace);
     if (kept === undefined) {
       const pick = marks.prefsOf(workspace);
+      // The shell and the open panel share each station's computation, including local card and archive reads.
       const byStation = new Map<string, marks.StationMarkEntry>();
-      let last: J;
-      kept = computed(() => {
-        const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick), byStation);
-        return last !== undefined && sameMark(last, next) ? last : (last = next);
-      });
+      const project = (compact: boolean) => {
+        let last: J;
+        return computed(() => {
+          const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick), byStation, compact);
+          return last !== undefined && sameMark(last, next) ? last : (last = next);
+        });
+      };
+      kept = { full: project(false), summary: project(true) };
       this.#marks.set(workspace, kept);
     }
-    return kept.get();
+    return (summary ? kept.summary : kept.full).get();
   }
 
   /// The rows of these stations that ask something of their person or are unread (views/marks.ts).
@@ -3651,7 +3660,7 @@ export class Views implements Owner {
           ...(typeof view.tag === "string" && view.tag !== "" ? { tag: view.tag } : {}),
         });
       case "workspaceMarks":
-        return marks.marks(this);
+        return marks.marks(this, view.summary === true);
       case "chatJobs": {
         const chat = this.value({ topic: "chat", station: view.station, thread: view.thread ?? null, session: view.session ?? null, ...(view.compact === true ? { compact: true } : {}) });
         if (chat === undefined || !("ok" in chat)) return chat;
@@ -3722,6 +3731,12 @@ export class Views implements Owner {
         const now = this.#core.host.nowMs();
         const offsetAt = (ms: number) => this.#core.host.utcOffsetMin(ms);
         const win = workloadWindow(view.days, view.day, now, offsetAt);
+        // Only stations this run has not read the window of yet: a station's own answer written back must not make
+        // every later recompute read the workspace's rows again.
+        const memKey = workloadKey(win.from, win.to, win.stepMs);
+        const unread: string[] = [];
+        for (const s of stations) if (!(this.#core.memoryLooked?.(s.address, memKey) ?? false)) unread.push(s.address);
+        this.#core.data.preloadStationMemory(scope, memKey, unread);
         const sources = stations.map((s) => ({
           address: s.address,
           name: s.name,
@@ -5580,7 +5595,7 @@ export class Views implements Owner {
           const a = asked[i];
           if (a !== null) pairs.push([a.at, a.session]);
         }
-        const named = this.#core.data.chatNamedMany(pairs, { archivedRecords: false, records: false });
+        const named = this.#core.data.chatFindByIds(pairs, { columnsOnly: true });
         const stationsIn = new Map<string, { address: string; name: string; emoji: string | null; icon: string | null }[] | null>();
         const placeCache = new Map<string, { place: OpenedPlace | null; key: string }>();
         const placeOf = (at: string): { place: OpenedPlace | null; key: string } => {

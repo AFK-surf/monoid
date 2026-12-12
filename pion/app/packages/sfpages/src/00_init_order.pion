@@ -643,6 +643,9 @@ fn bar_remove() -> ui::Style {
 // origin: bars.mbt:322:1:32:32
 let bar_remove_mark : Double = 12.0
 
+///|
+let board_edit_seq : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: board_node.mbt:148:1:32:32
 let board_col_least : Double = 252.0
 
@@ -6399,7 +6402,7 @@ fn tick_room() -> ui::Style {
 }
 
 // origin: outside.mbt:48:1:37:56
-let outside_up : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let outside_up : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
 
 // origin: outside.mbt:138:1:32:32
 fn outside_list() -> ui::Style {
@@ -6441,7 +6444,12 @@ let outside_cannot : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w
 
 // origin: pages.mbt:8:1:9:37
 // origin-probes: mbt_val_set_probe=9:25,10:30,11:26,14:33
+let pb_reports : sf::LiveMap[String, ProfileReport] = sf::LiveMap::new()
+
 let init_pages : Unit = {
+  sfbase::on_account_revoked(fn(_) { pb_reports.clear() })
+  sfbase::on_workspace_owner_change(fn(ws, _, _) { pb_reports.remove(ws) })
+  ui::on_reset(fn() { pb_reports.clear() })
   sfbase::share_card_of.v = share_card_open
   sfbase::screen_made_stream.v = screen_fixture_stream
   sfbase::screen_made_input.v = screen_fixture_input

@@ -93,6 +93,9 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         }
       }
       self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
+      if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
+        self.page_overview_changed(st)
+      }
       s.overviews.push((st, changed, delta))
       s.stations = true
       if changed.contains("connects") {
@@ -195,6 +198,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     }
   } else if kind == "overview" {
     self.invalidate_overview_cache(at)
+    self.page_overview_changed(at)
     s.stations = true
     s.stations_broad = true
     s.station_list = true
@@ -270,7 +274,7 @@ pub fn ClientCore::station_tally_refresh(
     out.push(told)
   }
   if s.pending_made {
-    for name in ["chatRow", "chatWatch", "chatPeek", "imageNear"] {
+    for name in ["chatRow", "chatWatch", "chatPeek"] {
       all(name)
     }
   }
@@ -310,7 +314,13 @@ pub fn ClientCore::station_tally_refresh(
     all("stations")
   }
   if s.stations {
-    all("settings")
+    let mut settings = s.stations_broad || s.overviews.length() == 0
+    let mut updates = settings
+    for ev in s.overviews {
+      settings = settings || overview_changes_settings_page(ev.1, ev.2)
+      updates = updates || overview_changes_updates(ev.1, ev.2)
+    }
+    if settings { all("settings") }
     // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
     all("shareIn")
     // (the forms read their station's overview: `forms.ts` `overviewOf`)
@@ -318,7 +328,7 @@ pub fn ClientCore::station_tally_refresh(
       all(name)
     }
     all("fleet")
-    all("stationUpdates")
+    if updates { all("stationUpdates") }
     // (a connect's page and its choice of a session, the stations a station's things may move to and their use: each
     // of the stations' overviews, `views.ts` `#connectOf`, `topics.ts` `#moveShown`)
     for name in ["connect", "connectCandidates", "stationMove", "resources"] {

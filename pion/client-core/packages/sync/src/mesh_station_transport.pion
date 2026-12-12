@@ -628,16 +628,27 @@ fn MeshStationTransport::events_dial_k(
         k(effect::Exit::Failed(lock_link_other(name, origin)))
       }
       effect::Exit::Failed(err) if effect_error_text(err).starts_with("lock_unconfirmed:") => {
-        let context = match self.config.get_lock_carry {
-          Some(carry) => (carry()).refusal_context
-          None => None
-        }
-        match context {
-          Some(words) => {
-            let (name, code, own) = words()
-            k(effect::Exit::Failed(lock_link_unconfirmed(name, code, own)))
+        let has_coded = match station_mesh_refusal_json(err) {
+          Some(said) => match valid_error_code(said) {
+            Some(coded) if !is_no_route_code(coded) => true
+            _ => false
           }
-          None => k(result)
+          None => false
+        }
+        if has_coded {
+          k(result)
+        } else {
+          let context = match self.config.get_lock_carry {
+            Some(carry) => (carry()).refusal_context
+            None => None
+          }
+          match context {
+            Some(words) => {
+              let (name, code, own) = words()
+              k(effect::Exit::Failed(lock_link_unconfirmed(name, code, own)))
+            }
+            None => k(result)
+          }
         }
       }
       _ => k(result)

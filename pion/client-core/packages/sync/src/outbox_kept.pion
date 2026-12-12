@@ -89,16 +89,23 @@ fn LocalOutbox::write_thread_outbox_in_burst(
       count += 1
     }
   }
+  let before_gen = b.db.table_generation("outbox")
   if count == 0 {
     match b.run(sql_outbox_delete(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Ok(_) => {
+        self.notify_outbox_db_changed(station, thread, before_gen, b.db.table_generation("outbox"))
+        sql::SqlResult::Ok(())
+      }
     }
   } else {
     let raw = encode_thread_outbox(self.queued_messages, station, thread)
     match b.run(sql_outbox_put(), params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(raw)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Ok(_) => {
+        self.notify_outbox_db_changed(station, thread, before_gen, b.db.table_generation("outbox"))
+        sql::SqlResult::Ok(())
+      }
     }
   }
 }

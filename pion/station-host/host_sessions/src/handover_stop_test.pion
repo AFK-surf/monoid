@@ -224,7 +224,7 @@ test "handover stop: stop-requested shared Codex runner that exits before enumer
   db.close()
 }
 
-test "handover stop: shared Codex host excludes switched session A from handover and take_up_left_from so A auto-resumes on new model while B stays adopted" {
+test "handover stop: shared Codex host follows switching A and running B across updates, only a lost A resumes cold" {
   let dir = scratch("handover-codex-shared-switch")
   let run = dir + "/run"
   let runners_dir = station_drivers::runners_dir(dir, "/")
@@ -245,6 +245,10 @@ test "handover stop: shared Codex host excludes switched session A from handover
   debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-codex-a','chat',1000),(2,'s-codex-b','chat',1000)").is_ok(), "thread_sessions")
   debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-codex-a','s-codex-a',1,'message',1000),('t-codex-b','s-codex-b',2,'message',1000)").is_ok(), "turns")
 
+  // The next run is already configured, but the current turn still runs on the old account.
+  debug_assert(db.exec("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s-codex-a','thread-a','cx',1000,'codex')").is_ok(), "old profile")
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='thread-a',runtime='claude',profile='cc-new',model='claude-new',effort='high',speed='fast',fast=1 WHERE key='s-codex-a'").is_ok(), "A switched to Claude")
+
   // Shared live Codex app-server runner on disk (current PID so `left_runners_sys` treats it as alive).
   let codex_id = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cx")
   let runner_meta = base_codec::json_obj([
@@ -256,7 +260,7 @@ test "handover stop: shared Codex host excludes switched session A from handover
   let acct_box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
   let acct_box = match acct_box_r { Ok(m) => m; Err(e) => panic(e) }
   let acct = AccountRunner::new(acct_box, host_runtime::CancelToken::new(), Channel::new(4), id=codex_id)
-  debug_assert(acct.handed.send("s-codex-a\tt-codex-a\ns-codex-b\tt-codex-b"), "send codex handed for both A and B")
+  debug_assert(acct.handed.send("s-codex-a\tt-codex-a\tpending\ns-codex-b\tt-codex-b"), "send codex handed for both A and B")
   owner.accounts.set("cx", acct)
 
   // Session A is mid-switch (`owner.switching` + `owner.stopping`), while B continues normally on the shared host.
@@ -266,32 +270,96 @@ test "handover stop: shared Codex host excludes switched session A from handover
   owner.active.set("s-codex-b", hr_mk_running("t-codex-b", 2L, None, opening=false))
 
   let (handed, told) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=50L)
-  debug_assert(!handed.contains("s-codex-a") && !told.contains("s-codex-a"), "switched A excluded from handed and told")
+  debug_assert(handed.get("s-codex-a") == Some("t-codex-a") && told.contains("s-codex-a"), "switched A stays handed and told")
   debug_assert(handed.get("s-codex-b") == Some("t-codex-b"), "B stays in handed")
-  debug_assert(hr_running_flag(db, "s-codex-a") == 1, "A stays running=1 for successor auto-resume")
-
-  let snaps = left_running(db, dir, 2000L, runner_keys(owner, told), handed)
+  debug_assert(hr_running_flag(db, "s-codex-a") == 1, "A stays running")
+  finish_remaining_active_stopping_at(None, engine, db, owner, handed, 2000L)
+  let snaps = handover_sessions(db, dir, owner, handed, told, 2000L)
+  debug_assert(snaps.length() == 2, "both turns handed over")
+  for snap in snaps {
+    debug_assert(prop(snap, "agent") is Null && field(snap, "codexRunner") == codex_id, "Pion identifies the runner without an agent")
+    debug_assert(prop(snap, "stopRequested") is Bool(false), "neither turn was stopped by a person")
+    if field(snap, "key") == "s-codex-a" {
+      debug_assert(field(snap, "switchAfter") == "t-codex-a" && prop(snap, "codexInterruptPending") is Bool(true), "A's exact switch and pending interrupt")
+    } else {
+      debug_assert(prop(snap, "switchAfter") is Null && prop(snap, "codexInterruptPending") is Null, "B unchanged")
+    }
+  }
   debug_assert(write_handover_file(run, snaps).is_ok(), "write_handover_file")
 
   // Real successor startup sequence: claim_handover_file -> take_up_left_from(handed_turns=Some(claimed.turns)) -> adopt_cut_off_turns_with.
   let (claimed, err) = claim_handover_file(run)
   debug_assert(err.is_none() && claimed.has_snapshot, "claim clean")
-  debug_assert(!claimed.turns.contains("s-codex-a") && claimed.turns.get("s-codex-b") == Some("t-codex-b"), "handover.json carries B only")
+  reconcile_claimed_handover(db, claimed)
+  debug_assert(claimed.turns.get("s-codex-a") == Some("t-codex-a") && claimed.turns.get("s-codex-b") == Some("t-codex-b"), "handover.json carries both turns")
 
   let owner2 = wt_test_owner(dir)
-  debug_assert(take_up_left_from(db, owner2, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns)).is_ok(), "take_up_left_from ok")
+  debug_assert(take_up_left_from(db, owner2, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes).is_ok(), "take_up_left_from ok")
   debug_assert(owner2.left.contains(codex_id), "shared codex runner kept in owner2.left")
   let left_meta = match base_codec::json_parse(owner2.left[codex_id].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let left_sessions = string_items(prop(left_meta, "sessions"))
-  debug_assert(left_sessions.length() == 1 && left_sessions[0] == "s-codex-b", "owner2.left[codex_id].sessions contains B only, not switched A")
-
-  // B is followed on the shared host (active in owner2), then cut-off recovery runs for A.
+  debug_assert(field(left_meta, "profile") == "cx", "shared runner on the original Codex profile")
+  let row = match db.first("SELECT * FROM sessions WHERE key='s-codex-a'", []) { Ok(Some(r)) => r; _ => panic("A") }
+  let on = row_on(row, ran_on(db, "s-codex-a", "thread-a", "cc-new"), runtime="codex")
+  debug_assert(text_column(on, "runtime") == "codex" && text_column(on, "profile") == "cx", "A can be first when planning the shared host")
+  for name in ["model", "effort", "speed", "fast"] { debug_assert(on[name] is Null && !(row[name] is Null), "new setting belongs only to the next run: " + name) }
+  debug_assert(left_sessions.length() == 2 && left_sessions.contains("s-codex-a") && left_sessions.contains("s-codex-b"), "shared runner follows A and B")
+  owner2.active.set("s-codex-a", hr_mk_running("t-codex-a", 1L, None, opening=false))
   owner2.active.set("s-codex-b", hr_mk_running("t-codex-b", 2L, None, opening=false))
+  resume_handed_switching(owner2, claimed.switching)
+  debug_assert(owner2.switching.get("s-codex-a") == Some("t-codex-a") && owner2.stopping.length() == 1, "only A is switching")
+  debug_assert(!host_runtime::cancelled(owner2.active["s-codex-a"].stop), "no premature cancellation")
+  adopt_cut_off_turns_with(engine, db, owner2, claimed.turns, true, 3000L,
+    fn(_ : String, _ : String, _ : Int64) -> Unit { panic("a live turn restarted") },
+    fn(_ : String, _ : String) -> Unit { panic("a live turn cut off") },
+    fn(msg : String) -> Unit { panic(msg) })
+  claimed.settle()
+
+  // Another update before A hears turn/started. A real stop can supersede its switch without losing that interrupt.
+  let second = AccountRunner::new(arh_account().box, host_runtime::CancelToken::new(), Channel::new(4), id=codex_id)
+  debug_assert(second.handed.send("s-codex-a\tt-codex-a\tpending\ns-codex-b\tt-codex-b"), "second live handover")
+  owner2.accounts.set("cx", second)
+  let (again, said) = settle_for_handover_at(None, engine, db, owner2, box, fn() -> Int64 { 3100L })
+  let next = handover_sessions(db, dir, owner2, again, said, 3100L)
+  debug_assert(write_handover_file(run, next).is_ok(), "second file")
+  let (repeated, _) = claim_handover_file(run)
+  debug_assert(repeated.switching.get("s-codex-a") == Some("t-codex-a") && repeated.interrupt_pending.get("s-codex-a") == Some("t-codex-a"), "A's pending switch survives another update")
+  debug_assert(repeated.stop_requested.length() == 0 && repeated.interrupt_pending.length() == 1, "B untouched")
+  repeated.settle()
+  debug_assert(stop_session_at(db, owner2, "s-codex-a", parity_jobs(dir), 3200L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "person stops A")
+  debug_assert(host_runtime::cancelled(owner2.active["s-codex-a"].stop) && !host_runtime::cancelled(owner2.active["s-codex-b"].stop), "only A cancelled")
+  let stopped = handover_sessions(db, dir, owner2, again, said, 3200L)
+  debug_assert(write_handover_file(run, stopped).is_ok(), "stop file")
+  let (requested, _) = claim_handover_file(run)
+  debug_assert(requested.switching.length() == 0 && requested.stop_requested.get("s-codex-a") == Some("t-codex-a") && requested.interrupt_pending.get("s-codex-a") == Some("t-codex-a"), "stop wins and inherits the interrupt")
+  requested.settle()
+
+  // A stale acknowledgement or an Ended drained during shutdown must not bind a switch to a live host.
+  for ended in [false, true] {
+    let old = wt_test_owner(dir)
+    old.active.set("s-codex-a", hr_mk_running("t-codex-a", 1L, None, opening=false))
+    old.stopping.set("s-codex-a", "t-codex-a")
+    old.switching.set("s-codex-a", "t-codex-a")
+    let report = arh_account()
+    old.accounts.set("cx", report)
+    if ended {
+      debug_assert(box.send(Request::Ended("s-codex-a", "t-codex-a", Some("agent stopped"), TurnFailKind::Other)), "queued terminal")
+    }
+    debug_assert(report.handed.send(if ended { "s-codex-a\tt-codex-a" } else { "s-codex-a\told" }), "stale or ended")
+    let (live, hosts) = settle_for_handover_at(None, engine, db, old, box, fn() -> Int64 { 3300L })
+    debug_assert(!live.contains("s-codex-a") && !hosts.contains("s-codex-a") && hr_running_flag(db, "s-codex-a") == 1, "A remains for cold recovery")
+  }
+
+  // Failed adoption of A in the original switch. B is still followed. The new run takes A up once.
+  let cold = wt_test_owner(dir)
+  cold.active.set("s-codex-b", hr_mk_running("t-codex-b", 2L, None, opening=false))
+  resume_handed_switching(cold, claimed.switching)
+  debug_assert(cold.stopping.length() == 0, "no stop on a cold resume")
   let resumed : Array[(String, String)] = []
   adopt_cut_off_turns_with(
     engine,
     db,
-    owner2,
+    cold,
     claimed.turns,
     true,
     3000L,
@@ -302,9 +370,8 @@ test "handover stop: shared Codex host excludes switched session A from handover
     fn(_key : String, _turn : String) -> Unit { panic("unexpected end_cut_off") },
     fn(msg : String) -> Unit { panic(msg) },
   )
-  debug_assert(resumed.length() == 1 && resumed[0].0 == "s-codex-a" && resumed[0].1 == "gpt-new", "A auto-resumes once on new model gpt-new, B 0 times")
+  debug_assert(resumed.length() == 1 && resumed[0].0 == "s-codex-a" && resumed[0].1 == "claude-new", "A auto-resumes once on Claude, B 0 times")
 
-  claimed.settle()
   engine.close()
   db.close()
 }
@@ -323,6 +390,47 @@ test "handover stop: claim_handover_file parses stopRequested flag" {
   debug_assert(err.is_none() && claimed.has_snapshot, "claim clean")
   debug_assert(claimed.stop_requested.get("s-stopping") == Some("t-1"), "s-stopping stopRequested carries exact turn id")
   debug_assert(claimed.stop_requested.get("s-normal").is_none(), "s-normal stopRequested absent")
+  claimed.settle()
+}
+
+test "handover stop: a Codex turn Node hands over as the one a switch is stopping is taken up stopping for the switch, that turn alone" {
+  let dir = scratch("handover-stop-switch-after")
+  let run = dir + "/run"
+  debug_assert(station_sys::mkdir_p(run), "mkdir run")
+  let snap = fn(key : String, runtime : String, agent : Bool, turn : String, stop : Bool, after : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("key", base_codec::json_str(key)),
+      ("runtime", base_codec::json_str(runtime)),
+      ("agent", if agent { base_codec::json_obj([("threadId", base_codec::json_str("th-" + key))]) } else { base_codec::json_null() }),
+      ("turn", base_codec::json_obj([("id", base_codec::json_str(turn))])),
+      ("stopRequested", base_codec::json_bool(stop)),
+      ("switchAfter", base_codec::json_str(after)),
+      ("codexInterruptPending", base_codec::json_bool(true)),
+    ])
+  }
+  let snaps = [
+    snap("s-switch", "codex", true, "t-1", false, "t-1"),
+    snap("s-stop", "codex", true, "t-2", true, "t-2"),
+    snap("s-claude", "claude", true, "t-3", false, "t-3"),
+    snap("s-none", "codex", false, "t-4", false, "t-4"),
+    snap("s-before", "codex", true, "t-5", false, "t-0"),
+  ]
+  debug_assert(write_handover_file(run, snaps).is_ok(), "write_handover_file")
+  let (claimed, err) = claim_handover_file(run)
+  debug_assert(err.is_none() && claimed.has_snapshot, "claim clean")
+  debug_assert(claimed.switching.get("s-switch") == Some("t-1"), "the switch of a Codex turn handed with its thread")
+  debug_assert(claimed.switching.length() == 2 && claimed.switching.get("s-claude") == Some("t-3"), "a warm switch too, never a stop, a missing process or another turn")
+  debug_assert(claimed.stop_requested.get("s-stop") == Some("t-2"), "a person's stop stays one")
+  debug_assert(claimed.interrupt_pending.length() == 2 && claimed.interrupt_pending.get("s-stop") == Some("t-2") && claimed.interrupt_pending.get("s-switch") == Some("t-1"), "only an exact switched or stopped Codex turn may inherit the interrupt")
+  let owner = wt_test_owner(dir)
+  owner.active.set("s-switch", hr_mk_running("t-1", 1L, None, opening=false))
+  resume_handed_switching(owner, claimed.switching)
+  debug_assert(owner.switching.get("s-switch") == Some("t-1") && owner.stopping.get("s-switch") == Some("t-1"), "taken up stopping for the switch")
+  // (another turn under way by the time it is taken up: nothing of the switch is its)
+  let other = wt_test_owner(dir)
+  other.active.set("s-switch", hr_mk_running("t-9", 1L, None, opening=false))
+  resume_handed_switching(other, claimed.switching)
+  debug_assert(other.switching.get("s-switch").is_none() && other.stopping.get("s-switch").is_none(), "none for another turn")
   claimed.settle()
 }
 
@@ -436,7 +544,7 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   debug_assert(claimed.turns.get("s-acp-stale") == Some("t-2"), "claimed.turns rebound to open T2")
   debug_assert(match claimed.notices.get("s-acp-stale") { Some(ns) => ns.length() == 1 && ns[0] == "keep-acp-notice"; None => false }, "session notice preserved")
 
-  debug_assert(take_up_left_from(db, owner, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns)).is_ok(), "take_up_left_from ok")
+  debug_assert(take_up_left_from(db, owner, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes).is_ok(), "take_up_left_from ok")
   debug_assert(owner.left.contains(rid) && owner.left[rid].agent == "", "live ACP runner kept in owner.left with empty agent for snapshotless adoption")
 
   let live_turn = match turn_left_under_way(db, "s-acp-stale", claimed.turns.get("s-acp-stale")) { Some(t) => t; None => panic("expected open T2") }
@@ -510,6 +618,7 @@ test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-o
   debug_assert(err.is_none() && claimed.has_snapshot, "claim clean")
 
   reconcile_claimed_handover(db, claimed)
+  debug_assert(!claimed.runtimes.contains("s-cx-prof"), "stale runtime dropped before rebinding to T2")
   debug_assert(!claimed.agents.contains("s-cx-prof"), "stale codex-old agent snapshot removed")
   debug_assert(claimed.turns.get("s-cx-prof") == Some("t-2"), "claimed.turns rebound to open T2")
   debug_assert(!claimed.stop_requested.contains("s-cx-prof"), "stale stop_requested removed")
@@ -521,7 +630,7 @@ test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-o
   }
   debug_assert(wanted.contains(codex_new) && !wanted.contains(codex_old), "codex_left_wanted selects codex-new, never codex-old")
 
-  debug_assert(take_up_left_from(db, owner, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns)).is_ok(), "take_up_left_from ok")
+  debug_assert(take_up_left_from(db, owner, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes).is_ok(), "take_up_left_from ok")
   debug_assert(owner.left.contains(codex_new), "codex-new preserved in owner.left (not killed as orphan)")
   let left_meta = match base_codec::json_parse(owner.left[codex_new].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let left_sessions = string_items(prop(left_meta, "sessions"))
@@ -582,7 +691,7 @@ test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot
   }
   debug_assert(wanted.contains(codex_new) && !wanted.contains(codex_old), "codex_left_wanted selects codex-new")
 
-  debug_assert(take_up_left_from(db, owner, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns)).is_ok(), "take_up_left_from ok")
+  debug_assert(take_up_left_from(db, owner, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes).is_ok(), "take_up_left_from ok")
   debug_assert(owner.left.contains(codex_new), "codex-new kept alive in owner.left")
   let left_meta = match base_codec::json_parse(owner.left[codex_new].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let left_sessions = string_items(prop(left_meta, "sessions"))
@@ -590,4 +699,88 @@ test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot
 
   claimed.settle()
   db.close()
+}
+
+fn handover_codex_request(input : RunnerInput) -> CodexTurn {
+  CodexTurn::{ input: input, options: "", prompt: "", stop: input.stop, service_tier: "" }
+}
+
+test "handover stop: a cancelled prompted turn is interrupted before detach, or handed on waiting for its id" {
+  for mode in ["ready", "sent", "pending", "failed"] {
+    let account = arh_account()
+    let a = warm_input("thread-a")
+    let b = RunnerInput::{ ..warm_input("thread-b"), key: "chat:b", turn: "t-2" }
+    let state = arh_codex_state(a)
+    let run = CodexRun::none()
+    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false }
+    state.turns.set(a.key, turn)
+    state.pending.set(3, Answer::Started(turn))
+    codex_follow(state, run, handover_codex_request(b))
+    host_runtime::cancel(a.stop)
+    host_runtime::cancel(account.leave)
+    host_runtime::cancel(account.stop)
+    let writes : Array[String] = []
+    let handed = codex_hand_over(account, state, run, fn(line : String) -> Result[Unit,String] {
+      writes.push(line)
+      if mode == "failed" { Err("closed") } else { Ok(()) }
+    })
+    debug_assert(handed.length() == 2 && state.turns.length() == 0, "both turns handed on even on write failure")
+    if mode == "ready" || mode == "failed" {
+      debug_assert(writes.length() == 1 && writes[0].contains("turn/interrupt") && writes[0].contains("thread-a") && writes[0].contains("rt-a"), "A only")
+    } else {
+      debug_assert(writes.length() == 0, "no duplicate or id-less interrupt")
+    }
+    codex_actor_cleanup(account, state, handed=handed)
+    let said = match account.handed.recv_timeout(10L) { Ok(Some(s)) => s; _ => panic("handover not reported") }
+    let back = codex_handed_of(said)
+    debug_assert(back.length() == 2, "both turns reported")
+    for item in back {
+      let (key, id, pending) = item
+      debug_assert(pending == (key == a.key && id == a.turn && mode == "pending"), "only A awaiting its id needs an interrupt")
+    }
+  }
+}
+
+test "handover stop: inherited Codex interrupt targets the first started id on the old thread only and never the next turn" {
+  let started = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt-a\"}}}"
+  let other = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-b\",\"turn\":{\"id\":\"rt-b\"}}}"
+  let empty = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"\"}}}"
+  let completed = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt-a\",\"status\":\"completed\"}}}"
+  for mode in ["switch", "stop", "sent", "terminal", "relay", "legacy-stop", "legacy-relay", "sent-relay", "fresh-relay", "stop-relay", "override-relay"] {
+    let account = arh_account()
+    let a = warm_input("thread-a")
+    let b = RunnerInput::{ ..warm_input("thread-b"), key: "chat:b", turn: "t-2" }
+    let state = arh_codex_state(a)
+    let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [handover_codex_request(a), handover_codex_request(b)] }
+    let stopping = mode == "stop" || mode == "stop-relay" || mode.starts_with("legacy-")
+    let pending = !mode.starts_with("legacy-") && !mode.starts_with("sent")
+    codex_restore_interrupt(run.interrupts, a.turn, a.stop, stopping, !stopping && mode != "fresh-relay", pending)
+    debug_assert(host_runtime::cancelled(a.stop) == stopping, "only a real stop starts the deadline on adoption")
+    // A user may stop an inherited switch, or switch a turn that the previous host never cancelled.
+    if mode == "override-relay" || mode == "fresh-relay" { host_runtime::cancel(a.stop) }
+    let lines = [other, empty]
+    if mode == "terminal" { lines.push(completed) }
+    if !mode.ends_with("relay") {
+      let later = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"later\"}}}"
+      lines.push(started + "\n" + later)
+      lines.push(started)
+    }
+    let script = ScriptedIo::new(lines, fn(_ : String) -> Option[String] { None })
+    let _ = codex_actor_loop_on(script.io(), account, state, None, run)
+    debug_assert(!host_runtime::cancelled(b.stop), "B remains running")
+    if mode.ends_with("relay") {
+      debug_assert((state.turns[a.key].cancel_at >= 0L) == host_runtime::cancelled(a.stop), "only cancelled turns run the original deadline")
+      if mode == "relay" { debug_assert(!host_runtime::cancelled(a.stop), "switch waits after empty and other starts") }
+    }
+    if mode == "terminal" { debug_assert(!state.turns.contains(a.key), "ended before started") }
+    host_runtime::cancel(account.leave)
+    let handed = codex_hand_over(account, state, run, script.io().write)
+    debug_assert(handed.length() == (if mode == "terminal" { 1 } else { 2 }), "only live turns handed on")
+    for t in handed { debug_assert(t.2 == (t.0 == a.key && mode.ends_with("relay") && pending), "pending survives only until sent or ended") }
+    if mode == "switch" || mode == "stop" || mode == "legacy-stop" {
+      debug_assert(script.given.length() == 1 && script.given[0].contains("turn/interrupt") && script.given[0].contains("thread-a") && script.given[0].contains("rt-a"), "interrupt A exactly once")
+    } else {
+      debug_assert(script.given.length() == 0, "no spurious interrupt: " + mode)
+    }
+  }
 }

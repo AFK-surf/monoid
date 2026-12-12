@@ -1340,7 +1340,7 @@ test("one vault of one's own: a device set up later makes none, and is given its
   const { made: id } = await r.ask("vault.setup", {});
   const vaults = await r.watch(1, { topic: "vaults", workspace: "ws" });
   const prompts = await r.watch(2, { topic: "lockPrompts" });
-  assert.deepEqual(prompts(), { pairing: [], asks: [] });
+  assert.deepEqual(prompts(), { pairing: [], asks: [], pendingApprovals: [] });
   // The phone sets itself up: its certificate comes as the station tells it, and the key, unsealed here since the
   // vault was made, is given to it at once (2026-11-03: it waited for the person to unseal the key for something
   // else), the person asked nothing.

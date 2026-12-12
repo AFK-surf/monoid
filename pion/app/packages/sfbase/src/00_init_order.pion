@@ -4215,6 +4215,9 @@ let link_later : Array[String] = []
 // origin: open_links.mbt:87:1:44:44
 let links_waiting : signals::Signal[Int] = signals::signal(0)
 
+///|
+let outside_ask_seq : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: outside.mbt:49:5:54:61
 pub let outside_ask : signals::Signal[Option[OutsideAsk]] = signals::signal_ref(Option::None)
 
@@ -6959,6 +6962,7 @@ let words_keys : String =
 "web-main.outline.title\u{1e}" +
 "web-main.outside.anyway\u{1e}" +
 "web-main.outside.cannot\u{1e}" +
+"web-main.outside.changed\u{1e}" +
 "web-main.outside.failed\u{1e}" +
 "web-main.outside.from\u{1e}" +
 "web-main.outside.lead\u{1e}" +
@@ -8854,6 +8858,53 @@ let words_keys : String =
 "web-pages.profiles.batch.why.several\u{1e}" +
 "web-pages.profiles.batch.why.unshareable\u{1e}" +
 "web-pages.profiles.batch.why.unsupported\u{1e}" +
+"web-pages.profiles.bulk.add\u{1e}" +
+"web-pages.profiles.bulk.adjust\u{1e}" +
+"web-pages.profiles.bulk.adjustNote\u{1e}" +
+"web-pages.profiles.bulk.apply\u{1e}" +
+"web-pages.profiles.bulk.count\u{1e}" +
+"web-pages.profiles.bulk.disableNote\u{1e}" +
+"web-pages.profiles.bulk.excluded\u{1e}" +
+"web-pages.profiles.bulk.failed\u{1e}" +
+"web-pages.profiles.bulk.hidden\u{1e}" +
+"web-pages.profiles.bulk.include\u{1e}" +
+"web-pages.profiles.bulk.included\u{1e}" +
+"web-pages.profiles.bulk.integer\u{1e}" +
+"web-pages.profiles.bulk.keep\u{1e}" +
+"web-pages.profiles.bulk.latest\u{1e}" +
+"web-pages.profiles.bulk.limit\u{1e}" +
+"web-pages.profiles.bulk.models\u{1e}" +
+"web-pages.profiles.bulk.modify\u{1e}" +
+"web-pages.profiles.bulk.noModels\u{1e}" +
+"web-pages.profiles.bulk.on\u{1e}" +
+"web-pages.profiles.bulk.outside\u{1e}" +
+"web-pages.profiles.bulk.pending\u{1e}" +
+"web-pages.profiles.bulk.preferences\u{1e}" +
+"web-pages.profiles.bulk.prefsNote\u{1e}" +
+"web-pages.profiles.bulk.progress\u{1e}" +
+"web-pages.profiles.bulk.protectNote\u{1e}" +
+"web-pages.profiles.bulk.protected\u{1e}" +
+"web-pages.profiles.bulk.recheck\u{1e}" +
+"web-pages.profiles.bulk.remove\u{1e}" +
+"web-pages.profiles.bulk.report\u{1e}" +
+"web-pages.profiles.bulk.reselect\u{1e}" +
+"web-pages.profiles.bulk.retry\u{1e}" +
+"web-pages.profiles.bulk.running\u{1e}" +
+"web-pages.profiles.bulk.same\u{1e}" +
+"web-pages.profiles.bulk.saved\u{1e}" +
+"web-pages.profiles.bulk.selection\u{1e}" +
+"web-pages.profiles.bulk.sessions\u{1e}" +
+"web-pages.profiles.bulk.settings\u{1e}" +
+"web-pages.profiles.bulk.sharedScope\u{1e}" +
+"web-pages.profiles.bulk.skipped\u{1e}" +
+"web-pages.profiles.bulk.stop\u{1e}" +
+"web-pages.profiles.bulk.stopped\u{1e}" +
+"web-pages.profiles.bulk.success\u{1e}" +
+"web-pages.profiles.bulk.support\u{1e}" +
+"web-pages.profiles.bulk.unavailable\u{1e}" +
+"web-pages.profiles.bulk.unsupported\u{1e}" +
+"web-pages.profiles.bulk.waiting\u{1e}" +
+"web-pages.profiles.bulk.workspace\u{1e}" +
 "web-pages.profiles.checkedAt\u{1e}" +
 "web-pages.profiles.claudeArtifacts\u{1e}" +
 "web-pages.profiles.claudeArtifactsNote\u{1e}" +
@@ -8996,13 +9047,14 @@ let words_keys : String =
 "web-pages.profiles.pasteAddress\u{1e}" +
 "web-pages.profiles.pasteCode\u{1e}" +
 "web-pages.profiles.pasteKey\u{1e}" +
+"web-pages.profiles.pool.autoFold\u{1e}" +
 "web-pages.profiles.pool.host\u{1e}" +
 "web-pages.profiles.pool.left\u{1e}" +
 "web-pages.profiles.pool.model\u{1e}" +
 "web-pages.profiles.pool.noApi\u{1e}" +
 "web-pages.profiles.pool.noApiNote\u{1e}" +
-"web-pages.profiles.pool.showSpent\u{1e}" +
 "web-pages.profiles.pool.signIn\u{1e}" +
+"web-pages.profiles.pool.spentInGroup\u{1e}" +
 "web-pages.profiles.priority.done\u{1e}" +
 "web-pages.profiles.priority.hint\u{1e}" +
 "web-pages.profiles.priority.moveDown\u{1e}" +
@@ -11845,6 +11897,7 @@ let en_packed : String =
 "Outline\u{1e}" +
 "Send anyway\u{1e}" +
 "Only its starter or an admin can share this\u{1e}" +
+"The draft changed. Review it and send again.\u{1e}" +
 "Couldn't share: {error}\u{1e}" +
 "from {name}\u{1e}" +
 "Once sent, agents in this workspace can read the following (after 6 hours unused, it must be shared again):\u{1e}" +
@@ -13740,6 +13793,53 @@ let en_packed : String =
 "Signed in on several stations; open it to set each\u{1e}" +
 "Can't be shared\u{1e}" +
 "Its station can't share\u{1e}" +
+"Add\u{1e}" +
+"Edit station lists\u{1e}" +
+"Only change the stations you select on custom lists. Keep the host and all other stations.\u{1e}" +
+"Apply to {n}\u{1e}" +
+"{n} accounts\u{1e}" +
+"Disabling the last workspace disables the account everywhere. Active sessions switch accounts or stop if none are available.\u{1e}" +
+"{n} hidden\u{1e}" +
+"Failed\u{1e}" +
+"Hidden\u{1e}" +
+"Include {n} protected accounts\u{1e}" +
+"Includes {n} hidden\u{1e}" +
+"Positive integer\u{1e}" +
+"Keep\u{1e}" +
+"Keep the latest models in each series for each account.\u{1e}" +
+"Set limit\u{1e}" +
+"Models\u{1e}" +
+"Will change\u{1e}" +
+"These accounts will have no available models.\u{1e}" +
+"Enable\u{1e}" +
+"Include {n} hidden items\u{1e}" +
+"Unverified\u{1e}" +
+"Runtime preferences\u{1e}" +
+"Fast, context limit and more\u{1e}" +
+"Processed {n}/{total}\u{1e}" +
+"Changing the limit ends new account protection.\u{1e}" +
+"Protected\u{1e}" +
+"Account settings changed. Review them again.\u{1e}" +
+"Remove\u{1e}" +
+"Batch results\u{1e}" +
+"Select this batch again\u{1e}" +
+"Select failed accounts\u{1e}" +
+"In progress\u{1e}" +
+"Already set\u{1e}" +
+"Updated {n}, skipped {skip}\u{1e}" +
+"{n} accounts on {hosts} stations\u{1e}" +
+"Sessions per account\u{1e}" +
+"Bulk edit\u{1e}" +
+"Applies to all workspaces that use these accounts.\u{1e}" +
+"Skipped\u{1e}" +
+"Stop remaining actions\u{1e}" +
+"Not run\u{1e}" +
+"Completed\u{1e}" +
+"{n} supported, {on} enabled\u{1e}" +
+"None of these accounts have preferences you can change.\u{1e}" +
+"Unsupported\u{1e}" +
+"Waiting\u{1e}" +
+"Enable or disable\u{1e}" +
 "Checked {time}\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "Allow Claude Code sessions on this profile to publish claude.ai Artifacts. Turn off for shared team accounts.\u{1e}" +
@@ -13882,13 +13982,14 @@ let en_packed : String =
 "Paste the address\u{1e}" +
 "Paste code\u{1e}" +
 "Paste key\u{1e}" +
+"Auto-collapse accounts out of quota\u{1e}" +
 "on {station}\u{1e}" +
 "{left}% left\u{1e}" +
 "{model} (model)\u{1e}" +
 "No quota API\u{1e}" +
 "This account's provider has no API to read its allowance, so what is left cannot be shown.\u{1e}" +
-"Show {n} used up\u{1e}" +
 "Sign in\u{1e}" +
+"{group}, accounts out of quota ({n})\u{1e}" +
 "Done\u{1e}" +
 "Matched in this order when multiple providers offer a model; retries briefly on 402 or low credits before moving to the next key\u{1e}" +
 "Move down\u{1e}" +
@@ -16719,6 +16820,7 @@ let ja_packed : String =
 "アウトライン\u{1e}" +
 "そのまま送信\u{1e}" +
 "共有権限がありません。作成者または管理者が共有する必要があります\u{1e}" +
+"下書きが変更されたため、送信しませんでした。内容を確認して再送信してください。\u{1e}" +
 "共有できませんでした：{error}\u{1e}" +
 "{name} より\u{1e}" +
 "送信すると、このワークスペース内の agent が以下の内容を読み取れるようになります（6 時間連続で使用されないと失効します）：\u{1e}" +
@@ -18614,6 +18716,53 @@ let ja_packed : String =
 "複数の station で個別にサインイン中のため、開いて個別に設定してください\u{1e}" +
 "共有に対応していません\u{1e}" +
 "所属 station が共有に対応していません\u{1e}" +
+"追加\u{1e}" +
+"共有先を変更\u{1e}" +
+"個別のリストで選択した共有先だけを変更します。ホストと他の共有先は変わりません。\u{1e}" +
+"{n} 件に適用\u{1e}" +
+"{n} 件\u{1e}" +
+"最後のワークスペースで無効にすると、すべてで無効になります。実行中のセッションは他のアカウントに切り替わるか、なければ停止します。\u{1e}" +
+"対象外 {n} 件\u{1e}" +
+"失敗\u{1e}" +
+"対象外\u{1e}" +
+"保護中の {n} 件を含める\u{1e}" +
+"対象外 {n} 件を含む\u{1e}" +
+"正の整数\u{1e}" +
+"変更なし\u{1e}" +
+"アカウントごとに各シリーズの最新モデルを残します。\u{1e}" +
+"上限を設定\u{1e}" +
+"モデル\u{1e}" +
+"変更予定\u{1e}" +
+"利用できるモデルがなくなります。\u{1e}" +
+"有効\u{1e}" +
+"対象外の {n} 件を含める\u{1e}" +
+"未確認\u{1e}" +
+"実行設定\u{1e}" +
+"Fast、コンテキスト上限など\u{1e}" +
+"{n}/{total} 件処理済み\u{1e}" +
+"上限を変更すると新規アカウントの保護が終了します。\u{1e}" +
+"保護中\u{1e}" +
+"設定が変更されました。再確認してください。\u{1e}" +
+"削除\u{1e}" +
+"一括操作の結果\u{1e}" +
+"この一括対象を再選択\u{1e}" +
+"失敗した項目のみ選択\u{1e}" +
+"処理中\u{1e}" +
+"変更不要\u{1e}" +
+"{n} 件変更、{skip} 件スキップ\u{1e}" +
+"{hosts} 台の station で {n} 件選択\u{1e}" +
+"アカウントごとの同時実行数\u{1e}" +
+"一括設定\u{1e}" +
+"このアカウントを使う全ワークスペースが対象です。\u{1e}" +
+"スキップ\u{1e}" +
+"残りを中止\u{1e}" +
+"未実行\u{1e}" +
+"完了\u{1e}" +
+"対応 {n} 件、有効 {on} 件\u{1e}" +
+"選択したアカウントには変更できる設定がありません。\u{1e}" +
+"非対応\u{1e}" +
+"待機中\u{1e}" +
+"有効・無効\u{1e}" +
 "{time}に確認\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "このアカウントの Claude Code セッションで claude.ai Artifacts の公開を許可します。チーム共有アカウントではオフを推奨します\u{1e}" +
@@ -18756,13 +18905,14 @@ let ja_packed : String =
 "アドレスを貼り付け\u{1e}" +
 "認証コードを貼り付け\u{1e}" +
 "キーを貼り付け\u{1e}" +
+"残量ゼロのアカウントを自動で折りたたむ\u{1e}" +
 "ホスト {station}\u{1e}" +
 "残り {left}%\u{1e}" +
 "{model}（モデル）\u{1e}" +
 "残量 API なし\u{1e}" +
 "このアカウントのプロバイダーには残量を取得する API がないため、残量を表示できません。\u{1e}" +
-"使い切った {n} 件を表示\u{1e}" +
 "ログイン\u{1e}" +
+"{group}、残量ゼロのアカウント {n} 件\u{1e}" +
 "完了\u{1e}" +
 "複数のプロバイダが同じモデルを提供している場合、この順序で優先的に使用されます。402 エラーや残高不足の際は短時間リトライした後、次のキーに切り替えます\u{1e}" +
 "下へ移動\u{1e}" +
@@ -21593,6 +21743,7 @@ let ko_packed : String =
 "대화 목차\u{1e}" +
 "그냥 전송\u{1e}" +
 "대화를 시작한 사람이나 관리자만 공유할 수 있습니다\u{1e}" +
+"초안이 변경되어 전송하지 않았습니다. 내용을 확인한 후 다시 보내세요.\u{1e}" +
 "공유할 수 없습니다: {error}\u{1e}" +
 "{name}에서\u{1e}" +
 "전송하면 이 워크스페이스의 agent가 다음 내용을 읽을 수 있습니다 (6시간 동안 사용하지 않으면 만료됨):\u{1e}" +
@@ -23488,6 +23639,53 @@ let ko_packed : String =
 "여러 station에 개별 로그인되어 있어 열어서 각각 설정해야 합니다\u{1e}" +
 "공유할 수 없음\u{1e}" +
 "소속 station이 공유를 지원하지 않음\u{1e}" +
+"추가\u{1e}" +
+"공유 스테이션 변경\u{1e}" +
+"사용자 지정 목록에서 선택한 스테이션만 변경합니다. 호스트와 나머지 스테이션은 유지합니다.\u{1e}" +
+"{n}개에 적용\u{1e}" +
+"계정 {n}개\u{1e}" +
+"마지막 워크스페이스에서 끄면 모든 곳에서 비활성화됩니다. 실행 중인 세션은 다른 계정으로 전환하거나 중지됩니다.\u{1e}" +
+"필터 밖 {n}개\u{1e}" +
+"실패\u{1e}" +
+"필터 밖\u{1e}" +
+"보호 중인 계정 {n}개 포함\u{1e}" +
+"필터 밖 {n}개 포함됨\u{1e}" +
+"양의 정수\u{1e}" +
+"유지\u{1e}" +
+"각 계정에서 시리즈별 최신 모델을 유지합니다.\u{1e}" +
+"한도 지정\u{1e}" +
+"모델\u{1e}" +
+"변경 예정\u{1e}" +
+"사용 가능한 모델이 없어집니다.\u{1e}" +
+"사용\u{1e}" +
+"필터 밖 {n}개 포함\u{1e}" +
+"미확인\u{1e}" +
+"실행 설정\u{1e}" +
+"Fast, 컨텍스트 한도 등\u{1e}" +
+"{n}/{total}개 처리함\u{1e}" +
+"한도를 변경하면 신규 계정 보호가 해제됩니다.\u{1e}" +
+"보호 중\u{1e}" +
+"설정이 변경되었습니다. 다시 확인해 주세요.\u{1e}" +
+"제거\u{1e}" +
+"일괄 작업 결과\u{1e}" +
+"이 일괄 작업 다시 선택\u{1e}" +
+"실패한 계정만 선택\u{1e}" +
+"처리 중\u{1e}" +
+"이미 설정됨\u{1e}" +
+"{n}개 변경, {skip}개 건너뜀\u{1e}" +
+"station {hosts}대에서 계정 {n}개 선택\u{1e}" +
+"계정별 동시 세션 수\u{1e}" +
+"일괄 설정\u{1e}" +
+"해당 계정을 사용하는 모든 워크스페이스에 적용됩니다.\u{1e}" +
+"건너뜀\u{1e}" +
+"남은 작업 중지\u{1e}" +
+"실행 안 됨\u{1e}" +
+"완료\u{1e}" +
+"지원 {n}개, 사용 {on}개\u{1e}" +
+"선택한 계정에 변경할 수 있는 환경설정이 없습니다.\u{1e}" +
+"지원 안 됨\u{1e}" +
+"대기 중\u{1e}" +
+"사용 설정\u{1e}" +
 "{time} 확인됨\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "이 계정의 Claude Code 세션에서 claude.ai Artifacts 게시를 허용합니다. 팀 공유 계정에서는 끄는 것을 권장합니다.\u{1e}" +
@@ -23630,13 +23828,14 @@ let ko_packed : String =
 "주소 붙여넣기\u{1e}" +
 "인증 코드 붙여넣기\u{1e}" +
 "키 붙여넣기\u{1e}" +
+"한도를 소진한 계정 자동 접기\u{1e}" +
 "호스트 {station}\u{1e}" +
 "{left}% 남음\u{1e}" +
 "{model} (모델)\u{1e}" +
 "한도 API 없음\u{1e}" +
 "이 계정의 제공업체는 한도 조회 API가 없어 남은 한도를 표시할 수 없습니다.\u{1e}" +
-"소진된 {n}개 표시\u{1e}" +
 "로그인\u{1e}" +
+"{group}, 한도를 소진한 계정 {n}개\u{1e}" +
 "완료\u{1e}" +
 "여러 제공자가 같은 모델을 제공할 때 이 순서대로 우선 사용하며, 402 오류나 잔액 부족 시 잠시 재시도한 후 다음 키로 넘어갑니다\u{1e}" +
 "아래로 이동\u{1e}" +
@@ -26467,6 +26666,7 @@ let zh_packed : String =
 "对话目录\u{1e}" +
 "仍然发送\u{1e}" +
 "你没有分享权限，需由发起人或管理员分享\u{1e}" +
+"草稿已更改，消息未发送。请确认内容后重新发送。\u{1e}" +
 "分享失败：{error}\u{1e}" +
 "来自 {name}\u{1e}" +
 "发送后，此 workspace 中的 agent 可读取以下内容（连续 6 小时未使用即失效）：\u{1e}" +
@@ -28362,6 +28562,53 @@ let zh_packed : String =
 "多台 station 独立登录，请点进分别设置\u{1e}" +
 "不支持分享\u{1e}" +
 "所在 station 不支持分享\u{1e}" +
+"追加\u{1e}" +
+"增减共享站点\u{1e}" +
+"只改自定义名单中的指定站点，保留托管站和其他站点。\u{1e}" +
+"应用到 {n} 个账号\u{1e}" +
+"{n} 个账号\u{1e}" +
+"停用最后一个工作区会全局停用账号。进行中的会话会切换账号，没有可用账号时会停止。\u{1e}" +
+"筛选外 {n} 项\u{1e}" +
+"失败\u{1e}" +
+"筛选外\u{1e}" +
+"包含 {n} 个保护期内的新号\u{1e}" +
+"已含筛选外 {n} 项\u{1e}" +
+"输入正整数\u{1e}" +
+"保持原值\u{1e}" +
+"按每个账号的模型目录，分别保留各系列的最新模型。\u{1e}" +
+"指定上限\u{1e}" +
+"模型\u{1e}" +
+"将修改\u{1e}" +
+"这些账号将没有可用模型。\u{1e}" +
+"启用\u{1e}" +
+"包含筛选外的 {n} 项\u{1e}" +
+"待核对\u{1e}" +
+"运行偏好\u{1e}" +
+"Fast、上下文上限等\u{1e}" +
+"已处理 {n}/{total}\u{1e}" +
+"修改上限会结束新号保护。\u{1e}" +
+"新号保护中\u{1e}" +
+"账号设置已变化，请重新核对。\u{1e}" +
+"移除\u{1e}" +
+"批量结果\u{1e}" +
+"重新选中本批\u{1e}" +
+"仅选失败项\u{1e}" +
+"处理中\u{1e}" +
+"已符合\u{1e}" +
+"已修改 {n} 个账号，跳过 {skip} 个\u{1e}" +
+"已选 {n} 个账号，分布在 {hosts} 台 station\u{1e}" +
+"每个账号的并发会话数\u{1e}" +
+"批量设置\u{1e}" +
+"影响使用这些账号的所有工作区。\u{1e}" +
+"已跳过\u{1e}" +
+"停止剩余操作\u{1e}" +
+"未执行\u{1e}" +
+"已完成\u{1e}" +
+"支持 {n} 个，已启用 {on} 个\u{1e}" +
+"所选账号没有可修改的运行偏好。\u{1e}" +
+"不支持设置\u{1e}" +
+"等待中\u{1e}" +
+"启用与停用\u{1e}" +
 "{time}检查\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "允许此账号的 Claude Code 会话发布 claude.ai Artifacts，团队共享账号建议关闭\u{1e}" +
@@ -28504,13 +28751,14 @@ let zh_packed : String =
 "粘贴网址\u{1e}" +
 "粘贴授权码\u{1e}" +
 "粘贴 key\u{1e}" +
+"自动折叠已耗尽的账号\u{1e}" +
 "主机 {station}\u{1e}" +
 "剩 {left}%\u{1e}" +
 "{model}（模型）\u{1e}" +
 "无额度接口\u{1e}" +
 "这个账号的服务商没有提供额度查询接口，所以无法显示剩余额度。\u{1e}" +
-"显示 {n} 个已耗尽的\u{1e}" +
 "去登录\u{1e}" +
+"{group}，{n} 个已耗尽的账号\u{1e}" +
 "完成\u{1e}" +
 "多服务商提供同一模型时按此顺序优先命中；遇到 402 或余额不足会短暂重试后再顺延下一个\u{1e}" +
 "下移\u{1e}" +
@@ -31341,6 +31589,7 @@ let zh_tw_packed : String =
 "對話目錄\u{1e}" +
 "仍然傳送\u{1e}" +
 "你沒有分享權限，需由發起人或管理員分享\u{1e}" +
+"草稿已變更，訊息未送出。請確認內容後重新傳送。\u{1e}" +
 "分享失敗：{error}\u{1e}" +
 "來自 {name}\u{1e}" +
 "傳送後，此 workspace 中的 agent 可讀取以下內容（連續 6 小時未使用即失效）：\u{1e}" +
@@ -33236,6 +33485,53 @@ let zh_tw_packed : String =
 "多台 station 獨立登入，請點進分別設定\u{1e}" +
 "不支援分享\u{1e}" +
 "所在 station 不支援分享\u{1e}" +
+"加入\u{1e}" +
+"增減共享站點\u{1e}" +
+"只變更自訂名單中的指定站點，保留託管站和其他站點。\u{1e}" +
+"套用至 {n} 個帳號\u{1e}" +
+"{n} 個帳號\u{1e}" +
+"停用最後一個工作區會全域停用帳號。進行中的工作階段會切換帳號，沒有可用帳號時會停止。\u{1e}" +
+"篩選外 {n} 項\u{1e}" +
+"失敗\u{1e}" +
+"篩選外\u{1e}" +
+"包含 {n} 個保護期內的新帳號\u{1e}" +
+"已含篩選外 {n} 項\u{1e}" +
+"輸入正整數\u{1e}" +
+"保持原值\u{1e}" +
+"依各帳號的模型目錄，分別保留各系列的最新模型。\u{1e}" +
+"指定上限\u{1e}" +
+"模型\u{1e}" +
+"將修改\u{1e}" +
+"這些帳號將沒有可用模型。\u{1e}" +
+"啟用\u{1e}" +
+"包含篩選外的 {n} 項\u{1e}" +
+"待核對\u{1e}" +
+"執行偏好\u{1e}" +
+"Fast、上下文上限等\u{1e}" +
+"已處理 {n}/{total}\u{1e}" +
+"修改上限會結束新帳號保護。\u{1e}" +
+"新帳號保護中\u{1e}" +
+"帳號設定已變更，請重新核對。\u{1e}" +
+"移除\u{1e}" +
+"批次結果\u{1e}" +
+"重新選取此批\u{1e}" +
+"只選失敗項目\u{1e}" +
+"處理中\u{1e}" +
+"已符合\u{1e}" +
+"已修改 {n} 個帳號，略過 {skip} 個\u{1e}" +
+"已選 {n} 個帳號，分布於 {hosts} 台 station\u{1e}" +
+"每個帳號的並行工作階段數\u{1e}" +
+"批次設定\u{1e}" +
+"影響使用這些帳號的所有工作區。\u{1e}" +
+"已略過\u{1e}" +
+"停止剩餘操作\u{1e}" +
+"未執行\u{1e}" +
+"已完成\u{1e}" +
+"支援 {n} 個，已啟用 {on} 個\u{1e}" +
+"所選帳號沒有可變更的執行偏好。\u{1e}" +
+"不支援設定\u{1e}" +
+"等候中\u{1e}" +
+"啟用與停用\u{1e}" +
 "{time}檢查\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "允許此帳號的 Claude Code 對話發布 claude.ai Artifacts，團隊共用帳號建議關閉\u{1e}" +
@@ -33378,13 +33674,14 @@ let zh_tw_packed : String =
 "貼上網址\u{1e}" +
 "貼上授權碼\u{1e}" +
 "貼上 key\u{1e}" +
+"自動摺疊已耗盡的帳號\u{1e}" +
 "主機 {station}\u{1e}" +
 "剩 {left}%\u{1e}" +
 "{model}（模型）\u{1e}" +
 "無額度介面\u{1e}" +
 "這個帳號的服務商沒有提供額度查詢介面，所以無法顯示剩餘額度。\u{1e}" +
-"顯示 {n} 個已耗盡的\u{1e}" +
 "去登入\u{1e}" +
+"{group}，{n} 個已耗盡的帳號\u{1e}" +
 "完成\u{1e}" +
 "多服務商提供同一模型時依此順序優先命中；遇到 402 或餘額不足會短暫重試後再順延下一個\u{1e}" +
 "下移\u{1e}" +
@@ -37399,9 +37696,9 @@ let ws_row_icon : Double = 20.0
 
 let ws_action_icon_mouse : Double = 15.0
 
-let ws_row_mouse : ui::Style = ui::css("min_h=S10")
+let ws_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5, gap=.S1_5)
 
-let ws_action_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5)
+let ws_row_mouse_comma : ui::Style = ui::style(min_h=.S8, py=.S1, gap=.S1_5)
 
 // origin: workspace_row_node.mbt:254:1:29:29
 let ws_row_check : Double = 14.0

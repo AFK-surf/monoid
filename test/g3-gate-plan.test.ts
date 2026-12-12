@@ -9,7 +9,7 @@ import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
 // The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts) as a merge
 // check: scripts/check.sh's part station runs it (pipeline.yml's check-base, in gate.needs) for a change to what it
-// runs, with the binaries it runs planned by scripts/plan.sh. And pionc's CAS kept per job (.github/actions/pion-cas).
+// runs, with the binaries it runs planned by scripts/plan.sh. Each pionc CAS slot has one writer (.github/actions/pion-cas).
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const check = readFileSync(join(root, "scripts/check.sh"), "utf8");
@@ -127,7 +127,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.match(check, /if part station && \[ -n "\$g3_host" \] && touches_but "\$g3_paths" "\$g3_paths_but"; then/);
 });
 
-test("every job that restores pionc's CAS saves its own slot after, bounded, and no two jobs share one", () => {
+test("each writable pionc CAS slot has one bounded save step after its restore", () => {
   for (const file of ["pipeline.yml", "pion-station-main.yml"]) {
     const yml = readFileSync(join(root, ".github/workflows", file), "utf8");
     // (a step: from its "      - " to the next one's; the CAS's are those using the action)
@@ -161,6 +161,22 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
   // (main alone saves: a branch's entries pushed others out of a full cache and were evicted in minutes themselves)
   const action = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
   assert.match(action, /if \[ "\$GITHUB_REF" != refs\/heads\/main \]; then\n\s+echo "pion-cas: not saving on a branch/);
+});
+
+test("all station-host-e2e shards restore the same host CAS and only faults-0 on main saves it", () => {
+  const workflow = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const job = workflow.split("\n  station-host-e2e:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
+  assert.ok(job);
+  const shards = [...job.matchAll(/^          - shard: (\S+)$/gm)].map((m) => m[1]!);
+  assert.equal(shards.filter((shard) => shard.toLowerCase() === "faults-0").length, 1, "one writer in the matrix");
+  const steps = job.split(/\n(?= {6}- )/).filter((s) => s.includes("uses: ./.github/actions/pion-cas"));
+  assert.equal(steps.length, 2, "one restore and one save");
+  const [restore, save] = steps;
+  assert.ok(restore && save);
+  assert.doesNotMatch(restore, /^\s*(?:- )?if:/m, "every shard restores");
+  assert.match(restore, /^        with: \{ slot: station-host-e2e-faults-0, seed: station-host-engines \}$/m);
+  assert.match(save, /^        with: \{ mode: save, slot: station-host-e2e-faults-0, key: "\$\{\{ steps\.pion-cas\.outputs\.key \}\}", hit: "\$\{\{ steps\.pion-cas\.outputs\.hit \}\}" \}$/m);
+  assert.equal(save.split("\n")[0]?.trim(), "- if: always() && !cancelled() && github.ref == 'refs/heads/main' && matrix.shard == 'faults-0'");
 });
 
 test("pion-cas scopes station-host git checkouts & sources separately, verifies subdir manifests, and drops bare repos/", () => {

@@ -1,0 +1,96 @@
+// A replacement link can use the same account, authorization and even transport epoch as its predecessor.
+import "effect"
+import "store"
+
+fn usage_link_body(core : ClientCore, st : String) -> String {
+  match store::get_station_doc(core.db, st, kind="usage") {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => ""
+  }
+}
+
+fn usage_link_swap(secondary : Bool, resumed : Bool, late_status : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  rt.advance(1793640600)
+  let old = CarryStation::new()
+  let fresh = CarryStation::new()
+  let core = bp_core(rt, if secondary { CarryStation::new() } else { old })
+  let st = if secondary { OPS_WS + "/st2" } else { OPS_WS + "/st1" }
+  if secondary {
+    core.register_station_transport(st, old.transport(), workspace=OPS_WS)
+  }
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
+  let _ = rt.run_ready()
+  let prior = bp_usage_requests(old)
+  bp_must(prior.length() == 1 && core.has_current_usage_http_inflight(st), "first usage GET held")
+  let before = core.usage_slot(st).inflight_link_id
+  let auth = core.station_gen(st)
+  if secondary {
+    core.unregister_station_transport(st)
+    let slot = core.usage_slot(st)
+    bp_must(slot.inflight_req_id == 0L && !slot.current && !core.station_usage_http_inflight.contains(st), "detach revoked usage")
+  }
+  core.register_station_transport(st, fresh.transport(), workspace=OPS_WS)
+  let after = match core.station_link_id(st) {
+    Some(id) => id
+    None => panic("missing replacement link")
+  }
+  bp_must(core.station_gen(st) == auth, "same authorization")
+  if secondary {
+    bp_must(before.1 == 1L && after.1 == 1L && before.0 != after.0, "new scheduler reused transport epoch")
+  } else {
+    bp_must(before.0 == after.0 && before.1 != after.1, "same scheduler changed transport")
+  }
+  core.station_stream_opened(st, resumed=resumed)
+  let _ = rt.run_ready()
+  let reads = bp_usage_requests(fresh)
+  bp_must(reads.length() == 1 && core.has_current_usage_http_inflight(st), "replacement GET before old answer")
+  fresh.answer(reads[0], 200, "{\"rows\":[],\"source\":\"fresh\"}")
+  let _ = rt.run_ready()
+  let kept = usage_link_body(core, st)
+  bp_must(kept.contains("fresh"), "replacement answer persisted")
+  if late_status != 0 {
+    old.answer(prior[0], late_status, "{\"rows\":[],\"source\":\"obsolete\"}")
+    let _ = rt.run_ready()
+    bp_must(usage_link_body(core, st) == kept && core.usage_error_now(st).is_none(), "late reply changed usage or error")
+  }
+  core.station_stream_opened(st, resumed=true)
+  let _ = rt.run_ready()
+  bp_must(bp_usage_requests(fresh).length() == 1 && bp_usage_requests(old).length() == 1, "healthy resume sends no GET")
+}
+
+test "usage on a replacement transport ignores a missing answer and late 200 or 404 replies" {
+  for resumed in [false, true] {
+    for status in [0, 200, 404] {
+      usage_link_swap(false, resumed, status)
+    }
+  }
+}
+
+test "usage on a registered secondary station ignores the previous scheduler at the same transport epoch" {
+  for resumed in [false, true] {
+    for status in [0, 200, 404] {
+      usage_link_swap(true, resumed, status)
+    }
+  }
+}
+
+test "usage from an obsolete transport before stream open cannot change the held document" {
+  for status in [200, 404] {
+    let rt = effect::Runtime::new()
+    let old = CarryStation::new()
+    let fresh = CarryStation::new()
+    let core = bp_core(rt, old)
+    let st = OPS_WS + "/st1"
+    let _ = store::upsert_station_doc(core.db, st, "usage", "{\"rows\":[],\"source\":\"kept\"}", confirmed=Some(rt.now()))
+    let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
+    let _ = rt.run_ready()
+    let prior = bp_usage_requests(old)
+    bp_must(prior.length() == 1 && usage_link_body(core, st).contains("kept"), "old GET with a held document")
+    core.register_station_transport(st, fresh.transport(), workspace=OPS_WS)
+    old.answer(prior[0], status, "{\"rows\":[],\"source\":\"obsolete\"}")
+    let _ = rt.run_ready()
+    bp_must(usage_link_body(core, st).contains("kept") && core.usage_error_now(st).is_none(), "old reply rejected before stream open")
+    bp_must(bp_usage_requests(fresh).length() == 1, "stale reply starts a replacement read")
+  }
+}

@@ -528,7 +528,10 @@ pub fn LocalOutbox::upload_changed(self : LocalOutbox, upload : String, patch : 
   for ti in 0..<touched.length() {
     let (st, th) = touched[ti]
     let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, st, th) })
+    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, st, th) }) {
+      sql::SqlResult::Ok(_) => (self.on_thread_outbox)(st, th)
+      sql::SqlResult::Err(_) => ()
+    }
     self.outbox.tell(CoreEvent::OverlayApplied(st, "outbox", "upload"))
   }
 }

@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
 import { formerAccountCases } from "./former-account-cases.mjs";
 
-export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD }) {
+export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD }) {
   test("offline restart shows the kept workspace list and station roster", { timeout: 30_000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-offline-workspaces-"));
     const cloud = await new Loopback().listen();
@@ -26,12 +26,11 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       return core;
     };
     const first = await start();
+    first.send({ id: 4, subscribe: { topic: "workspaces" } });
+    await first.waitFor(m => m.id === 4 && Array.isArray(viewOf(first, 4)) && viewOf(first, 4).find(group => group.account?.sub === "u-live")?.loaded === true);
     await settle(first, cloud);
     const synced = await first.call(1, "cloud.sync", { workspace: WS });
     assert.equal(synced.ok?.stations, 1, JSON.stringify(synced));
-    first.send({ id: 4, subscribe: { topic: "workspaces" } });
-    const online = (await first.waitFor(m => m.id === 4 && m.value)).value;
-    assert.equal(online.find(group => group.account.sub === "u-live")?.loaded, true);
     first.proc.stdin.end();
     await first.exited;
     cloud.cloudDown = true;
@@ -104,7 +103,11 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       return core;
     };
     const first = await start();
-    await untilFile(keysPath, text => JSON.parse(text).box === box, first);
+    // At startup, the core writes the box and signer separately, in either order.
+    await untilFile(keysPath, text => {
+      const keys = JSON.parse(text);
+      return keys.box === box && keys.signer === null;
+    }, first);
     first.proc.stdin.end();
     await first.exited;
     assert.deepEqual(JSON.parse(fs.readFileSync(keysPath, "utf8")), { extraField: true, box, signer: null });

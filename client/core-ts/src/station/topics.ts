@@ -506,7 +506,9 @@ export class StationTopics implements Owner {
         return error ? { err: error } : undefined;
       }
       case "stationWorkload": {
-        const v = link?.memory.get(workloadKey(topic.from as number, topic.to as number, topic.stepMs as number));
+        const memKey = workloadKey(topic.from as number, topic.to as number, topic.stepMs as number);
+        const raw = link !== undefined ? link.memory.get(memKey) : this.#core.data.stationMemory(station, memKey);
+        const v = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : undefined;
         if (v !== undefined) return { ok: v };
         if (link && down(link.state)) return { err: new CoreError("offline", downWords(link.state, this.#core.views.stationName(station))) };
         return error ? { err: error } : undefined;

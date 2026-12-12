@@ -5,7 +5,7 @@
 // given, how to turn graphics acceleration on, in place of a white page (gpu-page.ts).
 import { BETA } from "../channel.ts";
 import { probeAuth } from "./auth-probe.ts";
-import { bootFailed, bootGone, bootHide, bootShow, bootWaits } from "./boot.ts";
+import { bootFailed, bootGone, bootHide, bootShow, bootWaits, preloadApp } from "./boot.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
 import { hasWebgl2 } from "./gpu.ts";
 import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
@@ -43,6 +43,7 @@ function ports(): BootPorts {
 function app(): void {
   bootShow();
   bootWaits();
+  preloadApp();
   import("./core.ts").catch((e: unknown) => {
     console.error("still.fail:", e);
     bootFailed();

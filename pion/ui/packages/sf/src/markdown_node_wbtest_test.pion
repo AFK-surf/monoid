@@ -951,3 +951,50 @@ test "a wide table in a list's item starts in the item's indent but scrolls acro
     }
   }
 }
+
+///|
+test "Markdown reuses a list piece across plain and checked items" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let n = 3 * md_list_piece_items
+  let task : signals::Signal[Option[Bool]] = signals::signal(Some(false))
+  let text = fn() { match task.get() { Some(false) => "unchecked tail", Some(true) => "checked tail", None => "ordinary tail" } }
+  let tree = fn() {
+    let items = collections::arr_makei(n, fn(i) {
+      let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      if i == n - 1 && task.get() is Some(done) {
+        attrs.set("checked", if done { codec::Json::True } else { codec::Json::False })
+      }
+      codec::Json::Array([s("li"), codec::Json::Array([s("row-\{i}.")]), codec::Json::Object(attrs)])
+    })
+    Some(codec::Json::Array([codec::Json::Array([s("list"), codec::Json::Array(items)])]))
+  }
+  let pieces = collections::opt_unwrap(markdown_pieces(text(), tree()))
+  let index = signals::signal(0)
+  let words : Array[view::View] = []
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=500.0, platform=0)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    markdown_node(root, text, tree=tree, piece=Some(pieces[0]), piece_by=fn() { Some(pieces[index.get()]) }, on_link_shown=fn(w, _) { words.push(w) }) |> ignore
+  })
+  t.draw()
+  let bare = wl_counts()
+  let last = pieces.length() - 1
+  for i in [1, last, 0] {
+    index.set(i)
+    t.run_for(ui::move_most_ms)
+    guard t.rect_of("row-\{i * md_list_piece_items}.") is Some(_) else { panic("wrong list piece") }
+    if i == last {
+      guard t.all(.Checkbox, checked=.Off).length() == 1 else { panic("missing unchecked task") }
+      task.set(Some(true))
+      t.run_for(ui::move_most_ms)
+      guard t.all(.Checkbox, checked=.On).length() == 1 else { panic("missing task") }
+      task.set(None)
+      t.run_for(ui::move_most_ms)
+      guard t.all(.Checkbox).is_empty() && wl_counts() == bare else { panic("task survived edit") }
+    } else {
+      guard t.all(.Checkbox).is_empty() && wl_counts() == bare else { panic("stale task") }
+    }
+  }
+  guard words.length() == md_list_piece_items && collections::arr_iter(words).all(fn(w) { w.alive() }) else { panic("rebuilt list words") }
+  guard t.audit().is_empty() else { panic(t.audit().join(" | ")) }
+}

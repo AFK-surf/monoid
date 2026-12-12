@@ -353,6 +353,11 @@ export class StationsSync {
   readonly #searches = new Map<string, Topic>();
   /// A usage preparation can take many bounded batches; it has its own cancellable stream, outside the sync lane.
   readonly #usageReading = new Map<string, { link: Link; fiber: Fiber.Fiber<void, never> | null }>();
+  /// Stations whose `/usage` request is out now (its HTTP answer not yet come; never its retry's wait).
+  readonly #usageHttpInFlight = new Map<string, object>();
+  /// Workload windows a station already shows a kept curve for, held while its `/usage` read goes: each goes as that
+  /// read's answer comes (or it goes unsent), so a kept curve's refresh never takes the station's bulk reader from it.
+  readonly #deferredWorkloads = new Map<string, Map<string, Topic>>();
   /// What the station topics want of a stream beyond what the sync wants (host samples, logs, logins, open sessions, rates).
   wanted: (address: string) => { host: boolean; logs: [string, number][]; logins?: string[]; open?: string[]; rates?: boolean } = () => ({ host: false, logs: [] });
   /// What a station holds beyond the records (link, live views, host, logs), as its readers see it change.
@@ -933,6 +938,8 @@ export class StationsSync {
     const epoch = link?.cursor.epoch ?? 0;
     const unread = (list: string) => () => link?.cursor.owe(list, epoch);
     const read = (topic: Topic, path: string) => this.#read(address, topic, path, undefined, ctx, 0, unread(topic.topic));
+    // Queue usage before a kept workload window can ask for its refresh.
+    const usageDone = this.#usageChanged(address, ctx);
     // The chats a UI has open, first: what was said in them after what is held, in the room kept for what is open. The
     // lists and the history behind them take a slow link a minute, and what an agent said while the stream was away
     // waited on them.
@@ -953,7 +960,7 @@ export class StationsSync {
         if (read.some((r) => r._tag === "Success") && link !== undefined && this.#links.get(address) === link) this.#historyStart(address);
       }));
     if (link) this.#core.runner.fork(lists, link.scoped);
-    const done = [...first, sessions, threads, ...this.#archivedChanged(address, ctx), ...this.#usageChanged(address, ctx)];
+    const done = [...first, sessions, threads, ...this.#archivedChanged(address, ctx), ...usageDone];
     // What no event of the station's log keeps current (its screens, terminals and logins in its link's memory, a Slack
     // app's, the parts' own: each read again after an absence) is read in the background, behind everything else, and
     // where the device is in the log is not held back for it: a read in sight that hangs holds the background back.
@@ -1103,6 +1110,8 @@ export class StationsSync {
   /// The station's stream was away: the threads a UI shows are asked what was said in them after what is held, and the
   /// drive's folders shown are read again (one never read while the station was down is read now).
   #catchUpShown(address: string, forSnapshot = false): void {
+    // A snapshot already queued usage. On resume, ask before any workload, whatever the subscription order.
+    if (!forSnapshot && this.#core.store.inUse({ topic: "stationUsage", station: address })) this.usageShown(address);
     for (const topic of this.#core.store.liveTopics()) {
       if (topic.station !== address) continue;
       if (topic.topic === "thread" && typeof topic.thread === "number") {
@@ -1125,9 +1134,6 @@ export class StationsSync {
       else if (topic.topic === "profilePace" && this.#core.store.inUse(topic)) this.paceShown(address);
       else if (topic.topic === "presets" && this.#core.store.inUse(topic)) this.presetsShown(address);
       else if (topic.topic === "stationWorkload" && this.#core.store.inUse(topic)) this.workloadShown(topic);
-      // (the usage page reads every station's held usage, away or not: one asked for while away is read now;
-      // snapshot handles stationUsage via #usageChanged right below so we never trigger two overlapping reads)
-      else if (!forSnapshot && topic.topic === "stationUsage" && this.#core.store.inUse(topic)) this.usageShown(address);
       else if (topic.topic === "jobLog" && this.#core.store.inUse(topic) && typeof topic.job === "string" && typeof topic.lines === "number") {
         this.readLog(address, topic.job, topic.lines);
       } else if (topic.topic === "chatPeek" && this.#core.store.inUse(topic) && typeof topic.session === "string") {
@@ -1526,7 +1532,28 @@ export class StationsSync {
   /// the Usage page shows a window and as the station tells `workload` (`changed`). A station from before (404) is kept
   /// as `{ unsupported: true }` so the workspace view degrades without error.
   workloadShown(topic: Topic): void {
-    this.#enqueue(topic.station as string, `workload ${topicKey(topic)}`, Priority.shown, this.#workload(topic));
+    const address = topic.station as string;
+    const from = typeof topic.from === "number" ? topic.from : 0;
+    const to = typeof topic.to === "number" ? topic.to : 0;
+    const stepMs = typeof topic.stepMs === "number" ? topic.stepMs : 0;
+    const link = this.#links.get(address);
+    const hasKept = link !== undefined && link.memory.has(workloadKey(from, to, stepMs));
+    if (hasKept && (this.#usageHttpInFlight.has(address) || link.usageQueued)) {
+      let held = this.#deferredWorkloads.get(address);
+      if (held === undefined) this.#deferredWorkloads.set(address, (held = new Map()));
+      held.set(topicKey(topic), topic);
+      return;
+    }
+    this.#enqueue(address, `workload ${topicKey(topic)}`, Priority.shown, this.#workload(topic));
+  }
+
+  /// The station's `/usage` read is answered (or goes unsent): the windows held behind it go now.
+  #releaseWorkloads(address: string): void {
+    if (this.#usageHttpInFlight.has(address)) return;
+    const held = this.#deferredWorkloads.get(address);
+    if (held === undefined) return;
+    this.#deferredWorkloads.delete(address);
+    for (const topic of held.values()) if (this.#core.store.inUse(topic)) this.workloadShown(topic);
   }
 
   #workloadsShown(address: string): void {
@@ -1559,7 +1586,7 @@ export class StationsSync {
           const fallback = { unsupported: true };
           link.errors.delete(key);
           if (!equal(link.memory.get(memKey), fallback)) {
-            link.memory.set(memKey, fallback);
+            link.memory.hold(memKey, fallback);
             this.onChange(address, "log", key);
           }
           return;
@@ -1570,6 +1597,8 @@ export class StationsSync {
         }
         return;
       }
+      // Only an object is a window's answer (as the Pion core's `Json::Obj`): anything else is never kept over one.
+      if (!isObject(answer.success)) return;
       link.errors.delete(key);
       if (equal(link.memory.get(memKey), answer.success)) return;
       link.memory.set(memKey, answer.success);
@@ -2681,8 +2710,14 @@ export class StationsSync {
           }
         }
       }));
+      const settled = () => {
+        if (this.#usageHttpInFlight.get(address) !== active) return;
+        this.#usageHttpInFlight.delete(address);
+        this.#releaseWorkloads(address);
+      };
       const work = Effect.gen({ self: this }, function* () {
         const answer = yield* Effect.result(read);
+        settled();
         if (!stillHere()) return;
         if (answer._tag === "Success" && answer.success) {
           const hadRemoteRuns = link.usageInFlightRemoteRuns;
@@ -2722,7 +2757,9 @@ export class StationsSync {
         }
       }).pipe(Effect.ensuring(Effect.sync(() => {
         if (this.#usageReading.get(address) === active) this.#usageReading.delete(address);
+        settled();
       })));
+      this.#usageHttpInFlight.set(address, active);
       active.fiber = this.#core.runner.fork(work, link.scoped);
     });
   }
@@ -2823,7 +2860,7 @@ export class StationsSync {
         ctx,
         attempt,
       });
-    });
+    }).pipe(Effect.ensuring(Effect.sync(() => this.#releaseWorkloads(address))));
   }
 
   /// A station's history onto the device: first, in the background, the entries of its latest threads and those with

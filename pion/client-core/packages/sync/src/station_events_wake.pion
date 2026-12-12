@@ -118,7 +118,7 @@ struct StreamWoke {
   // whether the event handed on now was told again (`Told.event`'s `again`)
   mut again_now : Bool
   // committed chat ids (including archived rows) notified per burst so `fleet` & `chatRow` converge immediately
-  mut on_chats_changed : Option[(String, Array[String]) -> Unit]
+  mut on_chats_changed : Option[(String, Array[String], RowCommit) -> Unit]
   mut on_burst_committed : Option[() -> Unit]
   mut on_burst_rolled_back : Option[() -> Unit]
   mut on_live_entries : Option[(Int, Array[Int]) -> Unit]

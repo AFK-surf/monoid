@@ -48,3 +48,12 @@ pub fn breathe_node(v : view::View, waits? : () -> Bool, low? : Double, failed? 
   }), loc=loc)
   |> ignore
 }
+
+///|
+/// Node `v`'s own ground, edge, words and shapes breathing as breathe_node's do while it always waits (whole to `low`
+/// and back in breath_ms, whole with motion reduced): a look by the clock (motion::breathe_look), so a frame of it
+/// builds and paints nothing. For a placeholder that holds nothing: what is in it keeps its own look (breathe_node
+/// breathes it all).
+pub fn breathe_marks(v : view::View, low? : Double) -> Unit {
+  motion::breathe_look(v, period_ms=breath_ms, low=low.unwrap_or(0.5))
+}
