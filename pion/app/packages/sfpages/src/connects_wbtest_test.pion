@@ -599,12 +599,14 @@ test "A pairing code whose time is gone says so and where to ask for a new one" 
   live.run_for(ui::move_most_ms)
   if live.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("a code with time left does not say it expired") }
   if live.find("K7M2").is_none() || live.find(sf::t("web-pages.connect.telegram.open")).is_none() { panic("a code with time left is drawn with its link") }
+  if live.find(sf::t("web-pages.connect.telegram.pairLead")).is_none() { panic("a code with time left has its how-to") }
   let gone = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-telegram-pair-expired")
   gone.tap_text(sf::t("web-pages.connects.add"))
   gone.run_for(ui::move_most_ms)
   if gone.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("an expired code says it, and where to ask for a new one") }
   // a dead code is no code to copy or to open Telegram with
   if gone.find("K7M2").is_some() { panic("an expired code is not drawn") }
+  if gone.find(sf::t("web-pages.connect.telegram.pairLead")).is_some() { panic("an expired code has no how-to to follow") }
   if gone.find(sf::t("web-pages.connect.telegram.open")).is_some() { panic("an expired code has no way to open Telegram with it") }
   if gone.find(sf::t("web-pages.connect.telegram.newCode")).is_none() { panic("the wizard's New code stays") }
 }
@@ -628,6 +630,7 @@ test "A connect page's pairing dialog has New code, which takes the place of a c
   if asked.length() != 1 { panic("the dialog asks for a code once") }
   if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("a code whose time is gone says so") }
   if t.find("FIRS").is_some() { panic("a dead code is not drawn") }
+  if t.find(sf::t("web-pages.connect.telegram.pairLead")).is_some() { panic("the dialog has no how-to for a dead code") }
   if t.find(sf::t("web-pages.connect.telegram.newCode")).is_none() { panic("the dialog has New code") }
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.connect.telegram.newCode"))).rect
   let nx = bx + bw / 2.0
