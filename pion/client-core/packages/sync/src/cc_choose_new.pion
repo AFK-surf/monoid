@@ -674,6 +674,8 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let usage = self.choose_preset_usage(scope_ws)
   let own = self.choose_own_presets(scope_ws, online, usage)
   let presets : Array[base_codec::Json] = []
+  // (the projects kept read once, where there is a preset to show)
+  let projects : Map[String, Option[String]] = if own.length() > 0 { self.choose_preset_projects(scope_ws) } else { Map::new() }
   for i in 0..<own.length() {
     let (p, at, station_name) = own[i]
     let pid = match present::cj_text(p, "id") {
@@ -691,9 +693,9 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
       ("stationName", base_codec::json_str(station_name)),
     ]
     present::preset_meta(fields, p, station_names, lang)
-    match self.choose_preset_project(scope_ws, pid) {
-      Some(project) => fields.push(("project", base_codec::json_str(project)))
-      None => ()
+    match projects.get(pid) {
+      Some(Some(project)) => fields.push(("project", base_codec::json_str(project)))
+      _ => ()
     }
     if used {
       fields.push(("used", base_codec::json_bool(true)))
