@@ -8,6 +8,7 @@ import "present"
 import "sql"
 import "sqlite_shell"
 import "store"
+import "shell"
 
 let TCC_WS : String = "ws-tcc"
 let TCC_ST : String = "s:tcc"
@@ -109,8 +110,8 @@ test "chat things cold: 2,000 entries read only the 13 that may say something, n
     let q = s.ran[i]
     tcc_must(!q.contains("FROM letter"), "a statement of the letters' log: " + q)
     tcc_must(!q.contains("min(n), max(n), count(*) FROM entry"), q)
-    if q.contains("SELECT n, json FROM entry") && q.contains("BETWEEN") { tcc_must(q.contains("INDEXED BY entry_things"), q) }
-    if q.contains("SELECT n, json FROM entry") {
+    if (q.contains("SELECT n, json FROM entry") || q.contains("SELECT e.n, e.json FROM entry_thing")) && q.contains("BETWEEN") { tcc_must(q.contains("FROM entry_thing AS t"), q) }
+    if (q.contains("SELECT n, json FROM entry") || q.contains("SELECT e.n, e.json FROM entry_thing")) {
       entry_json_reads += 1
     }
   }
@@ -242,7 +243,7 @@ fn tcc_turns(core : ClientCore, s : sqlite_shell::SqliteShell, size : Int, expec
     tcc_must(!q.contains("FROM letter") && !q.contains("min(n), max(n), count(*) FROM entry"), q)
     if q.contains("SELECT n FROM entry") && q.contains("n <= ? ORDER BY n DESC LIMIT") { windows += 1 }
     if q.contains("FROM entry") && q.contains("json") && q.contains("BETWEEN") {
-      tcc_must(q.contains("INDEXED BY entry_things"), q)
+      tcc_must(q.contains("FROM entry_thing AS t"), q)
       pass = q
     }
   }
@@ -251,7 +252,7 @@ fn tcc_turns(core : ClientCore, s : sqlite_shell::SqliteShell, size : Int, expec
     sql::SqlResult::Ok(rows) => sql::col_text(rows[0], 3)
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  tcc_must(plan.contains("USING INDEX entry_things"), plan)
+  tcc_must(plan.contains("SEARCH t USING PRIMARY KEY"), plan)
   let message = "things size=" + size.to_string() + " windows=" + windows.to_string() + " peak=" + peak.to_string()
   cw_say(message)
   tcc_must(windows == expected && peak > 0L && peak <= 4500L, message)
@@ -308,23 +309,23 @@ test "chat things cold: nonempty upgrade is read-only until maintenance, future 
   let first = open()
   mt_run(first, "INSERT INTO thread (station,id,listed,last,read,unread,json) VALUES ('s',7,1,1,0,1,'{}')")
   mt_run(first, "INSERT INTO entry (station,thread,n,json) VALUES ('s',7,1,'{\"text\":\"https://example.com\"}')")
-  mt_run(first, "DROP INDEX entry_things")
+  mt_run(first, "DROP TABLE entry_thing")
   mt_run(first, "DROP INDEX thread_unread")
   first.close()
   let old = open()
-  tcc_must(old.write_generation() == 0L && !mt_has_index(old, "entry_things"), "no writes on upgrade")
+  tcc_must(store::maint_entry_thing_pending(old) && !mt_has_index(old, "entry_things"), "fill deferred")
   tcc_must(store::maint_log_indexes_left(old)[0] == "thread_unread", "lightest index first")
   let check = fn(db : sql::Sql, indexed : Bool) -> Unit {
     match store::entry_things_rows(db, "s", 7, 1) {
       sql::SqlResult::Ok(rows) => tcc_must(rows.length() == 1, "matching link")
       sql::SqlResult::Err(e) => panic(e.message)
     }
-    tcc_must(s.ran[s.ran.length() - 1].contains("INDEXED BY entry_things") == indexed, "uses committed index only")
+    tcc_must(s.ran[s.ran.length() - 1].contains("FROM entry_thing AS t") == indexed, "uses committed index only")
   }
   check(old, false)
-  let _ = store::maint_log_index(old, None, "entry_things")
+  let _ = store::maint_entry_things(old, None, 8)
   check(old, true)
-  mt_run(old, "DROP INDEX entry_things")
+  mt_run(old, "DROP TRIGGER entry_thing_put")
   mt_run(old, "PRAGMA user_version = 99")
   old.close()
   let newer = open()
@@ -332,4 +333,142 @@ test "chat things cold: nonempty upgrade is read-only until maintenance, future 
   check(newer, false)
   newer.close()
   s.dispose()
+}
+
+test "entry things migration checkpoints, replacement triggers and sparse legacy copying" {
+  for indexed in [false, true] {
+    let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let open = fn() -> sql::Sql {
+      match store::open_account_db(s.sh, "old") {
+        sql::SqlResult::Ok(h) => h.db
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    let db = open()
+    for name in ["entry_thing_put", "entry_thing_set", "entry_thing_drop"] { mt_run(db, "DROP TRIGGER " + name) }
+    mt_run(db, "DROP TABLE entry_thing")
+    mt_run(db, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM r WHERE n<20000) INSERT INTO entry SELECT 's',1,n,json_object('text',CASE WHEN n%1000=0 THEN 'https://a' ELSE 'p' END) FROM r")
+    if indexed { mt_run(db, store::ENTRY_THINGS) }
+    db.close()
+    let old = open()
+    let key = "SELECT value FROM meta WHERE key='entry_thing_fill'"
+    let checkpoint = fn(d : sql::Sql) -> String {
+      match d.all(key) {
+        sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
+        _ => ""
+      }
+    }
+    let size = if indexed { 8 } else { 256 }
+    s.fail_commits = 1
+    let _ = store::maint_entry_things(old, None, size)
+    tcc_must(checkpoint(old) == "1", "rolled back")
+    let first_start = clock_monotonic_us()
+    let _ = store::maint_entry_things(old, None, size)
+    let first_us = clock_monotonic_us() - first_start
+    let cursor = checkpoint(old)
+    tcc_must(cursor.starts_with("["), "first page saved")
+    old.close()
+    let next = open()
+    tcc_must(checkpoint(next) == cursor, "reopened at same cursor")
+    mt_run(next, "PRAGMA recursive_triggers=OFF")
+    for start in [8, 19000] {
+      let ns = start.to_string()
+      mt_run(next, "DELETE FROM entry WHERE station='s' AND thread=1 AND n BETWEEN " + ns + " AND " + (start+4).to_string())
+      for i in start..=(start+4) {
+        mt_run(next, "INSERT INTO entry VALUES ('s',1," + i.to_string() + ",json_object('text','https://a'))")
+      }
+      mt_run(next, "UPDATE entry SET json='{}' WHERE station='s' AND thread=1 AND n=" + ns)
+      mt_run(next, "UPDATE entry SET json=json_object('kind','edit') WHERE station='s' AND thread=1 AND n=" + ns)
+      mt_run(next, "DELETE FROM entry WHERE station='s' AND thread=1 AND n=" + (start+1).to_string())
+      mt_run(next, "INSERT OR REPLACE INTO entry VALUES ('s',1," + (start+2).to_string() + ",'{}')")
+    }
+    let _ = cw_meter(s, "")
+    let begin = clock_monotonic_us()
+    let mut final_us = 0L
+    for _ in 0..<100 {
+      let tick = clock_monotonic_us()
+      match store::maint_entry_things(next, None, size) {
+        store::MaintStepped::More(false) => { final_us = clock_monotonic_us() - tick; break }
+        store::MaintStepped::More(true) => ()
+        _ => panic("fill failed")
+      }
+    }
+    let remaining_us = clock_monotonic_us() - begin
+    let drop = cw_meter(s, "DROP INDEX IF EXISTS entry_things")
+    cw_say("entry.things migration 20000 indexed=" + indexed.to_string() + " committed_us=" + (first_us+remaining_us).to_string() + " remaining_us=" + remaining_us.to_string() + " final_including_drop_us=" + final_us.to_string() + " drop_calls=" + drop.2.to_string() + " drop_us=" + drop.3.to_string())
+    tcc_must(checkpoint(next) == "" && !mt_has_index(next, "entry_things"), "marker and old index removed")
+    mt_run(next, "INSERT OR REPLACE INTO entry VALUES ('s',2,9,'{}'),('s',2,10,json_object('kind','edit'))")
+    mt_run(next, "UPDATE OR REPLACE entry SET n=10 WHERE station='s' AND thread=2 AND n=9")
+    let keys = match next.all("SELECT station,thread,n FROM entry_thing ORDER BY station,thread,n") { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    let oracle = match next.all("SELECT station,thread,n FROM entry WHERE json_extract(json,'$.kind')='edit' OR instr(json_extract(json,'$.text'),'://')>0 ORDER BY station,thread,n") { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    tcc_must(keys.length() == oracle.length(), "candidate count after REPLACE")
+    for i in 0..<keys.length() {
+      tcc_must(base_codec::json_stringify(base_codec::json_arr(keys[i])) == base_codec::json_stringify(base_codec::json_arr(oracle[i])), "candidate key after REPLACE")
+    }
+    mt_run(next, "DELETE FROM entry WHERE station='s' AND thread=2 AND n=10")
+    let expected = match next.all("SELECT n,json FROM entry WHERE station='s' AND thread=1 AND (json_extract(json,'$.kind')='edit' OR instr(json_extract(json,'$.text'),'://')>0) ORDER BY n") {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    match store::entry_things_rows(next, "s", 1, 20000) {
+      sql::SqlResult::Ok(rows) => {
+        tcc_must(rows.length() == expected.length(), "exactly matching rows")
+        for i in 0..<rows.length() {
+          tcc_must(rows[i].0 == sql::col_int(expected[i], 0) && rows[i].1 == sql::col_text(expected[i], 1), "row " + i.to_string())
+        }
+      }
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    if indexed {
+      mt_run(next, store::ENTRY_THINGS)
+      next.close()
+      let again = open()
+      tcc_must(mt_has_index(again, "entry_things") && checkpoint(again) == "" && store::maint_entry_thing_pending(again), "legacy index cleanup deferred")
+      let start = s.ran.length()
+      let _ = store::maint_entry_things(again, None, 8)
+      for i in start..<s.ran.length() { tcc_must(!s.ran[i].contains("FROM entry "), "cleanup without backfill") }
+      tcc_must(!mt_has_index(again, "entry_things"), "legacy index dropped")
+      mt_run(again, store::ENTRY_THINGS)
+      mt_run(again, "DROP TRIGGER entry_thing_put")
+      mt_run(again, "PRAGMA user_version=99")
+      again.close()
+    } else { next.close() }
+    if indexed {
+      let ro = open()
+      let rows = match store::entry_things_rows(ro, "s", 1, 20000) {
+        sql::SqlResult::Ok(rows) => rows
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      tcc_must(ro.is_read_only() && ro.write_generation() == 0L && rows.length() == expected.length(), "legacy read-only fallback")
+      tcc_must(s.ran[s.ran.length()-1].contains(" INDEXED BY entry_things"), "legacy partial index in use")
+      ro.close()
+    }
+    s.dispose()
+  }
+}
+
+test "entry thing DDL failure rolls back only the installation and leaves usable history" {
+  for why in ["SQLITE_BUSY", "SQLITE_FULL"] {
+    let failed = [false]
+    let (core, sh) = hrb_open_with_hook(effect::Runtime::new(), fn(_op : String, stmt : String) -> Option[shell::AskResult] {
+      if stmt.starts_with("CREATE TRIGGER entry_thing_put") {
+        failed[0] = true
+        return Some(shell::AskResult::Err(shell::ShellError::{ message: why }))
+      }
+      None
+    })
+    tcc_must(failed[0] && !store::maint_entry_thing_pending(core.db), "open without maintenance")
+    mt_run(core.db, "INSERT INTO entry VALUES ('s',2,9,json_object('kind','edit'))")
+    match store::entry_things_rows(core.db, "s", 2, 9) {
+      sql::SqlResult::Ok(rows) => tcc_must(rows.length() == 1, "fallback answers")
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    core.stop()
+    let recovered = match store::open_account_db(sh.sh, "hrb") { sql::SqlResult::Ok(h) => h.db; sql::SqlResult::Err(e) => panic(e.message) }
+    tcc_must(store::maint_entry_thing_pending(recovered), "next open can install")
+    let _ = store::maint_entry_things(recovered, None, 8)
+    tcc_must(!store::maint_entry_thing_pending(recovered), "recovered")
+    recovered.close()
+    sh.dispose()
+  }
 }
