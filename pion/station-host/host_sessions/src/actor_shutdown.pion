@@ -27,7 +27,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
 }
 
 // What waits on the sessions actor as it stops, answered so: refused.
-fn refuse_stopping(req : Request) -> Unit {
+fn refuse_stopping(req : Request, data : String = "") -> Unit {
   match req {
     Lease(_,_,_,ch) => { let _ = ch.send(false) }
     Hold(_,ch) => { let _ = ch.send(false) }
@@ -49,7 +49,8 @@ fn refuse_stopping(req : Request) -> Unit {
     StateWriteDone(_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
     ChatCreateFiled(f) => { if f.owned { discard_chat_create_stage(f.data, f.child_id) }; answer(f.rid, Err("station stopping"), f.done) }
-    PostFiled(pf) => { let_copies_go(pf.staged_json); answer(pf.rid, Err("station stopping"), pf.done) }
+    MessagePrepared(id, _) => finish_message_prep(id, Err("station stopping"))
+    PostFiled(pf) => { let_copies_go(pf.staged_json, data=data); answer(pf.rid, Err("station stopping"), pf.done) }
     _ => ()
   }
 }
@@ -58,6 +59,6 @@ fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
   match req {
     Release(k) => owner.rooms.end(k)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
-    _ => refuse_stopping(req)
+    _ => refuse_stopping(req, data=owner.data)
   }
 }

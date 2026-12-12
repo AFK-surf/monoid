@@ -39,7 +39,7 @@ import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeReg
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
 import { roomOfSoon } from "./footprint.ts";
-import { isExternalWorkspace, isStationUploadName, sessionUploadsDir } from "./uploads-dir.ts";
+import { isExternalWorkspace, isStationUploadName, sessionUploadSearchDirs, sessionUploadsDir } from "./uploads-dir.ts";
 import { dir as thumbsDir, idOf as thumbIdOf } from "../drive/thumbs.ts";
 import { hash as remoteHash } from "../jobs/remote.ts";
 import { noProfileHereCode, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
@@ -1671,6 +1671,20 @@ export async function deleteSession(hub: Hub, key: string) {
       await rm(dir, { recursive: true, force: true }).catch((error) => log.warn("hub", "exclusive transcript directory not removed", { session: key, path: dir, error: (error as Error).message }));
     }
   }
+  // An agent can record the real upload path and a member the named one. Resolve only the
+  // session's upload directories, before the workspace or managed uploads disappear.
+  const posterAliases = new Map<string, string>();
+  if (realData !== null && removedAttachments.length > 0 && row.workspace !== "") {
+    const workspaceUploads = clean(join(row.workspace, "uploads"));
+    for (const named of sessionUploadSearchDirs(dataDir, key, row.workspace)) {
+      if (!(await lstat(named).catch(() => null))?.isDirectory()) continue;
+      const actual = await realpath(named).catch(() => null);
+      if (actual === null || actual === named) continue;
+      if (named !== workspaceUploads && !samePath(actual, join(realData, "session-uploads", basename(named)))) continue;
+      posterAliases.set(named, actual);
+      posterAliases.set(actual, named);
+    }
+  }
   // Sessions made by the station keep their workspace in a directory of their own under `<data>/sessions`.
   // Never remove directories outside `<data>/sessions` (e.g. a user's own repository).
   const room = await roomOfSoon(dataDir, row.workspace);
@@ -1710,7 +1724,7 @@ export async function deleteSession(hub: Hub, key: string) {
       }
       await cleanLegacyExternalUploads(hub, dataDir, key, row.workspace, removedAttachments);
     }
-    await cleanAttachmentDerivativeCaches(realData, removedAttachments);
+    await cleanAttachmentDerivativeCaches(realData, removedAttachments, posterAliases);
   }
   log.info("hub", "session deleted", { session: key });
 }
@@ -1795,7 +1809,7 @@ async function cleanLegacyExternalUploads(hub: Hub, dataDir: string, key: string
 
 /// Removes derived thumbnail (`<data>/thumbs/`) and remote-served (`<data>/remote/served/`) cache entries
 /// for deleted attachment paths.
-async function cleanAttachmentDerivativeCaches(realData: string, attachmentPaths: readonly string[]): Promise<void> {
+async function cleanAttachmentDerivativeCaches(realData: string, attachmentPaths: readonly string[], posterAliases: ReadonlyMap<string, string>): Promise<void> {
   if (attachmentPaths.length === 0) return;
   const thumbsRoot = await realpath(thumbsDir(realData)).catch(() => null);
   const servedRoot = await realpath(join(realData, "remote", "served")).catch(() => null);
@@ -1805,6 +1819,13 @@ async function cleanAttachmentDerivativeCaches(realData: string, attachmentPaths
     for (const p of variants) {
       if (thumbsRoot !== null && within(thumbsRoot, realData)) {
         const id = thumbIdOf(p);
+        // Pion uses 16 hex digits and Node uses 32. Only posters have keys under both paths.
+        const alias = posterAliases.get(dirname(p));
+        for (const hash of alias === undefined ? [id] : [id, thumbIdOf(join(alias, basename(p)))]) {
+          for (const length of [16, 32]) {
+            await rm(join(thumbsRoot, `${hash.slice(0, length)}.poster.jpg`), { force: true }).catch(() => undefined);
+          }
+        }
         for (const ext of thumbExts) {
           await rm(join(thumbsRoot, `${id}${ext}`), { force: true }).catch(() => undefined);
         }

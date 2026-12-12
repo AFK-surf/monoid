@@ -644,9 +644,9 @@ pub fn source() -> sfbase::Source {
       image(station, id, "station.file", codec::Json::Object(params), "mem:chat-file/\{ui::stable_hash(id)}/\{utf16::len(id)}/\{name}", going=true)
     },
     poster: fn(station, key, name) {
-      let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name))])
-      let id = sfbase::poster_image_id(station, key, name)
-      image(station, id, "station.poster", codec::Json::Object(params), "mem:chat-poster/\{ui::stable_hash(id)}/\{utf16::len(id)}/\{name}")
+      images.poster(station, key, name, fn(params, done) {
+        core::call_bytes("station.poster", params=params, on_done=done)
+      })
     },
     draft_picture: fn(key, id) {
       let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String(key)), ("id", codec::Json::String(id))])

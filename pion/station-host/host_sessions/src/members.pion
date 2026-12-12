@@ -215,9 +215,9 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     let author = if ask.viewer.email != "" { ask.viewer.email } else { ask.viewer.sub }
     let ws = ask.viewer.workspace
     let events = remoting.events
-    let finish_post = fn() -> Unit {
+    let finish_post = fn(previews : String) -> Unit {
       record_owner_active(owner, author, clock_now_ms(w), ws=ws)
-      let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author)
+      let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author, previews=previews)
       drain_archived(w, db, owner, remoting, passwords, connects, devices=devices)
       ask.answer(r.status, "application/json", r.body)
       if r.status == 200 {
@@ -227,32 +227,26 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
         }
       }
     }
+    let prepare = fn() -> Bool {
+      if host_runtime::cancelled(ask.cancel) || host_runtime::cancelled(owner.stop) {
+        ask.answer(503, "application/json", said_body("cancelled"))
+        return true
+      }
+      submit_message_prep(owner, pool, db, thread_id, ask.body, ask.cancel, fn(result : Result[String, String]) -> Unit {
+        match result { Ok(files) => finish_post(files); Err(e) => ask.answer(503, "application/json", said_body(e)) }
+      })
+    }
     let missing = find_archived_message_attachments(db, owner.data, thread_id, ask.body)
     if missing.length() > 0 {
       restore_archived_attachments_async(w, s, owner, missing, 0, fn(res : Result[Unit, String]) -> Unit {
         match res {
-          Ok(_) => match message_needs_card_posts_prep(db, thread_id, ask.body) {
-            Some(tid) => if !submit_card_posts_prep(owner, pool, tid, ask.cancel, fn(pr : Result[Unit, String]) -> Unit {
-              match pr { Ok(_) => finish_post(); Err(e) => ask.answer(503, "application/json", said_body(e)) }
-            }) { ask.answer(503, "application/json", said_body("the station is busy; try again shortly")) }
-            None => finish_post()
-          }
+          Ok(_) => if !prepare() { finish_post("") }
           Err(e) => ask.answer(503, "application/json", said_body(e))
         }
       })
       return None
     }
-    match message_needs_card_posts_prep(db, thread_id, ask.body) {
-      Some(tid) => {
-        if submit_card_posts_prep(owner, pool, tid, ask.cancel, fn(pr : Result[Unit, String]) -> Unit {
-          match pr { Ok(_) => finish_post(); Err(e) => ask.answer(503, "application/json", said_body(e)) }
-        }) {
-          return None
-        }
-        return Some(said(503, "the station is busy; try again shortly"))
-      }
-      None => ()
-    }
+    if prepare() { return None }
   }
   if ask.method == "DELETE" && parts.length() == 3 && parts[1] == "sessions" {
     let key = http::url_decode(parts[2].replace("+","%2B"))
@@ -386,8 +380,9 @@ fn post_member_message_with_cc(
   ask : host_mesh::MemberAsk,
   thread : String,
   author : String,
+  previews : String = "",
 ) -> host_http::Reply {
-  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner), lang=ask_lang(ask), viewer_ws=ask.viewer.workspace, receipt=ask.send_receipt())
+  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner), lang=ask_lang(ask), viewer_ws=ask.viewer.workspace, receipt=ask.send_receipt(), previews=previews)
   if resp.status == 200 {
     match sql_db::parse_int64_strict(thread) {
       Some(tid) if tid > 0L => {

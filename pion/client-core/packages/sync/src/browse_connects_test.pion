@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "effect"
+import "sqlite_shell"
 import "views"
 import "store"
 
@@ -221,11 +222,12 @@ test "4H-16a client reports: the screen's present jank, true GPU, late vsyncs an
 test "4H-16a station.poster: of its station once, kept and answered of the device after; none where it has none; a refusal said; another account's answer dropped" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
-  let core = bc_core(rt, st1)
+  let sqlite = sqlite_shell::SqliteShell::new(rt)
+  let core = pst_real_core(rt, sqlite, st1)
   let p = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s 1\",\"name\":\"clip.mp4\"}"
   ch_must(ch_call(core, 1, "station.poster", p).is_none(), "answered later")
   let _ = rt.run_ready()
-  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, "JPEG")
+  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, "broken")
   let _ = rt.run_ready()
   let got = ch_later(core, 1)
   ch_must(bc_s(got).contains("\"type\":\"image/jpeg\""), "its poster: " + bc_s(got))
@@ -233,6 +235,41 @@ test "4H-16a station.poster: of its station once, kept and answered of the devic
   let asked = st1.asked.length()
   let kept = ch_ok(core, 2, "station.poster", p)
   ch_must(bc_s(kept).contains("\"held\":true") && st1.asked.length() == asked, "kept: " + bc_s(kept))
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster") == Some(("image/jpeg", file_base64("broken".to_bytes()))), "bad bytes kept")
+  let refresh = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s 1\",\"name\":\"clip.mp4\",\"refresh\":true}"
+  ch_must(ch_call(core, 7, "station.poster", refresh).is_none(), "refresh goes to the station")
+  let _ = rt.run_ready()
+  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, "JPEG")
+  let _ = rt.run_ready()
+  let mut fresh = ""
+  for frame in core.drain_pending_wire_events() {
+    if frame.0.contains("\"id\":7") {
+      fresh = match frame.1 { Some(bytes) => bytes_to_str(bytes); None => "" }
+    }
+  }
+  ch_must(fresh == "JPEG", "refreshed bytes: " + fresh)
+  let again = core.handle_wire("{\"id\":8,\"call\":\"station.poster\",\"params\":" + p + "}")
+  match again {
+    Some((frame, Some(bytes))) => ch_must(frame.contains("\"held\":true") && bytes_to_str(bytes) == "JPEG", "replacement kept: " + frame)
+    _ => panic("replacement not held")
+  }
+  ch_must(st1.count("GET", "/sessions/s%201/poster?name=clip.mp4") == 2, "only one refresh")
+  core.keep_file(ch_st("st1"), "s 1", "clip.mp4", "thumb", "image/jpeg", "dGh1bWI=")
+  ch_must(ch_call(core, 9, "station.poster", refresh).is_none(), "retry goes to the station")
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster").is_none(), "discarded before the reply")
+  let _ = rt.run_ready()
+  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 404, "{}")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 9)).contains("\"ok\":null"), "no poster")
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "thumb") == Some(("image/jpeg", "dGh1bWI=")), "same name's thumbnail kept")
+  ch_must(ch_call(core, 10, "station.poster", p).is_none(), "ordinary read asks again after a failed retry")
+  let _ = rt.run_ready()
+  st1.answer("GET", "/sessions/s%201/poster?name=clip.mp4", 200, "recovered")
+  let _ = rt.run_ready()
+  let _ = ch_later(core, 10)
+  ch_must(bc_s(ch_ok(core, 11, "station.poster", p)).contains("\"held\":true"), "recovered locally")
+  ch_must(core.kept_file(ch_st("st1"), "s 1", "clip.mp4", "poster") == Some(("image/jpeg", file_base64("recovered".to_bytes()))), "new bytes kept")
+  ch_must(st1.count("GET", "/sessions/s%201/poster?name=clip.mp4") == 4, "only one ordinary fetch after 404")
   // none: null; refused: said
   let q = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"other.mp4\"}"
   let _ = ch_call(core, 3, "station.poster", q)
@@ -255,6 +292,7 @@ test "4H-16a station.poster: of its station once, kept and answered of the devic
   ch_must(core.kept_file(ch_st("st1"), "s1", "other.mp4", "poster").is_none(), "nothing of it kept under the next account")
   let (code, _) = ch_refused(core, 6, "station.poster", "{\"station\":\"" + ch_st("st1") + "\"}")
   ch_must(code == "invalid_params", "its key said: " + code)
+  sqlite.dispose()
 }
 
 test "4H-16a composer.picture: none of a file not in the draft, pasted, or not kept here" {

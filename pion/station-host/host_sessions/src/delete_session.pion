@@ -549,12 +549,14 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
   if let Some(db) = db_opt {
     // Clean external session managed uploads dir, 4-gate legacy `<repo>/uploads/` files, and derivative caches.
     let removed_atts = decode_string_list(self.removed_attachments_json)
+    // Collect upload aliases before the managed directory or workspace disappears.
+    let dirs = if self.ws == "" || removed_atts.length() == 0 { [] } else { session_upload_search_dirs(self.data, self.key, self.ws) }
+    clean_attachment_derivative_caches(real_data, removed_atts, dirs)
     if is_external_workspace(self.data, self.ws) {
       let managed_dir = session_uploads_dir(self.data, self.key, self.ws)
       remove_if_inside_data(None, managed_dir, real_data, true)
       clean_legacy_external_uploads(db, self.data, self.key, self.ws, removed_atts)
     }
-    clean_attachment_derivative_caches(real_data, removed_atts)
     db.close()
   }
   if !room_ok { return Ok("shared_kept") }
@@ -1025,7 +1027,7 @@ fn clean_legacy_external_uploads(db : sql_db::Db, data : String, key : String, w
   }
 }
 
-fn clean_attachment_derivative_caches(real_data : String, attachment_paths : Array[String]) -> Unit {
+fn clean_attachment_derivative_caches(real_data : String, attachment_paths : Array[String], dirs : Array[(String, String)]) -> Unit {
   if attachment_paths.length() == 0 { return }
   let thumbs_root = station_sys::realpath(real_data + "/thumbs")
   let served_root = station_sys::realpath(real_data + "/remote/served")
@@ -1034,6 +1036,16 @@ fn clean_attachment_derivative_caches(real_data : String, attachment_paths : Arr
     match thumbs_root {
       Some(tr) if del_within(tr, real_data) => {
         let id = crypto::sha256_hex(p.to_bytes()).slice(0, 32)
+        // Expand only the session's verified directory pairs, never arbitrary paths in an entry.
+        for pair in dirs {
+          let (named, actual) = pair
+          if !inside_dir(p, named) && !inside_dir(p, actual) { continue }
+          if let Some(rel) = rel_in(p, named, actual) {
+            discard_posters(named + "/" + rel, tr)
+            if actual != named { discard_posters(actual + "/" + rel, tr) }
+          }
+          break
+        }
         for ext in thumb_exts {
           let _ = station_sys::unlink(tr + "/" + id + ext)
         }
