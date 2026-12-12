@@ -34,6 +34,8 @@ pub struct ChatTally {
   /// The chats changed, by `(station, id)`, each once.
   pub keys : Array[(String, String)]
   seen_keys : Map[String, Bool]
+  // Kept only while the keys are exactly those of one committed batch.
+  mut row_ids : Option[Map[String, Bool]]
   /// Which chats changed is not known: the list read whole.
   pub mut all_dirty : Bool
 }
@@ -54,6 +56,7 @@ pub fn ChatTally::new() -> ChatTally {
     rows_meta: false,
     keys: [],
     seen_keys: Map::new(),
+    row_ids: None,
     all_dirty: false,
   }
 }
@@ -64,6 +67,7 @@ pub fn ChatTally::key(self : ChatTally, st : String, id : String) -> Unit {
   if self.seen_keys.get(k).is_none() {
     self.seen_keys.set(k, true)
     self.keys.push((st, id))
+    self.row_ids = None
   }
 }
 
@@ -133,9 +137,11 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
           t.threads.set(chat_thread_key(sc.canon_st, th), true)
           t.threads.set(chat_thread_key(st, th), true)
         }
+        let first = t.keys.length() == 0
         for k in 0..<ids.length() {
           t.key(st, ids[k])
         }
+        if first { t.row_ids = sc.row_ids }
       }
       true
     }
@@ -244,7 +250,7 @@ pub fn ClientCore::chat_tally_refresh(
     }
   }
   if t.rows_meta && !pending_made {
-    out.push(ChatRefresh::Made(self.refresh_chat_row_topics_for(t.all_dirty || t.keys.length() == 0, t.keys)))
+    out.push(ChatRefresh::Made(self.refresh_indexed_chat_rows(t.all_dirty || t.keys.length() == 0, t.keys, t.row_ids)))
   }
   if t.commit {
     let covered = [

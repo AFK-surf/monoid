@@ -1830,7 +1830,7 @@ export function more(now: number): [Topic, unknown][] {
   for (const [st, at] of UP.entries()) out.push([{ topic: "presets", station: at }, presetsOf(now, st)]);
   out.push([{ topic: "workspaces" }, [{ account: { sub: "s1", email: PEOPLE[0].email }, workspaces: ACCOUNT_WORKSPACES, invitations: [], relay_url: RELAYS[0], loaded: true }]]);
   out.push([{ topic: "workspace", workspace: OTHER_WORKSPACE.id }, { id: OTHER_WORKSPACE.id, name: OTHER_WORKSPACE.name, role: "owner", stations: OTHER_STATIONS.map((s) => ({ ...s, last_seen: Math.trunc(now / 1000) - 9 })), members: [{ sub: "s1", email: PEOPLE[0].email, name: PEOPLE[0].name, role: "owner" }] }]);
-  out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread }, { entries: chatPage(now).entries, letters: lettersOf(now), whole: true, thread: { ...threadOf(now, 0, 0), lettersLast: LETTERS_COUNT } }]);
+  out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread, legacy: true }, { entries: chatPage(now).entries, letters: lettersOf(now), whole: true, thread: { ...threadOf(now, 0, 0), lettersLast: LETTERS_COUNT } }]);
   // (what its things are read of: its entries alone, `letters`' `things`)
   out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread, things: true }, thingsHeld(now)]);
   out.push([{ topic: "net", station: CHAT.station }, netOf(now)]);

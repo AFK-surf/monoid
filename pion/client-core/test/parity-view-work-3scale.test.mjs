@@ -126,9 +126,18 @@ test("chat page reads follow one committed chat across a burst", async () => {
     }
     const payload = (id) => frames.filter((f) => f.id === id).map(({ value, delta }) => ({ value, delta }));
     assert.deepEqual(payload(103), payload(104));
-    assert.equal(own["person/100"], 150);
-    for (const id of [101, 102, 103, 104]) assert.ok((own["entry/" + id] ?? 0) <= last);
-    assert.ok(own.history <= last * 4 + 150);
+    // One new person, one legacy-letter candidate read and one media read.
+    // Both image subscriptions use the same order, with no additional rows.
+    assert.equal(own["person/100"], 1);
+    assert.equal(own["entry/101"], 1);
+    assert.equal(own["entry/102"], 1);
+    assert.equal(own.history, 3);
+    assert.equal(own.candidates, 1);
+    assert.equal(own.thingsMerged, 1);
+    assert.equal(own.thingsVisited, 1);
+    assert.equal(own.imageNear, 2);
+    assert.equal(own.imageVisits, 1);
+    for (const id of [103, 104]) assert.equal(own["entry/" + id], undefined);
     for (const offset of [2, 1]) {
       frames.length = 0;
       const n = last + offset;
