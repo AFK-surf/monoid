@@ -178,8 +178,13 @@ fn runtime_chat_opening(sess : RuntimeSession, topic : protocol::Topic, began : 
   }
   // (the largest single tree counted anew from here: read as it ends)
   let _ = sess.core.md_tree_max_from()
+  let holders = protocol::SubOrder::new()
+  let header = span.traceparent_at_send
   Some(ChatOpeningTrace::{
-    holders: protocol::SubOrder::new(),
+    holders,
+    read_parent: sess.core.chat_open_read_parent(topic, fn() {
+      if holders.length() > 0 { header() } else { None }
+    }),
     span,
     generation,
     computes: 0L,
@@ -201,6 +206,7 @@ fn take_runtime_chat_opening(sess : RuntimeSession, sub : RuntimeSub) -> Option[
   let opening = sub.opening
   match opening {
     Some(t) => {
+      match t.read_parent { Some(p) => p.retire(); None => () }
       // Detach the holders of this exact span before emitting.
       while t.holders.take_first() is Some(id) {
         if sess.runtime_subs.get(id) is Some(other) && other.opening is Some(candidate) && physical_equal(candidate, t) {
@@ -242,7 +248,7 @@ fn runtime_subscribe(
   let mark = turn_mark(sess)
   let opening = runtime_chat_opening(sess, topic, began)
   sess.core.note_fresh_chat_subscribe(topic)
-  match evaluate_runtime_topic(sess, id, topic, shown=true) {
+  match evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {
         protocol::CoreEvent::Value(_, v, _) => Some(v)

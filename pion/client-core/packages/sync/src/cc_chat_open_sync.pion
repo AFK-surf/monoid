@@ -402,6 +402,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   online : Bool,
   weighted : Bool,
   for_sub : Bool,
+  read_parent : Option[ChatOpenReadParent] = None,
 ) -> Option[protocol::CoreEvent] {
   if !for_sub || !self.has_live_chat_sync(st) {
     return None
@@ -525,11 +526,12 @@ pub fn ClientCore::prepare_chat_open_sync(
       let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
       let held_in_win = self.entry_window_numbers(st, th, from, to, false)
       let missing_in_win = held_in_win.length() < (to - from + 1)
+      let held_up_to_n = self.entry_window_numbers(st, th, from, n, false)
       if missing_in_win && online {
         slot.pending_range = Some((from, to, weighted))
-        self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false)
+        self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false,
+          read_parent=if held_up_to_n.length() == 0 { read_parent } else { None })
       }
-      let held_up_to_n = self.entry_window_numbers(st, th, from, n, false)
       if held_up_to_n.length() == 0 {
         if online || !has_span {
           self.sync_page_waiting_hook(st)
@@ -585,7 +587,7 @@ pub fn ClientCore::prepare_chat_open_sync(
       self.sync_page_waiting_hook(st)
       return Some(protocol::CoreEvent::Waiting(id))
     }
-    self.schedule_chat_open_cold(st, th, summary_rec.is_none())
+    self.schedule_chat_open_cold(st, th, summary_rec.is_none(), read_parent)
     self.sync_page_waiting_hook(st)
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -594,7 +596,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   let latest_from = if latest > CHAT_PAGE { latest - CHAT_PAGE + 1 } else { 1 }
   if span_max < latest_from && online {
     // >= 1 page behind while station is up: jump directly to latest page (`from=151&to=200`), then backfill gaps!
-    self.schedule_chat_open_range(st, th, latest_from, latest, weighted, None, None, true)
+    self.schedule_chat_open_range(st, th, latest_from, latest, weighted, None, None, true, read_parent=read_parent)
     self.sync_page_waiting_hook(st)
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -718,7 +720,7 @@ fn ClientCore::chat_open_cold_stands(
 
 /// Cold-open fetch (`GET /threads/<th>/entries?limit=50` + optional `GET /threads/<th>`, via `POST /batch` unless
 /// `batch_refused` is active, falling back cleanly on `404 no route`, 1:1 with `chat-reconnect.test.ts` `[1]-[4]`).
-fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int, need_summary : Bool) -> Unit {
+fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int, need_summary : Bool, read_parent : Option[ChatOpenReadParent]) -> Unit {
   let slot = self.chat_open_slot_for(st, th)
   if slot.cold_req != 0L || slot.retry_fiber.is_some() {
     return
@@ -771,7 +773,7 @@ fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int,
   }
   if use_batch {
     let paths : Array[String] = if need_summary { [summary_p, entries_p] } else { [entries_p] }
-    self.run_chat_open_batch_k(st, th, ws, acct, gen, my_slot_id, my_req, paths, fn(outcome : ChatOpenBatchResult) -> Unit {
+    self.run_chat_open_batch_k(st, th, ws, acct, gen, my_slot_id, my_req, paths, read_parent, fn(outcome : ChatOpenBatchResult) -> Unit {
       match outcome {
         ChatOpenBatchResult::NoRoute => {
           if !self.chat_open_cold_stands(st, th, ws, acct, gen, my_slot_id, my_req) {
@@ -779,13 +781,13 @@ fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int,
             return
           }
           link.batch_refused = Some(self.rt.now())
-          self.run_chat_open_direct_cold_k(st, th, ws, acct, gen, my_slot_id, my_req, need_summary, finish)
+          self.run_chat_open_direct_cold_k(st, th, ws, acct, gen, my_slot_id, my_req, need_summary, read_parent, finish)
         }
         ChatOpenBatchResult::Done(ok) => finish(ok)
       }
     })
   } else {
-    self.run_chat_open_direct_cold_k(st, th, ws, acct, gen, my_slot_id, my_req, need_summary, finish)
+    self.run_chat_open_direct_cold_k(st, th, ws, acct, gen, my_slot_id, my_req, need_summary, read_parent, finish)
   }
 }
 
@@ -804,9 +806,11 @@ fn ClientCore::run_chat_open_batch_k(
   slot_id : Int64,
   req_gen : Int64,
   paths : Array[String],
+  read_parent : Option[ChatOpenReadParent],
   k : (ChatOpenBatchResult) -> Unit,
 ) -> Unit {
-  let streams = match self.station_streams_of(st) {
+  let stands = fn() -> Bool { self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen) }
+  let streams = match self.station_streams_of(st, read_parent=read_parent, may=stands) {
     Some(s) => s
     None => {
       k(ChatOpenBatchResult::Done(false))
@@ -833,9 +837,6 @@ fn ClientCore::run_chat_open_batch_k(
   let bad : Array[Bool] = [false]
   let ended : Array[Bool] = [false]
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
-  let stands = fn() -> Bool {
-    self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen)
-  }
   let finish_once = fn(outcome : ChatOpenBatchResult) -> Unit {
     if ended[0] {
       return
@@ -1065,6 +1066,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
   slot_id : Int64,
   req_gen : Int64,
   need_summary : Bool,
+  read_parent : Option[ChatOpenReadParent],
   finish : (Bool) -> Unit,
 ) -> Unit {
   // Independent completion tracking for `summary` and `entries` (`P1-1`): `cold_req` stays active until BOTH legs
@@ -1128,7 +1130,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
       summary_done[0] = true
       bad[0] = true
       maybe_settle()
-    }, may=stands, bounded=true, on_request=Some(keep))
+    }, may=stands, bounded=true, on_request=Some(keep), read_parent=read_parent)
     if !sent_sum {
       summary_done[0] = true
       bad[0] = true
@@ -1169,7 +1171,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
     entries_done[0] = true
     entries_ok[0] = false
     maybe_settle()
-  }, may=stands, bounded=true, on_request=Some(keep))
+  }, may=stands, bounded=true, on_request=Some(keep), read_parent=read_parent)
   if !sent_ent {
     entries_done[0] = true
     entries_ok[0] = false
@@ -1189,6 +1191,7 @@ fn ClientCore::schedule_chat_open_range(
   _at : Option[Int],
   _at_offset : Option[Double],
   jump_to_latest : Bool,
+  read_parent : Option[ChatOpenReadParent] = None,
 ) -> Unit {
   let slot = self.chat_open_slot_for(st, th)
   match slot.range_in_flight {
@@ -1318,7 +1321,7 @@ fn ClientCore::schedule_chat_open_range(
       }
       None => ()
     }
-  }, may=fn() -> Bool { mine().is_some() }, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit {
+  }, may=fn() -> Bool { mine().is_some() }, bounded=true, read_parent=read_parent, on_request=Some(fn(h : RequestHandle) -> Unit {
     match mine() {
       Some(cur) if !h.is_over() => cur.range_cancel = Some(fn() -> Unit { h.cancel() })
       _ => h.cancel()

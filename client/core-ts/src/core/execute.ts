@@ -214,6 +214,8 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
         inner.reporting = call.on;
         inner.useCounts.setOn(call.on);
         inner.tracer.setOn(call.on);
+        // (turned off: the sends out are dropped, never said)
+        if (!call.on) inner.sendTrace.close();
         return Effect.succeed({});
       case "clientShown":
         inner.useCounts.shown(call.page);
