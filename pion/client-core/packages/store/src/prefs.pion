@@ -28,7 +28,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "rateOverlay" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
 }
 
@@ -133,23 +133,6 @@ fn is_valid_mesh_dscp(s : String) -> Bool {
     v = v * 10 + (c - 48)
   }
   v >= 1 && v <= 63
-}
-
-fn is_valid_rate_overlay(s : String) -> Bool {
-  let mut comma = -1
-  let bs = s.to_bytes()
-  for i in 0..<bs.length() {
-    if bs[i].to_int() == 44 {
-      if comma >= 0 { return false }
-      comma = i
-    }
-  }
-  if comma <= 0 || comma + 1 >= bs.length() { return false }
-  let size = s.slice(0, comma)
-  let corner = s.slice(comma + 1, bs.length())
-  let size_ok = size == "mini" || size == "compact" || size == "expanded"
-  let corner_ok = corner == "tl" || corner == "tr" || corner == "bl" || corner == "br"
-  size_ok && corner_ok
 }
 
 fn is_valid_share_look(s : String) -> Bool {
@@ -464,6 +447,7 @@ pub fn apply_prefs_patch(
   prefs.remove("decisionsDeferred")
   prefs.remove("railUsage")
   prefs.remove("openLinks")
+  prefs.remove("rateOverlay")
   prefs.remove("pokeModel")
 
   let (patch_m, _) = obj_to_map(patch)
@@ -1003,12 +987,6 @@ pub fn apply_prefs_patch(
   match prefs.get("cpuDial") {
     Some(base_codec::Json::Str("busy")) => ()
     Some(_) => return Err("invalid:cpuDial")
-    None => ()
-  }
-  match prefs.get("rateOverlay") {
-    Some(base_codec::Json::Str(s)) =>
-    if !is_valid_rate_overlay(s) { return Err("invalid:rateOverlay") }
-    Some(_) => return Err("invalid:rateOverlay")
     None => ()
   }
   match prefs.get("shareLook") {

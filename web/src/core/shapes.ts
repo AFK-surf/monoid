@@ -2291,8 +2291,6 @@ export interface PrefsView {
 	 * of it is used; or (none) how much is idle.
 	 */
 	cpuDial?: string;
-	/** Live rate overlay layout on this device (`<mini|compact|expanded>,<tl|tr|bl|br>`); none defaults to `mini,br`. */
-	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
 	/**

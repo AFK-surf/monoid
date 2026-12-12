@@ -47,11 +47,6 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     cmd_quote_told.v = cq
     cmd_quote_feature.set(cq)
   }
-  let ro = settings::feature_from(prefs, "rateOverlay")
-  if ro != rate_overlay_told.v {
-    rate_overlay_told.v = ro
-    rate_overlay_feature.set(ro)
-  }
   // (Comma's look: sf's own signal, the same told twice nothing)
   sf::set_comma_look(settings::feature_from(prefs, "commaLook"))
   let pl = settings::feature_from(prefs, "plugins")
@@ -729,7 +724,6 @@ fn app_frame_reset() -> Unit {
   board_told.v = false
   test_channel_told.v = Option::None
   cmd_quote_told.v = false
-  rate_overlay_told.v = false
   plugins_told.v = false
   attention.told = false
   attention.visible = false

@@ -190,15 +190,9 @@ test "prefs.set: fonts put place by place, a face not known and a value not an o
   ps_must(ps_field(ps_ok(a, "{\"fonts\":null}"), "fonts") == "absent", "null: none kept")
 }
 
-test "prefs.set: rateOverlay validates size,corner pairs and clears on null" {
+test "prefs.set: rateOverlay is retired and stripped from legacy stored prefs" {
   let empty = base_codec::json_obj([])
-  let a = ps_ok(empty, "{\"rateOverlay\":\"compact,tr\"}")
-  ps_must(ps_field(a, "rateOverlay") == "\"compact,tr\"", "valid pair: " + ps_field(a, "rateOverlay"))
-  ps_must(ps_field(ps_ok(a, "{\"rateOverlay\":\"expanded,tl\"}"), "rateOverlay") == "\"expanded,tl\"", "expanded tl")
-  ps_must(ps_field(ps_ok(a, "{\"rateOverlay\":\"mini,bl\"}"), "rateOverlay") == "\"mini,bl\"", "mini bl")
-  ps_must(ps_err(empty, "{\"rateOverlay\":\"large,br\"}") == "invalid:rateOverlay", "bad size")
-  ps_must(ps_err(empty, "{\"rateOverlay\":\"mini,mid\"}") == "invalid:rateOverlay", "bad corner")
-  ps_must(ps_err(empty, "{\"rateOverlay\":\"mini\"}") == "invalid:rateOverlay", "missing corner")
-  ps_must(ps_err(empty, "{\"rateOverlay\":42}") == "invalid:rateOverlay", "wrong type")
-  ps_must(ps_field(ps_ok(a, "{\"rateOverlay\":null}"), "rateOverlay") == "absent", "null clears")
+  ps_must(ps_err(empty, "{\"rateOverlay\":\"compact,tr\"}") == "unknown_field:rateOverlay", "rateOverlay retired")
+  let legacy = ps_parse("{\"rateOverlay\":\"compact,tr\"}")
+  ps_must(ps_field(ps_ok(legacy, "{\"haptics\":\"off\"}"), "rateOverlay") == "absent", "rateOverlay stripped")
 }
