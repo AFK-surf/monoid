@@ -6934,7 +6934,7 @@ pub let file_capsule_words_end : Double = 24.0
 
 // origin: files.mbt:160:1:28:28
 fn card_box() -> ui::Style {
-  style_kept(372, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
+  style_kept(372, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), min_h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), py=.S1_5, gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
 }
 
 // origin: tokens.mbt:2309:5:33:33
