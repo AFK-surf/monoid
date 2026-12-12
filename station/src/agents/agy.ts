@@ -558,6 +558,9 @@ export async function agyNotedEmail(home: string): Promise<string | null> {
 /// for versions before it.
 export const AGY_FILE_TOKENS = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", SSH_CLIENT: "127.0.0.1 0 0" };
 
+// agy 1.5.30 changed the default menu. Keep the Google OAuth and Google Cloud choices the station answers.
+export const AGY_LOGIN_ENV = { ...AGY_FILE_TOKENS, AGY_UNIFIED_LOGIN: "0" };
+
 type KeyringExecResult = { error: (Error & { code?: string | number | null }) | null; stdout: string };
 type KeyringExec = (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<KeyringExecResult>;
 

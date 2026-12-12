@@ -64,7 +64,7 @@ import { devinData } from "../agents/devin.ts";
 import { ULTRA, type UltraHarness, ultraEnv, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
-import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { AGY_LOGIN_ENV, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { Refused } from "../api/request.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -463,7 +463,7 @@ export class LoginManager {
       env.USERPROFILE = stage;
       // Its sign-in kept in a file in that HOME, none of the keychain's (as a remote session's: it then asks the terminal
       // what it is, which `agyAnswer` answers).
-      Object.assign(env, AGY_FILE_TOKENS);
+      Object.assign(env, AGY_LOGIN_ENV);
       delete env.SSH_CONNECTION;
       env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
       pathCommand = this.commands.agy ?? "agy";
