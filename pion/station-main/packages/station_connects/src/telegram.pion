@@ -505,24 +505,41 @@ pub fn tg_markdown_chunks(md : String, limit : Int) -> Array[TgChunk] {
   out
 }
 
-/// What goes out in place of a keyboard's chunk (the last of `chunks`) once Telegram refuses the keyboard: the numbered
-/// words (`numbered`, cut as `chunks` were) from that chunk on, each sent in order, so the options at their end are not
-/// lost and no part is sent twice. Where the earlier chunks differ from the numbered words' (they are cut from one
-/// prefix, so they do not), all of the numbered words, which say every option.
-pub fn tg_fallback_chunks(chunks : Array[TgChunk], numbered : Array[TgChunk]) -> Array[TgChunk] {
-  let keep = if chunks.length() > 0 { chunks.length() - 1 } else { 0 }
-  let mut agree = true
-  for i in 0..<keep {
-    if i >= numbered.length() || numbered[i].md != chunks[i].md || numbered[i].v2 != chunks[i].v2 { agree = false }
+/// An option's numbered line, and whether the card's text prints it beside the keyboard (one with a detail or a label too
+/// long for its button).
+pub struct TgOptionLine {
+  pub line : String
+  pub printed : Bool
+}
+
+/// What goes out in place of a keyboard's chunk (the last of `chunks`) once Telegram refuses the keyboard: that chunk
+/// again with every option numbered at its end. `options` are the card's numbered lines, `printed` those its text already
+/// ends with. Where the chunk ends with all of them they are said again in order, among the rest; where their cut leaves
+/// them partly in earlier chunks, only the others follow it. Only the last chunk is made again, so no earlier part is
+/// ever sent twice, whatever the cut of the words (Node's `fallbackChunks`).
+pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine], limit : Int) -> Array[TgChunk] {
+  let tail = if chunks.length() > 0 { chunks[chunks.length() - 1].md } else { "" }
+  let printed_lines : Array[String] = []
+  for o in options {
+    if o.printed { printed_lines.push(o.line) }
   }
-  let out : Array[TgChunk] = []
-  if agree {
-    for i in keep..<numbered.length() { out.push(numbered[i]) }
+  let printed = station_common::join_strings(printed_lines, "\n")
+  let whole = printed == "" || tail.ends_with(printed)
+  let mut head = tail
+  if whole && printed != "" {
+    head = tg_trim_end_newlines(js_json::utf16_slice(tail, 0, js_json::utf16_len(tail) - js_json::utf16_len(printed)))
   }
-  if out.length() > 0 { return out }
-  let all : Array[TgChunk] = []
-  for c in numbered { all.push(c) }
-  all
+  let lines : Array[String] = []
+  for o in options {
+    if whole || !o.printed { lines.push(o.line) }
+  }
+  tg_markdown_chunks(tg_join([head, station_common::join_strings(lines, "\n")]), limit)
+}
+
+fn tg_trim_end_newlines(text : String) -> String {
+  let mut end = js_json::utf16_len(text)
+  while end > 0 && js_json::utf16_slice(text, end - 1, end) == "\n" { end = end - 1 }
+  js_json::utf16_slice(text, 0, end)
 }
 
 // ---------------------------------------------------------------------------
@@ -1446,12 +1463,12 @@ pub fn tg_format_card(message : String, card : Option[base_codec::Json], reply_h
 }
 
 /// A card's options as numbered lines, for where Telegram refuses its keyboard.
-pub fn tg_numbered(message : String, card : base_codec::Json) -> String {
-  let lines : Array[String] = []
+pub fn tg_numbered_options(card : base_codec::Json) -> Array[TgOptionLine] {
+  let out : Array[TgOptionLine] = []
   for o in tg_options_of(card) {
-    lines.push((o.i + 1).to_string() + ". " + o.label + (if o.detail != "" { " — " + o.detail } else { "" }))
+    out.push(TgOptionLine::{ line: (o.i + 1).to_string() + ". " + o.label + (if o.detail != "" { " — " + o.detail } else { "" }), printed: o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL })
   }
-  tg_join([jscase::trim(message), station_common::join_strings(lines, "\n")])
+  out
 }
 
 // ---------------------------------------------------------------------------

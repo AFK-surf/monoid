@@ -309,7 +309,7 @@ pub fn telegram_post(
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
   if chunks.length() == 0 && files.length() == 0 { return Err("nothing to post") }
   let fallback : Array[station_connects::TgChunk] = match (formatted.keyboard, card) {
-    (Some(_), Some(c)) => station_connects::tg_fallback_chunks(chunks, station_connects::tg_markdown_chunks(station_connects::tg_numbered(message, c), station_connects::TG_MAX_CHUNK))
+    (Some(_), Some(c)) => station_connects::tg_fallback_chunks(chunks, station_connects::tg_numbered_options(c), station_connects::TG_MAX_CHUNK)
     _ => []
   }
   let card_kind = match card { Some(c) => match base_codec::json_get(c, "type") { Some(base_codec::Json::Str(k)) => k; _ => "" }; None => "" }

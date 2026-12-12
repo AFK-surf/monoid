@@ -193,9 +193,9 @@ export function formatCard(message: string, card: Json | null | undefined, lang:
   const join = (...parts: string[]) => parts.filter((p) => p !== "").join("\n\n");
   if (card?.type === "options" && optionsOf(card).length > 0) {
     const options = optionsOf(card).map((o, i) => ({ i, label: String(o?.label ?? ""), detail: typeof o?.detail === "string" ? o.detail.trim() : "", recommended: o?.recommended === true }));
-    const lines = options.filter((o) => o.detail !== "" || Array.from(o.label).length > MAX_LABEL).map((o) => `${o.i + 1}. ${o.label}${o.detail !== "" ? ` — ${o.detail}` : ""}`);
+    const lines = printedLines(card);
     const ordered = [...options.filter((o) => !o.recommended), ...options.filter((o) => o.recommended)];
-    return { text: join(body, lines.join("\n")), keyboard: { inline_keyboard: ordered.map((o) => [{ text: clip(o.label), callback_data: `sf:${o.i}` }]) } };
+    return { text: join(body, lines), keyboard: { inline_keyboard: ordered.map((o) => [{ text: clip(o.label), callback_data: `sf:${o.i}` }]) } };
   }
   if (card?.type === "text") {
     const placeholder = typeof card.placeholder === "string" ? card.placeholder.trim() : "";
@@ -212,9 +212,20 @@ export function formatCard(message: string, card: Json | null | undefined, lang:
   return { text: body, keyboard: null };
 }
 
-/// A card's options as numbered lines, for where Telegram refuses its keyboard.
-const numbered = (message: string, card: Json): string =>
-  [message.trim(), optionsOf(card).map((o, i) => `${i + 1}. ${String(o?.label ?? "")}${typeof o?.detail === "string" && o.detail.trim() !== "" ? ` — ${o.detail.trim()}` : ""}`).join("\n")].filter((p) => p !== "").join("\n\n");
+/// The numbered lines of the options a card's text prints beside its keyboard (the ones with a detail or a label too long
+/// for its button), and of all of them, for where Telegram refuses the keyboard.
+const optionLine = (card: Json, i: number): string => {
+  const o = optionsOf(card)[i];
+  const detail = typeof o?.detail === "string" ? o.detail.trim() : "";
+  return `${i + 1}. ${String(o?.label ?? "")}${detail !== "" ? ` — ${detail}` : ""}`;
+};
+const isPrinted = (o: Json): boolean => (typeof o?.detail === "string" && o.detail.trim() !== "") || Array.from(String(o?.label ?? "")).length > MAX_LABEL;
+const printedLines = (card: Json): string =>
+  optionsOf(card)
+    .map((o, i) => (isPrinted(o) ? optionLine(card, i) : ""))
+    .filter((l) => l !== "")
+    .join("\n");
+const numberedOptions = (card: Json): { line: string; printed: boolean }[] => optionsOf(card).map((o, i) => ({ line: optionLine(card, i), printed: isPrinted(o) }));
 
 export type TelegramSurfaceOptions = {
   connect: string;
@@ -633,7 +644,7 @@ export class TelegramSurface implements Connection {
     const { text, keyboard } = formatCard(message, card, lang);
     const chunks = markdownChunks(text);
     if (chunks.length === 0 && files.length === 0) throw new Error("nothing to post");
-    const fallback = keyboard !== null ? fallbackChunks(chunks, markdownChunks(numbered(message, card))) : null;
+    const fallback = keyboard !== null ? fallbackChunks(chunks, numberedOptions(card)) : null;
     let first: string | null = null;
     let asked: string | null = null;
     let chat = address.chat;
