@@ -134,3 +134,13 @@ test "squeeze: every window it measures is among the corner test's" {
     panic("abort: fail at squeeze_wbtest.mbt:152: not in corner_windows (corners_wbtest.mbt), so never measured: \{missing.join(", ")}")
   }
 }
+
+///|
+test "the phone's remote control permission instructions stay within the stage at large text sizes" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("screen-not-drivable", phone, "zh", font_scale=1.6, loc="src/sfapp/squeeze_wbtest_test.pion@stillfail")
+  let prefix = "在 辅助功能 里打开"
+  if t.find(prefix) is Option::None { panic("the permission instructions are missing") }
+  let clipped = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains(prefix) && f.contains("cut off") })
+  if !clipped.is_empty() { panic("the permission instructions go outside the stage: " + clipped.join("\n")) }
+}
