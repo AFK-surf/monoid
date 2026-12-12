@@ -1,0 +1,1511 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+// Comma-styled Add Profile flow (`new_profile_node`), following Comma's `useModelsCategory`,
+// `SettingsDetailView`, `SettingsDetailHeader`, and `SettingsPanel` specification:
+// - Shared horizontal alignment grid: 16pt inset on wide (4pt on narrow) across header, quiet
+//   section headings, footer notes, and card interiors.
+// - Border-only 16pt-radius cards (`comma_card_corner`, 1pt `line`, zero drop shadow, `clips(true)`)
+//   using `#FFFFFF` light / `#18191B` (`card`) dark surface and `#FAFAFA` / `#26282B` (`card2`)
+//   secondary surfaces for 32x32 / 40x40 bordered icon tiles, device-code wells, and subtle footers.
+// - Provider picker renders 2-column bordered tile cards on wide screens (1-column on narrow),
+//   each with a 32x32 bordered icon tile and provider name.
+// - Method picker, plan sign-in (waiting / OAuth + paste code / device code / project ID / error /
+//   install / Claude setup-token), and API-key / endpoint / Vertex / env forms use a 40x40
+//   provider media header (`SettingsDetailHeader`) and crisp hairline-separated card rows.
+// All entry points are gated by `sf::comma_look_now()`, leaving the default Monoid look untouched.
+
+///|
+/// Comma card surface: pure white in light mode, `#18191B` (`card`) in dark mode so inner tiles
+/// and hover washes (`card2` `#26282B`) keep a 3-step surface hierarchy.
+fn ap_comma_card_bg() -> Int64 {
+  let t = sf::theme()
+  if t.dark { t.p.card } else { t.p.raised }
+}
+
+///|
+/// Comma secondary surface for bordered icon tiles, code wells, and footer notes (`#FAFAFA` / `#26282B`).
+fn ap_comma_tile_bg() -> Int64 {
+  let t = sf::theme()
+  if t.dark { t.p.card2 } else { t.p.paper }
+}
+
+///|
+/// Horizontal inset for header, section headings, and section notes so text lines up with card rows.
+fn ap_comma_text_in(v : view::View) -> Double {
+  if sf::look_node(v) is .Wide { 16.0 } else { 4.0 }
+}
+
+///|
+/// Border-only 16pt-radius Comma card (`SettingsPanel`), zero drop shadow, clipped corners.
+fn ap_comma_card_box(parent : view::View, body : (view::View) -> Unit) -> Unit {
+  parent.box(fn(card) {
+    card
+    .radius(.Is(sf::comma_card_corner), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .ground(.By(ap_comma_card_bg), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    body(card)
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Crisp full-width 1pt hairline divider (`--color-border-primary`) between card rows or zones.
+fn ap_comma_rule(parent : view::View) -> Unit {
+  parent.box(fn(sep) {
+    sep
+    .height(.Is(Some(1.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma bordered square icon tile (`settingsListIconClassName`: 32x32, `settingsDetailIconClassName`: 40x40).
+fn ap_comma_icon_tile(parent : view::View, size : Double, body : (view::View) -> Unit) -> Unit {
+  parent.box(fn(tile) {
+    tile
+    .width(.Is(Some(size)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .height(.Is(Some(size)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .radius(.Is(sf::comma_control_corner), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .ground(.By(ap_comma_tile_bg), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    body(tile)
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma quiet section chrome: inset 13pt Medium `subtle` heading above `body`, optional 12pt
+/// `subtle` note below `body`, and 24pt section bottom spacing.
+fn ap_comma_section_node(
+  parent : view::View,
+  title : () -> String,
+  body : (view::View) -> Unit,
+  note? : () -> String,
+) -> Unit {
+  let note = match note { Some(v) => v, None => fn() { "" } }
+  let inset = ap_comma_text_in(parent)
+  parent.box(fn(sec) {
+    sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    sec.show(fn() { title() != "" }, fn(head) {
+      head
+      .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .padding(.Is((inset, 0.0, inset, 8.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .min_height(.Is(Some(24.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      sf::words_node(head, title, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Subtle, w=ui::Len::Full)
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    body(sec)
+    sec.show(fn() { note() != "" }, fn(n) {
+      n.padding(.Is((inset, 8.0, inset, 0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+      sf::words_node(n, note, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Resolves the `(runtime, kind, mark)` tuple for a provider tile JSON object.
+fn ap_comma_tile_mark_of(pv : Option[codec::Json]) -> (String, String, String) {
+  let kind = match settings::text(pv, "kind") {
+    "" => "api-provider"
+    k => k
+  }
+  let rt = match settings::text(pv, "runtime") {
+    "" => if kind == "service" { "" } else { "claude" }
+    r => r
+  }
+  (rt, kind, settings::text(pv, "mark"))
+}
+
+///|
+/// Resolves the `(runtime, kind, mark)` tuple for a connection method or connect step.
+fn ap_comma_method_mark_of(d : Option[codec::Json], id : String) -> (String, String, String) {
+  if id == "colab" {
+    return ("", "service", "colab")
+  }
+  if id == "kiro-google" {
+    return ("", "api-provider", "google")
+  }
+  if id == "kiro-github" {
+    return ("", "api-provider", "github")
+  }
+  if id == "kiro-builder-id" {
+    return ("kiro", "subscription", "kiro")
+  }
+  let t = settings::field(d, "tile")
+  let kind = if id != "colab" && signs_in(id) && settings::text(t, "kind") != "opencode-go" && settings::text(t, "id") != "moonshotai" {
+    "subscription"
+  } else {
+    match settings::text(t, "kind") {
+      "" => "api-provider"
+      k => k
+    }
+  }
+  let signed = settings::text(settings::field(d, "signIn"), "runtime")
+  let rt = if signed != "" {
+    signed
+  } else {
+    match settings::text(t, "runtime") {
+      "" => if kind == "service" { "" } else { "claude" }
+      r => r
+    }
+  }
+  (rt, kind, settings::text(t, "mark"))
+}
+
+///|
+/// Comma back link inside `ap_comma_head_node`: chevron-left hangs `-4pt` into its optical
+/// side bearing (`6.83/24 * 14 = 3.98pt`) so the visible `<` stroke tip lines up with the
+/// 40x40 header icon tile and 32x32 card icon tiles at `col + 32pt`.
+fn ap_comma_back_node(parent : view::View, label : () -> String, back : () -> Unit) -> Unit {
+  parent.box(fn(line) {
+    line
+    .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .padding(.Is((0.0, 0.0, 0.0, 14.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .margin(.Is((-4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    line.box(fn(b) {
+      b
+      .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      sf::presses_node(b, back)
+      b.says(.By(fn() { Some(view::said(view::Role::Link, label=label())) }), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+      let ink = fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.subtle } }
+      sf::icon_node(b, "chevron-left", 14.0, .By(ink), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+      sf::words_node(b, label, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=if sf::lit_node(b) { .Fg } else { .Subtle }, wrap=false)
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma `SettingsDetailHeader` for Add Profile:
+/// - On wide pages with a back label, renders `< 选择服务商` inside the same 16pt inset column
+///   so its chevron tip, the 40x40 header icon tile, section headings, and card content share one
+///   vertical alignment line.
+/// - On Step 1 (`pick`), clean title + description without a leading icon box.
+/// - On Step 2 (`method`) and Step 3 (`connect`), 40x40 bordered provider icon tile centered beside
+///   the title and quiet subtitle (`usesLine` on connect when present, else `hint`).
+fn ap_comma_head_node(h : view::View, d : () -> Option[codec::Json], frame : () -> sf::PageFrame, on_back : () -> Unit) -> Unit {
+  let wide = sf::look_node(h) is .Wide
+  let has_back = fn() { wide && frame().back is Some(_) && !frame().named }
+  let has_tile = fn() { settings::field(d(), "tile") is Some(codec::Json::Object(_)) }
+  let title = fn() {
+    match settings::opt_text(d(), "title") {
+      Some(x) => x
+      Option::None => sf::t("android-settings.profile.add")
+    }
+  }
+  let subtitle = fn() {
+    let cur = d()
+    if settings::text(cur, "step") == "connect" {
+      let uses = settings::text(cur, "usesLine")
+      if uses != "" { uses } else { settings::text(cur, "hint") }
+    } else {
+      settings::text(cur, "hint")
+    }
+  }
+  let head_mark = fn() {
+    let cur = d()
+    let m = settings::text(cur, "method")
+    if settings::text(cur, "step") == "connect" && m != "" {
+      ap_comma_method_mark_of(cur, m)
+    } else {
+      ap_comma_tile_mark_of(settings::field(cur, "tile"))
+    }
+  }
+  h.box(fn(head) {
+    head
+    .padding(.Is(if wide { (16.0, 0.0, 16.0, 8.0) } else { (4.0, 4.0, 4.0, 12.0) }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .margin(.By(fn() { if has_back() { (0.0, -16.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    head.show(has_back, fn(back_slot) {
+      ap_comma_back_node(back_slot, fn() { frame().back.unwrap_or("") }, on_back)
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    head.box(fn(row) {
+      row
+      .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      row.show(has_tile, fn(icon_slot) {
+        ap_comma_icon_tile(icon_slot, 40.0, fn(m) {
+          sfbase::provider_mark_node(m, head_mark, 20.0, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        })
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      row.box(fn(col) {
+        col
+        .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .gap(.Is(2.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(col, title, fn() {
+          ui::text_style(size=.Title, leading=.L6, weight=.Semibold, color=.Fg, w=ui::Len::Full)
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        col.show(fn() { subtitle() != "" }, fn(sub) {
+          sf::words_node(sub, subtitle, fn() {
+            ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma station picker card (`SettingsPanel` horizontal row with segmented control).
+fn ap_comma_stations_node(
+  b : view::View,
+  core : settings::Core,
+  src : sfbase::Source,
+  here : () -> settings::Here,
+  station : String,
+  online : () -> Option[Array[codec::Json]],
+) -> Unit {
+  let wide = sf::look_node(b) is .Wide
+  let list = fn() { online().unwrap_or([]) }
+  let pressed : signals::Signal[String] = signals::signal("")
+  let waiting : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
+  let labels = fn() { collections::arr_map(list(), fn(s) { settings::text(Some(s), "name") }) }
+  let chosen = fn() {
+    let at = match pressed.get() {
+      "" => station
+      p => p
+    }
+    collections::arr_search_by(list(), fn(s) { settings::text(Some(s), "station") == at }).unwrap_or(0)
+  }
+  let choose = fn(i : Int) {
+    guard collections::arr_get(signals::untracked(list), i) is Some(s) else { return }
+    let other = settings::text(Some(s), "station")
+    guard other != pressed.untracked() else { return }
+    match waiting.v {
+      Some(w) => {
+        waiting.v = Option::None
+        w.give_up()
+      }
+      Option::None => ()
+    }
+    if other == station {
+      pressed.set("")
+      return
+    }
+    pressed.set(other)
+    let n = settings::new_profile_opened(core, other, collections::ordered_map_get_mapkey(add_profile_start, other))
+    let w = sfbase::open_answered(src, sfbase::decision_open(new_profile_asks(signals::untracked(here), other, n.form)), fn() {
+      sfbase::app.nav.replace(sfbase::Page::Setting(.NewProfile(other)))
+    }, let_go=fn() {
+      settings::left(.NewProfile(other))
+      if pressed.untracked() == other {
+        pressed.set("")
+      }
+    })
+    if w.waiting() {
+      waiting.v = Some(w)
+    }
+  }
+  b.box(fn(sec) {
+    sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    ap_comma_card_box(sec, fn(card) {
+      card.box(fn(row) {
+        if wide {
+          row
+          .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .min_height(.Is(Some(56.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .lies_along(.Is(.Between), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .wraps(.Is(Some(10.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          sf::words_node(row, fn() { sf::t("web-pages.addProfile.station") }, fn() {
+            ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          sf::seg_node(row, labels, chosen, choose, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+        } else {
+          row
+          .padding(.Is((16.0, 14.0, 16.0, 14.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .gap(.Is(10.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          sf::words_node(row, fn() { sf::t("web-pages.addProfile.station") }, fn() {
+            ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          sf::seg_fill_node(row, labels, chosen, choose, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+        }
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    })
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma machine-login offers section: quiet inset heading above a zero-shadow bordered card
+/// with 32x32 bordered icon tiles, hairline dividers, status dot + email, quota chips, and
+/// trailing Plain action button.
+fn ap_comma_machine_offers_node(
+  b : view::View,
+  core : settings::Core,
+  station : String,
+  s : () -> Option[codec::Json],
+  logins : () -> Option[codec::Json],
+  sign_in : (String) -> Unit,
+  tips : Option[sf::TipLayer],
+) -> Unit {
+  let offers = fn() {
+    match logins() {
+      Some(codec::Json::Array(a)) => collections::arr_filter(a, fn(l) { settings::flag(Some(l), "offered") })
+      _ => []
+    }
+  }
+  let heading = fn() {
+    sf::t("web-pages.profiles.machineSignedIn", args=[("station", if settings::text(s(), "name") != "" { settings::text(s(), "name") } else { sf::t("web-main.machine.this") })])
+  }
+  b.show(fn() { offers().length() > 0 }, fn(x) {
+    ap_comma_section_node(x, heading, fn(sec) {
+      ap_comma_card_box(sec, fn(card) {
+        let indexed = fn() {
+          collections::arr_mapi(offers(), fn(i, l) { (i, settings::text(Some(l), "runtime"), l) })
+        }
+        card.each(indexed, fn(it) { it.1 }, fn(item_box, it) {
+          let rt = signals::untracked(fn() { it.get().1 })
+          let lv = fn() { Some(it.get().2) }
+          let quota = fn() { settings::field(lv(), "quota") }
+          let blocked = fn() { settings::text(quota(), "state") == "blocked" }
+          let trouble = fn() {
+            match settings::text(quota(), "state") {
+              "blocked" | "unavailable" | "unsupported" => settings::text(quota(), "detail")
+              _ => ""
+            }
+          }
+          item_box.show(fn() { it.get().0 > 0 }, ap_comma_rule, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          item_box.box(fn(row) {
+            row
+            .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .padding(.Is((16.0, 14.0, 16.0, 14.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            ap_comma_icon_tile(row, 32.0, fn(m) {
+              sf::provider_logo_node(m, rt, "subscription", ap_tile_glyph, "", loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+            })
+            row.box(fn(mid) {
+              mid
+              .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .gap(.Is(3.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+              mid.box(fn(tline) {
+                tline
+                .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                |> ignore
+                sf::words_node(tline, fn() { settings::runtime_label(rt) }, fn() {
+                  ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+                }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                |> ignore
+                tline.show(fn() { settings::text(lv(), "planText") != "" }, fn(tag) {
+                  tag
+                  .padding(.Is((6.0, 1.0, 6.0, 1.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                  .radius(.Is(4.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                  .ground(.By(ap_comma_tile_bg), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                  .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                  |> ignore
+                  sf::words_node(tag, fn() { settings::text(lv(), "planText") }, fn() {
+                    ui::text_style(size=.Caption, leading=.L4, weight=.Medium, color=.Subtle, wrap=false)
+                  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+              mid.box(fn(line) {
+                line
+                .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .gap(.Is(6.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                |> ignore
+                sf::state_dot_node(line, fn() { if blocked() { "error" } else { "online" } }, size=6.0, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                sf::words_node(line, fn() {
+                  sf::t(if blocked() { "android-settings.quota.blocked" } else { "android-settings.machine.signedIn" })
+                }, fn() {
+                  ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=if blocked() { .Danger } else { .Subtle }, wrap=false)
+                }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .shrink(.Is(0.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                |> ignore
+                sf::words_node(line, fn() {
+                  match settings::text(lv(), "email") {
+                    "" => sf::t("android-settings.machine.someone")
+                    e => e
+                  }
+                }, fn() {
+                  ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=if blocked() { .Danger } else { .Subtle }, wrap=false)
+                }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .cuts(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .allow_ellipsis(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+              mid.show(fn() { trouble() != "" }, fn(y) {
+                sf::words_node(y, trouble, fn() {
+                  ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=if blocked() { .Danger } else { .Subtle }, w=ui::Len::Full)
+                }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              sfbase::quota_chips_node(mid, quota, tips?=tips)
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            row.show(fn() { !blocked() }, fn(act) {
+              act.shrink(.Is(0.0), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+              act.pick(fn() { settings::flag(lv(), "usable") }, fn(z, usable) {
+                let btn = if usable {
+                  sf::button_node(z, fn() { sf::t("android-settings.machine.use") }, fn() {
+                    (core.call)("profile.useMachineLogin", settings::obj([("station", settings::str(station)), ("runtime", settings::str(rt))]), fn(r) {
+                      match r {
+                        Ok(v) => {
+                          (core.say)(sf::t("android-settings.machine.added"))
+                          profile_made(core, station, settings::text(Some(v), "id"))
+                        }
+                        Err(e) => (core.say)(settings::error_text(e))
+                      }
+                    })
+                  }, tone=.Plain, busy=fn() { settings::is_doing(core, ["profile.useMachineLogin"], [("station", station), ("runtime", rt)]) }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                } else {
+                  sf::button_node(z, fn() { sf::t("android-settings.login.signIn") }, fn() { sign_in(rt) }, tone=.Plain, loc="src/sfpages/new_profile_comma.pion@stillfail")
+                }
+                match tips {
+                  Some(t) =>
+                  sf::tip_node(t, btn, fn() {
+                    if usable {
+                      sf::t("web-pages.profiles.useMachineTip")
+                    } else {
+                      sf::t("web-pages.profiles.keychainTip", args=[("name", sf::product())])
+                    }
+                  })
+                  |> ignore
+                  Option::None => ()
+                }
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      })
+    })
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+}
+
+///|
+/// One Comma provider tile card (`SettingsTileView`): 16pt-radius 1pt bordered card, 32x32
+/// bordered icon tile, 14pt Medium provider name, subtle hover wash, zero drop shadow.
+fn ap_comma_provider_tile_node(
+  parent : view::View,
+  id : String,
+  name : () -> String,
+  mark_of : () -> (String, String, String),
+  pick : (String) -> Unit,
+) -> Unit {
+  parent.box(fn(tile) {
+    tile
+    .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .min_height(.Is(Some(56.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .radius(.Is(sf::comma_card_corner), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .ground(.By(ap_comma_card_bg), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    sf::hover_ground_node(tile)
+    sf::presses_node(tile, fn() { pick(id) })
+    tile.says(.By(fn() { Some(view::said(view::Role::Button, label=name())) }), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    ap_comma_icon_tile(tile, 32.0, fn(m) {
+      sfbase::provider_mark_node(m, mark_of, ap_tile_glyph, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    })
+    tile.box(fn(words) {
+      words
+      .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      sf::words_node(words, name, fn() {
+        ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma provider group (`SettingsSectionView` with `tiles`): 2-column grid of bordered tile cards
+/// on wide screens, 1-column stack on narrow screens.
+fn ap_comma_provider_group_node(b : view::View, g : () -> Option[codec::Json], pick : (String) -> Unit) -> Unit {
+  let wide = sf::look_node(b) is .Wide
+  let providers = fn() { settings::items(g(), "providers") }
+  let find_pv = fn(id : String) -> Option[codec::Json] {
+    let all = providers()
+    match collections::arr_search_by(all, fn(p) { settings::text(Some(p), "id") == id }) {
+      Some(i) => Some(all[i])
+      None => Option::None
+    }
+  }
+  ap_comma_section_node(b, fn() { settings::text(g(), "title") }, fn(sec) {
+    if wide {
+      sec.box(fn(grid) {
+        grid.gap(.Is(10.0), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+        grid.each(fn() {
+          let all = providers()
+          collections::arr_makei((all.length() + 1) / 2, fn(r) {
+            (r, collections::arr_makei(2, fn(k) {
+              match collections::arr_get(all, r * 2 + k) {
+                Some(p) => Some(settings::text(Some(p), "id"))
+                Option::None => Option::None
+              }
+            }))
+          })
+        }, fn(x) { x.0 }, fn(row, x) {
+          row
+          .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .gap(.Is(10.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          for k in 0..<2 {
+            row.pick(fn() { x.get().1[k] }, fn(slot, maybe_id) {
+              slot
+              .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .basis(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+              match maybe_id {
+                Some(id) =>
+                ap_comma_provider_tile_node(
+                  slot,
+                  id,
+                  fn() { settings::text(find_pv(id), "name") },
+                  fn() { ap_comma_tile_mark_of(find_pv(id)) },
+                  pick,
+                )
+                Option::None => ()
+              }
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          }
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    } else {
+      sec.box(fn(col) {
+        col.gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+        col.each(providers, fn(p) { settings::text(Some(p), "id") }, fn(slot, p) {
+          let id = signals::untracked(fn() { settings::text(Some(p.get()), "id") })
+          ap_comma_provider_tile_node(
+            slot,
+            id,
+            fn() { settings::text(Some(p.get()), "name") },
+            fn() { ap_comma_tile_mark_of(Some(p.get())) },
+            pick,
+          )
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }
+  })
+}
+
+///|
+/// Comma method picker (`step == "method"`): one bordered card of full-width clickable rows with
+/// 32x32 bordered icon tiles, 1pt full-width hairline dividers, and trailing chevrons.
+fn ap_comma_methods_node(b : view::View, d : () -> Option[codec::Json], choose : (String) -> Unit) -> Unit {
+  let choices = fn() {
+    collections::arr_mapi(settings::items(d(), "choices"), fn(i, c) {
+      (i, settings::text(Some(c), "id"), settings::text(Some(c), "title"), settings::text(Some(c), "hint"))
+    })
+  }
+  b.box(fn(sec) {
+    sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    ap_comma_card_box(sec, fn(card) {
+      card.each(choices, fn(c) { c.1 }, fn(item_box, c) {
+        let id = signals::untracked(fn() { c.get().1 })
+        let title = fn() { c.get().2 }
+        let hint = fn() { c.get().3 }
+        item_box.show(fn() { c.get().0 > 0 }, ap_comma_rule, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        item_box.box(fn(row) {
+          row
+          .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .padding(.Is((16.0, 14.0, 16.0, 14.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .min_height(.Is(Some(60.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          sf::hover_ground_node(row)
+          sf::presses_node(row, fn() { choose(id) })
+          row.says(.By(fn() { Some(view::said(view::Role::Link, label=title())) }), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+          ap_comma_icon_tile(row, 32.0, fn(m) {
+            sfbase::provider_mark_node(m, fn() { ap_comma_method_mark_of(d(), id) }, ap_tile_glyph, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          })
+          row.box(fn(mid) {
+            mid
+            .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .gap(.Is(2.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::words_node(mid, title, fn() {
+              ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            mid.show(fn() { hint() != "" }, fn(h) {
+              sf::words_node(h, hint, fn() {
+                ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    })
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma typed step row (inside a bordered card): instruction label, full-width input + trailing
+/// Primary `完成登录` button, and inline red error below the input when refused.
+fn ap_comma_typed_step_row(
+  parent : view::View,
+  words : () -> String,
+  placeholder : String,
+  sending : () -> Bool,
+  send : (String, () -> Unit, (String) -> Unit) -> Unit,
+  secret? : Bool,
+) -> Unit {
+  let secret = match secret { Some(v) => v, None => false }
+  parent.box(fn(st) {
+    st
+    .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    .gap(.Is(10.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    sf::words_node(st, words, fn() {
+      ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    let f = ui::Field::new()
+    let typed = fn() { utf16::trim(f.text(), chars=" \t\n") }
+    let bad : signals::Signal[String] = signals::signal("")
+    let go = fn() {
+      let code = signals::untracked(typed)
+      if code != "" && !signals::untracked(sending) {
+        bad.set("")
+        if secret {
+          f.set("")
+        }
+        send(code, fn() { if !secret { f.set("") } }, fn(why) { bad.set(why) })
+      }
+    }
+    st.box(fn(r) {
+      r
+      .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      r.box(fn(g) {
+        g
+        .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::input_node(g, f, placeholder=placeholder, secret=secret, edited=fn(_) {
+          if bad.untracked() != "" { bad.set("") }
+        }, submitted=fn(_) { go() })
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      sf::button_node(r, fn() { sf::t("web-pages.profiles.finish") }, go, tone=.Primary, busy=sending, disabled=fn() {
+        utf16::str_is_empty(typed())
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    st.show(fn() { bad.get() != "" }, fn(x) {
+      sf::words_node(x, fn() { bad.get() }, fn() { ap_note_bad }, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma sign-in steps card (`login_steps_node` equivalent for Add Profile):
+/// - Waiting (`generatingLink` / `verifying` / `done`): grounded bordered card with spinner and clear text.
+/// - Browser OAuth + paste code: 2 hairline-separated rows inside one bordered card.
+/// - Device code: bordered secondary code well + action buttons + hairline-separated subtle footer note.
+/// - Google Cloud project ID: padded field row inside one bordered card.
+fn ap_comma_login_steps_node(
+  v : view::View,
+  core : settings::Core,
+  job : () -> Option[codec::Json],
+  provider : () -> String,
+  sending : () -> Bool,
+  send : (String, () -> Unit, (String) -> Unit) -> Unit,
+  copied : signals::Signal[Bool],
+  runtime~ : () -> String,
+  kind~ : () -> String,
+  lead~ : () -> String,
+  in_station~ : (() -> String, () -> Bool, (String) -> Unit),
+) -> Unit {
+  let sign_in = fn() { sign_in_kind(kind(), provider(), runtime()) }
+  let state = fn() { settings::text(job(), "state") }
+  let url = fn() { settings::text(job(), "url") }
+  let step = fn() {
+    match state() {
+      "needs_code" if url() != "" => 1
+      "needs_approval" if url() != "" => 2
+      "needs_project" => 6
+      "verifying" => 3
+      "done" => 4
+      _ => 5
+    }
+  }
+  let (station_name, station_busy, station_go) = in_station
+  let station_browser = fn(r : view::View) {
+    r.show(at_once=true, fn() { settings::flag(job(), "browser") }, fn(x) {
+      sf::button_node(x, fn() {
+        sf::t(if settings::text(job(), "screen") != "" { "common.login.backToStation" } else { "common.login.openInStation" }, args=[("station", station_name())])
+      }, fn() {
+        let j = signals::untracked(job)
+        let label = sf::t(if settings::text(j, "screen") != "" { "common.login.backToStation" } else { "common.login.openInStation" }, args=[("station", signals::untracked(station_name))])
+        let claude = signals::untracked(sign_in) == "claude" && settings::text(j, "screen") == ""
+        settings::confirm_claude_auth(claude, fn() { station_go(label) })
+      }, tone=sf::Tone::Plain, busy=station_busy, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  }
+  let page_more = fn(r : view::View) {
+    sf::icon_button_opens_node(r, "more", fn() { sf::t("common.login.otherWays") }, fn(k) {
+      let j = signals::untracked(job)
+      let link = settings::text(j, "url")
+      let items = [Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(link, said=sf::t("common.link.copied")) }))]
+      sf::menu(items, from=.Node(k))
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> sf::menu_drag_button(count=fn() { 1 })
+    |> ignore
+  }
+  let waiting_card = fn(q : view::View, words : () -> String) {
+    ap_comma_card_box(q, fn(card) {
+      card.box(fn(row) {
+        row
+        .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .padding(.Is((16.0, 18.0, 16.0, 18.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::spinner_node(row, size=18.0, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+        sf::words_node(row, words, fn() {
+          ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    })
+  }
+  v.pick(at_once=true, step, fn(q, k) {
+    match k {
+      1 =>
+      ap_comma_card_box(q, fn(card) {
+        // Row 1: Open authorization page
+        card.box(fn(st) {
+          st
+          .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          sf::words_node(st, fn() {
+            let key = match sign_in() {
+              "claude" => "web-pages.profiles.step1"
+              "devin" => "web-pages.profiles.step1Devin"
+              "colab" => "web-pages.profiles.step1Colab"
+              "google" | "google-ultra" => "web-pages.profiles.step1Google"
+              _ => "web-pages.profiles.step1Generic"
+            }
+            sf::t(key, args=[("name", sf::product())])
+          }, fn() {
+            ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          st.box(fn(r) {
+            r
+            .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .wraps(.Is(Some(8.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::button_node(r, fn() { sf::t("web-pages.profiles.openAuth") }, fn() {
+              let link = signals::untracked(url)
+              settings::confirm_claude_auth(signals::untracked(sign_in) == "claude", fn() { (core.open_link)(link) })
+            }, tone=.Primary, icon="external", loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            station_browser(r)
+            page_more(r)
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        ap_comma_rule(card)
+        // Row 2: Paste callback code or local address
+        ap_comma_typed_step_row(card, fn() {
+          match sign_in() {
+            "devin" => sf::t("web-pages.profiles.step2Devin")
+            "google-ultra" => sf::t("web-pages.profiles.step2Address")
+            _ => sf::t("web-pages.profiles.step2")
+          }
+        }, if signals::untracked(sign_in) == "google-ultra" { sf::t("web-pages.profiles.pasteAddress") } else { sf::t("web-pages.profiles.pasteCode") }, sending, send)
+      })
+      6 =>
+      ap_comma_card_box(q, fn(card) {
+        ap_comma_typed_step_row(card, fn() { sf::t("web-pages.profiles.projectStep") }, sf::t("web-pages.profiles.projectPlaceholder"), sending, send)
+      })
+      2 => {
+        let code = fn() { settings::text(job(), "userCode") }
+        let filled = fn() { sign_in() == "opencode" || sign_in() == "kimi" || code() == "" }
+        ap_comma_card_box(q, fn(card) {
+          card.box(fn(top) {
+            top
+            .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .gap(.Is(14.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .lines_up(.Is(Some(.Start)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            top.show(at_once=true, fn() { lead() != "" }, fn(l) {
+              sf::words_node(l, lead, fn() {
+                ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Subtle, w=ui::Len::Full)
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            top.show(at_once=true, fn() { code() != "" }, fn(c) {
+              c
+              .padding(.Is((16.0, 10.0, 16.0, 10.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .radius(.Is(sf::comma_control_corner), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .ground(.By(ap_comma_tile_bg), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+              c.box(fn(w) {
+                w
+                .words_runs(.By(fn() { [text::span(code(), mono=true)] }), look=ui::style_words(pf_device_code_words), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                .ink(.By(fn() { ui::style_ink(pf_device_code_words) }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            top.box(fn(r) {
+              r
+              .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              .wraps(.Is(Some(8.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+              sf::button_node(r, fn() {
+                if filled() {
+                  sf::t("web-pages.profiles.openAuth")
+                } else if copied.get() {
+                  sf::t("web-pages.profiles.copiedReopen")
+                } else {
+                  sf::t("web-pages.profiles.copyOpen")
+                }
+              }, fn() {
+                let link = signals::untracked(url)
+                let words = signals::untracked(code)
+                let is_filled = signals::untracked(filled)
+                settings::confirm_claude_auth(signals::untracked(sign_in) == "claude", fn() {
+                  if !is_filled {
+                    sfbase::copy_then(words, fn() {
+                      if signals::untracked(code) == words {
+                        copied.set(true)
+                      }
+                    })
+                  }
+                  (core.open_link)(link)
+                })
+              }, tone=.Primary, icon="external", loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+              station_browser(r)
+              page_more(r)
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+          ap_comma_rule(card)
+          card.box(fn(foot) {
+            foot
+            .padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .ground(.By(ap_comma_tile_bg), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::words_node(foot, fn() {
+              match sign_in() {
+                "chatgpt" => sf::t("web-pages.profiles.deviceCodeNote", args=[("name", sf::product())])
+                "cursor" => sf::t("web-pages.profiles.deviceCodeNoteCursor")
+                "opencode" => sf::t("web-pages.profiles.deviceCodeNoteOpencode")
+                "kimi" => sf::t("web-pages.profiles.deviceCodeNoteKimi")
+                "kiro" => sf::t("web-pages.profiles.deviceCodeNoteKiro")
+                "grok" => sf::t("web-pages.profiles.deviceCodeNoteGrok")
+                "copilot" => sf::t("web-pages.profiles.deviceCodeNoteCopilot")
+                _ => sf::t("web-pages.profiles.deviceCodeNoteGeneric")
+              }
+            }, fn() {
+              ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        })
+      }
+      3 => waiting_card(q, fn() { sf::t("web-pages.profiles.finishing") })
+      4 => waiting_card(q, fn() { sf::t("web-pages.profiles.adding") })
+      _ => waiting_card(q, fn() { sf::t("web-pages.profiles.generatingLink", args=[("provider", provider())]) })
+    }
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+}
+
+///|
+/// Comma runtime install step card: clean bordered card, 4pt Comma progress bar when installing,
+/// and hairline-separated right-aligned footer button when actionable.
+fn ap_comma_install_step_node(b : view::View, core : settings::Core, station : String, install : () -> Option[codec::Json]) -> Unit {
+  let runtime = fn() { settings::text(install(), "runtime") }
+  let action = fn() { settings::opt_text(install(), "action") }
+  ap_comma_card_box(b, fn(card) {
+    card.box(fn(body) {
+      body
+      .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      sf::words_node(body, fn() { settings::text(install(), "title") }, fn() {
+        ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      let note_text = fn() {
+        match settings::opt_text(install(), "detail") {
+          Some(_) => ""
+          Option::None =>
+          match settings::opt_text(install(), "note") {
+            Some(x) => x
+            Option::None => sf::t("web-pages.profiles.installThenSignIn")
+          }
+        }
+      }
+      body.show(fn() { note_text() != "" }, fn(n) {
+        sf::words_node(n, note_text, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      body.show(fn() { settings::opt_text(install(), "detail").unwrap_or("") != "" }, fn(e) {
+        sf::words_node(e, fn() { settings::opt_text(install(), "detail").unwrap_or("") }, fn() {
+          ap_note_bad
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      body.show(fn() { settings::text(install(), "state") == "installing" }, fn(bar) {
+        bar.padding(.Is((0.0, 4.0, 0.0, 2.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+        sf::progress_node(bar, fn() {
+          if settings::has(install(), "percent") && !(settings::field(install(), "percent") is Some(codec::Json::Null)) {
+            Some(settings::number(install(), "percent") / 100.0)
+          } else {
+            Option::None
+          }
+        }, fn() { sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.14 } else { 0.08 }) }, fn() { sf::theme().p.accent }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+    card.show(fn() { action() is Some(_) }, fn(zone) {
+      ap_comma_rule(zone)
+      zone.box(fn(foot) {
+        foot
+        .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .lies_along(.Is(.End), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .ground(.By(ap_comma_tile_bg), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::button_node(foot, fn() { action().unwrap_or("") }, fn() {
+          let what = signals::untracked(action).unwrap_or("")
+          settings::act(core, what, "software.update", settings::obj([("station", settings::str(station)), ("id", settings::str(signals::untracked(runtime)))]))
+        }, tone=.Primary, busy=fn() { settings::is_doing(core, ["software.update"], [("station", station), ("id", runtime())]) }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  })
+}
+
+///|
+/// Comma Claude `setup-token` alternative section: its own bordered card (command zone + hairline
+/// + secret token input row), with the two quiet caveats cleanly below the card at the text inset.
+fn ap_comma_claude_token_node(
+  v : view::View,
+  sending : () -> Bool,
+  send : (String, () -> Unit, (String) -> Unit) -> Unit,
+) -> Unit {
+  let inset = ap_comma_text_in(v)
+  v.box(fn(sec) {
+    sec.padding(.Is((0.0, 20.0, 0.0, 0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    ap_comma_card_box(sec, fn(card) {
+      card.box(fn(top) {
+        top
+        .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(top, fn() { sf::t("web-pages.profiles.tokenIntro") }, fn() {
+          ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        top.box(fn(c) {
+          sf::code_block_node(c, fn() { "claude setup-token" }, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      ap_comma_rule(card)
+      ap_comma_typed_step_row(card, fn() { sf::t("web-pages.profiles.tokenStep") }, sf::t("web-pages.profiles.tokenPlaceholder"), sending, send, secret=true)
+    })
+    sec.box(fn(notes) {
+      notes
+      .padding(.Is((inset, 8.0, inset, 0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      sf::words_node(notes, fn() { sf::t("web-pages.profiles.tokenNote") }, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      sf::words_node(notes, fn() { sf::t("web-pages.profiles.tokenTwice") }, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma plan sign-in step (`step == "connect"`, `signs_in(method)`).
+fn ap_comma_plan_node(
+  b : view::View,
+  core : settings::Core,
+  station : String,
+  n : settings::NewProfile,
+  s : () -> Option[codec::Json],
+  d : () -> Option[codec::Json],
+  install : () -> Option[codec::Json],
+) -> Unit {
+  let inset = ap_comma_text_in(b)
+  let on = fn() { [("station", station), ("id", n.login.get())] }
+  let job = fn() {
+    settings::field(if n.login.get() == "" { Option::None } else { settings::pending_login(core, station, n.login.get()) }, "job")
+  }
+  let state = fn() { settings::text(job(), "state") }
+  let failed = fn() { n.error.get() != "" || state() == "failed" || state() == "cancelled" }
+  let copied : signals::Signal[Bool] = signals::signal(false)
+  b.box(fn(f) {
+    f.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    f.pick(fn() { if install() is Some(codec::Json::Object(_)) { 0 } else if failed() { 1 } else { 2 } }, fn(q, what) {
+      match what {
+        0 => ap_comma_install_step_node(q, core, station, install)
+        1 =>
+        ap_comma_card_box(q, fn(card) {
+          card.box(fn(row) {
+            row
+            .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .wraps(.Is(Some(10.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::icon_node(row, "info", 18.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::words_node(row, fn() {
+              if n.error.get() != "" {
+                n.error.get()
+              } else {
+                match settings::opt_text(job(), "error") {
+                  Some(e) => e
+                  Option::None => sf::t("web-pages.profiles.signInUnfinished")
+                }
+              }
+            }, fn() {
+              ui::text_style(size=.Ui, leading=.L6, weight=.Normal, color=.Danger, w=ui::Len::Full)
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .grow(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::button_node(row, fn() { sf::t("web-pages.profiles.restart") }, fn() {
+              settings::drop_login(core, station, n)
+              let sv = settings::field(signals::untracked(d), "signIn")
+              settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
+            }, tone=.Plain, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        })
+        _ =>
+        ap_comma_login_steps_node(
+          q,
+          core,
+          job,
+          fn() { settings::text(settings::field(d(), "signIn"), "provider") },
+          fn() { settings::is_doing(core, ["login.code"], on()) },
+          fn(code, sent, refused) {
+            let id = n.login.untracked()
+            if id != "" {
+              login_code_sent(core, "login.code", settings::obj([("station", settings::str(station)), ("id", settings::str(id)), ("code", settings::str(code))]), sent, refused)
+            }
+          },
+          copied,
+          runtime=fn() { settings::text(settings::field(d(), "signIn"), "runtime") },
+          kind=fn() { settings::text(settings::field(d(), "signIn"), "kind") },
+          lead=fn() { kiro_sign_in_lead(settings::text(settings::field(d(), "signIn"), "access")) },
+          in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["login.browser"], on()) }, fn(what) {
+            let id = n.login.untracked()
+            if id != "" {
+              settings::act(core, what, "login.browser", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), then=fn(v) {
+                (core.open_screen)(station, settings::text(Some(v), "screen"))
+              })
+            }
+          }),
+        )
+      }
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    f.show(fn() {
+      !(install() is Some(codec::Json::Object(_))) &&
+      settings::flag(settings::field(s(), "overview"), "claudeTokenSignIn") &&
+      settings::text(settings::field(d(), "signIn"), "runtime") == "claude" &&
+      settings::text(settings::field(d(), "signIn"), "access") == "" &&
+      settings::text(settings::field(d(), "signIn"), "service") == ""
+    }, fn(t) {
+      ap_comma_claude_token_node(t, fn() { settings::is_doing(core, ["profile.newClaudeToken"], [("station", station)]) }, fn(token, sent, refused) {
+        let params = [("station", settings::str(station)), ("token", settings::str(token))]
+        if n.login.untracked() != "" {
+          params.push(("login", settings::str(n.login.untracked())))
+        }
+        login_token_sent(core, "profile.newClaudeToken", settings::obj(params), fn(v) {
+          n.login.set("")
+          sent()
+          (core.say)(sf::t("web-pages.profiles.signedInAdded"))
+          profile_made(core, station, settings::text(Some(v), "id"))
+        }, refused)
+      })
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    // When both `usesLine` (in header subtitle) and `hint` (e.g. Google AI Ultra terms) are present,
+    // show `hint` cleanly below the card alongside the terms link.
+    let extra_hint = fn() {
+      let cur = d()
+      if settings::text(cur, "usesLine") != "" { settings::text(cur, "hint") } else { "" }
+    }
+    let is_ultra = fn() { settings::text(settings::field(d(), "signIn"), "plan") == "google-ai-ultra" }
+    f.show(fn() { extra_hint() != "" || is_ultra() }, fn(u) {
+      u
+      .padding(.Is((inset, 10.0, inset, 0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .gap(.Is(6.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      u.show(fn() { extra_hint() != "" }, fn(h) {
+        sf::words_node(h, extra_hint, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      u.show(is_ultra, fn(l) {
+        sf::link_node(l, fn() { sf::t("common.legal.googleUnpaidTerms") }, fn() {
+          (core.open_link)("https://ai.google.dev/gemini-api/terms#unpaid-services")
+        }, icon="external", loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma key / endpoint / Vertex AI / env form (`step == "connect"`, `!signs_in(method)`):
+/// one bordered card holding hairline-separated field rows (`layout: "field"` for full-width
+/// text inputs, horizontal settings rows for region/protocol segmented controls), followed by
+/// right-aligned commit button (`SettingsDetailView` actions).
+fn ap_comma_form_node(
+  b : view::View,
+  core : settings::Core,
+  station : String,
+  n : settings::NewProfile,
+  d : () -> Option[codec::Json],
+  edit : (Array[(String, codec::Json)]) -> Unit,
+) -> Unit {
+  let wide = sf::look_node(b) is .Wide
+  let inset = ap_comma_text_in(b)
+  let form = n.form
+  let edit_with = fn(input : Array[(String, codec::Json)], finish : (Bool, Option[Int64]) -> Unit) {
+    settings::act(core, sf::t("web-pages.addProfile.editAction"), "profile.flow.edit", settings::obj([("station", settings::str(station)), ("form", settings::str(form)), ("input", settings::obj(input))]), then=fn(ans) { finish(true, opt_seq(Some(ans), "rev")) }, failed=fn() { finish(false, Option::None) })
+  }
+  let flow_scope = fn() { station + "\u{1}" + form }
+  let (flow_topic_name, flow_topic_params) = new_profile_flow_ask(station, form)
+  let flow_params_of = fn(_ : String) { flow_topic_params }
+  let flow_rev = fn(v : Option[codec::Json]) -> Option[Int64] { opt_seq(v, "rev") }
+  let region_opt = OptimisticChoice::new(b, core, flow_scope, flow_topic_name, flow_params_of, fn(v) { settings::text(v, "region") }, flow_rev)
+  let protocol_opt = OptimisticChoice::new(b, core, flow_scope, flow_topic_name, flow_params_of, fn(v) { settings::text(v, "protocol") }, flow_rev)
+  let pending = fn() { settings::flag(d(), "pending") }
+  let submitting = fn() { settings::is_doing(core, ["profile.flow.submit"], [("station", station), ("form", form)]) }
+  let refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let submit = fn() {
+    if settings::flag(signals::untracked(d), "canSubmit") && !signals::untracked(submitting) {
+      refused.set("")
+      (core.call)("profile.flow.submit", settings::obj([("station", settings::str(station)), ("form", settings::str(form))]), fn(r) {
+        match r {
+          Ok(v) => {
+            (core.say)(sf::t("web-pages.profiles.verifiedAdded"))
+            profile_made(core, station, settings::text(Some(v), "id"))
+          }
+          Err(e) => refused.set(settings::error_text(e))
+        }
+      })
+    }
+  }
+  let wrong = fn() {
+    match refused.get() {
+      "" => if settings::flag(d(), "showKey") { "" } else { settings::text(d(), "error") }
+      r => if settings::flag(d(), "showKey") && r == settings::text(d(), "error") { "" } else { r }
+    }
+  }
+  let typed = fn(f : ui::Field, key : String) {
+    b.reacts(fn() { f.text() }, fn(now) {
+      if now != settings::text(signals::untracked(d), key) {
+        refused.set("")
+        edit([(key, settings::str(now))])
+      }
+    })
+  }
+  let endpoint = ui::Field::new(text=settings::text(signals::untracked(d), "endpoint"))
+  let key = ui::Field::new(text=settings::text(signals::untracked(d), "key"))
+  typed(endpoint, "endpoint")
+  typed(key, "key")
+  let regions = fn() { settings::items(d(), "regions") }
+  let protocols = fn() { settings::items(d(), "protocols") }
+  let has_endpoint = fn() { settings::flag(d(), "showEndpoint") }
+  let has_regions = fn() { regions().length() > 1 }
+  let has_protocols = fn() { protocols().length() > 1 }
+  let has_key = fn() { settings::flag(d(), "showKey") }
+  let has_any = fn() { has_endpoint() || has_regions() || has_protocols() || has_key() }
+  let choice_row = fn(zone : view::View, label : () -> String, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit) {
+    zone.box(fn(row) {
+      if wide {
+        row
+        .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .gap(.Is(12.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .min_height(.Is(Some(56.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .lies_along(.Is(.Between), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .wraps(.Is(Some(10.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(row, label, fn() {
+          ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, wrap=false)
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::seg_node(row, labels, chosen, choose, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+      } else {
+        row
+        .padding(.Is((16.0, 14.0, 16.0, 14.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        .gap(.Is(10.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::words_node(row, label, fn() {
+          ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+        sf::seg_fill_node(row, labels, chosen, choose, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+  }
+  b.box(fn(f) {
+    f.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    f.show(has_any, fn(wrap) {
+      ap_comma_card_box(wrap, fn(card) {
+        // Row 1: Endpoint
+        card.show(has_endpoint, fn(zone) {
+          zone.box(fn(row) {
+            row
+            .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::words_node(row, fn() { sf::t("common.provider.endpoint") }, fn() {
+              ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::input_node(row, endpoint, placeholder_by=fn() {
+              match settings::text(d(), "endpointExample") {
+                "" => "https://"
+                x => x
+              }
+            }, disabled=pending, submitted=fn(_) { submit() })
+            |> ignore
+            row.show(fn() { settings::text(d(), "endpointHint") != "" }, fn(h) {
+              sf::words_node(h, fn() { settings::text(d(), "endpointHint") }, fn() {
+                ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        // Row 2: Region
+        card.show(has_regions, fn(zone) {
+          zone.show(has_endpoint, ap_comma_rule, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          choice_row(
+            zone,
+            fn() { sf::t("web-pages.addProfile.region") },
+            fn() { collections::arr_map(regions(), fn(r) { settings::text(Some(r), "label") }) },
+            fn() {
+              let rs = regions()
+              if rs.is_empty() {
+                0
+              } else {
+                let cur = region_opt.get()
+                collections::arr_search_by(rs, fn(r) { settings::text(Some(r), "id") == cur }).unwrap_or(0)
+              }
+            },
+            fn(i) {
+              match collections::arr_get(signals::untracked(regions), i) {
+                Some(r) => {
+                  let want = settings::text(Some(r), "id")
+                  region_opt.submit(want, fn(_, finish) { edit_with([("region", settings::str(want))], finish) })
+                }
+                Option::None => ()
+              }
+            },
+          )
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        // Row 3: Protocol
+        card.show(has_protocols, fn(zone) {
+          zone.show(fn() { has_endpoint() || has_regions() }, ap_comma_rule, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          choice_row(
+            zone,
+            fn() { sf::t("web-pages.addProfile.protocol") },
+            fn() { collections::arr_map(protocols(), fn(p) { settings::text(Some(p), "label") }) },
+            fn() {
+              let ps = protocols()
+              if ps.is_empty() {
+                0
+              } else {
+                let cur = protocol_opt.get()
+                collections::arr_search_by(ps, fn(p) { settings::text(Some(p), "id") == cur }).unwrap_or(0)
+              }
+            },
+            fn(i) {
+              match collections::arr_get(signals::untracked(protocols), i) {
+                Some(p) => {
+                  let want = settings::text(Some(p), "id")
+                  protocol_opt.submit(want, fn(_, finish) { edit_with([("protocol", settings::str(want))], finish) })
+                }
+                Option::None => ()
+              }
+            },
+          )
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        // Row 4: API key / Vertex service account JSON
+        card.show(has_key, fn(zone) {
+          zone.show(fn() { has_endpoint() || has_regions() || has_protocols() }, ap_comma_rule, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          zone.box(fn(row) {
+            row
+            .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            .gap(.Is(8.0), loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::words_node(row, fn() { settings::text(d(), "keyLabel") }, fn() {
+              ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Fg, w=ui::Len::Full)
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            |> ignore
+            sf::input_node(row, key, placeholder=sf::t("android-settings.profile.keyPlaceholder"), secret=true, disabled=pending, submitted=fn(_) {
+              submit()
+            })
+            |> ignore
+            row.show(fn() { settings::text(d(), "error") != "" }, fn(e) {
+              sf::words_node(e, fn() { settings::text(d(), "error") }, fn() { ap_note_bad }, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+            row.show(fn() { settings::text(d(), "error") == "" && settings::text(d(), "keyHint") != "" }, fn(h) {
+              sf::words_node(h, fn() { settings::text(d(), "keyHint") }, fn() {
+                ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+              }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+      })
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    // Trailing submit error (when not already shown under key field)
+    f.show(fn() { wrong() != "" }, fn(x) {
+      x.padding(.Is((inset, 10.0, inset, 0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+      sf::words_node(x, wrong, fn() { ap_submit_wrong }, loc="src/sfpages/new_profile_comma.pion@stillfail") |> ignore
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    // Right-aligned commit action (`SettingsDetailView` actions)
+    f.box(fn(r) {
+      r
+      .row(.Is(true), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .padding(.Is((0.0, 16.0, 0.0, 0.0)), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      .lies_along(.Is(.End), loc="src/sfpages/new_profile_comma.pion@stillfail")
+      |> ignore
+      r.pick(fn() { settings::flag(d(), "showKey") }, fn(y, keyed) {
+        sf::button_node(y, fn() { settings::text(d(), "submitLabel") }, submit, tone=.Primary, icon=if keyed { "" } else { "plus" }, busy=fn() { submitting() || pending() }, disabled=fn() { !settings::flag(d(), "canSubmit") }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/new_profile_comma.pion@stillfail")
+  |> ignore
+}
