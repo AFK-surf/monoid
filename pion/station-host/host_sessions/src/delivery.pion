@@ -43,7 +43,6 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   let given = base_codec::json_get(parsed,"attachments").unwrap_or(base_codec::json_null())
   let files = match message_attachments(db,data,thread,given, previews=previews) {
     Ok(f) => f
-    Err(e) if e == "station.files.tooManyAttachments" => return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.files.tooManyAttachments")
     Err(e) => return reply(400,e)
   }
   let raw_quotes = base_codec::json_get(parsed,"quotes").unwrap_or(base_codec::json_null())

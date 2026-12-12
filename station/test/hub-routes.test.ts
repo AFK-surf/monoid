@@ -416,7 +416,7 @@ test("a pending card: an option chosen by an old client is refused; an answer qu
   }
 });
 
-test("POST /threads/:id/messages accepts 20 attachments or quotes and rejects >20 with 400", async () => {
+test("POST /threads/:id/messages accepts more than 20 attachments, accepts 20 quotes and rejects >20 quotes with 400", async () => {
   const r = rig();
   try {
     const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
@@ -429,12 +429,11 @@ test("POST /threads/:id/messages accepts 20 attachments or quotes and rejects >2
       writeFileSync(p, `file-${idx}`);
       return { name: `f-${idx}.txt`, path: p, size: 6 };
     });
-    // 20 attachments succeed; 21 attachments are explicitly refused with 400.
-    assert.equal((await r.ask("POST", `/threads/${id}/messages`, { text: "ok20a", attachments: files.slice(0, 20) }))[0], 200);
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "bad21a", attachments: files }), [
-      400,
-      { error: en("station.files.tooManyAttachments"), errorCode: { key: "station.files.tooManyAttachments" } },
-    ]);
+    // Attachments have no count cap (only the request body's size bounds them): 21 go through, each kept.
+    const [status21a] = await r.ask("POST", `/threads/${id}/messages`, { text: "ok21a", attachments: files });
+    assert.equal(status21a, 200);
+    const kept = r.store.db.prepare("SELECT attachments FROM entries WHERE thread=? AND text='ok21a'").get(id) as { attachments: string } | undefined;
+    assert.equal((JSON.parse(kept?.attachments ?? "[]") as unknown[]).length, 21);
     // 20 quotes succeed; 21 quotes are explicitly refused with 400.
     const quotes21 = Array.from({ length: 21 }, (_, idx) => ({ text: `q-${idx}` }));
     assert.equal((await r.ask("POST", `/threads/${id}/messages`, { text: "ok20q", quotes: quotes21.slice(0, 20) }))[0], 200);

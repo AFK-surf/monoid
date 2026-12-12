@@ -165,7 +165,7 @@ fn prepare_video_posts(data : String, items : Array[base_codec::Json], work : Op
 // Stage before the worker, never pass client paths or hashes to a maker. The regular
 // message() call still checks ownership, move/archival state and quotes at commit.
 fn message_video_files(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json) -> String {
-  let items = match given { Arr(xs) if xs.length() <= MAX_MESSAGE_ATTACHMENTS => xs; _ => return "" }
+  let items = match given { Arr(xs) => xs; _ => return "" }
   let videos : Array[base_codec::Json] = []
   for item in items {
     if wanted_poster(field(item, "path")) { videos.push(item) }
