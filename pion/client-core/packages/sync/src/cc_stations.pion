@@ -271,7 +271,22 @@ pub fn ClientCore::set_extra_subs_provider(
   self : ClientCore,
   provider : () -> Array[protocol::Topic],
 ) -> Unit {
+  self.extra_indexed = false
   self.extra_subs_provider = Some(provider)
+}
+
+/// The order belongs to the runtime. Retain only its ids and the plain
+/// topics, never its session, subscriptions or their open traces.
+pub fn ClientCore::set_runtime_subs_provider(self : ClientCore, ids : () -> Array[Int64]) -> Unit {
+  let topics = self.runtime_holders
+  self.extra_indexed = true
+  self.extra_subs_provider = Some(fn() -> Array[protocol::Topic] {
+    let out : Array[protocol::Topic] = []
+    for id in ids() {
+      if topics.get(id) is Some(t) { out.push(t) }
+    }
+    out
+  })
 }
 
 /// Real station-admitted credential epoch of the CURRENT serving link for `station`.

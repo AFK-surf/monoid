@@ -133,6 +133,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_admitted_epochs.clear()
   self.inflight_confirm_refresh.clear()
   self.chat_peeks.clear()
+  self.peek_db = None
+  self.peek_readers.reset_routes()
   self.station_searches.clear()
   // (the workspaces' records as read last, and the stations' overview parts kept parsed, are the account's)
   self.station_searches.workspace_docs.clear()
@@ -230,6 +232,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_place_order.clear()
   self.former_places_reading.clear()
   self.chat_sub_snapshots.clear()
+  self.snapshot_counts.clear()
   self.chat_sub_targets.clear()
   self.chat_row_dest_ws.clear()
   let gathered = self.marks_wanted.keys()
