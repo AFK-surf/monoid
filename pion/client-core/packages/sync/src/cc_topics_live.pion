@@ -412,7 +412,7 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
   present::history_topic_value(
     self.live_fields(st, key, cached),
     detail,
-    self.choose_overview_or_null(st),
+    self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null),
     self.live_members_index(present::choose_scope_of(st)),
     self.station_names(present::choose_scope_of(st)),
     self.choose_now().to_double(),

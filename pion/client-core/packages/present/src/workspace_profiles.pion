@@ -366,8 +366,8 @@ fn wp_picked(v : base_codec::Json, keys : Array[String]) -> Array[(String, base_
   out
 }
 
-/// A station's profile as the clients show it (`present.ts` `profile`), with `listed` beside it: the row a station's
-/// accounts keep of it (`profile_listed_row`), what `views` prepares and keeps beside the station's part.
+/// Keep the profile and its `listed` account row together. The false flag in `present_profile_core`
+/// omits the model catalog fields that only the detail page uses.
 pub fn profile_kept(p : base_codec::Json, lang : String) -> base_codec::Json {
   let shown = present_profile_core(p, lang, false)
   cj_with(shown, "listed", profile_listed_row(shown, lang))

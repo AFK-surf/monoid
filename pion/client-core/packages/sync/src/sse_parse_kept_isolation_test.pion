@@ -58,10 +58,10 @@ test "overview_kept_fields isolates stations across cross-station writes and fai
   spki_must(ev_a.apply_sse_batch([wire::Event::{ id: Some("a-1"), name: "overview", data: "{\"name\":\"A\",\"online\":true,\"v\":1}" }]) is sql::SqlResult::Ok(_), "seed A")
   spki_must(ev_b.apply_sse_batch([wire::Event::{ id: Some("b-1"), name: "overview", data: "{\"name\":\"B\",\"online\":true,\"v\":1}" }]) is sql::SqlResult::Ok(_), "seed B")
 
-  // First patch on A warms `ev_a.rd.kept` (1 DB read).
+  // The full overview already warmed `ev_a.rd.kept` before the first patch.
   let r0 = s.ran.length()
   spki_must(ev_a.apply_sse_batch([wire::Event::{ id: Some("a-2"), name: "overview-patch", data: "{\"set\":{\"v\":2}}" }]) is sql::SqlResult::Ok(_), "patch A warm")
-  spki_must(spki_count_station_doc_reads(s.ran, r0) == 1, "first patch on A reads station doc once")
+  spki_must(spki_count_station_doc_reads(s.ran, r0) == 0, "first patch on A reuses the full overview")
   let gen_a = store::station_overview_row_gen_sync(db, "ws1/st-a")
 
   // Interleave writes to B (overview-patch, whole overview, usage doc) and A's non-overview usage doc.

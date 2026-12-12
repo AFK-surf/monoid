@@ -670,6 +670,21 @@ fn ClientCore::warm_overview_fields(self : ClientCore, station : String) -> Opti
   }
 }
 
+/// Chat readers need only fields in the chat part. The four live readings do not apply here.
+fn ClientCore::chat_overview_warm(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    return None
+  }
+  match self.warm_overview_fields(station) {
+    Some((_, fs)) => return Some(self.puts_overview_shown(station, base_codec::json_obj(fs), whole=true))
+    None => ()
+  }
+  if self.db.verified_tables.contains("station_part") {
+    return self.overview_part(station, "chat")
+  }
+  self.choose_overview(station)
+}
+
 /// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
 /// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
 /// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
