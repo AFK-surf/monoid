@@ -1334,7 +1334,7 @@ test("a_thread_removed_while_a_history_batch_is_kept_stays_removed", async () =>
 test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async () => {
   const s = await ui(manyChats(60, 3));
   const data = s.core.inner.data;
-  // (each channel looked at reads its span: channels.ts `behind`, `next`)
+  // (the history sweep reads the span of each short thread in channels.ts `#fillNext`)
   const numbers = data.logSpan.bind(data);
   const inspected: string[] = [];
   data.logSpan = (...args) => {
@@ -1366,16 +1366,17 @@ test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async (
 test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
   const s = await ui(manyChats(60, 3));
   await s.host.time.pass(5_000, 50);
-  const data = s.core.inner.data;
-  // (each channel looked at reads its span: channels.ts `behind`, `next`)
-  const numbers = data.logSpan.bind(data);
+  // Watch `behind` directly because it skips `logSpan` when the span is cached.
+  const channels = s.core.inner.stations.channels;
+  const behind = channels.behind.bind(channels);
   const inspected = new Set<string>();
   let checking = false;
-  data.logSpan = (...args) => {
-    const result = numbers(...args);
-    if (!checking || args[0] !== "entry" || args[1] !== ST || args[2] === "1") return result;
-    inspected.add(args[2]);
-    if (inspected.size === 1) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
+  channels.behind = (c) => {
+    const result = behind(c);
+    if (!checking || c.kind.name !== "entry" || c.station !== ST || c.id === "1") return result;
+    const first = inspected.size === 0;
+    inspected.add(c.id);
+    if (first) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
     return result;
   };
   const emit = s.host.emit.bind(s.host);
@@ -1391,7 +1392,9 @@ test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
     checking = true;
     await s.host.time.pass(1_000, 20);
     assert.ok(inspectedAtDisplay !== null, "the cached chat is shown");
+    assert.ok(inspectedAtDisplay >= 1, "the chat opens after checking starts");
     assert.ok(inspectedAtDisplay < 59, `the chat opens before all 59 other channels are checked (inspected ${inspectedAtDisplay})`);
+    assert.equal(inspected.size, 59, "all other channels are checked");
   } finally {
     s.core.close();
   }

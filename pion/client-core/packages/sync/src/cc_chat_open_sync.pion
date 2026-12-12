@@ -1199,63 +1199,11 @@ fn ClientCore::start_silent_older_backfill(self : ClientCore, st : String, th : 
   if slot.backfill_req != 0L || self.station_down(st) {
     return
   }
-  let held = self.entry_window_numbers(st, th, 0, 2147483647, true)
-  let last = self.chat_latest(st, th)
-  let next_read = match fill_next(held, last, CHAT_PAGE) {
-    Some(r) => r
-    None => return
-  }
-  let my_slot_id = slot.slot_id
-  let my_req = self.alloc_chat_open_req_gen()
-  slot.backfill_req = my_req
-  let acct = self.account_epoch
+  let req = self.alloc_chat_open_req_gen()
+  slot.backfill_req = req
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  let gen = self.auth.workspace_auth_gen(ws)
-  let path = entries_path(th, next_read)
-  let sent = self.station_get_k(st, path, "chat-open-backfill", fn(got : StationGot) -> Unit {
-    if self.account_epoch != acct {
-      return
-    }
-    let cur = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) if s.slot_id == my_slot_id => s
-      _ => return
-    }
-    if cur.backfill_req != my_req {
-      return
-    }
-    cur.backfill_req = 0L
-    if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
-      return
-    }
-    match got {
-      StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
-        let came = present::hw_arr(body, "entries").length()
-        let ok = match self.station_events(st) {
-          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
-            sql::SqlResult::Ok(_) => true
-            sql::SqlResult::Err(_) => false
-          }
-          None => false
-        }
-        if ok && came > 0 {
-          self.page_thread_changed(st, th)
-          self.start_silent_older_backfill(st, th)
-        }
-      }
-      _ => ()
-    }
-  }, on_drop=fn() -> Unit {
-    if self.account_epoch != acct {
-      return
-    }
-    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(cur) if cur.slot_id == my_slot_id && cur.backfill_req == my_req => cur.backfill_req = 0L
-      _ => ()
-    }
-  })
-  if !sent && slot.backfill_req == my_req {
-    slot.backfill_req = 0L
-  }
+  let fence = (self.account_epoch, ws, self.auth.workspace_auth_gen(ws))
+  self.silent_older_step(st, th, slot, req, fence, self.entry_walk(st))
 }
 
 /// `< 1` page behind catch-up read (`GET /threads/<th>/entries?after=<span_max>&limit=50`, `visited-chat-open.test.ts` `[2]`).
@@ -1423,6 +1371,7 @@ fn ClientCore::run_f2a_continuation_k(
   gen : Int,
   pages_done : Int,
   done : () -> Unit,
+  previous : Int = 0,
 ) -> Unit {
   let cur_slot = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
     Some(s) if s.slot_id == slot_id => s
@@ -1435,9 +1384,9 @@ fn ClientCore::run_f2a_continuation_k(
     done()
     return
   }
-  let held_max = self.held_entry_max_n(st, th)
-  let target_last = self.chat_latest(st, th)
-  if held_max <= 0 || held_max >= target_last {
+  let held_max = match self.entry_max(st, th) { Some(n) => n; None => { done(); return } }
+  let target_last = match store::history_thread_last_read(self.db, st, th) { Some(n) => n; None => { done(); return } }
+  if held_max <= previous || held_max >= target_last {
     self.history_caught_up(st, th, false)
     done()
     return
@@ -1450,19 +1399,16 @@ fn ClientCore::run_f2a_continuation_k(
     }
     _ => ()
   }
+  let walk = self.entry_walk(st)
+  let current = fn() -> Bool {
+    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(s) => s.slot_id == slot_id && self.entry_current(st, walk) && self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
+      None => false
+    }
+  }
   let path = entries_path(th, TRead::After(held_max))
   let sent = self.station_get_k(st, path, "f2a-entries", fn(got : StationGot) -> Unit {
-    if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
-      done()
-      return
-    }
-    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) if s.slot_id == slot_id => ()
-      _ => {
-        done()
-        return
-      }
-    }
+    if !current() { done(); return }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         let came = present::hw_arr(body, "entries").length()
@@ -1483,7 +1429,9 @@ fn ClientCore::run_f2a_continuation_k(
             Some(p) => if p.last.is_none() { p.entries = None }
             None => ()
           }
-          self.run_f2a_continuation_k(st, th, acct, slot_id, ws, gen, pages_done + 1, done)
+        }
+        if ok {
+          self.run_f2a_continuation_k(st, th, acct, slot_id, ws, gen, pages_done + 1, done, previous=held_max)
           return
         }
         self.history_caught_up(st, th, false)
@@ -1491,7 +1439,7 @@ fn ClientCore::run_f2a_continuation_k(
       }
       _ => done()
     }
-  }, on_drop=fn() -> Unit { done() })
+  }, on_drop=done, may=current)
   if !sent {
     done()
   }

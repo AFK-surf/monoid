@@ -111,6 +111,7 @@ fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
   self.md_ahead.queue_head = 0
   self.md_ahead.queued.clear()
   self.md_ahead.replaced.clear()
+  for key in self.chat_page_reads.things_kept.keys() { self.forget_older_things(key) }
   self.md_ahead.waiting.clear()
   self.md_ahead.counts.clear()
 }
@@ -149,6 +150,7 @@ fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread 
       }
     }
   }
+  self.forget_older_things(chat_page_key(station, thread))
   self.md_ahead.counts.remove(chat_page_key(station, thread))
   if removed {
     self.md_ahead.queue.clear()
@@ -450,6 +452,7 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
     }
   }
   for owner in ready {
+    self.forget_older_things(chat_page_key(owner.0, owner.1))
     self.outbox.tell(CoreEvent::OverlayApplied(owner.0, owner.1.to_string(), "chat_window"))
   }
   self.md_ahead.remaining() > 0

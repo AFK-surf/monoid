@@ -7,8 +7,6 @@
 export const KNOWN_RUN = {
   "archive | stations | 3813b73ae9f00691 | calls": 15,
   "archive | stations | cbf769503e95152e | calls": 15,
-  "chatLetters | messages | 826a532035b5ae8c | steps": 4518,
-  "chatLetters | messages | 826a532035b5ae8c | stepsMax": 4518,
   "chats grouped | stations | 35618379633fe8d7 | steps": 138,
   "chats grouped | stations | 35618379633fe8d7 | stepsMax": 138,
   "chats grouped | stations | 67fabeb8c86340ff | steps": 138,
@@ -85,8 +83,6 @@ export const KNOWN_RUN = {
 export const KNOWN_TEN = {
   "archive | stations | 3813b73ae9f00691 | calls": 50,
   "archive | stations | cbf769503e95152e | calls": 50,
-  "chatLetters | messages | 826a532035b5ae8c | steps": 15018,
-  "chatLetters | messages | 826a532035b5ae8c | stepsMax": 15018,
   "chats grouped | stations | * | perOutCalls": 109,
   "chats grouped | stations | * | perOutSteps": 273396,
   "chats grouped | stations | 35618379633fe8d7 | stepsPerG": 418,
@@ -206,8 +202,6 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "7c4f6c846217003a":
     "Run once a station or a row more as the data grows (changing). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "826a532035b5ae8c":
-    "Its steps a run grow with the data (entry). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9d10c05ed93a7a74":
     "A station's row part (station_part.row). otherPresets at fifty stations reads one station's row again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
   "bbab11d12e271074":

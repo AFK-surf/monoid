@@ -55,13 +55,62 @@ pub fn ClientCore::refresh_topic_with_topics(
   self.router.refresh_topic_with_topics(topic_name,include=include)
 }
 
-/// Refresh active per-chat metadata subscriptions (`chatRow`, `chatPeek`, `chatJobs`)
+/// Refresh active per-chat metadata subscriptions (`chatRow`, `chatWatch`, `chatPeek`, `chatJobs`)
 /// affected by `changed_keys` (including `new:<clientKey>` subscriptions whose `made` row arrived after `POST /sessions`).
 pub fn ClientCore::refresh_chat_row_topics_for(
   self : ClientCore,
   all_dirty : Bool,
   changed_keys : Array[(String, String)],
 ) -> Array[(protocol::Topic, protocol::CoreEvent)] {
+  self.refresh_indexed_chat_rows(all_dirty, changed_keys, None)
+}
+
+// A station commit already collected the exact ids for the outbox. A mixed
+// frame (or named aliases) needs its own buckets, with bare names resolved
+// at refresh time, since the station bindings can change before a drain.
+fn ClientCore::chat_row_index(
+  self : ClientCore,
+  keys : Array[(String, String)],
+  row_ids : Option[Map[String, Bool]],
+) -> Map[String, Map[String, Bool]] {
+  // Page work normally counts only page reads. Tests opt into row work
+  // separately, once per batch, outside the subscriber loop.
+  let measure = match self.chat_page_reads.work {
+    Some(work) => work.contains("rowIndex")
+    None => false
+  }
+  let index : Map[String, Map[String, Bool]] = Map::new()
+  match row_ids {
+    Some(ids) => {
+      if measure { self.chat_page_reads.count_work("rowReuse", ids.length()) }
+      let st = self.membership.canonicalize(keys[0].0, fallback_ws=self.workspace)
+      index.set(st, ids)
+      return index
+    }
+    None => ()
+  }
+  if measure { self.chat_page_reads.count_work("rowIndex", keys.length()) }
+  for pair in keys {
+    let st = self.membership.canonicalize(pair.0, fallback_ws=self.workspace)
+    match index.get(st) {
+      Some(ids) => ids.set(pair.1, true)
+      None => {
+        let ids : Map[String, Bool] = Map::new()
+        ids.set(pair.1, true)
+        index.set(st, ids)
+      }
+    }
+  }
+  index
+}
+
+fn ClientCore::refresh_indexed_chat_rows(
+  self : ClientCore,
+  all_dirty : Bool,
+  changed_keys : Array[(String, String)],
+  row_ids : Option[Map[String, Bool]],
+) -> Array[(protocol::Topic, protocol::CoreEvent)] {
+  let index = if !all_dirty && changed_keys.length() > 1 { Some(self.chat_row_index(changed_keys, row_ids)) } else { None }
   let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
@@ -75,25 +124,32 @@ pub fn ClientCore::refresh_chat_row_topics_for(
       let eff_st = self.membership.canonicalize(if tst.length() > 0 { tst } else { self.station }, fallback_ws=self.workspace)
       let sess = topic_text(topic, "session")
       let key = if sess.length() > 0 { sess } else { topic_text(topic, "key") }
-      let resolved_new : Option[Option[(String, Int)]] = if key.starts_with("new:") {
-        Some(self.resolve_made_pending_session(eff_st, key))
-      } else {
-        None
+      let mut any_id = key.length() == 0
+      let mut alias : Option[String] = None
+      if key.starts_with("new:") {
+        match self.resolve_made_pending_session(eff_st, key) {
+          Some((made, _)) => alias = Some(made)
+          None => any_id = true
+        }
       }
-      for k in 0..<changed_keys.length() {
-        let (cst, cid) = changed_keys[k]
-        let canon_cst = self.membership.canonicalize(cst, fallback_ws=self.workspace)
-        if eff_st == canon_cst {
-          if key.length() == 0 || key == cid {
-            hit = true
-            break
+      match index {
+        Some(by_station) => match by_station.get(eff_st) {
+          Some(ids) => {
+            hit = any_id || ids.contains(key)
+            match alias {
+              Some(made) if !hit => hit = ids.contains(made)
+              _ => ()
+            }
           }
-          match resolved_new {
-            Some(Some((made_sess, _))) => if made_sess == cid { hit = true; break }
-            Some(None) => { hit = true; break }
-            None => ()
+          None => ()
+        }
+        None if changed_keys.length() == 1 => {
+          let (cst, cid) = changed_keys[0]
+          if eff_st == self.membership.canonicalize(cst, fallback_ws=self.workspace) {
+            hit = any_id || key == cid || (alias.is_some() && alias == Some(cid))
           }
         }
+        None => ()
       }
     }
     if hit {

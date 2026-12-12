@@ -17,6 +17,9 @@ export const work = {
   shapes: 0,
   /// Rows of a log (a thread's entries) read from the database rather than taken as parsed (db/account.ts).
   logRows: 0,
+  /// Messages visited by the chat things and image order projections, before search and output.
+  thingsVisited: 0,
+  imageVisits: 0,
   /// Rows (chats, sessions' summaries, threads, jobs) whose JSON was read from the database for a row kept by its key
   /// (db/account.ts `#cached`, `#byKey`): parsed, or read for nothing where the row was kept already.
   rowJson: 0,
