@@ -59,7 +59,7 @@ static int64_t sample_wake(void *ctx) {
 // posts the first request in a search turn. Measure from its enqueue to the last reply.
 void pion_rt_test_run_queue(int32_t id, const char *send, int64_t len) {
     after_take = send;
-    after_take_len = (size_t)len;
+    after_take_len = (send != NULL && len > 0) ? (size_t)len : 0;
     ensure_cond_init();
     memset(sample_us, 0, sizeof(sample_us));
     sample_len = (size_t)snprintf(sample_ok, sizeof(sample_ok), "{\"id\":%d,\"ok\":", id);
