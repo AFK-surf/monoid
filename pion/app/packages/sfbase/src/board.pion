@@ -631,16 +631,14 @@ pub fn board_draft_set(src : Source, ws : String, id : String, title : String, s
   let station = if station == "" { d.station } else { station }
   guard d.title != title || d.station != station || d.station_name != station_name else {
     board_edit_failed.remove(key)
+    // A failed save can call back here after the user restored the original text.
+    if collections::ordered_map_get_mapkey(board_edit_pending, key) is Some(s) { s.ok = true }
     if on_saved is Some(done) { done() }
     return
   }
-  // Preserve legacy expansion across station changes and edits around an unresolved @[title].
-  let encoding = if d.encoding == 0 && d.title.contains("@[") && title.contains("@[") &&
-  words::parse_mentions(title, origin=cloud_origin()).mentions.is_empty() {
-    0
-  } else {
-    1
-  }
+  // Keep the old encoding only when the title stays the same. An edit serializes
+  // explicit links and must never expand typed @[...] through the legacy table.
+  let encoding = if title == d.title { d.encoding } else { 1 }
   let updated = BoardDraft::{ ..d, title, station, station_name, encoding }
   let shown = collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } })
   board_save(src, ws, updated, shown, Some((edit_title, station)), on_saved, on_failed)
