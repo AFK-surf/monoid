@@ -161,8 +161,8 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win", "ui_win")),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
-    # (the Windows host's git checkouts cache, pruned before it is saved)
-    (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win",)),
+    # The Windows host and client-core tests prune their Git caches before each save.
+    (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win", "client_core_test")),
     # (the contract's own action, what its pnpm-workspace.yaml links, and what the live contract reads beside the API)
     ((".github/actions/setup/", "client/core-ts/pnpm-workspace.yaml", "client/core-ts/no-cssom/",
       "client/core-ts/no-default-font/", "station/src/mesh/serve.ts",
