@@ -278,7 +278,8 @@ test "newChat preset scale: a preset's project as kept, none kept, of no shape, 
     Some("\"not an object\""),
     Some("[1,2]"),
     Some(nps_projects(n, false)),
-    // (the first of an id kept twice; a project not a string, empty, or an entry not an object)
+    // (an id the text says twice: parsed once, where it first came, with the last value; a project not a string,
+    // empty, or an entry not an object)
     Some("{\"p001\":{\"project\":7},\"p001\":{\"project\":\"Second\"},\"p002\":{\"project\":\"First\"},\"p002\":{\"project\":\"Second\"}}"),
     Some("{\"p000\":{\"project\":\"First\"},\"p000\":{\"project\":\"Second\"},\"p001\":{\"project\":7},\"p002\":{\"project\":\"\"},\"p003\":\"x\",\"p004\":null,\"p005\":{}}"),
   ]
@@ -287,6 +288,17 @@ test "newChat preset scale: a preset's project as kept, none kept, of no shape, 
     let want = nps_expected(records, usage, projects, [], "")
     let got = nps_listed(v)
     nps_must(nps_same(got, want), "projects " + projects.unwrap_or("(none)") + ":\n got  " + nps_said(got) + "\n want " + nps_said(want))
+    // (p001 and p002 each said twice, Second last: both listed, each in Second)
+    if projects.unwrap_or("").starts_with("{\"p001\":{\"project\":7},\"p001\"") {
+      let mut seen = 0
+      for x in got {
+        if x.0 == "p001" || x.0 == "p002" {
+          nps_must(x.2 == Some("Second"), x.0 + " in the last project the text gave it: " + nps_said(got))
+          seen += 1
+        }
+      }
+      nps_must(seen == 2, "p001 and p002 both listed: " + nps_said(got))
+    }
   }
 }
 

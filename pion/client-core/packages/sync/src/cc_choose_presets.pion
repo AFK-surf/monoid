@@ -160,8 +160,9 @@ fn ClientCore::choose_marks(self : ClientCore, p : base_codec::Json, at : String
   out
 }
 
-/// `presetProjectsHeld` (`ws:<scope>:presetProjects`) read once for a page: each preset's project by its id, the first
-/// of an id kept twice, as a lookup of the record by that id reads it.
+/// `presetProjectsHeld` (`ws:<scope>:presetProjects`) read once for a page: each preset's project by its id, as a
+/// lookup of the record by that id reads it. A record parsed holds an id once (where it first came, with the last value
+/// the text gave it, as `base_codec`'s parser keeps a key); of an object made with an id twice, the first is read.
 fn ClientCore::choose_preset_projects(self : ClientCore, scope_ws : String) -> Map[String, Option[String]] {
   let out : Map[String, Option[String]] = Map::new()
   match self.choose_record("ws:" + scope_ws + ":presetProjects") {

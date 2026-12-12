@@ -90,7 +90,7 @@ test "newChat preset scale: kept presets parsed once a text, made again as the t
   // another workspace's read in between: this one's parsed again after it, never taken for the other's
   let _ = core.choose_presets_kept("01ARZ3NDEKTSV4RRFFQ69G5FAW")
   ch_must(pk_same(pk_held(core), h4), "a workspace with none kept: nothing kept, this one's left")
-  // another database with the same text: parsed again for it
+  // another database, none kept there at first, then other presets: the first's let go of, the other's parsed for it
   let other = match sql::Sql::open(SimAccountDb::new(rt).sh, "acct-choose-2") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("sql open failed")
@@ -104,6 +104,18 @@ test "newChat preset scale: kept presets parsed once a text, made again as the t
   core.db = first_db
   let back = core.choose_presets_kept(CH_WS)
   ch_must(!pk_same(back, on_other) && (match back { Some(h) => h.db_id == first_db.id && h.records.length() == 53; None => false }), "the first's parsed again, not the other's taken")
+  // a third database keeping the first's text byte for byte: parsed again for it, never the first's taken
+  let same_text = match back { Some(h) => h.text; None => "" }
+  ch_must(same_text.length() > 0 && (match pk_held(core) { Some(h) => h.text == same_text && h.db_id == first_db.id; None => false }), "the first's text kept before the switch")
+  let third = match sql::Sql::open(SimAccountDb::new(rt).sh, "acct-choose-3") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  core.db = third
+  pk_put(core, same_text)
+  let on_third = core.choose_presets_kept(CH_WS)
+  ch_must(!pk_same(on_third, back) && (match on_third { Some(h) => h.db_id == third.id && h.text == same_text && h.records.length() == 53; None => false }), "the same text on another database: its own parse")
+  core.db = first_db
 }
 
 test "newChat preset scale: kept presets let go of as the workspace is not read, read again as it is" {
