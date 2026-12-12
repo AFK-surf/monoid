@@ -79,6 +79,32 @@ test("S14: a disabled profile is said in the requester's language beside its cod
   } finally { await r.close(); }
 });
 
+test("new chats name disabled accounts or workspace scope as the reason no account is available", async () => {
+  const args = { runtime: "Claude Code" };
+  for (const [profile, key] of [
+    [{ ...cc, name: "Spare", enabled: false, withheld: ["w"] }, "station.session.allProfilesDisabled"],
+    [{ ...cc, name: "Spare", withheld: ["w"] }, "station.session.noProfileHere"],
+  ] as const) {
+    const r = rig({ profiles: [profile] });
+    try {
+      for (const lang of LANGS) {
+        const a = await r.ask("POST", "/sessions", { runtime: "claude", model: "opus" }, lang);
+        assert.equal(a.status, 400);
+        assert.deepEqual(JSON.parse(a.body), { error: tr(lang, key, args), errorCode: { key, args } });
+      }
+    } finally { await r.close(); }
+  }
+});
+
+test("a new chat can use an enabled account when another account is disabled", async () => {
+  const r = rig({ profiles: [{ ...cc, id: "off", enabled: false }, cc] });
+  try {
+    const a = await r.ask("POST", "/sessions", { runtime: "claude", model: "opus" });
+    assert.equal(a.status, 200);
+    assert.equal(r.hub.store.getSession(JSON.parse(a.body).key)?.profile, "cc");
+  } finally { await r.close(); }
+});
+
 test("S15: a plain error thrown behind a hub route is answered as text alone: no code of any kind", async () => {
   const r = rig({ profiles: [cc] });
   try {
@@ -131,16 +157,22 @@ test("a search too long, and search settings for a member: main's text, the key 
   assert.deepEqual([set.status, JSON.parse(String(set.body))], [403, { error: "only the workspace's owners and admins set what the station's search finds", errorCode: { key: "station.refused.search.managersOnly" } }]);
 });
 
-test("noProfileHere is the rendered noProfileHereCode, lent or not, in every language", () => {
+test("noProfileHere renders the same availability reason in every language", () => {
   const own = { id: "a", name: "own", runtime: "claude", runtimes: ["claude"], enabled: true } as unknown as Profile;
   const lent = { id: "b", name: "lent@x", runtime: "claude", runtimes: ["claude"], enabled: true, share: { borrowed: true } } as unknown as Profile;
   const off = { ...own, id: "c", name: "off", enabled: false } as unknown as Profile;
-  for (const all of [[own], [lent], [lent, off], [own, lent], [off], []]) {
-    const wantLent = all.some((p) => p.enabled !== false) && all.filter((p) => p.enabled !== false).every((p) => (p.share as { borrowed?: unknown } | undefined)?.borrowed === true);
-    const c = noProfileHereCode("claude", all);
-    assert.equal(c.key, wantLent ? "station.session.noProfileLent" : "station.session.noProfileHere");
+  for (const [all, key] of [
+    [[own], "station.session.noProfileHere"],
+    [[lent], "station.session.noProfileLent"],
+    [[lent, off], "station.session.noProfileLent"],
+    [[own, lent], "station.session.noProfileHere"],
+    [[off], "station.session.allProfilesDisabled"],
+    [[], "station.session.noProfileHere"],
+  ] as const) {
+    const c = noProfileHereCode("claude", [...all]);
+    assert.equal(c.key, key);
     assert.ok(validCode(c), JSON.stringify(c));
-    for (const lang of LANGS) assert.equal(render(c, lang), noProfileHere(lang, "claude", all), `${lang} ${JSON.stringify(all.map((p) => p.id))}`);
+    for (const lang of LANGS) assert.equal(render(c, lang), noProfileHere(lang, "claude", [...all]), `${lang} ${JSON.stringify(all.map((p) => p.id))}`);
   }
   assert.equal(render(noProfileHereCode("claude", [lent]), "en"), tr("en", "station.session.noProfileLent", { runtime: "Claude Code", profiles: "lent@x" }));
   assert.equal(render(noProfileHereCode("claude", [own]), "ja"), tr("ja", "station.session.noProfileHere", { runtime: "Claude Code" }));
