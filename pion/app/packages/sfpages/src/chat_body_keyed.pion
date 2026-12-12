@@ -64,6 +64,7 @@ struct ChatBodyList {
   keys : () -> Array[String]
   keys_index : (Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int])
   row : (String) -> Option[ChatBodyRow]
+  said_seqs : (String) -> Option[(Double, Double)]
   slices : (String) -> Int
   taken : () -> Int
   rest_unwatched : () -> Unit
@@ -85,6 +86,10 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatB
     keys: fn() { made().keys },
     keys_index: keys_index,
     row: fn(k) { collections::ordered_map_get_mapkey(made().rows, k) },
+    said_seqs: fn(k) {
+      guard made().rows.get(k) is Some(row) && row.entry is .Said(m) else { return None }
+      Some((m.seq, m.notice_last_seq))
+    },
     slices: fn(k) { collections::opt_map_or(collections::ordered_map_get_mapkey(made().rows, k), 1, fn(r) { r.slices }) },
     taken: fn() {
       made() |> ignore
@@ -669,6 +674,17 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         }
       }
     },
+    said_seqs: fn(k) {
+      // Only the message's own row. An outbox key can belong to it once the core takes it over.
+      guard k != "line" && !k.starts_with("s:") && msg_owner.get(k) is Some(mk) else { return None }
+      if marks.get().3 == Some(mk) && signals::untracked(card) is Some((_, m)) {
+        return Some((m.seq, m.notice_last_seq))
+      }
+      guard msgs.raw(mk) is Some(j) else { return None }
+      let s = Some(j)
+      let seq = settings::number(s, "seq")
+      Some((seq, sfbase::opt_number(settings::field(s, "notice"), "lastSeq").unwrap_or(seq)))
+    },
     slices: fn(k) {
       // (a message's own row alone: its unread line and what went elsewhere after it are one each)
       guard k != "line" && !k.starts_with("s:") else { return 1 }
@@ -688,6 +704,7 @@ struct ChatBodyNow {
   key_index : collections::OrderedMap[String, Int]
   key_dup_last : collections::OrderedMap[String, Int]
   row_of : (String) -> Option[ChatBodyRow]
+  said_seqs_of : (String) -> Option[(Double, Double)]
   slices_of : (String) -> Int
 }
 
@@ -696,7 +713,13 @@ struct ChatBodyNow {
 fn ChatBodyList::read(self : ChatBodyList) -> ChatBodyNow {
   let ks = (self.keys)()
   let (key_index, key_dup_last) = (self.keys_index)(ks)
-  ChatBodyNow::{ keys: ks, key_index: key_index, key_dup_last: key_dup_last, row_of: self.row, slices_of: self.slices }
+  ChatBodyNow::{ keys: ks, key_index: key_index, key_dup_last: key_dup_last, row_of: self.row, said_seqs_of: self.said_seqs, slices_of: self.slices }
+}
+
+///|
+/// The message's seq and the last seq its notice folds, without reading a keyed message's body.
+fn ChatBodyNow::said_seqs(self : ChatBodyNow, k : String) -> Option[(Double, Double)] {
+  (self.said_seqs_of)(k)
 }
 
 ///|
