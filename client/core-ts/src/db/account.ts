@@ -356,13 +356,22 @@ export class AccountDb {
       timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
       timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
     } else {
-      this.#chats.chatCountsReady = chatCountsMatch(snapshot) &&
-        sql.all("SELECT 1 FROM meta WHERE key = ?", [CHAT_COUNTS_REMAKE]).length === 0 &&
-        snapshot.indexes.get("chat_unmade")?.endsWith("WHERE made IS NULL") === true &&
-        sql.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1").length === 0;
+      if (snapshot.tables.has("meta")) {
+        const counts = chatCountsMatch(snapshot) && snapshot.indexes.get("chat_unmade")?.endsWith("WHERE made IS NULL") === true;
+        const things = snapshot.tables.has("entry") && openEntryThings(sql, snapshot, true, false);
+        if (counts || things) {
+          try {
+            const markers = sql.all("SELECT key, value FROM meta WHERE key IN (?, ?)", [CHAT_COUNTS_REMAKE, ENTRY_THING_FILL_KEY]);
+            if (things && !markers.some(([key]) => key === ENTRY_THING_FILL_KEY)) this.#logs.markEntryThingsReady();
+            this.#chats.chatCountsReady = counts && !markers.some(([key]) => key === CHAT_COUNTS_REMAKE) &&
+              sql.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1").length === 0;
+          } catch {
+            // A newer schema may have changed its metadata or chat columns. Read the original rows.
+          }
+        }
+      }
       if (!snapshot.indexes.has("chat_recent")) this.#unbuilt.add("chat_recent");
       this.#logs.openSaid(true, snapshot);
-      if (openEntryThings(sql, snapshot, true, sql.all("SELECT 1 FROM meta WHERE key = ?", [ENTRY_THING_FILL_KEY]).length > 0)) this.#logs.markEntryThingsReady();
       this.#docs.openParts(true, snapshot);
       this.#sessions.openDetail(true, snapshot);
       if (threadUnreadMade(this.sql, snapshot) && snapshot.indexes.has("chat_recent")) this.#sessions.firstFound();

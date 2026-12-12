@@ -7,6 +7,9 @@ import "effect"
 import "shell"
 import "sql"
 
+let FAKE_CHAT_TRIGGERS : Array[(String, String)] = chat_tag_triggers()
+let FAKE_CHAT_SCHEMA_HAD : String = sql_chat_schema_had(FAKE_CHAT_TRIGGERS)
+
 struct MdRow {
   size : Int
   used : Int64
@@ -341,11 +344,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     for i in 0..<info.length() {
       rows.push(info[i])
     }
-  } else if stmt == sql_chat_schema_had() {
-    let names = self.triggers.keys()
-    for i in 0..<names.length() {
-      match self.triggers.get(names[i]) {
-        Some(text) => rows.push(base_codec::json_arr([base_codec::json_str(names[i]), base_codec::json_str(text)]))
+  } else if stmt == FAKE_CHAT_SCHEMA_HAD {
+    for trigger in FAKE_CHAT_TRIGGERS {
+      match self.triggers.get(trigger.0) {
+        Some(text) => rows.push(base_codec::json_arr([base_codec::json_str(trigger.0), base_codec::json_str(text)]))
         None => ()
       }
     }

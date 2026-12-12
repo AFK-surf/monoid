@@ -129,6 +129,42 @@ test("entry_thing backfill is deferred on nonempty databases and optional on a f
   raw.close();
 });
 
+test("a newer schema reads Things through entry when its metadata cannot confirm the backfill", async () => {
+  for (const [meta, indexed] of [
+    ["DROP TABLE meta", false],
+    ["ALTER TABLE meta RENAME COLUMN key TO newer_key", true],
+    ["INSERT INTO meta (key, value) VALUES ('entry_thing_fill', '1')", true],
+  ] as const) {
+    const raw = new DatabaseSync(":memory:");
+    const sql = new NodeSql(raw, true);
+    const seed = await openData(sql);
+    seed.data.putItems("entry", ST, "7", [[1, { kind: "message", text: "https://example.com" }]]);
+    await run(seed.data.written);
+    seed.runner.shutdown();
+    sql.exec("DELETE FROM entry_thing");
+    if (indexed) sql.exec(`CREATE INDEX entry_things ON entry(station, thread, n) WHERE ${ENTRY_THING_PRED}`);
+    sql.exec(meta);
+    sql.exec("PRAGMA user_version = 99; PRAGMA query_only = ON");
+    const all = sql.all.bind(sql);
+    const changes = () => all("SELECT total_changes(), (SELECT schema_version FROM pragma_schema_version)");
+    const before = changes();
+    const queries: string[] = [];
+    sql.all = (q, params) => { queries.push(q); return all(q, params); };
+    const ro = await openData(sql);
+    try {
+      assert.equal(ro.data.logThings(ST, "7", 1).size, 1, meta);
+      const read = queries.find(q => q.startsWith("SELECT n, json FROM entry"));
+      assert.ok(read, meta);
+      assert.equal(read.includes("INDEXED BY entry_things"), indexed);
+      if (meta === "DROP TABLE meta") assert.ok(queries.every(q => !q.includes("FROM meta")));
+      assert.deepEqual(changes(), before);
+    } finally {
+      ro.runner.shutdown();
+      raw.close();
+    }
+  }
+});
+
 test("pre-#11144/#11187 non-empty DB upgrade defers large indexes and slack_said bot backfill off cold open, resumes across restart, and writes 0 on reopen", async () => {
   const raw = new DatabaseSync(":memory:");
   const sql = new NodeSql(raw, true);
