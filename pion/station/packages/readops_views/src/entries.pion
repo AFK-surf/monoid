@@ -847,6 +847,29 @@ pub fn thread_entries(
     Err(e) => return Err(e)
   }
   let between = "SELECT * FROM entries WHERE thread = ? AND n >= CAST(? AS INTEGER) AND n <= CAST(? AS INTEGER) ORDER BY n"
+  // Older stations serve the accompanying page. A seq (even null) acknowledges the lookup.
+  let ts = param_of(readops_core::json_val_or_null(args, "params"), "aroundTs").unwrap_or("")
+  if ts != "" {
+    let lookup = "SELECT n FROM entries WHERE thread = ? AND ts = ? AND kind <> 'edit' LIMIT 1"
+    let seq = match readops_core::one(db, lookup, [thread, base_codec::json_str(ts)])? {
+      Some(row) => readops_core::field(row, "n")
+      None => base_codec::json_null()
+    }
+    // Use the exact SQLite integers, including above 2^53. Bound the addition before doing it.
+    let n = sql_db::parse_int64_strict(readops_core::id_key(seq)).unwrap_or(0L)
+    let end_n = sql_db::parse_int64_strict(readops_core::id_key(last)).unwrap_or(0L)
+    if n < 1L || n > end_n {
+      return Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr([])), ("seq", base_codec::json_null())]))
+    }
+    let lo = if n > 50L { n - 50L } else { 1L }
+    let hi = if end_n - n > 49L { n + 49L } else { end_n }
+    let window = match db.all(between, [thread, int_text(lo), int_text(hi)]) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    let views = entry_views(db, known, thread, window, false)?
+    return Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(views)), ("seq", seq)]))
+  }
   let rows = match (p.after, p.from, p.to) {
     // (`n + 1` wraps at i64::MAX, as a release build's does)
     (Some(a), _, _) => {
