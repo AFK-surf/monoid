@@ -33,7 +33,6 @@ else ~/stillfail-deploy:
   keys      <deploy>/keys.json, created on first run: session signing key, admin token and
             the Ed25519 key that signs station grants. Keep it; losing it logs everyone out and makes
             stations distrust new grants until they re-enroll.
-. Without it the web app is built without analytics.
   telemetry <deploy>/gcp-telemetry.json: the Google Cloud service account (its JSON key, with
             roles/telemetry.writer) that writes traces to Cloud Trace and logs to Cloud Logging in its project.
             Without it the cloud takes no traces.

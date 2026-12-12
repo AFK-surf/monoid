@@ -7,7 +7,6 @@ import "sfbase"
 import "sffixture"
 import "signals"
 import "ui"
-import "utf16"
 
 // Notifications (notices.mbt) over the fixture's chats, the core's `notify` made up here and the system a fake that
 // keeps what it is asked: a notice shown once it is taken, tapped it opens its chat at its message, the chat on top
@@ -660,12 +659,12 @@ test "settings: 纯 Pion 核心 where the app carries both cores: its switch kep
 ///|
 /// The home fixture with its core's prefs saying what `said` adds (`traced`: what the real core says of
 /// itself, prefs.ts `shown`), its `reports` as `prefs.set` last put it; every call kept in `calls`.
-fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, codec::Json], host? : sfbase::ReportingHost) -> ui::Tester {
+fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, codec::Json], host? : sfbase::ReportingHost, read_only~ : Bool = false) -> ui::Tester {
   new_run()
   sfbase::reporting_host.set(host)
   let base = sffixture::fixture("home")
-  let reports : signals::Signal[String] = signals::signal("")
-  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+  let revision = signals::signal(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_only, topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match (name, got.value) {
       ("prefs", Some(.Object(m))) => {
@@ -673,18 +672,19 @@ fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, code
         { let it = collections::ordered_map_iter_lazy(said); while true { match (it.next)() { Some((k, v)) => {
           m.set(k, v)
         }, None => break } } }
-        if reports.get() != "" {
-          m.set("reports", codec::Json::String(reports.get()))
-        }
-        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)), version: got.version + utf16::len(reports.get()) }
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)), version: got.version + revision.get() }
       }
       _ => got
     }
   }, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match (name, params) {
-      ("prefs.set", .Object(p)) if collections::ordered_map_get_mapkey(p, "reports") is Some(.String(r)) => {
-        reports.set(r)
+      ("prefs.set", .Object(p)) if collections::ordered_map_get_mapkey(p, "reports") is Some(value) => {
+        match value {
+          codec::Json::Null => { said.remove("reports") |> ignore }
+          _ => said.set("reports", value)
+        }
+        revision.set(revision.get() + 1)
         done(Ok(codec::Json::Object(collections::ordered_map_new())))
       }
       _ => (base.call)(name, params, done)
@@ -694,20 +694,63 @@ fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, code
 }
 
 ///|
-test "settings: a tracing core with an old opt-out disables the host once at startup" {
+fn check_old_opt_out(traced : Bool) -> Unit {
   let calls : Array[Made] = []
   let on = signals::ref_new(true)
   let told : Array[Bool] = []
   let host = sfbase::ReportingHost::{ get: fn() { on.v }, set: fn(v) { told.push(v); on.v = v } }
-  let prefs = collections::ordered_map_from_array([("traced", codec::Json::True), ("reports", codec::Json::String("off"))])
+  let prefs = collections::ordered_map_from_array([("reports", codec::Json::String("off"))])
+  if traced { prefs.set("traced", codec::Json::True) }
   let t = reports_core(calls, prefs, host=host)
+  let check = fn(states : Array[Bool], writes : Array[String]) {
+    t.run_for(ui::move_most_ms)
+    if told != states || on.v != states[states.length() - 1] { panic("the host must follow each change once") }
+    let reports = named(calls, "client.reports")
+    if reports.length() != (if traced { states.length() } else { 0 }) { panic("only a tracing core is told, once per change") }
+    for i in 0..<reports.length() {
+      let expected = if states[i] { "{\"on\":true}" } else { "{\"on\":false}" }
+      if reports[i].params.stringify() != expected { panic("wrong client.reports value") }
+    }
+    if collections::arr_map(named(calls, "prefs.set"), fn(m) { m.params.stringify() }) != writes { panic("one preference per press") }
+  }
+  check([false], [])
+  sfbase::open_setting("about")
+  t.draw()
   t.run_for(ui::move_most_ms)
-  if on.v || told != [false] { panic("the host must adopt the existing opt-out once") }
-  let reports = named(calls, "client.reports")
-  if reports.length() != 1 || reports[0].params.stringify() != "{\"on\":false}" { panic("the core must stay off") }
+  t.wheel(195.0, 400.0, 2000.0)
+  check([false], [])
+  t.click(.Switch, label="发送使用统计和错误报告")
+  check([false, true], ["{\"reports\":null}"])
+  if collections::ordered_map_contains_mapkey(prefs, "reports") { panic("turning on clears the old opt-out") }
+  t.click(.Switch, label="发送使用统计和错误报告")
+  check([false, true, false], ["{\"reports\":null}", "{\"reports\":\"off\"}"])
   let again = reports_core([], prefs, host=host)
   again.run_for(ui::move_most_ms)
-  if told != [false] { panic("no write when the host is already off") }
+  if told != [false, true, false] { panic("no write when the host is already off") }
+  sfbase::reporting_host.set(Option::None)
+}
+
+///|
+test "settings: a host without a tracing core inherits an old opt-out and can turn reports back on" {
+  check_old_opt_out(false)
+}
+
+///|
+test "settings: a tracing core and host inherit an old opt-out and can turn reports back on" {
+  check_old_opt_out(true)
+}
+
+///|
+test "settings: read-only prefs do not change the host or report to the core" {
+  let calls : Array[Made] = []
+  let told : Array[Bool] = []
+  let host = sfbase::ReportingHost::{ get: fn() { true }, set: fn(v) { told.push(v) } }
+  let prefs = collections::ordered_map_from_array([("traced", codec::Json::True), ("reports", codec::Json::String("off"))])
+  let t = reports_core(calls, prefs, host=host, read_only=true)
+  t.run_for(ui::move_most_ms)
+  if told.length() != 0 || named(calls, "client.reports").length() != 0 || named(calls, "prefs.set").length() != 0 {
+    panic("a read-only source cannot change reporting")
+  }
   sfbase::reporting_host.set(Option::None)
 }
 

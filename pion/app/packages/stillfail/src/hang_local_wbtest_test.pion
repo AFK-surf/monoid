@@ -8,7 +8,7 @@ import "ui"
 import "view"
 
 ///|
-fn gate_hang(trigger : ui::HangTrigger, end : Double, stall : Double) -> ui::Hang {
+fn local_hang(trigger : ui::HangTrigger, end : Double, stall : Double) -> ui::Hang {
   ui::Hang::{
     trigger: trigger,
     page: "Chat",
@@ -32,10 +32,10 @@ fn gate_hang(trigger : ui::HangTrigger, end : Double, stall : Double) -> ui::Han
 
 ///|
 test "this device's hang log keeps what held the window thread half a second or more, as the journal says it" {
-  if !(hang_local_line(gate_hang(.Stall, 1000.0, 499.0)) == Option::None) { panic("assert_eq failed at hang_gate_wbtest.mbt:97") }
-  let line = collections::opt_unwrap(hang_local_line(gate_hang(.Stall, 2000.0, 500.0)))
-  if !(line.contains("page=Chat")) { panic("assertion failed at hang_gate_wbtest.mbt:99: " + line) }
-  if !(line.contains("stall=500")) { panic("assertion failed at hang_gate_wbtest.mbt:100: " + line) }
+  if hang_local_line(local_hang(.Stall, 1000.0, 499.0)) is Some(_) { panic("logged a stall under 500 ms") }
+  let line = collections::opt_unwrap(hang_local_line(local_hang(.Stall, 2000.0, 500.0)))
+  if !line.contains("page=Chat") { panic("missing page=Chat: " + line) }
+  if !line.contains("stall=500") { panic("missing stall=500: " + line) }
 }
 
 ///|

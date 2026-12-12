@@ -924,17 +924,16 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (what the app shows, by its kind alone, told the window thread's journal as it changes, on every host: what its
   // hang reports and the device's performance record say; no frame asks it)
   host_reacts(root, wid, fn() { sfbase::shown_kind(shown_now(src, root.window_w())) }, ui::journal_shows)
-  // The process host tells a tracing core once, and again when the switch changes.
-  host_reacts(root, wid, fn() { sfbase::reports_told(src) }, fn(told) {
-    match told {
-      Some(on) => {
-        // Older builds kept the opt-out only in the core. Apply it to the host once, before the settings page opens.
-        if !on && sfbase::reporting_host.get() is Some(host) && (host.get)() {
-          (host.set)(false)
-        }
+  // The process host adopts an old opt-out even when this core sends no traces.
+  host_reacts(root, wid, fn() { sfbase::reporting_state(src) }, fn(state) {
+    let (setting, traced) = state
+    if setting is Some(on) {
+      if !on && sfbase::reporting_host.get() is Some(host) && (host.get)() {
+        (host.set)(false)
+      }
+      if traced {
         (src.call)("client.reports", codec::Json::Object(collections::ordered_map_from_array([("on", (if on { codec::Json::True } else { codec::Json::False }))])), sfbase::answer_unread)
       }
-      None => ()
     }
   })
   // (how it lays out what it shows, 小屏/中屏/大屏 by @sf.layout's name, and the window's size, told the journal as

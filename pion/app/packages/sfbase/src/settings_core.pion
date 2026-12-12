@@ -118,8 +118,9 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
     },
     bars: fn() { bars_in(src, w.id) },
     set_bars: fn(sets, cur) { set_bars(src, w.id, sets, cur) },
-    reporting: fn() { reporting_on(src) },
+    reporting: fn() { reporting_state(src).0 },
     set_reporting: fn(on) {
+      if src.read_only { return }
       match reporting_host.get() {
         Some(h) => {
           (h.set)(on)
@@ -127,13 +128,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
         }
         Option::None => ()
       }
-      if reporting_host.get() is None || core_traces(src) {
-        settings::set_pref_with(fn(name, params, done) { (src.call)(name, params, done) }, fn(said) { toast_later(said) }, "reports", if on {
-          ""
-        } else {
-          "off"
-        })
-      }
+      settings::set_pref_with(fn(name, params, done) { (src.call)(name, params, done) }, fn(said) { toast_later(said) }, "reports", if on { "" } else { "off" })
     },
     share_card: share_card,
     face_preview: fn(id, index, variable) { face_preview(src, id, index, variable) },
@@ -221,31 +216,24 @@ pub fn core_mode_turn(on : Bool) -> Bool {
 }
 
 ///|
-/// Whether this device's core sends its traces (the prefs' `traced`, client/core-ts/src/trace.ts), on any cloud: one on
-/// monoid's sends them as one on still.fail's does, so the switch is shown and told there too. Not so under a Tester or
-/// a replay, whose core says nothing of it (a recorded trace's calls stay as recorded).
-pub fn core_traces(src : Source) -> Bool {
-  match src.topic("prefs", collections::ordered_map_new()).get().value {
+/// The switch shown on this device and whether the core needs to hear it. Either opt-out wins.
+/// A host can keep its own switch even when the core sends no traces.
+pub fn reporting_state(src : Source) -> (Option[Bool], Bool) {
+  if src.read_only { return (None, false) }
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let traced = match prefs {
     Some(codec::Json::Object(m)) => collections::ordered_map_get_mapkey(m, "traced") is Some(codec::Json::True)
     _ => false
   }
-}
-
-///|
-/// Respect both existing opt-outs when moving a device between host and core settings.
-pub fn reporting_on(src : Source) -> Option[Bool] {
+  let host = reporting_host.get()
+  if host is None && !traced { return (None, false) }
   reporting_said.get() |> ignore
-  let allowed = settings::pref_from(src.topic("prefs", collections::ordered_map_new()).get().value, "reports") != "off"
-  match reporting_host.get() {
-    Some(h) => Some(allowed && (h.get)())
-    Option::None => if core_traces(src) { Some(allowed) } else { Option::None }
+  let allowed = settings::pref_from(prefs, "reports") != "off"
+  let on = match host {
+    Some(h) => allowed && (h.get)()
+    None => allowed
   }
-}
-
-///|
-/// Testers and replays have no trace exporter.
-pub fn reports_told(src : Source) -> Option[Bool] {
-  if core_traces(src) { reporting_on(src) } else { Option::None }
+  (Some(on), traced)
 }
 
 ///|
