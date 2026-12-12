@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { AccountDb } from "../src/db/account.ts";
+import { ENTRIES_FILL_BATCH } from "../src/db/sessions-threads.ts";
 import { THREAD_UNREAD, ensureChatColumns, ensureLetters, ensureLogNumbers, migrate } from "../src/db/schema.ts";
 import type { Sql, SqlRow, SqlValue } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
@@ -133,7 +134,7 @@ test("historyStart defers rest preparation (0 older-thread SQL while first batch
       const origAll = dbSql.all.bind(dbSql);
       dbSql.all = (stmt: string, params?: readonly SqlValue[]): SqlRow[] => {
         if (trackingFirst && (stmt.includes("NOT IN") || stmt.includes("NOT (COALESCE"))) olderSqlDuringFirst++;
-        if (stmt.startsWith("SELECT k.value, COALESCE(t.last, 0), COUNT(e.n)")) batchFillQueries++;
+        if (stmt === ENTRIES_FILL_BATCH) batchFillQueries++;
         if (stmt.startsWith("SELECT min(n), max(n), count(*) FROM entry")) perThreadSpanQueries++;
         return origAll(stmt, params);
       };
@@ -149,7 +150,7 @@ test("historyStart defers rest preparation (0 older-thread SQL while first batch
     const link = core.inner.stations.link(ST)!;
     assert.ok(link, "station link exists");
     assert.equal(link.idleHistoryOwed, true, "rest stays owed during first batch");
-    assert.deepEqual(link.idleHistory, [], "rest queue not populated eagerly");
+    assert.deepEqual(link.idleHistory.snapshot(), [], "rest queue not populated eagerly");
     assert.equal(olderSqlDuringFirst, 0, "zero older-thread SQL while first batch is held");
     assert.ok(batchFillQueries >= 1, `expected batched entriesFillBatch during first prepare, got ${batchFillQueries}`);
 

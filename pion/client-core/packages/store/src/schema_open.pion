@@ -29,6 +29,14 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  if names.contains("entry_things") {
+    db.verified_tables.set(ENTRY_THINGS_SEEN, true)
+  } else if table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
+    match db.exec(ENTRY_THINGS) {
+      sql::SqlResult::Ok(_) => db.verified_tables.set(ENTRY_THINGS_SEEN, true)
+      _ => ()
+    }
+  }
   let entry_person_ok = match station_triggers.get("entry_person") {
     Some(s) => sql_entry_person_current(s)
     None => false

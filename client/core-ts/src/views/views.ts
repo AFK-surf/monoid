@@ -2472,13 +2472,13 @@ export class Views implements Owner {
       case "imageNear":
         return [
           { topic: "chat", station, thread: view.thread ?? null, session: view.session ?? null },
-          ...(typeof view.thread === "number" ? [{ topic: "letters", station, thread: view.thread }] : []),
+          ...(typeof view.thread === "number" ? [{ topic: "letters", station, thread: view.thread, things: true }] : []),
         ];
       // (and each pull request's card, for its title and how it stands)
       case "chatThings":
         return [
           { topic: "chat", station, thread: view.thread, session: null },
-          { topic: "letters", station, thread: view.thread },
+          { topic: "letters", station, thread: view.thread, things: true },
           { topic: "workspace", workspace: ofAddress(station) },
           ...(this.#things(station, view.thread as number)?.things.pulls ?? []).map((p): Topic => ({ topic: "linkPreview", station, url: p.url! })),
         ];
@@ -7546,7 +7546,8 @@ export class Views implements Owner {
 
   #thingsMade(station: string, id: number): { messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null {
     const chat = this.value({ topic: "chat", station, thread: id, session: null });
-    const held = this.value({ topic: "letters", station, thread: id });
+    // (its entries that may say something besides words alone, never its letters' log: `letters`' `things`)
+    const held = this.value({ topic: "letters", station, thread: id, things: true });
     if (chat === undefined || !("ok" in chat) || held === undefined || !("ok" in held)) return null;
     const view = chat.ok as J;
     const thread = view.thread as J;
@@ -7574,7 +7575,7 @@ export class Views implements Owner {
   #chatThings(station: string, id: number, q: string): Value | undefined {
     const chat = this.value({ topic: "chat", station, thread: id, session: null });
     if (chat === undefined || "err" in chat) return chat;
-    const held = this.value({ topic: "letters", station, thread: id });
+    const held = this.value({ topic: "letters", station, thread: id, things: true });
     if (held === undefined || "err" in held) return held;
     const read = this.#things(station, id);
     if (read === null) return undefined;
@@ -7788,7 +7789,7 @@ export class Views implements Owner {
   }
 
   outlineRows(station: string, id: number, seqs: readonly number[], keys: readonly string[] = []): J {
-    const of = this.#core.held?.(station, id).of ?? this.#core.data.logSpan("entry", station, String(id))?.max ?? 0;
+    const of = this.#core.held?.(station, id).of ?? this.#core.data.logEnds("entry", station, String(id))?.max ?? 0;
     // `#outlineMade` WeakMap reuse relies on `#logCache` keeping parsed entry objects stable so `merge()` hits its
     // `messageOf`/`editedBy` WeakMaps and returns identical message object references while cached.
     const { held } = this.#core.data.peopleEntriesOf(station, id, of, seqs);
@@ -7881,7 +7882,7 @@ export class Views implements Owner {
   saidMine(station: string, id: number, before: number | null, ceiling: number | null): { items: J[]; first: boolean; ceiling: number; low: number } {
     const data = this.#core.data;
     const held = this.#core.held?.(station, id);
-    const top = ceiling ?? held?.of ?? data.logSpan("entry", station, String(id))?.max ?? 0;
+    const top = ceiling ?? held?.of ?? data.logEnds("entry", station, String(id))?.max ?? 0;
     // (the oldest entry from which the log is held whole up to `top`: what is older is not known yet)
     const whole = (from: number) => from > top || data.logCount("entry", station, String(id), from, top) === top - from + 1;
     // (all of it on the device, nothing left to read of it: whole whatever numbers its station never gave)

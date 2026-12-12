@@ -662,6 +662,7 @@ function within<T>(run: () => T): SqlWithin<T> {
 
 /// An account's database in the shell (SQLite, its statements prepared once there and kept), asked synchronously.
 export class BridgeSql implements Sql {
+  entryGeneration = 0;
   readonly #bridge: Bridge;
   readonly #id: number;
   #closed = false;
@@ -688,6 +689,7 @@ export class BridgeSql implements Sql {
   }
 
   runWithin(budget: SqlBudget, sql: string, params: readonly SqlValue[] = []): SqlWithin<number> {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     return within(() => this.#ask("sql.run", { id: this.#id, sql, params, budget }) as number);
   }
 
@@ -707,10 +709,12 @@ export class BridgeSql implements Sql {
   }
 
   exec(sql: string): void {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     this.#ask("sql.exec", { id: this.#id, sql });
   }
 
   run(sql: string, params: readonly SqlValue[] = []): number {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     return this.#ask("sql.run", { id: this.#id, sql, params }) as number;
   }
 

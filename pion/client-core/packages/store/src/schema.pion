@@ -117,6 +117,9 @@ pub fn sql_entry_person_current(ddl : String) -> Bool {
 /// `meta` key for resumable `said.fill` backfill (`'1'` or JSON `[station, thread, n]`); absent when done.
 pub let SAID_FILL_KEY : String = "said_fill"
 
+pub let ENTRY_THINGS : String = "CREATE INDEX IF NOT EXISTS entry_things ON entry (station, thread, n) WHERE json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit'"
+pub let ENTRY_THINGS_SEEN : String = "index entry_things"
+
 pub fn sql_entry_edit_index() -> String {
   "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'"
 }
@@ -607,6 +610,10 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'") {
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
+      _ => ()
+    }
     // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
       sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
