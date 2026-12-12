@@ -20,11 +20,13 @@ test("the app's script goes as its build brotlied it, said to be brotli, to a br
   for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN]) {
     const answer = await serveWeb(new Request(`${origin}/mbui/app.js?b=1`, { headers: { "accept-encoding": "gzip, br" } }), env, files);
     assert.equal(answer.headers.get("content-encoding"), "br", origin);
+    assert.match(answer.headers.get("cache-control") ?? "", /no-transform/);
     assert.equal(answer.headers.get("content-type"), "text/javascript", origin);
     assert.equal(answer.headers.get("content-length"), null, origin);
     assert.equal(brotliDecompressSync(Buffer.from(await answer.arrayBuffer())).toString(), app, origin);
     const plain = await serveWeb(new Request(`${origin}/mbui/app.js?b=1`, { headers: { "accept-encoding": "gzip" } }), env, files);
     assert.equal(plain.headers.get("content-encoding"), null, origin);
+    assert.doesNotMatch(plain.headers.get("cache-control") ?? "", /no-transform/);
     assert.equal(await plain.text(), app, origin);
   }
 });
@@ -60,4 +62,100 @@ test("the test channel's pages say its name, for monoid's (app.monoid.zone) as f
   assert.equal(betaNamed("still.fail · the app", STILLFAIL), "youdid.wtf · the app");
   for (const kept of ["https://app.monoid.build/x", "hi@monoid.build", "app.monoid.zone", "monoid.site.locale", "@monoid/ui"]) assert.equal(betaNamed(kept, monoid), kept);
   for (const kept of ["https://app.still.fail/x", "hi@still.fail", "stillfail"]) assert.equal(betaNamed(kept, STILLFAIL), kept);
+});
+
+test("a Brotli GET reads only the packed wasm and keeps the app's headers", async () => {
+  for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN]) {
+    const seen: string[] = [];
+    const req = new Request(origin + "/mbui/stillfail_web.wasm?b=abc", { headers: { "accept-encoding": "gzip" } });
+    Object.assign(req, { cf: { clientAcceptEncoding: "gzip, BR; q=0.8" } });
+    const bytes = Uint8Array.of(0, 97, 115, 109);
+    const answer = await serveWeb(req, env, (r) => {
+      seen.push(new URL(r.url).pathname);
+      return new Response(brotliCompressSync(bytes), { headers: { "content-type": "application/octet-stream", "content-length": "8" } });
+    });
+    assert.deepEqual(seen, ["/mbui/stillfail_web.wasm.br"]);
+    assert.equal(answer.headers.get("content-type"), "application/wasm");
+    assert.equal(answer.headers.get("content-encoding"), "br");
+    assert.equal(answer.headers.get("content-length"), null);
+    assert.match(answer.headers.get("vary") ?? "", /accept-encoding/i);
+    assert.match(answer.headers.get("cache-control") ?? "", /immutable/);
+    assert.match(answer.headers.get("cache-control") ?? "", /no-transform/);
+    assert.equal(answer.headers.get("x-robots-tag"), origin === env.BETA_ORIGIN ? "noindex, nofollow" : null);
+    assert.equal(answer.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(brotliDecompressSync(Buffer.from(await answer.arrayBuffer())), Buffer.from(bytes));
+  }
+});
+
+test("Brotli exclusions, ranges, preconditions and other methods use only the original", async () => {
+  const cases: [string, Record<string, string>, string?][] = [
+    ["GET", {}, "br;q=0, gzip"], ["GET", {}, ""], ["GET", { "accept-encoding": "gzip, br ; q=0.000" }],
+    ["GET", { range: "bytes=0-7" }], ["HEAD", {}], ["POST", {}],
+  ];
+  for (const field of ["if-none-match", "if-match", "if-range", "if-modified-since", "if-unmodified-since"]) cases.push(["GET", { [field]: "*" }]);
+  for (const [method, headers, original] of cases) {
+    const request = new Request(env.PUBLIC_ORIGIN + "/mbui/app.js", { method, headers: { "accept-encoding": "br", ...headers } });
+    if (original !== undefined) Object.assign(request, { cf: { clientAcceptEncoding: original } });
+    const answer = await serveWeb(request, env, (r) => {
+      assert.equal(r, request);
+      return files(r);
+    });
+    assert.equal(answer.headers.get("content-encoding"), null);
+    assert.match(answer.headers.get("vary") ?? "", /accept-encoding/i);
+  }
+});
+
+test("a missing, encoded or HTML Brotli copy falls back to the original response", async () => {
+  for (const copy of [new Response(null, { status: 404 }), files(new Request(env.PUBLIC_ORIGIN)), new Response("encoded", { headers: { "content-encoding": "gzip" } })]) {
+    const paths: string[] = [];
+    const request = new Request(env.PUBLIC_ORIGIN + "/mbui/host.js?b=1", { headers: { "accept-encoding": "br" } });
+    const answer = await serveWeb(request, env, (r) => {
+      const path = new URL(r.url).pathname;
+      paths.push(path);
+      return path.endsWith(".br") ? copy : new Response("plain", { headers: { "content-type": "text/javascript" } });
+    });
+    assert.deepEqual(paths, ["/mbui/host.js.br", "/mbui/host.js"]);
+    assert.doesNotMatch(answer.headers.get("cache-control") ?? "", /no-transform/);
+    assert.equal(answer.headers.get("content-encoding"), null);
+    assert.equal(answer.headers.get("content-type"), "text/javascript");
+    assert.equal(await answer.text(), "plain");
+  }
+});
+
+test("only successful versioned app files and hashed Vite assets can stay in the cache", async () => {
+  const cache = async (path: string, type: string, status = 200) => {
+    const response = await serveWeb(new Request(env.PUBLIC_ORIGIN + path), env, () => new Response("", { status, headers: { "content-type": type } }));
+    return response.headers.get("cache-control") ?? "";
+  };
+  for (const [name, type] of [["core-Dh_7sT-2.js", "text/javascript"], ["inter-B0987aCd.woff2", "font/woff2"], ["sqlite3-BkFhSGt9.wasm", "application/wasm"], ["main-DGw3jgp1.css", "text/css"]]) {
+    const path = "/assets/" + name;
+    assert.match(await cache(path, type), /immutable/);
+    assert.doesNotMatch(await cache(path, type, 404), /immutable/);
+    assert.equal(await cache(path, "text/html; charset=utf-8"), "no-store");
+  }
+  for (const path of ["/assets/main.js", "/assets/a-short.js", "/main-Dh_7sT-2.js", "/assets/a-Dh_7sT-2.json", "/build.json", "/sw.js", "/mbui/app.js", "/mbui/host.js?b="]) {
+    assert.doesNotMatch(await cache(path, "text/javascript"), /immutable/, path);
+  }
+});
+
+test("the core gets the correct MIME type and other assets never probe for a copy", async () => {
+  for (const path of ["/assets/worker-Dh_7sT-2.js", "/assets/sqlite3-BkFhSGt9.wasm", "/assets/stillfail_iroh_wasm_bg-BkFhSGt9.wasm"]) {
+    const request = new Request(env.PUBLIC_ORIGIN + path, { headers: { "accept-encoding": "br" } });
+    Object.assign(request, { cf: { clientAcceptEncoding: null } });
+    const answer = await serveWeb(request, env, (r) => {
+      assert.equal(new URL(r.url).pathname, path + ".br");
+      return new Response(brotliCompressSync(path));
+    });
+    assert.equal(answer.headers.get("content-type"), path.endsWith(".wasm") ? "application/wasm" : "text/javascript");
+    assert.match(answer.headers.get("cache-control") ?? "", /immutable/);
+    assert.equal(answer.headers.get("content-encoding"), "br");
+    assert.equal(brotliDecompressSync(Buffer.from(await answer.arrayBuffer())).toString(), path);
+  }
+  for (const path of ["/assets/worker.js", "/assets/worker-Dh_7sT-2.wasm", "/assets/main-Dh_7sT-2.js", "/mbui/pdf-worker.wasm", "/mbui/ghostty-vt.wasm"]) {
+    const request = new Request(env.PUBLIC_ORIGIN + path, { headers: { "accept-encoding": "br" } });
+    await serveWeb(request, env, (r) => {
+      assert.equal(r, request);
+      return new Response("plain");
+    });
+  }
 });

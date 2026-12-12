@@ -21,7 +21,7 @@ export type ControlPlaneShape = {
   readonly spec: () => ProviderSpec;
   /// The presence socket, kept for good (until interrupted) while the station answers.
   readonly presence: Effect.Effect<never>;
-  /// A batch of notices (at most 50) for people's devices.
+  /// Notices for people's devices, split to at most 20 recipients per notice and 50 notices per post.
   /// `workspace`: a joined one's notices; absent, the home one's, as planes before that read.
   readonly notify: (notices: Notice[], workspace?: string) => Effect.Effect<void, Error>;
   /// Obtains a Cloud-signed post-quantum ML-DSA-87 `monoid-hub+jwt` bound to this station's ML-DSA-87 `pkSha256`.
@@ -56,6 +56,28 @@ export type PlaneParts = {
 
 const MIN_RETRY_AFTER_MS = 1_000;
 const MAX_RETRY_AFTER_MS = 120_000;
+/// Cloud's hard limits per `POST /v1/stations/notify` request (`cloud/src/push.ts`).
+export const NOTIFY_MAX_NOTICES = 50;
+export const NOTIFY_MAX_TO = 20;
+
+/// Splits notices so each notice has at most `NOTIFY_MAX_TO` recipients and each batch has at most `NOTIFY_MAX_NOTICES` notices.
+export function splitNotifyBatches(notices: Notice[]): Notice[][] {
+  const expanded: Notice[] = [];
+  for (const notice of notices) {
+    if (Array.isArray(notice.to) && notice.to.length > NOTIFY_MAX_TO) {
+      for (let i = 0; i < notice.to.length; i += NOTIFY_MAX_TO) {
+        expanded.push({ ...notice, to: notice.to.slice(i, i + NOTIFY_MAX_TO) });
+      }
+    } else {
+      expanded.push(notice);
+    }
+  }
+  const batches: Notice[][] = [];
+  for (let i = 0; i < expanded.length; i += NOTIFY_MAX_NOTICES) {
+    batches.push(expanded.slice(i, i + NOTIFY_MAX_NOTICES));
+  }
+  return batches;
+}
 
 function parseRetryAfterMs(header: string | null): number | undefined {
   if (header === null) return undefined;
@@ -112,9 +134,14 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
     notify: (notices, workspace) =>
       Effect.tryPromise({
         try: async () => {
+          const batches = splitNotifyBatches(notices);
+          if (batches.length === 0) return;
           const plane = spec();
+          const transport = plane.provider === "stillfail" ? state.request : fetch;
           // Signed over "<tag>:<origin>:<station>:<ts>:<sha256 of the body, hex>".
-          await signedPost(state, key, plane.notifyPath, plane.notifyTag, workspace === undefined ? { notices } : { notices, workspace }, plane.name, plane.provider === "stillfail" ? state.request : fetch);
+          for (const batch of batches) {
+            await signedPost(state, key, plane.notifyPath, plane.notifyTag, workspace === undefined ? { notices: batch } : { notices: batch, workspace }, plane.name, transport);
+          }
         },
         catch: (e) => e as Error,
       }),

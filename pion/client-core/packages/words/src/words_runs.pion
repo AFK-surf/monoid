@@ -452,6 +452,10 @@ fn WRead::linked(self : WRead, lo : Int, hi : Int) -> Unit {
   for part in wr_cut(0, self.u, lo, hi) {
     match part.m {
       None => self.plain(part.at, part.end)
+      Some(m) if mn_escaped(self.u, lo, part.at) => {
+        // A bare URL scan here would still make the escaped token a chip.
+        self.placed.push(WPlaced::{ run: wr_run(words_str(self.u, m.start, m.end)), at: part.at })
+      }
       Some(m) => {
         let run = wr_linked_run(words_str(self.u, m.g1s, m.g1e), words_str(self.u, m.g2s, m.g2e), origin=self.origin)
         if run.to.is_none() {
@@ -891,6 +895,15 @@ pub fn words_styles_of(text : String, marks : Bool = false) -> Array[WStyle] {
 
 pub fn drawn_words(u : Array[Int], draft : Bool, origin~ : String = "") -> base_codec::Json {
   let (runs, _) = wr_read(u, draft, origin~)
+  wr_runs_json(runs)
+}
+
+/// The core's wire representation for a caller with a different JSON type.
+pub fn words_runs_json_str(runs : Array[WRun]) -> String {
+  base_codec::json_stringify(wr_runs_json(runs))
+}
+
+fn wr_runs_json(runs : Array[WRun]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for r in runs {
     out.push(wr_json(r))

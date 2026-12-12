@@ -337,6 +337,12 @@ export type Snapshot = {
   /// Whether the current turn had produced real output before handover (optional: a station from before does not say).
   turnHadOutput?: boolean;
   stopRequested: boolean;
+  /// Resume on the new settings after this turn ends.
+  switchAfter?: string;
+  /// Pion hands over the runner id without a Node driver snapshot.
+  codexRunner?: string;
+  /// The switching turn was prompted but still lacks the id needed for turn/interrupt.
+  codexInterruptPending?: boolean;
   /// Its allowance ran out with no account to move to: how long until it goes on (optional: a station from before
   /// it does not say).
   refillMs?: number | null;

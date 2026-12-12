@@ -177,9 +177,10 @@ test "a Codex app-server let go as the station stops hands over the turns whose 
   run.from.set("chat:b", FROM_BEFORE)
   run.from.set("chat:c", 500L)
   debug_assert(codex_keep(state, run, 900L) == 40L, "from where the earliest began, the process before's: " + codex_keep(state, run, 900L).to_string())
-  debug_assert(codex_hand_over(account, state, run).length() == 0, "nothing handed over unless let go")
+  let write = fn(_ : String) -> Result[Unit,String] { panic("unexpected interrupt") }
+  debug_assert(codex_hand_over(account, state, run, write).length() == 0, "nothing handed over unless let go")
   host_runtime::cancel(account.leave)
-  let handed = codex_hand_over(account, state, run)
+  let handed = codex_hand_over(account, state, run, write)
   debug_assert(handed.length() == 2 && state.turns.length() == 1 && state.turns.contains("chat:c"), "the two prompted, the one opening ended here")
   debug_assert(codex_keep(state, run, 900L) == 500L, "kept from the one left")
   state.turns.clear()
@@ -279,4 +280,53 @@ test "silent stalls reopen at most twice in a row and four times in all, a call'
   let why = match g.tick(station_drivers::AGY_STALL_MS) { Some(w) => w; None => panic("stalled") }
   let (kind, said, progressed) = stall_reopen_read(acp_stalled(g, why, true, tooled=true))
   debug_assert(kind == "stall_retry" && progressed && !said.starts_with(ACP_STALL_PROGRESSED) && said.contains("4 minutes"), "its call's end read back: " + said)
+}
+
+test "handover stop: a Node warm switch follows its old process even when the new runtime is Codex" {
+  let dir = scratch("switch-from-warm")
+  let db = hr_open_db(dir)
+  let key = "chat:warm"
+  afb_seed_session(db, key, "agy", "old", Some("thread-old"))
+  debug_assert(station_store::ran_in(db, key, "thread-old", Some("old"), 1L).is_ok(), "ran on old")
+  debug_assert(db.exec("UPDATE sessions SET running=1,runtime='codex',profile='cx',model='new' WHERE key='chat:warm'").is_ok(), "configured for Codex")
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','warm',1)").is_ok(), "thread")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-old','chat:warm',1,'message',1)").is_ok(), "old turn")
+  let run = dir + "/run"
+  let runners = station_drivers::runners_dir(dir, "/")
+  debug_assert(station_sys::mkdir_p(run) && station_sys::mkdir_p(runners), "run")
+  let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, key)
+  let meta = base_codec::json_obj([("pid", base_codec::json_int(host_shim::pid())), ("socket", base_codec::json_str(runners + "/" + rid + ".sock"))])
+  debug_assert(station_sys::write_file_atomic(runners + "/" + rid + ".json", base_codec::json_stringify(meta).to_bytes()), "old runner")
+  let snap = base_codec::json_obj([
+    ("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("agy")),
+    ("agent", base_codec::json_obj([("turn", base_codec::json_obj([("aborting", base_codec::json_bool(true))]))])),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("t-old"))])),
+    ("switchAfter", base_codec::json_str("t-old")), ("codexInterruptPending", base_codec::json_bool(true)),
+  ])
+  debug_assert(write_handover_file(run, [snap]).is_ok(), "Node file")
+  let (claimed, err) = claim_handover_file(run)
+  debug_assert(err.is_none() && claimed.interrupt_pending.length() == 0, "no Codex interrupt on a warm turn")
+  reconcile_claimed_handover(db, claimed)
+  let owner = wt_test_owner(dir)
+  let wanted = codex_left_wanted(db, claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes)
+  debug_assert(match wanted { Some(ids) => ids.length() == 0; None => false }, "not on the newly configured Codex host")
+  debug_assert(take_up_left_from(db, owner, 30000L, 10L, agents=claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes).is_ok(), "take up")
+  debug_assert(owner.left.contains(rid) && owner.left[rid].key == key, "kept the actual warm runner")
+  owner.active.set(key, hr_mk_running("t-old", 1L, None, opening=false))
+  owner.stopping.set(key, "t-old")
+  resume_handed_switching(owner, claimed.switching, stop_requested=claimed.stop_requested)
+  debug_assert(owner.switching.get(key) == Some("t-old"), "the agent was aborting for the switch")
+  let stopped = wt_test_owner(dir)
+  stopped.active.set(key, owner.active[key])
+  stopped.stopping.set(key, "t-old")
+  resume_handed_switching(stopped, claimed.switching, stop_requested=stopped.stopping)
+  debug_assert(!stopped.switching.contains(key), "a person's stop wins")
+  left_not_taken_up(false, key, "t-old", fn(_ : String, _ : String) -> Unit { panic("switch ended instead of recovering") }, switching=claimed.switching)
+  let later : Map[String,String] = Map::new()
+  later.set(key, "t-next")
+  debug_assert(handed_runtime(key, "codex", Some(later), claimed.runtimes) == "codex", "a later turn ignores old runtime")
+  debug_assert(handed_runtime(key, "codex", None, claimed.runtimes) == "codex", "crash recovery uses the database")
+  debug_assert(handed_runtime(key, "codex", Some(claimed.turns), Map::new()) == "codex", "legacy snapshot fallback")
+  claimed.settle()
+  db.close()
 }

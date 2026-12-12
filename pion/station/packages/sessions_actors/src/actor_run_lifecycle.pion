@@ -478,6 +478,8 @@ pub fn ActorsGen::stop_from_slack_k(
                   tk(effect::Exit::Succeeded(()))
                   return
                 }
+                // Only a stop for this turn cancels its switch.
+                a.switch_after = None
                 self.busy_agent_k(a, fn(ex_ba : effect::Exit[Option[Agent]]) -> Unit {
                   match ex_ba {
                     effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
@@ -2189,7 +2191,12 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     Some(g) => sessions_core::jint(g.handle)
     None => base_codec::json_null()
   }
-  let snap = base_codec::json_obj([
+  // Node hands over a switch with its session. A closed session resumes through recover.
+  let switching = match (a.switch_after, a.turn) {
+    (Some(s), Some(t)) => s == t.id && a.stop_requested
+    _ => false
+  }
+  let fields : Array[(String, base_codec::Json)] = [
     ("key", sessions_core::jstr(a.key)),
     ("runtime", sessions_core::jstr(a.runtime)),
     ("identity", a.running_identity),
@@ -2238,7 +2245,11 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     ("restart", sessions_core::jbool(a.restart)),
     ("compacting", sessions_core::jbool(a.compacting)),
     ("agent", agent_j),
-  ])
+  ]
+  if switching {
+    fields.push(("switching", sessions_core::jbool(true)))
+  }
+  let snap = base_codec::json_obj(fields)
   self.close(a)
   snap
 }
@@ -2407,8 +2418,18 @@ pub fn ActorsGen::adopt(
   a.nudges = num_or(sessions_core::num_of(sessions_core::jget(snap, "nudges")), 0.0).to_int()
   a.tools_restarts = num_or(sessions_core::num_of(sessions_core::jget(snap, "toolsRestarts")), 0.0).to_int()
   a.stop_requested = is_opt_json_true(sessions_core::jget(snap, "stopRequested"))
+  // Only an adopted turn can carry a switch. A user stop takes priority.
+  a.switch_after = None
+  match (sessions_core::str_of(sessions_core::jget(snap, "switchAfter")), a.turn) {
+    (Some(id), Some(t)) if id == t.id && is_some(taken) && !a.stop_requested => {
+      a.switch_after = Some(id)
+      a.stop_requested = true
+    }
+    _ => ()
+  }
   let runtime_changed = is_some(taken) && !opt_str_is(sessions_core::str_of(sessions_core::jget(row, "runtime")), runtime)
-  a.stale = runtime_changed || is_opt_json_true(sessions_core::jget(snap, "stale"))
+  // A Pion host hands over the switch without a separate stale flag. Retune before the next prompt.
+  a.stale = runtime_changed || is_some(a.switch_after) || is_opt_json_true(sessions_core::jget(snap, "stale"))
   a.restart = runtime_changed || is_opt_json_true(sessions_core::jget(snap, "restart"))
   a.compacting = is_opt_json_true(sessions_core::jget(snap, "compacting"))
   a.idle_since = now - num_or(sessions_core::num_of(sessions_core::jget(snap, "idleMs")), 0.0)
@@ -3207,7 +3228,6 @@ pub fn ActorsGen::called_k(
     return
   }
   if method == "stopFromSlack" {
-    a.switch_after = None
     self.stop_from_slack_k(a, args, k)
     return
   }

@@ -81,6 +81,9 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
           self.chat_entry_changed(st, th, entry.n)
           t.search_stations.set(st, true)
         }
+        CoreEvent::OutboxResolved(_, _, _, seq) => {
+          self.workspace_marks_outbox_resolved(st, th, seq)
+        }
         _ => ()
       }
       let tk = chat_thread_key(st, th)

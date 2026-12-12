@@ -807,6 +807,7 @@ pub struct StationEvents {
   mut on_searched : () -> Unit
   mut on_state_changed : (ConnectionState) -> Unit
   // last observed overview projections for volatile-tick isolation (`overview_fit.pion`)
+  mut last_page_fields : Option[(base_codec::Json, base_codec::Json)]
   mut last_model_overview : Option[base_codec::Json]
   mut last_agent_overview : Option[base_codec::Json]
   mut last_profiled_overview : Option[base_codec::Json]
@@ -944,6 +945,7 @@ pub fn StationEvents::new(
     on_job_detail: fn(_key : String) -> Unit { () },
     on_searched: fn() -> Unit { () },
     on_state_changed: fn(_s : ConnectionState) -> Unit { () },
+    last_page_fields: None,
     last_model_overview: None,
     last_agent_overview: None,
     last_profiled_overview: None,
@@ -965,6 +967,7 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
   if self.db.verified_tables.contains("sync_tag") {
     let _ = self.db.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'overview'", params=[base_codec::json_str(self.station)])
   }
+  self.last_page_fields = None
   self.last_model_overview = None
   self.last_agent_overview = None
   self.last_profiled_overview = None

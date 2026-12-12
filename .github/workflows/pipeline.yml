@@ -3841,9 +3841,120 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Both Windows targets use the same Hermes version as Linux (scripts/native.ts). Build each core once
+  # so esbuild, Babel and hermesc do not compete with the Windows link on either runner.
+  core-hbc-win:
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
+      HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
+      MONOID_CI: ${{ vars.MONOID_CI }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 1 }
+      - uses: ./.github/actions/node
+      - id: engine
+        run: |
+          key=$(node scripts/native.ts key engine linux-x64)
+          echo "key=natives-engine-linux-x64-$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/stillfail-native/engine
+          key: ${{ steps.engine.outputs.key }}
+      - run: |
+          node scripts/native.ts fetch engine linux-x64
+          engine=$(node scripts/native.ts path engine linux-x64)
+          echo "HERMESC=$engine/hermesc" >> "$GITHUB_ENV"
+          echo "MBUI_BUILD=$STILLFAIL_BUILD" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        id: hbc-cache
+        with:
+          path: .ci/hbc
+          key: mbui-linux-posthog-hbc-${{ github.sha }}
+          restore-keys: mbui-linux-posthog-hbc-
+      - name: Check both cores before installing packages
+        id: hbc
+        env:
+          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
+        run: |
+          if [ -n "$POSTHOG_JSON" ]; then
+            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
+          fi
+          unset POSTHOG_JSON
+          STILLFAIL_POSTHOG="$RUNNER_TEMP/posthog.json" bash pion/app/scripts/core.sh hermes-kept || exit 0
+          [ "$MONOID_CI" != on ] || bash pion/app/scripts/core.sh hermes-kept || exit 0
+          echo "kept=true" >> "$GITHUB_OUTPUT"
+      - id: core-nm
+        if: steps.hbc.outputs.kept != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: client/core-ts/node_modules
+          key: core-ts-nm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/core-ts/pnpm-lock.yaml') }}
+      - if: steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup
+        with: { node: 'false', pnpm-save: 'false' }
+      - if: steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
+        run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline)
+      - name: Build or copy the Windows cores
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/posthog.json"' EXIT
+          set -o pipefail
+          build_core() {
+            local out="$RUNNER_TEMP/core-$1" upload="$RUNNER_TEMP/hbc-upload/$1"
+            # Hermes warnings include entire lines of the minified bundle.
+            MBUI_CORE_OUT="$out" STILLFAIL_POSTHOG="$2" bash pion/app/scripts/core.sh hermes 2>&1 | awk 'length <= 500' || return 1
+            test -s "$out/core.hbc" || return 1
+            mkdir -p "$upload" || return 1
+            cp "$out/core.hbc" "$upload/"
+          }
+          if [ "$MONOID_CI" = on ] && [ -s "$RUNNER_TEMP/posthog.json" ]; then
+            build_core monoid "" &
+            monoid=$!
+          fi
+          sf_rc=0 monoid_rc=0
+          build_core stillfail "$RUNNER_TEMP/posthog.json" || sf_rc=$?
+          if [ -n "${monoid:-}" ]; then wait "$monoid" || monoid_rc=$?; fi
+          [ "$sf_rc" -eq 0 ] && [ "$monoid_rc" -eq 0 ] || exit 1
+          if [ "$MONOID_CI" = on ] && [ ! -s "$RUNNER_TEMP/posthog.json" ]; then
+            # Without PostHog both products use the same core.
+            cp -r "$RUNNER_TEMP/hbc-upload/stillfail" "$RUNNER_TEMP/hbc-upload/monoid"
+          fi
+      - uses: actions/upload-artifact@v4
+        timeout-minutes: 1
+        with:
+          name: beta-core-hbc-${{ github.sha }}
+          path: ${{ runner.temp }}/hbc-upload
+          if-no-files-found: error
+          retention-days: 1
+      - id: held
+        run: |
+          [ -d .ci/hbc ] || exit 0
+          echo "key=mbui-linux-posthog-hbc-$(sh pion/app/scripts/held.sh .ci/hbc)" >> "$GITHUB_OUTPUT"
+      - if: steps.held.outputs.key != '' && steps.held.outputs.key != steps.hbc-cache.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: .ci/hbc
+          key: ${{ steps.held.outputs.key }}
+      - if: steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: client/core-ts/node_modules
+          key: ${{ steps.core-nm.outputs.cache-primary-key }}
+
   desktop-win:
-    needs: [plan, desktop-updater-win]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
+    needs: [plan, desktop-updater-win, core-hbc-win]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && contains(fromJSON('["success","skipped"]'), needs.core-hbc-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -4001,6 +4112,37 @@ jobs:
           restore-keys: |
             mbui-win-posthog-hbc-
             mbui-win-hbc-
+      - &download-win-hbc
+        if: needs.core-hbc-win.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: beta-core-hbc-${{ github.sha }}
+          path: ${{ runner.temp }}/core-hbc
+      # The key includes the compiler binary. Use the Windows key for both win.sh and stable.yml.
+      - &import-win-hbc
+        name: Import the cores under the Windows cache keys
+        if: needs.core-hbc-win.result == 'success'
+        env:
+          MONOID_CI: ${{ vars.MONOID_CI }}
+        run: |
+          export MBUI_BUILD="$STILLFAIL_BUILD"
+          engine=$(node scripts/native.ts path engine win32-x64)
+          HERMESC=$(cygpath -m "$engine/hermesc.exe")
+          export HERMESC
+          mkdir -p .ci/hbc
+          import_core() {
+            local src="$RUNNER_TEMP/core-hbc/$1/core.hbc" key
+            test -s "$src"
+            key=$(STILLFAIL_POSTHOG="$2" bash pion/app/scripts/core.sh hermes-key)
+            case "$key" in ''|*[!0-9a-f]*) echo "import-win-hbc: invalid key '$key'" >&2; exit 1 ;; esac
+            cp "$src" ".ci/hbc/$key.hbc.$$.tmp"
+            mv -f ".ci/hbc/$key.hbc.$$.tmp" ".ci/hbc/$key.hbc"
+          }
+          import_core stillfail "${POSTHOG_FILE:-}"
+          if [ "$MONOID_CI" = on ]; then import_core monoid ""; fi
+          # A cache hit skips the pruning in core.sh hermes.
+          keep="${HBC_CACHE_KEEP:-3}"
+          ls -t .ci/hbc/*.hbc 2>/dev/null | tail -n "+$((keep + 1))" | xargs -r rm -f
       # Whether pnpm, its store and the core's packages are needed: only for a core.hbc not kept (the release's scripts
       # after need Node's own modules alone, and release-put.sh its curl). monoid's beta's (no PostHog) is asked too
       # where it is packed below.
@@ -4175,8 +4317,8 @@ jobs:
   # be ARM64's and to need no Visual C++ redistributable, and signed: its .sig, --kind stillfail-desktop-win as x64's.
   # Never holds another part's beta back (put takes what it finished); monoid's from the same build, as desktop-win's.
   desktop-win-arm64:
-    needs: [plan, desktop-updater-win]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
+    needs: [plan, desktop-updater-win, core-hbc-win]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && contains(fromJSON('["success","skipped"]'), needs.core-hbc-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -4283,7 +4425,7 @@ jobs:
           printf '%s' "$STILLFAIL_BUILD" > "$B/build"
           nohup bash -c 'STILLFAIL_POSTHOG="$2" MBUI_WIN_CORE=0 MBUI_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" "$PH" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
-      # core.hbc by its inputs: desktop-win's (PostHog's in it), made by the same x64 hermesc
+      # Both targets use the x64 compiler's cache keys.
       - uses: actions/cache/restore@v4
         id: hbc-cache
         with:
@@ -4292,6 +4434,8 @@ jobs:
           restore-keys: |
             mbui-win-posthog-hbc-
             mbui-win-hbc-
+      - *download-win-hbc
+      - *import-win-hbc
       - name: The core's bytecode, kept?
         id: hbc
         run: |
@@ -4913,8 +5057,8 @@ jobs:
   # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
   # runs measured), on Mini1's quick runner as done, with nothing to check out. Independent of done and the tag.
   planned-out:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, mbui-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, station, android, desktop, desktop-win, desktop-win-arm64]
-    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, mbui-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, core-hbc-win, static, station, android, desktop, desktop-win, desktop-win-arm64]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && contains(fromJSON('["success","skipped"]'), needs.core-hbc-win.result)
     runs-on: [self-hosted, quick]
     timeout-minutes: 2
     steps:

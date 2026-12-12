@@ -3,7 +3,7 @@
 # Apple apps (client/hermes-host/apple_core.mm) and Android's (client/hermes-host/android_core.c on still.fail's prebuilt
 # engine): builds the pieces from the checkout and runs a headless smoke test. Its sources are client/hermes-host's
 # (core/, engine/ and the hosts' C), what it builds pion/app/out/core's.
-#   scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET]
+#   scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-key [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET]
 #                   | shell-apple [TARGET] | shell-libs [TARGET] (the shell alone and its link line: STILLFAIL_CORE=pion's)
 #                   | smoke [build|run] | listen | exit | fairness | sealed | collate | sizes | clean | all
 #                   | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read
@@ -123,7 +123,7 @@ PY
 # app, 2026-10-24, 40064767331). What it is made of: HBC_TREES of the checkout as committed, with the config files of
 # the directories above them (hbc_paths), none of them changed in it (else no key: made, not kept, and why said); this
 # module's core/ and the tsconfig.json and package.json over it; this script; the entry; hermesc itself (the bytecode
-# is its Hermes's: Windows' is the engine's own).
+# and the engine must use the same Hermes version).
 SHA=$(command -v sha256sum > /dev/null && echo sha256sum || echo "shasum -a 256")
 # (as bash's paths: Windows' runner says D:\a\..., and a glob over it, the newest-N keep below, matched nothing, so
 # none went: the Windows job's HBC_CACHE grew to 566 MB, its restore 40 s, 2026-10-30)
@@ -791,6 +791,16 @@ case "${1:-all}" in
   deps) deps ;;
   shell) shell "$2" ;;
   hermes) [ "${2:-}" != apple ] || ENTRY=${ENTRY:-$APPLE_ENTRY}; hermes ;;
+  # Print the local cache key even on a miss. Windows imports the same bytecode under its own compiler's key.
+  hermes-key)
+    [ -n "${HBC_CACHE:-}" ] || exit 1
+    [ "${2:-}" != apple ] || ENTRY=${ENTRY:-$APPLE_ENTRY}
+    ENTRY=${ENTRY:-$ROOT/core/hermes.ts}
+    hc=$(hermesc)
+    [ -s "$hc" ] || { echo "hermes-key: missing compiler $hc" >&2; exit 1; }
+    key=$(hbc_key "$hc")
+    case "$key" in ''|*[!0-9a-f]*) echo "hermes-key: no cache key" >&2; exit 1 ;; esac
+    printf '%s\n' "$key" ;;
   hermes-kept) hermes_kept "${2:-}" ;;
   hermes-script) hermes_script "$2" "${3:-}" ;;
   profiles-overview) profiles_overview ;;
@@ -825,5 +835,5 @@ case "${1:-all}" in
   sizes) sizes ;;
   clean) rm -rf "$CARGO_TARGET_DIR"; echo "removed $CARGO_TARGET_DIR (out/core kept)" ;;
   all) deps; shell; smoke_build; smoke_run; sizes ;;
-  *) echo "usage: scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine[-dual] [TARGET] | apple[-dual] [TARGET] | apple-native[-dual] [TARGET] | shell-apple [TARGET] | shell-libs [TARGET] | smoke [build|run] | listen | exit | fairness | collate | sizes | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read | clean | all"; exit 2 ;;
+  *) echo "usage: scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-key [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine[-dual] [TARGET] | apple[-dual] [TARGET] | apple-native[-dual] [TARGET] | shell-apple [TARGET] | shell-libs [TARGET] | smoke [build|run] | listen | exit | fairness | collate | sizes | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read | clean | all"; exit 2 ;;
 esac

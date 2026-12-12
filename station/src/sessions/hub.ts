@@ -53,7 +53,7 @@ import { type Coded, code, coded, failedCode, type NoticeCode, render } from "..
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
@@ -299,6 +299,46 @@ export const HANDOVER_MAX_BYTES = 256 * 1024 * 1024;
 /// successor that cannot read the snapshot (a Pion station sets one over HANDOVER_MAX_BYTES aside) still answers a
 /// retried keyed write with its first answer (`whole_daemon_sessions_host.pion` `KEPT_SENDS_FILE`).
 export const keptSendsFile = (dataDir: string) => join(dataDir, "run", "kept-sends.json");
+
+/// Validates each entry of a legacy `kept-sends.json` or `handover.json` `keptSends` array so a `null` or malformed
+/// item (for example missing `body`) never throws or shadows a valid key; skipped items are logged without content.
+function validKeptSends(raw: unknown[], source: "file" | "snapshot"): KeptSend[] {
+  const out: KeptSend[] = [];
+  let skipped = 0;
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      skipped++;
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+    if (
+      typeof r.viewer !== "string" || r.viewer === "" ||
+      typeof r.thread !== "number" || !Number.isInteger(r.thread) || r.thread < 0 ||
+      typeof r.key !== "string" || r.key === "" ||
+      typeof r.at !== "number" || !Number.isFinite(r.at) ||
+      typeof r.status !== "number" || !Number.isInteger(r.status) || r.status < 100 || r.status >= 600 ||
+      typeof r.body !== "string" ||
+      (r.workspace !== undefined && typeof r.workspace !== "string") ||
+      r.headers === null || typeof r.headers !== "object" || Array.isArray(r.headers) ||
+      !Object.values(r.headers as Record<string, unknown>).every((v) => typeof v === "string")
+    ) {
+      skipped++;
+      continue;
+    }
+    out.push({
+      viewer: r.viewer,
+      thread: r.thread,
+      key: r.key,
+      at: r.at,
+      status: r.status,
+      headers: r.headers as Record<string, string>,
+      body: r.body,
+      ...(r.workspace !== undefined ? { workspace: r.workspace } : {}),
+    });
+  }
+  if (skipped > 0) log.warn("hub", "skipping malformed kept sends", { source, skipped });
+  return out;
+}
 
 /// The file system calls `writeFileAtomic` makes (a test fails one of them).
 function parseClaimedHandoverMeta(name: string): { pid: number; startMs: number | null } | null {
@@ -1318,7 +1358,7 @@ export class Hub {
         this.store.setRunning(key, true);
       }
       this.abortedHandoverOpens.clear();
-      keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      keptSends = this.exportKeptSendsForHandover();
       handed = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
       text = JSON.stringify(handed);
     } catch (error) {
@@ -1341,7 +1381,7 @@ export class Hub {
     // The kept sends first, on their own: the successor answers a retried keyed write whatever becomes of the snapshot.
     const keptFile = keptSendsFile(this.config().dataDir);
     if (keptSends.length > 0) await writeFileAtomic(keptFile, JSON.stringify({ keptSends }));
-    else await rm(keptFile, { force: true });
+    else if (!this.#keptSendsUnread) await rm(keptFile, { force: true });
     log.info("hub", "writing the handover file", { bytes });
     await writeFileAtomic(file, text);
     log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
@@ -1359,7 +1399,7 @@ export class Hub {
     this.unlistenRunning();
     for (const actor of this.actors.values()) actor.close();
     try {
-      const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      const keptSends = this.exportKeptSendsForHandover();
       if (keptSends.length > 0) {
         const keptFile = keptSendsFile(this.config().dataDir);
         await mkdir(join(keptFile, ".."), { recursive: true });
@@ -1405,21 +1445,73 @@ export class Hub {
     else this.#pendingKeptSends.push(...sends);
   }
 
-  /// Takes up <data>/run/kept-sends.json, the kept sends a station handing over wrote apart from its snapshot: given
-  /// back at once, then the file removed (one that does not read is told in the log and removed).
+  /// Kept sends to hand over: admin's own, plus any still-valid file sends held back while the store's `kept_sends`
+  /// table has not been read yet (so a handover or abandon before recovery never drops file-only keys).
+  private exportKeptSendsForHandover(): KeptSend[] {
+    const fromAdmin = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+    if (!this.#keptSendsUnread || this.#keptFileSends.length === 0) return fromAdmin;
+    const now = this.clock.currentTimeMillisUnsafe();
+    const seen = new Set(fromAdmin.map((s) => `${s.viewer}\0${s.workspace ?? ""}\0${s.thread}\0${s.key}`));
+    const merged = [...fromAdmin];
+    for (const s of this.#keptFileSends) {
+      if (now - s.at >= KEPT_SEND_MS) continue;
+      const k = `${s.viewer}\0${s.workspace ?? ""}\0${s.thread}\0${s.key}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push(s);
+    }
+    return merged;
+  }
+
+  /// Takes up what the station before kept of its keyed messages: first those a Pion station kept in the store with them
+  /// within their time (`kept_sends`: there after a crash too, no file written), then <data>/run/kept-sends.json, the
+  /// kept sends a station handing over wrote apart from its snapshot, for the keys the store keeps none of (the store's
+  /// are the newer: host_mesh member_once_store.pion `recover`). Given back at once, then the file removed when the
+  /// store read succeeded (if the store did not read, the file is left on disk and its valid entries stay preserved
+  /// across restart, handOver and abandonHandover; recovery never fires an unawaited unlink that could race a later
+  /// handover's file).
   private async takeUpKeptSends(): Promise<void> {
     const keptFile = keptSendsFile(this.config().dataDir);
     const text = await readFile(keptFile, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
-    if (text === null) return;
-    try {
-      if (text instanceof Error) throw text;
-      const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
-      if (Array.isArray(sends)) this.keepSendsNow(sends as KeptSend[]);
-    } catch (error) {
-      log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+    if (text !== null) {
+      try {
+        if (text instanceof Error) throw text;
+        const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
+        if (Array.isArray(sends)) this.#keptFileSends = validKeptSends(sends, "file");
+      } catch (error) {
+        log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+      }
     }
-    await rm(keptFile, { force: true }).catch(() => {});
+    this.#keptSendsUnread = true;
+    const readOk = this.keptSendsRead();
+    if (!readOk) log.warn("hub", "the kept sends in the store do not read: keyed messages wait for them", { error: this.#keptSendsError });
+    if (readOk && text !== null) await rm(keptFile, { force: true }).catch(() => {});
   }
+
+  /// Whether what the station before kept of its keyed messages is taken up: the store's first, then its file's for the
+  /// keys the store keeps none of. A store that does not read is read again as each keyed message asks (api/admin.ts
+  /// \`handle\`, \`claimSay\`), which waits as for a station starting till it does: never taken for a store with none,
+  /// so none is written twice; nothing else waits on it.
+  keptSendsRead(): boolean {
+    if (!this.#keptSendsUnread) return true;
+    const now = this.clock.currentTimeMillisUnsafe();
+    let stored: KeptSend[];
+    try {
+      stored = this.store.keptSendsWithin(now);
+    } catch (error) {
+      this.#keptSendsError = (error as Error).message;
+      return false;
+    }
+    this.#keptSendsUnread = false;
+    this.keepSendsNow(stored);
+    const file = this.#keptFileSends.filter((s) => now - s.at < KEPT_SEND_MS);
+    this.#keptFileSends = [];
+    this.keepSendsNow(file);
+    return true;
+  }
+  #keptSendsUnread = false;
+  #keptSendsError = "";
+  #keptFileSends: KeptSend[] = [];
 
   /// Takes up what the previous station left: the snapshots of its handover, then the runners it left without one (it
   /// crashed). Sessions taken up with their runtime run on; a turn marked running whose runtime is gone is `recover`'s.
@@ -1481,7 +1573,12 @@ export class Hub {
             if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
             handed = JSON.parse(text);
             hasSnapshot = true;
-            if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
+            if (Array.isArray(handed.keptSends)) {
+              const now = this.clock.currentTimeMillisUnsafe();
+              const live = validKeptSends(handed.keptSends, "snapshot").filter((s) => now - s.at < KEPT_SEND_MS);
+              if (this.#keptSendsUnread) this.#keptFileSends.push(...live);
+              else this.keepSendsNow(live);
+            }
           } catch (error) {
             corruptClaimed = true;
             log.warn("hub", "the handover file is corrupt; quarantining after cold resume", { error: (error as Error).message });
@@ -1651,14 +1748,18 @@ export class Hub {
       log.warn("hub", "session handed over could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       return;
     }
-    const stopTargetOpen = Boolean(
-      snap.stopRequested &&
-        snap.turn &&
-        (() => {
-          const latest = this.store.latestTurn(row.key);
-          return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
-        })(),
-    );
+    const turnOpen = () => {
+      if (!snap.turn) return false;
+      const latest = this.store.latestTurn(row.key);
+      return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
+    };
+    const stopTargetOpen = snap.stopRequested && turnOpen();
+    const codexRunner = snap.runtime === "codex" && snap.agent === null && typeof snap.codexRunner === "string" && snap.codexRunner ? snap.codexRunner : undefined;
+    const hasAgent = snap.agent != null || codexRunner !== undefined;
+    const switchOpen = hasAgent && !snap.stopRequested &&
+      snap.switchAfter !== undefined && snap.turn?.id === snap.switchAfter && turnOpen();
+    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || stopTargetOpen) && snap.codexInterruptPending === true;
+    if (!switchOpen && snap.switchAfter !== undefined) snap = { ...snap, switchAfter: undefined };
 
     // Its process runs on the profile it was started on (the one its runtime session last ran on), which the session may
     // have been moved off since: taken up there, not moved, it moves before its next turn (actor.ts `ensureAgent`).
@@ -1692,10 +1793,16 @@ export class Hub {
           if (event.type === "closed") queuedClosed = true;
           rawListener(event);
         };
-        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, listener);
+        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking, codexRunner, codexInterruptPending }, snap.agent, listener);
       } catch (error) {
         actor.cancelAdopt(generation);
         log.warn("hub", "a session's runtime could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
+      }
+      // Without a queued end the actor would wait forever. Let recover start the new run.
+      if (agent && switchOpen && !agent.busy() && !queuedTurnEnd) {
+        await agent.dispose().catch(() => {});
+        agent = null;
+        log.info("hub", "the old turn ended before handover, resuming with the new settings", { session: row.key });
       }
       if (!agent) actor.cancelAdopt(generation);
       this.options.taking?.();
@@ -1754,8 +1861,12 @@ export class Hub {
     }
     // (taken up whole before its idle time is looked at: `idleNow`)
     await actor.adopt(snap, agent, ranOn);
-    if (agent && stopTargetOpen && agent.busy()) {
-      void agent.abort().catch(() => {});
+    // During adoption Codex can end the stopped turn and start another on the same thread.
+    if (agent && stopTargetOpen && !codexInterruptPending && !queuedTurnEnd && agent.busy() && turnOpen()) {
+      const handed = snap.runtime === "codex" ? (snap.agent as { turnId?: unknown } | null)?.turnId : null;
+      if (typeof handed !== "string" || agent.runningTurnId?.() === handed) {
+        void agent.abort().catch(() => {});
+      }
     }
     this.options.taking?.();
     log.info("hub", "session taken up from the previous station", { session: row.key, withAgent: agent !== null });

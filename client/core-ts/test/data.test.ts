@@ -1777,6 +1777,28 @@ test("closing_last_view_of_shown_transcript_clears_kept_backoff_for_next_write",
   } finally { runner.shutdown(); }
 });
 
+test("overview projections preserve nulls, types and empty arrays across updates and invalid input", async () => {
+  const { open, db, runner } = fresh();
+  await open();
+  try {
+    const sql = db().inner;
+    const put = (json: string) => sql.run("INSERT INTO station(address,kind,json) VALUES ('w/a','overview',?) ON CONFLICT(address,kind) DO UPDATE SET json=excluded.json", [json]);
+    const parts = () => sql.all("SELECT row,chat,settings,json_type(connects,'$.profiled'),profiled FROM station_part JOIN station_part_profiles USING(address) WHERE address='w/a'");
+    put('{"disk":null,"drive":null,"features":null,"autoChats":null,"viewer":null,"counts":null,"profiles":[],"archiving":null}');
+    assert.deepEqual(parts(), [['{"viewer":null,"counts":null}', '{"disk":null,"features":null}', '{"archiving":null}', "false", '{"autoChats":null,"profiles":[]}']]);
+    for (const suffix of [', "shareAllowAuto":true', ', "shareAllowAuto":1', ', "shareAllowAuto":null', '']) {
+      const json = '{"profiles":[null]' + suffix + '}';
+      put(json);
+      assert.deepEqual(parts(), [["{}", "{}", "{}", "true", JSON.stringify(JSON.parse(json))]]);
+    }
+    put("broken");
+    assert.deepEqual(parts(), []);
+    assert.deepEqual(sql.all("SELECT address FROM station_part_profiles WHERE address='w/a'"), []);
+    put("{}");
+    assert.deepEqual(parts(), [["{}", "{}", "{}", "false", "{}"]]);
+  } finally { runner.shutdown(); }
+});
+
 test("hot_overview_updates_do_not_rewrite_station_part_profiles_and_profile_updates_do_not_rewrite_station_part", async () => {
   const { data, open, db, runner } = fresh();
   await open();

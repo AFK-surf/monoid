@@ -20,7 +20,7 @@ let row_key_side : Double = 24.0
 let archive_side_top_in : Double = 4.0
 
 // origin: attention.mbt:28:1:29:29
-let attention : Attention = Attention::{ gone: sf::LiveMap::new(), trouble_seen: Option::None, trouble_forgotten: collections::ordered_map_new() }
+let attention : Attention = Attention::{ gone: sf::LiveMap::new(), trouble_seen: Option::None, trouble_forgotten: collections::ordered_map_new(), panels_open: signals::signal(0) }
 
 // origin: attention.mbt:59:1:28:28
 let attention_w : Double = 300.0

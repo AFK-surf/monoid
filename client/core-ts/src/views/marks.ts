@@ -397,9 +397,14 @@ export type StationMarkSlice = {
   freshUnread: number;
   said: number;
   elsewhere: number;
+  itemCount: number;
+  itemTone: string | null;
   markedItems: J[];
   unsentItems: J[];
 };
+
+const mergeItemTone = (cur: string | null, kind: string): string =>
+  kind === "alert" || cur === "alert" ? "alert" : kind === "wait" || cur === "wait" ? "wait" : "done";
 
 export type StationMarkEntry = {
   name: string;
@@ -433,6 +438,8 @@ function computeStationMark(
   let freshUnread = 0;
   let said = 0;
   let elsewhere = 0;
+  let itemCount = 0;
+  let itemTone: string | null = null;
   const markedItems: J[] = [];
   const rows = views.markedOf(address);
   for (let i = 0; i < rows.length; i++) {
@@ -444,7 +451,10 @@ function computeStationMark(
     const thread = get(row, "thread");
     const threadNum = typeof thread === "number" ? thread : null;
     // (words sent here settle no system card: its station keeps it waiting, and so do the badge and pending list)
-    const waits = made.asks && (made.system || !(threadNum !== null && local.answered(address, threadNum, typeof made.seq === "number" ? made.seq : 0)));
+    const cardSeq = typeof made.seq === "number" ? made.seq : 0;
+    // (a card let go or closed here asks no more, of any kind, until its row says so: pion `card_settled`)
+    const settled = made.asks && threadNum !== null && local.cardSettled(address, threadNum, cardSeq);
+    const waits = made.asks && !settled && (made.system || !(threadNum !== null && local.answered(address, threadNum, cardSeq)));
     const unsent = threadNum !== null && failed.size > 0 ? failed.get(threadNum) : undefined;
     if (unsent !== undefined && unsentSaid !== null) unsentSaid.add(threadNum!);
     // A chat they silenced (`chat.mute`) wants them only for what asks them by name: a card or need of theirs, a
@@ -483,6 +493,8 @@ function computeStationMark(
     // waits for its person (2026-12-09: turning off the badge's cards took them out of 待处理 too); its unread only
     // those the badge counts (unread is not asked of them, so where it is not counted it is not listed).
     if (tone === "alert" || tone === "wait" || (!seen && tone === "done" && (byPerson ? kinds.message : kinds.done))) {
+      itemCount++;
+      itemTone = mergeItemTone(itemTone, tone!);
       // (a login's card: what it asks in its own words, 需要你登录 gh, the program as its station told it)
       const login = waits && unsent === undefined && made.login !== null ? views.loginOf(address, made.login) : null;
       const loginAsk = waits && unsent === undefined && made.login !== null ? loginWords(login?.name ?? null) : null;
@@ -531,6 +543,8 @@ function computeStationMark(
       if (get(row, "mine") === true) mineAlert++;
       if (present.rowWatch(arr(get(row, "agents"))) !== null) watchAlert++;
       freshAlert++;
+      itemCount++;
+      itemTone = "alert";
       const [text, what] = unsentText(unsent);
       const lastAt = get(row, "lastActiveAt");
       const at = typeof lastAt === "number" ? lastAt : 0;
@@ -571,6 +585,8 @@ function computeStationMark(
     freshUnread,
     said,
     elsewhere,
+    itemCount,
+    itemTone,
     markedItems,
     unsentItems,
   };
@@ -597,7 +613,7 @@ const itemUrgency = (item: J): number => (typeof item.login === "string" ? -1 : 
 
 /// One workspace's mark (`marks`'s `workspaces[id]`), made of its own stations' memoized slices and `prefs`, what of the
 /// prefs it reads (`prefsOf`). Views keeps it for the workspace (`markOf`): which workspace is shown is nothing of it.
-export function workspaceMark(views: Views, local: Local, id: string, prefs: J, byStation?: Map<string, StationMarkEntry>): J {
+export function workspaceMark(views: Views, local: Local, id: string, prefs: J, byStation?: Map<string, StationMarkEntry>, summary = false): J {
   work.workspaceMarks++;
   const meta = views.workspaceMeta(id);
   const name = meta.name;
@@ -613,6 +629,8 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   const fresh = new Counts();
   let said = 0;
   let elsewhere = 0;
+  let itemCount = 0;
+  let itemTone: string | null = null;
   const items: J[] = [];
   const unsentTail: J[] = [];
   // (their addresses and names alone: not each one's link, which comes and goes: Views `stationsNamed`)
@@ -651,26 +669,40 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
     fresh.unread += slice.freshUnread;
     said += slice.said;
     elsewhere += slice.elsewhere;
-    for (let j = 0; j < slice.markedItems.length; j++) items.push(slice.markedItems[j]);
-    for (let j = 0; j < slice.unsentItems.length; j++) unsentTail.push(slice.unsentItems[j]);
+    itemCount += slice.itemCount;
+    if (slice.itemTone !== null) itemTone = mergeItemTone(itemTone, slice.itemTone);
+    if (!summary) {
+      for (let j = 0; j < slice.markedItems.length; j++) items.push(slice.markedItems[j]);
+      for (let j = 0; j < slice.unsentItems.length; j++) unsentTail.push(slice.unsentItems[j]);
+    }
   }
   if (byStation !== undefined && byStation.size > stations.length) {
     const active = new Set(stations.map((s) => s.address));
     for (const addr of byStation.keys()) if (!active.has(addr)) byStation.delete(addr);
   }
-  for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
-  // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
-  if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
-  // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
-  let quick = 0;
-  for (let j = 0; j < items.length; j++) {
-    if (items[j].options === undefined) continue;
-    if (quick < decisions.QUICK_ITEMS) quick++;
-    else items[j] = withoutOptions(items[j]);
+  if (!summary) {
+    for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
+    // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
+    if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
+    // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
+    let quick = 0;
+    for (let j = 0; j < items.length; j++) {
+      if (items[j].options === undefined) continue;
+      if (quick < decisions.QUICK_ITEMS) quick++;
+      else items[j] = withoutOptions(items[j]);
+    }
   }
   const badge = badgeOf(prefs, fresh, said);
   // (its name and mark once, for 待处理's group of it: not on each of its items, 2026-11-16)
-  const mark: J = { alert: counts.alert, unread: counts.unread, badge, items, workspaceName: name, ...look };
+  const mark: J = {
+    alert: counts.alert,
+    unread: counts.unread,
+    badge,
+    items,
+    ...(summary ? { itemCount, ...(itemTone !== null ? { itemTone } : {}) } : {}),
+    workspaceName: name,
+    ...look,
+  };
   if (counts.wait > 0) mark.wait = counts.wait;
   if (elsewhere > 0) mark.elsewhere = elsewhere;
   const tone = counts.tone();
@@ -695,10 +727,10 @@ const withOthers = new WeakMap<object, { tone: string | null; label: string | nu
 /// workspace: asked of the one shown (`workspace`), a new subscription at every switch went out whole (24.6 KB of the
 /// real-size two, shaped again, 2.4 ms in Hermes on a Mac Studio before 大屏's list could be made) for the one field
 /// that differed.
-export function marks(views: Views): Value {
+export function marks(views: Views, summary = false): Value {
   const { kinds } = views.prefsPart(marksPrefs);
   const ids = views.workspaceIds();
-  const made = ids.map((id) => [id, views.markOf(id)] as [string, J]);
+  const made = ids.map((id) => [id, views.markOf(id, summary)] as [string, J]);
   const lang = current();
   const all: Record<string, J> = {};
   let total = 0;

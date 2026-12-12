@@ -197,7 +197,7 @@ test("`alloc-budget.mjs` takes `--check` or `--write [--keys <list>|--keys=<list
 
 test("every page is read, and every topic shaped is one the corpus asks", () => {
   const pages = pagesOf(loadRealSize());
-  assert.equal(pages.length, 95);
+  assert.equal(pages.length, 96);
   assert.ok(pages.reduce((n, p) => n + p.values.length, 0) > 250);
   const asked = new Set(pages.map((p) => p.topic));
   for (const topic of Object.keys(TOPIC_SHAPE)) assert.ok(asked.has(topic), `${topic} is never asked`);

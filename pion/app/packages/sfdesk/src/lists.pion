@@ -257,6 +257,23 @@ fn archive_doing(src : sfbase::Source, station : String, session : String) -> Bo
 ///|
 /// How many are in 待处理 in every workspace (the core's marks' items), less those let go in its panel.
 fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
+  if attention.panels_open.get() <= 0 {
+    let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
+    let mut n = 0
+    match settings::field(marks, "workspaces") {
+      Some(codec::Json::Object(by)) => {
+        let it = collections::ordered_map_iter_lazy(by)
+        while true {
+          match (it.next)() {
+            Some((_, mark)) => n += attention_mark_count(Some(mark))
+            Option::None => break
+          }
+        }
+      }
+      _ => ()
+    }
+    return n
+  }
   collections::arr_fold(attention_groups(src, w, true), 0, fn(n, g) { n + g.2.length() })
 }
 
