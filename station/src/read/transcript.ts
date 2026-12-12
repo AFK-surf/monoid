@@ -7,6 +7,7 @@ import { parseAcpSessionId } from "../agents/generic-acp-id.ts";
 // read/transcript-soon.ts answers off the station's thread.
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { runtimeKind, type RuntimeKind } from "../agents/runtime.ts";
+import { isMarOwnedFile, sessionBytes } from "./mar-ids.ts";
 
 /// TimelineEntry as serde writes it: `tool`, `ok`, `callId`, `subagent` left out when none; `brief` when what it says is
 /// cut to what a history shows before it is opened (`brief`).
@@ -233,10 +234,14 @@ export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, h
     let current = false;
     for (const id of ids) {
       current = false;
-      if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) continue;
+      const sessionId = sessionBytes(id);
+      if (!sessionId) continue;
       const dir = join(shared, id, "segments");
       const names = (yield* entriesOf(dir)) ?? [];
-      const parts = new Set(names.filter(name => /^\d{16}\.jsonl(?:\.zst)?$/.test(name)).map(name => name.slice(0, 22)));
+      const parts = new Set<string>();
+      for (const name of names) {
+        if (isMarOwnedFile(sessionId, "segments", name, false)) parts.add(name.slice(0, 22));
+      }
       for (const part of [...parts].sort()) paths.push(join(dir, part));
       current = parts.size > 0;
     }

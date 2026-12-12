@@ -1,18 +1,14 @@
 import { readdir, realpath, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
-
-const session = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
-const files = {
-  segments: /^\d{16}\.jsonl(?:\.zst)?$/,
-  artifacts: /^live-[0-7][0-9A-HJKMNP-TV-Z]{25}\.log$/,
-};
+import { isMarOwnedFile, sessionBytes } from "./mar-ids.ts";
 
 /// A MAR session owns its segments and tool logs. The lock, compression
 /// scratch files and any directories reached via aliases stay in place.
 export async function marFiles(realData: string, id: string): Promise<string[]> {
-  if (!session.test(id)) return [];
+  const sessionId = sessionBytes(id);
+  if (!sessionId) return [];
   const out: string[] = [];
-  for (const [part, valid] of Object.entries(files)) {
+  for (const part of ["segments", "artifacts"] as const) {
     const dir = join(realData, "transcripts", "mar", id, part);
     const real = await realpath(dir).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== "ENOENT") throw e;
@@ -20,7 +16,7 @@ export async function marFiles(realData: string, id: string): Promise<string[]> 
     });
     if (real !== dir) continue;
     for (const file of await readdir(dir, { withFileTypes: true })) {
-      if (file.isFile() && valid.test(file.name)) out.push(join(dir, file.name));
+      if (file.isFile() && isMarOwnedFile(sessionId, part, file.name, false)) out.push(join(dir, file.name));
     }
   }
   return out.sort();
@@ -28,7 +24,8 @@ export async function marFiles(realData: string, id: string): Promise<string[]> 
 
 /// A deletion never follows a directory alias or removes unrelated files.
 export async function removeMarSession(realData: string, id: string, referenced: () => boolean) {
-  if (!session.test(id) || referenced()) return;
+  const sessionId = sessionBytes(id);
+  if (!sessionId || referenced()) return;
   const root = join(realData, "transcripts", "mar", id);
   if (await realpath(root).catch(() => null) !== root) return;
   for (const part of ["segments", "artifacts", ""] as const) {
@@ -38,7 +35,7 @@ export async function removeMarSession(realData: string, id: string, referenced:
       if (!entry.isFile()) continue;
       const name = entry.name;
       const owned = part === "" ? name === ".session.lock" || name === "session.lock"
-        : files[part].test(name) || (part === "segments" && /^\d{16}\.jsonl\.zst\.tmp$/.test(name));
+        : isMarOwnedFile(sessionId, part, name, true);
       if (owned && !referenced()) await rm(join(dir, name), { force: true });
     }
     if (referenced()) return;
