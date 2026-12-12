@@ -1,0 +1,55 @@
+import "host_connects"
+import "host_runtime"
+
+// A file's download from Telegram ends when its connect stops (`host_connects::tg_file_get`, what `telegram_download` does
+// once `getFile` answered): a loopback stand-in for the file's server takes the request and says nothing more until the
+// client goes away, so the test ends only if the stop given is what cuts the request short. Event-driven: the stop is given
+// once the server has the request, and nothing waits on a clock.
+
+fn tg_stop_mock_read_request(w : World, fd : Int) -> Unit {
+  let mut acc = ""
+  while !acc.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    acc = acc + chunk
+    if acc.length() > 16384 { break }
+  }
+}
+
+fn test_telegram_download_stop_e2e(w : World) -> Result[Unit, String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let url = "http://127.0.0.1:" + port.to_string() + "/file/bot1:x/photos/a.jpg"
+  let got_request : Channel[Int] = Channel::new(1)
+  let client_gone : Channel[Int] = Channel::new(1)
+  let outcome : Channel[Result[Unit, String]] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let fd = host_runtime::subscribe(stop)
+  scope(w, fn(s : Scope) -> Unit {
+    // the file's server: takes the request, then waits for the client to go (a read that answers nothing until it does)
+    spawn(s, fn() -> Unit {
+      let client = tcp_accept(w, listener)
+      if client < 0 { return }
+      tg_stop_mock_read_request(w, client)
+      let _ = got_request.send(1)
+      let _ = tcp_read(w, client, 1)
+      tcp_close(w, client)
+      let _ = client_gone.send(1)
+    })
+    // the request, as the download makes it, over the stop's descriptor
+    spawn(s, fn() -> Unit {
+      let out : Result[Unit, String] = match host_connects::tg_file_get("1:x", url, 1048576L, fd) {
+        Ok(_) => Err("a stopped request gave a file")
+        Err(_) => Ok(())
+      }
+      let _ = outcome.send(out)
+    })
+    let _ = got_request.recv()
+    host_runtime::cancel(stop)
+    let _ = client_gone.recv()
+  })
+  tcp_close(w, listener)
+  host_runtime::unsubscribe(w, stop, fd)
+  outcome.recv().unwrap_or(Err("no outcome"))
+}

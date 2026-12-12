@@ -436,6 +436,10 @@ pub fn main(w : World) -> Int {
 }
 
 fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
+  match test_telegram_download_stop_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_download_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
   if args.length() >= 2 && args[1] == "--platform-places-perms" {
     if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
     io_println(w, "PASS: platform_places_perms_e2e")

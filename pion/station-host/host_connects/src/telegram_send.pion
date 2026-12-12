@@ -574,7 +574,8 @@ pub fn telegram_download_with(words : host_upkeep::Words, token : String, name :
   }
   let id = url.slice(station_connects::TG_FILE_SCHEME.length(), url.length())
   match tg_download(token, id, station_connects::TG_MAX_DOWNLOAD_BYTES, cancel_fd) {
-    Ok(b) => Ok(b)
+    // (a stop that came as the file did: the connect is stopping, its caller is told so and takes no file)
+    Ok(b) => if host_runtime::cancelled(stop) { Err(tg_stopped_error()) } else { Ok(b) }
     Err(e) => if host_runtime::cancelled(stop) { Err(tg_stopped_error()) } else { Err(tg_refused_text(words, e)) }
   }
 }

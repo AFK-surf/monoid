@@ -274,9 +274,14 @@ pub fn tg_download(token : String, file_id : String, max_bytes : Int64, cancel_f
   if !station_connects::tg_safe_file_path(path) {
     return Err(TgApiError::{ method: "getFile", status: 0, description: "no usable file path", retry_after: None, migrate_to: None })
   }
-  let url = station_connects::tg_file_url(telegram_api_base(), token, path)
+  tg_file_get(token, station_connects::tg_file_url(telegram_api_base(), token, path), max_bytes, cancel_fd)
+}
+
+/// A file's bytes from its `url` (given up on past `max_bytes`): a stop on `cancel_fd` (`host_runtime::subscribe`, -1 for
+/// none) cuts the request short, as it does `getFile`'s.
+pub fn tg_file_get(token : String, url : String, max_bytes : Int64, cancel_fd : Int) -> Result[Bytes, TgApiError] {
   let cap = if max_bytes > 1073741824L { 1073741824 } else { max_bytes.to_int() }
-  match http_request_bytes_hdr("GET", url, [], Bytes::new(0), station_connects::TG_API_DEADLINE_MS * 4, cap + 1, "") {
+  match http_request_bytes_hdr("GET", url, [], Bytes::new(0), station_connects::TG_API_DEADLINE_MS * 4, cap + 1, "", cancel_fd=cancel_fd) {
     Ok((status, bytes, _)) => {
       if status < 200 || status >= 300 {
         return Err(TgApiError::{ method: "download", status: status, description: "download refused", retry_after: None, migrate_to: None })
