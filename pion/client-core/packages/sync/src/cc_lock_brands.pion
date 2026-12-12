@@ -44,6 +44,12 @@ fn monoid_lock_origin(origins : Array[String]) -> Bool {
 /// A station's cloud as its overview says it where it is not removed from it (`schema.ts` `overviewOriginOf`, the
 /// overview as the station said it).
 fn ClientCore::station_origin(self : ClientCore, address : String) -> Option[String] {
+  if self.db.verified_tables.contains("station_part") {
+    return match store::station_view_part(self.db, address, "origin") {
+      base_codec::Json::Str(origin) => Some(origin)
+      _ => None
+    }
+  }
   let o = match store::get_station_doc(self.db, address, kind="overview") {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
