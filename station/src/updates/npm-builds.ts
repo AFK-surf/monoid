@@ -79,7 +79,8 @@ export function registryIn(said: string, pkg: string): string | null {
 /// What `npm config get` is asked for `pkg`'s registry.
 export const registryAsk = (pkg: string): string[] => {
   const scope = scopeOf(pkg);
-  return ["config", "get", "registry", ...(scope === null ? [] : [`${scope}:registry`])];
+  // (as a global install reads it: no project's .npmrc where npm runs)
+  return ["config", "get", "--global", "registry", ...(scope === null ? [] : [`${scope}:registry`])];
 };
 
 const scopeOf = (pkg: string): string | null => (pkg.startsWith("@") && pkg.includes("/") ? pkg.slice(0, pkg.indexOf("/")) : null);

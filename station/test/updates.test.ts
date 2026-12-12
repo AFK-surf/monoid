@@ -142,6 +142,10 @@ async function codexWorld(version: string | null, stale = false, broken = false)
   const etarget = stale ? `case "$*" in *--prefer-online*) ;; *) echo "npm error code ETARGET" >&2; exit 1 ;; esac` : ":";
   script(join(bin, "npm"), `#!/bin/sh
 echo "$*" >> "${s}"
+if [ "$1" = config ]; then
+  printf 'registry=${registry}/\\n@openai:registry=undefined\\n'
+  exit 0
+fi
 if [ "$1" = install ]; then
   ${etarget}
   echo "==> Downloading codex"
@@ -839,8 +843,8 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
       assert.equal(changed, 1);
       assert.equal(percents.at(-1), 100);
       const asked = readFileSync(said, "utf8").trim().split("\n");
-      // (the registry npm installs it from asked first; this npm says none: the station's)
-      assert.equal(asked[0], "config get registry @openai:registry");
+      // (the registry npm installs it from asked first, as a global install reads it)
+      assert.equal(asked[0], "config get --global registry @openai:registry");
       assert.ok(asked[1]!.startsWith("cache add "), asked.join("|"));
       // (the package and its build for this machine, both measured)
       assert.equal(asked[1]!.split(" ").length, 4, asked[1]);

@@ -1525,7 +1525,10 @@ export class Updates {
     let builds;
     try {
       const [, config] = await run(npm, registryAsk(pkg), env, 20_000, "en");
-      builds = await npmBuildsOf(registryIn(config, pkg) ?? this.registry, pkg, platform(), await muslSoon(), (url) => fetchJson(url));
+      // (none said: npm installs it as it would, unmeasured, rather than from a registry it might not use)
+      const registry = registryIn(config, pkg);
+      if (registry === null) return null;
+      builds = await npmBuildsOf(registry, pkg, platform(), await muslSoon(), (url) => fetchJson(url));
     } catch {
       return null;
     }

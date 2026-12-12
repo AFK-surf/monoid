@@ -56,8 +56,8 @@ test("the package's tarball and its build's, read from the registry", async () =
 });
 
 test("the registry npm installs a package from, as its config says it", () => {
-  assert.deepEqual(registryAsk("@openai/codex"), ["config", "get", "registry", "@openai:registry"]);
-  assert.deepEqual(registryAsk("pi"), ["config", "get", "registry"]);
+  assert.deepEqual(registryAsk("@openai/codex"), ["config", "get", "--global", "registry", "@openai:registry"]);
+  assert.deepEqual(registryAsk("pi"), ["config", "get", "--global", "registry"]);
   assert.equal(registryIn("registry=https://registry.npmjs.org/\n@openai:registry=undefined\n", "@openai/codex"), "https://registry.npmjs.org");
   assert.equal(registryIn("registry=https://registry.npmjs.org/\n@openai:registry=https://mirror.example.com/npm/\n", "@openai/codex"), "https://mirror.example.com/npm");
   assert.equal(registryIn("npm warn something\nhttps://registry.npmmirror.com/\n", "pi"), "https://registry.npmmirror.com");

@@ -44,7 +44,7 @@ fn npm_scope(pkg : String) -> String { if pkg.starts_with("@") && pkg.index_of("
 
 fn registry_ask(pkg : String) -> Array[String] {
   let scoped = npm_scope(pkg)
-  if scoped == "" { ["config", "get", "registry"] } else { ["config", "get", "registry", scoped + ":registry"] }
+  if scoped == "" { ["config", "get", "--global", "registry"] } else { ["config", "get", "--global", "registry", scoped + ":registry"] }
 }
 
 /// npm-builds.ts `registryIn`: the registry npm installs `pkg` from, as `npm config get` said it.
@@ -177,12 +177,31 @@ fn file_size(path : String) -> Option[Int64] {
   }
 }
 
-/// A response's length, as its header lines say it (0: not said).
+/// A download's size (0: not said): its HEAD's Content-Length, else what a GET of its first byte says of the whole
+/// (`Content-Range: bytes 0-0/<size>`; npm's registry says no length to a HEAD).
 fn content_length(w : World, stop : host_runtime::CancelToken, url : String) -> Int64 {
   match host_connects::http_request_head_cancel(w, stop, "HEAD", url, [("user-agent", "stillfail-station")], "", 15000) {
-    Ok((200, _, head)) => agy_content_length(head)
+    Ok((200, _, head)) if agy_content_length(head) > 0L => return agy_content_length(head)
+    _ => ()
+  }
+  match host_connects::http_request_head_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station"), ("range", "bytes=0-0")], "", 15000) {
+    Ok((206, _, head)) => range_total(head)
     _ => 0L
   }
+}
+
+/// The whole a `Content-Range` header line says (`bytes 0-0/<size>`; 0: none, or `*`).
+fn range_total(head : String) -> Int64 {
+  for line in head.split("\n") {
+    let t = line.trim()
+    let colon = t.index_of(":")
+    if colon <= 0 || station_common::ascii_lower(t.slice(0, colon).trim()) != "content-range" { continue }
+    let v = t.slice(colon + 1, t.length()).trim()
+    let slash = last_index(v, "/")
+    if slash < 0 { return 0L }
+    return match sql_db::parse_int64_strict(v.slice(slash + 1, v.length()).trim()) { Some(n) if n > 0L => n; _ => 0L }
+  }
+  0L
 }
 
 /// updates.ts `fetchNpmBuilds`: the version of `kind`'s package whose builds (in the registry `plan`'s npm installs it
@@ -193,7 +212,8 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   if pkg == "" || !is_npm_install(plan) { return None }
   let ask = How::{ program: plan.program, args: registry_ask(pkg).to_imm(), node: plan.node, no_update: None }
   let (_, config, _) = run_lines(w, stop, ask, path, [], 20000L, fn(_line : String) -> Unit { () })
-  let registry = registry_in(config, pkg).unwrap_or(REGISTRY)
+  // (none said: npm installs it as it would, unmeasured, rather than from a registry it might not use)
+  let registry = match registry_in(config, pkg) { Some(r) => r; None => return None }
   let (version, tarballs) = match npm_builds_of(fn(url : String) -> Option[base_codec::Json] { get_json(w, stop, url) }, registry, pkg, station_sys_platform(), host_musl()) {
     Some(b) => b
     None => return None
@@ -236,7 +256,13 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
         let (words, pct) = downloading_said(version, got, sized)
         works.put(door, Work::Progress(kind, words, pct))
       }
-      sleep_ms(w, 500) // timer: a sample of this machine (the files the download's native thread writes, which says nothing as it goes)
+      // timer: a sample of this machine (the files the download's native thread writes, which says nothing as it goes),
+      // its half second slept in fifths so its end is not held up by it
+      let mut slept = 0
+      while slept < 5 && !host_runtime::cancelled(stop) && !host_runtime::cancelled(measured) {
+        sleep_ms(w, 100)
+        slept = slept + 1
+      }
     }
     let _ = looked.send(true)
   })

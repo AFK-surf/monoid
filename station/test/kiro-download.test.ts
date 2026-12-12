@@ -9,13 +9,17 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { kiroPlaces, kiroStagingNow, watchKiroDownload } from "../src/updates/kiro-download.ts";
 
-/// Looks every 20 ms until `f` holds, for 10 s at most: a real socket's answer and the file system have no event here.
-async function until(f: () => boolean, signal: AbortSignal) {
-  const given = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-  while (!f()) await sleep(20, undefined, { signal: given });
+/// What the watcher tells (its next look set, a size said) wakes a wait: `f` looked at again only then.
+function waits() {
+  let wake = () => {};
+  return {
+    told: () => wake(),
+    until: async (f: () => boolean) => {
+      while (!f()) await new Promise<void>((r) => (wake = r));
+    },
+  };
 }
 
 /// A directory of its own for a test, removed after it.
@@ -45,7 +49,7 @@ test("where the installer makes its download directory", () => {
   assert.deepEqual(kiroPlaces({}), ["/tmp"]);
 });
 
-test("how much of the package is in is said as its file grows in the installer's new directory, until it is whole", async (t) => {
+test("how much of the package is in is said as its file grows in the installer's new directory, until it is whole", { timeout: 10_000 }, async (t) => {
   const manifest = await manifestServer(t);
   const home = place(t);
   // One a run before left: not this one's.
@@ -57,6 +61,7 @@ test("how much of the package is in is said as its file grows in the installer's
 
   const said: [string, number, number][] = [];
   let due: (() => void) | null = null;
+  const w = waits();
   const stop = watchKiroDownload({
     manifest,
     places: [home],
@@ -64,13 +69,14 @@ test("how much of the package is in is said as its file grows in the installer's
     after: (ms, f) => {
       assert.equal(ms, 500);
       due = f;
+      w.told();
       return () => (due = null);
     },
-    said: (version, got, total) => said.push([version, got, total]),
+    said: (version, got, total) => (said.push([version, got, total]), w.told()),
   });
   t.after(stop);
   // Nothing of this run's yet.
-  await until(() => due !== null, t.signal);
+  await w.until(() => due !== null);
   assert.deepEqual(said, []);
 
   // (in the home directory, the installer's name for it starts with a dot)
@@ -80,35 +86,37 @@ test("how much of the package is in is said as its file grows in the installer's
   let look = due!;
   due = null;
   look();
-  await until(() => said.length === 1, t.signal);
+  await w.until(() => said.length === 1);
   assert.deepEqual(said[0], ["3.10.2", 500, 2000]);
 
   writeFileSync(join(dir, "kirocli-x86_64-linux-musl.zip"), Buffer.alloc(2000));
-  await until(() => due !== null, t.signal);
+  await w.until(() => due !== null);
   look = due!;
   due = null;
   look();
-  await until(() => said.length === 2, t.signal);
+  await w.until(() => said.length === 2);
   assert.deepEqual(said[1], ["3.10.2", 2000, 2000]);
   // Whole: looked at no more.
   assert.equal(due, null);
 });
 
-test("stopped, it looks no more", async (t) => {
+test("stopped, it looks no more", { timeout: 10_000 }, async (t) => {
   const manifest = await manifestServer(t);
   const home = place(t);
   let due: (() => void) | null = null;
+  const w = waits();
   const stop = watchKiroDownload({
     manifest,
     places: [home],
     before: new Set(),
     after: (_ms, f) => {
       due = f;
+      w.told();
       return () => (due = null);
     },
     said: () => assert.fail("nothing to say"),
   });
-  await until(() => due !== null, t.signal);
+  await w.until(() => due !== null);
   stop();
   assert.equal(due, null);
 });

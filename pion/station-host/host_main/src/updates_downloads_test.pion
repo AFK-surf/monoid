@@ -84,8 +84,8 @@ test "an npm install pinned to the version fetched" {
 
 test "the registry npm installs a package from, as its config says it" {
   let a = registry_ask("@openai/codex")
-  debug_assert(a.length() == 4 && a[3] == "@openai:registry", "scoped")
-  debug_assert(registry_ask("pi").length() == 3, "unscoped")
+  debug_assert(a.length() == 5 && a[2] == "--global" && a[4] == "@openai:registry", "scoped, as a global install reads it")
+  debug_assert(registry_ask("pi").length() == 4, "unscoped")
   debug_assert(registry_in("registry=https://registry.npmjs.org/\n@openai:registry=undefined\n", "@openai/codex") == Some("https://registry.npmjs.org"), "the default")
   debug_assert(registry_in("registry=https://registry.npmjs.org/\n@openai:registry=https://mirror.example.com/npm/\n", "@openai/codex") == Some("https://mirror.example.com/npm"), "the scope's")
   debug_assert(registry_in("npm warn something\nhttps://registry.npmmirror.com/\n", "pi") == Some("https://registry.npmmirror.com"), "a mirror")
@@ -121,4 +121,11 @@ test "the Kiro CLI installer's download directories, in /tmp's way and the home 
   let _ = station_sys::rmdir(root + "/.kiro-cli-install-b")
   let _ = station_sys::rmdir(root + "/other")
   let _ = station_sys::rmdir(root)
+}
+
+test "a download's size, as a GET of its first byte says the whole" {
+  debug_assert(range_total("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/101771936\r\nContent-Length: 1\r\n") == 101771936L, "the whole")
+  debug_assert(range_total("content-range: bytes */4958\n") == 4958L, "lower case")
+  debug_assert(range_total("Content-Range: bytes 0-0/*\n") == 0L, "not said")
+  debug_assert(range_total("Content-Length: 1\n") == 0L, "none")
 }
