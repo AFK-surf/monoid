@@ -580,13 +580,57 @@ fn restore_held_chat(out : Array[(ChatDay, Array[ChatItem])], day : ChatDay, ite
 }
 
 ///|
+/// Count only visible rows before the local row in its new group. A deferred row takes no slot.
+/// The other rows keep their relative order, even if a remote update changed their ranks.
+fn place_here(out : Array[(ChatDay, Array[ChatItem])], days : Array[ChatDay], di : Int, i : Int, item : ChatItem) -> Unit {
+  let d = days[di]
+  let mut into = -1
+  for k, o in out {
+    if o.0.key == d.key {
+      into = k
+      break
+    }
+  }
+  if into < 0 {
+    let mut at = out.length()
+    for k, o in out {
+      let mut later = false
+      for j, x in days {
+        if x.key == o.0.key {
+          later = j > di
+          break
+        }
+      }
+      if later {
+        at = k
+        break
+      }
+    }
+    collections::arr_insert(out, at, (d, []))
+    into = at
+  }
+  let items = out[into].1
+  let visible : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for x in items {
+    visible.set(row_name(x), true)
+  }
+  let mut slot = 0
+  for j in 0..<i {
+    if collections::ordered_map_contains_mapkey(visible, row_name(d.items[j])) { slot += 1 }
+  }
+  collections::arr_insert(items, slot, item)
+}
+
+///|
 /// Keep the rows under a hand in place, with fresh contents. Remove chats that disappeared.
 /// During mouse hover, defer insertions above any existing row. A page at the end can still appear.
-pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Bool = false, undo? : (String, String, Int)) -> Array[ChatDay] {
+/// Only the current lane can consume a local change. Other lanes can receive the same update first.
+pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Bool = false, undo? : (String, String, Int), current~ : Bool = true) -> Array[ChatDay] {
   let shown = collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([])
   if hold && !shown.is_empty() && !days_new(key, days) {
     return shown
   }
+  let here = if current { acted_here_rows(key, days) } else { [] }
   if !hold || shown.is_empty() || (hover && same_day_rows(shown, days)) {
     shown_days.set(key, days)
     held_from.set(key, days)
@@ -627,10 +671,17 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   }
   let held : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let out : Array[(ChatDay, Array[ChatItem])] = []
+  let here_set : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for name in here {
+    here_set.set(name, true)
+  }
   for d in shown {
     let items : Array[ChatItem] = []
     for item in d.items {
       let rk = row_name(item)
+      if collections::ordered_map_contains_mapkey(here_set, rk) {
+        continue
+      }
       match collections::ordered_map_get_mapkey(fresh, rk) {
         Some(now) => {
           items.push(now)
@@ -652,6 +703,27 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
         restore_held_chat(out, d, item, anchor, at)
         held.set(name, true)
         break
+      }
+    }
+  }
+  if !here_set.is_empty() {
+    for di, d in days {
+      let mut bi = 0
+      let mut lbl = ""
+      for i, item in d.items {
+        while bi < d.day_breaks.length() && d.day_breaks[bi].0 <= i {
+          lbl = d.day_breaks[bi].1
+          bi += 1
+        }
+        let rk = row_name(item)
+        if !collections::ordered_map_contains_mapkey(here_set, rk) || collections::ordered_map_contains_mapkey(held, rk) {
+          continue
+        }
+        if d.group_kind != "" {
+          row_day.set(rk, lbl)
+        }
+        place_here(out, days, di, i, item)
+        held.set(rk, true)
       }
     }
   }
@@ -733,50 +805,60 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
 }
 
 ///|
-/// Local pin/unpin requested from this client (`pin_here_start`) so sidebar hover-hold lets its
-/// reorder and rollback apply immediately while keeping remote changes held under the pointer.
-struct PinHere {
-  mut want : Bool
+/// A local request can finish before or after the list shows its result. Track both events.
+struct ActedHere {
+  mut of : (ChatItem) -> Bool
+  mut want : (Array[ChatItem]) -> Bool
   mut in_flight : Int
-  mut seen_want : Bool
-  mut last_seen : Option[Bool]
+  // Whether the list has shown the result at least once and whether it still shows it.
+  mut seen : Bool
+  mut showing : Bool
 }
 
 ///|
-/// Records a pin/unpin action started by the user in this client for `name` (`row_name`).
-pub fn pin_here_start(name : String, pinned : Bool) -> Unit {
-  guard name != "" else { return }
-  match collections::ordered_map_get_mapkey(pin_here, name) {
+/// Keep rapid clicks on the same control together. Other controls on the same chat have separate keys.
+fn acted_here_start(key : String, of : (ChatItem) -> Bool, want : (Array[ChatItem]) -> Bool) -> Unit {
+  guard key != "" else { return }
+  match collections::ordered_map_get_mapkey(acted_here, key) {
     Some(e) => {
-      e.want = pinned
+      e.of = of
+      e.want = want
       e.in_flight += 1
-      e.seen_want = false
+      e.seen = false
     }
-    Option::None => pin_here.set(name, PinHere::{ want: pinned, in_flight: 1, seen_want: false, last_seen: Option::None })
+    Option::None => acted_here.set(key, ActedHere::{ of, want, in_flight: 1, seen: false, showing: false })
   }
 }
 
 ///|
-/// Settles a local pin/unpin action for `name` (`ok`: succeeded; `revert`: original pinned state to
-/// expect if the failed request's rollback update arrives after this callback).
-pub fn pin_here_done(name : String, ok : Bool, revert : Bool) -> Unit {
-  guard name != "" else { return }
-  match collections::ordered_map_get_mapkey(pin_here, name) {
+/// A filter can remove the row when the request succeeds. In that case, absence is the expected result.
+pub fn acted_here_row(kind : String, r : ChatRef, want : (ChatItem) -> Bool, absent~ : Bool = false) -> String {
+  let key = kind + "\u{1}" + r.station + "\u{1}" + r.session
+  acted_here_start(key, fn(item) { row_is(item, r) }, fn(rows) { if rows.is_empty() { absent } else { want(rows[0]) } })
+  key
+}
+
+///|
+/// If the list still shows a failed change, wait for the rollback. Otherwise the request is complete.
+pub fn acted_here_done(key : String, ok : Bool) -> Unit {
+  match collections::ordered_map_get_mapkey(acted_here, key) {
     Some(e) => {
       if e.in_flight > 0 {
         e.in_flight -= 1
       }
-      if e.in_flight == 0 {
-        if ok {
-          if e.seen_want {
-            pin_here.remove(name)
-          }
-        } else if e.last_seen == Some(revert) || !e.seen_want {
-          pin_here.remove(name)
-        } else {
-          e.want = revert
-          e.seen_want = false
+      if e.in_flight > 0 {
+        return
+      }
+      if ok {
+        if e.seen {
+          acted_here.remove(key)
         }
+      } else if !e.seen || !e.showing {
+        acted_here.remove(key)
+      } else {
+        let asked = e.want
+        e.want = fn(rows) { !asked(rows) }
+        e.seen = false
       }
     }
     Option::None => ()
@@ -784,69 +866,54 @@ pub fn pin_here_done(name : String, ok : Bool, revert : Bool) -> Unit {
 }
 
 ///|
-/// Whether `days` reflects a local pin/unpin (or its rollback) requested here for a row in list
-/// `key`, overriding sidebar hover-hold for that update. Consumes settled entries once observed.
-pub fn consume_pin_here(key : String, days : Array[ChatDay]) -> Bool {
-  if pin_here.is_empty() || !days_new(key, days) {
-    return false
+/// Move only the rows that cross the expected state, including a rollback before the reply.
+fn acted_here_rows(key : String, days : Array[ChatDay]) -> Array[String] {
+  let out : Array[String] = []
+  if acted_here.is_empty() || !days_new(key, days) {
+    return out
   }
-  let was : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
-  for d in collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([]) {
-    for item in d.items {
-      was.set(row_name(item), item)
-    }
-  }
-  let now : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
-  for d in days {
-    for item in d.items {
-      now.set(row_name(item), item)
-    }
-  }
-  let mut matched = false
+  let shown = collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([])
   let done : Array[String] = []
-  for name in pin_here.keys() {
-    let e = match collections::ordered_map_get_mapkey(pin_here, name) {
+  for name in acted_here.keys() {
+    let e = match collections::ordered_map_get_mapkey(acted_here, name) {
       Some(entry) => entry
       Option::None => continue
     }
-    let prev_pinned = match collections::ordered_map_get_mapkey(was, name) {
-      Some(w) => Some(w.pinned == Some(true))
-      Option::None => Option::None
+    let was : Array[ChatItem] = []
+    for d in shown {
+      for item in d.items {
+        if (e.of)(item) { was.push(item) }
+      }
     }
-    match collections::ordered_map_get_mapkey(now, name) {
-      Some(item) => {
-        let cur = item.pinned == Some(true)
-        if cur == e.want && prev_pinned != Some(cur) {
-          matched = true
-          e.seen_want = true
-          e.last_seen = Some(cur)
-          if e.in_flight == 0 {
-            done.push(name)
-          }
-        } else if e.in_flight > 0 && prev_pinned is Some(prev) && cur != prev {
-          matched = true
-          e.last_seen = Some(cur)
-        }
+    let now : Array[ChatItem] = []
+    for d in days {
+      for item in d.items {
+        if (e.of)(item) { now.push(item) }
       }
-      Option::None =>
-      if !e.want && prev_pinned == Some(true) {
-        matched = true
-        e.seen_want = true
-        e.last_seen = Some(false)
-        if e.in_flight == 0 {
-          done.push(name)
-        }
+    }
+    let was_ok = (e.want)(was)
+    let now_ok = (e.want)(now)
+    if (now_ok && !was_ok) || (e.in_flight > 0 && was_ok && !now_ok) {
+      for item in now {
+        out.push(row_name(item))
       }
+    }
+    if now_ok {
+      e.seen = true
+    }
+    e.showing = now_ok
+    if now_ok && e.in_flight == 0 {
+      done.push(name)
     }
   }
   for name in done {
-    pin_here.remove(name)
+    acted_here.remove(name)
   }
-  matched
+  out
 }
 
 ///|
-/// A pin change or a new message from the viewer overrides a touch or scroll hold.
+/// A new message from the viewer releases a touch or scroll hold. A local pin moves only its own row.
 pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
   if !days_new(key, days) {
     return false
@@ -860,7 +927,6 @@ pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
   for d in days {
     for item in d.items {
       match collections::ordered_map_get_mapkey(was, row_name(item)) {
-        Some(w) if (w.pinned == Some(true)) != (item.pinned == Some(true)) => return true
         Some(w) if item.wrote is Some(_) && item.wrote != w.wrote => return true
         _ => ()
       }

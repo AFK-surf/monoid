@@ -2305,3 +2305,107 @@ test "sidebar hover: right-click pin and unpin move the row immediately while po
   let y_unpinned = t.get(.Link, label=target).rect.1
   if !(y_unpinned > y_pinned) { panic("unpinned row did not move back while pointer stayed over sidebar") }
 }
+
+///|
+test "sidebar hover: a project set from a row's menu moves the row to its group while the pointer stays over the sidebar" {
+  new_run()
+  sffixture::fx_projects_reset()
+  sffixture::fx_projects_on.v = true
+  sffixture::fx_set_list_group("ws1", "project")
+  let base = sffixture::fixture("projects-grouped")
+  // the list as it was last read, and the project asked held till the pointer is back on the sidebar (a station
+  // answers later than the press)
+  let seen : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let asked : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      if name == "chats" && settings::field(got.value, "groups") is Some(_) {
+        seen.v = got.value
+      }
+      got
+    },
+    call: fn(name, params, cb) {
+      if name == "chat.classify" {
+        asked.v = Some(fn() { (base.call)(name, params, cb) })
+      } else {
+        (base.call)(name, params, cb)
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/home_wbtest_test.pion:2330@stillfail")
+  t.run_for(ui::move_most_ms)
+  // a chat of the first project, and another project to put it in
+  let labels : Array[String] = []
+  let mut title = ""
+  let mut from = ""
+  let mut to = ""
+  for g in settings::items(seen.v, "groups") {
+    let label = settings::text(Some(g), "label")
+    labels.push(label)
+    let items = settings::items(Some(g), "items")
+    if settings::text(Some(g), "kind") != "project" || utf16::len(label) > 16 {
+      continue
+    }
+    if title == "" && !items.is_empty() {
+      title = settings::text(Some(items[0]), "title")
+      from = label
+      let row = Some(items[0])
+      let params = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(row, "station"))), ("session", codec::Json::String(settings::text(row, "session")))])
+      if settings::text(base.topic("chatRow", params).get().value, "project") != from { panic("the picker and the list disagree about the initial project") }
+    } else if to == "" && label != from {
+      to = label
+    }
+  }
+  if title == "" || to == "" { panic("the list has no two projects to move a chat between: " + labels.join("|")) }
+  // the rows it is shown above, and is to be shown below, once in its new group: the others of its own
+  let others : Array[String] = []
+  for g in settings::items(seen.v, "groups") {
+    if settings::text(Some(g), "label") == from {
+      for item in settings::items(Some(g), "items") {
+        let other = settings::text(Some(item), "title")
+        if other != title { others.push(other) }
+      }
+    }
+  }
+  if others.is_empty() { panic("\{from} has no other chat to move \{title} past") }
+  let y_of = fn(name : String) { t.get(.Link, label=name).rect.1 }
+  let below_others = fn() { collections::arr_iter(others).all(fn(o) { y_of(title) > y_of(o) }) }
+  if below_others() { panic("\{title} is not the first of \{from} to begin with") }
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  t.move_to(x, y)
+  t.frame()
+  let words = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join("|") }
+  t.right_click(x, y)
+  t.run_for(ui::move_most_ms)
+  if t.find("分类") is None { panic("no 分类 in \{title}'s menu: " + words()) }
+  t.tap_text("分类")
+  t.run_for(ui::move_most_ms)
+  if t.find("设置项目") is None { panic("no 设置项目 under 分类: " + words()) }
+  t.tap_text("设置项目")
+  t.run_for(ui::move_most_ms)
+  let (px, py) = match t.find_last(to) {
+    Some(p) => p
+    Option::None => panic("no \{to} in the picker: " + words())
+  }
+  t.tap(px, py)
+  t.run_for(ui::move_most_ms)
+  if asked.v is None { panic("picking \{to} at \{px},\{py} asked nothing (\{from} → \{to}): " + words()) }
+  // the pointer back on the sidebar as the station's answer and the list come
+  t.move_to(x, y)
+  t.frame()
+  match asked.v {
+    Some(go) => go()
+    Option::None => panic("the picker asked no project")
+  }
+  t.run_for(ui::row_size_ms + ui::move_most_ms)
+  if !below_others() {
+    // (and whether it is there once the pointer leaves: the hold, not the list, kept it)
+    t.move_to(900.0, 400.0)
+    t.run_for(ui::row_size_ms + ui::move_most_ms)
+    let left = below_others()
+    panic("\{title} stayed in \{from} while the pointer was over the sidebar, not moved to \{to} (there once it left: \{left})")
+  }
+  sffixture::fx_projects_reset()
+}

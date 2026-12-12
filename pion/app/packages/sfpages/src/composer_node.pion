@@ -3138,7 +3138,9 @@ fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
     None => ()
   }
   ui::haptic(.Confirm)
+  let acted = sfbase::acted_here_archive(r, false)
   (src.call)("chat.archive", codec::Json::Object(p), fn(res) {
+    sfbase::acted_here_done(acted, res is Ok(_))
     composing.restoring.remove(key, loc="src/sfpages/composer_node.pion@stillfail")
     match res {
       Err(e) => {
