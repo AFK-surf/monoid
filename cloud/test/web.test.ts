@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
-import { betaNamed, serveWeb } from "../src/web.ts";
+import { betaNamed, serveAdmin, serveWeb } from "../src/web.ts";
 import { PRODUCTS, STILLFAIL } from "../../client/i18n/brand.ts";
 
 // src/web.ts `packed`, read as it answers (test/hosts.test.ts has it in Miniflare, which keeps an answer's encoding to
@@ -158,4 +158,46 @@ test("the core gets the correct MIME type and other assets never probe for a cop
       return new Response("plain");
     });
   }
+});
+
+test("the console keeps its hashed files for good, its page never, and a hashed file that is gone is a 404 kept nowhere", async () => {
+  const origin = "https://admin.example";
+  const page = "<!doctype html><title>console</title>";
+  // (the console's files as Cloudflare serves them: what is not there falls back to its page, 200)
+  const built: Record<string, [string, string]> = {
+    "/assets/index-AAAAAAAA.js": ["text/javascript", "// v1"],
+    "/assets/index-BGOKHVID.css": ["text/css", "a{}"],
+    "/assets/inter-latin-wght-normal-Dx4kXJAl.woff2": ["font/woff2", "font"],
+    "/assets/main.js": ["text/javascript", "// unhashed"],
+  };
+  const consoleFiles = (request: Request): Response => {
+    const file = built[new URL(request.url).pathname];
+    return file ? new Response(file[1], { headers: { "content-type": file[0] } }) : new Response(page, { headers: { "content-type": "text/html; charset=utf-8" } });
+  };
+  const ask = (path: string) => serveAdmin(new Request(`${origin}${path}`), consoleFiles);
+  for (const path of ["/assets/index-AAAAAAAA.js", "/assets/index-BGOKHVID.css", "/assets/inter-latin-wght-normal-Dx4kXJAl.woff2"]) {
+    const answer = await ask(path);
+    assert.equal(answer.status, 200, path);
+    assert.equal(answer.headers.get("cache-control"), "public, max-age=31536000, immutable", path);
+    assert.equal(answer.headers.get("x-content-type-options"), "nosniff", path);
+  }
+  const gone = await ask("/assets/gone-BBBBBBBB.js");
+  assert.equal(gone.status, 404);
+  assert.equal(gone.headers.get("cache-control"), "no-store");
+  assert.doesNotMatch(await gone.text(), /<title>/);
+  for (const path of ["/", "/overview", "/users/u1?q=a"]) {
+    const answer = await ask(path);
+    assert.equal(answer.status, 200, path);
+    assert.equal(answer.headers.get("cache-control"), "no-store", path);
+    assert.match(answer.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/, path);
+    assert.equal(answer.headers.get("referrer-policy"), "no-referrer", path);
+    assert.equal(await answer.text(), page, path);
+  }
+  assert.doesNotMatch((await ask("/assets/main.js")).headers.get("cache-control") ?? "", /immutable/, "an unhashed file is not kept for good");
+  // A build rolled back: the same name is the file again, never the page a browser kept for it meanwhile.
+  delete built["/assets/index-AAAAAAAA.js"];
+  assert.equal((await ask("/assets/index-AAAAAAAA.js")).status, 404);
+  built["/assets/index-AAAAAAAA.js"] = ["text/javascript", "// v1"];
+  const back = await ask("/assets/index-AAAAAAAA.js");
+  assert.equal([back.status, await back.text()].join(" "), "200 // v1");
 });
