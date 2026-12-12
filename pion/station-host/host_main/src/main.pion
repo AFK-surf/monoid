@@ -191,59 +191,18 @@ pub fn main(w : World) -> Int {
       let _ = host_local_mode()
       let env = collect_full_env()
       let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
-      let app = opt(args, "--app").unwrap_or(".")
-      let reports = host_upkeep::ErrorReports::new(
-        host_upkeep::built_key_for_app(app),
-        fn() -> Bool {
-          match station_sys::read_file_strict(data + "/config.json") {
-            Ok(b) => match base_codec::json_parse(b.to_string()) {
-              Ok(doc) => match base_codec::json_get(doc, "telemetry") {
-                Some(t) => base_codec::json_get(t, "errors") is Some(Bool(true))
-                None => false
-              }
-              Err(_) => false
-            }
-            Err(_) => false
-          }
-        },
-        fn() -> Option[String] {
-          match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-            Ok(b) => match base_codec::json_parse(b.to_string()) {
-              Ok(doc) => match base_codec::json_get(doc, "station") {
-                Some(Str(id)) if id != "" => Some(id)
-                _ => None
-              }
-              Err(_) => None
-            }
-            Err(_) => None
-          }
-        },
-        env.get("HOME").unwrap_or(""),
-        fn() -> Int64 { clock_now_ms(w) },
-        on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
-      )
-      host_upkeep::set_station_error_listener(Some(fn(msg : String, err : Option[String]) -> Unit {
-        reports.report(msg, err)
-      }))
       let dir = data + "/run"
       if !fs_mkdir_p(w, dir) {
-        reports.report("cannot create run directory", None)
-        host_upkeep::set_station_error_listener(None)
-        reports.shutdown()
         return error(w, "cannot create run directory")
       }
       match validate_run_startup_json(args, data, dir, env.get("STILLFAIL_CONFIG"), args[0]) {
         Ok(_) => ()
-        Err(msg) => {
-          host_upkeep::set_station_error_listener(None)
-          reports.shutdown()
-          return error(w, msg)
-        }
+        Err(msg) => return error(w, msg)
       }
       let ver = version(w, args)
       let home = env.get("HOME").unwrap_or("")
       let reported_err = AtomicInt::new(0)
-      let code = match run(w, args, data, dir, home, reported_err) {
+      match run(w, args, data, dir, home, reported_err) {
         Ok(c) => c
         Err(e) => {
           record_node_crash(
@@ -256,9 +215,6 @@ pub fn main(w : World) -> Int {
           1
         }
       }
-      host_upkeep::set_station_error_listener(None)
-      reports.shutdown()
-      code
     }
     Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
     _ => {

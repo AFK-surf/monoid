@@ -71,6 +71,5 @@ jobs:
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
         run: sh .github/deploy.sh ${{ inputs.parts }}

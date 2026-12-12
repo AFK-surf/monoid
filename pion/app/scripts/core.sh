@@ -188,16 +188,6 @@ hbc_over() {
 hbc_no_key() {
   echo "core.hbc has no key, so HBC_CACHE is not used (the core is made here, and not kept): $1" >&2
 }
-# The PostHog project this build's core sends what people use to (client/core-ts/src/use-counts.ts, its
-# `__STILLFAIL_POSTHOG__`): {host, key} of the file STILLFAIL_POSTHOG names, as the hosts' own reports take it (a
-# release's, from POSTHOG_JSON); none, `undefined`, and the core sends nothing. Part of core.hbc's key and stamp.
-posthog_define() {
-  if [ -n "${STILLFAIL_POSTHOG:-}" ] && [ -f "$STILLFAIL_POSTHOG" ]; then
-    node -e 'const { host, key } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(JSON.stringify({ host, key }))' "$STILLFAIL_POSTHOG"
-  else
-    echo undefined
-  fi
-}
 # When this release build was made (Unix ms, client/core-ts/src/station/oldest.ts `__STILLFAIL_BUILT_AT__`): MBUI_BUILT_AT
 # when given; else for a numbered release (MBUI_BUILD >= 1000) the UTC day the HEAD commit was made on, its midnight in
 # ms; 0 in local dev so dev builds never prompt to upgrade. Part of core.hbc's key and stamp: the day, not the commit's
@@ -239,7 +229,6 @@ hbc_key() {
     hbc_over "$ROOT/core" | while IFS= read -r f; do echo "${f##*/}"; $SHA < "$f"; done
     $SHA < "$D/core.sh"
     echo "${ENTRY#"$ROOT"/}"
-    echo "posthog $(posthog_define | $SHA)"
     echo "built_at $(built_at_define)"
     $SHA < "$1"; } | $SHA | cut -c1-24
 }
@@ -266,7 +255,7 @@ own = os.path.join(root, 'core')
 packages = os.path.join(checkout, 'client', 'core-ts', 'node_modules')
 keyed = [os.path.join(checkout, *t.split('/')) for t in trees]
 # (esbuild says them from where it ran, this module; what it left out of a package is no file, nor what a --define of
-# an object makes, `<define:NAME>`: its value is the key's and stamp's already, as hermes says it: posthog)
+# an object makes, `<define:NAME>`: its value is the key's and stamp's already)
 files, lost = [], []
 for i in sorted(json.load(open(meta))['inputs']):
     p = os.path.realpath(os.path.join(root, i))
@@ -375,10 +364,9 @@ hermes() {
   have_deps
   # With a clean Git tree the content key decides reuse; a missing key cannot fall back to an older timestamp stamp.
   # Without a content key, use the last build only when its checkout and inputs still match.
-  local posthog built_at
-  posthog=$(posthog_define) || { echo "hermes: STILLFAIL_POSTHOG ($STILLFAIL_POSTHOG) is no {host, key}"; return 1; }
+  local built_at
   built_at=$(built_at_define) || return 1
-  if [ -z "$key" ] && [ -f "$OUT/core.hbc" ] && [ -f "$OUT/core.hbc.stamp" ] && [ "$(hbc_stamp "$hc" 2>/dev/null) posthog $(echo "$posthog" | $SHA) built_at $built_at" = "$(cat "$OUT/core.hbc.stamp")" ]; then
+  if [ -z "$key" ] && [ -f "$OUT/core.hbc" ] && [ -f "$OUT/core.hbc.stamp" ] && [ "$(hbc_stamp "$hc" 2>/dev/null) built_at $built_at" = "$(cat "$OUT/core.hbc.stamp")" ]; then
     echo "hermes: core.hbc as it was (its inputs unchanged)"
     return 0
   fi
@@ -388,7 +376,6 @@ hermes() {
   NODE_PATH=$CORE_TS/node_modules $CORE_TS/node_modules/.bin/esbuild ${ENTRY:-$ROOT/core/hermes.ts} --bundle \
     --format=iife --platform=neutral --main-fields=module,main --conditions=hermes --target=es2020 --supported:async-await=false --supported:async-generator=false --minify --legal-comments=none \
     --alias:@core=$CORE_TS/src --alias:@stillfail=$SF_SRC --resolve-extensions=.ts,.js,.mjs \
-    "--define:__STILLFAIL_POSTHOG__=$posthog" \
     "--define:__STILLFAIL_BUILT_AT__=$built_at" \
     "--outfile=$OUT/core-hermes.js" "--metafile=$OUT/core-hermes.meta.json" --log-level=warning \
     || { echo "hermes: bundle failed"; return 1; }
@@ -403,7 +390,7 @@ if (!out || !out.code) throw new Error('babel made nothing');
 writeFileSync(f, out.code);" "$OUT/core-hermes.js") || { echo "hermes: class transform failed"; return 1; }
   "$hc" -emit-binary -O -block-scoping -out "$OUT/core.hbc" "$OUT/core-hermes.js" \
     || { echo "hermes: hermesc failed"; rm -f "$OUT/core.hbc"; return 1; }
-  { stamp=$(hbc_stamp "$hc") && echo "$stamp posthog $(echo "$posthog" | $SHA) built_at $built_at" > "$OUT/core.hbc.stamp"; } || rm -f "$OUT/core.hbc.stamp"
+  { stamp=$(hbc_stamp "$hc") && echo "$stamp built_at $built_at" > "$OUT/core.hbc.stamp"; } || rm -f "$OUT/core.hbc.stamp"
   echo "hermes in $(since $t0) s: $(wc -c < "$OUT/core-hermes.js" | tr -d ' ') bytes of script, $(wc -c < "$OUT/core.hbc" | tr -d ' ') of bytecode${key:+ (kept as $key)}"
   if [ -n "$key" ]; then
     local keep="${HBC_CACHE_KEEP:-8}"

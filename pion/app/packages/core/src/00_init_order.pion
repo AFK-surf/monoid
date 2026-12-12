@@ -13,9 +13,6 @@ pub let auth_stale_message : signals::Ref[() -> String] = signals::ref_new(fn() 
   "Authorization or lock state changed; please retry"
 })
 
-// origin: client.mbt:1923:1:23:23
-let gone_kept : Int = 64
-
 // origin: client.mbt:2032:1:33:33
 let max_safe_wire_int : Int64 = 9007199254740991L
 

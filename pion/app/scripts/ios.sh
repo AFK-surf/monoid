@@ -18,8 +18,6 @@
 #                   checkout's commits), MBUI_IOS_VERSION its marketing version (default 0.1.<build>)
 # MBUI_IOS_PRODUCT  stillfail (the default) or monoid: one monoid identity for TestFlight and the App Store (its names,
 #                   and the cloud and product its Info.plist's MBUIEnvironment says before the core starts)
-# STILLFAIL_POSTHOG {host, key}: PostHog's project its crash reports go to (Info.plist StillfailPosthogHost/Key, read by
-#                   pion/app/packages/stillfail_host/native/stillfail_reports_apple.m); none, it sends nothing.
 # STILLFAIL_CORE    dual (the default, what ships: both cores above, one a process), ts (the Hermes core alone:
 #                   packages/stillfail_host_ts, link-stillfail-ts.sh, libmbui_core.a; the same out/ios) or pion: the app
 #                   on pion/client-core's core alone (packages/stillfail_host's library, link-stillfail.sh, with the

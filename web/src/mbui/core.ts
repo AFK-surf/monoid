@@ -207,7 +207,7 @@ function stop(): void {
   cores.stop();
 }
 
-installWebReports(String(BUILT_AT));
+installWebReports();
 
 (globalThis as { __mbcore?: unknown }).__mbcore = {
   start: (_dataDir: string, _cloud: string, _beta: boolean) => start(),

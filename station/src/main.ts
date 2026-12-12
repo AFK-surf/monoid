@@ -24,14 +24,13 @@ import { dataDir, flag, ownData, positionals, tellInRun } from "./ops/files.ts";
 import { setStationLang, stationLang, tr } from "./ops/i18n.ts";
 import { SLEEP_EXIT, type Control, launcher, sleepAction } from "./ops/launcher.ts";
 import { HELD, heldBy } from "./ops/held.ts";
-import { hearErrors, hearLines, log } from "./ops/log.ts";
+import { hearLines, log } from "./ops/log.ts";
 import { exitWords, recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/launcher-events.ts";
 import { stationLog } from "./ops/log-export.ts";
 import { Forewarn, lookAt } from "./ops/forewarn.ts";
 import { pressureNow, pressureSince } from "./ops/pressure.ts";
 import { ConfigFile } from "./ops/config.ts";
 import { InvalidJsonFile } from "./ops/json-file.ts";
-import { ErrorReports, builtKey } from "./ops/telemetry.ts";
 import { answer, langOfBrowser } from "./ops/loopback.ts";
 import { ownPorts } from "./ops/own.ts";
 import { version } from "./ops/version.ts";
@@ -241,7 +240,6 @@ function run() {
   // read at each start; probed now, off the way.
   agentScopes.configure({ enabled: () => settings.raw()?.agentCgroup === true });
   void agentScopes.probe();
-  // Error lines to still.fail's error tracking, while config.json says so (telemetry.errors) and the build has a key.
   // The station's id as cloud.json says it, held here: read once before the station serves, then as the control plane's
   // state says it changed (`main`). Read from the disk at each of the log's batches (every 5 s), a file of 3 KB held the
   // main thread a second at a time on a station whose disk was kept busy (2026-11-02).
@@ -250,12 +248,6 @@ function run() {
     stationKey = JSON.parse(readFileSync(join(data, "mesh", "cloud.json"), "utf8")).station ?? null; // sync: before it serves
   } catch {}
   const stationId = () => stationKey;
-  const reports = new ErrorReports({
-    key: builtKey(join(app, "dist", "admin")),
-    enabled: () => settings.raw()?.telemetry?.errors === true,
-    station: stationId,
-  });
-  hearErrors((line, error) => reports.report(line, error));
   // Every line to still.fail, scrubbed, unless config.json turns it off (telemetry.logs: false); sent once the mesh is up.
   stationLog.configure({
     enabled: () => settings.raw()?.telemetry?.logs !== false, station: stationId, version,
@@ -604,7 +596,7 @@ function run() {
     timers.splice(0).forEach((stopTimer) => stopTimer());
     log.info("station", "stopping", { why });
     process.exitCode = exitCode;
-    Effect.runFork(Fiber.interrupt(fiber)).addObserver(() => void Promise.all([reports.shutdown(), stationLog.shutdown()]).finally(() => process.exit()));
+    Effect.runFork(Fiber.interrupt(fiber)).addObserver(() => void stationLog.shutdown().finally(() => process.exit()));
   }
   control.on("stop", () => stop("asked to stop"));
   control.on("handover", () => {
