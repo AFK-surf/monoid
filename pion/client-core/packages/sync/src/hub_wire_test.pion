@@ -3,6 +3,7 @@ import "crypto"
 import "effect"
 import "mesh"
 import "shell"
+import "store"
 
 fn hub_must(ok : Bool, message : String) -> Unit {
   if !ok { panic("Hub streams-v1: " + message) }
@@ -3271,5 +3272,69 @@ test "hub writer: a frame acknowledged as the stall comes due is not taken as st
   h.hold_sends = false
   hub_out_ack_all(h)
   hub_must(hub_writer_free(link) && !link.closed && counts == [1], "the writer goes on, the link kept")
+  h.stop()
+}
+
+test "hub model options read only routed profiles, then upsert refreshes the binding at the expected revision" {
+  let h = FakeHub::new(workspace=CH_WS)
+  let core = ch_core(h.rt, ChStation::new())
+  let ov = mm_overview(",\"autoChats\":{\"enabled\":true,\"canEdit\":true}").replace("claude-opus-5-5", "gpt-6.2-astra\",\"gpt-6.3-astra").replace("claude", "codex")
+  ce_send(core, ch_st("st1"), "overview", ov)
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  h.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + CH_WS + "\",\"workspace\":\"" + CH_WS + "\",\"stations\":[]}")
+  let target = "\"workspace\":\"" + CH_WS + "\",\"id\":\"bot\""
+  let topic = fn(name : String) { "{\"topic\":\"" + name + "\",\"scope\":\"" + CH_WS + "\",\"station\":\"hub\",\"id\":\"bot\"}" }
+  let reply = fn(rev : String, model : String, route : String, profiles : String) {
+    let request = h.text[h.text.length() - 1]
+    hub_must(j_str(request, "type") == "connect.list", "expected Hub list refresh")
+    let row = "{\"connectId\":\"bot\",\"kind\":\"slack\",\"revision\":" + rev + "," + route +
+    ",\"bind\":{\"runtime\":\"codex\",\"model\":\"" + model + "\",\"effort\":\"medium\",\"profiles\":" + profiles + "}}"
+    h.control("{\"type\":\"connect.list.ok\",\"id\":\"" + j_str(request, "id") + "\",\"connects\":[" + row + "]}")
+  }
+  reply("3", "gpt-6.2-astra", "\"allowlist\":[\"st1\"]", "[]")
+  let page = ch_topic(core, 1, topic("connect"))
+  hub_must(!base_codec::json_stringify(page).contains("hubModels") && j_int64(page, "revision") == 3L, "no model list on open")
+  let choices = ch_topic(core, 2, topic("connectCandidates"))
+  let shown = base_codec::json_stringify(choices)
+  hub_must(shown.contains("gpt-6.2-astra") && shown.contains("gpt-6.3-astra") && !shown.contains("zed"), "model candidates: " + shown)
+  let config = "{\"bind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.3-astra\",\"effort\":\"medium\"}}"
+  let _ = ch_call(core, 3, "connect.hubUpsert", "{" + target + ",\"revision\":3,\"config\":" + config + "}")
+  h.drain()
+  let write = h.text[h.text.length() - 1]
+  hub_must(j_str(write, "type") == "connect.upsert" && j_int64(write, "expectedRev") == 3L &&
+    j_str(write, "connectId") == "bot" && base_codec::json_eq(hub_field(write, "config"), store::station_part_parsed(config)), "binding only")
+  h.control("{\"type\":\"connect.upsert.ok\",\"id\":\"" + j_str(write, "id") + "\",\"revision\":4}")
+  h.drain()
+  reply("4", "gpt-6.3-astra", "\"allowlist\":[\"st1\"]", "[]")
+  let after = ch_topic(core, 4, topic("connect"))
+  let bound = hub_field(hub_field(after, "connect"), "bind")
+  hub_must(j_str(bound, "model") == "gpt-6.3-astra" && j_str(bound, "effort") == "medium" && j_int64(after, "revision") == 4L, "refresh reads the new binding")
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  reply("5", "gpt-6.3-astra", "\"autoStation\":true", "[\"zed\"]")
+  hub_must(base_codec::json_stringify(ch_topic(core, 5, topic("connectCandidates"))).contains("gpt-6.3-astra"), "auto assignment")
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  reply("6", "gpt-6.3-astra", "\"allowlist\":[\"st1\"]", "[\"missing\"]")
+  hub_must(base_codec::json_stringify(ch_topic(core, 6, topic("connectCandidates"))).contains("\"hubModels\":[]"), "account may not be widened")
+  // A second station offers only 6.2 under a different spelling. Keep the connection's own spelling.
+  ch_overview(core, "st2", ov.replace("gpt-6.2-astra\",\"gpt-6.3-astra", "openai/gpt-6.2-astra"))
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  reply("7", "gateway/gpt-6.2-astra", "\"allowlist\":[\"st1\",\"st2\"]", "[]")
+  let offered = present::cj_arr(ch_topic(core, 7, topic("connectCandidates")), "hubModels")
+  hub_must(offered.length() == 2, "aliases must be grouped")
+  for choice in offered {
+    match j_str(choice, "id") {
+      "gateway/gpt-6.2-astra" => hub_must(!j_bool(choice, "partial"), "both stations support the bound model")
+      "gpt-6.3-astra" => hub_must(j_bool(choice, "partial"), "only one station supports the new model")
+      other => panic("unexpected spelling " + other)
+    }
+  }
   h.stop()
 }

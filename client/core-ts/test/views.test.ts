@@ -5750,3 +5750,62 @@ test("an_accounts_page_names_the_chat_a_colab_machines_task_is_of_where_its_stat
   await t.read(u, 1);
   assert.ok(((u.value as J).profile.quota.machines as J[]).every((m) => !("chat" in m)));
 });
+
+test("Hub model candidates follow the live route, bound accounts and permission only on request", async () => {
+  const row = signal<J>({ connectId: "bot", kind: "slack", revision: 3, allowlist: ["a", "b", "c", "d"],
+    bind: { runtime: "claude", profile: "p1", profiles: [] } });
+  const admin = signal(true);
+  const t = setup({ env: () => ({
+    hubConnectorsOf: () => ({ hubConnectorsAvailable: true, hubCanManage: admin.get(), rows: [row.get()] }),
+  }) });
+  const detail = ui(), choices = ui();
+  t.subscribe(1, { topic: "connect", station: "hub", scope: "ws", id: "bot" });
+  const names = ["a", "b", "c", "d", "e"];
+  t.set(workspace(), { id: "ws", role: "owner", stations: names.map((id) => ({
+    id, name: id, last_seen: null, version: null, ...(id === "c" ? { mode: "tasks" } : {}),
+  })) });
+  await t.read(detail, 1);
+  const set = (id: string, models: string[]) => {
+    t.set(overview("ws/" + id), { ...overviewOf([], [
+      profile("p1", { models }), profile("p2", { models: ["wrong-account"] }),
+      profile("p3", { models: ["wrong-runtime"], runtimes: ["codex"] }),
+    ]), autoChats: { enabled: id !== "a", canEdit: true } });
+  };
+  for (const id of names) {
+    t.set(link("ws/" + id), { state: id === "d" ? "offline" : "online" });
+    set(id, id === "b" ? ["a", "b"] : [id]);
+    assert.equal(t.data.overviewFit("ws/" + id), true);
+  }
+  await t.read(detail, 1);
+  assert.equal(detail.value.hubModels, undefined);
+  t.subscribe(2, { topic: "connectCandidates", station: "hub", scope: "ws", id: "bot" });
+  const read = async (expected: string[]) => {
+    await t.read(choices, 2);
+    assert.deepEqual(choices.value.hubModels?.map((m: J) => m.id).sort(), expected);
+  };
+  await read(["a", "b"]);
+  assert.deepEqual(choices.value.hubModels.filter((m: J) => m.partial).map((m: J) => m.id), ["b"]);
+  set("b", ["changed"]);
+  await read(["a", "changed"]);
+  row.set({ ...row.get(), autoStation: true });
+  await read(["changed", "e"]);
+  t.set(link("ws/e"), { state: "offline" });
+  await read(["changed"]);
+  const bound = "gateway/gpt-6.2-astra";
+  row.set({ ...row.get(), autoStation: false, bind: { runtime: "codex", model: bound, profiles: [] } });
+  for (const [id, model, levels] of [["a", "openai/gpt-6.2-astra", ["low", "medium"]], ["b", "gpt-6.2-astra", ["medium", "high"]]] as const) {
+    t.set(overview("ws/" + id), overviewOf([], [profile("p1", {
+      runtime: "codex", runtimes: ["codex"], models: [model],
+      check: { state: "ok", checkedAt: 1, detail: "", modelEfforts: { codex: { [model]: levels } } },
+    })]));
+    assert.equal(t.data.overviewFit("ws/" + id), true);
+  }
+  await read([bound]);
+  assert.equal(choices.value.hubModels[0].partial, undefined);
+  assert.deepEqual(choices.value.hubModels[0].efforts, ["medium"]);
+  row.set({ ...row.get(), bind: { runtime: "claude", profiles: ["unknown"] } });
+  await read([]);
+  admin.set(false);
+  await t.read(choices, 2);
+  assert.equal(choices.value.hubModels, undefined);
+});

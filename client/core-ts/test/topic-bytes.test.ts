@@ -32,7 +32,8 @@ import { parseTopic, TOPICS, type Topic } from "../src/protocol.ts";
 import { SHAPES } from "../src/shapes/schema.ts";
 import { equal, isObject } from "../src/util.ts";
 import { OUTLINE_FOUND, OUTLINE_ROWS } from "../src/things.ts";
-import { OUTLINED, OUTLINED_ENTRIES, liveOf } from "./real-size.ts";
+import { signal } from "../src/reactive.ts";
+import { OUTLINED, OUTLINED_ENTRIES, STATIONS, liveOf } from "./real-size.ts";
 import { base, started } from "./station-fixture.ts";
 import { applyKeyed } from "../src/collections.ts";
 import { setup } from "./views-rig.ts";
@@ -504,6 +505,42 @@ function emptyFaults(first: Map<string, J>): string[] {
   for (const name of Object.keys(EMPTY)) if (!(name in ASKED)) faults.push(`${name}: in EMPTY but not asked`);
   return faults;
 }
+
+// The shared sweep has Station connectors only. Inject the Hub snapshot on a separate rig so that its
+// station list, permission change and candidates all go through the same subscriptions as on a device.
+test("Hub model candidates fill their shape at real size and clear on a permission change within the bars", async () => {
+  const admin = signal(true);
+  const row = { connectId: "bot", kind: "slack", revision: 3, allowlist: STATIONS.map((s) => s.id),
+    bind: { runtime: "codex", model: "gpt-6.2-astra", effort: "medium", profiles: [] } };
+  const { t } = await held(false, { env: () => ({
+    hubConnectorsOf: () => ({ hubConnectorsAvailable: true, hubCanManage: admin.get(), rows: [row] }),
+  }) });
+  try {
+    const topic = parseTopic({ topic: "connectCandidates", scope: "ws", station: "hub", id: "bot" })!;
+    const read = async () => {
+      await t.host.time.pass(100);
+      const messages = t.host.takeEmitted().map(([, m]) => m as J).filter((m) => m.id === 9000 && !("waiting" in m));
+      assert.equal(messages.length, 1);
+      return messages[0];
+    };
+    t.store.subscribe(1, 9000, topic, true);
+    const first = await read();
+    const ty = shapeOf(topic)!;
+    const all = new Set<string>(), filled = new Set<string>();
+    declared(ty, "", all);
+    holding(first.value, ty, "", filled);
+    assert.deepEqual(filled, all);
+    assert.ok(first.value.hubModels.length > 0 && !("candidates" in first.value));
+    assert.ok(bytes(first) <= BAR_KB * 1024);
+    admin.set(false);
+    const changed = await read();
+    assert.deepEqual("delta" in changed ? applyKeyed(first.value, changed.delta) : changed.value, {});
+    assert.ok(bytes(changed) <= DELTA_BAR_KB * 1024);
+    if (print) console.log(`Hub models: ${first.value.hubModels.length}, whole ${bytes(first)} B, revoked ${bytes(changed)} B`);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
 
 test("what each topic the app asks is sent whole fills what its shape declares", async () => {
   const faults = emptyFaults(await firstOfAll());
