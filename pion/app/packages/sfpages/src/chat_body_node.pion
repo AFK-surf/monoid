@@ -45,7 +45,7 @@ struct ChatBodyRows {
 struct ChatBodyRow {
   entry : sfbase::Entry
   gap : ChatBodyGap
-  slices : Int
+  plan : Option[Array[sf::MdPiece]]
 }
 
 ///|
@@ -199,7 +199,7 @@ fn chat_body_rows(kept : ChatBodyKept, v : sfbase::ChatView, all : Array[sfbase:
     let k = at_keys[i]
     // (a long message a block a piece, each a slice of its key in the list: made as it comes to show, not all of it in
     // the frame its first line does; the room between two pieces the piece's own, as among its blocks drawn whole)
-    rows.set(k, ChatBodyRow::{ entry: e, gap: gap, slices: chat_body_slices(e) })
+    rows.set(k, ChatBodyRow::new(e, gap))
     keys.push(k)
   }
   ChatBodyRows::{ keys: keys, rows: rows }
@@ -254,7 +254,7 @@ fn chat_body_rows_again(kept : ChatBodyKept, was : Option[ChatBodyMade], v : sfb
     let k = collections::ordered_map_get_mapkey(kept.sent_as, core_key).unwrap_or(core_key)
     guard collections::ordered_map_get_mapkey(w.rows.rows, k) is Some(old) else { return chat_body_rows(kept, v, all, sending) }
     // (its slices another count is no other key: the list's slices told by its row, its keys as they were)
-    updates.push((k, ChatBodyRow::{ entry: e, gap: old.gap, slices: chat_body_slices(e) }))
+    updates.push((k, ChatBodyRow::new(e, old.gap)))
   }
   for u in updates {
     w.rows.rows.set(u.0, u.1)
@@ -356,7 +356,7 @@ fn chat_body_rows_tail(kept : ChatBodyKept, w : ChatBodyMade, v : sfbase::ChatVi
     }
     let gap = if joined { Joined } else { Apart }
     let k = chat_body_key(kept, e)
-    rows.set(k, ChatBodyRow::{ entry: e, gap: gap, slices: chat_body_slices(e) })
+    rows.set(k, ChatBodyRow::new(e, gap))
     keys.push(k)
   }
   ChatBodyRows::{ keys: keys, rows: rows }
@@ -408,21 +408,44 @@ fn chat_body_pieces(e : sfbase::Entry) -> Option[Array[sf::MdPiece]] {
 }
 
 ///|
-/// How many slices of the list entry `e` is drawn in (its pieces, chat_body_pieces'; 1 where it is one).
-fn chat_body_slices(e : sfbase::Entry) -> Int {
-  match chat_body_pieces(e) {
-    Some(ps) if ps.length() > 1 => ps.length()
-    _ => 1
+/// A plugin card can replace the words while the row stays in the list. Without a core array,
+/// the blocks can also change as the Markdown reader supplies them.
+fn chat_body_dynamic_pieces(entry : sfbase::Entry) -> Bool {
+  guard entry is .Said(m) else { return false }
+  (m.card is Some(card) && card.plugin is Some(_)) || (m.md is Some(tree) && !(tree is .Array(_)))
+}
+
+///|
+/// Keep the pieces with the decoded row. The keyed list still counts offscreen slices from raw data.
+fn ChatBodyRow::new(entry : sfbase::Entry, gap : ChatBodyGap) -> ChatBodyRow {
+  let plan = if chat_body_dynamic_pieces(entry) { None } else { chat_body_pieces(entry) }
+  ChatBodyRow::{ entry: entry, gap: gap, plan: plan }
+}
+
+///|
+fn ChatBodyRow::pieces(self : ChatBodyRow) -> Option[Array[sf::MdPiece]] {
+  if self.plan is None && chat_body_dynamic_pieces(self.entry) { chat_body_pieces(self.entry) } else { self.plan }
+}
+
+///|
+fn chat_body_slice_count(pieces : Option[Array[sf::MdPiece]]) -> Int {
+  match pieces {
+    Some(ps) => ps.length()
+    None => 1
   }
 }
 
 ///|
-/// Which of entry `e`'s blocks its slice `b` draws (chat_body_pieces'), where it is drawn in more than one; none: all
-/// of it.
-fn chat_body_piece(e : sfbase::Entry, b : Int) -> Option[sf::MdPiece] {
-  match chat_body_pieces(e) {
-    Some(ps) if ps.length() > 1 => collections::arr_get(ps, if b < ps.length() { b } else { ps.length() - 1 })
-    _ => Option::None
+fn ChatBodyRow::slices(self : ChatBodyRow) -> Int {
+  chat_body_slice_count(self.pieces())
+}
+
+///|
+/// A slice past the end still shows the last piece while the list adjusts to an edit.
+fn ChatBodyRow::piece(self : ChatBodyRow, b : Int) -> Option[sf::MdPiece] {
+  match self.pieces() {
+    Some(ps) => collections::arr_get(ps, if b < ps.length() { b } else { ps.length() - 1 })
+    None => Option::None
   }
 }
 
@@ -442,7 +465,7 @@ fn chat_body_comes(e : sfbase::Entry) -> Bool {
 /// only as it changed: sfbase's chat_read; the rest by what they say). What a row reads of its key (chat_body_row's)
 /// changes only so: one row's entry changed, or one more come, none of the others' read again.
 fn chat_body_row_same(a : ChatBodyRow, b : ChatBodyRow) -> Bool {
-  physical_equal(a, b) || (a.gap == b.gap && a.slices == b.slices && chat_entry_same(a.entry, b.entry))
+  physical_equal(a, b) || (a.gap == b.gap && chat_entry_same(a.entry, b.entry) && chat_body_slice_count(a.plan) == chat_body_slice_count(b.plan))
 }
 
 ///|
@@ -495,7 +518,7 @@ fn chat_piece_after_first(piece : Option[sf::MdPiece]) -> Bool {
 }
 
 ///|
-/// Which make of piece of a message a slice of its row is (chat_body_piece's): 0 all of it; one block alone, 1 its first, 2 one
+/// Which make of piece of a message a slice of its row is (ChatBodyRow::piece's): 0 all of it; one block alone, 1 its first, 2 one
 /// after it, 3 its last; 4 some rows of a table or items of a list.
 fn chat_body_piece_make(piece : Option[sf::MdPiece]) -> Int {
   match piece {
@@ -601,7 +624,7 @@ fn chat_bound_slice(slot : view::View, key : () -> String, slice : () -> Int, ro
     let b = slice()
     if row(k) is Some(r) {
       let seq = match r.entry { .Said(m) => m.seq, _ => 0.0 }
-      last.v = Some((k, b, seq, chat_body_made_as(r, chat_body_piece(r.entry, b))))
+      last.v = Some((k, b, seq, chat_body_made_as(r, r.piece(b))))
     }
     last.v
   }, fn(b, chosen) {
@@ -1078,7 +1101,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let row_of_listed = fn(k : String) -> Option[ChatBodyRow] {
     if k == "feedback" {
       return if has_feedback() {
-        Some(ChatBodyRow::{ entry: sfbase::Entry::Feedback, gap: if listed_was.v.is_empty() { .NoGap } else { .Apart }, slices: 1 })
+        Some(ChatBodyRow::new(sfbase::Entry::Feedback, if listed_was.v.is_empty() { .NoGap } else { .Apart }))
       } else {
         Option::None
       }
@@ -1804,7 +1827,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       guard chat_body_settled(k, collections::ordered_map_get_mapkey(came_at, k), collections::ordered_map_get_mapkey(out_plans, k), collections::ordered_map_get_mapkey(out_taken, k), v.cause_at()) else {
         return Option::None
       }
-      collections::opt_bind(signals::untracked(fn() { (list.row)(k) }), fn(r) { chat_body_shape(here, r, chat_body_piece(r.entry, b)) })
+      collections::opt_bind(signals::untracked(fn() { (list.row)(k) }), fn(r) { chat_body_shape(here, r, r.piece(b)) })
     }, make_reused_slice=fn(slot, key, slice) {
       if slot.reused_kind() == Some(chat_approval_shape) || slot.reused_kind() == Some(chat_files_shape) {
         chat_bound_slice(slot, key, slice, list.row, row_of)
@@ -2143,7 +2166,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
   let row = fn() { now.get() }
   let entry = fn() { row().entry }
   // (which of its blocks this slice of it draws, as it is now: none, all of it; the room over it its first slice's)
-  let piece = signals::computed(fn(_) { chat_body_piece(entry(), slice()) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let piece = signals::computed(fn(_) { row().piece(slice()) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   let piece_now = fn() { piece.get() }
   let top = fn() { if slice() > 0 { 0.0 } else { chat_body_gap_room(row().gap, (here.width)()) } }
   slot.owns(fn() { piece.dispose() }) |> ignore
