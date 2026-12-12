@@ -87,7 +87,7 @@ struct ChooseState {
 }
 
 /// `heldOf` of one text of `workspace_pref(ws, "presetRecords")`, parsed once: its records in the order kept (deletions
-/// and an id kept twice too), the first of each id, those not deleted, and its stations from before. Shared: read only.
+/// and an id kept twice too), the first of each id, and those not deleted. Shared: read only.
 struct ChoosePresetsHeld {
   db_id : Int
   ws : String
@@ -95,7 +95,6 @@ struct ChoosePresetsHeld {
   records : Array[(String, base_codec::Json)]
   first : Map[String, Int]
   live : Array[Int]
-  before : Array[String]
 }
 
 /// The device's record of preset `id`, the first kept of that id (a deletion too).
@@ -886,25 +885,12 @@ fn ClientCore::choose_pending(self : ClientCore, scope_ws : String) -> ChooseNex
 
 // ── presets (`presets-kept.ts`) ──
 
-/// `heldOf`: what the device keeps of the person's presets in `ws` (`workspace_pref(ws, "presetRecords")`): their
-/// records by id, in the order kept, and its stations from before.
-fn ClientCore::choose_presets_held(self : ClientCore, ws : String) -> (Array[(String, base_codec::Json)], Array[String]) {
+/// The device's preset records by id, in the order kept.
+fn ClientCore::choose_presets_held(self : ClientCore, ws : String) -> Array[(String, base_codec::Json)] {
   if ws.length() == 0 || !self.can_read_workspace(ws) {
-    return ([], [])
+    return []
   }
-  let raw = match store::get_workspace_pref(self.db, ws, "presetRecords") {
-    sql::SqlResult::Ok(Some(s)) =>
-    match base_codec::json_parse(s) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return ([], [])
-    }
-    _ => return ([], [])
-  }
-  if !present::cj_is_obj(raw) {
-    return ([], [])
-  }
-  let records = if present::cj_is_obj(present::cj_at(raw, "records")) { present::cj_fields(present::cj_at(raw, "records")) } else { [] }
-  (records, present::ch_strings(present::cj_arr(raw, "before")))
+  present::cj_fields(present::cj_at(self.stars_held_record(ws), "records"))
 }
 
 /// `heldOf` as `choose_presets_held` reads it, for the new chat's page, its stamp and what is picked there (writes and
@@ -960,8 +946,8 @@ fn ClientCore::choose_presets_kept(self : ClientCore, ws : String) -> Option[Cho
       live.push(i)
     }
   }
-  let held = ChoosePresetsHeld::{ db_id: self.db.id, ws: ws, text: text, records: records, first: first, live: live, before: present::ch_strings(present::cj_arr(raw, "before")) }
-  if records.length() > 0 || held.before.length() > 0 {
+  let held = ChoosePresetsHeld::{ db_id: self.db.id, ws: ws, text: text, records: records, first: first, live: live }
+  if records.length() > 0 {
     self.choose.presets_held = Some(held)
   }
   Some(held)
@@ -1007,17 +993,8 @@ pub fn ClientCore::set_station_presets(self : ClientCore, address : String, valu
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "presets" && topic_text(t, "station") == address })
 }
 
-/// `#listedBefore`: what station `address` from before lists, where the device holds it is one.
-fn ClientCore::choose_listed_before(self : ClientCore, address : String, before : Array[String]) -> Array[base_codec::Json] {
-  if !present::ch_has(before, present::choose_station_id(address)) {
-    return []
-  }
-  present::cj_arr(self.choose_station_presets(address), "presets")
-}
-
-/// `presets-kept.ts` `fromBefore`: a preset as a station from before lists it, as a record of nobody said yet made on
-/// that station; `None` where it does not check.
-fn preset_from_before(p : base_codec::Json, address : String) -> Option[base_codec::Json] {
+/// `cachedPick`: recover an old {id, station} choice from that station's cached presets.
+fn cached_pick(p : base_codec::Json, address : String) -> Option[base_codec::Json] {
   if !present::cj_is_obj(p) {
     return None
   }
@@ -1055,9 +1032,8 @@ fn preset_from_before(p : base_codec::Json, address : String) -> Option[base_cod
   }
 }
 
-/// `#pickedOne`: the preset the scope's new chats are opened with, as last picked on this device: `(p, station,
-/// before)`; `None` for none picked or one nothing here has.
-fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option[(base_codec::Json, String, Option[String])] {
+/// `#pickedOne`: the preset and its station as last picked on this device.
+fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option[(base_codec::Json, String)] {
   let kept = match self.choose_record("ws:" + scope_ws + ":preset") {
     Some(k) => k
     None => return None
@@ -1074,43 +1050,20 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
     None => ""
   }
   let held = self.choose_presets_kept(scope_ws)
-  let before = match held { Some(h) => h.before; None => [] }
   let own_held = match held { Some(h) => h.get(id); None => None }
   match own_held {
     Some(own) =>
     return if preset_gone(own) {
       None
     } else {
-      Some((own, choose_address(scope_ws, match cj_string(own, "home") { Some(h) => h; None => "" }), None))
+      Some((own, choose_address(scope_ws, match cj_string(own, "home") { Some(h) => h; None => "" })))
     }
     None => ()
-  }
-  let order : Array[String] = []
-  if present::ch_has(before, present::choose_station_id(at)) {
-    order.push(present::choose_station_id(at))
-  }
-  for i in 0..<before.length() {
-    if before[i] != present::choose_station_id(at) {
-      order.push(before[i])
-    }
-  }
-  for i in 0..<order.length() {
-    let addr = choose_address(scope_ws, order[i])
-    let listed = self.choose_listed_before(addr, before)
-    for j in 0..<listed.length() {
-      if cj_string(listed[j], "id") == Some(id) {
-        let p = match preset_from_before(listed[j], addr) {
-          Some(r) => r
-          None => listed[j]
-        }
-        return Some((p, addr, Some(addr)))
-      }
-    }
   }
   let record = present::cj_at(kept, "record")
   if present::cj_is_obj(record) && cj_string(record, "id") == Some(id) {
     match cj_string(record, "home") {
-      Some(h) => return Some((record, choose_address(scope_ws, h), None))
+      Some(h) => return Some((record, choose_address(scope_ws, h)))
       None => ()
     }
   }
@@ -1120,11 +1073,11 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
   let listed = present::cj_arr(self.choose_station_presets(at), "presets")
   for j in 0..<listed.length() {
     if cj_string(listed[j], "id") == Some(id) {
-      let p = match preset_from_before(listed[j], at) {
+      let p = match cached_pick(listed[j], at) {
         Some(r) => r
         None => listed[j]
       }
-      return Some((p, at, None))
+      return Some((p, at))
     }
   }
   None
@@ -1134,7 +1087,7 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
 fn ClientCore::choose_bound(self : ClientCore, scope_ws : String) -> Option[(String, Option[base_codec::Json], Option[Array[String]])] {
   match self.choose_picked_one(scope_ws) {
     None => None
-    Some((p, _, _)) => {
+    Some((p, _)) => {
       let (model, stations) = present::preset_binds(p)
       Some((match present::cj_text(p, "name") { Some(n) => n; None => "" }, model, stations))
     }

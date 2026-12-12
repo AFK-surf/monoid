@@ -316,7 +316,8 @@ test("the preset picked as it is asked is the chat's, and a speed it did not car
   const ticket = r.choose.placedTaken("new:k1", "ws1/office", r.gen());
   assert.ok(ticket !== undefined);
   const ask = r.choose.create("ws1/office", "new", ticket.carry);
-  assert.equal(ask.presetCopy?.id ?? ask.preset, "alpha");
+  assert.equal(ask.presetCopy.id, "alpha");
+  assert.equal(ask.preset, undefined);
   const slow = r.choose.create("ws1/office", "new", { runtime: "claude", model: OPUS, fast: true });
   assert.equal(slow.speed, undefined);
 });

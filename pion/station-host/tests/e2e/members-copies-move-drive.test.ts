@@ -5,8 +5,7 @@
 // one key and refuses another, a saved target's secrets used where the body leaves them out; the backup history read
 // from `<data>/replica/history.json` as Node keeps it; nothing retiring here (called off at once, tried again refused
 // in words); no move to stop; a folder followed as events (`changed` as a file is written there, the watch let go as
-// the stream goes) and asked again and again by a device from before (`id`, a change between askings told at the
-// next); a transfer that is not the member's refused. Under scripts/native.ts run (mesh runner), as drive-members.test.ts.
+// the stream goes) and refused without SSE; a transfer that is not the member's refused. Under scripts/native.ts run (mesh runner), as drive-members.test.ts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
@@ -237,20 +236,11 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     follower.conn.close(0, "gone");
     if (counted) await given("the watch let go with its stream", () => watching() === before || null, station.err);
 
-    // ── asked again and again by a device from before ──
-    const ask = () => adminRaw(viewer.conn, "GET", "/drive/watch" + q({ root: homeRoot, path: "", id: "dev-1" }));
-    const first = ask();
-    await new Promise((r) => setTimeout(r, 300));
-    writeFileSync(join(homeRoot, "polled.txt"), "z");
-    const answered = await first;
-    assert.equal(answered.status, 200, answered.body.toString());
-    assert.deepEqual(json(answered.body), { changed: true });
-    // (a change between askings, told at the next at once)
-    writeFileSync(join(homeRoot, "between.txt"), "w");
-    await new Promise((r) => setTimeout(r, 400));
-    const t0 = Date.now();
-    assert.deepEqual(json((await ask()).body), { changed: true });
-    assert.ok(Date.now() - t0 < 5000, "told at once, not held");
+    // A device asking for JSON cannot leave another descriptor behind.
+    const legacy = await adminRaw(viewer.conn, "GET", "/drive/watch" + q({ root: homeRoot, path: "", id: "dev-1" }), { accept: "application/json" });
+    assert.equal(legacy.status, 400, legacy.body.toString());
+    assert.equal(json(legacy.body).code, "invalid_request");
+    if (counted) assert.equal(watching(), before);
 
     // ── station_retire and station_move's stop, through the agents' door ──
     const opened = await adminRaw(owner.conn, "POST", "/sessions", JSON_TYPE, body({ runtime: "claude", profile: "p" }));

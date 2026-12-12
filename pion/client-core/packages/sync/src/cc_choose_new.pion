@@ -225,10 +225,10 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
 }
 
 /// A fixed station or a preset that names stations rules out automatic assignment.
-fn choose_can_assign(kept : String, picked : Option[(base_codec::Json, String, Option[String])]) -> Bool {
+fn choose_can_assign(kept : String, picked : Option[(base_codec::Json, String)]) -> Bool {
   if kept.length() > 0 && kept != present::AUTO_STATION { return false }
   match picked {
-    Some((p, _, _)) => present::preset_binds(p).1.is_none()
+    Some((p, _)) => present::preset_binds(p).1.is_none()
     None => true
   }
 }
@@ -238,7 +238,7 @@ fn ClientCore::choose_is_auto_mode(
   self : ClientCore,
   scope_ws : String,
   online : Array[base_codec::Json],
-  picked : Option[(base_codec::Json, String, Option[String])],
+  picked : Option[(base_codec::Json, String)],
   pool? : Array[base_codec::Json],
   kept? : String,
 ) -> Bool {
@@ -248,7 +248,7 @@ fn ClientCore::choose_is_auto_mode(
     return true
   }
   let preset_auto = match picked {
-    Some((p, _, _)) => present::cj_true(p, "autoStation")
+    Some((p, _)) => present::cj_true(p, "autoStation")
     None => false
   }
   let candidates = match pool {
@@ -416,7 +416,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   set("autoPoolCount", base_codec::json_int(auto_pool.length()))
   let picked = self.choose_picked_one(scope_ws)
   let (binds_model, binds_stations) = match picked {
-    Some((p, _, _)) => present::preset_binds(p)
+    Some((p, _)) => present::preset_binds(p)
     None => (None, None)
   }
   let has_binds = picked.is_some()
@@ -455,7 +455,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   }
   let preset_fields = fn() -> Unit {
     match picked {
-      Some((p, at, _)) => {
+      Some((p, at)) => {
         set("preset", base_codec::json_str(match present::cj_text(p, "id") { Some(x) => x; None => "" }))
         set("presetStation", base_codec::json_str(at))
         set("presetName", base_codec::json_str(match present::cj_text(p, "name") { Some(x) => x; None => "" }))
@@ -672,7 +672,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
     }
   }
   let usage = self.choose_preset_usage(scope_ws)
-  let own = self.choose_own_presets(scope_ws, online, usage)
+  let own = self.choose_own_presets(scope_ws, usage, station_names)
   let presets : Array[base_codec::Json] = []
   // (the projects kept read once, where there is a preset to show)
   let projects : Map[String, Option[String]] = if own.length() > 0 { self.choose_preset_projects(scope_ws) } else { Map::new() }
@@ -749,7 +749,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
         ]))
         if problem.is_none() {
           let preset_name = match picked {
-            Some((p, _, _)) => match present::cj_text(p, "name") { Some(x) => x; None => "" }
+            Some((p, _)) => match present::cj_text(p, "name") { Some(x) => x; None => "" }
             None => ""
           }
           set("problem", base_codec::json_str(i18n::tr(lang, "core-logic.choose.problem.preset_model_missing", args=[("name", name), ("preset", preset_name), ("model", present::model_name(m, lang))])))
@@ -789,7 +789,7 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
   let pool = if choose_can_assign(kept, picked) { self.choose_auto_pool(online, choose_allowlisted(online)) } else { [] }
   let auto = self.choose_is_auto_mode(scope_ws, online, picked, pool=pool, kept=kept)
   let current = if auto {
-    self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
+    self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _)) => present::preset_binds(p).0; None => None })
   } else {
     match self.choose_held(scope_ws, kept=kept) {
       Some(h) => Some(h)

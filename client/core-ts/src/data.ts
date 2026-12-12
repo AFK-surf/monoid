@@ -2471,6 +2471,7 @@ export class Data {
   put(table: string, key: string, value: unknown, confirmed = true): void {
     const [db, k] = this.#recordAt(table, key);
     if (db === "device") return void this.device.put(table, key, value);
+    if (db === null && table === "presetRecords") throw new Error("presetRecords: no database");
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
     if (table === "me") return void db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
@@ -2534,7 +2535,7 @@ export class Data {
     if (table === "stationMarks") return [this.#ofWorkspace(key) ?? null, [key, "stationMarks"]];
     // The systems its stations run on as their host readings said (station-os.ts): in the workspace's, by its id.
     if (table === "stationOs") return [this.#ofWorkspace(key) ?? null, [key, "stationOs"]];
-    // Its person's presets as the device carries them, and which of its stations are from before (presets-kept.ts):
+    // Its person's presets as the device carries them, and what it owes each station (presets-kept.ts):
     // in the workspace's, by its id.
     if (table === "presetRecords") return [this.#ofWorkspace(key) ?? null, [key, "presetRecords"]];
     // Its person's drafts of 待派发 as the device carries them (views/board-drafts.ts): in the workspace's, by its id.

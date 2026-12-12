@@ -415,10 +415,10 @@ test "pick.like: the stars carried to the workspace's stations reached, owed to 
   core.station_memory_told(ch_st("st1"), "stars", base_codec::json_obj([("workspace", base_codec::json_str(CH_WS))]))
   let _ = rt.run_ready()
   ch_must(st1.count("GET", "/stars") == 2, "carried again as told")
-  // a station from before (no route): met, owed nothing
+  // A failed read after an earlier success is still owed.
   st1.answer("GET", "/stars", 404, "{\"error\":\"no route GET /stars\"}")
   let _ = rt.run_ready()
-  ch_must(!core.stars_owed_to(ch_st("st1")), "from before: owed nothing")
+  ch_must(core.stars_owed_to(ch_st("st1")) && st1.count("PUT", "/stars") == 1, "no route: owed, no second PUT")
 }
 
 test "stations: each row takes chats assigned automatically as its overview says, and its overview's row once read" {

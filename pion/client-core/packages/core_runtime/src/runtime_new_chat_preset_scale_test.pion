@@ -1,8 +1,7 @@
 // A new chat's page (`newChat`) as the person's own presets grow: its `presets` listed as each is read alone, in the
 // order `#ownPresets` gives them (those used first, by how much and how lately, else as made, then by id; ties kept as
 // found), each with its project as `presetProjectsHeld` keeps it (the first of an id kept twice; none where none is
-// kept or it is not of the shape written), then those a station from before lists that the person made and the device
-// holds no record of, deletions too. Asked again, it answers what it was sent; what moved while it was away (the
+// kept or it is not of the shape written). Asked again, it answers what it was sent; what moved while it was away (the
 // projects, the presets, the one picked) is made again as it is now.
 
 import "base_codec"
@@ -48,9 +47,9 @@ fn nps_record(i : Int) -> String {
   "\",\"instructions\":\"\",\"dirs\":[]}"
 }
 
-/// The device's records of `n` presets, as kept or the other way round, those of `gone` deleted since (a later
-/// revision), and what a station from before is named by.
-fn nps_records(n : Int, reversed : Bool, before : Array[String], gone : Array[Int] = []) -> String {
+/// The device's records of `n` presets, as kept or the other way round, and those of `gone` deleted since (a later
+/// revision).
+fn nps_records(n : Int, reversed : Bool, gone : Array[Int] = []) -> String {
   let parts : Array[String] = []
   for k in 0..<n {
     let i = if reversed { n - 1 - k } else { k }
@@ -61,11 +60,7 @@ fn nps_records(n : Int, reversed : Bool, before : Array[String], gone : Array[In
     }
     parts.push("\"" + nps_id(i) + "\":" + r)
   }
-  let b : Array[String] = []
-  for x in before {
-    b.push("\"" + x + "\"")
-  }
-  "{\"records\":{" + parts.join(",") + "},\"before\":[" + b.join(",") + "]}"
+  "{\"records\":{" + parts.join(",") + "}}"
 }
 
 /// The device's use of every third preset, 50 at most as it keeps them (`record_preset_usage`): counts and times alike
@@ -95,7 +90,7 @@ fn nps_projects(n : Int, full : Bool) -> String {
 
 /// What the page should list, read as `#ownPresets` and `presetProjectsHeld` say, each preset alone: (id, station,
 /// project, used).
-fn nps_expected(records_raw : String, usage_raw : String, projects_raw : Option[String], before_listed : Array[base_codec::Json], before_at : String, me : String = "") -> Array[(String, String, Option[String], Bool)] {
+fn nps_expected(records_raw : String, usage_raw : String, projects_raw : Option[String]) -> Array[(String, String, Option[String], Bool)] {
   let raw = nps_parse(records_raw)
   let records = present::cj_fields(present::cj_at(raw, "records"))
   let usage : Map[String, (Double, Double)] = Map::new()
@@ -163,19 +158,6 @@ fn nps_expected(records_raw : String, usage_raw : String, projects_raw : Option[
   for p in sorted {
     let pid = present::cj_text(p, "id").unwrap_or("")
     out.push((pid, IT_WS1 + "/" + present::cj_string(p, "home").unwrap_or(""), project_of(pid), usage.get(pid).is_some()))
-  }
-  for p in before_listed {
-    let id = present::cj_text(p, "id").unwrap_or("")
-    let mut held = false
-    for r in records {
-      if r.0 == id {
-        held = true
-      }
-    }
-    if id.length() == 0 || held || present::mn_lower(present::cj_text(p, "createdBy").unwrap_or("")) != present::mn_lower(me) {
-      continue
-    }
-    out.push((id, before_at, project_of(id), usage.get(id).is_some()))
   }
   out
 }
@@ -255,11 +237,11 @@ fn nps_show(records : String, usage : String, projects : Option[String], before_
 test "newChat preset scale: the presets listed are as each was read alone, none, 20 and 200, as kept and the other way round" {
   for n in [0, 20, 200] {
     for reversed in [false, true] {
-      let records = nps_records(n, reversed, [])
+      let records = nps_records(n, reversed)
       let usage = nps_usage(n)
       let projects = nps_projects(n, true)
       let (_h, _sess, v, frames) = nps_show(records, usage, Some(projects), [])
-      let want = nps_expected(records, usage, Some(projects), [], "")
+      let want = nps_expected(records, usage, Some(projects))
       let got = nps_listed(v)
       nps_must(nps_same(got, want), n.to_string() + " presets, reversed " + reversed.to_string() + ":\n got  " + nps_said(got) + "\n want " + nps_said(want))
       nps_must(frames == 1, "told once: " + frames.to_string())
@@ -270,7 +252,7 @@ test "newChat preset scale: the presets listed are as each was read alone, none,
 
 test "newChat preset scale: a preset's project as kept, none kept, of no shape, half of them, or an id kept twice" {
   let n = 20
-  let records = nps_records(n, false, [])
+  let records = nps_records(n, false)
   let usage = nps_usage(n)
   let cases : Array[Option[String]] = [
     None,
@@ -285,7 +267,7 @@ test "newChat preset scale: a preset's project as kept, none kept, of no shape, 
   ]
   for projects in cases {
     let (_h, _sess, v, _) = nps_show(records, usage, projects, [])
-    let want = nps_expected(records, usage, projects, [], "")
+    let want = nps_expected(records, usage, projects)
     let got = nps_listed(v)
     nps_must(nps_same(got, want), "projects " + projects.unwrap_or("(none)") + ":\n got  " + nps_said(got) + "\n want " + nps_said(want))
     // (p001 and p002 each said twice, Second last: both listed, each in Second)
@@ -302,13 +284,11 @@ test "newChat preset scale: a preset's project as kept, none kept, of no shape, 
   }
 }
 
-test "newChat preset scale: a station from before lists after the device's own those the person made that it holds no record of" {
+test "newChat preset scale: station-listed presets absent from device records are ignored" {
   let n = 20
-  // (st-3 is from before: what it lists of a preset the device keeps, a deletion too, is the device's)
-  let records = nps_records(n, true, ["st-3"])
+  let records = nps_records(n, true)
   let usage = "[{\"id\":\"old-2\",\"count\":5,\"last\":1}," + nps_usage(n).slice(1, nps_usage(n).length())
   let projects = "{\"old-1\":{\"project\":\"Old\",\"rev\":1,\"at\":0}," + nps_projects(n, true).slice(1, nps_projects(n, true).length())
-  // (the person signed in, as the harness names them; their address in another case is theirs too)
   let me = "alice@example.com"
   let listed : Array[base_codec::Json] = []
   for x in [("old-1", me), (nps_id(6), me), (nps_id(3), me), ("old-2", "ALICE@example.com"), ("old-3", "ana@example.com"), ("", me)] {
@@ -316,15 +296,15 @@ test "newChat preset scale: a station from before lists after the device's own t
   }
   let (_h, sess, v, _) = nps_show(records, usage, Some(projects), listed)
   nps_must(sess.core.viewer_marks.me == me, "signed in as " + sess.core.viewer_marks.me)
-  let want = nps_expected(records, usage, Some(projects), listed, IT_WS1 + "/st-3", me=me)
+  let want = nps_expected(records, usage, Some(projects))
   let got = nps_listed(v)
-  nps_must(nps_same(got, want), "with a station from before:\n got  " + nps_said(got) + "\n want " + nps_said(want))
-  nps_must(got.length() == 20 && got[18].0 == "old-1" && got[19].0 == "old-2", "the station's own last, the device's left out: " + nps_said(got))
+  nps_must(nps_same(got, want), "station-listed presets ignored:\n got  " + nps_said(got) + "\n want " + nps_said(want))
+  nps_must(got.length() == 18 && !nps_has(got, "old-1") && !nps_has(got, "old-2") && !nps_has(got, "old-3"), "only device records listed: " + nps_said(got))
 }
 
 test "newChat preset scale: asked again answers what was sent; a project or the presets changed away are made again with them" {
   let n = 20
-  let records = nps_records(n, false, [])
+  let records = nps_records(n, false)
   let usage = nps_usage(n)
   let (h, sess, first, _) = nps_show(records, usage, Some(nps_projects(n, true)), [])
   send(h, sess, nps_unsub(2L))
@@ -347,13 +327,13 @@ test "newChat preset scale: asked again answers what was sent; a project or the 
   send(h, sess, nps_sub(4L))
   rpi_flush(h, sess)
   let again = nps_listed(emitted_view(4L))
-  let want = nps_expected(records, usage, Some(moved), [], "")
+  let want = nps_expected(records, usage, Some(moved))
   nps_must(nps_same(again, want), "made with the projects now:\n got  " + nps_said(again) + "\n want " + nps_said(want))
   send(h, sess, nps_unsub(4L))
   rpi_flush(h, sess)
   nps_must(again.length() > 0 && nps_has(again, "p000"), "p000 listed before it is deleted: " + nps_said(again))
   // p000 deleted (a later revision) and p021 added, then p021 picked: listed as now, the one picked named
-  let changed = nps_records(n + 2, true, [], gone=[0])
+  let changed = nps_records(n + 2, true, gone=[0])
   nps_must(store::put_workspace_pref(sess.core.db, IT_WS1, "presetRecords", changed) is sql::SqlResult::Ok(_), "write records")
   sess.core.choose.touched = true
   rpi_flush(h, sess)
@@ -367,7 +347,7 @@ test "newChat preset scale: asked again answers what was sent; a project or the 
   // (the pick counts as a use of it)
   let usage5 = h.prefs.get(IT_WS1 + "\u{1}choice:presetUsage").unwrap_or("[]")
   nps_must(usage5 != usage, "the pick is a use: " + usage5)
-  let want5 = nps_expected(changed, usage5, Some(moved), [], "")
+  let want5 = nps_expected(changed, usage5, Some(moved))
   nps_must(nps_same(nps_listed(v5), want5), "listed as now:\n got  " + nps_said(nps_listed(v5)) + "\n want " + nps_said(want5))
   nps_must(!nps_has(nps_listed(v5), "p000") && nps_has(nps_listed(v5), nps_id(n + 1)), "p000 gone, p021 listed: " + nps_said(nps_listed(v5)))
   nps_must(present::cj_text(v5, "preset").unwrap_or("") == nps_id(n + 1) && present::cj_text(v5, "presetName").unwrap_or("") == "Preset " + (n + 1).to_string(), "the one picked: " + base_codec::json_stringify(v5))
@@ -375,13 +355,13 @@ test "newChat preset scale: asked again answers what was sent; a project or the 
 
 test "newChat preset scale: the projects kept are read once a page, none where no preset is listed, none where the workspace is not read" {
   for n in [0, 20, 200] {
-    let records = nps_records(n, n == 200, [])
+    let records = nps_records(n, n == 200)
     let usage = nps_usage(n)
     let projects = nps_projects(n, true)
     let reads = [0]
     let (h, sess, v, frames) = nps_show(records, usage, Some(projects), [], uncached=true, reads=reads)
     let once = if n == 0 { 0 } else { 1 }
-    let want = nps_expected(records, usage, Some(projects), [], "")
+    let want = nps_expected(records, usage, Some(projects))
     nps_must(nps_same(nps_listed(v), want), n.to_string() + " presets:\n got  " + nps_said(nps_listed(v)) + "\n want " + nps_said(want))
     nps_must(frames == 1, n.to_string() + " presets told once: " + frames.to_string())
     nps_must(reads[0] == once, n.to_string() + " presets: the projects read " + reads[0].to_string() + " times, not " + once.to_string())
@@ -398,7 +378,7 @@ test "newChat preset scale: the projects kept are read once a page, none where n
   }
   // the workspace dropped: none of its records read, none of its presets said
   let reads = [0]
-  let (h, sess, _, _) = nps_show(nps_records(20, false, []), nps_usage(20), Some(nps_projects(20, true)), [], uncached=true, reads=reads)
+  let (h, sess, _, _) = nps_show(nps_records(20, false), nps_usage(20), Some(nps_projects(20, true)), [], uncached=true, reads=reads)
   send(h, sess, nps_unsub(2L))
   rpi_flush(h, sess)
   match sess.core.drop_workspace(IT_WS1) {
@@ -420,7 +400,7 @@ test "newChat preset scale: those used first by how much, then how lately, befor
     "\"" + id + "\":{\"id\":\"" + id + "\",\"owner\":\"u-lin\",\"rev\":1,\"updatedAt\":1,\"createdAt\":" + created.to_string() +
     ",\"createdBy\":\"lin@example.com\",\"home\":\"st-1\",\"name\":\"" + id + "\",\"instructions\":\"\",\"dirs\":[]}"
   }
-  let records = "{\"records\":{" + [rec("pf", 5), rec("pe", 5), rec("pg", 4), rec("pd", 0), rec("pc", 3), rec("pb", 2), rec("pa", 1)].join(",") + "},\"before\":[]}"
+  let records = "{\"records\":{" + [rec("pf", 5), rec("pe", 5), rec("pg", 4), rec("pd", 0), rec("pc", 3), rec("pb", 2), rec("pa", 1)].join(",") + "}}"
   // pb used as often as pa and later, though made after it; pc and pd alike in count and time
   let usage = "[{\"id\":\"pa\",\"count\":2,\"last\":5},{\"id\":\"pb\",\"count\":2,\"last\":9},{\"id\":\"pc\",\"count\":1,\"last\":7},{\"id\":\"pd\",\"count\":1,\"last\":7}]"
   let (_h, _sess, v, _) = nps_show(records, usage, None, [])
@@ -430,5 +410,5 @@ test "newChat preset scale: those used first by how much, then how lately, befor
     ids.push(x.0)
   }
   nps_must(ids.join(" ") == "pb pa pd pc pg pe pf", "in order: " + ids.join(" "))
-  nps_must(nps_same(got, nps_expected(records, usage, None, [], "")), "as each was read alone: " + nps_said(got))
+  nps_must(nps_same(got, nps_expected(records, usage, None)), "as each was read alone: " + nps_said(got))
 }

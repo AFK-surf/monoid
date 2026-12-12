@@ -680,7 +680,10 @@ export class DocsStore {
 
   putWorkspacePref(workspace: string, key: string, value: J | undefined, topic: Topic | null = null): void {
     if (value === undefined) this.#dropDoc(K("wpref", workspace, key), "DELETE FROM workspace_pref WHERE workspace = ? AND key = ?", [workspace, key], topic);
-    else this.#putDoc(K("wpref", workspace, key), value, { table: "workspace_pref", keys: ["workspace", "key"], of: [workspace, key] }, topic);
+    else {
+      const applied = this.#putDoc(K("wpref", workspace, key), value, { table: "workspace_pref", keys: ["workspace", "key"], of: [workspace, key] }, topic);
+      if (!applied && key === "presetRecords") throw new Error("presetRecords: not written");
+    }
   }
 
   /// What this device did and its station has not confirmed (views/local.ts): every row of one of its tables.
@@ -729,9 +732,14 @@ export class DocsStore {
     this.#env.write(() => {
       const json = JSON.stringify(value);
       const where = doc.keys.map((c) => `${c} = ?`).join(" AND ");
+      // A cached miss can also mean JSON null. Check the stored shape in the existing comparison,
+      // inside the write transaction, even if the cached object predates damage to the row.
+      const presets = doc.table === "workspace_pref" && doc.of[1] === "presetRecords";
+      const shape = presets ? ", CASE WHEN json_valid(json) THEN json_type(json) END" : "";
       const same = doc.confirmed === undefined
-        ? this.#env.sql.all(`SELECT json = ? FROM ${doc.table} WHERE ${where}`, [json, ...doc.of])[0]
+        ? this.#env.sql.all(`SELECT json = ?${shape} FROM ${doc.table} WHERE ${where}`, [json, ...doc.of])[0]
         : this.#env.sql.all(`SELECT json = ?, confirmed FROM ${doc.table} WHERE ${where}`, [json, ...doc.of])[0];
+      if (presets && same && same[1] !== "object") return;
       if (same?.[0] === 1) {
         if (doc.confirmed !== undefined && doc.confirmed !== null && same[1] !== doc.confirmed) this.#env.run(`UPDATE ${doc.table} SET confirmed = ? WHERE ${where}`, [doc.confirmed, ...doc.of]);
         if (!cache) this.#env.cache.delete(key);
