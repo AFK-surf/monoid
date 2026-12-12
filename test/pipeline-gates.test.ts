@@ -334,6 +334,18 @@ test("done: deployed/beta moves only once every part the plan said to release is
     "a planned Windows release skipped behind its updater holds the tag");
 });
 
+test("Windows beta: a failed or cancelled core build skips both targets and planned-out and holds the tag", () => {
+  const outputs = { win_beta: "true" };
+  for (const result of ["failure", "cancelled"]) {
+    const results = { "core-hbc-win": result, "desktop-win": "skipped", "desktop-win-arm64": "skipped" };
+    assert.equal(planned({ outputs, results }), "skipped", result);
+    for (const target of ["desktop-win", "desktop-win-arm64"]) {
+      assert.equal(evalJob(target, results, { outputs }), false, `${target} after ${result}`);
+    }
+    assert.equal(evalJob("done", { ...results, "put-win": "skipped", "put-win-arm64": "skipped" }, { outputs }), false, result);
+  }
+});
+
 test("station-update and changelog follow the puts: the station's own, and no put at all", () => {
   assert.deepEqual(needsOf(jobBlock(pipeline, "station-update")), ["station", "put-station"]);
   assert.equal(evalJob("station-update", { "put-station": "failure" }), false);
