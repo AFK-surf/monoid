@@ -1,0 +1,114 @@
+// Only map keys live here. A scan can hold its keys across a callback and still observe
+// the current opening, or (station_places) take a snapshot of the openings themselves.
+struct LinkIndex {
+  groups : Map[String, Array[String]]
+  // Positions for groups of two or more, so even a large group can lose a key in O(1).
+  positions : Map[String, Int]
+  // Multiple matches must follow links.keys(), including after a replacement grows the map.
+  mut ordered : Map[String, Array[String]]
+}
+
+fn LinkIndex::new() -> LinkIndex {
+  LinkIndex::{ groups: Map::new(), positions: Map::new(), ordered: Map::new() }
+}
+
+fn LinkIndex::add(self : LinkIndex, id : String, key : String) -> Unit {
+  match self.groups.get(id) {
+    None => self.groups.set(id, [key])
+    Some(keys) => {
+      if keys.length() == 1 {
+        self.positions.set(keys[0], 0)
+      }
+      self.positions.set(key, keys.length())
+      keys.push(key)
+    }
+  }
+}
+
+fn LinkIndex::drop_key(self : LinkIndex, id : String, key : String) -> Unit {
+  guard self.groups.get(id) is Some(keys) else { panic() }
+  self.ordered.remove(id)
+  if keys.length() == 1 {
+    self.groups.remove(id)
+    return
+  }
+  guard self.positions.get(key) is Some(at) else { panic() }
+  self.positions.remove(key)
+  guard keys.pop() is Some(last) else { panic() }
+  if at < keys.length() {
+    keys[at] = last
+    self.positions.set(last, at)
+  }
+  if keys.length() == 1 {
+    self.positions.remove(keys[0])
+  }
+}
+
+fn Mesh::set_opening(self : Mesh, opening : Opening) -> Unit {
+  let place = opening.place
+  // Keep the write key distinct from the lookup key. A same-object lookup hint in
+  // Pion can bypass growth on replacement and change the source map's slot order.
+  let pk = place.map_key()
+  let old = self.links.get(place.map_key())
+  self.links.set(pk, opening)
+  self.order_dirty = true
+  if let Some(prev) = old {
+    if prev.place.peer == place.peer && prev.place.link_scope == place.link_scope {
+      return
+    }
+    self.by_peer.drop_key(prev.place.peer, pk)
+    self.by_address.drop_key(prev.place.key(), pk)
+  }
+  self.by_peer.add(place.peer, pk)
+  self.by_address.add(place.key(), pk)
+}
+
+fn Mesh::remove_opening(self : Mesh, pk : String) -> Unit {
+  guard self.links.get(pk) is Some(op) else { return }
+  self.links.remove(pk)
+  self.order_dirty = true
+  self.by_peer.drop_key(op.place.peer, pk)
+  self.by_address.drop_key(op.place.key(), pk)
+}
+
+fn Mesh::clear_openings(self : Mesh) -> Unit {
+  self.links.clear()
+  self.by_peer = LinkIndex::new()
+  self.by_address = LinkIndex::new()
+  self.order_dirty = false
+}
+
+fn LinkIndex::append_ordered(self : LinkIndex, id : String, key : String) -> Unit {
+  if !self.positions.contains(key) {
+    return
+  }
+  match self.ordered.get(id) {
+    Some(keys) => keys.push(key)
+    None => self.ordered.set(id, [key])
+  }
+}
+
+// First multi-match read after a write groups both indexes in one pass. Publish fresh
+// arrays, leaving earlier readers' snapshots intact even on re-entry.
+fn Mesh::link_keys(self : Mesh, index : LinkIndex, id : String) -> Array[String] {
+  guard index.groups.get(id) is Some(keys) else { return [] }
+  if keys.length() == 1 {
+    return [keys[0]]
+  }
+  if self.order_dirty {
+    self.by_peer.ordered = Map::new()
+    self.by_address.ordered = Map::new()
+    for key in self.links.keys() {
+      if let Some(op) = self.links.get(key) {
+        self.by_peer.append_ordered(op.place.peer, key)
+        self.by_address.append_ordered(op.place.key(), key)
+      }
+    }
+    self.order_dirty = false
+  }
+  index.ordered.get(id).unwrap_or([])
+}
+
+fn Mesh::peer_keys(self : Mesh, peer : String) -> Array[String] {
+  self.link_keys(self.by_peer, peer)
+}
