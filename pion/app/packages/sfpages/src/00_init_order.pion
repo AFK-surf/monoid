@@ -6441,7 +6441,12 @@ let outside_cannot : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w
 
 // origin: pages.mbt:8:1:9:37
 // origin-probes: mbt_val_set_probe=9:25,10:30,11:26,14:33
+let pb_reports : sf::LiveMap[String, ProfileReport] = sf::LiveMap::new()
+
 let init_pages : Unit = {
+  sfbase::on_account_revoked(fn(_) { pb_reports.clear() })
+  sfbase::on_workspace_owner_change(fn(ws, _, _) { pb_reports.remove(ws) })
+  ui::on_reset(fn() { pb_reports.clear() })
   sfbase::share_card_of.v = share_card_open
   sfbase::screen_made_stream.v = screen_fixture_stream
   sfbase::screen_made_input.v = screen_fixture_input
