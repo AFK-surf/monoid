@@ -95,6 +95,8 @@ struct SimAccountDb {
   // (a `workspace_pref` key whose writes fail, and what `prefs` was as a transaction began, put back on its rollback)
   mut fail_pref_key : String
   mut fail_sql_contains : String
+  /// The id its `sql.open` answers (a database's `db.id`): 1 unless a test opens databases told apart by it.
+  open_id : Int
   mut pref_snapshot : Option[Map[String, String]]
   mut draft_snapshot : Option[Map[String, String]]
   mut tx_snapshot : Option[(Map[String, SimChatRow], Array[String], Map[String, Option[String]], Map[String, String], Map[String, String], Map[String, (String, String, String)])]
@@ -115,7 +117,7 @@ fn SimAccountDb::dispose(self : SimAccountDb) -> Unit {
   self.holder.clear()
 }
 
-fn SimAccountDb::new(rt : effect::Runtime) -> SimAccountDb {
+fn SimAccountDb::new(rt : effect::Runtime, open_id : Int = 1) -> SimAccountDb {
   let holder : Array[SimAccountDb] = []
   let sh = shell::Shell::stood_in(
     rt,
@@ -175,6 +177,7 @@ fn SimAccountDb::new(rt : effect::Runtime) -> SimAccountDb {
     fail_sqlite_master: false,
     fail_pref_key: "",
     fail_sql_contains: "",
+    open_id: open_id,
     pref_snapshot: None,
     draft_snapshot: None,
     tx_snapshot: None,
@@ -260,7 +263,7 @@ fn SimAccountDb::entry_count(self : SimAccountDb, station : String, thread : Int
 
 fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Json) -> shell::AskResult {
   if op == "sql.open" {
-    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(self.open_id))]))
   }
   if op == "sql.close" {
     return shell::AskResult::Ok(base_codec::json_null())
