@@ -5,12 +5,12 @@ import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/mod
 // allowances: `setHealth`); which ran into their allowance lately is kept here.
 import type { Clock } from "effect";
 import { log } from "../ops/log.ts";
-import { tr, type Lang, stationLang } from "../ops/i18n.ts";
+import { Said, tr, type Lang, stationLang } from "../ops/i18n.ts";
 import { CodedRefusal, code, type NoticeCode, render } from "../ops/notice-code.ts";
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
-import { type HubConfig, noProfileHere, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
+import { type HubConfig, noProfileHere, noProfileHereCode, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
 import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, roomToMove, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
@@ -679,9 +679,9 @@ export class Accounts {
     if (workspaceCandidates.length === 0) {
       const moved = elsewhere(null);
       if (moved) return moved;
+      if (all.length === 0) throw new Said(code("station.refused.profile.noneForRuntime", { runtime: runtimeTitle(runtime) }));
+      throw new Said(noProfileHereCode(runtime, all));
     }
-    // Profiles there are, none of them for its workspace: said so, for people to allow one.
-    if (workspaceCandidates.length === 0 && all.length > 0) throw new Error(noProfileHere(stationLang(), runtime, all));
     const [pooled, keptProfiles] = this.poolFor(row, workspaceCandidates);
     if (row.speed === "ultrafast" && (pooled.length === 0 || (row.profilePinned && !pooled.some((p) => p.id === row.profile)))) {
       throw new Error(tr(stationLang(), "station.speed.ultrafast_unavailable"));
@@ -843,7 +843,6 @@ export class Accounts {
         }
       }
     }
-    if (candidates.length === 0) throw new Error(`session ${key}: no profile runs ${row.runtime}`);
     const next = this.pick(among, row.model, false, key, excludeCapped);
     const keptNow = this.keptPool(row, keptProfiles);
     if (next.id !== row.profile || keptNow !== (row.profiles ?? null)) {

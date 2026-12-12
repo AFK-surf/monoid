@@ -533,13 +533,14 @@ export const allowedIn = (profile: Profile, ws: string | null, home: string | nu
 };
 
 /// Why no profile of `runtime` among `all` (those of the station that run it) serves a workspace's chats, said for
-/// what to do: each one on (`enabled`) a copy another station lends (share/index.ts), which serves only the workspaces
-/// its host is in, so no admin here can allow it; else one withheld from the workspace, for an admin to allow.
+/// what to do: enable one if all are disabled; ask the host to share again if every enabled profile is a borrowed
+/// copy whose host does not serve this workspace; otherwise ask an admin to allow a profile here.
 export const noProfileHere = (lang: Lang, runtime: Runtime, all: Profile[]): string => render(noProfileHereCode(runtime, all), lang);
 
 /// `noProfileHere` as the code it says: the same choice of key and words, so `render` of it is that text.
 export function noProfileHereCode(runtime: Runtime, all: Profile[]): NoticeCode {
   const on = all.filter((p) => p.enabled !== false);
+  if (all.length > 0 && on.length === 0) return code("station.session.allProfilesDisabled", { runtime: runtimeLabel(runtime) });
   const lent = on.length > 0 && on.every((p) => (p.share as { borrowed?: unknown } | undefined)?.borrowed === true);
   return lent
     ? code("station.session.noProfileLent", { runtime: runtimeLabel(runtime), profiles: on.map((p) => p.name).join(", ") })

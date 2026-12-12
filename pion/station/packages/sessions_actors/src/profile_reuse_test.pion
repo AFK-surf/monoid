@@ -114,9 +114,9 @@ test "warm profile reuse keeps the agent during a busy turn" {
   assert_run(!s.has_rpc("node.open"), "busy agent does not reopen")
 }
 
-test "warm profile reuse leaves new input pending and records a failed start when selection fails" {
+fn check_warm_selection_failure(cause : base_codec::Json) -> Unit {
   let s = r2_new()
-  let reason = "profile no longer available"
+  let reason = sessions_core::text_of(cause, "message")
   let mut pending = false
   let mut settled_status = ""
   let mut settled_words = ""
@@ -129,7 +129,7 @@ test "warm profile reuse leaves new input pending and records a failed start whe
         ("runtime", sessions_core::jstr("claude")),
         ("profile", sessions_core::jstr("old-profile")),
       ])))
-      "node.profileId" => Some(Err(base_codec::json_obj([("message", sessions_core::jstr(reason))])))
+      "node.profileId" => Some(Err(cause))
       "node.pendingAndFormat" => Some(Ok(base_codec::json_obj([
         ("pending", base_codec::json_arr([base_codec::json_obj([
           ("handed", sessions_core::jstr("m1")),
@@ -150,6 +150,7 @@ test "warm profile reuse leaves new input pending and records a failed start whe
       }
       "node.words" if args.length() == 3 && opt_str_is(sessions_core::str_of(Some(args[0])), "coded") &&
       opt_str_is(sessions_core::str_of(Some(args[1])), "cannotStartWords") => {
+        assert_run(json_eq(args[2], cause), "cannotStartWords must receive the original profile selection error")
         let message = sessions_core::text_of(args[2], "message")
         Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("Cannot start: " + message))])))
       }
@@ -172,8 +173,26 @@ test "warm profile reuse leaves new input pending and records a failed start whe
   s.drive(respond)
   assert_run(!s.has_rpc("agent.prompt"), "selection failure must prevent prompting the old agent")
   assert_run(pending && !s.has_rpc("store.markDelivered"), "new input must remain pending")
+  assert_run(is_some(words_asked(s, "coded")), "failed selection must ask for coded startup words")
   assert_run(settled_status == "failed", "failed start must settle as failed")
   assert_run(settled_words.contains(reason), "failed settlement must include the selection reason")
   assert_run(notice_text(s).contains(reason), "chat must receive a notice with the selection reason")
   assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "warm profile reuse leaves new input pending and records a failed start when selection fails" {
+  check_warm_selection_failure(base_codec::json_obj([
+    ("message", sessions_core::jstr("profile no longer available")),
+  ]))
+}
+
+test "warm profile reuse preserves a Said selection error and its notice code through failed start" {
+  check_warm_selection_failure(base_codec::json_obj([
+    ("message", sessions_core::jstr("No Profile can run Claude Code")),
+    ("said", sessions_core::jbool(true)),
+    ("code", base_codec::json_obj([
+      ("key", sessions_core::jstr("station.session.noProfile")),
+      ("args", base_codec::json_obj([("runtime", sessions_core::jstr("Claude Code"))])),
+    ])),
+  ]))
 }
