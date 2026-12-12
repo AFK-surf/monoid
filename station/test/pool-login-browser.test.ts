@@ -170,6 +170,33 @@ test("only the pool browser sees its tabs and all tab requests are checked", asy
   }
 });
 
+test("pool tabs open in their own window and are brought forward before they are cast", async () => {
+  const views: BrowserFixture[] = [];
+  const { cdp, browser, primary, tabs } = await poolFixture(() => { const view = new BrowserFixture(); views.push(view); return view; });
+  try {
+    await browser.openTab("https://93.184.215.14/magic", () => true);
+    const created = cdp.sent.filter((call) => call.method === "Target.createTarget").map((call) => call.params);
+    assert.deepEqual(created, [
+      { url: "about:blank", browserContextId: "pool-context", newWindow: true, background: true },
+      { url: "about:blank", browserContextId: "pool-context", newWindow: true, background: true },
+    ]);
+    const second = browser.tabs().active;
+    assert.notEqual(second, primary);
+    for (const id of [second, primary]) {
+      const view = await browser.view(id, { width: 640, height: 480, scale: 1 });
+      view.close();
+      const methods = views.at(-1)!.sent.map((call) => call.method);
+      const activated = views.at(-1)!.sent.find((call) => call.method === "Target.activateTarget");
+      assert.deepEqual(activated?.params, { targetId: id });
+      assert.ok(methods.indexOf("Target.activateTarget") < methods.indexOf("Page.startScreencast"), methods.join());
+    }
+  } finally {
+    browser.close("cancelled");
+    browser.detach();
+    tabs.close();
+  }
+});
+
 test("pool pages and worker scripts keep existing policies and add the connection policy", async () => {
   const { cdp, browser, primary, tabs } = await poolFixture();
   try {
