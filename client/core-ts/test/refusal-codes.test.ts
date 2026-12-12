@@ -400,22 +400,25 @@ test("normal workspace lockRefused + lockWaiting preserves broken/needsPersonLoc
           : e;
     return replaced;
   };
+  const sampleHead = { seq: 0, hash: "aa".repeat(32), genesis: "aa".repeat(32) };
   for (const [reason, key] of [
     ["this station's workspace lock is broken; run `stillfail lock reset` on it", "station.refused.lock.broken"],
     ["this device goes by its person's own lock in this workspace, and it brought none", "station.refused.lock.needsPersonLock"],
     ["this device brought a lock at odds with the one its person has here", "station.refused.lock.atOdds"],
   ] as const) {
     setCurrent("zh");
-    const got = passThrough({ error: reason, errorCode: { key }, code: "lock_unconfirmed", lock: null }, reason);
+    const got = passThrough({ error: reason, errorCode: { key }, code: "lock_unconfirmed", lock: sampleHead }, reason);
     assert.equal(got.code, "lock_unconfirmed");
     assert.deepEqual(got.coded, { key });
     assert.equal(got.message, t("core-logic.mesh.lock_unconfirmed", { reason: tr("zh", key) }));
-    // Subsequent lockWaiting preserves the coded refusal in the active language.
+    assert.deepEqual(got.data, { head: sampleHead }, "fresh coded refusal preserves data.head for adoption probing");
+    // Subsequent lockWaiting preserves the coded refusal in the active language without replaying a stale head.
     setCurrent("en");
     const waited = hooks.lockWaiting?.(inner, ws, st);
     assert.ok(waited !== null && waited !== undefined);
     assert.deepEqual(waited.coded, { key });
     assert.equal(waited.message, t("core-logic.mesh.lock_unconfirmed", { reason: tr("en", key) }));
+    assert.equal(waited.data, undefined, "waiting cache does not replay stale head");
   }
   // Plain lock_unconfirmed without errorCode still shows the generic approval prompt.
   setCurrent("en");

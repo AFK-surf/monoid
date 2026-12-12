@@ -2148,12 +2148,12 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
       inner.runner.fork(Effect.andThen(Effect.sleep(BEHIND_MS * (tries + 1)), Effect.sync(() => inner.stations?.cameOnline(`${ws}/${station}`)))); // timer: a retry after a failure (a refusal), BEHIND_TRIES at most
       if (off) {
         touch(inner, ws);
-        if (hasCoded) return null;
+        if (hasCoded) return codedUnconfirmed(told!.coded!, told!.cause, said);
         return unconfirmed(inner, ws, said);
       }
     }
     if (!off) {
-      if (hasCoded) return null;
+      if (hasCoded) return codedUnconfirmed(told!.coded!, told!.cause, said);
       const err = new CoreError("lock_unconfirmed", t("core-misc.lock.behind"));
       if (said !== null) err.data = { head: said };
       return err;
@@ -2163,7 +2163,7 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
   if (hasCoded) p.refusedCoded.set(station, { coded: told!.coded!, cause: told!.cause });
   else p.refusedCoded.delete(station);
   touch(inner, ws);
-  if (hasCoded) return null;
+  if (hasCoded) return codedUnconfirmed(told!.coded!, told!.cause, said);
   return unconfirmed(inner, ws, said);
 }
 
@@ -2322,16 +2322,18 @@ function waiting(inner: Inner, ws: string, station: string): CoreError | null {
   }
   if (!keeps(inner, ws, station)) return otherLock(inner, ws, station);
   const saved = p.refusedCoded.get(station);
-  if (saved !== undefined) {
-    const said = codeWords(saved.coded);
-    if (said !== null) {
-      const err = new CoreError("lock_unconfirmed", t("core-logic.mesh.lock_unconfirmed", { reason: said }));
-      err.coded = saved.coded;
-      if (saved.cause !== undefined) err.cause = saved.cause;
-      return err;
-    }
-  }
+  if (saved !== undefined && codeWords(saved.coded) !== null) return codedUnconfirmed(saved.coded, saved.cause);
   return unconfirmed(inner, ws);
+}
+
+/// A coded `lock_unconfirmed` refusal (`broken`, `needsPersonLock`, `atOdds`): localized in the active language,
+/// carrying `coded`/`cause`, and preserving `data.head` when `said` is freshly observed from the refusal.
+function codedUnconfirmed(coded: NonNullable<CoreError["coded"]>, cause: string | undefined, said?: Head | null): CoreError {
+  const err = new CoreError("lock_unconfirmed", t("core-logic.mesh.lock_unconfirmed", { reason: codeWords(coded)! }));
+  err.coded = coded;
+  if (cause !== undefined) err.cause = cause;
+  if (said != null) err.data = { head: said };
+  return err;
 }
 
 /// A station of the workspace refused this device for its lock: which workspace, and where it is approved (another

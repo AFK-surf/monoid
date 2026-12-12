@@ -135,7 +135,13 @@ fn ClientCore::station_get_k(
               }
             }
           }
-          effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
+          effect::Exit::Failed(e) => {
+            let msg = match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+              Some(ce) => ce.message
+              None => effect_error_text(e)
+            }
+            k(StationGot::NotAnswered(msg))
+          }
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
         }
       } else {

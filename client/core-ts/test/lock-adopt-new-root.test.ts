@@ -45,7 +45,7 @@ function headOf(chain: readonly Entry[]): Head {
 
 type FakeStationMode =
   | { kind: "admit"; chain: Entry[]; pion?: boolean; logs?: { genesis: string; entries: Entry[] }[]; bodies?: unknown[] }
-  | { kind: "refuse"; head: Head | null; left?: { approvers: string[]; apps: boolean; first: boolean; v: number } }
+  | { kind: "refuse"; head: Head | null; left?: { approvers: string[]; apps: boolean; first: boolean; v: number }; coded?: CoreError["coded"] }
   | { kind: "empty"; pion?: boolean }
   | { kind: "offline" };
 
@@ -104,7 +104,8 @@ function installStationInterceptor(
         const mode = stations.get(id)!;
         if (mode.kind === "offline") return Effect.fail(new CoreError("network", "station unreachable"));
         if (mode.kind === "refuse") {
-          const err = hooks.lockRefused?.(inner, ws, id, mode.head, mode.left ? { left: mode.left } : undefined)
+          const told = { ...(mode.left ? { left: mode.left } : {}), ...(mode.coded ? { coded: mode.coded } : {}) };
+          const err = hooks.lockRefused?.(inner, ws, id, mode.head, Object.keys(told).length > 0 ? told : undefined)
             ?? new CoreError("lock_unconfirmed", "refused");
           return Effect.fail(err);
         }
@@ -813,6 +814,13 @@ test("security: any station holding oldGenesis blocks both adoptNewRoot and comm
     assert.match(blocked.error?.message ?? "", /studio 2/, "error names the station still holding old root");
     assert.match(blocked.error?.message ?? "", /stillfail lock reset/, "error tells user how to recover");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
+
+    // Case A2: S2 refuses with a valid old head AND a coded refusal (needsPersonLock / atOdds) -> still blocks with lock_old_root_alive.
+    for (const key of ["station.refused.lock.needsPersonLock", "station.refused.lock.atOdds"] as const) {
+      c.stationsB.set(S2, { kind: "refuse", head: headOf(c.oldChain), coded: { key } });
+      const codedBlocked = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+      assert.equal(codedBlocked.error?.code, "lock_old_root_alive", `coded ${key} on old-root station must still block adoption`);
+    }
 
     // Case B: S1 & S2 start on newGenesis, PAKE code shown, THEN S2 reverts to oldGenesis before pairCode commits!
     c.stationsB.set(S2, { kind: "refuse", head: headOf(c.newChain) });
