@@ -3062,7 +3062,11 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
     assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message: cat }), ["ui_fault", cat], `ui fault category ${cat}`);
     n.reports++;
   }
-  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt"]) {
+  // (a fault's words as the app or invar says them, a category with more after it, a category's case or spaces changed,
+  // a line break: none a category, whatever the app sorted them as)
+  const unsorted = ["parked-source-raw-read: chatHistory", "first_page_node (stillfail/src/sfapp/app.mbt): the first page reads chatHistory {}", "NativeView::grab_shown: view 4242 grabs a frame already: one at a time, its `grabbed` taken first", "shared: a1b2c3 made while another of it lives", "native: one native view given to two nodes of the tree's: a view is shown in one place", "effect in watch /Users/lin/secret.txt", "Shared key conflict", " stream reused", "binding left without frame\n", "UI fault "];
+  assert.ok(unsorted.every((m) => !faultsTs.UI_FAULT_CATEGORIES.includes(m)), "no unsorted words are a category");
+  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt", ...unsorted]) {
     assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message }), ["ui_fault", faultsTs.UI_FAULT_CATEGORIES.includes(message) ? message : faultsTs.UI_FAULT_OTHER], `ui fault ${message}`);
     n.reports++;
   }
