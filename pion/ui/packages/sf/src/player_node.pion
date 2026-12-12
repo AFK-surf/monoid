@@ -216,8 +216,9 @@ fn PlayerNode::plays(self : PlayerNode) -> Bool {
 ///|
 /// Unified lock predicate: while any of these holds, player chrome stays visible, a tap or click hiding it not.
 /// Deliberately excludes `self.p.scrubbing() is Some(_)` so stage `AlongTime` scrubbing never raises the bottom bar,
-/// and `Ended` so reaching the end leaves the controls as the last tap left them (raised by themselves they would
-/// cover the last frame).
+/// `Ended` so reaching the end leaves the controls as the last tap left them (raised by themselves they would
+/// cover the last frame), and opening or waiting for more: what it waits on is said apart from the bars
+/// (player_wait_pill_node), so a tap hides and shows them then too and its first frame or a stall changes nothing.
 fn PlayerNode::chrome_locked(self : PlayerNode) -> Bool {
   if self.embedded {
     return true
@@ -226,10 +227,7 @@ fn PlayerNode::chrome_locked(self : PlayerNode) -> Bool {
   if self.audio(s) || ui::screen_reader_on() {
     return true
   }
-  let ph = self.phase(s)
-  if ph == .Opening ||
-  (ph == .Buffering && self.waited.get() && self.drag.get() != AlongTime && self.p.scrubbing() is Option::None) ||
-  ph == .Failed {
+  if self.phase(s) == .Failed {
     return true
   }
   self.near_top.get() ||
@@ -838,8 +836,9 @@ fn PlayerNode::waits(self : PlayerNode) -> Bool {
 
 ///|
 /// What it waits on as a line of its own in `parent`: a spinner, then 正在打开 or 正在缓冲 and how fast its bytes come,
-/// at `size` in `ink`, in a room as wide as the widest it says (said anew each second, the line keeps its width). Its
-/// bar's, beside its tools (a phone's bar, the bar across the top); in the middle where it has none. The line's node.
+/// at `size` in `ink`, in a room as wide as the widest it says (said anew each second, the line keeps its width). A
+/// film's in a pill under its bar, said there with the bar hidden too (player_wait_pill_node); a song's beside the
+/// tools of a desktop's bar, which stays; in the middle where it has no bar. The line's node.
 
 fn player_wait_node(parent : view::View, pn : PlayerNode, size : ui::TextSize, ink : () -> Int64, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(line) {
@@ -870,6 +869,33 @@ fn player_wait_node(parent : view::View, pn : PlayerNode, size : ui::TextSize, i
     }), loc="src/controls/player_node.pion@ui")
     |> ignore
   }, loc="src/controls/player_node.pion@ui")
+}
+
+///|
+/// `w` made the row of what it waits on in a glass pill of its own, centered across it `S1` under where it is put
+/// (player_wait_node; player_wait_pill_h how tall): under a phone's bar row and under a desktop's bar alike, there
+/// whether the bars are shown or hidden, taking no press. `active`: its glass drawn.
+
+fn player_wait_pill_node(w : view::View, pn : PlayerNode, ink : () -> MediaInk, active : () -> Bool) -> Unit {
+  w
+  .row(.Is(true), loc="src/controls/player_node.pion@ui")
+  .lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui")
+  .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
+  .padding(.Is((0.0, ui::Space::S1.px(), 0.0, 0.0)), loc="src/controls/player_node.pion@ui")
+  .presses(.Is(false))
+  |> ignore
+  w.box(fn(inner) {
+    inner
+    .row(.Is(true), loc="src/controls/player_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
+    .padding(.Is((10.0, player_pill_pad_y, 10.0, player_pill_pad_y)), loc="src/controls/player_node.pion@ui")
+    .radius(.Is(1.0e6), loc="src/controls/player_node.pion@ui")
+    |> ignore
+    glass::liquid_capsule_decorate(inner, glass=fn(spot) { player_surface_glass(ink, spot) }, active=active, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=true)
+    |> ignore
+    player_wait_node(inner, pn, .Meta, fn() { ink().muted }, loc="src/controls/player_node.pion@ui") |> ignore
+  }, loc="src/controls/player_node.pion@ui")
+  |> ignore
 }
 
 ///|
@@ -1822,7 +1848,9 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
           _ => ""
         }
       })
-      along_time_hud_node(mid, pn, ink, fn() { viewer_bar_h_now() + ui::Space::S2.px() }, loc="src/controls/player_node.pion@ui")
+      along_time_hud_node(mid, pn, ink, fn() {
+        viewer_bar_h_now() + ui::Space::S2.px() + (if picture() && pn.waits() { player_wait_pill_h(mid) } else { 0.0 })
+      }, loc="src/controls/player_node.pion@ui")
       cue_node(mid, pn, fn(v) { if away() { 0.0 } else { pn.shown.shown(v) } }, fn() {
         if embedded {
           desk_cue_apart
@@ -1860,8 +1888,8 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
       viewer_bar_watch_back(b, fn(v) { pn.watch_focus(v) })
       viewer_bar_backdrop_lend(b, fn() { if picture() { .DarkScrim } else { .NoBackdrop } })
       viewer_bar_node(b, back_label, fn() { title }, facts, fn() { file.title }, fn() { away() || !pn.wanted() }, fn(_) { 1.0 }, fn() { viewer_room_of(b).0 }, fn() { stage().0 }, bar_ink, fn(row, corner) {
-        // what it waits on, once it has waited, beside its tools (player_wait_node)
-        row.show(along_row=true, fn() { pn.waits() }, fn(r) {
+        // what a song waits on, once it has waited, beside its tools (player_wait_node; a film's under the bar)
+        row.show(along_row=true, fn() { !picture() && pn.waits() }, fn(r) {
           r.row(.Is(true), loc="src/controls/player_node.pion@ui").padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), 0.0)), loc="src/controls/player_node.pion@ui") |> ignore
           player_wait_node(r, pn, .Meta, fn() { bar_ink().muted }, loc="src/controls/player_node.pion@ui") |> ignore
         }, loc="src/controls/player_node.pion@ui")
@@ -1901,6 +1929,18 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
         }
       }, fn() { pn.leave(on_back) }, tips, loc="src/controls/player_node.pion@ui")
       |> ignore
+      // Draw the wait capsule above the bar's gradient, centered in the space beside the playlist.
+      b.show(at_once=true, fn() { picture() && pn.waits() }, fn(w) {
+        w
+        .over(.Is(true), loc="src/controls/player_node.pion@ui")
+        .width(.By(fn() { Some(bar_w()) }), loc="src/controls/player_node.pion@ui")
+        .padding(.By(fn() { (0.0, viewer_bar_under_of(w), 0.0, 0.0) }), loc="src/controls/player_node.pion@ui")
+        .presses(.Is(false))
+        .alpha(.By(fn() { if away() { 0.0 } else { 1.0 } }), loc="src/controls/player_node.pion@ui")
+        .hides(.By(away), loc="src/controls/player_node.pion@ui")
+        |> ignore
+        w.box(fn(r) { player_wait_pill_node(r, pn, ink, fn() { !away() }) }, loc="src/controls/player_node.pion@ui") |> ignore
+      }, loc="src/controls/player_node.pion@ui")
     }, loc="src/controls/player_node.pion@ui")
     // 选集, docked at the right under the bar
     n.show(at_once=true, fn() { panel() > 0.0 }, fn(d) {
@@ -2382,12 +2422,14 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
         _ => ""
       }
     }
-    let top_bar_h = fn() { phone_top_bar_h(pn.pl.which() != "", pn.waits()) + ui::Space::S3.px() }
+    let top_bar_h = fn() { phone_top_bar_h(n, title != "", pn.pl.which() != "") + ui::Space::S3.px() }
     // what lies over the picture (embedded, in the room over the controls)
     n.box(fn(mid) {
       mid.over(.Is(true), loc="src/controls/player_node.pion@ui").height(.By(room_h), loc="src/controls/player_node.pion@ui") |> ignore
       middle_node(mid, pn, file.name, pill)
-      along_time_hud_node(mid, pn, ink, top_bar_h, loc="src/controls/player_node.pion@ui")
+      along_time_hud_node(mid, pn, ink, fn() {
+        top_bar_h() + (if pn.waits() { player_wait_pill_h(n) } else { 0.0 })
+      }, loc="src/controls/player_node.pion@ui")
       cue_node(mid, pn, shown, fn() { if embedded { desk_cue_apart } else { phone_cue_over() } }, fn() {
         0.0
       }, loc="src/controls/player_node.pion@ui")
@@ -2401,10 +2443,11 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
     // button/pill (选集 when playlist + 下载), and a centered waiting sub-line directly below so toggling
     // buffering never shifts the title or buttons. Beside the system's bars (iPhone Duo): theirs; embedded: page's own.
     n.show(at_once=true, fn() { !native_on() && !embedded }, fn(top) {
+      // (closed or taken down, all of it away; hidden by a tap, its row alone: what it waits on stays under it)
       top
       .over(.Is(true), loc="src/controls/player_node.pion@ui")
-      .alpha(.By(fn() { shown(top) }), loc="src/controls/player_node.pion@ui")
-      .hides(.By(fn() { away() || pn.faded.get() }), loc="src/controls/player_node.pion@ui")
+      .alpha(.By(fn() { if away() { 0.0 } else { 1.0 } }), loc="src/controls/player_node.pion@ui")
+      .hides(.By(away), loc="src/controls/player_node.pion@ui")
       |> ignore
       top.box(fn(r) { r.height(.By(fn() { Some(viewer_room_of(r).0) }), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       top.box(fn(place) {
@@ -2420,6 +2463,8 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
           .min_height(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
           .gap(.Is(ui::Space::S2.px()), loc="src/controls/player_node.pion@ui")
           .lines_up(.Is(Some(view::Along::Start)), loc="src/controls/player_node.pion@ui")
+          .alpha(.By(fn() { shown(top) }), loc="src/controls/player_node.pion@ui")
+          .hides(.By(fn() { pn.faded.get() }), loc="src/controls/player_node.pion@ui")
           |> ignore
           let glass_pill = fn(pill : view::View) {
             pill
@@ -2503,7 +2548,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                 .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
                 .lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui")
                 .min_height(.Is(Some(phone_top_pill_h)), loc="src/controls/player_node.pion@ui")
-                .padding(.Is((16.0, 4.0, 16.0, 4.0)), loc="src/controls/player_node.pion@ui")
+                .padding(.Is((16.0, player_pill_pad_y, 16.0, player_pill_pad_y)), loc="src/controls/player_node.pion@ui")
                 .radius(.Is(phone_top_pill_h / 2.0), loc="src/controls/player_node.pion@ui")
                 .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
                 .max_width(.Is(Some(1.0e9)), within=true, loc="src/controls/player_node.pion@ui")
@@ -2560,26 +2605,9 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
         }, loc="src/controls/player_node.pion@ui")
         |> ignore
         // what it waits on, once it has waited: centered below the bar row so toggling buffering never shifts the title or buttons
+        // (shown whether the row is or not: player_wait_pill_node)
         place.show(at_once=true, fn() { pn.waits() }, fn(w) {
-          w
-          .row(.Is(true), loc="src/controls/player_node.pion@ui")
-          .lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui")
-          .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
-          .padding(.Is((0.0, ui::Space::S1.px(), 0.0, 0.0)), loc="src/controls/player_node.pion@ui")
-          .presses(.Is(false))
-          |> ignore
-          w.box(fn(inner) {
-            inner
-            .row(.Is(true), loc="src/controls/player_node.pion@ui")
-            .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
-            .padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="src/controls/player_node.pion@ui")
-            .radius(.Is(1.0e6), loc="src/controls/player_node.pion@ui")
-            |> ignore
-            glass::liquid_capsule_decorate(inner, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(top) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=true)
-            |> ignore
-            player_wait_node(inner, pn, .Meta, fn() { ink().muted }, loc="src/controls/player_node.pion@ui") |> ignore
-          }, loc="src/controls/player_node.pion@ui")
-          |> ignore
+          player_wait_pill_node(w, pn, ink, fn() { !away() })
         }, loc="src/controls/player_node.pion@ui")
       }, loc="src/controls/player_node.pion@ui")
       |> ignore
@@ -2770,7 +2798,8 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
 
 ///|
 /// Lightweight `AlongTime` scrub HUD over `parent` (both narrow and wide touch): top-centered pill avoiding
-/// `viewer_room_of(top).0` safe area, Duo top bar, and visible top chrome when controls are on (showing time,
+/// `viewer_room_of(top).0` safe area, Duo top bar, and the top chrome `top_bar_h` (with what it waits on under it,
+/// player_wait_pill_h) when controls are on or it waits, the bars hidden or not (showing time,
 /// frame count in gear 2 with real frame table, and gear sub-label), plus a 3 pt bottom progress line when the
 /// bottom bar is hidden.
 
@@ -2782,7 +2811,8 @@ fn along_time_hud_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
       top
       .padding(.By(fn() {
         let base_top = viewer_room_of(top).0
-        let clear_top = if pn.on() && !native_on() && !pn.embedded {
+        // (clear of the bar while it shows, and of what it waits on said under it, shown with the bar hidden too)
+        let clear_top = if (pn.on() || pn.waits()) && !native_on() && !pn.embedded {
           base_top + top_bar_h() + ui::Space::S2.px()
         } else {
           base_top + ui::Space::S4.px()

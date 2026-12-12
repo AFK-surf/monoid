@@ -2343,6 +2343,19 @@ test("Sub-suite 13: a chat's opened chats (openedState, rowStateLine, presentRow
   const seen = new Set();
   for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
     setCurrent(lang);
+    for (const text of [
+      "##   \r\nDetails",
+      "- \nDetails",
+      "\uFEFF\u3000\r\n\u00A0## Choose\r\nDetails",
+      "**[Run `**test**`](https://example.com) now?**\nDetails",
+      "Open [](https://example.com)",
+    ]) {
+      const row = { card: { seq: 1, card: { type: "text" }, message: { seq: 1, text } } };
+      const ts = presentTs.openedState(structuredClone(row));
+      assert.equal(ts.lead, "decision");
+      assertExact(ts, await rpc.call("opened.state", { row, lang }), `openedState ${lang} card ${JSON.stringify(text)}`);
+      n++;
+    }
     for (let i = 0; i < per; i++) {
       const row = oRow(rng);
       const ts = presentTs.openedState(structuredClone(row));

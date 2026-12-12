@@ -89,7 +89,7 @@ pub fn ClientCore::answers_device(self : ClientCore) -> Bool {
 // ── `workspaceMarks` ──
 
 /// Every account's workspaces' marks (`marks`): each workspace's as its owner's core makes it, in the accounts' order.
-fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
+fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json, summary : Bool = false) -> base_codec::Json {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return own
@@ -100,7 +100,7 @@ fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json) -> base_c
     let v = if physical_equal(c, self) {
       own
     } else {
-      match c.own_workspace_marks() {
+      match c.own_workspace_marks(summary=summary) {
         Ok(x) => x
         Err(_) => continue
       }
@@ -425,6 +425,14 @@ fn ClientCore::holds_call_id(self : ClientCore, name : String, params : base_cod
     }
     return Some(self.pair_asks_device(device))
   }
+  // (an approval kept here that did not finish: the account's core that keeps it, `cc_lock_pair_pending.pion`)
+  if name == "lockPrompt.approvePending" || name == "lockPrompt.dismissPending" {
+    let pid = match base_codec::json_get(params, "id") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return Some(false)
+    }
+    return Some((name == "lockPrompt.approvePending" && self.pair.approving.contains(pid)) || self.pair_pending_has(pid))
+  }
   let kind = if name == "download.retry" || name == "download.take" || name == "download.read" || name == "download.done" ||
   name == "download.cancel" {
     "download"
@@ -604,6 +612,9 @@ fn ClientCore::pair_hand_over(self : ClientCore, s : PairServe, other : ClientCo
     away: false,
     beat: 0,
     handed: None,
+    hello: base_codec::json_null(),
+    v2: None,
+    nonces: [],
   }
   // (its hello's deadline here sees it over, and its end here closes nothing: `pair_serve_over` of phase 3)
   s.phase = 3

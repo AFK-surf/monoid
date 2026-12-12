@@ -18,7 +18,7 @@ let MCP_HTTP_CLOSE_MS : Int = 2000
 let MCP_MAX_FRAME : Int = 12582912
 let MCP_MAX_STDERR : Int = 4096
 let MCP_PROTOCOL_VERSION : String = "2025-06-18"
-let MCP_LIST_PAGES : Int = 16
+let MCP_LIST_PAGES : Int = 64
 // How long the stdio thread waits on the child's output before it looks at what it is asked.
 let STDIO_TURN_MS : Int = 25
 
@@ -124,8 +124,8 @@ pub enum StdioAsk {
 // What a server's own thread tells its manager (its tools as a JSON array of `UpstreamTool`s), and what the station
 // asks of the manager: config.json read again, a server (or "": every one) connected anew, the manager stopped.
 pub enum McpTold {
-  Ready(String, Int, String)
-  Tools(String, Int, String)
+  Ready(String, Int, String, Bool)
+  Tools(String, Int, String, Bool)
   Exited(String, Int, String)
   // A server's tools changed (`notifications/tools/list_changed` of an HTTP server's): listed again.
   Changed(String, Int)
@@ -224,17 +224,32 @@ fn Stdio::heard(self : Stdio, w : World, line : String, told : Channel[McpTold],
       // (a page of tools/list: the next asked, or all of them told)
       self.listing_id = 0
       let (page, cursor) = parse_tools_result(result.unwrap_or(base_codec::json_obj([])))
-      let mut full = false
-      for t in page { if self.listing.length() >= station_tools::MOST_TOOLS_PER_SERVER { full = true; break }; self.listing.push(t) }
-      match cursor {
-        Some(c) if !full && self.pages < MCP_LIST_PAGES => { if !self.list_page(w, Some(c), now) { return Some(self.write_failed(w, stop)) }; return None }
-        _ => ()
+      let mut truncated = false
+      for t in page {
+        if self.listing.length() >= station_tools::MOST_TOOLS_PER_SERVER {
+          truncated = true
+          break
+        }
+        self.listing.push(t)
+      }
+      if !truncated {
+        match cursor {
+          Some(c) => {
+            if self.listing.length() >= station_tools::MOST_TOOLS_PER_SERVER || self.pages >= MCP_LIST_PAGES {
+              truncated = true
+            } else {
+              if !self.list_page(w, Some(c), now) { return Some(self.write_failed(w, stop)) }
+              return None
+            }
+          }
+          None => ()
+        }
       }
       let tools : Array[McpTool] = []
       for t in self.listing { tools.push(t) }
       self.listing.clear()
       self.deadline = 0L
-      let _ = if self.ready { told.send(McpTold::Tools(self.name, self.gen, tools_json(tools))) } else { told.send(McpTold::Ready(self.name, self.gen, tools_json(tools))) }
+      let _ = if self.ready { told.send(McpTold::Tools(self.name, self.gen, tools_json(tools), truncated)) } else { told.send(McpTold::Ready(self.name, self.gen, tools_json(tools), truncated)) }
       self.ready = true
       None
     }
@@ -747,24 +762,33 @@ pub fn HttpMcp::notify(self : HttpMcp, w : World, method : String, stop : host_r
   let _ = self.send(w, "POST", notify_line(method, base_codec::json_obj([])), MCP_HANDSHAKE_MS, stop)
 }
 
-// `connect`: initialize, initialized, and its tools (`listTools`, 16 pages and MOST_TOOLS_PER_SERVER at most).
-pub fn HttpMcp::connect(self : HttpMcp, w : World, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[Array[McpTool], String] {
+// `connect`: initialize, initialized, and its tools (`listTools`, 64 pages and MOST_TOOLS_PER_SERVER at most).
+pub fn HttpMcp::connect(self : HttpMcp, w : World, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[(Array[McpTool], Bool), String] {
   let _ = self.request(w, "initialize", initialize_params(), MCP_HANDSHAKE_MS, stop, changed)?
   self.notify(w, "notifications/initialized", stop)
   self.list_tools(w, stop, changed)
 }
 
-pub fn HttpMcp::list_tools(self : HttpMcp, w : World, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[Array[McpTool], String] {
+pub fn HttpMcp::list_tools(self : HttpMcp, w : World, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[(Array[McpTool], Bool), String] {
   let all : Array[McpTool] = []
   let mut cursor : Option[String] = None
   for _ in 0..<MCP_LIST_PAGES {
     let params = match cursor { Some(c) => base_codec::json_obj([("cursor", base_codec::json_str(c))]); None => base_codec::json_obj([]) }
     let result = self.request(w, "tools/list", params, MCP_HANDSHAKE_MS, stop, changed)?
     let (page, next) = parse_tools_result(result.unwrap_or(base_codec::json_obj([])))
-    for t in page { if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok(all) }; all.push(t) }
-    match next { Some(c) => cursor = Some(c); None => break }
+    for t in page {
+      if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok((all, true)) }
+      all.push(t)
+    }
+    match next {
+      Some(c) => {
+        if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok((all, true)) }
+        cursor = Some(c)
+      }
+      None => return Ok((all, false))
+    }
   }
-  Ok(all)
+  Ok((all, true))
 }
 
 pub fn HttpMcp::call(self : HttpMcp, w : World, tool : String, args : base_codec::Json, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[base_codec::Json, String] {

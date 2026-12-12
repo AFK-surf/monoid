@@ -104,7 +104,10 @@ export const MovesLive = Layer.effectDiscard(
       changed: () => changed(),
       overviewChanged: () => events.overviewSoon("move"),
       config: agents.config,
-      keptSends: (threads) => admin.keptSends(threads),
+      keptSends: (threads) => {
+        if (!agents.taken() || !hub.keptSendsRead()) throw new Error("station starting: kept sends not read yet");
+        return admin.keptSends(threads);
+      },
       keepSends: (sends, ws) => admin.keepSends(sends, ws),
       vault: {
         owners: (ws) => [...new Set([

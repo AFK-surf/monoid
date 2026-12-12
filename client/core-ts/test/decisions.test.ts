@@ -108,6 +108,15 @@ test("options_show_the_recommended_one_last", () => {
 test("a_cards_line_is_its_whole_first_line", () => {
   assert.equal(d.line("**「共」改成按今天累计吗？**\n细节"), "待处理 · 「共」改成按今天累计吗？");
   assert.equal(d.line("\n\n## 选哪个"), "待处理 · 选哪个");
+  const text = "\r\n## [**预览版**](https://example.com/o/a/b/c) 可以合并吗？\r\n细节";
+  assert.equal(d.line(text), "待处理 · 预览版 可以合并吗？");
+  assert.equal(d.question(text), "预览版 可以合并吗？");
+  assert.equal(d.question("保留 `a__b`"), "保留 a__b");
+  for (const marker of ["##   ", "- ", "1. ", "---"]) {
+    assert.equal(d.line(`${marker}\r\n细节`), "待处理");
+    assert.equal(d.question(`${marker}\r\n细节`), "待处理");
+  }
+  assert.equal(d.question("\uFEFF\u3000\r\n\u00A0## **[运行 `**test**`](https://example.com) 吗？**\r\n细节"), "运行 **test** 吗？");
   const long = "字".repeat(50);
   assert.equal(d.line(long), `待处理 · ${long}`);
   assert.equal(d.line(""), "待处理");
@@ -121,6 +130,7 @@ test("pending_card_labels_are_localized_and_leave_the_question_separate", () => 
     assert.equal(row.decision.text, "Needs attention · Which domain?");
     assert.deepEqual(rowStateLine(row), ["Needs attention · Which domain?", null, "Which domain?", { kind: "decision", text: "Needs attention", rest: " · Which domain?" }]);
     assert.equal(d.line(""), "Needs attention");
+    assert.equal(d.line("Open [](https://example.com)"), "Needs attention · Open [link]");
   } finally {
     setCurrent("zh");
   }

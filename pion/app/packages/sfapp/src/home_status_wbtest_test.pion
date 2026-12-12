@@ -38,6 +38,10 @@ test "the system status bar remains part of Home's top bar with floating liquid 
   if fills.length() != 1 || fills[0][5] != 0.0 || title_band_alpha(fills[0], 24.0) < 0.9 {
     panic("expected opaque page ground behind the system status bar")
   }
+  // Home keeps the default linear fade over the 20pt below the status bar.
+  for sample in [(24.0, 1.0), (29.0, 0.75), (34.0, 0.5), (39.0, 0.25), (44.0, 0.0)] {
+    if (title_band_alpha(fills[0], sample.0) - sample.1).abs() > 0.001 { panic("expected a linear Home title fade") }
+  }
   if !t.words_over_now().is_empty() { panic("chat list title overlaps scrolling text") }
   if !(pills.length() >= 3 && bands.is_empty()) { panic("assertion failed at home_status_wbtest.mbt:28: pills \{repr_array(collections::arr_map(pills, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string(), (x.5).to_string()]) }))}, bands \{repr_array(collections::arr_map(bands, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
 }

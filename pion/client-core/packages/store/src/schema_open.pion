@@ -29,6 +29,14 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  if names.contains("entry_things") {
+    db.verified_tables.set(ENTRY_THINGS_SEEN, true)
+  } else if table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
+    match db.exec(ENTRY_THINGS) {
+      sql::SqlResult::Ok(_) => db.verified_tables.set(ENTRY_THINGS_SEEN, true)
+      _ => ()
+    }
+  }
   let entry_person_ok = match station_triggers.get("entry_person") {
     Some(s) => sql_entry_person_current(s)
     None => false
@@ -96,7 +104,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
-  if missing(["session_active_list", "chat_session_order", "log_use_evicted", "station_kind_address"]) {
+  if missing(["session_active_list", "chat_session_order", "log_use_evicted", "station_kind_address", "station_memory_kind_address"]) {
     match db.exec(sql_budget_small_indexes()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
@@ -110,13 +118,16 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   match ensure_station_parts(db, names, station_triggers) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+    _ => db.verified_tables.set("station_part", true)
   }
   ensure_kept_rows(db, station_triggers)
   // (what finds each chat, beside it: made in steps after the first views, `chat_find.pion`)
   ensure_chat_find(db, station_triggers)
   // (this core's own kept accounts: a full disk still serves every page but an account's, which waits)
-  let _ = ensure_pc_accounts(db, names, station_triggers.get("kept pc_accounts"))
+  match ensure_pc_accounts(db, names, station_triggers.get("kept pc_accounts")) {
+    sql::SqlResult::Ok(_) => db.verified_tables.set("pc_dirty", true)
+    _ => ()
+  }
   match ensure_log_bytes(db, tables_present=Some(!missing(["log_bytes", "log_bytes_done"]))) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
@@ -135,7 +146,8 @@ fn sql_budget_small_indexes() -> String {
   "CREATE INDEX IF NOT EXISTS session_active_list ON session(station, coalesce(last_active, 0) DESC, ord) WHERE listed = 1;" +
   "CREATE INDEX IF NOT EXISTS chat_session_order ON chat(station, session, archived, ord, id);" +
   "CREATE INDEX IF NOT EXISTS log_use_evicted ON log_use(kind, station, id) WHERE evicted = 1;" +
-  "CREATE INDEX IF NOT EXISTS station_kind_address ON station(kind, address);"
+  "CREATE INDEX IF NOT EXISTS station_kind_address ON station(kind, address);" +
+  "CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz';"
 }
 
 fn sql_budget_said_indexes() -> String {

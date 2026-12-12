@@ -6,6 +6,7 @@ import "settings"
 import "sf"
 import "signals"
 import "utf16"
+import "words"
 
 // The chats as a board (看板), a way of showing Home's chats beside the list (列表): the workspace's chats in columns
 // by where each stands (待派发, 等你处理, 进行中, 待收口, 监控中), by the station it runs on, by who is in it, or by project. What a
@@ -513,7 +514,7 @@ pub fn board_writing_kept(src : Source, ws : String) -> Bool {
   guard collections::ordered_map_get_mapkey(board_writing_here, ws) is Some(id) else { return false }
   signals::untracked(fn() {
     let w = writing(src, board_file_key(ws, id))
-    utf16::trim(w.field.composed_said(), chars=" \n\r\t") != "" || !w.files.get().is_empty()
+    words::js_space_trim(w.field.composed_said()) != "" || !w.files.get().is_empty()
   })
 }
 
@@ -529,7 +530,7 @@ pub fn board_draft_add(src : Source, ws : String, title : String, station : Stri
   let id = match id { Some(v) => v, None => "" }
   let files = match files { Some(v) => v, None => [] }
 
-  let words = utf16::trim(title, chars=" \n\r\t")
+  let words = words::js_space_trim(title)
   guard (words != "" || !files.is_empty()) && station != "" else { return Option::None }
   let id = if id == "" { board_next_id() } else { id }
   // (newest first, as the board's chats are: where it was written, at 待派发's top)
@@ -540,17 +541,29 @@ pub fn board_draft_add(src : Source, ws : String, title : String, station : Stri
 }
 
 ///|
+pub fn board_draft_display_title(title : String, encoding : Int) -> String {
+  if encoding >= 1 { words::parse_mentions(title, origin=cloud_origin()).text } else { title }
+}
+
+///|
 /// Draft `id` changed in place (its panel's): its words and the station it goes to (`station`, named `station_name`),
 /// keeping its key, order and files. Words left empty keep the words it had where it carries no file.
 pub fn board_draft_set(src : Source, ws : String, id : String, title : String, station : String, station_name : String) -> Unit {
-  let words = utf16::trim(title, chars=" \n\r\t")
+  let words = words::js_space_trim(title)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
   guard collections::arr_iter(was).find_first(fn(d) { d.id == id }) is Some(d) else { return }
   let title = if words == "" && d.files.is_empty() { d.title } else { words }
   let station_name = if station == "" { d.station_name } else { station_name }
   let station = if station == "" { d.station } else { station }
   guard d.title != title || d.station != station || d.station_name != station_name else { return }
-  let updated = BoardDraft::{ ..d, title, station, station_name }
+  // Preserve legacy expansion across station changes and edits around an unresolved @[title].
+  let changed = words::js_space_trim(d.title) != title
+  let encoding = if d.encoding >= 1 || (changed && (!title.contains("@[") || !words::parse_mentions(title, origin=cloud_origin()).mentions.is_empty())) {
+    1
+  } else {
+    d.encoding
+  }
+  let updated = BoardDraft::{ ..d, title, station, station_name, encoding }
   board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } }), changed=[updated])
 }
 
@@ -604,7 +617,7 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
   }
   let key = board_key_of(d)
   let name = d.station + "/" + key
-  board_titles_here.set(name, d.title)
+  board_titles_here.set(name, board_draft_display_title(d.title, d.encoding))
   board_started.set(collections::arr_concat(board_started.untracked(), [BoardStarted::{ ws: ws, draft: d, key: key }]))
   let w = if d.files.is_empty() { None } else { Some(writing(src, board_file_key(ws, d.id))) }
   let failed = fn(why : String) {
@@ -806,7 +819,7 @@ pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
       if listed {
         board_seen_here.set(name, true)
       } else {
-        coming.push(board_coming(s))
+        coming.push(board_coming(s, collections::ordered_map_get_mapkey(board_titles_here, name).unwrap_or("")))
       }
     }
   }
@@ -815,9 +828,9 @@ pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
 
 ///|
 /// The card of draft started `s` while the core lists no chat of it: at work on its station, its words its title.
-fn board_coming(s : BoardStarted) -> ChatItem {
+fn board_coming(s : BoardStarted, title : String) -> ChatItem {
   let starting = sf::t("web-main.board.starting")
-  chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(s.key)), ("session", codec::Json::String(s.key)), ("clientKey", codec::Json::String(s.key)), ("station", codec::Json::String(s.draft.station)), ("stationName", codec::Json::String(s.draft.station_name)), ("title", codec::Json::String(s.draft.title)), ("state", codec::Json::String("run")), ("stage", codec::Json::String("run")), ("pending", codec::Json::True), ("stateLead", codec::Json::String("wait")), ("stateText", codec::Json::String(starting)), ("stateRest", codec::Json::String(starting))])))
+  chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(s.key)), ("session", codec::Json::String(s.key)), ("clientKey", codec::Json::String(s.key)), ("station", codec::Json::String(s.draft.station)), ("stationName", codec::Json::String(s.draft.station_name)), ("title", codec::Json::String(title)), ("state", codec::Json::String("run")), ("stage", codec::Json::String("run")), ("pending", codec::Json::True), ("stateLead", codec::Json::String("wait")), ("stateText", codec::Json::String(starting)), ("stateRest", codec::Json::String(starting))])))
 }
 
 ///|

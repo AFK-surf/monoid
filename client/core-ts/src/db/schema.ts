@@ -408,8 +408,8 @@ export const overviewPartOf = (j: string) => `json_object(
 /// and parses for every station of a workspace as it is first shown: the row's fields in it made that 1.4-1.7 KB a
 /// station for 0.8-1.1 KB (the real-size workspace), and the list's first answer later by as much.
 export const overviewRowOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
-    THEN json((SELECT json_group_object(o.key, ${j} -> o.fullkey) FROM json_each(${j}) AS o
-      WHERE o.key IN ('viewer', 'counts') OR (o.key IN ('disk', 'drive', 'autoChats', 'features') AND o.type <> 'null')))
+    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["viewer","counts","disk","drive","autoChats","features"]') AS k
+      WHERE json_type(${j}, '$.' || k.value) IS NOT NULL AND (k.value IN ('viewer', 'counts') OR json_type(${j}, '$.' || k.value) <> 'null')))
     END`;
 
 /// What a chat's page reads of its station's overview, the JSON `j` (views.ts #chatOverview: its agents' connects,
@@ -420,8 +420,8 @@ export const overviewRowOf = (j: string) => `CASE WHEN json_type(${j}) = 'object
 /// first answer read the whole overview of its station (25-27 KB of the real-size workspace's). Its agents' accounts
 /// are not in it: each agent's own profile is read alone (overviewProfilesOf).
 export const overviewChatOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
-    THEN json((SELECT json_group_object(o.key, ${j} -> o.fullkey) FROM json_each(${j}) AS o
-      WHERE o.key IN ('connects', 'disk', 'slackUsers', 'updates', 'feedback', 'context', 'features', 'move', 'continueFailed')))
+    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["connects","disk","slackUsers","updates","feedback","context","features","move","continueFailed"]') AS k
+      WHERE json_type(${j}, '$.' || k.value) IS NOT NULL))
     END`;
 
 /// The fields of an overview a chat's page reads (overviewChatOf), for where it is made of an overview in the core (one
@@ -483,7 +483,7 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
     THEN json_object(
       'connects', json(CASE json_type(${j}, '$.connects') WHEN 'array' THEN ${j} -> '$.connects' ELSE '[]' END),
       'slackApps', json(CASE json_type(${j}, '$.slackApps') WHEN 'array' THEN ${j} -> '$.slackApps' ELSE '[]' END),
-      'profiled', json(CASE WHEN json_type(${j}, '$.profiles') = 'array' AND json_array_length(${j}, '$.profiles') > 0 THEN 'true' ELSE 'false' END),
+      'profiled', json(CASE WHEN json_type(${j}, '$.profiles') = 'array' AND json_type(${j}, '$.profiles[0]') IS NOT NULL THEN 'true' ELSE 'false' END),
       'connectRuntimeChange', json(CASE json_type(${j}, '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),
       'directory', json(CASE json_type(${j}, '$.connectDirectory') WHEN 'array' THEN ${j} -> '$.connectDirectory' ELSE '[]' END),
       'platforms', json('["slack"' ||
@@ -499,8 +499,8 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
 /// not an object. Kept in a column of its own (`station_part.settings`): those pages read and decorated every
 /// station's whole overview for them.
 export const overviewSettingsOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
-    THEN json((SELECT json_group_object(o.key, ${j} -> o.fullkey) FROM json_each(${j}) AS o
-      WHERE o.key IN ('automaticDecisions', 'archiving')))
+    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["automaticDecisions","archiving"]') AS k
+      WHERE json_type(${j}, '$.' || k.value) IS NOT NULL))
     END`;
 
 /// The fields of an overview the settings read (overviewSettingsOf), for where they are made of an overview in the
@@ -548,16 +548,22 @@ const partPutTable = (table: string, cols: [string, (j: string) => string][], j:
         WHERE ${cols.map(([c]) => `${table}.${c} IS NOT excluded.${c}`).join(" OR ")}`,
   `UPDATE ${table} SET ${cols.map(([c]) => `${partRev(c)} = 0`).join(", ")} WHERE address = ${key} AND ${partRev(cols[0][0])} IS NULL`,
 ];
-const triggerPutTable = (table: string, cols: [string, (j: string) => string][]) =>
-  partPutTable(table, cols, "new.json", "new.address", "WHERE json_valid(new.json)", "new.address").map((s) => `${s};`).join("\n        ");
+// OFFSET prevents SQLite from flattening the subquery and parsing the overview for each field.
+const partSource = "FROM (SELECT jsonb(new.json) AS j WHERE json_valid(new.json) LIMIT 1 OFFSET 0) AS s WHERE true";
+const backfillSource = "FROM (SELECT address, jsonb(json) AS j FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1 OFFSET 0) AS s WHERE true";
 
-/// Guard for `station_part_profiles_set`: skip parsing/updating profile columns entirely when none of the fields
-/// `overviewProfilesOf` / `overviewProfiledOf` read changed.
-/// (each field of OVERVIEW_PROFILED, which holds `profiles` too: one added there is watched here, else the part would
-/// keep what it was, a station's whitelist turned on never reaching the profiles)
-const PROFILE_FIELDS_CHANGED =
-  "(NOT json_valid(old.json) OR NOT json_valid(new.json) OR json_type(old.json) IS NOT 'object' OR json_type(new.json) IS NOT 'object'" +
-  OVERVIEW_PROFILED.map((k) => ` OR (old.json -> '$.${k}') IS NOT (new.json -> '$.${k}')`).join("") + ")";
+// A missing key and JSON null both extract as SQL NULL. Booleans also share their SQL values with integers.
+const profileSource = () => {
+  const changed = ["json_type(s.oj) IS NOT 'object'", "json_type(s.nj) IS NOT 'object'"];
+  for (const field of OVERVIEW_PROFILED) {
+    const path = `'$.${field}'`;
+    changed.push(`json_type(s.oj, ${path}) IS NOT json_type(s.nj, ${path})`, `jsonb_extract(s.oj, ${path}) IS NOT jsonb_extract(s.nj, ${path})`);
+  }
+  return "FROM (SELECT CASE WHEN json_valid(old.json) THEN jsonb(old.json) END AS oj, CASE WHEN json_valid(new.json) THEN jsonb(new.json) END AS nj LIMIT 1 OFFSET 0) AS s WHERE s.nj IS NOT NULL AND (" + changed.join(" OR ") + ")";
+};
+
+const triggerPutTable = (table: string, cols: [string, (j: string) => string][], compare = false) =>
+  partPutTable(table, cols, compare ? "s.nj" : "s.j", "new.address", compare ? profileSource() : partSource, "new.address").map((s) => `${s};`).join("\n        ");
 
 /// The triggers keeping each overview's hot (`station_part`) and cold profile (`station_part_profiles`) parts as it
 /// changes or goes, whoever writes it, by name, as sqlite_master keeps them (no `IF NOT EXISTS`: SQLite keeps the
@@ -573,13 +579,12 @@ const overviewTriggers = (): [string, string][] => [
   ["station_part_set", `CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json
       BEGIN
         DELETE FROM station_part WHERE address = new.address AND NOT json_valid(new.json);
-        DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part", HOT_PART_COLUMNS)}
       END`],
-  ["station_part_profiles_set", `CREATE TRIGGER station_part_profiles_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND ${PROFILE_FIELDS_CHANGED}
+  ["station_part_profiles_set", `CREATE TRIGGER station_part_profiles_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json
       BEGIN
         DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
-        ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS)}
+        ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS, true)}
       END`],
   ["station_part_drop", `CREATE TRIGGER station_part_drop AFTER DELETE ON station WHEN old.kind = 'overview'
       BEGIN
@@ -677,13 +682,13 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
     }
     // (asked first by the rows' keys alone: an overview is read only where its part is missing)
     const missingHot = sql.all("SELECT s.address FROM station s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address)");
-    const [putHot, countedHot] = partPutTable("station_part", HOT_PART_COLUMNS, "st.json", "st.address", "FROM station AS st WHERE st.address = ? AND st.kind = 'overview' AND json_valid(st.json)", "?");
+    const [putHot, countedHot] = partPutTable("station_part", HOT_PART_COLUMNS, "s.j", "s.address", backfillSource, "?");
     for (const [address] of missingHot) {
       sql.run(putHot, [address]);
       sql.run(countedHot, [address]);
     }
     const missingProfiles = sql.all("SELECT s.address FROM station s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address)");
-    const [putProfiles, countedProfiles] = partPutTable("station_part_profiles", PROFILE_PART_COLUMNS, "st.json", "st.address", "FROM station AS st WHERE st.address = ? AND st.kind = 'overview' AND json_valid(st.json)", "?");
+    const [putProfiles, countedProfiles] = partPutTable("station_part_profiles", PROFILE_PART_COLUMNS, "s.j", "s.address", backfillSource, "?");
     for (const [address] of missingProfiles) {
       sql.run(putProfiles, [address]);
       sql.run(countedProfiles, [address]);
@@ -1297,6 +1302,9 @@ export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): str
   return deferred;
 }
 
+/// Only possible media, links and edits. Keep the partial predicate identical to LogsStore.logThings.
+export const ENTRY_THINGS = "CREATE INDEX IF NOT EXISTS entry_things ON entry (station, thread, n) WHERE json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit'";
+
 /// The threads of a station with something unread, by an index of their own (`sessions-threads.ts` `FIRST_FOUND`):
 /// those few found without every listed thread of the station walked. Made on open where `thread` is empty, else
 /// after the first views (`index:thread_unread`, `ensureLogNumberIndex`), FIRST read till then. Its statement is
@@ -1325,7 +1333,9 @@ export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): vo
     sql.exec(entry[1]);
     return;
   }
-  if (name === "entry_edit") {
+  if (name === "entry_things") {
+    sql.exec(ENTRY_THINGS);
+  } else if (name === "entry_edit") {
     sql.exec(ENTRY_EDIT_INDEX);
   } else if (name === "entry_person") {
     if (!inStep) return ensureEntryPersonIndex(sql);
@@ -2071,6 +2081,10 @@ export function migrate(sql: Sql): boolean {
   }
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
+  // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {
+    sql.exec("CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz'");
   }
   return true;
 }

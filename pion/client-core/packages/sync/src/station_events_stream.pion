@@ -360,6 +360,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let changed_chats : Array[String] = []
   let retold_marks : Array[SharedMarkChange] = []
   let deferred_rows : Array[(String, Option[base_codec::Json])] = []
+  let before_entry = self.db.table_generation("entry")
   let pending_events : Array[CoreEvent] = []
   let batch_updates : Array[base_codec::Json] = []
   let overview_told : Array[(String, base_codec::Json)] = []
@@ -590,6 +591,22 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
+      let after_entry = self.db.table_generation("entry")
+      if before_entry != after_entry {
+        let threads = removed_peek_threads.copy()
+        let numbers : Array[(Int, Int)] = []
+        for ev in pending_events {
+          match ev {
+            CoreEvent::EntryAdded(_, th, entry, _) => {
+              threads.push(th)
+              numbers.push((th, entry.n))
+            }
+            _ => ()
+          }
+        }
+        if removed_peek_threads.length() == 0 && numbers.length() > 0 { (self.on_entry_numbers)(before_entry, after_entry, numbers) }
+        if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
+      }
       self.burst_committed()
       self.retell_overview(overview_told)
       for item in deferred_rows { self.shared_events.set(item.0, item.1) }
@@ -608,16 +625,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       for i in 0..<staged_job_ops.length() {
         self.apply_committed_job_op(staged_job_ops[i])
       }
-      if changed_chats.length() > 0 {
-        self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
-      }
-      self.take_rows_told(unlisted[0])
-      if changed_chats.length() > 0 {
-        match self.woke.on_chats_changed {
-          Some(cb) => cb(self.station, changed_chats)
-          None => ()
-        }
-      }
+      self.publish_changed_rows(changed_chats, unlisted[0])
       if live_thread_entries.length() > 0 {
         match self.woke.on_live_entries {
           Some(cb) => {
@@ -956,6 +964,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.paused_for_admission = true
         self.clear_handover()
         aborted[0] = true
+        if !opened_box[0] { emit_open_span(2, true) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(false)
         return
@@ -981,6 +990,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
         ended[0] = ENDED_REPLACED
         aborted[0] = true
+        if !opened_box[0] { emit_open_span(2, true) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(true)
         return
@@ -1147,14 +1157,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           ck(effect::Exit::Interrupted)
         }
         effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
+          if !opened_box[0] {
+            // EOF and a read error both fail a pending open unless we let the stream go.
+            let cancelled = aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch
+            emit_open_span(2, cancelled)
+          }
           match ex {
-            effect::Exit::Failed(e) => {
-              if !opened_box[0] {
-                emit_open_span(2, false)
-              }
-              ended_err[0] = Some(e)
-            }
-            _ => if !opened_box[0] { emit_open_span(1, false) }
+            effect::Exit::Failed(e) => ended_err[0] = Some(e)
+            _ => ()
           }
           if hub_watched[0] && !established[0] && opened_box[0] && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
             self.next_hub_bypass = true
@@ -1222,6 +1232,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                   self.next_hub_bypass = true
                 }
                 ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
+                // The deadline failed this open. Cancelling the transport may call back immediately or never.
+                if !opened_box[0] {
+                  emit_open_span(2, self.current_account_epoch() != stream_account_epoch)
+                }
                 aborted[0] = true
                 self.cancel_active_stream()
                 let _ = done_sig.succeed(true)
@@ -1346,7 +1360,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               let misses = self.attempts
               let cloud = if self.cloud_is_down() { "down" } else { "up" }
               let st_state = self.link.state
-              let err_msg = match self.link.message(self.shared_lang) {
+              let err_msg = match self.link.message(self.shared_lang, origin=self.shared_origin) {
                 Some(m) => m
                 None => match ended_err[0] { Some(e) => effect_error_text(e); None => "disconnected" }
               }
@@ -1395,4 +1409,35 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
 fn searched_event(name : String) -> Bool {
   name == "session" || name == "session-removed" || name == "thread" || name == "thread-removed" || name == "job" ||
   name == "job-removed"
+}
+
+fn sse_event_establishes_stream(
+  ev : wire::Event,
+  stream_resumed : Bool,
+  has_build_header : Bool,
+  has_replay_end : Bool,
+  saw_made : Bool,
+) -> Bool {
+  if stream_resumed {
+    if has_replay_end {
+      ev.name == "replay-end"
+    } else {
+      ev.name.length() > 0 || match ev.id {
+        Some(id) => id.length() > 0
+        None => false
+      }
+    }
+  } else {
+    match ev.id {
+      Some(ev_id) if ev_id.length() > 0 => true
+      _ =>
+      !has_build_header &&
+      !saw_made &&
+      ev.name.length() > 0 &&
+      ev.name != "made" &&
+      ev.name != "missed" &&
+      ev.name != "login-screen" &&
+      ev.name != "log"
+    }
+  }
 }

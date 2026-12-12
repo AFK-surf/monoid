@@ -651,7 +651,7 @@ export class MbActor {
   readonly #reads = new Map<number, Promise<void> | void>();
   /// What it decided of the batch of routed events it is taking (`#event`): a turn's outcome, its unread cleared.
   #routing: { outcome?: Json; cleared?: boolean } = {};
-  #adopting: { generation: number; pending: Array<() => void> } | null = null;
+  #adopting: { generation: number; pending: Array<() => void>; after: Array<() => void> } | null = null;
   #openingRuntime: RuntimeKind | null = null;
   readonly #codex = new Map<number, { version: string | null; matches: (() => Promise<boolean>) | undefined }>();
 
@@ -839,26 +839,49 @@ export class MbActor {
       this.#agents.delete(snap.agent);
       this.#program.unregisterHandle(snap.agent, this);
     }
+    // Hand over a switching session until its interrupted turn ends. With no thread, recover
+    // on the new settings. Only the actor sees the internal switching flag.
+    const { switching, ...rest } = snap as Snapshot & { switching?: boolean };
     const agent = held?.snapshot() ?? null;
     const agentRuntime = runtimeKind((agent as { runtime?: unknown } | null)?.runtime);
     held?.detach();
-    return { ...snap, ...(agentRuntime ? { runtime: agentRuntime } : {}), agent, ...(toolsUnheard ? { toolsUnheard: true } : {}), ...(nudgeUnheard ? { nudgeUnheard: true } : {}) } as Snapshot;
+    const handed = { ...rest, ...(agentRuntime ? { runtime: agentRuntime } : {}), agent, ...(toolsUnheard ? { toolsUnheard: true } : {}), ...(nudgeUnheard ? { nudgeUnheard: true } : {}) };
+    if (handed.runtime === "codex" && rest.turn && rest.stopRequested && held?.interruptPending?.()) {
+      handed.codexInterruptPending = true;
+    }
+    if (switching && rest.turn) {
+      if (agent === null) return { ...handed, turn: null, stopRequested: false };
+      return { ...handed, stopRequested: false, switchAfter: rest.turn.id };
+    }
+    return handed;
   }
 
   /// Takes up `snap` with its runtime session `agent`; done once the program has. What the hub reads at once (its
   /// idle time, `idleMs`) is so from here: the hub looks at it as it takes up (hub.ts `idleNow`, `evictIdle`), and read
   /// as a session's with no process, every handover started its idle time again (2026-11-15).
   beginAdopt(generation: number): Router {
-    this.#adopting = { generation, pending: [] };
-    return { program: this.#program.program, took: (batch, proc) => this.#took(batch, null, generation, proc) };
+    this.#adopting = { generation, pending: [], after: [] };
+    return {
+      program: this.#program.program,
+      took: (batch, proc) => this.#took(batch, null, generation, proc),
+      // Release the process after adopt forwards the queued batches.
+      after: (then) => {
+        if (this.#adopting?.generation === generation) this.#adopting.after.push(then);
+        else then();
+      },
+    };
   }
 
   cancelAdopt(generation: number): void {
-    if (this.#adopting?.generation === generation) this.#adopting = null;
+    if (this.#adopting?.generation !== generation) return;
+    const after = this.#adopting.after;
+    this.#adopting = null;
+    for (const then of after) then();
   }
 
   adopt(snap: Snapshot, agent: AgentSession | null, profile: string): Promise<void> {
     const pending = this.#adopting?.pending ?? [];
+    const after = this.#adopting?.after ?? [];
     this.#adopting = null;
     let taken: Json = null;
     const hasDeferred = snap.deferredEnd != null;
@@ -897,6 +920,7 @@ export class MbActor {
       for (const deliver of pending) deliver();
       this.#route(agent, this.#generation);
     }
+    for (const then of after) then();
     return adopted.then(() => undefined);
   }
 
@@ -907,6 +931,10 @@ export class MbActor {
 
   #closing(retainIfIdle = true) {
     this.#closed = true;
+    // A closed actor will never forward its queued batches.
+    const after = this.#adopting?.after ?? [];
+    this.#adopting = null;
+    for (const then of after) then();
     this.#formatAbort?.abort();
     this.#abortOpens();
     this.#program.forget(this.key, this, retainIfIdle);

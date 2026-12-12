@@ -624,6 +624,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_ends(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_workload_ended(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_turn_workload_ended(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }

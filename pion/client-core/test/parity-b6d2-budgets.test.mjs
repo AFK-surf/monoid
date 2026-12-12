@@ -278,10 +278,10 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
   assert.deepEqual([...new Set([...registry.matchAll(/name == "([^"]+)"/g)].map(m => m[1]))].sort(), [...corpus.topics].sort());
   const changing = new Set(["live", ...changed.map(c => c.name)]);
   assert.deepEqual(Object.keys(corpus.still).sort(), Object.keys(asked).filter(n => !changing.has(n)).sort());
-  assert.equal(Object.keys(asked).length, 93);
+  assert.equal(Object.keys(asked).length, 94);
   assert.deepEqual(Object.keys(first).sort(), Object.keys(asked).sort());
   assert.equal(causes.length, 45);
-  assert.equal(changed.length, 147);
+  assert.equal(changed.length, 148);
   const replay = (name, base, next = [], keep = false) =>
     rpc("budget.replay", { topic: asked[name], first: values[base], next: next.map(i => values[i]), keep });
   for (const [name, base] of Object.entries(first)) {
@@ -3286,7 +3286,8 @@ test("a working agent's text card stays on the chat row without its whole decisi
     const working = row(0);
     const card = { type: "text", placeholder: "Project name", assignee: email };
     working.agents[0].process = "running";
-    working.card = { seq: 5, card, message: { seq: 5, authorKind: "agent", author: working.session, text: "Name the project", card }, before: [] };
+    const text = "\r\n## Name the [**project**](https://example.com/o/a/b/c) today\r\nDetails";
+    working.card = { seq: 5, card, message: { seq: 5, authorKind: "agent", author: working.session, text, card }, before: [] };
     const needs = row(1);
     needs.agents[0].lastTurn = {
       kind: "message", declared: "block", ending: "need_help", need: "Choose a folder",
@@ -3297,13 +3298,15 @@ test("a working agent's text card stays on the chat row without its whole decisi
     }
     const list = (await call("core.wire", { msg: { id: 321, subscribe: listTopic } })).ok.value;
     const [open, plain] = [working, needs].map(chat => listItems(list).find(x => x.id === chat.id));
-    assert.deepEqual([open.stateText, open.stateAbout, open.tone], ["待处理 · Name the project", undefined, "wait"], "the working agent's text card wins the row summary");
+    assert.deepEqual([open.stateText, open.stateAbout, open.tone], ["待处理 · Name the project today", undefined, "wait"], "the working agent's text card wins the row summary");
+    assert.equal(open.stateRest, " · Name the project today");
     assert.deepEqual([open.decision, open.card], [undefined, undefined]);
     // (its agent asks, but its row names nothing to answer (no `need`, as a station gives it): not running and nothing
     // the viewer could find to clear, so neither wait nor busy: decisions.ts attention, views.test.ts likewise)
     assert.deepEqual([plain.stateText, plain.stateAbout, plain.tone], ["需要你处理：Choose a folder", undefined, undefined]);
     const whole = (await call("core.wire", { msg: { id: 322, subscribe: { topic: "chatRow", station, session: working.session } } })).ok.value;
     assert.equal(whole.decision?.card?.type, "text");
+    assert.equal(whole.decision.text, open.stateText);
   } finally { sql.close(); }
 });
 

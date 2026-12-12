@@ -452,8 +452,9 @@ fn ClientCore::merge_search(
   for i in 0..<shown.length() {
     shown[i] = search_title_excerpt(shown[i], said.get(search_chat_key(shown[i])).unwrap_or(""), words)
   }
-  // (or chats not ready to be found yet: `cc_chat_find.pion`)
-  let reading = waiting.length() > 0 || (words.length() > 0 && search_wants(kind, "chat") && self.chat_find_reading())
+  // (chats not ready to be found yet, or this device's messages still being looked through: never said empty meanwhile)
+  let reading = waiting.length() > 0 || (words.length() > 0 && search_wants(kind, "chat") && self.chat_find_reading()) ||
+  (words.length() > 0 && search_wants(kind, "message") && self.search_said_reading(topic))
   let text = if waiting.length() == 0 {
     base_codec::json_null()
   } else if waiting.length() == 1 {
@@ -512,21 +513,27 @@ fn search_reads_said(topic : protocol::Topic) -> Bool {
   }
 }
 
-/// Refresh each shown search listing messages once for the batch of station entries committed this frame.
+/// Each shown search listing messages, for the batch of station entries committed this frame: walked again, said again
+/// where what it shows moved.
 pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[String]) -> Unit {
   if stations.length() == 0 {
     return
   }
   let touched = fn(t : protocol::Topic) -> Bool { search_reads_said(t) && self.search_touches_stations(t, stations) }
+  // (each walked again, what it shows read again: said again now only where that moved, `cc_search_local.pion`)
+  let again : Map[String, Bool] = Map::new()
   for topic in self.all_active_topics() {
-    if touched(topic) {
-      match self.station_searches.local.get(protocol::topic_key(topic)) {
-        Some(local) => local.hits = None
-        None => ()
-      }
+    if !touched(topic) { continue }
+    let key = protocol::topic_key(topic)
+    if again.get(key).is_none() {
+      again.set(key, self.search_said_changed(key))
     }
   }
-  self.push_subs_where(touched)
+  if again.length() > 0 {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      (t.name == "search" || t.name == "chatSearch") && again.get(protocol::topic_key(t)).unwrap_or(false)
+    })
+  }
 }
 
 /// The search topic combines local SQLite results and station replies as they arrive.
@@ -544,8 +551,8 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   let briefs = self.confirmed_station_briefs(ws, is_online=Some(fn(st : String) -> Bool { self.link_up(st) }))
   let local_limit = if words.length() == 0 { 30 } else if kind.is_none() && limit < 8 { 8 } else { limit }
   let cached_chats = if words.length() > 0 && search_wants(kind, "chat") {
-    let _ = self.search_chat_state(topic, ws, search_wants(kind, "message"))
-    match self.search_chat_matches(briefs, words, local_limit + 1) {
+    let _ = self.search_chat_state(topic, ws)
+    match self.search_chat_matches(ws, briefs, words, local_limit + 1) {
       sql::SqlResult::Ok(rows) => {
         if self.station_searches.find_partial && self.station_searches.find_defer {
           match self.router.active_sub_value(id) {

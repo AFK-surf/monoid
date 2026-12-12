@@ -10,7 +10,7 @@ import "station_ops"
 pub let MOST_SERVERS : Int = 32
 pub let MOST_ENTRIES : Int = 32
 pub let MOST_ARGS : Int = 64
-pub let MOST_TOOLS_PER_SERVER : Int = 128
+pub let MOST_TOOLS_PER_SERVER : Int = 512
 pub let MAX_TOOL_NAME_LEN : Int = 48
 pub let CLAUDE_MAX_FULL_TOOL_NAME_LEN : Int = 64
 pub let CLAUDE_MCP_SERVER_PREFIX : String = "sf-"
@@ -57,6 +57,7 @@ pub struct ManagedServerConfig {
 pub struct ManagedServerRuntime {
   pub status : String
   pub tools : Array[String]
+  pub tools_truncated : Bool
   pub error : Option[String]
 }
 
@@ -915,6 +916,7 @@ pub fn mask_server_view(
   fields.push(("status", base_codec::json_str(status_str)))
   fields.push(("toolCount", base_codec::json_int(runtime.tools.length())))
   fields.push(("tools", base_codec::json_arr(tools_json)))
+  fields.push(("toolsTruncated", base_codec::json_bool(if entry.enabled { runtime.tools_truncated } else { false })))
   fields.push(("error", err_json))
   base_codec::json_obj(fields)
 }

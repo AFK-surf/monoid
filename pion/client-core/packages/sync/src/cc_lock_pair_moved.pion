@@ -603,7 +603,14 @@ fn ClientCore::pair_admit_step(self : ClientCore, s : PairAdmits, i : Int) -> Un
     return
   }
   let a = s.a
-  let refuse = fn(f : lock::LockState) -> Option[protocol::CoreError] { self.pair_first_admit_refusal(p.ws, f, p.sub, ad.email, ad.again) }
+  let refuse = fn(f : lock::LockState) -> Option[protocol::CoreError] {
+    // A more recent cloud view may veto, but never raise, the approved role.
+    let (viewed, _) = self.pair_view_member(p.ws, p.sub)
+    if pair_lower_role(ad.role, viewed.unwrap_or("")) != ad.role {
+      return Some(protocol::CoreError::{ code: "lock_changed", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", ad.email)]) })
+    }
+    self.pair_first_admit_refusal(p.ws, f, p.sub, ad.email, ad.again)
+  }
   let name = if ad.again { ad.email } else if a.email.length() > 0 { a.email } else { a.name }
   let reason = self.moved_act_text("addMember", name, "")
   self.say_moved_k(p.ws, pair_admit_said(p.sub, ad, ad.lock), "addMember", name, "", reason, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {

@@ -669,7 +669,7 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
   self.link_cards.clear_shown()
   self.push_topic_changes("linkPreview")
   self.push_topic_changes("filePeek")
-  self.workspace_marks.clear()
+  self.workspace_marks.clear_projection()
   self.rows_memo.pending_listed.clear()
   store::kept_for_language(self.db, lang)
   if !self.db.is_read_only() { self.reword_shared_rows(lang) }

@@ -291,10 +291,11 @@ fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_cod
   let tk = station + "\u{1}" + th.to_string()
   self.chat_page_reads.wholes.remove(tk)
   self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
-  self.chat_page_reads.touched = true
+  self.page_thread_changed(station, th, whole=true)
   self.chat_pages.remove(chat_page_key(station, th))
   self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station && !chat_page_topic_names().contains(t.name) })
+  self.push_dirty_pages(false, source=Some(chat_thread_key(self.page_station(station), th)))
   let epoch = self.account_epoch
   self.drive_kept.forget_chat_k(station, sessions, fn() -> Unit {
     self.cache_answer(id, epoch)

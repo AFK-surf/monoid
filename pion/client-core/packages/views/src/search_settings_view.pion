@@ -295,6 +295,39 @@ pub fn listed_search_opened_places(opened : Array[(String, String)]) -> Map[Stri
   places
 }
 
+/// While the search index fills, use titles the list has shown only to choose keys to read again.
+/// The memo has one row per workspace, station and id. Only its newest matching keys need a read.
+pub fn RowsMemo::shown_title_keys(
+  self : RowsMemo, ws : String, stations : Map[String, String], words : Array[String],
+  indexed : Array[store::SearchChatHit], most : Int,
+) -> Array[(String, String)] {
+  let found : Map[String, Bool] = Map::new()
+  for hit in indexed { found.set(scoped_memo_key(ws, hit.station, hit.id), true) }
+  let candidates : Array[(Int64, String, String)] = []
+  let prefix = ws + "\u{1}"
+  for key in self.rows.keys() {
+    if !key.starts_with(prefix) || found.contains(key) { continue }
+    let entry = match self.rows.get(key) { Some(e) => e; None => continue }
+    let station = j_str(entry.row, "station")
+    if entry.archived || !stations.contains(station) || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
+      continue
+    }
+    candidates.push((entry.last_active, station, j_str(entry.row, "id")))
+  }
+  let sorted = js_sort(candidates, fn(a : (Int64, String, String), b : (Int64, String, String)) -> Int {
+    if a.0 > b.0 { -1 } else if a.0 < b.0 { 1 } else {
+      let by_station = cmp_str_pv(a.1, b.1)
+      if by_station != 0 { by_station } else { cmp_str_pv(a.2, b.2) }
+    }
+  })
+  let keys : Array[(String, String)] = []
+  for row in sorted {
+    if keys.length() >= most { break }
+    keys.push((row.1, row.2))
+  }
+  keys
+}
+
 pub fn listed_search_cmp(a : (Int, Int, store::SearchChatHit), b : (Int, Int, store::SearchChatHit)) -> Int {
   if a.0 != b.0 { b.0 - a.0 }
   else if a.1 != b.1 { a.1 - b.1 }
@@ -1148,25 +1181,21 @@ fn dismissed_updates_map_ssv(db : sql::Sql) -> Map[String, String] {
   out
 }
 
-fn station_doc_online_ssv(db : sql::Sql, address : String, doc : base_codec::Json) -> Bool {
-  let doc_on = match base_codec::json_get(doc, "online") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => true
-  }
-  if !doc_on {
-    return false
-  }
-  match store::get_station_doc(db, address, kind="link") {
-    sql::SqlResult::Ok(Some(lrow)) => {
-      let ldoc = parse_json_or_null(lrow.json)
-      let st = j_str(ldoc, "state")
-      if st.length() > 0 {
-        return !link_down(st, j_opt_str(ldoc, "last"), j_opt_str(ldoc, "cause"))
+fn offline_links_ssv(db : sql::Sql, ws : String) -> Map[String, Bool] {
+  let down : Map[String, Bool] = Map::new()
+  match store::list_workspace_station_docs(db, ws, kind="link") {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        let doc = parse_json_or_null(row.json)
+        let st = j_str(doc, "state")
+        if st != "" && link_down(st, j_opt_str(doc, "last"), j_opt_str(doc, "cause")) {
+          down.set(row.address, true)
+        }
       }
     }
     _ => ()
   }
-  true
+  down
 }
 
 fn round_percent_ssv(sw : base_codec::Json) -> Option[Int] {
@@ -1254,6 +1283,7 @@ pub fn project_station_updates(
   let items : Array[base_codec::Json] = []
   let mut offered = 0
   let mut going = 0
+  let mut offline : Option[Map[String, Bool]] = None
   let mut any_stale = false
 
   for i in 0..<st_rows.length() {
@@ -1269,11 +1299,6 @@ pub fn project_station_updates(
     let sname = match j_opt_str(doc, "name") {
       Some(nm) => nm
       None => r.address
-    }
-    let online_base = station_doc_online_ssv(db, r.address, doc)
-    let online = match is_online {
-      Some(pred) => online_base && pred(r.address)
-      None => online_base
     }
     let sw = extract_station_software_ssv(doc)
     if !j_bool(sw, "updatable") {
@@ -1296,7 +1321,22 @@ pub fn project_station_updates(
     } else {
       ""
     }
-    if state.length() == 0 || (!online && state != "updating") {
+    if state.length() == 0 { continue }
+    let available = match is_online { Some(pred) => pred(r.address); None => true }
+    let online = if !available || base_codec::json_get(doc, "online") is Some(base_codec::Json::Bool(false)) {
+      false
+    } else {
+      let down = match offline {
+        Some(links) => links
+        None => {
+          let links = offline_links_ssv(db, ws_scope)
+          offline = Some(links)
+          links
+        }
+      }
+      !down.contains(r.address)
+    }
+    if !online && state != "updating" {
       continue
     }
     let channel = j_str(sw, "channel")

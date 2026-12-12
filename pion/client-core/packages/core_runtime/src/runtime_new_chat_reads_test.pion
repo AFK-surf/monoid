@@ -14,9 +14,8 @@ fn rnr_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-/// `rpi_setup_four_stations` with its first station on the workspace's automatic assignment allowlist (`autoChats`):
-/// with none on it, the page reads whether each station up says the scheduling policy is in force
-/// (`choose_auto_pool`), so every station's overview.
+/// Put the first station on the allowlist to exercise automatic assignment to one station.
+/// Without an allowlist, checking the scheduling flags alone records no model dependencies.
 fn rnr_setup() -> (Harness, RuntimeSession, Array[String]) {
   let (h, sess, stations) = rpi_setup_four_stations()
   rpi_push_overview(sess, stations[0], rnr_first(false))

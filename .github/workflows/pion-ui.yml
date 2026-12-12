@@ -132,8 +132,8 @@ permissions:
 
 jobs:
   plan:
-    # (a push to main is planned against its last run unless `vars.PION_UI_MAIN_PLAN` is `off` (`shadow`: logged, all
-    # run); called or dispatched, everything runs)
+    # Main can reuse a pass across one planned skip. With PION_UI_MAIN_PLAN set to off or shadow,
+    # or on a call or dispatch, all jobs run. Shadow also logs the plan.
     if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft) || (github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PION_UI_MAIN_PLAN != 'off')
     # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
     # selected-workflows restriction, and canary prerequisites; this expression is not a fork boundary).
@@ -183,8 +183,8 @@ jobs:
             exit 0
           fi
           if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
-            # (against the last run of main that started: what it saw pass and nothing it reads changed is not run
-            # again; ci_plan_pion_ui.py logs each group's reason, and anything it cannot read runs all)
+            # Reuse a pass only if the inputs stayed unchanged since that run.
+            # ci_plan_pion_ui.py logs the evidence for each group.
             shadow=""
             [ "${PION_UI_MAIN_PLAN:-}" != shadow ] || shadow=--shadow
             plan_out=""
@@ -3593,19 +3593,9 @@ jobs:
           # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
           # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
           # TMPDIR); else TMPDIR stays as it was. The shell that made it, and only that one, removes it at the end
+          node_tmp_made=""
           if [ -z "${CORE_TEST_NODE_TMP+set}" ]; then
-            node_tmp_made=""
-            if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null &&
-              node_tmp_made="$(mktemp -d /dev/shm/pion-client-core-node.XXXXXX 2>/dev/null)"; then
-              if cp /bin/true "$node_tmp_made/exec-probe" 2>/dev/null && "$node_tmp_made/exec-probe" 2>/dev/null; then
-                rm -f "$node_tmp_made/exec-probe" 2>/dev/null || true
-              else
-                rm -rf "$node_tmp_made" 2>/dev/null || true
-                node_tmp_made=""
-              fi
-            else
-              node_tmp_made=""
-            fi
+            node_tmp_made="$(bash pion/client-core/test/ci-node-tmp.sh)"
             export CORE_TEST_NODE_TMP="$node_tmp_made"
           fi
           # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 14 s before JOB_END,
@@ -3694,6 +3684,10 @@ jobs:
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
             END { if (members != 1) exit 1 }
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
+          # (a copy of that workspace for the budget suite's cold runtime, which adds a test entry to its core_runtime:
+          # built from the same places as parity_cli, it takes the same `--release` objects from the CAS)
+          mkdir "$test_root/cold-runtime-fixture"
+          cp -a "$test_root/pion" "$test_root/cold-runtime-fixture/"
           (
             set -euo pipefail
             lane_begin native
@@ -3738,13 +3732,12 @@ jobs:
             chmod +x "$RUNNER_TEMP/pionc-parity"
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
             # split into separate files so the wire budgets run in parallel; what the hot steps allocate over the
-            # real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls; an account's bounded pages
-            # read and allocate the same as the workspace grows 10×: pc-scale-gate. The real-size replay and the 3-scale
-            # view-work run in pion-client-core-contract, beside its live contract, off these four CPUs)
+            # real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls. The live contract job runs
+            # the real-size replay, 3-scale view work and account and station scale gate off these four CPUs)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
-              PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
+              PION_COLD_RUNTIME_WORKSPACE="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
               --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
@@ -3753,7 +3746,6 @@ jobs:
               pion/client-core/test/parity-b6d2-budgets.test.mjs \
               pion/client-core/test/parity-b6e3-views.test.mjs \
               pion/client-core/test/parity-usage-csv.test.mjs \
-              pion/client-core/test/pc-scale-gate.test.mjs \
               pion/client-core/test/schema-chat-tag.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
@@ -3911,9 +3903,8 @@ jobs:
           fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 7 ]; then
-            # Keep test binaries and their metadata so the next job can run the suites from the CAS. Of ssa/ keep only
-            # the `.syms` sidecars (about 5 MB): a `--profile` build (core-alloc-gate's alloc_gate, pc-scale-gate's
-            # parity_cli) takes a cached object only with its sidecar, and without them it compiles every package again.
+            # Keep test binaries and their metadata. Both alloc_gate here and parity_cli in the contract job
+            # need the .syms sidecars (about 5 MB) to reuse cached objects with --profile.
             find ~/.cache/pion/cas/ssa -type f ! -name '*.syms' -delete 2>/dev/null || true
             # (and the temporaries of a unit pionc was compiling as the run was cut, `testbin/<key>.ssa.tmp.*` and
             # `<key>.o.tmp.*`, about 190 MB a cut run: no run reads them again and pionc's sweep never takes them, so
@@ -4161,9 +4152,9 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # (beside the contract: the TypeScript core's packages and one parity_cli, which every parity suite here runs
-          # (`PION_PARITY_BIN`); then the stateful and maintenance parity in one lane, then in it the real-size and
-          # 3-scale parity, the two cores' other parity suites and the generated vectors' checks in another)
+          # Install the TypeScript packages and build one parity_cli for both lanes beside the live contract.
+          # One lane runs stateful, maintenance, real-size and 3-scale parity, then the account and station scale gate.
+          # The other checks the remaining parity suites and generated vectors.
           (
             set -euo pipefail
             (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only)
@@ -4187,6 +4178,16 @@ jobs:
                 pion/client-core/test/parity-real-size.test.mjs \
                 pion/client-core/test/parity-view-work-3scale.test.mjs
               echo "Real-size and 3-scale parity: $(( $(date +%s) - T5 ))s"
+              # The scale gate starts its own workers. Run it last, with the same parity_cli and the pinned
+              # pionc for --profile=alloc. Only this gate uses a private TMPDIR here.
+              scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$scale_tmp" ]; then
+                trap 'rm -rf "$scale_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$scale_tmp"
+              fi
+              echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
+              TIMEFORMAT="Account and station scale gate: %3R s"
+              time node --test pion/client-core/test/pc-scale-gate.test.mjs
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_STATEFUL=$!
             (

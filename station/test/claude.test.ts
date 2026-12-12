@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { ClaudeDriver, type ClaudeDriverOptions, SILENT_SUBAGENTS, SUBAGENT_HOOK, type Turn, backgroundOf, hooksOf } from "../src/agents/claude.ts";
+import { ClaudeDriver, type ClaudeSession, type ClaudeSnapshot, type ClaudeDriverOptions, SILENT_SUBAGENTS, SUBAGENT_HOOK, type Turn, backgroundOf, hooksOf } from "../src/agents/claude.ts";
 import { turnAfter } from "./reference/live.ts";
 import { RenewRefused } from "../src/accounts/console.ts";
 import { claudeOAuthToken, saveClaudeToken } from "../src/accounts/oauth.ts";
@@ -24,7 +24,7 @@ import { SLACK_SPOKEN, SPEAKS } from "../src/tools/mcp.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { AgentsHost } from "../src/agents/mb-agents.ts";
 import { platform } from "../src/platform/index.ts";
-import { allLeft } from "../src/agents/runner.ts";
+import { allLeft, type RunnerInfo } from "../src/agents/runner.ts";
 import { existingRunners } from "./runners-kept.ts";
 import { modelLimitOf } from "../src/agents/runtime.ts";
 import type { AgentSession, OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
@@ -898,6 +898,70 @@ describe("the Claude Code driver", { concurrency: true }, () => {
       assert.equal(ends(b.events).length, 5);
     });
   }
+
+  test("a Claude driver lets go of an attached process before adoption finishes", async () => {
+    const first = driver();
+    const o = options();
+    const session = await first.open(o, () => {});
+    await first.freeze();
+    const snapshot = session.snapshot();
+    first.detach();
+    await allLeft();
+
+    const attached = Promise.withResolvers<ClaudeSession>();
+    const release = Promise.withResolvers<void>();
+    class AdoptingDriver extends ClaudeDriver {
+      protected override handedOver(options: OpenOptions, handed: ClaudeSnapshot, info: RunnerInfo, events: (event: RuntimeEvent) => void) {
+        const held = super.handedOver(options, handed, info, events);
+        held.adopted = () => {
+          attached.resolve(held);
+          return release.promise;
+        };
+        return held;
+      }
+    }
+    const middle = new AdoptingDriver({ data });
+    drivers.push(middle);
+    const pending = middle.adopt(o, snapshot, () => {});
+    const held = await attached.promise;
+    middle.detach();
+    await allLeft();
+    assert.equal(held.hostedProc().gone, true);
+    assert.equal(middle.ownedRunners().size, 0);
+    const taken = await driver().adopt(o, snapshot, () => {});
+    release.resolve();
+    await assert.rejects(pending, /agents were let go/);
+    await taken.dispose();
+  });
+
+  test("a detached Claude driver cannot replace a runner the next driver has adopted", async () => {
+    const first = driver();
+    const o = options();
+    const started = Promise.withResolvers<void>();
+    const session = await first.open(o, (event) => {
+      if (event.type === "live" && event.event.kind === "delta" && event.event.text === "d0 ") started.resolve();
+    });
+    await session.prompt("hold:1");
+    await started.promise;
+    await first.freeze();
+    const snapshot = session.snapshot();
+    first.detach();
+    await allLeft();
+
+    const next = driver();
+    const ended = Promise.withResolvers<RuntimeEvent>();
+    const taken = await next.adopt(o, snapshot, (event) => {
+      if (event.type === "turnEnded" || event.type === "closed") ended.resolve(event);
+    });
+    await assert.rejects(first.open(o, () => {}), /agents were let go/);
+    await assert.rejects(first.adopt(o, snapshot, () => {}), /agents were let go/);
+    assert.equal(first.ownedRunners().size, 0);
+    assert.equal(await taken.steer("finish"), true);
+    const event = await ended.promise;
+    assert.equal(event.type, "turnEnded");
+    assert.equal(event.outcome.kind, "completed");
+    await taken.dispose();
+  });
 
   for (const crashed of [false, true]) {
     test(`a next driver takes the session up ${crashed ? "after a crash (no snapshot)" : "from its snapshot"}: the turn ends once, no live event twice`, async () => {

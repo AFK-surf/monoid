@@ -93,6 +93,9 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         }
       }
       self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
+      if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
+        self.page_overview_changed(st)
+      }
       s.overviews.push((st, changed, delta))
       s.stations = true
       if changed.contains("connects") {
@@ -195,6 +198,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     }
   } else if kind == "overview" {
     self.invalidate_overview_cache(at)
+    self.page_overview_changed(at)
     s.stations = true
     s.stations_broad = true
     s.station_list = true
@@ -270,7 +274,7 @@ pub fn ClientCore::station_tally_refresh(
     out.push(told)
   }
   if s.pending_made {
-    for name in ["chatRow", "chatWatch", "chatPeek", "imageNear"] {
+    for name in ["chatRow", "chatWatch", "chatPeek"] {
       all(name)
     }
   }
@@ -310,7 +314,13 @@ pub fn ClientCore::station_tally_refresh(
     all("stations")
   }
   if s.stations {
-    all("settings")
+    let mut settings = s.stations_broad || s.overviews.length() == 0
+    let mut updates = settings
+    for ev in s.overviews {
+      settings = settings || overview_changes_settings_page(ev.1, ev.2)
+      updates = updates || overview_changes_updates(ev.1, ev.2)
+    }
+    if settings { all("settings") }
     // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
     all("shareIn")
     // (the forms read their station's overview: `forms.ts` `overviewOf`)
@@ -318,7 +328,7 @@ pub fn ClientCore::station_tally_refresh(
       all(name)
     }
     all("fleet")
-    all("stationUpdates")
+    if updates { all("stationUpdates") }
     // (a connect's page and its choice of a session, the stations a station's things may move to and their use: each
     // of the stations' overviews, `views.ts` `#connectOf`, `topics.ts` `#moveShown`)
     for name in ["connect", "connectCandidates", "stationMove", "resources"] {
@@ -373,25 +383,34 @@ pub fn ClientCore::station_tally_refresh(
       false
     }))
   }
-  // (a chat's control reads its chat's row (one chat changed is enough, `chat_tally_refresh`) and non-volatile overview
-  // fields: volatile ticks stay isolated)
-  if !t.chats {
-    if s.stations_broad || s.lock {
-      all("pick")
-    } else if overviews.length() > 0 {
-      out.push(ChatRefresh::Topic("pick", fn(topic : protocol::Topic) -> Bool {
-        let tst = topic_text(topic, "station")
-        let of_name = topic_text(topic, "of")
-        let t_ws = self.membership.station_workspace(tst, fallback_ws=self.workspace)
-        for ev in overviews {
-          let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
-          if (ev_ws.length() == 0 || t_ws.length() == 0 || t_ws == ev_ws) && overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) {
-            return true
+  // A row can wake a new chat's picker waiting for its station, or supply its session's model.
+  // The same frame can also change the overview of another station.
+  if s.stations_broad || s.lock {
+    all("pick")
+  } else if t.commit || overviews.length() > 0 {
+    let scopes = t.scopes
+    out.push(ChatRefresh::Topic("pick", fn(topic : protocol::Topic) -> Bool {
+      let tst = topic_text(topic, "station")
+      let of_name = topic_text(topic, "of")
+      let st = self.membership.canonicalize(tst, fallback_ws=self.workspace)
+      let session = pick_session_key(topic)
+      for sc in scopes {
+        if sc.canon_st == st {
+          match session {
+            Some(key) => if sc.all_dirty || sc.batch_sessions.contains(key) { return true }
+            None => if of_name == "new" { return true }
           }
         }
-        false
-      }))
-    }
+      }
+      let t_ws = self.membership.station_workspace(tst, fallback_ws=self.workspace)
+      for ev in overviews {
+        let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
+        if (ev_ws.length() == 0 || t_ws.length() == 0 || t_ws == ev_ws) && overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) {
+          return true
+        }
+      }
+      false
+    }))
   }
   // (a preset's page reads the models its station's overview names: told with what is chosen, `choose_touched_refresh`)
   if s.stations_broad {

@@ -14,13 +14,6 @@ fn emit_form_topics_refresh(sess : RuntimeSession) -> Unit {
   }
 }
 
-/// A chat's pages that show all of it told again (`sync::chat_page_topic_names`).
-fn emit_page_topics_refresh(sess : RuntimeSession, only : (protocol::Topic) -> Bool = fn(_topic) { true }) -> Unit {
-  for name in sync::chat_page_topic_names() {
-    emit_topic_refresh(sess, name, only=only)
-  }
-}
-
 /// Every topic `cause` reads again (`sync::topics_for_refresh`), in its order.
 fn emit_refresh_for(
   sess : RuntimeSession, cause : sync::RefreshCause, workspace : Option[String] = None,
@@ -160,6 +153,7 @@ fn emit_topic_refresh(
   unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
   deferred_only : Bool = false,
+  dirty_pages : Bool = false,
 ) -> Unit {
   // (a slot let go of says nothing more, whatever answer of before reaches it: what it held is another's, or
   // waiting, now)
@@ -195,7 +189,7 @@ fn emit_topic_refresh(
     sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t) })
     return
   }
-  let deltas = if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include) } else if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
+  let deltas = if dirty_pages { sess.core.refresh_dirty_pages(topic_name) } else if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include) } else if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
   for i in 0..<deltas.length() {
     let (topic, ev) = deltas[i]
     clear_runtime_kept_tokens(sess, topic)

@@ -7,7 +7,11 @@ import "protocol"
 /// Enforces the single unified `MembershipAuthority` O(1) read gate across EVERY topic and aggregate.
 /// One function per topic, routed by name and grouped by domain in the `cc_topics_*.pion` files.
 fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  match topic.name {
+  // Direct reads and nested callbacks never add sources to a page being made.
+  let deps = self.chat_page_reads.deps
+  let outer_page = deps.reading
+  deps.reading = None
+  let answer = match topic.name {
     "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "decisionForm" | "policyForm" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
       let outer = self.choose.record_reads
       let reads : Map[String, Bool] = Map::new()
@@ -19,6 +23,8 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     }
     _ => self.evaluate_view_topic_value(id, topic)
   }
+  deps.reading = outer_page
+  answer
 }
 
 fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {

@@ -16,6 +16,7 @@ from ci_plan_pion_ui import (
     ALL_TRIGGER_EXACT,
     GROUP_RUNS,
     MAIN_INPUTS,
+    PLAN_STEP,
     SMOKE_FULLSTACK_STEPS,
     SMOKE_UI_STEPS,
     checkouts,
@@ -679,25 +680,34 @@ class JobInputsTest(unittest.TestCase):
         self.assertGreater(checked, 0)
 
     def test_the_moved_parity_files_plan_the_contract_on_every_input(self) -> None:
-        # (parity-real-size and parity-view-work-3scale run beside the live contract: whatever their parity_cli links)
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             text = fh.read()
         blocks = _job_blocks(text)
-        for f in ("parity-real-size.test.mjs", "parity-view-work-3scale.test.mjs"):
-            self.assertIn(f, blocks["pion-client-core-contract"], f)
+        moved = ("parity-real-size.test.mjs", "parity-view-work-3scale.test.mjs", "pc-scale-gate.test.mjs")
+        for f in moved:
+            self.assertIn(f, _code_of(blocks["pion-client-core-contract"]), f)
             self.assertNotIn(f, blocks["pion-client-core-test"], f)
             self.assertEqual(text.count(f"pion/client-core/test/{f}"), 1, f"{f} runs once")
-        for p in sorted(_package_closure("pion/client-core/packages/parity_cli")) + [
+        # Some workspace manifests only trigger on main. A PR must keep every input the old job covered.
+        for p in sorted(_package_closure("pion/client-core/packages/parity_cli")):
+            self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
+            pr = plan_paths([p])
+            self.assertTrue(pr["client_core_contract"] or not pr["client_core_test"], p)
+        for p in [
+            *(f"pion/client-core/test/{f}" for f in moved),
             "pion/client-core/test/real-size/corpus.json.br",
             "pion/client-core/test/fixtures/view-work/corpus.json.br",
+            "pion/client-core/test/fixtures/pc-scale.json.br",
+            "pion/client-core/test/pc-scale-gate-support.mjs",
+            "pion/client-core/test/stations-scale-gate-support.mjs",
+            "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+            "pion/client-core/test/ci-node-tmp.sh",
+            "client/core-ts/src/db/schema.ts",
             ".node-version",
             ".github/actions/node/action.yml",
         ]:
-            if os.path.exists(os.path.join(REPO_ROOT, os.path.dirname(p))):
-                # (main: every input; a branch: every one that ran them in pion-client-core-test before)
-                self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
-                pr = plan_paths([p])
-                self.assertTrue(pr["client_core_contract"] or not pr["client_core_test"], p)
+            for main in (False, True):
+                self.assertTrue(plan_paths([p], main=main)["client_core_contract"], (p, main))
         for main in (False, True):
             self.assertFalse(plan_paths(["pion/sched/packages/sched_core/src/x.pion"], main=main)["client_core_contract"])
 
@@ -794,6 +804,7 @@ class WorkflowTableTest(unittest.TestCase):
             gates = set(re.findall(r"needs\.plan\.outputs\.(\w+)", re.search(r"^    if: (.+)$", block, re.M).group(1)))
             if name == "plan":
                 self.assertEqual(gates, set())
+                self.assertEqual([s["name"] for s in _steps(block)].count(PLAN_STEP), 1)
                 continue
             self.assertTrue(gates, name)
             self.assertIsNone(re.search(r"^    name:", block, re.M), f"{name}: a job's own name would change its runs' names")
@@ -927,15 +938,16 @@ class MainPlanTest(unittest.TestCase):
         def jobs_of(i):
             asked.append(i)
             return [{"name": "x", "steps": []}]
-        base, _, passed = choose_baseline(runs, jobs_of, "o/r", 9, 9)
+        base, _, passed, prior = choose_baseline(runs, jobs_of, "o/r", 9, 9)
         self.assertEqual(base["id"], 3)
+        self.assertIsNone(prior)
         self.assertEqual(asked, [8, 3])
         self.assertEqual(len(passed), 1)
         self.assertIsNotNone(group_evidence([])["ui_check"])
         # (a cancelled run whose jobs began is the baseline)
-        base, _, _ = choose_baseline([run(8, 8, conclusion="cancelled")], lambda i: [{"name": "x", "started_at": "t", "steps": [{}]}], "o/r", 9, 9)
+        base, _, _, _ = choose_baseline([run(8, 8, conclusion="cancelled")], lambda i: [{"name": "x", "started_at": "t", "steps": [{}]}], "o/r", 9, 9)
         self.assertEqual(base["id"], 8)
-        base, _, _ = choose_baseline([run(8, 8, conclusion="cancelled")], lambda i: [], "o/r", 9, 9)
+        base, _, _, _ = choose_baseline([run(8, 8, conclusion="cancelled")], lambda i: [], "o/r", 9, 9)
         self.assertIsNone(base)
         # (a newer run the listing says too little of never lets an older green one stand: it raises, and all run)
         for field in ("head_repository", "event", "head_branch", "path", "status", "conclusion", "head_sha", "run_number"):
@@ -945,7 +957,7 @@ class MainPlanTest(unittest.TestCase):
             choose_baseline([run(8, 8, status="in_progress"), run(4, 4)], lambda i: [], "o/r", 9, 9)
 
     def test_a_group_skipped_last_run_is_run_this_one(self) -> None:
-        # (consecutive pushes: what a run skipped it never showed, so the next carries nothing of it)
+        # Without evidence from the preceding push, a skip alone proves nothing.
         ok = {k: None for k in ALL_KEYS}
         out1, _ = plan_main(["client/core-ts/src/present.ts"], self.sparse, ok)
         skipped_runs = {r for g, rs in GROUP_RUNS.items() if not out1[g] for r in rs}
@@ -995,6 +1007,27 @@ class WorkflowConditionsTest(unittest.TestCase):
         self.assertIn("actions: read", m.group(1))
 
 
+def _history_jobs(*skipped: str) -> list[dict]:
+    """GitHub reports one placeholder for a skipped matrix and separate steps for a shared job."""
+    jobs = [{"name": "plan", "status": "completed", "conclusion": "success",
+             "steps": [{"name": PLAN_STEP, "conclusion": "success"}]}]
+    for j in _api_jobs():
+        name = j["name"]
+        owners = {g for g in ALL_KEYS if name in GROUP_RUNS[g]}
+        if owners.issubset(skipped):
+            if not any(a["name"] == job_of(name) for a in jobs):
+                jobs.append(dict(j, name=job_of(name), steps=[], conclusion="skipped"))
+        else:
+            for g in owners.intersection(skipped):
+                for step in j["steps"]:
+                    if step["name"] in GROUP_RUNS[g][name]:
+                        step["conclusion"] = "skipped"
+            jobs.append(j)
+    for j in jobs:
+        j["run_attempt"] = 1
+    return jobs
+
+
 class MainPushTest(unittest.TestCase):
     """`--main` over a real git history and a made-up API."""
 
@@ -1014,8 +1047,8 @@ class MainPushTest(unittest.TestCase):
 
     def commit(self, p: str) -> str:
         os.makedirs(os.path.join(self.tmp, os.path.dirname(p) or "."), exist_ok=True)
-        with open(os.path.join(self.tmp, p), "w", encoding="utf-8") as f:
-            f.write(p)
+        with open(os.path.join(self.tmp, p), "a", encoding="utf-8") as f:
+            f.write(f"# {p}\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", p)
         return self.git("rev-parse", "HEAD")
@@ -1024,11 +1057,23 @@ class MainPushTest(unittest.TestCase):
         import ci_plan_pion_ui as m
         jobs = _api_jobs() if jobs is None else jobs
 
+        self.gets = []
+        deadlines = set()
+
         def gh(api, path, token, deadline):
+            deadlines.add(deadline)
             if fail:
                 raise fail
             if "/jobs?" in path:
-                return {"total_count": len(jobs), "jobs": jobs}
+                rid = int(path.split("/")[-2])
+                self.gets.append(rid)
+                rows = jobs[rid] if isinstance(jobs, dict) else jobs
+                if isinstance(rows, Exception):
+                    raise rows
+                if isinstance(rows, dict):
+                    return rows
+                return {"total_count": len(rows), "jobs": rows}
+            self.gets.append("listing")
             return {"workflow_runs": runs}
         env = {"GITHUB_RUN_ATTEMPT": attempt, "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_RUN_ID": "100",
                "GITHUB_RUN_NUMBER": "100", "GITHUB_SHA": sha or self.git("rev-parse", "HEAD")}
@@ -1048,6 +1093,7 @@ class MainPushTest(unittest.TestCase):
             m._gh = old_gh
             os.environ.clear()
             os.environ.update(old_env)
+        self.assertLessEqual(len(deadlines), 1)
         return {k for k, v in res.items() if v}, logs
 
     def base(self, sha, **kw):
@@ -1102,6 +1148,139 @@ class MainPushTest(unittest.TestCase):
         for name, kw in cases.items():
             got, logs = self.run_main(**kw)
             self.assertEqual(got, everything, f"{name}: {logs}")
+
+    def pair(self, path="docs/b"):
+        a = self.base(self.shas[-1], id=40, run_number=40)
+        b = self.base(self.commit(path))
+        self.commit("docs/c")
+        return a, b
+
+    def test_main_can_reuse_a_pass_across_one_planned_skip_only(self) -> None:
+        a, b = self.pair("pion/client-core/packages/sync/src/a.pion")
+        self.commit("pion/station/packages/sessions_actors/src/actor.pion")
+        skipped = _history_jobs("ui_suites", "ui_win")
+        jobs = {40: _history_jobs(), 50: skipped}
+        # PRs share the run numbers. No extra listing or jobs request per group.
+        other = self.base(a["head_sha"], id=45, run_number=45)
+        runs = [a, dict(other, event="pull_request"), b]
+        got, logs = self.run_main(runs, jobs)
+        self.assertEqual(got, {"fullstack"}, logs)
+        self.assertEqual(self.gets, ["listing", 50, 40])
+        for group in ("ui_suites", "ui_win"):
+            self.assertIn(f"{group}: skip (passed in run 40, skipped as planned in run 50", "\n".join(logs))
+        c = self.base(self.git("rev-parse", "HEAD"), id=60, run_number=60)
+        self.commit("docs/d")
+        got, logs = self.run_main([c, b, a], {**jobs, 60: skipped})
+        self.assertEqual(got, {"ui_suites", "ui_win"}, logs)
+        self.assertEqual(self.gets, ["listing", 60, 50])
+
+    def test_whole_and_partial_smoke_skips(self) -> None:
+        a, b = self.pair()
+        for groups in [ALL_KEYS, ("ui_suites", "fullstack"), ("fullstack",), ("ui_suites",)]:
+            got, logs = self.run_main([b, a], {40: _history_jobs(), 50: _history_jobs(*groups)})
+            self.assertEqual(got, set(), logs)
+            self.assertEqual(self.gets, ["listing", 50, 40])
+        for g, gates in [("fullstack", SMOKE_FULLSTACK_STEPS), ("ui_suites", SMOKE_UI_STEPS)]:
+            for name in SMOKE_UI_STEPS + SMOKE_FULLSTACK_STEPS:
+                for change in ("missing", "duplicate", "wrong"):
+                    jobs = _history_jobs(g)
+                    steps = next(j["steps"] for j in jobs if j["name"] == "pion-app-sfapp-smoke")
+                    step = next(s for s in steps if s["name"] == name)
+                    if change == "missing":
+                        steps.remove(step)
+                    elif change == "duplicate":
+                        steps.append(step)
+                    else:
+                        step["conclusion"] = "success" if name in gates else "skipped"
+                    got, logs = self.run_main([b, a], {40: _history_jobs(), 50: jobs})
+                    self.assertIn(g, got, (name, change, logs))
+                    self.assertEqual(self.gets, ["listing", 50])
+
+    def test_both_runs_and_plans_must_succeed_once(self) -> None:
+        a, b = self.pair()
+        jobs = {40: _history_jobs(), 50: _history_jobs("ui_win")}
+        for run in (a, b):
+            for bad in (dict(conclusion="failure"), dict(conclusion="cancelled"), dict(run_attempt=2),
+                        dict(run_attempt=None), dict(status="in_progress")):
+                runs = [dict(r, **bad) if r is run else r for r in (b, a)]
+                got, logs = self.run_main(runs, jobs)
+                self.assertIn("ui_win", got, (runs, logs))
+                self.assertNotIn(40, self.gets)
+            rid = run["id"]
+            plan, *rest = jobs[rid]
+            missing = dict(rest[-1])
+            del missing["run_attempt"]
+            got, logs = self.run_main([b, a], {**jobs, rid: [plan, *rest[:-1], missing]})
+            self.assertEqual(got, {"ui_win"}, logs)
+            for bad in ([], [plan, plan], [dict(plan, conclusion="skipped")], [dict(plan, steps=[])],
+                        [dict(plan, steps=plan["steps"] * 2)], [dict(plan, run_attempt=2)],
+                        [dict(plan, steps=[{"name": PLAN_STEP, "conclusion": "skipped"}])]):
+                got, logs = self.run_main([b, a], {**jobs, rid: bad + rest})
+                self.assertEqual(got, {"ui_win"}, logs)
+        for n in (45, 55):
+            cancelled = dict(a, id=n, run_number=n, conclusion="cancelled")
+            got, logs = self.run_main([b, cancelled, a], {**jobs, n: []})
+            self.assertIn("ui_win", got, logs)
+            self.assertNotIn(40, self.gets)
+
+    def test_reuse_needs_strict_ancestry_and_one_complete_listing(self) -> None:
+        a, b = self.pair()
+        jobs = {40: _history_jobs(), 50: _history_jobs("ui_win")}
+        head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", a["head_sha"])
+        side = self.commit("docs/side")
+        self.git("checkout", "-q", head)
+        for bad in [dict(head_sha=sha) for sha in (head, b["head_sha"], side, "f" * 40, "bad")] + [
+            dict(id=50), dict(run_number=50), dict(head_branch="dev"), dict(path="other.yml"),
+            dict(event="pull_request"), dict(head_repository={"full_name": "fork/r"}),
+        ]:
+            got, logs = self.run_main([b, dict(a, **bad)], jobs)
+            self.assertEqual(got, {"ui_win"}, (bad, logs))
+            self.assertEqual(self.gets, ["listing", 50])
+        got, logs = self.run_main([b], jobs)
+        self.assertEqual(got, {"ui_win"}, logs)
+        self.assertEqual(self.gets, ["listing", 50])
+        for failure in (TimeoutError("deadline"), {"total_count": len(jobs[40]) + 1, "jobs": jobs[40]}):
+            got, logs = self.run_main([b, a], {**jobs, 40: failure})
+            self.assertEqual(got, {"ui_win"}, logs)
+            self.assertEqual(self.gets, ["listing", 50, 40])
+        from unittest.mock import patch
+        with patch("ci_plan_pion_ui.MAIN_DEADLINE_S", 0):
+            got, logs = self.run_main([b, a], jobs)
+        self.assertEqual(got, {"ui_win"}, logs)
+        self.assertEqual(self.gets, ["listing", 50])
+
+    def test_missing_or_mixed_matrix_evidence_is_local_to_the_group(self) -> None:
+        a, b = self.pair()
+        jobs = {40: _history_jobs(), 50: _history_jobs("ui_suites", "ui_win")}
+        for rid, name in [(40, "pion-app-ui-motion (2/3)"), (50, "pion-app-ui-motion")]:
+            row = next(j for j in jobs[rid] if j["name"] == name)
+            rest = [j for j in jobs[rid] if j is not row]
+            for bad in ([], [row, row], [dict(row, steps=None)], [dict(row, steps=[{}])],
+                        [dict(row, steps=[{"conclusion": "failure"}])], [dict(row, conclusion="cancelled")],
+                        [dict(row, status="queued")], [dict(row, name="pion-app-ui-motion (4/3)")]):
+                got, logs = self.run_main([b, a], {**jobs, rid: rest + bad})
+                self.assertIn("ui_suites", got, logs)
+                if bad and bad[0].get("status") == "completed" and bad[0]["conclusion"] != "cancelled":
+                    self.assertNotIn("ui_win", got, logs)
+        for rid, other, name in [(50, 40, "pion-app-ui-motion (1/3)"), (40, 50, "pion-app-ui-motion")]:
+            mixed = jobs[rid] + [j for j in jobs[other] if j["name"] == name]
+            got, logs = self.run_main([b, a], {**jobs, rid: mixed})
+            self.assertEqual(got, {"ui_suites"}, logs)
+
+    def test_both_diffs_count_even_if_head_restores_the_input(self) -> None:
+        jobs = {40: _history_jobs(), 50: _history_jobs("ui_win")}
+        for path in ("pion/client-core/packages/words/src/w.pion", "pion/app/scripts/ci_plan_pion_ui.py",
+                     ".github/workflows/pion-ui.yml", "scripts/unmapped.sh", "pion/app/TOOLCHAIN"):
+            self.git("reset", "--hard", self.shas[-1])
+            a, b = self.pair(path)
+            got, logs = self.run_main([b, a], jobs)
+            self.assertEqual(got, {"ui_win"}, (path, logs))
+            self.assertEqual(self.gets, ["listing", 50])
+            self.git("revert", "--no-edit", b["head_sha"])
+            got, logs = self.run_main([b, a], jobs)
+            self.assertIn("ui_win", got, (path, logs))
+            self.assertEqual(self.gets, ["listing", 50])
 
     def test_cli_fails_open(self) -> None:
         env = dict(os.environ, GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=self.git("rev-parse", "HEAD"))

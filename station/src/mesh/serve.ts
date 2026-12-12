@@ -8,7 +8,7 @@ import type { HubEventStream } from "../api/events.ts";
 // here: who is let in (the credentials still.fail cloud signs, the locks) and what a request is answered (the routes).
 import type { Admin } from "../api/admin.ts";
 import { langOfCore, queryPairs, refusalFields } from "../api/request.ts";
-import { CodedRefusal, code } from "../ops/notice-code.ts";
+import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
 import { BUILD_HEADER, COUNTED_FROM, buildOf, coreTooOld } from "../api/oldest.ts";
 import { LOGS_ANY_FROM_BUILD, LOGS_BEFORE, MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD, SETTINGS_FROM_BUILD } from "../../../shared/moved-from.ts";
 import { deviceBuildsOf } from "./device-builds.ts";
@@ -126,6 +126,24 @@ const LEFT_OUT = {
   home: "this station's own workspace is locked and this one is not: it takes none of this one's members",
 } as const;
 
+const LEFT_OUT_CODE = {
+  pending: code("station.refused.lock.leftOutPending"),
+  unpinned: code("station.refused.lock.leftOutUnpinned"),
+  home: code("station.refused.lock.leftOutHome"),
+} as const;
+
+const BROKEN_LOCK = "this station's workspace lock is broken; run `stillfail lock reset` on it";
+const NEEDS_PERSON_LOCK = "this device goes by its person's own lock in this workspace, and it brought none";
+
+/// Refusal code for a member-door `LockRefusal` message when it is one of the station's own fixed wordings;
+/// undefined for any other wording (such as variable rules messages) so no generic fallback code is invented.
+export function lockHandshakeRefusalCode(message: string): NoticeCode | undefined {
+  if (message === BROKEN_LOCK) return code("station.refused.lock.broken");
+  if (message === NEEDS_PERSON_LOCK) return code("station.refused.lock.needsPersonLock");
+  if (message === AT_ODDS) return code("station.refused.lock.atOdds");
+  return undefined;
+}
+
 /// Why a credential for a workspace this station joined is refused, when it is as the control plane signs them and that
 /// workspace is left out for a lock (Cloud.leftOut); null otherwise (one that does not check out learns nothing of
 /// the workspaces this station is in).
@@ -151,7 +169,7 @@ function leftOutFor(cloud: Cloud, hello: any, device: string, accepted?: Accepte
 export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, accepted?: Accepted, sub: string | null = null): Record<string, unknown> {
   if (e instanceof LockRefusal) {
     const ws = joinedOf(cloud, claimed(hello));
-    if (e.message === NOT_GIVEN) return { error: e.message, code: "lock_station", why: "waiting" };
+    if (e.message === NOT_GIVEN) return refusalFields(e.message, code("station.refused.lock.notGiven"), { code: "lock_station", why: "waiting" });
     const chains = sub === null ? [] : ownChainsOf(cloud, sub, ws).map(([genesis, entries]) => ({ genesis, entries }));
     const person = chains.length > 0 && JSON.stringify(chains).length <= REFUSAL_PERSON_BYTES ? { person: chains } : {};
     const tail: Entry[] = [];
@@ -163,11 +181,11 @@ export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, 
     }
     const out = sub === null ? null : toldOut(cloud, ws, device, hello);
     const left = sub === null ? null : leftOf(cloud, ws, device, hello, sub);
-    if (left?.first && hello?.admitCheck !== true) return { error: "Update the app on this device to request approval for its first trusted app.", code: "lock_station", why: "update" };
-    return { error: e.message, code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) };
+    if (left?.first && hello?.admitCheck !== true) return refusalFields("Update the app on this device to request approval for its first trusted app.", code("station.refused.lock.updateApp"), { code: "lock_station", why: "update" });
+    return refusalFields(e.message, lockHandshakeRefusalCode(e.message), { code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) });
   }
   const left = leftOutFor(cloud, hello, device, accepted);
-  if (left !== null) return { error: LEFT_OUT[left], code: "lock_station", why: left };
+  if (left !== null) return refusalFields(LEFT_OUT[left], LEFT_OUT_CODE[left], { code: "lock_station", why: left });
   return { error: (e as Error).message };
 }
 
@@ -770,7 +788,7 @@ export function inLock(cloud: Cloud, admitted: Admitted, named: string, endpoint
   const ws = admitted.viewer.workspace && admitted.viewer.workspace !== cloud.home() ? admitted.viewer.workspace : null;
   const locked = cloud.locked(ws);
   if (locked === null) return { ...admitted, viewer: { ...admitted.viewer, role: named } };
-  if (locked.state === null) throw new LockRefusal("this station's workspace lock is broken; run `stillfail lock reset` on it");
+  if (locked.state === null) throw new LockRefusal(BROKEN_LOCK);
   // (moved to its people's logs, and the root's log or its `open` not here yet: nobody, until they come)
   if (locked.waiting === true) throw new LockRefusal(NOT_GIVEN);
   const v = admitted.viewer;
@@ -779,7 +797,7 @@ export function inLock(cloud: Cloud, admitted: Admitted, named: string, endpoint
   // the state, which no log it brings can say more of than the log kept here does)
   if (device.kind === "app" && locked.state.persons.has(v.sub) && device.by !== "chain") {
     const person = onPersonalLock(cloud, admitted, named, endpoint, hello);
-    if (person === null) throw new LockRefusal("this device goes by its person's own lock in this workspace, and it brought none");
+    if (person === null) throw new LockRefusal(NEEDS_PERSON_LOCK);
     return person;
   }
   return { ...admitted, viewer: { ...v, role: lowerRole(role, named), lockId: device.id } };

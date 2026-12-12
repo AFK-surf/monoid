@@ -81,6 +81,8 @@ struct StationSearches {
   mut find_partial : Bool
   mut find_defer : Bool
   mut find_parts_walked : Int
+  /// How many turns walked what was said (`search_said_turn`): whose turn it is.
+  mut said_turns : Int
 }
 
 struct SearchReply {
@@ -105,7 +107,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     workspace_docs_held: 0,
     observed_db: None, next: 0L, find_checked: -1L, find_key: "", find_left: false,
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
-    find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0,
+    find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
   }
 }
 
@@ -360,7 +362,7 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
           h.refused = Some((r.status, station_http_error(self.lang, r.status, r.body, origin=self.cloud_origin)))
         }
       }
-      effect::Exit::Failed(e) => h.refused = Some((0, host_failure(self.lang, effect_error_text(e))))
+      effect::Exit::Failed(e) => h.refused = Some((0, station_transport_failure(e, self.lang, self.cloud_origin)))
       effect::Exit::Interrupted => h.refused = Some((0, host_failure(self.lang, "interrupted")))
     }
     let station = h.station

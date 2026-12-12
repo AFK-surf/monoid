@@ -34,10 +34,10 @@ import { Store } from "../src/store/store.ts";
 import { takeQueries } from "../src/store/timed.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
 import { DAYS, SCALE_WS, SIZES, T0, ScaleClock, type ScaleSize } from "./scale-fixture.ts";
-import { FULLSCAN, GROWS_RUN, KNOWN_RUN, WHY } from "./scale-propagate-known.ts";
+import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./scale-propagate-known.ts";
 
-/// The larger size measured: three times the station, or ten in the daily run (`SCALE_BIG=ten`, its tables held by
-/// their keys alone: scripts/scale-gate.ts `held`'s `keysOnly`).
+/// The larger size measured: three times the station, or ten in the daily run (`SCALE_BIG=ten`: held to `KNOWN_TEN`
+/// alone, every entry to its number and taken out once nothing fails it, the tables kept at three only to their whys).
 const DAILY = process.env.SCALE_BIG === "ten";
 const BIG = DAILY ? SIZES.ten : SIZES.three;
 const print = process.env.SCALE_PROPAGATE_PRINT === "1";
@@ -280,11 +280,12 @@ test("what a message sets going on a station, run to rest, follows what it wrote
   const three = await measured(DAILY ? "ten" : "three", BIG, text);
   const journey = "a message, propagated";
   const violations = judge(journey, "station", one, three);
-  const faults = held(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set([journey]), (fp) => text.get(fp), DAILY);
+  const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];
+  const faults = held(violations, tables, WHY, new Set([journey]), (fp) => text.get(fp), others);
   if (print) console.log(`${violations.map((v) => said(v, (fp) => text.get(fp))).join("\n")}\nThe tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES`);
-  // (what each table lists would fail it: each less its first entry, judged again on these counts)
-  if (!DAILY) assert.ok(dropOneFails(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set([journey])), "a table less one entry passes: the gate would let it in");
   assert.deepEqual(faults, []);
+  // (what each table lists would fail it: each less its first entry, judged again on these counts)
+  assert.ok(dropOneFails(violations, tables, WHY, new Set([journey]), others), "a table less one entry passes: the gate would let it in");
 });
 
 test("every builder station/src starts is measured by the journey or named in NOT_MEASURED", () => {
