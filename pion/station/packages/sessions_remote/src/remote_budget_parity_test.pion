@@ -751,6 +751,20 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
   rbp_must(rev_batches.length() == 2 && rev_batches[0] == 500 && rev_batches[1] == 20, "revoke_k must batch 520 ids as [500, 20]")
   rbp_must(stopped_jobs.length() == 2, "revoke_k must stop exactly 2 running unauthorized jobs, got " + stopped_jobs.length().to_string())
 
+  // With the live store, no history enumeration or metadata read for ended jobs.
+  let start = cur2.shell_cursor
+  let live_rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsUp" {
+      base_codec::json_arr([base_codec::json_obj([("id", sessions_core::jstr("remote_rev_5"))])])
+    } else { rev_rpc(f, args) }
+  }
+  fork_test(host2, fn(fk) { ctx2.revoke_k(rosters, true, fk) })
+  pump_all(host2, gen2, mem2, fs2, cur2, live_rpc)
+  rbp_must(rev_batches.length() == 3 && rev_batches[2] == 1 && stopped_jobs.length() == 3, "recheck the live job alone")
+  for i in start..<cur2.shell_cursor {
+    rbp_must(mem2.shell_calls[i].op != "fs.readdir", "no directory scan for live roster")
+  }
+
   // 6. revoke_k stops running jobs from batch 1 even when batch 2's jobsEnds fails, and still propagates batch 2's error.
   stopped_jobs.clear()
   let mem3 = sessions_core::MemHostTransport::new()
@@ -1060,4 +1074,35 @@ test "remote-budget parity: push_missed_k batches 550 incoming dirs via jobsEnds
   rbp_must(done2[0], "fallback push_missed_k completed")
   rbp_must(fb_get_jobs[0] >= 2, "legacy jobsEnds without notices falls back to said_k")
   rbp_must(fb_pushed.length() == 1 && fb_pushed[0] == "ref_diff", "fallback pushes only changed task")
+}
+
+test "remote cache retries an incomplete child without listing unchanged siblings" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let fs = MemFs::new("/")
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), make_fake_dirsync(Map::new(), Map::new(), []))
+  let cur = PumpCursor::new()
+  let rpc = fn(_f : String, _args : Array[base_codec::Json]) -> base_codec::Json { base_codec::json_null() }
+  fs.add_dir("/data/remote/incoming/one")
+  fork_test(host, fn(fk) { ctx.index_incoming_k(fk) })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rbp_must(state.unreadable.contains("one"), "incomplete task retained")
+  let start = cur.shell_cursor
+  fs.add_file("/data/remote/incoming/one/task.json", "{}")
+  fork_test(host, fn(fk) { ctx.index_incoming_k(fk) })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rbp_must(state.task_owners.contains("one") && state.unreadable.length() == 0, "task recovered")
+  for i in start..<cur.shell_cursor {
+    rbp_must(mem.shell_calls[i].op != "fs.readdir", "no second listing")
+  }
+}
+
+test "remote hourly sweep keeps its deadline across a handover" {
+  rbp_must(sweep_remaining(100.0, None) == 0.0, "first sweep")
+  rbp_must(sweep_remaining(100.0, Some(50.0)) == SWEEP_EVERY_MS - 50.0, "handover")
+  rbp_must(sweep_remaining(100.0, Some(101.0)) == 0.0, "clock moved back")
+  rbp_must(sweep_remaining(SWEEP_EVERY_MS, Some(0.0)) == 0.0, "sweep is due")
 }

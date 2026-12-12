@@ -22,7 +22,10 @@ fn read_config_obj(w : World, data : String) -> Array[(String, base_codec::Json)
 }
 
 fn read_archiving_json(w : World, data : String) -> base_codec::Json {
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  archiving_from_config(base_codec::json_obj(read_config_obj(w, data)))
+}
+
+fn archiving_from_config(cfg : base_codec::Json) -> base_codec::Json {
   let days = match base_codec::json_get(cfg, "autoArchiveDays") {
     Some(Num(d, _)) => d
     _ => 30.0
@@ -443,14 +446,26 @@ fn expire_archived_workspaces(
   next_due
 }
 
-fn autoarchive_interval_ms(w : World, data : String) -> Int64 {
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
-  match base_codec::json_get(cfg, "autoArchiveDays") {
-    Some(Num(d, _)) if d > 0.0 => {
-      if d < 0.01 { 500L } else { 5000L }
-    }
-    _ => -1L
+// A shell completion can wake the actor thousands of times during a remote sweep.
+// In-process writes advance config_generation. Check the file stamp too for external edits.
+struct ArchiveInterval {
+  mut generation : Int
+  mut stamp : Option[String]
+  mut delay : Int64
+}
+
+fn ArchiveInterval::new() -> ArchiveInterval {
+  ArchiveInterval::{generation: -1, stamp: None, delay: -1L}
+}
+
+fn ArchiveInterval::get(self : ArchiveInterval, generation : Int, stamp : Option[String], read_days : () -> Double) -> Int64 {
+  if self.generation != generation || self.stamp != stamp {
+    let days = read_days()
+    self.delay = if days <= 0.0 { -1L } else if days < 0.01 { 500L } else { 5000L }
+    self.stamp = stamp
+    self.generation = generation
   }
+  self.delay
 }
 
 fn archive_pin_index_ready(db : sql_db::Db) -> Bool {

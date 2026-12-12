@@ -297,7 +297,7 @@ test "parity(orphan-runners): periodic sweep terminates timed-out live orphan ru
   let owner = wt_test_owner(dir)
   let kept_id = match warm_runner_id("claude", "chat:cl:kept-live") { Some(id) => id; None => panic("kept_id") }
   owner.left.set(kept_id, LeftRunner::{ due: 999999L, key: "chat:cl:kept-live", agent: "" })
-  sp.sync_runners(owner.active, owner.warm, owner.left)
+  sp.sync_runners(owner)
 
   let left_ms = station_drivers::RUNNER_LEFT_MS
   let now = 10L * left_ms

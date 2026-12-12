@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "host_shim"
+import "host_upkeep"
 import "nodepath"
 import "station_jobs"
 import "station_ops"
@@ -126,7 +127,7 @@ fn log_tail(path : String, lines : Int) -> String {
     if b[i].to_int()==10 { count += 1; if count>=most { cut = i+1; break } }
     i -= 1
   }
-  b.slice(cut,end).to_string()
+  host_shim::decode_utf8_lossy_bytes(b.slice(cut, end))
 }
 
 fn Remoting::places(self : Remoting) -> station_sessions_host::PlacesPort {
@@ -190,11 +191,13 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.ask(ws,station,base_codec::json_obj(fields),None,answered(reply),no_bytes=on_no_bytes)
     },
     tree_bytes:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_int64(station_jobs::tree_bytes(self.fs,path).bytes)))
+      self.remote_tree("treeBytes", path, reply)
     },
     workspace_size:fn(path : String, limit : Int64, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      let size = station_jobs::tree_bytes(self.fs,path)
-      reply(Ok(base_codec::json_obj([("present",base_codec::json_bool((self.fs.exists)(path))),("pending",base_codec::json_bool(false)),("path",base_codec::json_str(path)),("bytes",base_codec::json_int64(size.bytes)),("complete",base_codec::json_bool(!size.partial && (limit<=0L || size.bytes<=limit)))])))
+      let waits = self.place_waits
+      reply(Ok(self.workspace_sizes.remote_size(path, limit, fn(job : host_upkeep::WorkspaceWalk) -> Bool {
+        match waits { Some(pool) => pool.submit(Job::WorkspaceWalk(job)); None => false }
+      })))
     },
     bring_back:fn(entry : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       self.bring_back(entry,reply)
@@ -281,12 +284,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     "seenAt" => reply(Ok(match self.seen_at.get(arg_str(args,0)) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }))
     "forgetSeen" => { let _ = self.seen_at.remove(arg_str(args,0)); let _ = self.seen_written.remove(arg_str(args,0)); reply(Ok(base_codec::json_null())) }
     "closeRoom" => reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
-    "removeTask" | "removeMirror" => { let p = arg_str(args,0); if p!="" { let _ = (self.fs.remove_dir_all)(p) }; reply(Ok(base_codec::json_null())) }
-    "treeBytes" => reply(Ok(base_codec::json_int64(station_jobs::tree_bytes(self.fs,arg_str(args,0)).bytes)))
-    "roomInfo" => {
-      let p = arg_str(args,0)
-      reply(Ok(base_codec::json_obj([("bytes",base_codec::json_int64(station_jobs::tree_bytes(self.fs,p).bytes)),("seenAt",base_codec::json_int64(self.seen_at.get(p).unwrap_or(0L)))])))
-    }
+    "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => self.remote_tree(op, arg_str(args,0), reply)
     "notify" => { self.notify(arg_str(args,0),arg_str(args,1)); reply(Ok(base_codec::json_null())) }
     "resolve" => {
       let p = arg_str(args,0)
