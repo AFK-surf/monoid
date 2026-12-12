@@ -90,15 +90,16 @@ fn ClientCore::personal_heard_of(
   }
   let read = make_read(fresh)
   if rd.read_no == no {
-    let was = match rd.last_read {
-      Some(r) => r.elsewhere
-      None => []
+    let (was, was_kept_none, was_heard_none) = match rd.last_read {
+      Some(r) => (r.elsewhere, r.kept_none, r.heard_none)
+      None => ([], false, false)
     }
     let sf = match store_fresh {
       Some(b) => b
       None => fresh
     }
-    rd.last_read = Some(if sf == fresh { read } else { make_read(sf) })
+    let stored = if sf == fresh { read } else { make_read(sf) }
+    rd.last_read = Some(stored)
     let heads = fn(xs : Array[Array[form::Json]]) -> String {
       let out : Array[String] = []
       for i in 0..<xs.length() {
@@ -106,7 +107,8 @@ fn ClientCore::personal_heard_of(
       }
       out.join("|")
     }
-    if heads(was) != heads(elsewhere) {
+    let none_changed = was_kept_none != stored.kept_none || was_heard_none != stored.heard_none
+    if (none_changed && self.personal_standing() == "none") || heads(was) != heads(elsewhere) {
       self.pair_told(false, true)
       self.vault_vaults_touched()
     }

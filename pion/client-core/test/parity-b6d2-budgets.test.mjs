@@ -1667,7 +1667,7 @@ test("one chat changes only its own row text, indexed window and station counts"
       const observed = { ...sql, all(q, args) {
         const found = sql.all(q, args);
         if (/^SELECT c.station, c.archived, c.id, c.pinned_at/.test(q)) windows.push(q);
-        if (/^SELECT count\(\*\),sum\(c.state/.test(q)) counts.push(JSON.parse(args[0]));
+        if (/^SELECT (?:count\(\*\),sum\(c\.state|b\.station, sum\(b\.n\), sum\(b\.run\) FROM chat_counts\b)/.test(q)) counts.push(JSON.parse(args[0]));
         if (/\bchat(?:_row)?\b/.test(q)) for (const x of found.flat()) {
           if (typeof x === "string" && x.length > 120) texts.push([q, x]);
         }

@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Data, dbName } from "../src/data.ts";
+import { overlayRows, overlayLatest } from "../src/db/chat-counts.ts";
 import { CHAT_READS, type ChatRead } from "../src/db/chat-reads.ts";
 import type { SqlRow } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
@@ -204,4 +205,33 @@ test("a_plan_that_walks_a_station_or_sorts_a_walk_whole_is_found", () => {
   const count = { bound: "count", sql: "SELECT count(*) FROM chat WHERE station = ? AND archived = 0" } as ChatRead<J>;
   assert.equal(faults(count, [{ id: 2, parent: 0, detail: "SEARCH chat USING INDEX chat_ord (station=? AND archived=?)" }]).length, 1);
   assert.deepEqual(faults(count, [{ id: 2, parent: 0, detail: "SEARCH chat USING COVERING INDEX chat_listed (station=? AND archived=?)" }]), []);
+});
+
+test("chat_counts seeks the selected stations, then only overlay rowids and the latest project rows", async () => {
+  const { sql, runner } = await opened();
+  try {
+    for (const read of Object.values(CHAT_READS) as ChatRead<J>[]) {
+      if (!read.counted) continue;
+      for (const request of [ASKED, { ...ASKED, threads: [], sessions: [] }]) {
+        const [q, params] = read.counted(request, ASKED.stations);
+        const plan = sql.all("EXPLAIN QUERY PLAN " + q, params.slice(0, 7)).map((r) => r[3]).join("\n");
+        assert.match(plan, /SEARCH (b|chat_counts) USING PRIMARY KEY \(station=\?\)/);
+        assert.doesNotMatch(plan, /USE TEMP B-TREE/);
+        if (params.length > 7) {
+          const points = sql.all("EXPLAIN QUERY PLAN " + overlayRows, params).map((r) => r[3]).join("\n");
+          assert.match(points, /SEARCH c USING (?:COVERING )?INDEX chat_thread \(station=\? AND thread=\?/);
+          assert.match(points, /SEARCH c USING (?:COVERING )?INDEX chat_session \(station=\? AND session=\?/);
+          assert.doesNotMatch(points, /SCAN c\b|USE TEMP B-TREE/);
+          const latest = sql.all("EXPLAIN QUERY PLAN " + overlayLatest, params.slice(0, 7)).map((r) => r[3]).join("\n");
+          assert.match(latest, /SEARCH l USING COVERING INDEX chat_group/);
+          assert.doesNotMatch(latest, /USE TEMP B-TREE/);
+        }
+        if (q.includes("SELECT l.last_active")) {
+          assert.match(plan, /SCAN b\nCORRELATED SCALAR SUBQUERY \d+\nSEARCH l USING COVERING INDEX chat_group \(station=\? AND archived=\? AND project=\?\)/);
+        }
+      }
+    }
+  } finally {
+    runner.shutdown();
+  }
 });

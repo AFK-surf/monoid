@@ -551,7 +551,7 @@ export function stationMarksRoute(cloud: Cloud, method: string, body: Buffer, vi
   const ws = viewer.workspace || cloud.home() || "";
   if (!own) return method === "GET" ? [200, { marks: marks.of(ws) }] : [405, { error: "GET" }];
   if (method !== "PUT") return [405, { error: "PUT" }];
-  if (!managesStation(viewer)) return [403, { error: "only the workspace's owners and admins change a station's name and icon" }];
+  if (!managesStation(viewer)) return [403, refusalFields("only the workspace's owners and admins change a station's name and icon", code("station.refused.workspace.managersOnly"))];
   let said: any;
   try {
     said = JSON.parse(body.toString("utf8") || "{}");
@@ -564,7 +564,7 @@ export function stationMarksRoute(cloud: Cloud, method: string, body: Buffer, vi
     const was = { name: cloud.membership(ws)?.name || cloud.state?.name || "", emoji: "", icon: "" };
     return [200, marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }, was)];
   } catch (e) {
-    if (e instanceof MarkRefusal) return [400, { error: e.message }];
+    if (e instanceof MarkRefusal) return [400, refusalFields(e.message, e.errorCode)];
     throw e;
   }
 }

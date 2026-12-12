@@ -286,7 +286,7 @@ fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
       let g = self.relayed_gate.lock()
       let _ = g.remove(self.login_id)
       self.relayed_gate.unlock()
-      self.ask.answer(st,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(msg))])))
+      self.ask.answer(st,"application/json",login_refused(st,msg).body)
       return
     }
   }
@@ -327,7 +327,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   let out = fn(status : Int, body : base_codec::Json) -> Option[Option[host_http::Reply]] { Some(Some(host_http::Reply::{status:status,body:base_codec::json_stringify(body)})) }
-  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { out(status,base_codec::json_obj([("error",base_codec::json_str(why))])) }
+  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { Some(Some(login_refused(status,why))) }
   if parts.length() == 1 && ask.method == "GET" {
     let all : Array[base_codec::Json] = []
     let listed : Array[String] = []

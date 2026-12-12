@@ -4618,21 +4618,16 @@ export class Views implements Owner {
       list.sort((a, b) => a.ord - b.ord || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       items.set(station, list.map((x) => x.item));
     }
-    // (each station's counted alone, kept by itself: one station's chat starting its work reads that station's again)
+    const request = (station: string) => ({ station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+    const countRead = filter.unread ? CHAT_READS.countsUnread : watching ? CHAT_READS.countsWatched
+      : visibility === "hidden" ? CHAT_READS.countsHidden : projectMode !== 0 ? CHAT_READS.countsProject : CHAT_READS.counts;
+    const counted = filter.tag === undefined ? data.chatCountsByStation(countRead, addresses, request) : undefined;
+    const grouped = filter.tag === undefined && filter.groupBy === "project"
+      ? data.chatCountsByStation(filter.unread ? CHAT_READS.groupSummaryUnread : CHAT_READS.groupSummary, addresses, request) : undefined;
     for (const station of addresses) {
-      const r = filter.unread === true
-        ? filter.tag !== undefined
-          ? data.chatCounted(CHAT_READS.countsTagUnread, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-          : data.chatCounted(CHAT_READS.countsUnread, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-        : filter.tag !== undefined
-          ? data.chatCounted(CHAT_READS.countsTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-          : watching === true
-            ? data.chatCounted(CHAT_READS.countsWatched, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-            : visibility === "hidden"
-              ? data.chatCounted(CHAT_READS.countsHidden, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-              : projectMode !== 0
-                ? data.chatCounted(CHAT_READS.countsProject, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-                : data.chatCounted(CHAT_READS.counts, { station, mine, hidden: p.hidden, watching, threads, sessions })[0];
+      const r = filter.tag !== undefined
+        ? data.chatCounted(filter.unread ? CHAT_READS.countsTagUnread : CHAT_READS.countsTag, { ...request(station), tag: filter.tag })[0]
+        : counted?.get(station)?.[0];
       if (r !== undefined) counts.set(station, { n: Number(r[0] ?? 0), runs: r[1] === 1, running: Number(r[2] ?? 0) });
       if (filter.groupBy === "project") {
         if (filter.tag !== undefined) {
@@ -4657,7 +4652,7 @@ export class Views implements Owner {
             acc.alertCount += Number(gr[7] ?? 0);
           }
         } else if (filter.unread === true) {
-          const gRows = data.chatCounted(CHAT_READS.groupSummaryUnread, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+          const gRows = grouped?.get(station) ?? [];
           for (const gr of gRows) {
             const proj = typeof gr[0] === "string" ? gr[0] : "";
             const gKey = proj === "" ? "unclassified" : `project:${proj}`;
@@ -4675,7 +4670,7 @@ export class Views implements Owner {
             acc.alertCount += Number(gr[6] ?? 0);
           }
         } else {
-          const gRows = data.chatCounted(CHAT_READS.groupSummary, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+          const gRows = grouped?.get(station) ?? [];
           if (gRows.length > 0) {
             let hasNull = false;
             const projects: string[] = [];

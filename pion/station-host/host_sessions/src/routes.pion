@@ -73,7 +73,7 @@ pub enum Request {
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
-  CardPostsPrepared(Int64, Result[Unit, String])
+  MessagePrepared(Int64, Result[String, String])
   SubagentsCarried(SubagentsCarried)
   // What a turn's login renewal came to, by its lend key (claude_handed.pion).
   ClaudeHanded(String, Int64, Result[(Option[String], Bool, Int64), String])

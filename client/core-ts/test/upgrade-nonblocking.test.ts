@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Data, dbName } from "../src/data.ts";
+import { CHAT_COUNTS_REMAKE, countsBeforeDerive } from "../src/db/chat-counts.ts";
 import { CHAT_READS } from "../src/db/chat-reads.ts";
 import { CHAT_REMAKE, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY } from "../src/db/schema.ts";
 import { Bridge, BridgeHost, type Native } from "../src/hosts/bridge.ts";
@@ -485,4 +486,76 @@ test("ML-DSA-87 keygen matches Rust/OpenSSL test vector for 0x42*32 seed", () =>
   const pq = makeClientHubPqKey(seed42);
   // Pinned against client/shell/src/tests.rs::mldsa87_matches_openssl_and_rejects_invalid_inputs (OpenSSL 3.5 + Rust ml-dsa).
   assert.equal(pq.pkSha256, "45a9a541defc3959ee916f5fa0a692dd5fb2141256e8ae59d700cf1fea16aafa");
+});
+
+test("chat_counts waits for maintenance across restarts, including read-only opens", async () => {
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  const first = await openData(sql);
+  await run(first.data.logNumbersEnsured);
+  first.runner.shutdown();
+  const marker = () => sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_COUNTS_REMAKE]);
+  assert.deepEqual(marker(), []);
+  sql.run("INSERT INTO chat(station,id,archived,ord,project,state,json,made) VALUES (?,'c',0,1,'A','run','{}',5)", [ST]);
+  assert.deepEqual(sql.all("SELECT n,run FROM chat_counts"), [[1, 1]]);
+  const old = String(sql.all("SELECT sql FROM sqlite_master WHERE name='chat_made_set'")[0]![0])
+    .replace(countsBeforeDerive, "").replace(" AND old.json IS NOT new.json", "");
+  sql.exec("DROP TRIGGER chat_counts_put; DROP TRIGGER chat_counts_drop; DROP TRIGGER chat_counts_set; DROP TRIGGER chat_made_set; DROP TABLE chat_counts");
+  sql.exec(old);
+  const version = Number(sql.all("PRAGMA user_version")[0]![0]);
+  const all = sql.all.bind(sql);
+  const queries: string[] = [];
+  sql.all = (q, params) => {
+    queries.push(q);
+    return all(q, params);
+  };
+  const check = (data: Data, ready: boolean) => {
+    queries.length = 0;
+    assert.deepEqual(data.chatCounted(CHAT_READS.projectSummary, { station: ST }), [["A", 1, 1, 0, 0, 0, 0, 0]]);
+    assert.ok(queries.some((q) => ready ? /FROM chat_counts/.test(q) : /FROM chat AS c INDEXED BY chat_group/.test(q)));
+  };
+  const readOnly = async (ready: boolean) => {
+    sql.exec("PRAGMA user_version = 99");
+    const changes = () => all("SELECT total_changes(), (SELECT schema_version FROM pragma_schema_version)");
+    const before = changes();
+    const ro = await openData(sql);
+    check(ro.data, ready);
+    ro.runner.shutdown();
+    assert.deepEqual(changes(), before);
+    sql.exec("PRAGMA user_version = " + version);
+  };
+  await readOnly(false);
+  queries.length = 0;
+  const upgrade = await openData(sql);
+  assert.deepEqual(queries.filter((q) => /\bFROM chat\b/i.test(q) && !/LIMIT 1\b/i.test(q)), []);
+  assert.deepEqual(marker(), [["1"]]);
+  assert.deepEqual(all("SELECT key FROM meta WHERE key = ?", [CHAT_REMAKE]), []);
+  assert.deepEqual(all("SELECT n FROM chat_counts"), []);
+  check(upgrade.data, false);
+  upgrade.runner.shutdown();
+  await readOnly(false);
+  const restart = await openData(sql);
+  check(restart.data, false);
+  await run(restart.data.logNumbersEnsured);
+  assert.deepEqual(marker(), []);
+  assert.deepEqual(all("SELECT n,run FROM chat_counts"), [[1, 1]]);
+  check(restart.data, true);
+  restart.runner.shutdown();
+  await readOnly(true);
+  const drop = String(all("SELECT sql FROM sqlite_master WHERE name='chat_counts_drop'")[0]![0]);
+  sql.exec("DROP TRIGGER chat_counts_drop; CREATE TRIGGER chat_counts_drop AFTER DELETE ON chat BEGIN SELECT 1; END");
+  await readOnly(false);
+  sql.exec("DROP TRIGGER chat_counts_drop");
+  sql.exec(drop);
+
+  // Old cores omit made and may REPLACE an existing row without firing its DELETE trigger.
+  sql.exec("PRAGMA recursive_triggers = OFF");
+  sql.run("INSERT OR REPLACE INTO chat(station,id,archived,ord,project,state,json) VALUES (?,'c',0,1,'A','run','{}')", [ST]);
+  assert.deepEqual(all("SELECT sum(n) FROM chat_counts"), [[2]]);
+  await readOnly(false);
+  const legacy = await openData(sql);
+  assert.deepEqual(marker(), [["1"]]);
+  await run(legacy.data.logNumbersEnsured);
+  assert.deepEqual(marker(), []);
+  assert.deepEqual(all("SELECT sum(n) FROM chat_counts"), [[1]]);
+  legacy.runner.shutdown();
 });

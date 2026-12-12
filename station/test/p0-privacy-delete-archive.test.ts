@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -142,6 +142,56 @@ test("cloudEvict then deleteSession erases remote manifest/chat/exclusive CAS wh
   }
 });
 
+test("deleteSession clears both poster keys for agent and member uploads through a data directory alias", async () => {
+  const { r } = makeRig();
+  const root = mkdtempSync(join(tmpdir(), "data-alias-"));
+  try {
+    const data = join(root, "named");
+    symlinkSync(r.dir, data, "dir");
+    r.config = { ...r.config, dataDir: data };
+    const ts = "1700000012.000100";
+    await r.accept(message({ threadTs: ts, ts }));
+    await settle();
+    const key = sessionKey("cl", "C1", ts);
+    const workspace = join(data, "sessions", "cl", "named", "workspace");
+    r.store.db.prepare("UPDATE sessions SET workspace=? WHERE key=?").run(workspace, key);
+    const named = join(workspace, "uploads");
+    mkdirSync(named, { recursive: true });
+    const actual = realpathSync(named);
+    assert.notEqual(actual, named);
+    const files = [
+      { name: "member.mp4", path: join(named, "member.mp4"), size: 5 },
+      { name: "agent.mp4", path: join(actual, "agent.mp4"), size: 5 },
+    ];
+    for (const file of files) writeFileSync(file.path, "video");
+    const other = join(data, "sessions", "cl", "other", "workspace", "uploads");
+    mkdirSync(other, { recursive: true });
+    symlinkSync(other, join(named, "link"), "dir");
+    const thread = r.store.sessionThreads(key)[0]!.thread.id;
+    r.store.db.prepare("UPDATE entries SET attachments=? WHERE thread=?").run(
+      JSON.stringify([...files, { name: "other.mp4", path: join(named, "link", "other.mp4"), size: 5 }]), thread,
+    );
+    const thumbs = join(data, "thumbs");
+    mkdirSync(thumbs, { recursive: true });
+    const posters = (path: string) => [16, 32].map((n) => join(thumbs, thumbIdOf(path).slice(0, n) + ".poster.jpg"));
+    const removed = files.flatMap(({ name }) => [named, actual].flatMap((dir) => posters(join(dir, name))));
+    const keep = [
+      ...posters(join(realpathSync(other), "other.mp4")),
+      ...posters(join(actual, "link", "other.mp4")),
+      join(thumbs, thumbIdOf(join(actual, "member.mp4")) + ".jpg"),
+      removed[0] + ".tmp",
+    ];
+    for (const path of [...removed, ...keep]) writeFileSync(path, "cache");
+    await deleteSession(r.hub, key);
+    assert.ok(!existsSync(named));
+    assert.deepEqual(removed.filter(existsSync), []);
+    for (const path of keep) assert.ok(existsSync(path), path);
+  } finally {
+    await r.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("deleteSession cascades lazy cloud_channel tables and guards external Git repo uploads with 4 gates", async () => {
   const { r } = makeRig();
   const externalRepo = mkdtempSync(join(tmpdir(), "monoid-ext-repo-"));
@@ -212,6 +262,10 @@ test("deleteSession cascades lazy cloud_channel tables and guards external Git r
     mkdirSync(servedRoot, { recursive: true });
     const thumbFile = join(thumbsRoot, `${thumbIdOf(exclusiveLegacyFile)}.jpg`);
     const servedFile = join(servedRoot, remoteHash([exclusiveLegacyFile]));
+    const id = thumbIdOf(exclusiveLegacyFile);
+    const posters = [id, id.slice(0, 16)].map((key) => join(thumbsRoot, key + ".poster.jpg"));
+    const others = [posters[0] + ".bak", posters[1] + ".tmp", join(thumbsRoot, id.slice(0, 16) + ".jpg")];
+    for (const path of [...posters, ...others]) writeFileSync(path, "poster");
     writeFileSync(thumbFile, "thumb");
     writeFileSync(servedFile, "served");
 
@@ -224,6 +278,8 @@ test("deleteSession cascades lazy cloud_channel tables and guards external Git r
     assert.ok(!existsSync(managedUp), "managed session-uploads dir removed");
     assert.ok(!existsSync(exclusiveLegacyFile), "exclusive untracked station-named legacy file removed");
     assert.ok(!existsSync(thumbFile), "thumbnail derivative cache removed");
+    for (const path of posters) assert.ok(!existsSync(path), "Node and Pion posters removed");
+    for (const path of others) assert.ok(existsSync(path), "unrelated files preserved");
     assert.ok(!existsSync(servedFile), "remote/served derivative cache removed");
     // Assert 4-gate protected files remain untouched.
     assert.ok(existsSync(trackedFile), "git-tracked file preserved");

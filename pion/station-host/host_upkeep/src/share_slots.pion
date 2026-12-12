@@ -728,6 +728,11 @@ fn Sharing::slot_claim_answered_ok(self : Sharing, now : Int64, tok : Int64, got
     None => false
   }
   if late && !still_held {
+    // The host keys releases by share and session. An old grant must not cancel a new claim.
+    for token in self.slots.pending_claims.keys() {
+      let claim = self.slots.pending_claims[token]
+      if !claim.replied && claim.session == p.session && claim.share_id == p.share_id { return }
+    }
     let req = base_codec::json_obj([
       ("method", base_codec::json_str("share.slotRelease")),
       ("id", base_codec::json_str(p.share_id)),
@@ -790,6 +795,11 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
 }
 
 fn Sharing::release_borrowed_slot(self : Sharing, session : String) -> Unit {
+  // A stop can arrive before the grant. Skip the timeout fallback and release any late grant on receipt.
+  for token in self.slots.pending_claims.keys() {
+    let claim = self.slots.pending_claims[token]
+    if claim.session == session { claim.replied = true }
+  }
   match self.slots.borrowed_held.get(session) {
     Some(held) => {
       let _ = self.slots.borrowed_held.remove(session)

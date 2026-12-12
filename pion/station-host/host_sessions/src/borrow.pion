@@ -124,7 +124,9 @@ fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session
   if !borrowed_profile(w,owner.data,profile,for_slot=true) { return false }
   if self.slot_held.get(session) == Some(profile) { return false }
   let now = clock_now_ms(w)
-  if !force {
+  if force {
+    let _ = self.slot_capped.remove(session)
+  } else {
     match self.slot_capped.get(session) {
       Some((p, at)) if p == profile && now - at < SLOT_CAPPED_TTL_MS => return true
       Some(_) => { let _ = self.slot_capped.remove(session) }
@@ -174,10 +176,11 @@ fn Borrowing::take_slot(self : Borrowing, session : String, profile : String) ->
 }
 
 fn Borrowing::release_slot(self : Borrowing, session : String) -> Unit {
+  let claimed = self.slot_asking.contains(session) || self.slot_ready.contains(session) || self.slot_held.contains(session)
   let _ = self.slot_asking.remove(session)
   let _ = self.slot_ready.remove(session)
   let _ = self.slot_capped.remove(session)
-  if self.slot_held.contains(session) {
+  if claimed {
     let _ = self.slot_held.remove(session)
     match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(session)) }; None => () }
   }

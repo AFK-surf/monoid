@@ -155,6 +155,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
+  // The station upsert and the full or partial writes to both projections share the SSE transaction and OverviewChanged.
+  "packages/store/src/station_parts_project.pion": 5,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
   "packages/store/src/station_link_previews.pion": 1,
   // (an `overview` or `overview-patch` written: `OverviewChanged` told, its tally lets it go + `rows_account_step`)

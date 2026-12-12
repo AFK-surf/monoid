@@ -1045,7 +1045,7 @@ fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base
   }) {
     sql::SqlResult::Ok(_) => {
       self.clear_station_overview_baselines(canon)
-      self.rows_account_step(rows_before, self.rows_tables())
+      self.rows_account_step(canon, rows_before, self.rows_tables())
       self.choose_overview_came(canon)
       self.read_profile_pace_if_shown(canon)
       self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))

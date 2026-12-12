@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal, codedError, codedRefusal, saidRefusal, genericError } from "../request.ts";
-import { validCode } from "../../ops/notice-code.ts";
+import { errorCodeOf, validCode } from "../../ops/notice-code.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -40,6 +40,7 @@ import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
 import { resolveSessionUploadsDir, sessionUploadSearchDirs } from "../../sessions/uploads-dir.ts";
 import { dir as thumbsDir, keep } from "../../drive/thumbs.ts";
+import { keepPosters } from "../../drive/posters.ts";
 import { shownFactsSoon } from "../../sessions/image-size.ts";
 import { wall } from "../../ops/fibers.ts";
 import { sessionSeen } from "../seen.ts";
@@ -538,7 +539,7 @@ export const routes = (tools: Tools): Route[] => {
                                 try {
                                   return normalizeProject(i.project);
                                 } catch (e) {
-                                  throw new Refused(400, (e as Error).message);
+                                  throw new Refused(400, (e as Error).message, { errorCode: errorCodeOf(e) });
                                 }
                               })()
                             : (() => { throw new Refused(400, "project must be a string or null"); })(),
@@ -843,7 +844,8 @@ export const routes = (tools: Tools): Route[] => {
           }
           // Which app sent it ("android 0.1.1123"): for its agent, never shown. Older apps say nothing.
           const client = typeof i.client === "string" ? chars([...i.client.trim()].filter((c) => !/\p{Cc}/u.test(c)).join(""), 80) : "";
-          const kept = await keep(files, thumbsDir(a.hub.config().dataDir));
+          const thumbs = thumbsDir(a.hub.config().dataDir);
+          const kept = await keepPosters(await keep(files, thumbs), thumbs);
           const n = say(a.hub, t.id, r.viewer.email, said, kept, quotes, client === "" ? null : client);
           // Copied to the Slack and Feishu threads of the chat its sender picked: after the answer,
           // not waited on.

@@ -141,7 +141,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
-    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins retire a station")) }
+    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
     if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
@@ -150,7 +150,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   // maintenance: connects/workspace.ts)
   if ask.method == "POST" && (path == "/connects/takeover" || path == "/connects/drain") {
     let m = match moves { Some(m) => m; None => return Some(said(404,"taking connects over is not available on this station")) }
-    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins do that")) }
+    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins do that","station.refused.workspace.managersOnly")) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
@@ -215,9 +215,9 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     let author = if ask.viewer.email != "" { ask.viewer.email } else { ask.viewer.sub }
     let ws = ask.viewer.workspace
     let events = remoting.events
-    let finish_post = fn() -> Unit {
+    let finish_post = fn(previews : String) -> Unit {
       record_owner_active(owner, author, clock_now_ms(w), ws=ws)
-      let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author)
+      let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author, previews=previews)
       drain_archived(w, db, owner, remoting, passwords, connects, devices=devices)
       ask.answer(r.status, "application/json", r.body)
       if r.status == 200 {
@@ -227,32 +227,26 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
         }
       }
     }
+    let prepare = fn() -> Bool {
+      if host_runtime::cancelled(ask.cancel) || host_runtime::cancelled(owner.stop) {
+        ask.answer(503, "application/json", said_body("cancelled"))
+        return true
+      }
+      submit_message_prep(owner, pool, db, thread_id, ask.body, ask.cancel, fn(result : Result[String, String]) -> Unit {
+        match result { Ok(files) => finish_post(files); Err(e) => ask.answer(503, "application/json", said_body(e)) }
+      })
+    }
     let missing = find_archived_message_attachments(db, owner.data, thread_id, ask.body)
     if missing.length() > 0 {
       restore_archived_attachments_async(w, s, owner, missing, 0, fn(res : Result[Unit, String]) -> Unit {
         match res {
-          Ok(_) => match message_needs_card_posts_prep(db, thread_id, ask.body) {
-            Some(tid) => if !submit_card_posts_prep(owner, pool, tid, ask.cancel, fn(pr : Result[Unit, String]) -> Unit {
-              match pr { Ok(_) => finish_post(); Err(e) => ask.answer(503, "application/json", said_body(e)) }
-            }) { ask.answer(503, "application/json", said_body("the station is busy; try again shortly")) }
-            None => finish_post()
-          }
+          Ok(_) => if !prepare() { finish_post("") }
           Err(e) => ask.answer(503, "application/json", said_body(e))
         }
       })
       return None
     }
-    match message_needs_card_posts_prep(db, thread_id, ask.body) {
-      Some(tid) => {
-        if submit_card_posts_prep(owner, pool, tid, ask.cancel, fn(pr : Result[Unit, String]) -> Unit {
-          match pr { Ok(_) => finish_post(); Err(e) => ask.answer(503, "application/json", said_body(e)) }
-        }) {
-          return None
-        }
-        return Some(said(503, "the station is busy; try again shortly"))
-      }
-      None => ()
-    }
+    if prepare() { return None }
   }
   if ask.method == "DELETE" && parts.length() == 3 && parts[1] == "sessions" {
     let key = http::url_decode(parts[2].replace("+","%2B"))
@@ -289,7 +283,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     None => ()
   }
   if ask.method == "GET" && path == "/copies/settings" {
-    if !viewer.manages() { return said(403,"only the workspace's owners and admins manage backup settings") }
+    if !viewer.manages() { return coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
     return match owner.copies {
       Some(copies) => reply(200,base_codec::json_stringify(copies.s3_settings(w,owner.data,viewer.workspace)))
       None => said(404,"backup settings are not available on this station")
@@ -386,8 +380,9 @@ fn post_member_message_with_cc(
   ask : host_mesh::MemberAsk,
   thread : String,
   author : String,
+  previews : String = "",
 ) -> host_http::Reply {
-  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner), lang=ask_lang(ask), viewer_ws=ask.viewer.workspace, receipt=ask.send_receipt())
+  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner), lang=ask_lang(ask), viewer_ws=ask.viewer.workspace, receipt=ask.send_receipt(), previews=previews)
   if resp.status == 200 {
     match sql_db::parse_int64_strict(thread) {
       Some(tid) if tid > 0L => {
@@ -467,7 +462,7 @@ pub fn terminal_member_dispatch(connects : Option[host_connects::ConnectsHandle]
       let id = http::url_decode(parts[1].replace("+", "%2B"))
       Some(match connects {
         Some(c) if c.end_terminal(id, viewer.workspace) => reply(200, "{}")
-        _ => said(404, "no such terminal")
+        _ => coded(404, "no such terminal", "station.refused.terminal.gone")
       })
     }
     _ => Some(no_route(method, path, "this station does not serve " + method + " /admin/api" + path + " yet"))

@@ -1925,10 +1925,13 @@ test "mention_s11: Escape keeps edits made during a pending board dispatch" {
   t.run_for(ui::move_most_ms)
   let first = named(calls, "board.drafts")
   if first.length() != 1 { panic("overlapping board saves") }
+  mention_start_first(t, false)
+  mention_not_started(calls)
   sffixture::board_drafts_set(first[0].params)
   (first[0].done)(Ok(mention_obj([])))
   let both = named(calls, "board.drafts")
   if both.length() != 2 { panic("missing final save") }
+  mention_not_started(calls)
   (both[1].done)(Err(mention_obj([("message", codec::Json::String("保存被拒"))])))
   t.run_for(ui::move_most_ms)
   if sfbase::board_unsaved_edit("ws1", d.id) != Some((d.title + " " + link + "更新", d.station)) { panic("lost last edit") }
@@ -2040,4 +2043,130 @@ test "mention_s11: Escape does not repeat a refused save and reopening restores 
     panic("failed edit did not restore its station and title")
   }
   mention_not_started(calls)
+}
+
+fn mention_start_first(t : ui::Tester, menu : Bool) -> Unit {
+  let (x, y, w, h) = t.all(.Button, label="开始")[0].rect
+  if menu {
+    t.right_click(x - 40.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.tap_text("立即派发")
+  } else {
+    t.tap(x + w / 2.0, y + h / 2.0)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+test "mention_s11: a projected legacy card asks before dispatch and keeps both links on edit" {
+  let title = "检查 [Deploy](https://app.still.fail/w/ws2/s/st9/chats/s-p1)"
+  let link = "[清单](https://app.still.fail/w/ws1/s/st1/chats/c2)"
+  for edit in [false, true] {
+    let calls : Array[Made] = []
+    let (t, src) = mention_board(calls, "")
+    let card = mention_obj([
+      ("id", codec::Json::String("legacy")), ("station", codec::Json::String("ws1/st1")),
+      ("stationName", codec::Json::String("Willow")), ("title", codec::Json::String(title)),
+      ("encoding", codec::Json::Number(1.0, None)),
+    ])
+    (src.call)("board.drafts", mention_obj([("workspace", codec::Json::String("ws1")), ("drafts", codec::Json::Array([card]))]), fn(_) { })
+    t.run_for(ui::move_most_ms)
+    if edit {
+      t.click(.Button, label="检查 @Deploy")
+      t.run_for(ui::move_most_ms)
+      t.paste(" " + link)
+      t.frame()
+      t.click(.Button, label="完成")
+      t.run_for(ui::move_most_ms)
+      let saved = sfbase::board_drafts_of(src, "ws1")[0]
+      if saved.title != title + " " + link || saved.encoding != 1 || board_kept_drafts() != [saved.title] ||
+      words::parse_mentions(saved.title).mentions.length() != 2 { panic("edit lost a link: " + saved.title) }
+    } else {
+      mention_start_first(t, false)
+      let refs = named(calls, "chat.outsideRefs")
+      if refs.length() != 1 || settings::text(Some(refs[0].params), "text") != title ||
+      t.find("分享对话").is_none() || t.find("分享并发送").is_none() || !named(calls, "chat.outsideShare").is_empty() {
+        panic("legacy card skipped confirmation")
+      }
+    }
+    mention_not_started(calls)
+  }
+}
+
+test "mention_s11: card and menu wait for Escape to save and reopen a rejected edit" {
+  for route in ["card", "menu", "saved"] {
+    let calls : Array[Made] = []
+    let (t, src) = mention_board(calls, "board.drafts")
+    let d = sfbase::board_drafts_of(src, "ws1")[0]
+    let ok = route == "saved"
+    let links : Array[String] = []
+    for _ in 0..<(if ok { 1 } else { 90 }) {
+      links.push("[清单](https://app.still.fail/w/ws1/s/st1/chats/c2)")
+    }
+    let suffix = " " + links.join(" ")
+    let title = d.title + suffix
+    t.click(.Button, label=d.title)
+    t.run_for(ui::move_most_ms)
+    t.paste(suffix)
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    let puts = named(calls, "board.drafts")
+    if puts.length() != 1 || sfbase::board_drafts_of(src, "ws1")[0].title != title || (!ok && utf16::len(title) <= 4000) {
+      panic("missing optimistic edit")
+    }
+    mention_start_first(t, route == "menu")
+    mention_not_started(calls)
+    if ok {
+      mention_start_first(t, false)
+      mention_not_started(calls)
+      sffixture::board_drafts_set(puts[0].params)
+      (puts[0].done)(Ok(mention_obj([])))
+      t.run_for(ui::move_most_ms)
+      mention_sent_once(calls, title)
+    } else {
+      (puts[0].done)(Err(mention_obj([("message", codec::Json::String("保存被拒"))])))
+      t.run_for(ui::move_most_ms)
+      mention_not_started(calls)
+      let failed = Some((title, d.station))
+      if sfbase::board_unsaved_edit("ws1", d.id) != failed { panic("rejection lost the edit") }
+      mention_start_first(t, false)
+      mention_not_started(calls)
+      if sfbase::board_unsaved_edit("ws1", d.id) != failed || t.find("编辑待办").is_none() ||
+      collections::opt_map(t.focused(), fn(f) { f.value }) != Some(words::parse_mentions(title).text) {
+        panic("start did not restore the rejected title")
+      }
+    }
+  }
+}
+
+test "mention_s11: click to first local frame with composer replies held" {
+  let samples : Array[Array[Int64]] = [[], []]
+  for i in 0..<105 {
+    for j in 0..<2 {
+      let slot = (i + j) % 2
+      let text = if slot == 1 { "请看 [标题](https://app.still.fail/w/ws1/s/st1/chats/c2)" } else { "请看 标题" }
+      let calls : Array[Made] = []
+      let queue : Array[() -> Unit] = []
+      let (t, src) = mention_chat(calls, queue, true)
+      let f = recall_field(src)
+      t.paste(text)
+      t.frame()
+      if queue.length() != 2 || f.text() == "" { panic("missing pending composer text") }
+      let t0 = clock_monotonic_us()
+      tap_send(t)
+      t.frame()
+      let elapsed = clock_monotonic_us() - t0
+      let rows = sfbase::sending_of("ws1/st1\u{1}s-c1")
+      if rows.length() != 1 || rows[0].row.text != text || f.text() != "" { panic("missed first local frame") }
+      if i >= 5 { samples[slot].push(elapsed) }
+      queue.clear()
+      calls.clear()
+      sffixture::fix_clock.v = None
+    }
+  }
+  for slot in 0..<2 {
+    let xs = samples[slot]
+    xs.sort()
+    if xs[98] <= 0L { panic("missing monotonic click timing") }
+    halt::println("MENTION_CLICK_SEND mention=\{slot == 1} samples=100 p50=\{xs[49]} p90=\{xs[89]} p99=\{xs[98]} max=\{xs[99]} us")
+  }
 }

@@ -399,3 +399,55 @@ test "添加 station: Windows defaults to the Windows tab with Git note and swit
   let faults = t.audit()
   if !(faults.is_empty()) { panic("assertion failed: Windows terminal card audit faults: " + faults.join(" | ")) }
 }
+
+///|
+test "添加 station (FB-143): Windows shows Git reminder on Step 0 (full & rig) and Step 1 joined; macOS unix does not" {
+  let pre_note = "Windows 需安装 Git for Windows（git-scm.com），否则远程任务和命令无法运行。"
+  let post_note = "如果这台 Windows 电脑尚未安装 Git for Windows（git-scm.com），请先安装，否则远程任务和命令无法运行。"
+  // macOS Step 0 does not show the Windows Git note.
+  let calls_mac : Array[sfapptest::Made] = []
+  let t_mac = sa_open(calls_mac, platform=0, wide=true)
+  t_mac.run_for(ui::move_most_ms)
+  if sa_drawn(t_mac, pre_note) { panic("assertion failed: macOS Step 0 should not show Windows Git note") }
+  // Windows Step 0 shows the Windows Git note in both full and rig modes.
+  let calls_win : Array[sfapptest::Made] = []
+  let t_win = sa_open(calls_win, platform=3, wide=true)
+  t_win.run_for(ui::move_most_ms)
+  if !(sa_drawn(t_win, pre_note)) { panic("assertion failed: Windows Step 0 full mode missing Git note") }
+  if !(t_win.audit().is_empty()) { panic("assertion failed: Windows Step 0 full audit: " + t_win.audit().join(" | ")) }
+  t_win.tap_text("只执行任务")
+  t_win.run_for(ui::move_most_ms)
+  if !(sa_drawn(t_win, pre_note)) { panic("assertion failed: Windows Step 0 rig mode missing Git note") }
+  if !(t_win.audit().is_empty()) { panic("assertion failed: Windows Step 0 rig audit: " + t_win.audit().join(" | ")) }
+  // Switch back to full mode, generate command, join -> Step 1 shows post-install Windows Git note.
+  t_win.tap_text("完整")
+  t_win.run_for(ui::move_most_ms)
+  t_win.tap_text("例如机器名：willow、cedar")
+  t_win.type_text("win-rig")
+  t_win.frame()
+  t_win.click(.Button, label="生成命令")
+  t_win.run_for(ui::move_most_ms)
+  settings::fixture_motion(1)
+  t_win.run_for(ui::move_most_ms)
+  if !(sa_drawn(t_win, post_note)) { panic("assertion failed: Windows Step 1 joined missing Git note") }
+  let step1_faults = collections::arr_filter(t_win.audit(), fn(f) { !f.contains("已加入，现在可以打开") })
+  if !(step1_faults.is_empty()) { panic("assertion failed: Windows Step 1 joined audit: " + step1_faults.join(" | ")) }
+  settings::fixture_motion(0)
+  // macOS picking the Windows tab also shows post-install Windows Git note on Step 1 joined.
+  let calls_pick : Array[sfapptest::Made] = []
+  let t_pick = sa_open(calls_pick, platform=0, wide=true)
+  t_pick.run_for(ui::move_most_ms)
+  t_pick.tap_text("例如机器名：willow、cedar")
+  t_pick.type_text("win-remote")
+  t_pick.frame()
+  t_pick.click(.Button, label="生成命令")
+  t_pick.run_for(ui::move_most_ms)
+  t_pick.tap_text("Windows")
+  t_pick.frame()
+  settings::fixture_motion(1)
+  t_pick.run_for(ui::move_most_ms)
+  if !(sa_drawn(t_pick, post_note)) { panic("assertion failed: macOS Windows-tab Step 1 joined missing Git note") }
+  let pick_faults = collections::arr_filter(t_pick.audit(), fn(f) { !f.contains("已加入，现在可以打开") })
+  if !(pick_faults.is_empty()) { panic("assertion failed: macOS Windows-tab Step 1 audit: " + pick_faults.join(" | ")) }
+  settings::fixture_motion(0)
+}

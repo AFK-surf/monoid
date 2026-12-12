@@ -195,10 +195,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
       }
       _ => ()
     }
-    mount_startup_account(core, db, account_prefs_map, accounts, boot_reads, primary_at=primary_at)
-    // (what the account asked and had not saved when the core last stopped goes on)
-    core.start_md_upgrade()
-    core.downloads_resume()
+    start_primary_account(core, account_prefs_map, accounts, boot_reads, primary_at)
   }
   wire_boot_notify(core, sh, tables, boot_reads)
   let db_ready = rt.now()
@@ -971,6 +968,20 @@ fn save_primary_device_prefs(
     _ => ()
   }
   tables.queue(sh, "device/prefs", device_prefs_table_doc(tables.prefs_siblings, host_prefs))
+}
+
+/// The primary account opens directly at startup. Other accounts register maintenance in `switch_account_db`.
+fn start_primary_account(
+  core : sync::ClientCore,
+  prefs_map : Map[String, base_codec::Json],
+  accounts : Array[AccountInfo],
+  reads : BootReads,
+  primary_at : Int,
+) -> Unit {
+  mount_startup_account(core, core.db, prefs_map, accounts, reads, primary_at=primary_at)
+  core.maint_open()
+  core.start_md_upgrade()
+  core.downloads_resume()
 }
 
 /// Mount the account opened first at start (`accounts[primary_at]`, `startup_primary_sub`) on the account DB opened

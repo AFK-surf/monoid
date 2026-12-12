@@ -61,6 +61,7 @@ const VAULT: [string, string, string, NoticeCode][] = [
   ["lock_unconfirmed", "this device is no longer admitted to the workspace", "", k("vault.deviceNotAdmitted")],
   ["vault_not_admin", "only an existing managing admin of this workspace vault may update it", "", k("vault.notAdmin")],
   ["vault_locked", "secrets now go into the encrypted vault", "", k("vault.nowEncrypted")],
+  ["vault_handover", "the previous station has not finished handing over", "", k("station.stopping")],
   ["vault_invalid", "the box certificate's device is not an app device in the lock", "", k("vault.keyDeviceGone")],
   ["vault_invalid", "a vault is signed by one of its owner's devices in the lock", "", k("vault.signerGone")],
   ["vault_invalid", "member user-kai is not in the lock", "", k("vault.memberNotInLock")],
@@ -99,7 +100,7 @@ test("every vault refusal of the main line has its code, by its legacy code and 
   assert.equal(vaultRefusalCode("vault_refused", "the request is pending"), undefined);
   assert.equal(vaultRefusalCode("lock_unconfirmed", "another sentence"), undefined);
   // (a legacy code whose words are not the main line's says text alone)
-  for (const legacy of ["vault_needs_lock", "vault_box_missing", "join_cancelled", "vault_not_member", "lock_changed"]) assert.equal(vaultRefusalCode(legacy, "another sentence"), undefined, legacy);
+  for (const legacy of ["vault_needs_lock", "vault_box_missing", "join_cancelled", "vault_not_member", "lock_changed", "vault_handover"]) assert.equal(vaultRefusalCode(legacy, "another sentence"), undefined, legacy);
   // A site no request reaches: `joinAskOk` refuses first, so the sentence stays words alone.
   assert.equal(vaultRefusalCode("vault_not_member", "only workspace members may request to join"), undefined);
   assert.equal(vaultRefusalCode("vault_refused", "only the owner's device in the lock may answer a browse request"), undefined, "one sentence for two causes: no key");

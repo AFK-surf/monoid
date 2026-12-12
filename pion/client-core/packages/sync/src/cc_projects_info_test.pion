@@ -244,6 +244,36 @@ test "projects info: an unnamed write skips offline stations and handles dismiss
   ch_must(ch_text(ch_later(core, 43), ["ok", "resolved"]) == "true" && elm.count("GET", "/projects/info") == prior, "dismiss leaves the project list alone")
 }
 
+/// A write to `/projects/info` that the first station refuses with `body` (403): how many stations were asked.
+fn pj_refused_asks(body : String) -> Int {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let elm = ChStation::new()
+  let core = ch_core(rt, maple)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, elm.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", pj_ov())
+  ch_overview(core, "st2", pj_ov())
+  core.note_station_link(a, ConnectionState::Connected)
+  core.note_station_link(b, ConnectionState::Connected)
+  let _ = ch_call(core, 61, "project.updateInfo", "{\"scope\":\"" + CH_WS + "\",\"name\":\"P\",\"note\":\"N\"}")
+  let _ = rt.run_ready()
+  maple.answer("PUT", "/projects/info", 403, body)
+  let _ = rt.run_ready()
+  maple.count("PUT", "/projects/info") + elm.count("PUT", "/projects/info")
+}
+
+test "projects write: a tasks-only refusal goes on to the next station by its code, by its text only where there is no code" {
+  // by its code, whatever language its text is in
+  ch_must(pj_refused_asks("{\"error\":\"这是任务站点\",\"errorCode\":{\"key\":\"station.refused.rig.tasksOnly\"}}") == 2, "coded tasks-only: next station")
+  // another code is no fallback, even where its text names a rig
+  ch_must(pj_refused_asks("{\"error\":\"only a rig can do this\",\"errorCode\":{\"key\":\"station.refused.workspace.managersOnly\"}}") == 1, "other code: refused")
+  // a station from before codes: by its text
+  ch_must(pj_refused_asks("{\"error\":\"a tasks station does not manage projects\"}") == 2, "no code, tasks text: next station")
+  ch_must(pj_refused_asks("{\"error\":\"read-only viewer\"}") == 1, "no code, other text: refused")
+}
+
 test "projects recheck rig mode on retries and a refused preset write restores the station's preference" {
   let rt = effect::Runtime::new()
   let maple = ChStation::new()

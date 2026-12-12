@@ -61,6 +61,46 @@ pub fn android_tv_refusal_code(message : String) -> Option[base_codec::Json] {
   Some(station_ops::notice_code(key))
 }
 
+/// The wire's own words for a read of the TV that found none (`TvRemoteLink::recv`), the same unanswered call as
+/// `TV_TIMED_OUT`; its code is `timeout`, which other calls use for other words, so only these are coded.
+let TV_WIRE_TIMED_OUT : String = "timed out waiting for TV response"
+
+/// The words a missing Python, and a Python with no pyatv, say in a pairing refusal (`code` `pyatv_missing`) and in the
+/// scan's `env.error`.
+pub let PYTHON_MISSING : String = "Python 3.9+ was not found on this station"
+pub let PYATV_MISSING : String = "pyatv not installed; use the station's AirPlay installer"
+let PYATV_MISSING_ENV : String = "pyatv is not installed on this station"
+
+/// The station's code for a device pairing refusal, from the closed vocabulary of its `code` and, where one code serves
+/// many words (`timeout`, `pyatv_missing`), from the exact words of the site: a call to the TV that ended unanswered
+/// (`station.refused.androidTv.*`), a wrong pairing code, a missing adb, an adb the TV has not authorized, a pairing
+/// session gone, a missing pyatv or Python. Any other refusal (`timeout` of an adb call, `pair_failed`, a certificate
+/// changed) has none.
+pub fn device_refusal_code(code : String, message : String) -> Option[base_codec::Json] {
+  match android_tv_refusal_code(message) {
+    Some(coded) => return Some(coded)
+    None => ()
+  }
+  let key = match code {
+    "timeout" => if message == TV_WIRE_TIMED_OUT { "station.refused.androidTv.timedOut" } else { return None }
+    "invalid_pin" => "station.refused.device.pinWrong"
+    "adb_missing" => "station.refused.device.adbMissing"
+    "adb_unauthorized" => "station.refused.device.adbUnauthorized"
+    "invalid_pair_id" | "invalid_pair_token" => "station.refused.device.pairSessionLost"
+    "pyatv_missing" => {
+      if message == PYTHON_MISSING {
+        "station.refused.device.pythonMissing"
+      } else if message == PYATV_MISSING || message == PYATV_MISSING_ENV {
+        "station.refused.device.pyatvMissing"
+      } else {
+        return None
+      }
+    }
+    _ => return None
+  }
+  Some(station_ops::notice_code(key))
+}
+
 fn tv_connect(identity : base_codec::Json, host : String, port : Int, wake : Int, pairing : Bool) -> Result[(TvRemoteLink,base_codec::Json),station_devices::AndroidTvError] {
   let args = base_codec::json_obj([
     ("host",base_codec::json_str(host)),("port",base_codec::json_int(port)),

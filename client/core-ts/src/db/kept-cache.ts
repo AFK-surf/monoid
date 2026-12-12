@@ -137,6 +137,16 @@ export class KeptCacheStore {
     else names.delete(`${String(name)}\u0001${String(kind)}`);
   }
 
+  dropKeptFile(station: string, session: string, name: string, kind: string): void {
+    if (this.#env.readOnly || !this.#filesKept) return;
+    this.#env.write(() => this.#dropFile(station, session, name, kind));
+  }
+
+  #dropFile(station: SqlValue, session: SqlValue, name: SqlValue, kind: SqlValue): void {
+    this.#env.sql.run("DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?", [station, session, name, kind]);
+    this.#keptFileTold(station, session, name, kind, false);
+  }
+
   /// Keeps what a chat shows small as its station sent it; past FILES_KEPT, the least lately shown go.
   keepFile(station: string, session: string, name: string, kind: string, type: string, bytes: string, at: number): void {
     if (this.#env.readOnly || bytes.length > FILE_KEPT_MOST) return;
@@ -151,8 +161,7 @@ export class KeptCacheStore {
       if (total <= FILES_KEPT) return;
       for (const r of this.#env.sql.all("SELECT station, session, name, kind, size FROM file_kept ORDER BY used")) {
         if (total <= FILES_KEPT * FILES_KEPT_TO) break;
-        this.#env.sql.run("DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?", [r[0], r[1], r[2], r[3]]);
-        this.#keptFileTold(r[0], r[1], r[2], r[3], false);
+        this.#dropFile(r[0], r[1], r[2], r[3]);
         total -= Number(r[4] ?? 0);
       }
     });

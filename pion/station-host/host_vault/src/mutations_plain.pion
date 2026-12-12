@@ -371,7 +371,7 @@ pub fn plain_items_for_owner(db : sql_db::Db, ws : String, owner : String) -> Ar
 }
 
 pub fn VaultDoor::plain_items_json(self : VaultDoor, ws : String, owner : String) -> String {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return "[]" }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return "[]" }
   let items = plain_items_for_owner(db, ws, owner)
   db.close()
   base_codec::json_stringify(base_codec::json_arr(items))

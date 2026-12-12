@@ -1,0 +1,110 @@
+import "base_codec"
+import "host_mesh"
+
+// Bounded Comma workspace reads (station/src/comma/peer.ts). Both build paths collect in request order.
+fn comma_collect_peer_results[T](ids : Array[String], results : Map[Int, Result[T, String]]) -> (Array[T], Array[String]) {
+  let ok_rows : Array[T] = []
+  let unread : Array[String] = []
+  for i in 0..<ids.length() {
+    match results.get(i) {
+      Some(Ok(r)) => ok_rows.push(r)
+      _ => unread.push(ids[i])
+    }
+  }
+  (ok_rows, unread)
+}
+
+// (Plane: plane, workspace, from, to, every station's usage, the stations whose usage is read beside as a JSON array)
+pub enum CommaPeerFetcher {
+  Plane(host_mesh::PlaneInbox, String, Int64, Int64, Bool, String)
+  Chan(Channel[(String, Channel[Option[(Option[String], String)]])])
+}
+
+pub fn comma_fetch_peers_parallel(
+  w : World,
+  peer_ids : Array[String],
+  fetcher : CommaPeerFetcher,
+  moved : Option[Map[String, base_codec::Json]] = None,
+  gone : Array[(String, Option[Array[base_codec::Json]])] = [],
+) -> (Array[StationRows], Array[String]) {
+  if peer_ids.length() == 0 { return ([], []) }
+  // Only strings cross the worker boundary. No scope means a full build, missing from a scope means usage alone.
+  let spent_by : Map[String, Bool] = Map::new()
+  if fetcher is Plane(_, _, _, _, _, spent) { for id in spent_list(spent) { spent_by.set(id, true) } }
+  let work : Channel[(Int, String, Bool, Option[String], Bool)] = Channel::new(peer_ids.length())
+  for i in 0..<peer_ids.length() {
+    let id = peer_ids[i]
+    let (chats, keys) = match moved {
+      None => (true, None)
+      Some(by) => match by.get(id) {
+        None => (false, None)
+        Some(m) if prop(m, "whole") is Bool(true) => (true, None)
+        Some(m) => (true, Some(base_codec::json_stringify(m)))
+      }
+    }
+    let _ = work.send((i, id, chats, keys, spent_by.contains(id)))
+  }
+  work.close()
+  let done : Channel[(Int, Option[(Option[String], String, Option[String])])] = Channel::new(peer_ids.length())
+  let workers = if peer_ids.length() < COMMA_PEER_PARALLEL { peer_ids.length() } else { COMMA_PEER_PARALLEL }
+  scope(w, fn(ps : Scope) -> Unit {
+    for _ in 0..<workers {
+      spawn(ps, fn() -> Unit {
+        while true {
+          let (idx, id, chats, raw_keys, spent) = match work.recv() { Some(v) => v; None => break }
+          let encoded = match fetcher {
+            Plane(p, ws, from, now, usage, _) => {
+              let there = fn(op : String, args : base_codec::Json) -> Result[String, String] {
+                let req = base_codec::json_obj([("method", base_codec::json_str("outflow.read")), ("workspace", base_codec::json_str(ws)), ("op", base_codec::json_str(op)), ("args", args), ("whole", base_codec::json_bool(true))])
+                match p.ask(Some(ws), id, req, None) { Ok(a) => Ok(match a.raw { Some(t) => t; None => a.result }); Err(e) => Err(e) }
+              }
+              let keys = match raw_keys {
+                Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => continue }
+                None => None
+              }
+              match comma_station_rows_keyed(there, Some(id), from, now, usage || spent, keys, chats=chats) {
+                Ok((r, g)) => {
+                  let u_str = match r.usage { Some(u) => Some(base_codec::json_stringify(u)); None => None }
+                  let gone_str = match g { Some(ts) => Some(base_codec::json_stringify(base_codec::json_arr(ts))); None => None }
+                  Some((u_str, base_codec::json_stringify(base_codec::json_arr(r.chats)), gone_str))
+                }
+                Err(_) => None
+              }
+            }
+            Chan(req_ch) => {
+              let rep : Channel[Option[(Option[String], String)]] = Channel::new(1)
+              if req_ch.send((id, rep)) { match rep.recv() { Some(Some((u, cs))) => Some((u, cs, None)); _ => None } } else { None }
+            }
+          }
+          let _ = done.send((idx, encoded))
+        }
+      })
+    }
+  })
+  done.close()
+  let results : Map[Int, Result[(StationRows, Option[Array[base_codec::Json]]), String]] = Map::new()
+  while true {
+    let (idx, encoded) = match done.recv() { Some(v) => v; None => break }
+    if encoded is Some(payload) { results.set(idx, comma_decode_peer(peer_ids[idx], payload)) }
+  }
+  let (got, unread) = comma_collect_peer_results(peer_ids, results)
+  let stations : Array[StationRows] = []
+  for pair in got {
+    let (rows, g) = pair
+    stations.push(rows)
+    if moved is Some(_) { gone.push((rows.station.unwrap_or(""), g)) }
+  }
+  (stations, unread)
+}
+
+// A missing or malformed worker result counts as unread, never a whole station with no chats.
+fn comma_decode_peer(id : String, payload : (Option[String], String, Option[String])) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
+  let (usage, chats, gone) = payload
+  let u = match usage { Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(e) => return Err(e) }; None => None }
+  let cs = match base_codec::json_parse(chats) { Ok(Arr(xs)) => xs; _ => return Err("bad chats") }
+  let g = match gone {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(Arr(xs)) => Some(xs); _ => return Err("bad gone") }
+    None => None
+  }
+  Ok((StationRows::{ station: Some(id), usage: u, chats: cs }, g))
+}

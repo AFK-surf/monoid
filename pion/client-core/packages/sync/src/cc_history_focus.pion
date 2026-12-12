@@ -335,34 +335,75 @@ fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : History
 /// Threads batched per cooperative slice during history prepare (`history_entries_batch`).
 let HISTORY_SLICE_THREADS : Int = 64
 
-/// One slice of threads (`ids`) summed in one `history_entries_batch` (`entriesFillBatch`), each one's next read put in
-/// `reads`: a small thread's span kept (`entry_spans`), a long one's first window of holes looked through where no
-/// window was this slice, else left to `probes`. False: not read (an SQL error), nothing taken for none.
+/// Read the current position of each cached thread. Only misses need entry summaries.
+/// Wait for both queries before planning in input order. Long threads share one probe window.
 fn ClientCore::history_threads_slice(self : ClientCore, st : String, ids : Array[Int], reads : Array[HistoryRead], probes : HoleProbes) -> Bool {
   if ids.length() == 0 {
     return true
   }
-  let entry_gen = self.db.table_generation("entry")
-  match store::history_entries_batch(self.db, st, ids) {
-    sql::SqlResult::Err(_) => false
-    sql::SqlResult::Ok(sums) => {
-      let same_gen = self.db.table_generation("entry") == entry_gen
-      let window = [false]
-      for sum in sums {
-        if same_gen && sum.cnt >= 0 {
-          self.entry_span_put(st, sum.id, entry_gen, if sum.cnt > 0 { Some((sum.min_n, sum.max_n, sum.cnt)) } else { None })
-        }
-        match self.history_entries_read_summary(st, sum, probes, window) {
-          Some(r) => reads.push(r)
-          None => ()
-        }
+  let gen = self.db.table_generation("entry")
+  let cached : Array[Int] = []
+  let missing : Array[Int] = []
+  let spans : Map[Int, Option[(Int, Int, Int)]] = Map::new()
+  for id in ids {
+    if spans.contains(id) { continue }
+    match self.entry_span_cached(st, id) {
+      Some(span) => {
+        cached.push(id)
+        spans.set(id, Some(span.unwrap_or((0, 0, 0))))
       }
-      true
+      None => {
+        missing.push(id)
+        spans.set(id, None)
+      }
     }
   }
+  let sums : Map[Int, store::EntryFillSummary] = Map::new()
+  if cached.length() > 0 {
+    let rows = match store::history_threads_last_batch(self.db, st, cached) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(_) => return false
+    }
+    for row in rows {
+      let (id, last) = row
+      let (min_n, max_n, cnt) = match spans.get(id) {
+        Some(Some(span)) => span
+        _ => return false
+      }
+      sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n })
+    }
+  }
+  if missing.length() > 0 {
+    let rows = match store::history_entries_batch(self.db, st, missing) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(_) => return false
+    }
+    for sum in rows {
+      sums.set(sum.id, sum)
+    }
+  }
+  if sums.length() != spans.length() || self.db.table_generation("entry") != gen { return false }
+  for id in missing {
+    match sums.get(id) {
+      Some(s) if s.cnt >= 0 => self.entry_span_put(st, id, gen, if s.cnt > 0 { Some((s.min_n, s.max_n, s.cnt)) } else { None })
+      Some(_) => ()
+      None => return false
+    }
+  }
+  let window = [false]
+  for id in ids {
+    match sums.get(id) {
+      Some(sum) => match self.history_entries_read_summary(st, sum, probes, window) {
+        Some(r) => reads.push(r)
+        None => ()
+      }
+      None => return false
+    }
+  }
+  true
 }
 
-/// Cooperatively inspect `ids` in `HISTORY_SLICE_THREADS` batches via `history_entries_batch`, then long threads' holes a
+/// Cooperatively inspect `ids` in `HISTORY_SLICE_THREADS` batches, then long threads' holes a
 /// window a slice (`probes`), yielding via `effect::pause_k` between slices and aborting immediately if `still_current()`
 /// turns false.
 fn ClientCore::history_layer_threads_k(

@@ -115,6 +115,7 @@ fn connects_route_of(method : String, path : String) -> Bool {
 fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
 
 fn said_error(status : Int, words : String) -> host_http::Reply { reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))) }
+fn refused_reply(r : Refusal) -> host_http::Reply { reply(r.status,station_ops::refusal_body(r.words,r.code)) }
 
 fn header_lang(headers : String) -> String { station_ops::core_lang_of(headers) }
 
@@ -236,7 +237,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   }
   let cfg = base_codec::json_obj(read_config_obj(w,self.data))
   // (a connect of another workspace is none of theirs before anything is asked: `mine`)
-  if (n == 2 || n == 3) && parts[0] == "connects" { match asker_words.mine(connects_of(cfg),seg(parts[1])) { Ok(_) => (); Err(r) => return Some(said_error(r.status,r.words)) } }
+  if (n == 2 || n == 3) && parts[0] == "connects" { match asker_words.mine(connects_of(cfg),seg(parts[1])) { Ok(_) => (); Err(r) => return Some(refused_reply(r)) } }
   if call.method == "PUT" && n == 2 && parts[0] == "connects" {
     let cid = seg(parts[1])
     if !(input is Obj(_)) { return Some(said_error(400,"invalid JSON")) }
@@ -252,7 +253,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
       return self.on_pool(db,pending,ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker,true)
     }
     match apply_connect_edit(w,db,owner,self.data,asker_words,cid,input,existing) {
-      Err(r) => return Some(said_error(r.status,r.words))
+      Err(r) => return Some(refused_reply(r))
       Ok(_) => return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
     }
   }
@@ -261,7 +262,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     if host_upkeep::connect_busy(w,self.data,cid) { return Some(said_error(409,"connect " + cid + " is moving to another station: delete it once it is there")) }
     match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     match remove_connect(w,self.data,asker_words,cid) {
-      Err(r) => return Some(said_error(r.status,r.words))
+      Err(r) => return Some(refused_reply(r))
       Ok(_) => {
         owner.comma_bridge.clear_auth_failed(cid)
         owner.group_bridge.clear_auth_failed(cid)
@@ -361,7 +362,7 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   let done = match kept {
     Some((_,call,_)) if done.status == 200 && call.hub_enable != "" => match self.finish_enable(w,db,owner,call) {
       Ok(_) => ConnectsDone::{..done,changed:true}
-      Err(r) => ConnectsDone::{..done,status:r.status,body:base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(r.words))])),overview:""}
+      Err(r) => ConnectsDone::{..done,status:r.status,body:station_ops::refusal_body(r.words,r.code),overview:""}
     }
     _ => done
   }

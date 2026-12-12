@@ -350,14 +350,21 @@ test "parity(share-allow-auto): legacy station refusing share.autoChats with 'th
   debug_assert(!fake.auto_told.contains("st-flaky") && fake.pending, "transient failure schedules retry")
 }
 
-test "a skill's share refusals carry a code and a profile's stay words alone" {
+test "share refusals carry their code, and words no key names stay words alone" {
   let borrowed = refused_coded(409,"this skill is another station's","station.refused.share.skillBorrowed")
   debug_assert(borrowed.status == 409 && borrowed.body == "{\"error\":\"this skill is another station's\",\"errorCode\":{\"key\":\"station.refused.share.skillBorrowed\"}}",borrowed.body)
   let none = refused_coded(409,"no SKILL.md in that skill","station.refused.share.noSkillMd")
   debug_assert(none.body == "{\"error\":\"no SKILL.md in that skill\",\"errorCode\":{\"key\":\"station.refused.share.noSkillMd\"}}",none.body)
-  // (a profile's share, which shares `refused`, is not this domain's: no code)
-  let profile = refused(409,"this profile is another station's")
-  debug_assert(profile.body == "{\"error\":\"this profile is another station's\"}",profile.body)
-  let service = refused(409,"a service profile cannot be shared with other stations yet")
-  debug_assert(!service.body.contains("errorCode") && service.status == 409,service.body)
+  // a profile's share: the words no key names stay words alone, the others carry their key
+  let profile = share_refused_reply(share_json("{\"runtime\":\"codex\",\"share\":{\"borrowed\":true}}"))
+  debug_assert(match profile { Some(r) => r.status == 409 && r.body == "{\"error\":\"this profile is another station's\"}"; None => false },"a copy has no code")
+  let service = share_refused_reply(share_json("{\"access\":{\"kind\":\"service\"}}"))
+  debug_assert(match service { Some(r) => r.status == 409 && r.body == "{\"error\":\"a service profile cannot be shared with other stations yet\",\"errorCode\":{\"key\":\"station.refused.share.serviceStays\"}}"; None => false },"a service profile")
+  let cursor = share_refused_reply(share_json("{\"runtime\":\"cursor\",\"access\":{\"kind\":\"subscription\"}}"))
+  debug_assert(match cursor { Some(r) => r.body == "{\"error\":\"a Cursor account cannot be shared with other stations yet\",\"errorCode\":{\"key\":\"station.refused.share.notYet\",\"args\":{\"name\":\"Cursor\"}}}"; None => false },"Cursor")
+  let kimi = share_refused_reply(share_json("{\"access\":{\"provider\":\"kimi-code\",\"login\":true}}"))
+  debug_assert(match kimi { Some(r) => r.body.contains("\"name\":\"Kimi Code\""); None => false },"Kimi Code")
+  debug_assert(share_refused_reply(share_json("{\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")).is_none(),"a Codex subscription")
+  let served = share_why(share_json("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"portato\"}}"))
+  debug_assert(match served { Some((_, ServedStays)) => true; _ => false },"a served source says ServedStays")
 }

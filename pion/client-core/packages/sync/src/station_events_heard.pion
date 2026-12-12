@@ -5,7 +5,36 @@
 // next stream going on from it (`since=`). When a stream opens with `stillfail-resumed: 1` (and no reading is open or
 // owed), the core skips re-reading the station's lists afresh and preserves the cursor.
 
+import "effect"
+import "sql"
 import "store"
+
+// data.ts HEARD_FLUSH_MS. The first write sets the deadline for the whole account.
+let HEARD_FLUSH_MS : Int = 5000
+
+pub fn heard_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) {
+  fn(mark_due : () -> Unit) -> (() -> Unit) {
+    let timer = rt.fork_quiet_named("heard:commit", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: commit positions from memory-only events together on the owner turn
+      effect::sleep_k(HEARD_FLUSH_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex { effect::Exit::Succeeded(_) => mark_due(); _ => () }
+        k(ex)
+      })
+    })
+    fn() -> Unit { timer.interrupt() }
+  }
+}
+
+pub fn StationEvents::set_heard_commit_timer(self : StationEvents, timer : (() -> Unit) -> (() -> Unit)) -> Unit {
+  self.heard_commit_timer = Some(timer)
+}
+
+fn StationEvents::heard_sync_soon_losses(self : StationEvents) -> Unit {
+  if self.heard_pending_commit && self.db.soon_rollback_count() != self.heard_soon_losses {
+    self.cursor.forget_kept()
+    self.heard_pending_commit = false
+  }
+}
 
 /// The lists a reading afresh reads before where the device is may be written down again: the chats, then the
 /// threads and sessions (`snapshot`'s, of those this core reads as a stream opens).
@@ -84,6 +113,7 @@ pub fn StationEvents::heard_reading(self : StationEvents) -> Int {
     let _ = self.cursor.read()
   }
   self.heard_readings.clear()
+  self.heard_pending_commit = false
   self.cursor.reading()
   self.cursor.restored = false
   let _ = store::heard_forget(self.db, self.workspace, self.heard_address())
@@ -115,6 +145,7 @@ fn StationEvents::heard_shared_snapshot(self : StationEvents, epoch : Int, ok : 
 }
 
 pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch : Int, ok : Bool) -> Unit {
+  self.heard_sync_soon_losses()
   match self.heard_readings.get(epoch) {
     Some(left) => if left.get(list).is_some() {
       left.remove(list)
@@ -140,9 +171,24 @@ pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch
 
 fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Unit {
   match keep {
-    Some(id) => {
-      let _ = store::heard_put(self.db, self.workspace, self.heard_address(), id)
+    Some(id) => match self.heard_store(id) {
+      sql::SqlResult::Err(_) => self.cursor.forget_kept()
+      sql::SqlResult::Ok(_) => ()
     }
     None => ()
+  }
+}
+
+fn StationEvents::heard_store(self : StationEvents, id : String) -> sql::SqlResult[Unit] {
+  match self.heard_commit_timer {
+    None => store::heard_put(self.db, self.workspace, self.heard_address(), id)
+    Some(timer) => match store::heard_put_soon(self.db, self.workspace, self.heard_address(), id, timer) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        self.heard_soon_losses = self.db.soon_rollback_count()
+        self.heard_pending_commit = true
+        sql::SqlResult::Ok(())
+      }
+    }
   }
 }

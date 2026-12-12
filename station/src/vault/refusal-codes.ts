@@ -123,6 +123,7 @@ const PERSONAL_INVALID_TEXTS = new Map<string, string>([
   ["this personal lock has been retired", "station.refused.vault.personalLockRetired"],
 ]);
 const NEEDS_LOCK_TEXT = "the vault needs the workspace's security mode (its lock) pinned on this station";
+const HANDING_OVER_TEXT = "the previous station has not finished handing over";
 const MEMBER_NOT_IN_LOCK = /^member .+ is not in the lock$/;
 
 /// The code of a vault route's refusal: its legacy `code` and its words (both must be the main line's). `personal`: the
@@ -139,6 +140,8 @@ export function vaultRefusalCode(legacyCode: string, text: string, opts?: { pers
       return text === "the workspace's security mode changed while the requests were prepared; try again" ? K("station.refused.vault.lockChanged") : undefined;
     case "lock_unconfirmed":
       return text === "this device is no longer admitted to the workspace" ? K(opts?.personal === true ? "station.refused.vault.personalDeviceNotAdmitted" : "station.refused.vault.deviceNotAdmitted") : undefined;
+    case "vault_handover":
+      return text === HANDING_OVER_TEXT ? K("station.refused.station.stopping") : undefined;
     case "vault_not_admin":
       return text === "only an existing managing admin of this workspace vault may update it" ? K("station.refused.vault.notAdmin") : undefined;
     case "vault_locked":
@@ -193,6 +196,7 @@ export const CLASSIFIED_TEXTS: string[] = [
   ...INVALID_TEXTS.keys(),
   ...SIGNIN_TEXTS.keys(),
   NEEDS_LOCK_TEXT,
+  HANDING_OVER_TEXT,
   PASSWORD_NEEDS_LOCK_TEXT,
   "publish this device's box certificate before requesting to join",
   "that join request was cancelled or superseded before approval",

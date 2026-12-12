@@ -93,6 +93,9 @@ struct PersonalState {
   /// The cloud said the person keeps a lock, nothing pinned here and no read of all their stations answered since
   /// (`#cloudHinted`, `personal_lock_known` `unverified`): never a lock, only what a decision reads them for.
   mut cloud_unverified : Bool
+  /// The page's one read per account, separate from any evidence for starting a lock.
+  mut page_reading : Bool
+  mut page_checked : Bool
   /// The read of all the person's stations `personal_verify_hint_k` runs (`#verifying`): those asked meanwhile wait.
   mut verifying : Bool
   verify_waiters : Array[() -> Unit]
@@ -170,6 +173,8 @@ fn PersonalState::new() -> PersonalState {
     again: Map::new(),
     cloud_hinted: false,
     cloud_unverified: false,
+    page_reading: false,
+    page_checked: false,
     verifying: false,
     verify_waiters: [],
     person_told: Map::new(),
