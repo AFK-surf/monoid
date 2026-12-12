@@ -642,10 +642,14 @@ export class Moves {
     const sessions = this.handover.together(id);
     const toName = this.#d.roster(ws)?.find((r) => r.id === to)?.name || to.slice(0, 12);
     const chat: MovingChat = { ws, sessions, to, toName, held: false, stage: "begin" };
+    const release = this.#d.store.chatWrites.movingOut(sessions, (k) => {
+      if (!this.#d.store.handedTo(k) && !this.#d.hub.busy(k)) this.#d.hub.wakeChat(k);
+    });
     this.#preparing.add(chat);
     this.#d.overviewChanged?.();
     return () => {
       this.#preparing.delete(chat);
+      release();
       // A refusal or failure may have been recorded since the hand-over ended.
       this.#d.overviewChanged?.();
     };

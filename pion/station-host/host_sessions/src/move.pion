@@ -729,7 +729,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     fn(k : String) -> Array[String] { keep_jobs_for_chat(w,data,box,k) },
     fn(kept : Array[String]) -> Unit { restore_kept_jobs_for_chat(data,box,kept) },
     fn(o : host_upkeep::HandOut, hub_connects : Array[base_codec::Json]) -> Result[Unit,String] {
-      let ha = if wait_turn { Some(self.hold_all_for_move(box, lang)) } else { None }
+      let ha = Some(self.hold_all_for_move(box, lang, wait_turn))
       host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
         if field(req,"method") != "handover.begin" || hub_connects.length() == 0 { return ask_station(lang,plane,ws,to,req,bytes) }
         let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(hub_connects)),bytes)?
@@ -783,14 +783,14 @@ fn MoveHandle::hand_with(
     }
     Err(e) => return Err(e.message)
   }
+  // (HandOut always acquires the orthogonal move lock via `hooks.hold`; stopped-state is forgotten & released only after peer `handover.show` succeeds)
+  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:keys,lang:lang,stopped_for:stopped_for,no_history:no_history}
+  self.shown.begin(o.id,ws,to,name,keys)
   // (stop & keep any running jobs of the chat's sessions in move/jobs.log before holding the room, Node `jobs.ts:86`)
   let kept_jobs : Array[String] = []
   for k in keys {
     for j in keep_jobs(k) { kept_jobs.push(j) }
   }
-  // (HandOut always acquires the orthogonal move lock via `hooks.hold`; stopped-state is forgotten & released only after peer `handover.show` succeeds)
-  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:keys,lang:lang,stopped_for:stopped_for,no_history:no_history}
-  self.shown.begin(o.id,ws,to,name,keys)
   let r = run_hand_over(o, hub_connects)
   // Only hand_over knows the chat went. It reports show after committing the hand-over.
   self.shown.end(o.id,keep_show=r.is_err())

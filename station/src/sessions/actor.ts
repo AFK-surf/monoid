@@ -164,6 +164,8 @@ export type SessionDeps = {
   linkSkills(row: any, person?: string): Promise<string>;
   /// Slash-invocable skills resolved for session `key`'s attached runtime, used when a person's message invokes `/<skill>`.
   sessionSkills?(key: string): Promise<readonly ResolvedSkill[]>;
+  /// A move has closed this chat to new turns while the current one finishes.
+  moving?(key: string): boolean;
   /// Pending messages and letters, merged as they are now, read off the station thread.
   pendingDeliveries(key: string, signal?: AbortSignal): Promise<PendingMessage[]>;
   /// Card state for a person's delivery, read off the station thread.
