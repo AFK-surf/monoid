@@ -12,6 +12,7 @@ import "station_store"
 test "parity(waiting-progress): mid-turn waiting timer steers open turn after chat_state(waiting), slides on tool calls, and cancels on all_done" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(install_progress_last_post(db).is_ok(), "record progress posts")
   let key = "chat:wp-1"
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude','cc','/w','tok',1,1,1,'ws1')", [base_codec::json_str(key)]).is_ok(), "session")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','C1','100.1',?1,1)", [base_codec::json_str(key)]).is_ok(), "thread")
