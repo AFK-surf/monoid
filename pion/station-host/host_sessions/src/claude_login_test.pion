@@ -42,12 +42,60 @@ test "claude login: the machine's is read once on the pool, then given from what
   debug_assert(ask(CL_NOW) is LoginWaiting, "first: waits")
   debug_assert(ask(CL_NOW) is LoginWaiting, "asked again meanwhile: still waits")
   debug_assert(cl_jobs(pool) == 1, "one read asked")
-  let _ = b.claude_read("mc", 1L, Ok((Some("m-tok"), true, CL_NOW + 8L * 3600000L)), CL_NOW)
+  let _ = b.claude_read("mc", 1L, Ok(HandedToken::{ token: Some("m-tok"), renews: true, expires_at: CL_NOW + 8L * 3600000L, attempted: false }), CL_NOW)
   for _ in 0..<3 { debug_assert(cl_said(ask(CL_NOW + 60000L)) == "ready:m-tok:true", "given from what was read") }
   debug_assert(cl_jobs(pool) == 0, "no read asked while it stands")
   // (within the hour of its running out: read again)
   debug_assert(ask(CL_NOW + 7L * 3600000L + 1L) is LoginWaiting, "due: read again")
   debug_assert(cl_jobs(pool) == 1, "one read asked")
+}
+
+test "claude login: a token due when the read arrives waits for one renewal" {
+  for late in [0L, 1L] {
+    let owner = wt_test_owner("/d")
+    let pool = WaitPool::new(1, 16)
+    let ask = fn() -> ClaudeLogin { owner.borrow.claude_login_at(CL_NOW, Some(pool), owner.data, owner.box, owner.stop, "mc", "/home/x/.claude", true) }
+    debug_assert(ask() is LoginWaiting && cl_jobs(pool) == 1, "one initial read")
+    let near = HandedToken::{ token: Some("near"), renews: true, expires_at: CL_NOW + HANDED_MARGIN_MS - late, attempted: false }
+    claude_handed_arrived(
+      owner,
+      "mc",
+      1L,
+      Ok(near),
+      CL_NOW,
+      fn() {},
+      fn() { debug_assert(ask() is LoginWaiting, "the resumed start must wait for renewal") },
+      fn() { panic("the pool read the login") },
+      fn() {},
+    )
+    debug_assert(cl_jobs(pool) == 1, "the resumed start asked for renewal")
+    debug_assert(ask() is LoginWaiting && cl_jobs(pool) == 0, "another start shares the renewal")
+    let fresh = HandedToken::{ token: Some("fresh"), renews: true, expires_at: CL_NOW + HANDED_MARGIN_MS + 1L, attempted: true }
+    let _ = owner.borrow.claude_read("mc", 1L, Ok(fresh), CL_NOW)
+    debug_assert(cl_said(ask()) == "ready:fresh:true", "start with the renewed token")
+  }
+}
+
+test "claude login: a token still due after a renewal attempt gets one minute of backoff" {
+  let b = Borrowing::new(None)
+  let pool = WaitPool::new(1, 16)
+  let box = cl_box()
+  let stop = host_runtime::CancelToken::new()
+  let ask = fn(now : Int64) -> ClaudeLogin { b.claude_login_at(now, Some(pool), "/d", box, stop, "mc", "/home/x/.claude", true) }
+  let short = HandedToken::{ token: Some("short"), renews: true, expires_at: CL_NOW + HANDED_MARGIN_MS - 1L, attempted: true }
+  let _ = b.claude_read("mc", 1L, Ok(short), CL_NOW)
+  debug_assert(cl_said(ask(CL_NOW + 30000L)) == "ready:short:true", "keep the token during backoff")
+  debug_assert(cl_said(ask(CL_NOW + HANDED_FALLBACK_MS - 1L)) == "ready:short:true", "keep it for the full minute")
+  debug_assert(cl_jobs(pool) == 0, "no renewal during backoff")
+  debug_assert(ask(CL_NOW + HANDED_FALLBACK_MS) is LoginWaiting, "renew when backoff ends")
+  debug_assert(cl_jobs(pool) == 1, "one renewal")
+}
+
+test "claude login: a token with no expiry stays available for one margin" {
+  let b = Borrowing::new(None)
+  let token = HandedToken::{ token: Some("open"), renews: true, expires_at: 0L, attempted: false }
+  let _ = b.claude_read("mc", 1L, Ok(token), CL_NOW)
+  debug_assert(b.logins["mc"].until == CL_NOW + HANDED_MARGIN_MS, "keep the default lifetime")
 }
 
 test "claude login: a sign-in meanwhile lets go of what was read before" {
@@ -57,12 +105,12 @@ test "claude login: a sign-in meanwhile lets go of what was read before" {
   let stop = host_runtime::CancelToken::new()
   let ask = fn() -> ClaudeLogin { b.claude_login_at(CL_NOW, Some(pool), "/d", box, stop, "mc", "/home/x/.claude", true) }
   let _ = ask()
-  let _ = b.claude_read("mc", 1L, Ok((Some("m-tok"), true, CL_NOW + 8L * 3600000L)), CL_NOW)
+  let _ = b.claude_read("mc", 1L, Ok(HandedToken::{ token: Some("m-tok"), renews: true, expires_at: CL_NOW + 8L * 3600000L, attempted: false }), CL_NOW)
   debug_assert(cl_said(ask()) == "ready:m-tok:true", "given")
   b.login_gens.set("mc", 2L)
   debug_assert(ask() is LoginWaiting, "a new login read anew")
   // (a read under the generation before: dropped)
-  let _ = b.claude_read("mc", 1L, Ok((Some("old"), true, CL_NOW + 8L * 3600000L)), CL_NOW)
+  let _ = b.claude_read("mc", 1L, Ok(HandedToken::{ token: Some("old"), renews: true, expires_at: CL_NOW + 8L * 3600000L, attempted: false }), CL_NOW)
   debug_assert(ask() is LoginWaiting, "still waits for the new one's read")
 }
 
@@ -91,7 +139,7 @@ test "claude login: a refused renewal is given as kept and not renewed, for a mi
   let dir = cl_dir("refused")
   cl_put(dir, "dead", CL_NOW - 1000L)
   debug_assert(b.claude_login_at(CL_NOW, Some(pool), "/d", box, stop, "cc", dir, false) is LoginWaiting, "due: read")
-  let _ = b.claude_read("cc", 1L, Ok((Some("dead"), false, CL_NOW - 1000L)), CL_NOW)
+  let _ = b.claude_read("cc", 1L, Ok(HandedToken::{ token: Some("dead"), renews: false, expires_at: CL_NOW - 1000L, attempted: true }), CL_NOW)
   debug_assert(cl_said(b.claude_login_at(CL_NOW + 1000L, Some(pool), "/d", box, stop, "cc", dir, false)) == "ready:dead:false", "kept, not renewed")
   debug_assert(b.claude_login_at(CL_NOW + 120000L, Some(pool), "/d", box, stop, "cc", dir, false) is LoginWaiting, "a minute on: read again, its mark gone with it")
   let _ = b.claude_read("mc", 1L, Err("refused"), CL_NOW)
@@ -131,7 +179,7 @@ test "claude login: the pool full, a read is asked again by the round and its re
   let pool = WaitPool::new(1, 16)
   b.read_unread(Some(pool), "/d", box, stop)
   debug_assert(cl_jobs(pool) == 1 && !b.unread.contains("mc"), "asked again by the round, once")
-  let _ = b.claude_read("mc", 1L, Ok((Some("m"), true, CL_NOW + 8L * 3600000L)), CL_NOW)
+  let _ = b.claude_read("mc", 1L, Ok(HandedToken::{ token: Some("m"), renews: true, expires_at: CL_NOW + 8L * 3600000L, attempted: false }), CL_NOW)
   b.park("mc", ParkedRetry("s1", "{}"))
   b.park("cc", ParkedCompact("s2", true))
   let done = b.parked_for("mc")
@@ -398,7 +446,7 @@ test "claude login: chats waiting for their login make no turn; read, they start
   debug_assert(started.length() == 0, "its login being read: no turn: " + started.join(","))
   debug_assert(waiting("s1") == 2L && waiting("s2") == 2L, "the messages kept")
   debug_assert(cl_jobs(pool) == 1, "read once")
-  claude_handed_arrived(owner, "cc", 1L, Ok((Some("tok"), true, CL_NOW + 5L * 3600000L)), CL_NOW, fn() {}, fn() {}, fn() {}, deliver)
+  claude_handed_arrived(owner, "cc", 1L, Ok(HandedToken::{ token: Some("tok"), renews: true, expires_at: CL_NOW + 5L * 3600000L, attempted: true }), CL_NOW, fn() {}, fn() {}, fn() {}, deliver)
   debug_assert(started.length() == 1 && started[0].starts_with("s1:"), "read: one started within the cap: " + started.join(","))
   deliver()
   debug_assert(started.length() == 1, "the other waits while the account is full")
@@ -575,7 +623,7 @@ test "claude login: a place stopped before its login came back is let go of, nev
     owner,
     "cc",
     1L,
-    Ok((Some("tok"), true, CL_NOW + 5L * 3600000L)),
+    Ok(HandedToken::{ token: Some("tok"), renews: true, expires_at: CL_NOW + 5L * 3600000L, attempted: true }),
     CL_NOW,
     fn() { drain_waiting_login_starts_with(owner, fn(_m : host_runtime::Mailbox[String]) -> Unit { () }, fn(k : String, t : String, _e : Option[String], _f : TurnFailKind) -> Unit { settled.push(k + ":" + t) }) },
     fn() { replay_parked_with(owner, "cc", fn(_m : host_runtime::Mailbox[String]) -> Unit { () }, fn(p : Parked) -> Unit { asked.push(parked_key(p)) }) },

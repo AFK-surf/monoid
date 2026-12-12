@@ -1493,12 +1493,12 @@ const handed = laneC(async () => {
     // A turn's nudge (it ended saying nothing) started while the machine's login came due: waits for its renewal, then
     // runs on the renewed token, never failed for it nor signed out.
     {
-      login("m-near", Date.now() + 3_600_000 + 3_000, join(machineHome, ".claude"));
-      answer = () => ({ status: 200, body: { access_token: "m-nudge", refresh_token: "refresh-m-nudge", expires_in: 28800, scope: "user:profile user:inference" } });
-      asked.length = 0;
       const made = await ask("POST", "/sessions", { runtime: "claude", profile: "mc3" });
       assert.equal(made.status, 200, made.text);
       const thread = made.json.thread.id as number;
+      login("m-near", Date.now() + 3_600_000 + 3_000, join(machineHome, ".claude"));
+      answer = () => ({ status: 200, body: { access_token: "m-nudge", refresh_token: "refresh-m-nudge", expires_in: 28800, scope: "user:profile user:inference" } });
+      asked.length = 0;
       const before = given_().length;
       const sent = await ask("POST", `/threads/${thread}/messages`, { text: "go-silent" });
       assert.ok(sent.status < 300, sent.text);
