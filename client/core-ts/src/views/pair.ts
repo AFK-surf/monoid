@@ -2523,7 +2523,7 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
         changed(inner, y);
       }
     };
-    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later, y.adoptRoot?.ws));
+    const attempt = (m: Met) => Effect.result(tryOne(inner, m, base, code, proveUntil, onAsking, y.later, y.adoptRoot?.ws, y.elsewhere));
     const tryAll = (ms: Met[]) =>
       Effect.gen(function* () {
         const tried: (readonly [Met, Effect.Success<ReturnType<typeof attempt>>])[] = [];
@@ -2799,7 +2799,7 @@ function ended(answer: unknown): CoreError {
 /// person did not get through its prompt, the code still good there (`retry`): why, to say.
 /// `later`: what this device says of itself only to one that proved it knows the code, with the confirmation
 /// (`personalBegin`'s `elsewhere`).
-export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void, later?: J, adoptWs?: string): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
+export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUntil = Infinity, onAsking?: () => void, later?: J, adoptWs?: string, elsewhereSub?: string): Effect.Effect<{ approved: J } | { left: number; retryError?: string }, CoreError> {
   return Effect.gen(function* () {
     const p = pakeStart(code, pairSession(base, m.id, m.workspaces), (b) => inner.host.randomBytes(b));
     // (a fresh nonce each try: a confirmation of an earlier one never checks)
@@ -2840,7 +2840,7 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
       const roots = m.first === undefined ? rootsSaid(r.roots) : null;
       if (roots !== null) {
         const personal = inner.adb.personal();
-        for (const [sub, root] of Object.entries(roots)) if (m.workspaces.includes(personOf(sub)) && (yield* personal.noteJoinRoot(sub, root, m.id))) m.rootsKept = true;
+        for (const [sub, root] of Object.entries(roots)) if (m.workspaces.includes(personOf(sub)) && (yield* personal.noteJoinRoot(sub, root, m.id, elsewhereSub === sub))) m.rootsKept = true;
       }
       yield* m.d.send({ t: "confirm", mac: hex(mine), waitAsk: true, ...(m.v2 === true ? { v: PAIR_WIRE_V2 } : {}), ...(later !== undefined ? { later } : {}) });
       if (roots !== null) m.roots = roots;
