@@ -388,11 +388,15 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
           ("key", base_codec::json_str(skey)),
           ("model", present::cj_at(next, "model")),
           ("effort", present::cj_at(next, "effort")),
-          ("profile", present::cj_at(next, "profile")),
         ]
-        match present::cj_get(next, "profiles") {
-          Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 { p.push(("profiles", base_codec::json_arr(xs))) }
-          _ => ()
+        // A missing selection leaves it alone. An explicit null in the draft means all accounts.
+        let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
+        if ch_given(value, "profile") || ch_any_field(draft, ["profile", "profiles"]) {
+          p.push(("profile", present::cj_at(next, "profile")))
+          match present::cj_get(next, "profiles") {
+            Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 { p.push(("profiles", base_codec::json_arr(xs))) }
+            _ => ()
+          }
         }
         if !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(value, "runtime")) {
           p.push(("runtime", present::cj_at(next, "runtime")))

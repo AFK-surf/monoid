@@ -900,6 +900,8 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       }
     }
     HistoryRead::Detail(key, _) => {
+      // History asks only for listed sessions. A removal can arrive before the batch answers.
+      if !store::session_known(self.db, st, key) { return None }
       let tkey = tk(st, key)
       if status >= 200 && status < 300 {
         self.transcripts.detail_refused.remove(tkey)
@@ -910,13 +912,13 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
           self.session_detail_read(st, anchor)
         }
-        self.transcript_touch(st, key)
+        self.session_touch(st, key)
         if changed || threads_changed {
           self.chat_told_again()
         }
       } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
         self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
-        self.transcript_touch(st, key)
+        self.session_touch(st, key)
         self.chat_told_again()
       }
       None

@@ -223,6 +223,8 @@ fn ClientCore::wire_station_hooks(
     is_removal : Bool,
   ) -> Unit {
     if is_removal {
+      // A pending detail can answer after the deletion commits but before the frame drains.
+      for key in sessions { self.transcripts.detail_reading.remove(tk(station, key)) }
       for th in threads {
         let key = chat_page_key(station, th)
         if self.chat_pages.get(key).is_some() {
@@ -645,6 +647,10 @@ pub fn ClientCore::prepare_chats_changed_scope(
               }
               let rs = j_str(doc, "session")
               if rs.length() > 0 { batch_sessions.set(rs, true) }
+              for agent in present::cj_arr(doc, "agents") {
+                let key = j_str(agent, "key")
+                if key.length() > 0 { batch_sessions.set(key, true) }
+              }
             }
             base_codec::JsonParseResult::Err(_) => ()
           }
