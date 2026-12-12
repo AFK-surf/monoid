@@ -196,8 +196,8 @@ test "an account's sign-in goes whole with it, by how it signs in; a file not of
   debug_assert(files("{\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}") == ".credentials.json,.claude.json","Claude Code")
   debug_assert(files("{\"runtime\":\"cursor\",\"access\":{\"kind\":\"subscription\"}}") == "cursor/auth.json","Cursor")
   debug_assert(files("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}") == "agy/.gemini/antigravity-cli/antigravity-oauth-token,agy/account.json","Antigravity CLI")
-  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}") == "pi/auth.json","Pi Google AI Ultra")
-  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}") == "pi/auth.json","Pi planless subscription")
+  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}") == "pi/auth.json,pi/account.json","Pi Google AI Ultra")
+  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}") == "pi/auth.json,pi/account.json","Pi planless subscription")
   debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"}}") == "","Pi other plan has no sign-in files")
   debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"k\"}}") == "","Pi key profile has no sign-in files")
   let pi = share_json("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}")
@@ -211,7 +211,7 @@ test "an account's sign-in goes whole with it, by how it signs in; a file not of
   debug_assert(files("{\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}") == "colab-auth.json","Colab")
   // (fx's Google AI Ultra sign-in goes alone: its settings and locks stay; ultra.pion `sign_in_files`)
   let fx = share_json("{\"runtime\":\"fx\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}")
-  if sign_in_files(fx).join(",") != "fx/home/google-auth.json" { panic("fx's Google AI Ultra sign-in") }
+  if sign_in_files(fx).join(",") != "fx/home/google-auth.json,fx/home/account.json" { panic("fx's Google AI Ultra sign-in") }
   match sign_ins_of(fx,share_json("{\"fx/home/google-auth.json\":\"" + base_codec::base64_encode("{\"schema_version\":1}".to_bytes()) + "\"}")) {
     Ok(fs) => { let (name,_) = fs[0]; if fs.length() != 1 || name != "fx/home/google-auth.json" { panic("fx's not taken") } }
     Err(e) => panic(e)

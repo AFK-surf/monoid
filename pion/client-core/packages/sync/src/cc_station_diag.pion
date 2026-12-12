@@ -238,7 +238,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
         state: link.state,
         last: link.last,
         cause,
-        message: link.message(self.lang),
+        message: link.message(self.lang, origin=self.cloud_origin),
         old: match link.old {
           Some(o) => Some(o)
           None => link.too_old()
@@ -334,7 +334,7 @@ pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array
     out.push((tname, fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == st }))
   }
   for tname in [
-    "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profileDetail", "profilePlaces", "profilesOverview", "modelCache", "connects", "usage",
+    "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profileDetail", "profileModels", "profilePlaces", "profilesOverview", "modelCache", "connects", "usage",
     "usageWorkload", "agentRates", "fleet", "stationUpdates", "longJobs", "archive", "search",
   ] {
     out.push((tname, fn(t : protocol::Topic) -> Bool {

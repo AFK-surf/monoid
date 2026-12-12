@@ -297,10 +297,13 @@
   "core-misc.lock.pairUnsigned": "The device showing the code couldn't approve this one: {error}",
   "core-misc.lock.pairConfirming": "Confirm your identity on the device showing the code",
   "core-misc.lock.pairRetryCancelled": "Identity check was cancelled on the device showing the code: open {brand} there, then type the same code here again",
+  "core-misc.lock.pairRetryCancelledKept": "Identity check was cancelled on the device showing the code: open {brand} there and select Approve under Settings › Security › Finish approving a device, or type the same code here again",
   "core-misc.lock.pairRetryAway": "{brand} wasn't in front on the device showing the code, so it couldn't check your identity: open {brand} there, then type the same code here again",
+  "core-misc.lock.pairRetryAwayKept": "{brand} wasn't in front on the device showing the code, so it couldn't check your identity: open {brand} there and select Approve under Settings › Security › Finish approving a device, or type the same code here again",
   "core-misc.lock.pairElsewhere": "This device was approved in {names}; here it still needs approval from this workspace's admin or a trusted device of yours here",
   "core-misc.lock.pairJoins": " (not yet in {names}'s security mode; approving adds them as a member)",
   "core-misc.lock.pairRole": "Approving lets them in as {role}",
+  "core-misc.lock.pendingGone": "This approval request is no longer available; ask again on the new device",
   "core-misc.lock.keyNotKept": "Couldn't read or save this device's security key: {error}",
   "core-misc.lock.inWorkspace": "“{name}”: {error}",
   "core-misc.lock.listSep": "; ",
@@ -377,6 +380,8 @@
   "core-misc.vault.unknownItem": "No such item",
   "core-misc.vault.scopeTooLong": "This secret is not granted for that long",
   "core-misc.vault.mineShared": "Only a secret in your personal vault can share one approval across your chats; approve this one in each chat, or keep it in your personal vault",
+  "core-misc.vault.mineUntaken": "The station that asked hasn't taken this secret's sharing yet, so nothing was granted; approve again once it is connected",
+  "core-misc.vault.itemChanged": "This secret was updated while it was being approved; approve again to use the latest version",
   "core-misc.vault.untrusted": "This item is not signed by a member of its vault",
   "core-misc.vault.waiting": "“{name}” had a device taken out and is waiting for its owner's device to give it new keys on the station “{station}”; it can't be changed until then",
   "core-misc.vault.noRequest": "That request is not waiting any more",
@@ -510,5 +515,9 @@
   "core-misc.cloud.l4es_images_full": "The L4ES workspace already has 5 custom images, its limit. Remove one you no longer use in L4ES, then try again.",
   "core-misc.cloud.l4es_unreachable": "L4ES no longer accepts this workspace’s connection (its token was revoked, or the member who connected it left the L4ES workspace). Connect L4ES again; to delete a serverless station anyway, remove it from Monoid only.",
   "core-misc.cloud.l4es_not_configured": "This cloud has no L4ES connection set up yet, so L4ES cannot be connected. Contact its operator.",
-  "core-misc.cloud.l4es_misconfigured": "The L4ES credentials are invalid. Contact the administrator."
+  "core-misc.cloud.l4es_misconfigured": "The L4ES credentials are invalid. Contact the administrator.",
+  "core-misc.vault.securityNoticeUnapproved": "Another device reset your vault with a new empty one (it cannot read your existing secrets). If this wasn't you, check your account security.",
+  "core-misc.vault.recoveryStationsOffline": "Station offline while verifying your recovery key. Try again once a station is reachable.",
+  "core-misc.vault.recoveryPinMissing": "This vault was created before recovery key pinning and cannot be unlocked with words alone. Approve this device on an existing trusted device, or reset the vault.",
+  "core-misc.vault.recoveryWrongWords": "Recovery key does not match. Check the 24 words and try again."
 }

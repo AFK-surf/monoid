@@ -340,7 +340,7 @@ fn apply_open_local_options(
 // this station says of itself, for the workspace's policy to judge it by.
 fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None) -> host_http::Reply {
   let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return said(400,e) }
-  let wanted = req.profiles.unwrap_or([])
+  let mut wanted = req.profiles.unwrap_or([])
   match req.profile { Some(id) if wanted.length()==0 => wanted.push(id); _ => () }
   let bad_rt = fn() -> host_http::Reply {
     let words = host_upkeep::config_lang(w, owner.data)
@@ -411,6 +411,13 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(c) => c
     Err(e) => return said(500, e)
   }
+  if mode == "acp" {
+    let choices = acp_profile_choices(db,cfg,owner.data,ws,home_ws,req.model)
+    if wanted.length() == 0 && choices.length() == 1 { wanted = [field(choices[0],"id")] }
+    if wanted.length() != 1 || (req.profile.is_some() && req.profile != Some(wanted[0])) {
+      return said_coded(words_lazy(),400,"station.profile.acpProfileRequired",args=[("profiles",acp_choice_names(choices))])
+    }
+  }
   match session_open_profile_refusal_with_cfg(cfg, owner.data, words_lazy, mode, wanted, ws, home_ws) {
     Some(rep) => return rep
     None => ()
@@ -444,7 +451,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   if want_uf && !profile_supports_ultrafast(db, profile, req.model) {
     return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
   }
-  let model = match req.model { Some(m) => base_codec::json_str(m); None => match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
+  let model = match req.model { Some(m) => base_codec::json_str(m); None => if mode == "acp" { base_codec::json_null() } else { match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } } }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
     let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?

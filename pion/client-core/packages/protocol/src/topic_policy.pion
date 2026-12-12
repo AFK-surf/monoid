@@ -65,6 +65,13 @@ fn policy_base_of(name : String) -> PolicyBase {
   if name == "jobLog" || name == "chatFeedback" {
     return pb_delta(8, None)
   }
+  // (HOME_DELTA)
+  if name == "status" {
+    return pb_delta(8, None)
+  }
+  if name == "doing" {
+    return pb_delta(1, None)
+  }
   if name == "presets" || name == "otherPresets" || name == "usageWorkload" || name == "projects" || name == "tags" ||
   name == "connectCandidates" || name == "chatOutline" {
     return pb_view_kept(8)
@@ -182,6 +189,14 @@ pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPoli
   }
 }
 
+/// Whether a page of `t` asked again is answered at once the value its last subscriber was sent, where what it was made
+/// of still holds, and made again after (`router_retained.pion`): a new chat's page alone, whose other fields are
+/// either put in as they are now or held to what they were made of (`sync`'s `cc_new_chat_retained.pion`). Pion's
+/// alone: the TypeScript core makes such a page as it is asked.
+pub fn topic_answers_retained(t : Topic) -> Bool {
+  t.name == "newChat"
+}
+
 /// Whether a subscription of `t` may be answered of what was kept (`store.ts` `#first`'s `allowKeep`: a known
 /// topic neither `live` nor kept by nobody; one not known may).
 pub fn topic_allows_keep(t : Topic) -> Bool {
@@ -224,7 +239,7 @@ fn js_string_of(v : Option[base_codec::Json]) -> String {
     Some(base_codec::Json::Null) => ""
     Some(base_codec::Json::Str(s)) => s
     Some(base_codec::Json::Bool(b)) => if b { "true" } else { "false" }
-    Some(base_codec::Json::Num(_, repr)) => repr
+    Some(base_codec::Json::Num(n, repr)) => base_codec::json_num_repr(n, repr)
     Some(other) => base_codec::json_stringify(other)
   }
 }

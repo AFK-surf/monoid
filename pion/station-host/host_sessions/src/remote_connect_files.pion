@@ -79,7 +79,13 @@ fn remote_or_local_download_inbound_files(
       }
     }
   }
-  let uploads_dir = sess_ws_dir + "/uploads"
+  let uploads_dir = match uploads_of_session(data, session, sess_ws_dir) {
+    Some(u) => u
+    None => {
+      wdb.close()
+      return Err("cannot create uploads directory")
+    }
+  }
   if !station_sys::mkdir_p(uploads_dir) {
     wdb.close()
     return Err("cannot create uploads directory")

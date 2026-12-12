@@ -40,16 +40,16 @@ fn held_row(id : String, seq : Int, mine : Bool) -> codec::Json {
 }
 
 ///|
-test "a chat the viewer writes in goes ahead at once, though a pointer rests on the list" {
+test "touch hold: the viewer writing in a chat lets it move ahead" {
   fresh_app()
   let key = "held/wrote"
   let first = held_rows([held_row("a", 3, false), held_row("b", 5, true)])
   ignore(sfbase::held_order(key, first.days, false))
-  // someone else's news while the pointer rests on the list: the rows keep their places
+  // Someone else's news leaves the rows in place under a finger.
   let news = held_rows([held_row("b", 6, false), held_row("a", 3, false)])
   if !(!sfbase::viewer_moved(key, news.days)) { panic("assertion failed at held_order_wbtest.mbt:46: expected true") }
   if !(held_ids(sfbase::held_order(key, news.days, true)) == ["a", "b"]) { panic("assert_eq failed at held_order_wbtest.mbt:47") }
-  // the viewer writes in b (its pointer still resting there, typing): b goes ahead
+  // The viewer writes in b. Touch and scroll holds let it move ahead.
   let wrote = held_rows([held_row("b", 7, true), held_row("a", 3, false)])
   if !(sfbase::viewer_moved(key, wrote.days)) { panic("assertion failed at held_order_wbtest.mbt:50: expected true") }
   // nothing come since: not again
@@ -59,7 +59,7 @@ test "a chat the viewer writes in goes ahead at once, though a pointer rests on 
 }
 
 ///|
-test "a held list's order is the very same while nothing comes, made again only as something does" {
+test "touch hold: reuse the order until an update and insert new rows at their rank" {
   fresh_app()
   let key = "held/test"
   let first = held_view(["a", "b"])
@@ -78,4 +78,80 @@ test "a held list's order is the very same while nothing comes, made again only 
   if !(physical_equal(sfbase::held_order(key, next.days, true), held)) { panic("assertion failed at held_order_wbtest.mbt:74: expected true") }
   // let go: as the core has it
   if !(physical_equal(sfbase::held_order(key, next.days, false), next.days)) { panic("assertion failed at held_order_wbtest.mbt:76: expected true") }
+}
+
+///|
+test "sidebar hover: pinning the second chat updates it in place until the mouse leaves" {
+  fresh_app()
+  let key = "held/pin"
+  let first = held_view(["a", "b"]).days
+  ignore(sfbase::held_order(key, first, false))
+  let b = sfbase::ChatItem::{ ..first[0].items[1], pinned: Some(true) }
+  let today = held_view(["a"]).days[0]
+  let next = [sfbase::ChatDay::{ ..today, key: "已固定", label: "已固定", items: [b] }, today]
+  let held = sfbase::held_order(key, next, true, hover=true)
+  if held.length() != 1 || held_ids(held) != ["a", "b"] || held[0].items[1] != b { panic("the pin moved a row or did not update") }
+  if !physical_equal(next, sfbase::held_order(key, next, false)) { panic("the pin did not take effect on exit") }
+}
+
+///|
+fn held_group(key : String, ids : Array[String]) -> sfbase::ChatDay {
+  sfbase::ChatDay::{ ..held_view(ids).days[0], key, label: key, group_kind: "project" }
+}
+
+///|
+test "sidebar hover: defer new groups and rows but keep fresh counts and pages at the end" {
+  fresh_app()
+  let key = "held/groups"
+  let first = sfbase::ChatDay::{ ..held_group("one", ["a", "b"]), day_breaks: [(0, "今天"), (1, "昨天")] }
+  let second = held_group("two", ["c"])
+  ignore(sfbase::held_order(key, [first, second], false))
+  let b = sfbase::ChatItem::{ ..first.items[1], title: "updated", pinned: Some(true), unread: true, tone: "busy" }
+  let added = held_group("one", ["new", "b", "a"])
+  added.items[1] = b
+  let next = [
+    held_group("new group", ["x"]),
+    sfbase::ChatDay::{ ..added, day_breaks: [(0, "今天")], running_count: 1 },
+    sfbase::ChatDay::{ ..held_group("two", ["c", "d"]), day_breaks: [(0, "今天"), (1, "昨天")] },
+    held_group("last", ["e"]),
+  ]
+  if !sfbase::viewer_moved(key, next) { panic("missing pin change") }
+  let held = sfbase::held_order(key, next, true, hover=true)
+  if held_ids(held) != ["a", "b", "c", "d", "e"] { panic("a new chat changed the position of an existing row") }
+  if held[0].items[1] != b || held[0].running_count != 1 { panic("stale chat or group status") }
+  if held[0].chat_count != 3 || held[0].day_breaks != first.day_breaks || held[1].day_breaks != [(1, "昨天")] {
+    panic("a deferred row changed the count or displaced a day heading")
+  }
+  if !physical_equal(held, sfbase::held_order(key, next, true, hover=true)) { panic("rebuilt the held list") }
+  if !physical_equal(next, sfbase::held_order(key, next, false)) { panic("did not release to the latest groups") }
+}
+
+///|
+test "sidebar hover: remove missing chats and keep existing groups in place when their rank changes" {
+  fresh_app()
+  let key = "held/removal"
+  let first = held_group("one", ["a", "gone"])
+  let second = held_group("two", ["b"])
+  ignore(sfbase::held_order(key, [first, second], false))
+  let next = [second, held_group("one", ["a", "new"])]
+  let held = sfbase::held_order(key, next, true, hover=true)
+  if held_ids(held) != ["a", "b"] { panic("kept a missing chat or inserted above a held group") }
+  if held_ids(sfbase::held_order(key, next, false)) != ["b", "a", "new"] { panic("did not restore group order") }
+}
+
+///|
+test "sidebar hover: undo restores only the archived chat at its old position" {
+  fresh_app()
+  let key = "held/undo"
+  let first = held_view(["a", "b", "c"]).days
+  ignore(sfbase::held_order(key, first, false))
+  let gone = sfbase::held_order(key, held_view(["a", "c"]).days, true, hover=true)
+  if held_ids(gone) != ["a", "c"] { panic("the archived chat was still in the list") }
+  let undo = (sfbase::row_name(first[0].items[1]), first[0].key, 1)
+  let pending = sfbase::held_order(key, held_view(["new", "c", "a"]).days, true, hover=true, undo=undo)
+  if held_ids(pending) != ["a", "c"] { panic("the tray restored the chat before it returned") }
+  let next = held_view(["new", "c", "a", "b"]).days
+  let shown = sfbase::held_order(key, next, true, hover=true, undo=undo)
+  if held_ids(shown) != ["a", "b", "c"] { panic("undo changed other rows or put the restored chat at the end") }
+  if !physical_equal(next, sfbase::held_order(key, next, false)) { panic("the latest order was lost after undo") }
 }

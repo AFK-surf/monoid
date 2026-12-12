@@ -56,7 +56,7 @@ fn InferJob::rows(self : InferJob, db : sql_db::Db) -> Array[Map[String,base_cod
 
 // The chat's latest messages as the reader gives them (`latestMessages`), people's and agents' with words alone.
 fn InferJob::said(self : InferJob, w : World, db : sql_db::Db, limit : Int) -> Array[base_codec::Json] {
-  let r = answer_read(w,db,self.data,Map::new(),"en","latestMessages",[("thread",sql_db::int64_to_json(self.thread)),("limit",base_codec::json_int(limit))])
+  let r = answer_read(w,pool_read_conn(db),self.data,Map::new(),"en","latestMessages",[("thread",sql_db::int64_to_json(self.thread)),("limit",base_codec::json_int(limit))])
   let out : Array[base_codec::Json] = []
   if r.status != 200 { return out }
   match base_codec::json_parse(r.body) {
@@ -227,7 +227,7 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   // ran a chat here has none yet, and a child cannot start in a directory that is not there)
   if c.runtime == "codex" && !codex_home_ready(w, profile) { return Err(attempt_elsewhere("open","cannot make the profile's home")) }
   let answer = if c.runtime == "codex" { exchange_codex(w,spec,input,heard,deadline,job.stop) } else {
-    exchange_child(w,spec,profile.home,data,key,c.model.unwrap_or(""),effort,instructions,input,heard,deadline,job.stop)
+    exchange_child(w,spec,profile.home,data,key,c.model.unwrap_or(""),effort,instructions,input,heard,deadline,job.stop,agy=c.runtime == "agy")
   }
   if c.runtime == "claude" { let _ = station_sys::unlink(inst) }
   answer

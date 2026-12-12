@@ -873,6 +873,7 @@ test("what_was_said_is_found_by_its_words_as_its_entries_change", async () => {
   // A database from before (none of it) has it filled from the entries held when opened.
   db().exec("DROP TRIGGER said_put; DROP TRIGGER said_drop; DROP TABLE said;");
   const d = await again();
+  await run(d.maintained);
   assert.deepEqual(found(d, "说法"), ["w/b 10 4 新的说法"]);
   assert.deepEqual(found(d, "排查"), ["w/a 7 1 排查登录很慢"]);
   runner.shutdown();
@@ -1193,7 +1194,7 @@ test("model_selection_survives_old_events_and_finishes_without_reverting", async
   const restart = await again();
   assert.deepEqual((restart.shown(topic) as J).profiles[0].models, ["a", "b", "c"]);
   data.set(topic, { profiles: [{ id: "p", models: ["a", "c"], named: ["a"] }] });
-  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["b", "c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["c"], "only the model whose change is not yet confirmed is marked");
   data.endModels("w/s", "p");
   assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a", "c"]);
   assert.equal((data.shown(topic) as J).profiles[0].modelsSaving, undefined);
@@ -1433,12 +1434,14 @@ test("what_agents_said_in_slack_is_read_as_their_transcripts_are_written_kept_pa
   // A core before it held the transcript only: the table is made and filled as the database opens.
   db().run("DROP TABLE slack_said", []);
   let d = await again();
+  await run(d.maintained);
   assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.failed]), [[1, true]]);
   // One whose table had no `refused` yet: it is added and the table filled again, so what it kept says which it was.
   db().run("DROP TABLE slack_said", []);
   db().run("CREATE TABLE slack_said (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT, user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k))", []);
   db().run("INSERT INTO slack_said VALUES ('w/a', 'k1', 1, 0, 1, 'c1', NULL, NULL, 2000, 'C0OPS/1.2', '**好了**', 1)", []);
   d = await again();
+  await run(d.maintained);
   assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.failed, s.refused]), [[1, true, true]]);
   // Its transcript cut before it: it goes.
   d.putItems("transcript", "w/a", "k1", [], 0);
@@ -1465,6 +1468,7 @@ test("what_agents_said_in_slack_is_read_as_their_transcripts_are_written_kept_pa
   db().reads = [];
   d = await again();
   assert.equal(db().reads.some((q) => /FROM transcript/i.test(q)), false, "agent_identity upgrade must not read transcript rows into JS");
+  await run(d.maintained);
   assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus], [2, null], [3, null], [4, null]]);
   assert.deepEqual(d.slackNames("w/a"), [["U_KEPT", "Kept"]], "slack_who stays untouched during agent_identity upgrade");
   runner.shutdown();
@@ -1770,6 +1774,28 @@ test("closing_last_view_of_shown_transcript_clears_kept_backoff_for_next_write",
     await run(data.written);
     await flush();
     assert.equal(data.evicted("transcript", "w/a", "big"), true, "closing last view clears backoff and allows immediate eviction");
+  } finally { runner.shutdown(); }
+});
+
+test("overview projections preserve nulls, types and empty arrays across updates and invalid input", async () => {
+  const { open, db, runner } = fresh();
+  await open();
+  try {
+    const sql = db().inner;
+    const put = (json: string) => sql.run("INSERT INTO station(address,kind,json) VALUES ('w/a','overview',?) ON CONFLICT(address,kind) DO UPDATE SET json=excluded.json", [json]);
+    const parts = () => sql.all("SELECT row,chat,settings,json_type(connects,'$.profiled'),profiled FROM station_part JOIN station_part_profiles USING(address) WHERE address='w/a'");
+    put('{"disk":null,"drive":null,"features":null,"autoChats":null,"viewer":null,"counts":null,"profiles":[],"archiving":null}');
+    assert.deepEqual(parts(), [['{"viewer":null,"counts":null}', '{"disk":null,"features":null}', '{"archiving":null}', "false", '{"autoChats":null,"profiles":[]}']]);
+    for (const suffix of [', "shareAllowAuto":true', ', "shareAllowAuto":1', ', "shareAllowAuto":null', '']) {
+      const json = '{"profiles":[null]' + suffix + '}';
+      put(json);
+      assert.deepEqual(parts(), [["{}", "{}", "{}", "true", JSON.stringify(JSON.parse(json))]]);
+    }
+    put("broken");
+    assert.deepEqual(parts(), []);
+    assert.deepEqual(sql.all("SELECT address FROM station_part_profiles WHERE address='w/a'"), []);
+    put("{}");
+    assert.deepEqual(parts(), [["{}", "{}", "{}", "false", "{}"]]);
   } finally { runner.shutdown(); }
 });
 

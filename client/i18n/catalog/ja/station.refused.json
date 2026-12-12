@@ -24,6 +24,9 @@
   "station.refused.vault.deviceNotAdmitted": "そのデバイスはこのワークスペースのセキュリティモードで承認されていません。「設定 › セキュリティ」で承認してから、もう一度お試しください",
   "station.refused.vault.keyDeviceGone": "この操作に必要なデバイスが、このワークスペースのセキュリティモードで承認されていません。「設定 › セキュリティ」で承認するか、承認済みのデバイスを使用してください",
   "station.refused.vault.signerGone": "このキー保管庫は承認済みのデバイスで署名されていません。所有者に承認済みのデバイスを使ってもらうか、「設定 › セキュリティ」で承認してもらってください",
+  "station.refused.vault.personalKeyDeviceGone": "このデバイスはまだキー保管庫のロックを解除していません。「キー保管庫」で他の承認済みデバイスから承認するか、24語の回復キーを入力するか、キー保管庫をリセットしてください",
+  "station.refused.vault.personalSignerGone": "このキー保管庫は承認済みデバイスによって署名されていません。「キー保管庫」で他の承認済みデバイスから承認するか、24語の回復キーを入力するか、キー保管庫をリセットしてください",
+  "station.refused.vault.personalDeviceNotAdmitted": "このデバイスはまだキー保管庫のロックを解除していません。「キー保管庫」で他の承認済みデバイスから承認するか、24語の回復キーを入力するか、キー保管庫をリセットしてから、もう一度お試しください",
   "station.refused.vault.itemChanged": "その間に項目が変更されました。更新してからもう一度お試しください",
   "station.refused.vault.itemExists": "この項目はすでに存在します。既存の項目を使うか、別の名前にしてください",
   "station.refused.vault.itemGone": "この項目は存在しないか、agent がリクエストできなくなっています。キー保管庫で確認するか、agent にもう一度リクエストさせてください",
@@ -80,6 +83,13 @@
   "station.refused.lock.notBoundHere": "これはこの station に保存されているあなたのセキュリティモードではありません。更新してからもう一度お試しください",
   "station.refused.lock.atOdds": "このデバイスのセキュリティモードが、この station に保存されているあなたのものと一致しません。更新してからもう一度お試しください",
   "station.refused.lock.personFull": "この station にはあなたのセキュリティモードをこれ以上保存できません。station のオーナーが `stillfail lock reset --person <account>` で空きを作れます",
+  "station.refused.lock.broken": "この station 上のワークスペースのセキュリティモードが壊れています。この station で `stillfail lock reset` を実行してください",
+  "station.refused.lock.needsPersonLock": "このデバイスはあなたのセキュリティモードを持ってきていません。このデバイスで「設定 › セキュリティ」を開いてから、もう一度お試しください",
+  "station.refused.lock.notGiven": "この station はセキュリティモードの状態同期を待機しています。まだ保護されていない場合は、オーナーに信頼済みデバイスの「設定 › セキュリティ」から保護してもらってください",
+  "station.refused.lock.updateApp": "承認をリクエストできるように、このデバイスのアプリを更新してください",
+  "station.refused.lock.leftOutHome": "この station が属するワークスペースではセキュリティモードが有効なため、セキュリティモードが有効なワークスペースのみを受け付けます。このワークスペースでセキュリティモードを有効にしてから、station を一度削除して再追加してください",
+  "station.refused.lock.leftOutPending": "この station はこのワークスペースのセキュリティモードにまだ参加していません。まもなく自動で再試行します。解消しない場合は最新バージョンにアップデートしてください",
+  "station.refused.lock.leftOutUnpinned": "この station の参加後にワークスペースでセキュリティモードが有効になったため、メンバーからの接続をまだ受け付けていません。オーナーが信頼済みデバイスで「設定 › セキュリティ」を開き、対象の横にある「保護」を押してください",
   "station.refused.relay.badUrl": "有効なリレーの URL ではありません。ユーザー名、クエリ、フラグメントを含めずに https://host[:port][/path] の形式で入力してください",
   "station.refused.relay.tooMany": "ワークスペース独自のリレーは最大 {limit} 件までです。先に 1 件削除してください",
   "station.refused.relay.noSuchWay": "そのような接続方法はありません。登録済みのリレー、または ours、lan、tailnet、direct のいずれかを使用してください",
@@ -87,5 +97,6 @@
   "station.refused.copies.archiveHeld": "アーカイブ済みの会話 {n} 件がこの S3/R2 ターゲットのクラウドアーカイブにのみ保存されているため、削除・変更できません。先にそれらのアーカイブを解除する（この Station に自動で戻ります）か、ターゲットをそのままにしてください",
   "station.refused.androidTv.timedOut": "Android TV から時間内に応答がありません。電源が入っていて、この station と同じネットワークにあることを確認してから再試行してください",
   "station.refused.androidTv.stopped": "この station が停止中のため、Android TV への接続はキャンセルされました。station が戻ってから再試行してください",
-  "station.refused.androidTv.unavailable": "この station は Android TV に接続するためのネットワーク部品を起動できませんでした。station を再起動してから再試行してください"
+  "station.refused.androidTv.unavailable": "この station は Android TV に接続するためのネットワーク部品を起動できませんでした。station を再起動してから再試行してください",
+  "station.refused.vault.personalLockRetired": "このデバイスのキー保管庫の認証は廃止されました。「キー保管庫」で他のデバイスから承認するか、リカバリーキーでロックを解除してください"
 }

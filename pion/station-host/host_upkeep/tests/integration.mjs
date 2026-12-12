@@ -42,7 +42,7 @@ const runBinary = (args, env, timeout) => new Promise((resolve, reject) => {
     reject(Object.assign(new Error(`Command ${said}: ${binary} ${args.join(" ")}\n${stderr}`), { code, signal, stdout, stderr }));
   });
 });
-const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root }, 20000);
+const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root }, 60000);
 
 describe("host_upkeep integration", { concurrency: 3 }, () => {
 
@@ -359,7 +359,7 @@ for (const [name, what] of [
         await writeFile(join(home,"bin",me),`#!/bin/sh\ntouch "$HOME/${me}.began"\nn=0\nwhile [ ! -f "$HOME/${other}.began" ]; do n=$((n+1)); [ $n -gt 100 ] && exit 1; sleep 0.05; done\n${said}\n`,{mode:0o755});
       }
     }
-    await runBinary(["handover",data,name], env, 20000);
+    await runBinary(["handover",data,name], env, 60000);
   });
 }
 

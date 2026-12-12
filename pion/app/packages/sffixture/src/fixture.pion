@@ -33,7 +33,6 @@ pub struct Fixture {
   pub mut ground_tint : String
   pub mut app_update : String
   pub mut send_key : String
-  pub mut poke_model : String
   // (each account's built-in browser's store's name, the prefs' webPartitions: kept as the core's prefs.ts keeps a map)
   pub web_partitions : collections::OrderedMap[String, codec::Json]
   pub test_channel : Bool
@@ -83,7 +82,7 @@ pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec
     "chat-drive-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("drive:[\"ws1/st1\"]"))]; collections::ordered_map_from_array(pairs) })
     "chat-station-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("files"), codec::Json::String("station:[\"ws1/st1\"]")])), ("active", codec::Json::String("station:[\"ws1/st1\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-service-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("service:j-web"))]; collections::ordered_map_from_array(pairs) })
-    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
+    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-pop-acp" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
     "chat-tabs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("active", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-terminal-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("active", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" =>
@@ -1363,6 +1362,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "profile" =>
     settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
     // (an account's bounded page and where it may be used, of the account whole and its station's page)
+    "profileModels" => {
+      let address = settings::text(Some(codec::Json::Object(params)), "station")
+      settings::profile_models_said(settings::station_said(wholes(), address, ""), params)
+    }
     "profileDetail" | "profilePlaces" => {
       let scope_ = settings::text(Some(codec::Json::Object(params)), "scope")
       let whole = settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(pairs) })), params)
@@ -1712,7 +1715,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       { let it = collections::ordered_map_iter_lazy(f.filters); while true { match (it.next)() { Some((k, v)) => {
         lf.set(k, codec::Json::String(v))
       }, None => break } } }
-      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("swipeArchive", if f.swipe_archive == "" { codec::Json::Null } else { codec::Json::String(f.swipe_archive) }), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("monoidMixedDismissed", (if f.monoid_mixed_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("workspacePinned", f.workspace_pinned), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("rateOverlay", if f.rate_overlay == "" { codec::Json::Null } else { codec::Json::String(f.rate_overlay) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("pokeModel", if f.poke_model == "" { codec::Json::Null } else { codec::Json::String(f.poke_model) }), ("webPartitions", codec::Json::Object(f.web_partitions.copy())), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("swipeArchive", if f.swipe_archive == "" { codec::Json::Null } else { codec::Json::String(f.swipe_archive) }), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("monoidMixedDismissed", (if f.monoid_mixed_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("workspacePinned", f.workspace_pinned), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("rateOverlay", if f.rate_overlay == "" { codec::Json::Null } else { codec::Json::String(f.rate_overlay) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("webPartitions", codec::Json::Object(f.web_partitions.copy())), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
         "testChannel", (if f.test_channel { codec::Json::True } else { codec::Json::False })), ("experimental", fixture_experimental_json(f.experimental)), ("features", fixture_features_json(f.test_channel, f.experimental)), ("experimentalItems", fixture_experimental_items_json(f.test_channel, f.experimental)), ("keymap", fixture_keymap(f.keys, send_key=f.send_key)), (// the rail as the core says it (rail.ts railView), none kept: its default
         "railView", match fixture_kept("railView", codec::Json::Object(collections::ordered_map_new()), Option::None) {
           // (home-foot: no bell in the rail, what it would list in the sidebar's foot)
@@ -1838,7 +1841,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "adbCard" if f.mode == "chat-screens-pc" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("共享调试")), ("line", codec::Json::String("仅安卓 app 支持共享调试")), ("sharing", codec::Json::False), ("lendable", codec::Json::False)])))
     "screenCard" | "adbCard" | "terminalCard" => fixture_link_card(name, params)
-    "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(fix_session_pick())
+    "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(if f.mode == "chat-model-pop-acp" { fix_session_pick_acp() } else { fix_session_pick() })
     "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("connect-worker:") =>
     Some(fix_worker_pick(settings::fixture_worker_model()))
     // a tier of connect k1's automatic run (settings-connect-auto): Opus for high, Sonnet for medium, GPT for low
@@ -1972,11 +1975,21 @@ pub fn calls_late(base : sfbase::Source, spec : String) -> sfbase::Source {
 ///|
 /// `base` answering as round_trip does, each ask `ms()` late as it is asked: a test's own setup answered at once, what
 /// it watches late (a chat opened once the first is shown: its view on its way while the test looks).
-pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source {
+pub fn round_trip_by(base : sfbase::Source, ms : () -> Double, delay_topic? : (String, collections::OrderedMap[String, codec::Json]) -> Bool) -> sfbase::Source {
   let read : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  sfbase::Source::{ ..base, call: fn(name, params, done) { (base.call)(name, params, fn(r) { fix_later(ms(), fn() { done(r) }) }) }, topic_read: fn(name, params) {
+  let later = fn(f : () -> Unit) {
+    if delay_topic.is_some() {
+      ui::later_between_frames(ms(), "made core", fn() { fix_now(f) })
+    } else {
+      fix_later(ms(), f)
+    }
+  }
+  sfbase::Source::{ ..base, call: fn(name, params, done) { (base.call)(name, params, fn(r) { later(fn() { done(r) }) }) }, topic_read: fn(name, params) {
     settings::fixture_followed()
     let t = base.topic(name, params).get().snapshot()
+    if let Some(wants_delay) = delay_topic {
+      if !wants_delay(name, params) { return t }
+    }
     let k = name + codec::Json::Object(params).stringify()
     // (its first value come late: set at its moment and told then (fix_later), what reads it following the made-up
     // core's changes as it reads it (fixture_followed); nothing set as it is read)
@@ -1985,7 +1998,7 @@ pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source
       Some(false) => sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }
       Option::None => {
         read.set(k, false)
-        fix_later(ms(), fn() {
+        later(fn() {
           read.set(k, true)
           fix_first.v = true
         })
@@ -2498,7 +2511,6 @@ fn made_fixture(mode : String) -> Fixture {
     ground_tint: "",
     app_update: "",
     send_key: "",
-    poke_model: "",
     web_partitions: collections::ordered_map_new(),
     test_channel: !fixture_stable_mode(mode),
     experimental: fixture_experimental(mode),
@@ -3087,12 +3099,6 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "sendKey") {
             Some(codec::Json::String(k)) => f.send_key = k
             Some(codec::Json::Null) => f.send_key = ""
-            _ => ()
-          }
-          // (戳一下's model: "<runtime> <model>", null automatic)
-          match settings::field(Some(params), "pokeModel") {
-            Some(codec::Json::String(k)) => f.poke_model = k
-            Some(codec::Json::Null) => f.poke_model = ""
             _ => ()
           }
           match settings::field(Some(params), "webPartitions") {
@@ -3702,6 +3708,11 @@ fn fixture_agent_rates() -> codec::Json {
 /// those reaches the pages that read these.
 pub fn account_pages_over(s : sfbase::Source) -> sfbase::Source {
   sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    if name == "profileModels" {
+      let pairs : Array[(String, codec::Json)] = [( "scope", params.get("scope").unwrap_or(codec::Json::Null)), ("station", params.get("station").unwrap_or(codec::Json::Null))]
+      let st = (s.topic_read)("station", collections::ordered_map_from_array(pairs))
+      return sfbase::Topic::{ value: settings::profile_models_said(st.value, params), error: st.error, version: st.version }
+    }
     if name != "profileDetail" && name != "profilePlaces" {
       return (s.topic_read)(name, params)
     }

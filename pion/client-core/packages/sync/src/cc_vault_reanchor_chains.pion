@@ -41,7 +41,7 @@ fn vault_root_of(es : Array[form::Json]) -> String {
   if es.length() == 0 { "" } else { lock_entry_hash(es[0], native_lock_crypto()) }
 }
 
-fn vault_fold_of(es : Array[form::Json], sub : String, pc : lock::Crypto = native_person_crypto()) -> Option[lock::Person] {
+fn vault_fold_of(es : Array[form::Json], sub : String, pc : lock::Crypto) -> Option[lock::Person] {
   if es.length() == 0 {
     return None
   }
@@ -110,7 +110,7 @@ fn vault_own_chains(h : VaultHeldEdit) -> Array[(String, Array[form::Json])] {
 /// None where nothing changes.
 fn vault_same_root_kept(had : Array[form::Json], incoming : Array[form::Json], root : String, pc : lock::Crypto) -> Option[Array[form::Json]] {
   let was = views::KeptLog::{ entries: had, aside: [], head: "", genesis: root }
-  match views::keep_entries(was, incoming, root, true, None, pc) {
+  match views::keep_entries(was, incoming, root, true, None, pc, pc) {
     Ok(t) => if t.changed { Some(t.kept.entries) } else { None }
     Err(_) => None
   }
@@ -187,11 +187,13 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
         Some(xs) => xs.contains(m) || active.contains(m)
       }
     }
-    if chains.length() > 0 || (cloud.is_some() && h.held.get("memberChains").is_some()) {
+    if chains.length() > 0 || paths.length() > 0 || (cloud.is_some() && h.held.get("memberChains").is_some()) {
       let next : Array[(String, base_codec::Json)] = []
+      let prev_chains : Map[String, base_codec::Json] = Map::new()
       for f in h.map("memberChains") {
         if allowed(f.0) {
           next.push(f)
+          prev_chains.set(f.0, f.1)
         }
       }
       for f in chains {
@@ -204,13 +206,88 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
             extra = p.1
           }
         }
-        match vault_member_chain(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra, vaults=held_vaults, boxes~, checks~, pc~) {
+        match vault_member_chain(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra, pc, vaults=held_vaults, boxes~, checks~) {
           Some(chosen) => base_codec::json_obj_set(next, f.0, base_codec::json_arr(chosen))
           None => ()
         }
       }
       if h.held.get("memberChains").is_some() || next.length() > 0 {
         h.put("memberChains", base_codec::json_obj(next))
+      }
+      // Persist `memberChainPaths` (1:1 with TS `h.memberChainPaths`) so `vault_is_unverified_cross_root_member`
+      // can verify cross-root succession edges and positively attribute stale keys to the right member.
+      let next_paths : Array[(String, base_codec::Json)] = []
+      for f in h.map("memberChainPaths") {
+        if allowed(f.0) {
+          next_paths.push(f)
+        }
+      }
+      let merge_paths_for = fn(m_sub : String, add : Array[Array[form::Json]]) -> Unit {
+        if !allowed(m_sub) || add.length() == 0 { return }
+        let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+        let existing_raw = match base_codec::json_obj_get(next_paths, m_sub) {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        for raw_p in existing_raw {
+          let es = vj_arr(Some(raw_p))
+          if es.length() > 0 {
+            let pf = vault_form_entries(es)
+            let r = personal_root_of(pf)
+            if r.length() == 64 {
+              match by_root.get(r) {
+                Some(prev) if prev.length() >= pf.length() => ()
+                _ => by_root.set(r, pf)
+              }
+            }
+          }
+        }
+        for pf in add {
+          if pf.length() > 0 {
+            let r = personal_root_of(pf)
+            if r.length() == 64 {
+              match by_root.get(r) {
+                Some(prev) if prev.length() >= pf.length() => ()
+                _ => by_root.set(r, pf)
+              }
+            }
+          }
+        }
+        let merged : Array[base_codec::Json] = []
+        for rk in by_root.keys() {
+          match by_root.get(rk) {
+            Some(ch) => {
+              let wire : Array[base_codec::Json] = []
+              for e in ch { wire.push(form_to_codec(e)) }
+              merged.push(base_codec::json_arr(wire))
+            }
+            None => ()
+          }
+        }
+        if merged.length() > 0 {
+          base_codec::json_obj_set(next_paths, m_sub, base_codec::json_arr(merged))
+        }
+      }
+      for p in paths {
+        merge_paths_for(p.0, p.1)
+      }
+      for f in next {
+        match prev_chains.get(f.0) {
+          Some(base_codec::Json::Arr(prev_raw)) if prev_raw.length() > 0 => {
+            let cur_raw = vj_arr(Some(f.1))
+            if cur_raw.length() > 0 {
+              let prev_f = vault_form_entries(prev_raw)
+              let cur_f = vault_form_entries(cur_raw)
+              if personal_root_of(prev_f) != personal_root_of(cur_f) {
+                merge_paths_for(f.0, [prev_f])
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      if h.held.get("memberChainPaths").is_some() || next_paths.length() > 0 {
+        h.put("memberChainPaths", base_codec::json_obj(next_paths))
       }
     }
     if sub.length() > 0 && own_in.length() > 0 {
@@ -228,7 +305,7 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
           }
         }
       }
-      match vault_own_chains_merged(vault_own_chains(h), own_in, sub, ws, pinned_root, signed, pc~) {
+      match vault_own_chains_merged(vault_own_chains(h), own_in, sub, ws, pinned_root, signed, pc) {
         Some(next) => {
           let out : Array[(String, base_codec::Json)] = []
           for x in next {
@@ -268,13 +345,13 @@ fn vault_own_chains_merged(
   ws : String,
   pinned_root : Option[String],
   signed : Array[base_codec::Json],
-  pc : lock::Crypto = native_person_crypto(),
+  pc : lock::Crypto,
 ) -> Option[Array[(String, Array[form::Json])]] {
   let next = cur.copy()
   let mut changed = false
   for chain in incoming {
     let root = vault_root_of(chain)
-    if !vault_hex64(root) || vault_fold_of(chain, sub, pc~).is_none() {
+    if !vault_hex64(root) || vault_fold_of(chain, sub, pc).is_none() {
       continue
     }
     let mut at = -1
@@ -316,7 +393,7 @@ fn vault_own_chains_merged(
     if Some(x.0) == pinned_root {
       tier = 3
     } else {
-      match vault_fold_of(x.1, sub, pc~) {
+      match vault_fold_of(x.1, sub, pc) {
         Some(p) => {
           let mut signs = false
           for k in keys {
@@ -376,13 +453,13 @@ fn vault_member_chain(
   sub : String,
   ws : String,
   extra : Array[Array[form::Json]],
+  pc : lock::Crypto,
   vaults~ : Array[base_codec::Json] = [],
   boxes~ : Array[base_codec::Json] = [],
   checks : vault::Crypto = native_vault_crypto(),
-  pc : lock::Crypto = native_person_crypto(),
 ) -> Option[Array[base_codec::Json]] {
   let inc = vault_form_entries(incoming)
-  if vault_fold_of(inc, sub, pc~).is_none() {
+  if vault_fold_of(inc, sub, pc).is_none() {
     return None
   }
   let cur = vj_arr(existing)
@@ -390,7 +467,7 @@ fn vault_member_chain(
     return Some(incoming)
   }
   let had = vault_form_entries(cur)
-  if vault_fold_of(had, sub, pc~).is_none() {
+  if vault_fold_of(had, sub, pc).is_none() {
     return Some(incoming)
   }
   let root = vault_root_of(had)
@@ -416,7 +493,7 @@ fn vault_member_chain(
 /// signed by a device of, else the one a newer box certificate holds of, else the one whose last entry is later, else
 /// the greater root.
 fn vault_member_fallback(had : Array[form::Json], inc : Array[form::Json], sub : String, ws : String, vaults : Array[base_codec::Json], boxes : Array[base_codec::Json], checks : vault::Crypto, pc : lock::Crypto) -> Bool {
-  let (cur, got) = match (vault_fold_of(had, sub, pc~), vault_fold_of(inc, sub, pc~)) {
+  let (cur, got) = match (vault_fold_of(had, sub, pc), vault_fold_of(inc, sub, pc)) {
     (Some(a), Some(b)) => (a, b)
     _ => return false
   }
@@ -511,7 +588,7 @@ fn vault_succession(had : Array[form::Json], inc : Array[form::Json], extra : Ar
     } else {
       ch
     }
-    match vault_fold_of(merged, sub, pc~) {
+    match vault_fold_of(merged, sub, pc) {
       Some(p) => {
         let n = VaultSuccNode::{ root, chain: merged, genesis_at: vault_entry_at(merged[0]), pub_key: vault_fold_pub(p, tag), sucs: vault_fold_succeeds(p, tag) }
         if at >= 0 { nodes[at] = n } else { nodes.push(n) }
@@ -683,7 +760,7 @@ fn ClientCore::vault_replace_candidate(self : ClientCore, ws : String, lock : va
     if x.0 == root {
       continue
     }
-    match vault_fold_of(x.1, sub, pc=self.verified_person_crypto()) {
+    match vault_fold_of(x.1, sub, self.verified_person_crypto()) {
       Some(p) => if vault_fold_pub(p, tag).is_some() && vault_fold_signs(p, key) { return true }
       None => ()
     }
@@ -709,7 +786,7 @@ fn ClientCore::vault_pre_replace(self : ClientCore, ws : String, sub : String, m
     return out
   }
   let tag = vault_core::recovery_ws_tag(sub, ws)
-  let mine = match vault_fold_of(self.vault_pinned_of(sub), sub, pc=self.verified_person_crypto()) {
+  let mine = match vault_fold_of(self.vault_pinned_of(sub), sub, self.verified_person_crypto()) {
     Some(p) => p
     None => return out
   }
@@ -745,7 +822,7 @@ fn ClientCore::vault_pre_replace(self : ClientCore, ws : String, sub : String, m
     if vault_root_of(chain) != r {
       continue
     }
-    match vault_fold_of(chain, sub, pc=self.verified_person_crypto()) {
+    match vault_fold_of(chain, sub, self.verified_person_crypto()) {
       Some(p) => {
         if vault_fold_pub(p, tag) != my_pub {
           continue

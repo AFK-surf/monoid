@@ -43,7 +43,7 @@ decide() {
   # JS in pion/app/web, the files it carries), the Wasm VM its mini-programs run on (pion-packages' wasm_vm, pinned
   # in pion/app's pion.toml and pion.lock, every app's too) and the pionc it is built with (pion/app/TOOLCHAIN) are
   # what it is made of)
-  if has '^(web/|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.web-beta\.jsonc|src/(web|compat)\.ts)$|pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$)' && [ ${#static[@]} = 0 ]; then static+=(web-beta); fi
+  if has '^(web/|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|pack-web\.ts|wrangler\.web-beta\.jsonc|src/(web|web-assets|compat)\.ts)$|pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$)' && [ ${#static[@]} = 0 ]; then static+=(web-beta); fi
   if has '^(web/|client/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc)$)'; then static+=(admin); fi
   if has '^cloud/(src/preview\.ts|build-static\.ts|wrangler\.preview\.jsonc)$'; then static+=(preview); fi
   # (the official site, website/, with the legal pages it serves from web/public)
@@ -137,7 +137,7 @@ decide() {
   check_mac=false
   if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-bundle\.sh)$|pion/app/native/apple_product\.h$|pion/app/ios/|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac)(_test)?\.m$|pion/app/native/core_mode_switch(_test)?\.[ch]$|pion/app/packages/stillfail_host/native/stillfail_host_(dual|pushed_apple)(_test)?\.[cm]$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
   # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
-  # (all 9 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
+  # (all 8 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
   local rust_all=false
   if [ "${range:-}" = all ] || has '^\.github/actions/setup-(native-linux|linux|mac)/'; then rust_all=true; fi
   local rust_crates=()
@@ -149,7 +149,6 @@ decide() {
   if [ "$rust_all" = true ] || has '^station/native/screen-linux/'; then rust_crates+=('{"crate":"screen-linux","dir":"station/native/screen-linux"}'); fi
   if [ "$rust_all" = true ] || has '^libs/mesh-transport/'; then rust_crates+=('{"crate":"mesh-transport","dir":"libs/mesh-transport"}'); fi
   if [ "$rust_all" = true ] || has '^(client/(shell|iroh-wasm)/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/)'; then rust_crates+=('{"crate":"client","dir":"client"}'); fi
-  if [ "$rust_all" = true ] || has '^client/pdf-wasm/'; then rust_crates+=('{"crate":"pdf-wasm","dir":"client/pdf-wasm"}'); fi
   if [ ${#rust_crates[@]} -gt 0 ]; then
     check_rust=true
     local _saved_ifs="$IFS"
@@ -166,11 +165,11 @@ decide() {
   # Run the station's Windows tests (ui-windows, station-win-arm64, station-win-arm64-tests) when only those tests change,
   # which plan no station (and release none on main).
   station_windows_test=false
-  if has '^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
+  if has '^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when core-ts auth/host/protocol/lock/vault paths, station lock paths, or e2e harnesses change.
   # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start)
   cold_start=false
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/(core-ts|i18n)/|shared/|rules/js/|pion/app/(packages/|web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs)$)|pion/ui/(packages/|pion\.(toml|lock)$)|pion/client-core/|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then cold_start=true; fi
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/(core-ts|i18n)/|shared/|rules/js/|pion/app/(packages/|web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs)$)|pion/ui/(packages/|pion\.(toml|lock)$)|pion/client-core/(packages/|pion\.(toml|lock)$)|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then cold_start=true; fi
   side_core=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/core-ts/src/(hosts/|core\.ts$|core/|auth-gen\.ts$|client-auth\.ts$|store\.ts$|protocol\.ts$|topic-policy\.ts$|station/(calls|link)\.ts$|sync/cloud\.ts$|views/(lock|vault)\.ts$|personal-lock\.ts$|adb\.ts$|lock-.*\.ts$)|station/src/(mesh/(lock-.*|person-chains|device-keys)\.ts$|cloud/(log-keep|presence|person-sync|vault-lock)\.ts$)|pion/station-main/packages/station_cloud/src/(presence|person_sync|vault_lock)\.pion$|client/core-ts/e2e/|scripts/side\.sh$|scripts/e2e-local\.sh$)'; then side_core=true; fi
   # Keep mac-build on macOS when macOS-specific station startup or bundle layout inputs change.

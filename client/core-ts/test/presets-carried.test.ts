@@ -912,3 +912,26 @@ test("otherPresets_and_othersFound_filter_removed_station_immediately_without_re
   assert.deepEqual(others().presets.map((p) => p.id), [onA.id], "removed station's presets must disappear immediately without readOthers");
   assert.equal(d.views.othersFound(WS, onB.id), undefined, "othersFound must ignore removed station's cached presets");
 });
+
+test("unstarring an early at=0 model with 500 existing tombstones uses current time so it never self-evicts or resurrects", async () => {
+  const clock = { now: 10_000 };
+  const a = station("a");
+  const d = device(ME, [a]);
+  const initial: Record<string, { on: boolean; rev: number; at: number }> = {
+    "claude-opus-5-5": { on: true, rev: 1, at: 0 },
+  };
+  for (let i = 0; i < 500; i++) initial[`old-gone-${i}`] = { on: false, rev: 2, at: 100 + i };
+  d.records.set(`choice:${likedKey(WS)}`, initial);
+  const c = new Choose({ store: d.inner.store, data: d.inner.data, now: () => clock.now, agent: () => null });
+  c.like(a.address, "claude-opus-5-5", false);
+  const after = starsHeld(d.records.get(`choice:${likedKey(WS)}`))!;
+  assert.deepEqual(after["claude-opus-5-5"], { on: false, rev: 2, at: 10_000 }, "unstarring stamps current clock so it survives tombstone trim");
+  assert.equal(after["old-gone-0"], undefined, "oldest existing tombstone evicted instead");
+  // Another device puts the old active star rev=1, at=0 on station a; carrying must not resurrect it.
+  const other = device(ME, [a]);
+  other.records.set(`choice:${likedKey(WS)}`, ["claude-opus-5-5"]);
+  await other.open(a);
+  await d.open(a);
+  const finalStars = starsHeld(d.records.get(`choice:${likedKey(WS)}`))!;
+  assert.equal(finalStars["claude-opus-5-5"]?.on, false, "unstarred model stays unstarred after carry");
+});

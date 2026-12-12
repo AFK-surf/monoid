@@ -46,6 +46,28 @@ CREATE TABLE IF NOT EXISTS cloud_archive_objects (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS threads_cloud_evicted ON threads (id) WHERE cloud_evicted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sessions_cloud_evicted ON sessions (key) WHERE cloud_evicted_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS cloud_delete_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_id TEXT NOT NULL,
+  ws TEXT NOT NULL,
+  origin TEXT NOT NULL DEFAULT '',
+  conversation_key TEXT NOT NULL,
+  archive_id TEXT NOT NULL,
+  manifest_key TEXT NOT NULL,
+  manifest_sha256 TEXT NOT NULL DEFAULT '',
+  chat_key TEXT NOT NULL DEFAULT '',
+  candidates_json TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS cloud_delete_queue_target ON cloud_delete_queue (target_id, id);
+CREATE TABLE IF NOT EXISTS replica_retire_old_gens (
+  ws TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  requested_at INTEGER NOT NULL,
+  PRIMARY KEY (ws, target_id)
+);
 `;
 
 const hasColumn = (db: DatabaseSync, table: string, column: string): boolean =>
@@ -376,4 +398,222 @@ export function transcriptReferencedOutside(db: DatabaseSync, runtime: string, i
       WHERE s.runtime_session_id = ?1 AND s.runtime = ?2 AND s.key NOT IN (SELECT value FROM json_each(?3))
         AND NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key = s.key AND r.id = ?1)
     LIMIT 1`, id, runtime, list) !== undefined;
+}
+
+/// Persistent outbox item for deleting a conversation's remote cloud archive objects on S3/R2.
+export type CloudDeleteItem = {
+  id: number;
+  targetId: string;
+  ws: string;
+  origin: string;
+  conversationKey: string;
+  archiveId: string;
+  manifestKey: string;
+  manifestSha256: string;
+  chatKey: string;
+  candidates: string[] | null;
+  createdAt: number;
+  attempts: number;
+  lastError: string;
+};
+
+function ensureCloudDeleteQueueInTx(db: DatabaseSync): void {
+  if (!tableExists(db, "cloud_delete_queue")) {
+    db.exec(`CREATE TABLE IF NOT EXISTS cloud_delete_queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      target_id TEXT NOT NULL,
+      ws TEXT NOT NULL,
+      origin TEXT NOT NULL DEFAULT '',
+      conversation_key TEXT NOT NULL,
+      archive_id TEXT NOT NULL,
+      manifest_key TEXT NOT NULL,
+      manifest_sha256 TEXT NOT NULL DEFAULT '',
+      chat_key TEXT NOT NULL DEFAULT '',
+      candidates_json TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS cloud_delete_queue_target ON cloud_delete_queue (target_id, id);`);
+  }
+}
+
+/// Enqueues cloud_archives rows for `anchor` into `cloud_delete_queue` and removes them from `cloud_archives`
+/// inside `deleteSession`'s `BEGIN IMMEDIATE` transaction. When `newAnchor` is non-null (a multi-member conversation
+/// still has surviving members after re-anchoring), only non-evicted receipts are enqueued and evicted receipts are
+/// re-anchored to `newAnchor`; when `allDeleted` is true, every receipt for `anchor` is enqueued and deleted.
+export function enqueueCloudDeletesOnDeleteInTx(
+  db: DatabaseSync,
+  anchor: string,
+  allDeleted: boolean,
+  newAnchor: string | null,
+  now: number,
+): number {
+  if (!tableExists(db, "cloud_archives")) return 0;
+  ensureCloudDeleteQueueInTx(db);
+  const rows = allDeleted
+    ? all(db, "SELECT target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256 FROM cloud_archives WHERE conversation_key = ? LIMIT 64", anchor)
+    : all(db, "SELECT target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256 FROM cloud_archives WHERE conversation_key = ? AND evicted_at IS NULL LIMIT 64", anchor);
+  const ins = db.prepare(
+    `INSERT INTO cloud_delete_queue (target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256, candidates_json, created_at, attempts, last_error)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8, 0, '')`,
+  );
+  for (const r of rows) {
+    ins.run(
+      String(r.target_id),
+      String(r.ws),
+      r.origin == null ? "" : String(r.origin),
+      String(r.conversation_key),
+      String(r.archive_id),
+      String(r.manifest_key),
+      String(r.manifest_sha256 ?? ""),
+      now,
+    );
+  }
+  if (allDeleted) {
+    db.prepare("DELETE FROM cloud_archives WHERE conversation_key = ?").run(anchor);
+  } else {
+    db.prepare("DELETE FROM cloud_archives WHERE conversation_key = ? AND evicted_at IS NULL").run(anchor);
+    if (newAnchor !== null && newAnchor !== anchor) {
+      db.prepare("UPDATE OR IGNORE cloud_archives SET conversation_key = ?1 WHERE conversation_key = ?2 AND evicted_at IS NOT NULL").run(newAnchor, anchor);
+      db.prepare("DELETE FROM cloud_archives WHERE conversation_key = ?1").run(anchor);
+    }
+  }
+  return rows.length;
+}
+
+/// Pending cloud delete queue items (fewest attempts first so deferred items rotate behind fresh ones, bounded).
+export function cloudDeleteQueueList(db: DatabaseSync, limit = 64): CloudDeleteItem[] {
+  if (!tableExists(db, "cloud_delete_queue")) return [];
+  return all(db, "SELECT * FROM cloud_delete_queue ORDER BY attempts ASC, id ASC LIMIT ?", limit).map((r) => {
+    let candidates: string[] | null = null;
+    const raw = r.candidates_json == null ? "" : String(r.candidates_json);
+    if (raw !== "") {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) candidates = parsed.map((x) => String(x));
+      } catch {}
+    }
+    return {
+      id: Number(r.id),
+      targetId: String(r.target_id),
+      ws: String(r.ws),
+      origin: r.origin == null ? "" : String(r.origin),
+      conversationKey: String(r.conversation_key),
+      archiveId: String(r.archive_id),
+      manifestKey: String(r.manifest_key),
+      manifestSha256: r.manifest_sha256 == null ? "" : String(r.manifest_sha256),
+      chatKey: r.chat_key == null ? "" : String(r.chat_key),
+      candidates,
+      createdAt: Number(r.created_at),
+      attempts: Number(r.attempts ?? 0),
+      lastError: r.last_error == null ? "" : String(r.last_error),
+    };
+  });
+}
+
+export function cloudDeleteQueueEnqueueOne(
+  db: DatabaseSync,
+  item: { targetId: string; ws: string; origin: string; conversationKey: string; archiveId: string; manifestKey: string; manifestSha256: string; chatKey?: string; candidates?: readonly string[] },
+  now: number,
+): void {
+  ensureCloudDeleteQueueInTx(db);
+  db.prepare(
+    `INSERT INTO cloud_delete_queue (target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256, chat_key, candidates_json, created_at, attempts, last_error)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, '')`,
+  ).run(
+    item.targetId,
+    item.ws,
+    item.origin,
+    item.conversationKey,
+    item.archiveId,
+    item.manifestKey,
+    item.manifestSha256,
+    item.chatKey ?? "",
+    item.candidates !== undefined ? JSON.stringify(item.candidates) : "",
+    now,
+  );
+}
+
+export function cloudDeleteQueueSetCandidates(db: DatabaseSync, id: number, candidates: readonly string[], chatKey?: string, bumpAttempts = false): void {
+  if (bumpAttempts) {
+    if (chatKey !== undefined && chatKey !== "") {
+      db.prepare("UPDATE cloud_delete_queue SET candidates_json = ?2, chat_key = ?3, attempts = attempts + 1 WHERE id = ?1").run(id, JSON.stringify(candidates), chatKey);
+    } else {
+      db.prepare("UPDATE cloud_delete_queue SET candidates_json = ?2, attempts = attempts + 1 WHERE id = ?1").run(id, JSON.stringify(candidates));
+    }
+    return;
+  }
+  if (chatKey !== undefined && chatKey !== "") {
+    db.prepare("UPDATE cloud_delete_queue SET candidates_json = ?2, chat_key = ?3 WHERE id = ?1").run(id, JSON.stringify(candidates), chatKey);
+  } else {
+    db.prepare("UPDATE cloud_delete_queue SET candidates_json = ?2 WHERE id = ?1").run(id, JSON.stringify(candidates));
+  }
+}
+
+export function cloudDeleteQueueFail(db: DatabaseSync, id: number, error: string): void {
+  db.prepare("UPDATE cloud_delete_queue SET attempts = attempts + 1, last_error = ?2 WHERE id = ?1").run(id, error.slice(0, 500));
+}
+
+export function cloudDeleteQueueDone(db: DatabaseSync, id: number): void {
+  db.prepare("DELETE FROM cloud_delete_queue WHERE id = ?1").run(id);
+}
+
+/// Number of pending remote cloud-archive deletions queued for any of `targets`.
+export function cloudDeletePending(db: DatabaseSync, targets: readonly string[]): number {
+  if (targets.length === 0 || !tableExists(db, "cloud_delete_queue")) return 0;
+  const r = one(db, "SELECT COUNT(*) AS n FROM cloud_delete_queue WHERE target_id IN (SELECT value FROM json_each(?1))", JSON.stringify(targets));
+  return Number(r?.n ?? 0);
+}
+
+/// All undeleted cloud_archives receipts on `targetId` (paginated by rowid to stay bounded).
+export function cloudArchivesForTarget(db: DatabaseSync, targetId: string, afterRowid = 0, limit = 500): { receipts: CloudReceipt[]; lastRowid: number } {
+  if (!tableExists(db, "cloud_archives")) return { receipts: [], lastRowid: afterRowid };
+  const rows = all(db, "SELECT rowid AS _rowid, * FROM cloud_archives WHERE target_id = ?1 AND rowid > ?2 ORDER BY rowid ASC LIMIT ?3", targetId, afterRowid, limit);
+  const lastRowid = rows.length > 0 ? Number(rows[rows.length - 1]!._rowid) : afterRowid;
+  return { receipts: rows.map(receiptOf), lastRowid };
+}
+
+function ensureRetireOldGensTable(db: DatabaseSync): void {
+  if (!tableExists(db, "replica_retire_old_gens")) {
+    db.exec("CREATE TABLE IF NOT EXISTS replica_retire_old_gens (ws TEXT NOT NULL, target_id TEXT NOT NULL, requested_at INTEGER NOT NULL, PRIMARY KEY (ws, target_id))");
+  }
+}
+
+/// Records a privacy-delete request watermark for workspace `ws` (`''` = home/all) so each S3 target
+/// independently retires older generations once its current generation is fully synced.
+export function markRetireOldGensInTx(db: DatabaseSync, ws: string | null, now: number): void {
+  ensureRetireOldGensTable(db);
+  const w = ws ?? "";
+  db.prepare(
+    "INSERT INTO replica_retire_old_gens (ws, target_id, requested_at) VALUES (?1, '*', ?2) ON CONFLICT(ws, target_id) DO UPDATE SET requested_at = MAX(requested_at, excluded.requested_at)",
+  ).run(w, Math.max(1, now));
+}
+
+/// Returns the pending privacy-delete watermark (> 0) for `(ws, targetId)`, or `0` if already retired.
+export function retireOldGensNeeded(db: DatabaseSync, ws: string, targetId: string): number {
+  if (!tableExists(db, "replica_retire_old_gens")) return 0;
+  const req = one(
+    db,
+    "SELECT MAX(requested_at) AS at FROM replica_retire_old_gens WHERE target_id = '*' AND (ws = ?1 OR ws = '')",
+    ws,
+  );
+  const requestedAt = Number(req?.at ?? 0);
+  if (requestedAt <= 0) return 0;
+  const done = one(
+    db,
+    "SELECT requested_at AS at FROM replica_retire_old_gens WHERE ws = ?1 AND target_id = ?2",
+    ws,
+    targetId,
+  );
+  const retiredAt = Number(done?.at ?? 0);
+  return requestedAt > retiredAt ? requestedAt : 0;
+}
+
+/// Marks `(ws, targetId)` retired up to `retiredAt` without clearing other targets' pending retirements.
+export function clearRetireOldGens(db: DatabaseSync, ws: string, targetId: string, retiredAt: number): void {
+  ensureRetireOldGensTable(db);
+  db.prepare(
+    "INSERT INTO replica_retire_old_gens (ws, target_id, requested_at) VALUES (?1, ?2, ?3) ON CONFLICT(ws, target_id) DO UPDATE SET requested_at = MAX(requested_at, excluded.requested_at)",
+  ).run(ws, targetId, Math.max(1, retiredAt));
 }

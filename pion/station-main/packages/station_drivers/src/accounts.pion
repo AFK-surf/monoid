@@ -10,6 +10,9 @@ pub let DAY_MS : Int64 = 86400000L
 pub let CROWDED_PERCENT : Int = 80
 pub let NEAR_EXHAUSTED_PERCENT : Int = 96
 pub let MIN_WEIGHT : Double = 0.01
+/// What a session moved off its account must find left of another's tightest window, shared with the sessions already
+/// there (it among them): less, and it stays to wait for its own refill (`pool.ts` `MOVE_LEAST_LEFT_PERCENT`).
+pub let MOVE_LEAST_LEFT_PERCENT : Int = 5
 pub let CAPPED_ACCOUNT_MAX_PACE : Double = 1.0
 pub let DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS : Int = 8
 
@@ -254,6 +257,15 @@ pub fn quota_used_max(quota : Option[ProfileQuota], now_ms : Int64) -> Int {
   m
 }
 
+/// Whether a session moved off its account has room on one whose allowance reads `quota`, `load` other sessions running
+/// there: what is left of its tightest window over them and it is at least MOVE_LEAST_LEFT_PERCENT. One with usable
+/// overage credits, or no window known (an API key, an allowance not read), has (`pool.ts` `roomToMove`).
+pub fn room_to_move(quota : Option[ProfileQuota], load : Int, now_ms : Int64) -> Bool {
+  if quota_overage_credits(quota) || fresh_windows(quota, now_ms).length() == 0 { return true }
+  let sharing = (if load > 0 { load } else { 0 }) + 1
+  (100 - quota_used_max(quota, now_ms)).to_double() / sharing.to_double() >= MOVE_LEAST_LEFT_PERCENT.to_double()
+}
+
 pub fn urgency(quota : Option[ProfileQuota], now_ms : Int64) -> Urgency {
   let ws = fresh_windows(quota, now_ms)
   let long_w : Array[QuotaWindow] = []
@@ -484,7 +496,7 @@ pub fn pick_profile(
       return Err(missing())
     }
     for i in 0..<candidates.length() {
-      if !profile_refuses_model(candidates[i], model) {
+      if (candidates[i].allowed_models is None) && !profile_refuses_model(candidates[i], model) {
         serving.push(i)
       }
     }

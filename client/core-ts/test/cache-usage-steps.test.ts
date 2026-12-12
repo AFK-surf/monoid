@@ -13,6 +13,7 @@ import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
 import { Data, dbName } from "../src/data.ts";
 import { CACHE_ROWS_STEP, CACHE_TITLES_STEP, type CacheChat } from "../src/db/kept-cache.ts";
+import { ensureMdKept } from "../src/db/schema.ts";
 import { handlers } from "../src/core/execute.ts";
 import * as format from "../src/format.ts";
 import { mdKey } from "../src/markdown.ts";
@@ -261,4 +262,22 @@ test("a_trees_key_is_never_a_number_so_pc_log_count_keeps_it_as_the_text_it_is",
   // (schema.ts: `pc_log_count.n`, of INTEGER affinity, holds a tree's key where it holds a log's number; a key with two
   // dots or more is no number SQLite would take it for)
   for (const text of ["", "a", "12", "1.5", "hello **world**"]) assert.ok(mdKey(text).split(".").length >= 3, mdKey(text));
+});
+
+test("first_md_kept_flush_creates_table_and_triggers_without_scanning_sqlite_master", async () => {
+  const { open, sql, runner } = fresh();
+  const data = await open();
+  const from = sql().read.length;
+  data.mdStore("w/a", "t:1")!.put("1.1.a.b", JSON.stringify([["p", [[0, 1]]]]));
+  await flush();
+  await run(data.written);
+  const masterReads = sql().read.slice(from).filter((r) => r.sql.includes("sqlite_master"));
+  assert.deepEqual(masterReads, [], "first flushMd must not scan sqlite_master");
+  const triggers = sql().inner.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'");
+  assert.equal(triggers.length, 4, "all four md_kept count triggers created");
+  // Default fresh=false remains idempotent when md_kept and its triggers already exist.
+  assert.doesNotThrow(() => ensureMdKept(sql().inner, true));
+  const after = sql().inner.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'");
+  assert.equal(after.length, 4, "triggers stay intact after idempotent ensureMdKept");
+  runner.shutdown();
 });

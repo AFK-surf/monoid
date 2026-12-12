@@ -63,7 +63,7 @@ pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Op
     }
   }
   let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for k in ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"] {
+  for k in ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileModelDelta", "profileWithheld", "canManageAcp"] {
     match rs_field(ov, k) {
       Some(v) => head.set(k, v)
       Option::None => ()
@@ -114,7 +114,24 @@ pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Op
   out.set("state", codec::Json::String("fresh"))
   out.set("key", if has_account { codec::Json::String(rs_text(whole, "key")) } else { codec::Json::Null })
   out.set("station", codec::Json::Object(station))
-  out.set("profile", profile.unwrap_or(codec::Json::Null))
+  let detail = match profile {
+    Some(codec::Json::Object(raw)) => {
+      let summary = raw.copy()
+      if let Some(name) = rs_field(rs_field(profile, "names"), rs_text(profile, "model")) { summary.set("modelName", name) }
+      summary.set("availableCount", codec::Json::Number(rs_items(profile, "available").length().to_double(), None))
+      summary.set("modelsSavingNow", if rs_field(profile, "modelsSaving") is Some(codec::Json::Array(_)) { codec::Json::True } else { codec::Json::False })
+      for field in ["models", "available", "names", "makers", "series", "named", "added", "disabledModels", "modelsSaving", "acp"] {
+        summary.remove(field) |> ignore
+      }
+      codec::Json::Object(summary)
+    }
+    _ => codec::Json::Null
+  }
+  out.set("profile", detail)
+  match rs_field(profile, "acp") {
+    Some(codec::Json::Object(acp)) => out.set("acp", codec::Json::Object(acp))
+    _ => ()
+  }
   // (said only on the pages made for them, settings-profile-ultra and the like: the made-up core's other pages, and the
   // real size's, as they were)
   if fx_api_credits.v {
@@ -182,4 +199,63 @@ fn fixture_absent(whole : Option[codec::Json]) -> Option[codec::Json] {
     Some(_) => Some(codec::Json::Object(collections::ordered_map_from_array([("v", codec::Json::Number(1.0, Option::None)), ("state", codec::Json::String("absent"))])))
     Option::None => Option::None
   }
+}
+
+/// The made-up core's model catalog, from the profile on the fixture station.
+pub fn profile_models_said(page : Option[codec::Json], params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  let overview = rs_field(page, "overview")
+  let id = rs_text(Some(codec::Json::Object(params)), "id")
+  let p = collections::arr_search_by(rs_items(overview, "profiles"), fn(v) { rs_text(Some(v), "id") == id })
+  let profile = match p {
+    Some(i) => Some(rs_items(overview, "profiles")[i])
+    None => return Some(obj([("state", str("absent"))]))
+  }
+  let named = strings(profile, "named")
+  let added = strings(profile, "added")
+  let disabled = strings(profile, "disabledModels")
+  let saving = strings(profile, "modelsSaving")
+  let names = rs_field(profile, "names")
+  let makers = rs_field(profile, "makers")
+  let rows : Array[codec::Json] = []
+  let mut enabled = 0
+  for group in rs_items(profile, "series") {
+    for m in strings(Some(group), "models") {
+      let name = rs_text(names, m)
+      if !disabled.contains(m) { enabled += 1 }
+      rows.push(obj([
+        ("id", str(m)), ("name", str(if name == "" { m } else { name })),
+        ("maker", str(rs_text(rs_field(makers, m), "id"))), ("series", str(rs_text(Some(group), "name"))),
+        ("named", if named.contains(m) { codec::Json::True } else { codec::Json::False }),
+        ("added", if added.contains(m) { codec::Json::True } else { codec::Json::False }),
+        ("disabled", if disabled.contains(m) { codec::Json::True } else { codec::Json::False }),
+        ("saving", if saving.contains(m) { codec::Json::True } else { codec::Json::False }),
+      ]))
+    }
+  }
+  let mut start = 0
+  let cursor = rs_text(Some(codec::Json::Object(params)), "cursor")
+  for i in 0..<cursor.length() {
+    start = start * 10 + cursor.code_unit_at(i) - 48
+  }
+  let end = if start + 112 < rows.length() { start + 112 } else { rows.length() }
+  let has_more = end < rows.length()
+  let page : Array[codec::Json] = []
+  for i in start..<end { page.push(rows[i]) }
+  let fields : Array[(String, codec::Json)] = [
+    ("state", str("fresh")),
+    ("items", codec::Json::Array(page)),
+    ("hasMore", if has_more { codec::Json::True } else { codec::Json::False }),
+    ("profileDisabledModels", rs_field(overview, "profileDisabledModels").unwrap_or(codec::Json::False)),
+    ("profileModelDelta", rs_field(overview, "profileModelDelta").unwrap_or(codec::Json::False)),
+    ("modelsReading", rs_field(profile, "modelsReading").unwrap_or(codec::Json::False)),
+    ("modelsSaving", if saving.length() > 0 { codec::Json::True } else { codec::Json::False }),
+  ]
+  if rs_text(profile, "name") == "OpenRouter" { fields.push(("profileModelPolicy", codec::Json::True)) }
+  if rs_text(profile, "modelPolicy") == "allowlist" { fields.push(("modelPolicy", str("allowlist"))) }
+  if start == 0 {
+    fields.push(("enabledCount", codec::Json::Number(enabled.to_double(), None)))
+    fields.push(("totalCount", codec::Json::Number(rows.length().to_double(), None)))
+  }
+  if has_more { fields.push(("nextCursor", str(end.to_string()))) }
+  Some(obj(fields))
 }

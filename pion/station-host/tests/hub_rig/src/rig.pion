@@ -189,6 +189,7 @@ struct HubTestRig {
   member_waiters : Mutex[Map[Int64, Channel[(Int, String)]]]
   member_seq : AtomicInt
   status_procs : host_sessions::StatusProcesses
+  read_indexes : host_sessions::ReadIndexBuilder
   mut closed : Bool
 }
 
@@ -361,6 +362,7 @@ fn HubTestRig::start_in_dir(
     _ => false
   }
   rig_assert(is_ready, "actor.pion::run ready")
+  let read_indexes = host_sessions::ReadIndexBuilder::start(w, s, data + "/stillfail.db", stop)
 
   let rig = HubTestRig::{
     w: w,
@@ -380,6 +382,7 @@ fn HubTestRig::start_in_dir(
     member_waiters: member_waiters,
     member_seq: member_seq,
     status_procs: status_procs,
+    read_indexes: read_indexes,
     closed: false,
   }
   if auto_serving {
@@ -391,6 +394,7 @@ fn HubTestRig::start_in_dir(
 fn HubTestRig::stop_keep_dir(self : HubTestRig) -> Unit {
   if self.closed { return }
   self.closed = true
+  self.read_indexes.stop()
   host_runtime::cancel(self.stop)
   host_sessions::wake()
   match self.actor_done.recv_timeout(10000L) {
@@ -758,7 +762,9 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
     lock_base: None,
     lock_proof: None,
   }
-  let ask = host_mesh::MemberAsk::new(viewer, method, path, "{}", body, tok, self.plane)
+  // (as a core of today asks: in its language, English here; one from before languages says none and is answered in
+  // Chinese, station_ops `core_lang`)
+  let ask = host_mesh::MemberAsk::new(viewer, method, path, "{\"stillfail-lang\":\"en\"}", body, tok, self.plane)
   rig_assert(mq.put(host_mesh::MemberNote::Asked(ask)), "member_req put: " + method + " " + path)
   if wake_id != 0L { sth_push_sys(wake_id, ptr_null(), 0L) } else { host_sessions::wake() }
   match ch.recv_timeout(timeout_ms) {
@@ -778,6 +784,7 @@ fn HubTestRig::member_delete(self : HubTestRig, path : String) -> (Int, String) 
 fn HubTestRig::close(self : HubTestRig) -> Unit {
   if self.closed { return }
   self.closed = true
+  self.read_indexes.stop()
   host_runtime::cancel(self.stop)
   host_sessions::wake()
   match self.actor_done.recv_timeout(10000L) {

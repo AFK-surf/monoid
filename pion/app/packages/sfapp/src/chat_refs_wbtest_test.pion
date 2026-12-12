@@ -43,9 +43,9 @@ test "a finger scrolls the @ menu while the composer and its keyboard keep focus
   t.run_past_glides()
   t.tap_text("候选对话 7")
   t.draw()
-  let picked = named(calls, "chat.ref")
-  if !(picked.length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:35") }
-  if !(settings::text(Some(picked[0].params), "id") == "ref-7") { panic("assert_eq failed at chat_refs_wbtest.mbt:36") }
+  if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
+  let (_, words, _, _) = t.ime()
+  if !(words == "@候选对话 7 ") { panic("expected @候选对话 7 , got: " + words) }
 }
 
 ///|
@@ -59,22 +59,19 @@ test "`@` and words: the chats they find over the composer; one picked goes in a
   if !(t.find("首页的列表改成按天分组") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:47: expected true") }
   t.tap_text("首页的列表改成按天分组")
   t.draw()
-  let made = named(calls, "chat.ref")
-  if !(made.length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:51") }
-  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页的列表改成按天分组]"))]))))
-  t.draw()
+  if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
   let (_, words, _, _) = t.ime()
-  if !(words == "看 @[首页的列表改成按天分组] ") { panic("assert_eq failed at chat_refs_wbtest.mbt:55") }
+  if !(words == "看 @首页的列表改成按天分组 ") { panic("assert_eq failed at chat_refs_wbtest.mbt:55: " + words) }
   // the menu closed for this `@` (gone once its way out is over)
   t.run_for(motion::pop_out_ms)
   if !(t.find("引用对话") is Option::None) { panic("assertion failed at chat_refs_wbtest.mbt:58: expected true") }
   t.backspace()
   let (_, words, _, _) = t.ime()
-  if !(words == "看 @[首页的列表改成按天分组]") { panic("assert_eq failed at chat_refs_wbtest.mbt:61") }
+  if !(words == "看 @首页的列表改成按天分组") { panic("assert_eq failed at chat_refs_wbtest.mbt:61: " + words) }
   t.backspace()
   t.draw()
   let (_, words, _, _) = t.ime()
-  if !(words == "看 ") { panic("assert_eq failed at chat_refs_wbtest.mbt:65") }
+  if !(words == "看 ") { panic("assert_eq failed at chat_refs_wbtest.mbt:65: " + words) }
 }
 
 ///|
@@ -89,13 +86,10 @@ test "a message begun with a chat picked by `@`, sent: the next one begun with `
   t.run_for(motion::pop_out_ms)
   t.tap_text("首页的列表改成按天分组")
   t.draw()
-  let made = named(calls, "chat.ref")
-  if !(made.length() == 1) { panic("assert_eq failed: picked: " + t.semantics_dump()) }
-  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页的列表改成按天分组]"))]))))
-  t.draw()
+  if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
   t.run_for(motion::pop_out_ms)
   let (_, words, _, _) = t.ime()
-  if !(words == "@[首页的列表改成按天分组] ") { panic("assert_eq failed: " + words) }
+  if !(words == "@首页的列表改成按天分组 ") { panic("assert_eq failed: " + words) }
   tap_send(t)
   t.draw()
   t.run_for(sfbase::flight_ms)
@@ -124,9 +118,11 @@ test "`@` and words: the workspace's other stations' chats too, each with its st
   if !(high >= 44.0) { panic("assertion failed at chat_refs_wbtest.mbt:82: \{dmath::format_double_shortest(high)}") }
   t.tap_text("夜里的构建又失败了")
   t.draw()
-  let made = named(calls, "chat.ref")
-  if !(made.length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:86") }
-  if !(settings::text(Some(made[0].params), "station") == "ws1/st2") { panic("assert_eq failed at chat_refs_wbtest.mbt:87") }
+  if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
+  let text_calls = named(calls, "composer.text")
+  if !(text_calls.length() > 0 && settings::text(Some(text_calls[text_calls.length() - 1].params), "text").contains("/w/ws1/s/st2/chats/")) {
+    panic("expected serialized link to ws1/st2 in composer.text")
+  }
 }
 
 ///|
@@ -193,23 +189,17 @@ test "`@` with a title longer than its row has room for: the title cut short, wh
 }
 
 ///|
-test "a link pasted, written after before the core makes its mark: the mark where the link is now" {
+test "a link pasted, written after: parsed immediately into atomic mention span with zero chat.ref calls" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   t.tap_text("发消息")
   t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2)")
   t.draw()
-  let made = named(calls, "chat.ref")
-  if !(made.length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:152") }
-  if !(settings::text(Some(made[0].params), "station") == "ws1/st1") { panic("assert_eq failed at chat_refs_wbtest.mbt:153") }
-  if !(settings::text(Some(made[0].params), "id") == "s-c2") { panic("assert_eq failed at chat_refs_wbtest.mbt:154") }
-  if !(settings::text(Some(made[0].params), "title") == "首页") { panic("assert_eq failed at chat_refs_wbtest.mbt:155") }
+  if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
   t.type_text(" 吧")
-  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
   t.draw()
   let (_, words, _, _) = t.ime()
-  if !(words == "@[首页] 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:160") }
-  // no history in the link: nothing more kept
+  if !(words == "@首页 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:160: " + words) }
   if !(named(calls, "chat.refs").length() == 0) { panic("assert_eq failed at chat_refs_wbtest.mbt:162") }
 }
 
@@ -221,20 +211,15 @@ test "words sent with a mark draw it as the field did, as their message will: ne
   t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2)")
   t.type_text(" 吧")
   t.draw()
-  let made = named(calls, "chat.ref")
-  if !(made.length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:174") }
-  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
-  t.draw()
-  t.draw()
   let (_, words, _, _) = t.ime()
-  if !(words == "@[首页] 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:179") }
+  if !(words == "@首页 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:179: " + words) }
   tap_send(t)
-  // (what it refers to is a link of this workspace pasted here: nothing to share, the core not asked)
+  // (what it refers to is a link of this workspace: nothing to share, the core not asked)
   if !(named(calls, "chat.outsideRefs").length() == 0) { panic("assert_eq failed at chat_refs_wbtest.mbt:182") }
   t.draw()
-  // sent as written (the core makes the mark its link), its row drawing the mark from the frame it is sent
   if !(named(calls, "chat.send").length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:185") }
-  if !(settings::text(Some(named(calls, "chat.send")[0].params), "text") == "@[首页] 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:186") }
+  if !(settings::text(Some(named(calls, "chat.send")[0].params), "text") == "[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2) 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:186") }
+  if !(settings::flag(Some(named(calls, "chat.send")[0].params), "serialized")) { panic("expected serialized: true on chat.send") }
   match sfbase::sending_of("ws1/st1\u{1}s-c1") {
     xs if xs.length() == 1 && (match xs[0] { l => true, _ => false }) => match xs[0] { l => { if !(l.row.words is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:188: expected true") } }, _ => panic("unreachable") }
     _ => { panic("abort: fail at chat_refs_wbtest.mbt:189: not in the list") }
@@ -253,12 +238,10 @@ test "words sent with Markdown's marks are set as their message will be from the
   t.tap_text("发消息")
   t.type_text("这是**重点**和`code`")
   t.draw()
-  t.draw()
-  // (read for their runs as they are written: words_may_link says they may be set otherwise than plain)
-  if !(collections::arr_filter(named(calls, "ref.words"), fn(m) { settings::text(Some(m.params), "text") == "这是**重点**和`code`" }).length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:207") }
+  // Local segmentation: 0 ref.words core RPCs
+  if !(named(calls, "ref.words").length() == 0) { panic("expected 0 ref.words calls") }
   tap_send(t)
   t.draw()
-  // sent as written, drawn in the core's runs of them
   if !(settings::text(Some(named(calls, "chat.send")[0].params), "text") == "这是**重点**和`code`") { panic("assert_eq failed at chat_refs_wbtest.mbt:211") }
   match sfbase::sending_of("ws1/st1\u{1}s-c1") {
     xs if xs.length() == 1 && (match xs[0] { l => true, _ => false }) => match xs[0] { l => match l.row.words {
@@ -276,14 +259,13 @@ test "words sent with Markdown's marks are set as their message will be from the
 }
 
 ///|
-test "words written with Markdown's marks are set in the field as their message will be, the marks kept and lighter; an edit inside moves them with it till the core reads the words again" {
+test "words written with Markdown's marks are set in the field as their message will be, the marks kept and lighter; zero ref.styles core calls" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   t.tap_text("发消息")
   t.type_text("这是**重点**和`code`")
   t.draw()
-  t.draw()
-  if !(collections::arr_filter(named(calls, "ref.styles"), fn(m) { settings::text(Some(m.params), "text") == "这是**重点**和`code`" }).length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:236") }
+  if !(named(calls, "ref.styles").length() == 0) { panic("expected 0 ref.styles calls") }
   let subtle = sf::alpha(sf::theme().p.subtle, 0.55)
   let sets = sfbase::refs_sets_by("ws1/st1:s-c1", fn() { subtle })
   let said = fn(words : String) { collections::arr_map(sets(words), fn(s : ui::WordsSet) { (utf16::substr(words, start=s.from, end=s.to), s.weight, s.style, s.color == subtle, s.ground != 0L) }) }
@@ -295,71 +277,56 @@ test "words written with Markdown's marks are set in the field as their message 
     ("code", 0, hostapi::style_mono, false, true),
     ("`", 0, 0, true, false),
   ]) { panic("assert_eq failed at chat_refs_wbtest.mbt:240") }
-  // (the marks still in the field, drawn: nothing of what is written taken out of it)
   let (_, words, _, _) = t.ime()
   if !(words == "这是**重点**和`code`") { panic("assert_eq failed at chat_refs_wbtest.mbt:250") }
   if !(collections::arr_filter(t.drawn_glyphs(), fn(gl) { gl.2 == subtle }).length() >= 6) { panic("assertion failed at chat_refs_wbtest.mbt:251: expected true") }
-  // words that hold no mark ask nothing and are set all alike
-  let n = named(calls, "ref.styles").length()
   t.clear()
   t.type_text("没有标记")
   t.draw()
-  t.draw()
-  if !(named(calls, "ref.styles").length() == n) { panic("assert_eq failed at chat_refs_wbtest.mbt:258") }
+  if !(named(calls, "ref.styles").length() == 0) { panic("expected 0 ref.styles calls") }
   if !(sets("没有标记") == []) { panic("assert_eq failed at chat_refs_wbtest.mbt:259") }
 }
 
 ///|
-test "a list written in the field: its item's mark drawn the bullet its message has and leading its line; Enter after an item begins the next, Enter on an item with no words ends the list" {
+test "a list written in the field: its item's mark drawn the bullet its message has and leading its line; Enter after an item begins the next locally, Enter on an item with no words ends the list" {
   let calls : Array[Made] = []
   let t = fake_core(calls, platform=0)
   t.tap_text("发消息")
   t.type_text("- 一")
   t.draw()
-  t.draw()
   let sets = sfbase::refs_sets_by("ws1/st1:s-c1", fn() { 0L })
   if !(collections::arr_map(sets("- 一"), fn(s : ui::WordsSet) { (s.from, s.to, s.leads) }) == [(0, 2, true)]) { panic("assert_eq failed at chat_refs_wbtest.mbt:271") }
-  // (the field holds what was written; what it draws has the bullet in the mark's place)
   let look = sfbase::refs_look_by("ws1/st1:s-c1", fn() { 0L })
   if !(look("- 一").0 == "\u{2022} 一") { panic("assert_eq failed at chat_refs_wbtest.mbt:274") }
   let (_, words, _, _) = t.ime()
   if !(words == "- 一") { panic("assert_eq failed at chat_refs_wbtest.mbt:276") }
-  // a new line after the item: the core asked, the next item's mark put in, the caret after it
   t.type_text("\n")
   t.draw()
-  t.draw()
-  if !(named(calls, "ref.enter").length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:281") }
+  if !(named(calls, "ref.enter").length() == 0) { panic("expected 0 ref.enter calls") }
   let (_, words, caret, _) = t.ime()
-  if !((words, caret) == ("- 一\n- ", 6)) { panic("assert_eq failed at chat_refs_wbtest.mbt:283") }
-  // a new line on the item with no words: its mark and the break taken out
+  if !((words, caret) == ("- 一\n- ", 6)) { panic("assert_eq failed at chat_refs_wbtest.mbt:283: " + words) }
   t.type_text("\n")
   t.draw()
-  t.draw()
   let (_, words, caret, _) = t.ime()
-  if !((words, caret) == ("- 一\n", 4)) { panic("assert_eq failed at chat_refs_wbtest.mbt:289") }
-  // (and as its message's runs say an item's mark, where it starts in the run it is in: a run that leads its line)
+  if !((words, caret) == ("- 一\n", 4)) { panic("assert_eq failed at chat_refs_wbtest.mbt:289: " + words) }
   let runs = sfbase::words_runs([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("x\n\u{2022} 一\n12) 二")), ("li", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]))]))], 0L)
   if !(collections::arr_map(runs, fn(r) { (r.text, r.leads()) }) == [("x\n", false), ("\u{2022} ", true), ("一\n", false), ("12) ", true), ("二", false)]) { panic("assert_eq failed at chat_refs_wbtest.mbt:292") }
-  // a new line after words that are no item asks nothing
   t.type_text("好")
   t.type_text("\n")
   t.draw()
-  if !(named(calls, "ref.enter").length() == 2) { panic("assert_eq failed at chat_refs_wbtest.mbt:297") }
+  if !(named(calls, "ref.enter").length() == 0) { panic("expected 0 ref.enter calls") }
 }
 
 ///|
-test "the same words with a mark sent again are read again: their row draws the mark, not its brackets" {
+test "the same words with a mark sent again are read again locally: their row draws the mark, not its brackets" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   t.tap_text("发消息")
-  for n in 0..<2 {
-    t.type_text("@[首页] 吧")
+  for _ in 0..<2 {
+    t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2) 吧")
     t.draw()
-    t.draw()
-    if !(collections::arr_filter(named(calls, "ref.words"), fn(m) { settings::text(Some(m.params), "text") == "@[首页] 吧" }).length() == (n + 1)) { panic("assert_eq failed at chat_refs_wbtest.mbt:309") }
+    if !(named(calls, "ref.words").length() == 0) { panic("expected 0 ref.words calls") }
     tap_send(t)
-    (named(calls, "chat.outsideRefs")[n].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
-    t.draw()
     t.draw()
     let sent = sfbase::sending_of("ws1/st1\u{1}s-c1")
     if !(sent[sent.length() - 1].row.words is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:315: expected true") }
@@ -384,12 +351,9 @@ test "words with a mark sent before the core has read them: their row has the ma
   t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2)")
   t.type_text(" 吧")
   t.draw()
-  t.draw()
-  t.draw()
   let (_, words, _, _) = t.ime()
-  if !(words == "@[首页] 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:344") }
+  if !(words == "@首页 吧") { panic("assert_eq failed at chat_refs_wbtest.mbt:344: " + words) }
   tap_send(t)
-  t.draw()
   t.draw()
   match sfbase::sending_of("ws1/st1\u{1}s-c1") {
     xs if xs.length() == 1 && (match xs[0] { l => true, _ => false }) => match xs[0] { l => {
@@ -444,56 +408,35 @@ test "words with a mark leave the field as they stand: the same inks from the fr
 }
 
 ///|
-test "a link to an execution history: its mark once the core keeps that link, else the link as it is" {
+test "a link to an execution history: parsed immediately into atomic mention preserving ?history suffix with zero chat.ref calls" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   t.tap_text("发消息")
-  t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2?history=k&entry=3)")
+  let hist_link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2?history=k&entry=3"
+  t.paste("[首页](\{hist_link})")
   t.draw()
-  (named(calls, "chat.ref")[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
-  t.draw()
-  let kept = named(calls, "chat.refs")
-  if !(kept.length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:414") }
-  if !(kept[0].params.stringify() == ({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("links", codec::Json::Array([codec::Json::Array([codec::Json::String("首页"), codec::Json::String(sfbase::trim_slash(sfbase::cloud_origin()) + "/w/ws1/s/st1/chats/s-c2?history=k&entry=3")])]))])); v }).stringify()) { panic("assert_eq failed at chat_refs_wbtest.mbt:415") }
-  // not yet: the link still there
+  if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
+  if !(named(calls, "chat.refs").length() == 0) { panic("expected 0 chat.refs calls") }
   let (_, words, _, _) = t.ime()
-  if !(words.starts_with("[首页](")) { panic("assertion failed at chat_refs_wbtest.mbt:421: expected true") }
-  (kept[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("x"))]))))
-  t.draw()
-  let (_, words, _, _) = t.ime()
-  if !(words.starts_with("[首页](")) { panic("assertion failed at chat_refs_wbtest.mbt:425: expected true") }
-  // pasted again, kept this time
-  t.clear()
-  t.paste("[首页](https://app.still.fail/w/ws1/s/st1/chats/s-c2?history=k&entry=3)")
-  t.draw()
-  let made = named(calls, "chat.ref")
-  (made[made.length() - 1].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页]"))]))))
-  t.draw()
-  let kept = named(calls, "chat.refs")
-  (kept[kept.length() - 1].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
-  t.draw()
-  let (_, words, _, _) = t.ime()
-  if !(words == "@[首页]") { panic("assert_eq failed at chat_refs_wbtest.mbt:437") }
+  if !(words == "@首页") { panic("assert_eq failed at chat_refs_wbtest.mbt:437: " + words) }
+  let text_calls = named(calls, "composer.text")
+  if !(text_calls.length() > 0 && settings::text(Some(text_calls[text_calls.length() - 1].params), "text") == "[首页](\{hist_link})") {
+    panic("expected preserved ?history suffix in serialized composer.text")
+  }
 }
 
 ///|
-test "a chat picked the core cannot make a mark of: a toast says why, the `@words` stay" {
+test "a chat picked from @ menu inserts locally without chat.ref and reopens menu on next @" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   t.tap_text("发消息")
   t.type_text("@首页")
   t.tap_text("首页的列表改成按天分组")
   t.draw()
-  let made = named(calls, "chat.ref")
-  if !(made.length() == 1) { panic("assert_eq failed at chat_refs_wbtest.mbt:449") }
-  if !(settings::text(Some(made[0].params), "into") == "ws1") { panic("assert_eq failed at chat_refs_wbtest.mbt:450") }
-  (made[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有权限"))]))))
-  t.draw()
   t.run_for(motion::pop_out_ms)
-  if !(sfbase::app.toast.get().words == "无法引用「首页的列表改成按天分组」：没有权限") { panic("assert_eq failed at chat_refs_wbtest.mbt:454") }
+  if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
   let (_, words, _, _) = t.ime()
-  if !(words == "@首页") { panic("assert_eq failed at chat_refs_wbtest.mbt:456") }
-  // closed for this `@` until its words are gone
+  if !(words == "@首页的列表改成按天分组 ") { panic("expected @首页的列表改成按天分组 , got: " + words) }
   if !(t.find("引用对话") is Option::None) { panic("assertion failed at chat_refs_wbtest.mbt:458: expected true") }
   t.clear()
   t.type_text("@")
@@ -504,27 +447,12 @@ test "a chat picked the core cannot make a mark of: a toast says why, the `@word
 test "composer with @mention near 1-to-2 line wrap boundary: typing/deleting within 1 line never jumps or clips, and real wrap animates smoothly" {
   new_run()
   let base = sffixture::fixture("chat")
-  let mark_token = "@[首页的列表改成按天分组]"
+  let mark_serialized = "[首页的列表改成按天分组](https://app.still.fail/w/ws1/s/st1/chats/s-c2)"
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     match name {
       "draft.get" => done(Ok(codec::Json::Null))
       "draft.put" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("draft-1"))]))))
       "session.warm" | "client.focus" | "chat.place" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
-      "ref.marks" => {
-        let txt = settings::text(Some(params), "text")
-        let prefix = "看 "
-        let marks : Array[codec::Json] = if txt.starts_with(prefix + mark_token) {
-          let a = utf16::len(prefix)
-          let b = a + utf16::len(mark_token)
-          [codec::Json::Object(collections::ordered_map_from_array([("start", codec::Json::Number(a.to_double(), Option::None)), ("end", codec::Json::Number(b.to_double(), Option::None))]))]
-        } else {
-          []
-        }
-        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("marks", codec::Json::Array(marks))]))))
-      }
-      "ref.at" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
-      "ref.words" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("runs", codec::Json::Array([]))]))))
-      "ref.styles" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("styles", codec::Json::Array([]))]))))
       "skill.at" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
       _ if name.starts_with("composer.") => (base.call)(name, params, done)
       _ if name.starts_with("chat.tabs.") => (base.call)(name, params, done)
@@ -536,13 +464,12 @@ test "composer with @mention near 1-to-2 line wrap boundary: typing/deleting wit
   t.run_for(ui::move_most_ms)
   t.tap_text("发消息")
   t.run_for(ui::move_most_ms)
-  t.type_text("看 " + mark_token + " ")
+  t.paste("看 " + mark_serialized + " ")
   t.run_for(ui::move_most_ms)
-  // Verify the @mention mark actually activated and hid `[` and `]` with `\u{200B}`
-  let look = sfbase::refs_look_by("ws1/st1:s-c1", fn() { 0L })
-  let (looked_init, spans_init) = look("看 " + mark_token + " ")
-  if !(spans_init.length() == 2 && !looked_init.contains("[") && !looked_init.contains("]")) {
-    panic("expected @mention mark to activate and hide brackets, got spans=\{spans_init.length()} looked=\{looked_init}")
+  // Verify the @mention is displayed naturally without brackets or zero-width chars
+  let (_, ed_init, _, _) = t.ime()
+  if !(ed_init == "看 @首页的列表改成按天分组 ") {
+    panic("expected natural editor text without brackets, got: " + ed_init)
   }
 
   let field_rect = fn() { t.get(.TextField, label=sf::t("web-main.composer.placeholder")).rect }

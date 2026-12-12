@@ -19,7 +19,7 @@ import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./c
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
-import { ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
+import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
 import { platform } from "../platform/index.ts";
@@ -54,6 +54,8 @@ export type ProfileCheck = {
   models: string[] | null;
   /// Opt-in Devin Fusion pairings (`fusion-*-sidekick-*`), factored by lead and sidekick.
   fusion?: DevinFusion;
+  /// When a time-limited subscription grant (such as Google AI Ultra's 7-day third-party OAuth) must be signed in again.
+  reauthAt?: number;
   checkedAt: number;
 };
 
@@ -154,6 +156,8 @@ export type Urls = {
   commandCode?: string;
   /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
   kiroApi?: string;
+  /// Google OIDC UserInfo endpoint override for tests (`https://www.googleapis.com/oauth2/v2/userinfo` when not given).
+  googleUserinfo?: string;
 };
 
 export const URLS: Urls = {
@@ -173,7 +177,7 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
 }
 
 function ownAccessKinds(runtime: Runtime): AccessKind[] {
-  if (runtime === "hermes") return ["env"];
+  if (runtime === "hermes" || runtime === "acp") return ["env"];
   // fx: a Gateway or Gemini key, or its own variables (its Google AI Ultra plan sign-in aside, ultra.ts).
   if (runtime === "fx") return ["env"];
   // Antigravity CLI: a Google account signed in to (its plan: Google AI Pro / Ultra), a Gemini key, or its own variables.
@@ -212,7 +216,8 @@ export function runtimesOf(kind: AccessKind, runtime: Runtime | undefined): Runt
 }
 
 /// The runtimes of an access as config.json has it (with its provider and address).
-export const runtimesFor = (access: Json, runtime: unknown): Runtime[] => profileRuntimes({ id: "", home: "", runtime: runtime as Runtime, access });
+export const runtimesFor = (access: Json, runtime: unknown): Runtime[] =>
+  runtime === "acp" && access?.kind === "env" ? ["acp"] : profileRuntimes({ id: "", home: "", runtime: runtime as Runtime, access });
 
 /// The command to sign a subscription profile in, run on the station's machine.
 /// None for DeepSeek Harness, which has no subscription here. One on the Google AI Ultra plan (`plan`, ultra.ts) is
@@ -378,7 +383,13 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       return check("failed", text === "" ? head : `${head}\n${text}`, null);
     }
     if (said === "too_old") return check("failed", t("station.login.ultraTooOld", { runtime: runtimeLabel(o.runtime!), version: ultra.minVersion }), null);
-    if (said === "ok") return check("ok", t("station.profile.signedIn"), [...ultra.models]);
+    if (said === "ok") {
+      const acct = await resolveUltraAccount(ultra, o.home, { userinfoUrl: urls.googleUserinfo });
+      const detail = [t("station.profile.signedIn"), acct.email ?? ""].filter((s) => s !== "").join(t("station.list.comma"));
+      const result = check("ok", detail, [...ultra.models]);
+      if (acct.reauthAt !== null) result.reauthAt = acct.reauthAt;
+      return result;
+    }
     if (said === "login") return check("login", t("station.profile.signedOut"), null);
     throw new Error(`Command failed: ${[ultra.command, ...ultra.check.args].join(" ")}\n${text}`);
   }

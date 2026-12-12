@@ -12,7 +12,7 @@ import "views"
 /// What a history is read with besides its transcript (`history.ts` `Context`).
 pub struct HistoryContext {
   threads : Array[base_codec::Json]
-  members : Array[base_codec::Json]
+  members : views::Members
   slack_users : Array[String]
   bot_user_id : Option[String]
   bot_name : String
@@ -1427,7 +1427,7 @@ pub fn history_topic_value(
   live : base_codec::Json,
   detail : base_codec::Json,
   overview : base_codec::Json,
-  members : Array[base_codec::Json],
+  members : views::Members,
   stations : Array[(String, String)],
   now : Double,
   offset_min : Int,

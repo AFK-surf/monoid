@@ -13,6 +13,7 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
+import "words"
 
 /// One of the workspaces the account is in, as its `/v1/me` says (`xshare.ts` `Place`).
 pub struct XsharePlace {
@@ -1107,23 +1108,13 @@ fn ClientCore::xshare_owner_of(self : ClientCore, ws : String) -> Option[ClientC
 /// A chat's row in its station's list (by its id, else its agent's session): what says whom it is shared with, who
 /// started it (`rowOf`, `data.ts` `chatForSession`).
 fn ClientCore::xshare_row(self : ClientCore, station : String, id : String) -> Option[base_codec::Json] {
-  if !self.can_read_station(station) {
-    return None
-  }
-  let rec = match store::get_chat_by_key(self.db, station, 0, id) {
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    _ => match store::get_chat_by_key(self.db, station, 1, id) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => match store::get_chat_by_session_any(self.db, station, id) {
-        sql::SqlResult::Ok(Some(r)) => Some(r)
-        _ => None
+  match self.chat_find_by_ids([(station, id)], archived_records=true, include_agent=true).get(station + "\u{1}" + id) {
+    Some(named) => match named.json {
+      Some(raw) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => Some(j)
+        base_codec::JsonParseResult::Err(_) => None
       }
-    }
-  }
-  match rec {
-    Some(r) => match base_codec::json_parse(r.json) {
-      base_codec::JsonParseResult::Ok(j) => Some(j)
-      base_codec::JsonParseResult::Err(_) => None
+      None => None
     }
     None => None
   }
@@ -1154,9 +1145,9 @@ fn xshare_row_share(row : Option[base_codec::Json]) -> (Array[String], Bool) {
   (to, write)
 }
 
-/// The chats of other workspaces a text written on `station` refers to (its marks) that are not shared with its
-/// workspace yet: what sending it would share, with whether the viewer may (`outsideRefs`).
-pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text : String) -> Array[base_codec::Json] {
+/// The chats of other workspaces a text written on `station` refers to (its links when `serialized`, else legacy
+/// marks) that are not shared with its workspace yet: what sending it would share, with whether the viewer may (`outsideRefs`).
+pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text : String, serialized : Bool = false) -> Array[base_codec::Json] {
   let here = xshare_ws_of(station)
   let all = self.xshare_places()
   // (who is looking: the account that reaches the workspace, `views.ts` `me`)
@@ -1166,19 +1157,73 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
   if !self.can_read_workspace(here) {
     return out
   }
-  let links = self.refs_marked(station, text)
-  for i in 0..<links.length() {
-    let (chat_st, chat_id) = match ref_linked_chat(links[i]) {
-      Some(c) => c
-      None => continue
-    }
+  let parsed : Array[(String, String, String, String)] = []
+  let by_ws : Map[String, Array[(String, String)]] = Map::new()
+  let seen_chat : Map[String, Bool] = Map::new()
+  let add_target = fn(link : String, chat_st : String, chat_id : String) -> Unit {
     let ws = xshare_ws_of(chat_st)
     if ws == here {
-      continue
+      return
     }
+    let dk = chat_st + "\u{1}" + chat_id
+    if seen_chat.contains(dk) {
+      return
+    }
+    seen_chat.set(dk, true)
+    parsed.push((link, chat_st, chat_id, ws))
+    let xs = match by_ws.get(ws) {
+      Some(a) => a
+      None => {
+        let a : Array[(String, String)] = []
+        by_ws.set(ws, a)
+        a
+      }
+    }
+    xs.push((chat_st, chat_id))
+  }
+  if serialized {
+    for pair in words::mention_links_in(text, origin=self.cloud_origin) {
+      add_target(pair.0, pair.1.station, pair.1.id)
+    }
+  } else {
+    let links = self.refs_marked(station, text)
+    for i in 0..<links.length() {
+      match words::chat_link_id(links[i], origin=self.cloud_origin) {
+        Some(cid) => add_target(links[i], cid.station, cid.id)
+        None => match ref_linked_chat(links[i]) {
+          Some((chat_st, chat_id)) => add_target(links[i], chat_st, chat_id)
+          None => ()
+        }
+      }
+    }
+  }
+  let rows_by_ws : Map[String, Map[String, store::ChatNamed]] = Map::new()
+  for ws in by_ws.keys() {
+    match by_ws.get(ws) {
+      Some(targets) => {
+        let owner = self.core_of_workspace(ws)
+        rows_by_ws.set(ws, owner.chat_find_by_ids(targets, archived_records=true, include_agent=true))
+      }
+      None => ()
+    }
+  }
+  for i in 0..<parsed.length() {
+    let (link, chat_st, chat_id, ws) = parsed[i]
     // (the chat read, and who is looking at it, of its workspace's owner: another account's where it owns it)
     let owner = self.core_of_workspace(ws)
-    let row = owner.xshare_row(chat_st, chat_id)
+    let row = match rows_by_ws.get(ws) {
+      Some(m) => match m.get(chat_st + "\u{1}" + chat_id) {
+        Some(named) => match named.json {
+          Some(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => Some(j)
+            base_codec::JsonParseResult::Err(_) => None
+          }
+          None => None
+        }
+        None => None
+      }
+      None => None
+    }
     let (shared_to, _) = xshare_row_share(row)
     // (shared with it already, but its trust of the chat's station not told yet: to be shared again, which tells it)
     let row_session = match row {
@@ -1202,8 +1247,8 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
       _ => false
     }
     let title = match row {
-      Some(r) => xs_str(r, "title").unwrap_or(links[i])
-      None => links[i]
+      Some(r) => xs_str(r, "title").unwrap_or(link)
+      None => link
     }
     let may = match place {
       None => false
@@ -1351,25 +1396,62 @@ fn ClientCore::call_chat_xshare_add(self : ClientCore, id : Int64, params : base
   None
 }
 
-/// `chat.outsideRefs {station, text}`: what sending a text would share (`{chats}`).
+/// `chat.outsideRefs {station, text, serialized?}`: what sending a text would share (`{chats}`).
 fn ClientCore::call_chat_outside_refs(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let p = match read_params(self.lang, params, [param("station", ParamKind::Str, ParamMode::Req), param("text", ParamKind::Str, ParamMode::Req)]) {
+  let p = match read_params(self.lang, params, [
+    param("station", ParamKind::Str, ParamMode::Req),
+    param("text", ParamKind::Str, ParamMode::Req),
+    param("serialized", ParamKind::Bool, ParamMode::Opt),
+  ]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  let chats = self.xshare_outside_refs(param_str(p, "station"), param_str(p, "text"))
+  let serialized = match base_codec::json_get(params, "serialized") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let chats = self.xshare_outside_refs(param_str(p, "station"), param_str(p, "text"), serialized=serialized)
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("chats", base_codec::json_arr(chats))]), None))
 }
 
-/// `chat.outsideShare {station, text}`: those of them the viewer may share, shared with the workspace it is written
-/// in (its station trusted first), all at once (`{shared}`); one failing fails it, answered as it fails.
+/// `chat.outsideShare {station, text, serialized?, draftKey?, draftId?, contentRev?}`: those of them the viewer may
+/// share, shared with the workspace it is written in (its station trusted first), all at once (`{shared}`); one failing
+/// fails it, answered as it fails. When `draftKey` with `draftId`/`contentRev` is supplied, verifies the draft's
+/// identity and content revision before starting any share side effect.
 fn ClientCore::call_chat_outside_share(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let p = match read_params(self.lang, params, [param("station", ParamKind::Str, ParamMode::Req), param("text", ParamKind::Str, ParamMode::Req)]) {
+  let p = match read_params(self.lang, params, [
+    param("station", ParamKind::Str, ParamMode::Req),
+    param("text", ParamKind::Str, ParamMode::Req),
+    param("serialized", ParamKind::Bool, ParamMode::Opt),
+    param("draftKey", ParamKind::Str, ParamMode::Opt),
+    param("draftId", ParamKind::Str, ParamMode::Opt),
+    param("contentRev", ParamKind::U32, ParamMode::Opt),
+  ]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
+  match param_opt_str(p, "draftKey") {
+    Some(dk) => {
+      let exp_id = param_opt_str(p, "draftId")
+      let exp_rev = match base_codec::json_get(params, "contentRev") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+      if exp_id.is_some() || exp_rev.is_some() {
+        match self.composers.check_revision(dk, expected_draft_id=exp_id, expected_content_rev=exp_rev) {
+          Ok(_) => ()
+          Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+        }
+      }
+    }
+    None => ()
+  }
+  let serialized = match base_codec::json_get(params, "serialized") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
   let station = param_str(p, "station")
-  let all = self.xshare_outside_refs(station, param_str(p, "text"))
+  let all = self.xshare_outside_refs(station, param_str(p, "text"), serialized=serialized)
   let may : Array[(String, String)] = []
   for i in 0..<all.length() {
     match base_codec::json_get(all[i], "may") {

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "sf"
 import "sfbase"
 import "signals"
@@ -327,6 +328,8 @@ test "waiting chat mark and agent badge draw a breathing yellow ring distinct fr
   let mut max_a = 0.0
   for step in 0..<8 {
     t.frame_at(t.display_frame(t.time() + sf::breath_ms / 8.0))
+    let perf = t.frame_perf()
+    if !perf.looks || perf.painted { panic("waiting ring repainted on step \{step}") }
     let rings = yellow_rings()
     if rings.length() == 2 {
       let a = rings[0][15]
@@ -347,5 +350,75 @@ test "waiting chat mark and agent badge draw a breathing yellow ring distinct fr
   }
   if !(yellow_rings().length() == 0) {
     panic("back to active busy + run: expected 0 yellow rings, got \{yellow_rings().length()}")
+  }
+  for step in 0..<8 {
+    t.frame_at(t.time() + sf::spoke_step_ms)
+    let perf = t.frame_perf()
+    if !perf.looks || perf.painted { panic("running badge repainted on step \{step}") }
+  }
+  for quiet in ["block", "failed", ""] {
+    tone.set("")
+    badge.set(quiet)
+    t.draw()
+    t.run_for(sf::dur_ms + 150.0)
+    if t.wanted_after() != dmath::inf() { panic("badge kept a clock after changing to \{quiet}") }
+  }
+}
+
+///|
+test "a recycled badge replaces rotation and breath at the current clock phase" {
+  let state = signals::signal("run")
+  let t = ui::Tester::tree(fn(root) {
+    root.box(fn(slot) {
+      slot.width(.Is(Some(20.0))).height(.Is(Some(20.0))) |> ignore
+      agent_badge_slot(slot, fn() { state.get() }, 20.0)
+    }) |> ignore
+  }, w=80.0, h=80.0, time=0.0)
+  let lines = fn() { collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 }) }
+  t.frame_at(250.0)
+  let original = lines()
+  if original.length() != 8 || original[0][32].abs() < 0.5 { panic("running badge did not rotate") }
+  state.set("waiting")
+  t.draw()
+  let rings = collections::arr_filter(t.drawn_instances(), fn(i) { (i[6] - chat_mark_ring).abs() < 0.05 && i[11] == 0.0 })
+  if rings.length() != 1 || rings[0][32] != 0.0 || rings[0][15] >= 1.0 { panic("waiting badge retained rotation or lost its breath") }
+  for quiet in ["block", ""] {
+    state.set(quiet)
+    t.draw()
+    if !lines().is_empty() || t.wanted_after() != dmath::inf() { panic("inactive badge retained a cycle") }
+  }
+  state.set("run")
+  t.draw()
+  let restored = lines()
+  if restored != original { panic("reusing the slot did not restore the original run phase and alpha") }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let bindings = tree.bindings_held()
+  for dark in [true, false, true, false] {
+    sf::set_dark(Some(dark))
+    t.draw()
+    let now = lines()
+    if now.length() != 8 || now[0][32] != original[0][32] || now[0][11] != original[0][11] || tree.bindings_held() != bindings { panic("restyling the running badge reset its look or added a binding") }
+  }
+  sf::set_dark(None)
+}
+
+///|
+test "a waiting badge held by a picked state releases its clock with its subtree" {
+  for reduced in [false, true] {
+    let badge = signals::signal("waiting")
+    let env = if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] }
+    let t = ui::Tester::tree(fn(root) {
+      root.pick(fn() { badge.get() }, fn(parent, state) {
+        agent_badge_node(parent, state, 20.0)
+      }) |> ignore
+    }, w=80.0, h=80.0, env=env)
+    t.frame_at(100.0)
+    let before = t.drawn_instances()
+    if before.is_empty() || (t.wanted_after() == dmath::inf()) != reduced { panic("waiting badge scheduled the wrong next frame") }
+    t.frame_at(350.0)
+    if (t.drawn_instances() == before) != reduced { panic("waiting badge did not honour reduced motion") }
+    badge.set("")
+    t.draw()
+    if t.wanted_after() != dmath::inf() { panic("removed badge is still requesting frames") }
   }
 }

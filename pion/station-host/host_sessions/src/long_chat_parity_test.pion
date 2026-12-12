@@ -136,6 +136,8 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
     Ok(Some(line)) => {
       debug_assert(line.contains("via=\\\"station\\\"") || line.contains("via=\"station\""), "steer carries via=station: " + line)
       debug_assert(line.contains("This chat is long"), "steer mentions long chat")
+      // (a station notice as every one: from and ts said, and when it is handed, actor_run_events.pion `longChat`)
+      debug_assert(line.contains("<message via=\\\"station\\\" from=\\\"station\\\" ts=\\\"") && line.contains("[Delivered at "), "steer is a whole station notice: " + line)
       debug_assert(line.contains("read back what people said in it"), "steer asks to read back")
       debug_assert(line.contains("chat_history for C1/100.1"), "steer names thread address")
     }

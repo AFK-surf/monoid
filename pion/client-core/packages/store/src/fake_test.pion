@@ -53,6 +53,7 @@ struct FakeDb {
   // `log_bytes` and `log_bytes_done` made, and the triggers counting the logs by name (`transcript_room.pion`).
   mut room_tables : Bool
   room_triggers : Map[String, String]
+  mut chat_made : String
 }
 
 // The columns migration 0 makes `chat` of.
@@ -103,6 +104,7 @@ fn FakeDb::new() -> FakeDb {
     triggers: Map::new(),
     room_tables: false,
     room_triggers: Map::new(),
+    chat_made: "",
   }
   holder.push(fake)
   fake
@@ -221,7 +223,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if stmt == migrations()[0] {
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == sql_ensure_said_ddl() || stmt == "DROP INDEX entry_person" {
+    if stmt == sql_ensure_said_ddl() || stmt == sql_ensure_said_tables_triggers() || stmt == sql_entry_edit_index() || stmt == "DROP INDEX entry_person" {
       self.has_said = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
@@ -230,6 +232,13 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     }
     if stmt.starts_with("ALTER TABLE chat ADD COLUMN ") {
       self.chat_cols.push(stmt.slice(28, stmt.length()))
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt.starts_with("ALTER TABLE chat_tag ADD COLUMN ") {
+      let rest = stmt.slice(32, stmt.length())
+      let idx = rest.index_of(" ")
+      let col = if idx >= 0 { rest.slice(0, idx) } else { rest }
+      self.chat_tag_cols.push(col)
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == "DROP TABLE chat_tag" {
@@ -369,16 +378,38 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     ()
   } else if stmt == "SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1" {
     if self.derived_chats < self.chats.length() { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
-  } else if stmt == "SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT 256" {
+  } else if stmt == "SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT ?" || stmt == "SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT 256" {
     for i in self.derived_chats..<self.chats.length() {
       rows.push(base_codec::json_arr([base_codec::json_int(i + 1), base_codec::json_null()]))
       if rows.length() == 256 { break }
     }
-  } else if stmt == "UPDATE chat SET state = ?, watched = ?, waiting = ?, made = 5 WHERE rowid = ?" {
+  } else if stmt == "SELECT rowid, station, archived, id, made, json_extract(json, '$.agents') FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?" {
+    for i in self.derived_chats..<self.chats.length() {
+      let c = self.chats[i]
+      rows.push(base_codec::json_arr([base_codec::json_int(i + 1), base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_null(), base_codec::json_null()]))
+      if rows.length() == 256 { break }
+    }
+  } else if stmt == sql_chat_derive_row() || stmt == "UPDATE chat SET state = ?, watched = ?, waiting = ?, made = 5 WHERE rowid = ?" {
     self.derived_chats = param_int(p, 3)
+    changed = 1
+  } else if stmt == "SELECT value FROM meta WHERE key = ? LIMIT 1" {
+    if param_str(p, 0) == CHAT_MADE_KEY && self.chat_made != "" {
+      rows.push(base_codec::json_arr([base_codec::json_str(self.chat_made)]))
+    }
+  } else if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" || stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')" {
+    if param_str(p, 0) == CHAT_MADE_KEY {
+      self.chat_made = param_str(p, 1)
+      if self.chat_made == "5" {
+        self.derived_chats = self.chats.length()
+      }
+    }
     changed = 1
   } else if stmt == sql_chat_columns_derive() {
     changed = self.chats.length()
+  } else if stmt == "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'" || stmt == "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'said_station_at'" {
+    if self.has_said {
+      rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+    }
   } else if stmt == "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'" {
     if self.has_said {
       rows.push(base_codec::json_arr([base_codec::json_str(sql_entry_person_index())]))

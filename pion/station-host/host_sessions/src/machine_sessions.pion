@@ -114,7 +114,7 @@ fn roots_fields(roots : String) -> Array[(String, base_codec::Json)] {
 }
 
 fn machine_lang(ask : host_mesh::MemberAsk) -> String {
-  match base_codec::json_parse(ask.headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "en"; l => l }; Err(_) => "en" }
+  station_ops::core_lang_of(ask.headers)
 }
 
 // The machine's sessions' routes for a member; None: not one of them. Some(None): answered later.
@@ -251,13 +251,13 @@ fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> U
   let none : Map[String, String] = Map::new()
   match self.step {
     Listed(ask) => {
-      let r = answer_read(w, db, self.data, none, self.lang, "machineSessions", self.fields([]))
+      let r = answer_read(w, pool_read_conn(db), self.data, none, self.lang, "machineSessions", self.fields([]))
       self.answer(filter_machine_reply(db, ask.viewer, r, true))
     }
     Shown(ask, runtime, id, limit) => {
       let more = [("lang", base_codec::json_str(self.lang)), ("runtime", base_codec::json_str(runtime)), ("id", base_codec::json_str(id))]
       match limit { Some(l) => more.push(("limit", base_codec::json_str(l))); None => () }
-      let r = answer_read(w, db, self.data, none, self.lang, "machineSession", self.fields(more))
+      let r = answer_read(w, pool_read_conn(db), self.data, none, self.lang, "machineSession", self.fields(more))
       self.answer(filter_machine_reply(db, ask.viewer, r, false))
     }
     Sought(t, runtime, id) => self.hand_on(t, self.sought(w, db, runtime, id))
@@ -277,7 +277,7 @@ fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> U
         Err((status, body)) => self.hand_on(t, NotGoneOn(status, body))
         Ok((copy, staged)) => {
           let state = base_codec::json_obj([("path", base_codec::json_str(copy)), ("runtime", base_codec::json_str(found.runtime)), ("entries", base_codec::json_bool(false))])
-          let read = answer_read(w, db, self.data, none, self.lang, "tailRead", [("runtime", base_codec::json_str(found.runtime)), ("state", state)])
+          let read = answer_read(w, pool_read_conn(db), self.data, none, self.lang, "tailRead", [("runtime", base_codec::json_str(found.runtime)), ("state", state)])
           if read.status != 200 {
             match staged { Some(st) => { let _ = agy_import_discard(st) }; None => () }
             self.hand_on(t, NotGoneOn(read.status, read.body))
@@ -300,7 +300,7 @@ fn MemberMachine::sought(self : MemberMachine, w : World, db : sql_db::Db, runti
   let mut agy_root = false
   for f in roots_fields(self.roots) { if f.0 == "agyRoot" { agy_root = true } }
   if runtime != "claude" && runtime != "codex" && !(runtime == "agy" && agy_root) { return missing }
-  let read = answer_read(w, db, self.data, Map::new(), self.lang, "machineSession", self.fields([("lang", base_codec::json_str(self.lang)), ("runtime", base_codec::json_str(runtime)), ("id", base_codec::json_str(id)), ("found", base_codec::json_bool(true))]))
+  let read = answer_read(w, pool_read_conn(db), self.data, Map::new(), self.lang, "machineSession", self.fields([("lang", base_codec::json_str(self.lang)), ("runtime", base_codec::json_str(runtime)), ("id", base_codec::json_str(id)), ("found", base_codec::json_bool(true))]))
   if read.status == 404 { return missing }
   if read.status != 200 { return NotGoneOn(read.status, read.body) }
   let s = match base_codec::json_parse(read.body) { Ok(j) => prop(j, "session"); Err(e) => return NotGoneOn(500, said(500, e).body) }
@@ -376,11 +376,10 @@ fn open_existing_chat(db : sql_db::Db, key : String, created_by : String, title 
   }
 }
 
-// `{key, thread}`: a session with its chat, the chat as GET /threads/:id has it for who asked (hub.ts `made`).
-fn session_made(w : World, db : sql_db::Db, data : String, ask : host_mesh::MemberAsk, key : String, thread : Int64) -> host_http::Reply {
-  let view = match member_read_view(w, db, data, Map::new(), ask.viewer, ask.headers, "/threads/" + thread.to_string(), "") { Some(v) => v; None => return said(500, "no view of chat " + thread.to_string()) }
-  if view.status != 200 { return view }
-  reply(200, "{\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + ",\"thread\":" + view.body + "}")
+// `{key, thread}`: a session with its chat, the chat as GET /threads/:id has it for who asked (hub.ts `made`), read on
+// the members' read lane.
+fn session_made(owner : TurnOwner, ask : host_mesh::MemberAsk, key : String, thread : Int64) -> host_http::Reply {
+  view_later(owner, ask, "/threads/" + thread.to_string(), after=LaneAfter::Made(own_str(key)))
 }
 
 fn trim_trailing_slash(s : String) -> String {
@@ -585,7 +584,8 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
   }
   let finish = fn(r : host_http::Reply, defer_release : Bool) -> Unit {
     let _ = self.asks.remove(ticket)
-    ask.answer(r.status, "application/json", r.body)
+    // (a chat's view to answer with: read on the members' read lane, `session_made`)
+    if is_later(r) { hand_reads(owner.data) } else { ask.answer(r.status, "application/json", r.body) }
     if !defer_release { self.release_agy_owner(w, s, db, owner, pool, events, ticket) }
   }
   let finish_discard = fn(r : host_http::Reply) -> Unit {
@@ -642,7 +642,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
               Err(e) => { finish_discard(said(500, e)); return }
             }
           }
-          finish_discard(session_made(w, db, owner.data, ask, gs.key, thread))
+          finish_discard(session_made(owner, ask, gs.key, thread))
           return
         }
         None => ()
@@ -685,7 +685,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
         told_session(owner, key)
         chat_made(owner, key, clock_now_ms(w))
         events.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))]), base_codec::json_obj([("type", base_codec::json_str("read")), ("viewer", base_codec::json_str(viewer.email)), ("thread", sql_db::int64_to_json(thread)), ("n", sql_db::int64_to_json(n))])])
-        finish(session_made(w, db, owner.data, ask, key, thread), false)
+        finish(session_made(owner, ask, key, thread), false)
       }
     }
     NotGoneOn(_, _) | AgyReleased => ()

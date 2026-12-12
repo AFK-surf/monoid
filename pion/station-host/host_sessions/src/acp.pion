@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_shim"
 import "js_json"
+import "locate"
 import "parse_acp"
 import "pieces"
 import "host_runtime"
@@ -22,6 +23,8 @@ struct AcpProcess {
   kept : KeptTranscript
   state : AgyState
   mut session : String
+  mut generic_id : String
+  mut generic_caps : base_codec::Json
   // The models it offers and the one it runs (session/new's `models`; Null where not known), the one it opened on.
   mut models : base_codec::Json
   mut default_model : String
@@ -58,7 +61,7 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
   let warm = AcpWarmMeta::empty()
   warm.current_model = if spec.runtime is Devin && input.model != "" { devin_logical_model(input.model) } else { input.model }
   warm.current_effort = input.effort
-  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
+  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
 }
 
 // Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
@@ -109,7 +112,7 @@ fn acp_ask(id : String, method : String, params : base_codec::Json, optional~ : 
 // `session/new` or (`load`) `session/load`'s params: the working directory, the station's tools, what the runtime takes
 // besides (acp.ts `opening`, `meta`).
 fn acp_opening(spec : station_drivers::DriverLaunchSpec, run : AcpRun, session : String, load : Bool) -> base_codec::Json {
-  let mcp = match base_codec::json_parse(spec.mcp_config_json.unwrap_or("[]")) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
+  let mcp = if run.runtime == "acp" { run.generic_mcp } else { match base_codec::json_parse(spec.mcp_config_json.unwrap_or("[]")) { Ok(j) => j; Err(_) => base_codec::json_arr([]) } }
   let o = [("cwd",base_codec::json_str(spec.cwd)),("mcpServers",mcp)]
   for pair in run.opening { o.push(pair) }
   for pair in run.fx_opening(load,session) { o.push(pair) }
@@ -143,6 +146,20 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
       }
     }
     self.stage = 2
+    if spec.runtime is Acp {
+      let session_caps = prop(p.generic_caps,"sessionCapabilities")
+      run.generic_mcp = generic_tool_servers(input, prop(prop(p.generic_caps,"mcpCapabilities"),"http") is Bool(true))?
+      let can_resume = generic_capability(prop(session_caps,"resume"))
+      let can_load = prop(p.generic_caps,"loadSession") is Bool(true)
+      let had = self.session != ""
+      self.loading = had && (can_resume || can_load)
+      if self.loading {
+        return self.send(p.io,acp_ask("open",if can_resume { "session/resume" } else { "session/load" },acp_opening(spec,run,self.session,true)))
+      }
+      self.retried = self.retried || had
+      self.session = ""
+      return self.send(p.io,acp_ask("open","session/new",acp_opening(spec,run,"",false)))
+    }
     let had_resume = self.session != ""
     let can_resume = run.resumable(input,self.session)
     if !can_resume {
@@ -175,8 +192,12 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   p.kept.prompted(self.prompt_id,effective_said,on_live=acp_emit_live(input,run.secrets))
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
   run.fx_given()
+  if spec.runtime is Acp {
+    p.warm.generic_instructions_due = run.fx_due
+    p.warm.generic_instructions_hash = run.fx_hash
+  }
   p.opening = false
-  if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,self.session)) { return Err("station stopped") }
+  if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,if spec.runtime is Acp { p.generic_id } else { self.session })) { return Err("station stopped") }
   if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   Ok(())
 }
@@ -198,10 +219,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   }
   let run = AcpRun::of(spec,input)
   // (fx's context as its last call left it: fx.ts keeps it with the session)
-  if spec.runtime is Fx { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
+  if spec.runtime is Fx || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
   run.agy_retry_experiments = retry_open && p.session == ""
   if p.session != "" {
-    if p.warm.current_model != "" && run.model == "" { run.model = p.warm.current_model }
+    if p.warm.current_model != "" && (run.model == "" || spec.runtime is Acp) { run.model = p.warm.current_model }
     if spec.runtime is Grok {
       for k in p.warm.grok_windows.keys() { run.windows.set(k, p.warm.grok_windows[k]) }
       if p.warm.current_model != "" { run.model = p.warm.current_model }
@@ -214,7 +235,16 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   if spec.runtime is Grok {
     match run.meta { Some(m) => init.push(("_meta",m)); None => () }
   }
-  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:input.resume,loading:false,publish_id:false,retried:false,prompt_id:""}
+  let generic_spec = if spec.runtime is Acp { generic_launch_spec_digest(spec) } else { "" }
+  let resume = if spec.runtime is Acp {
+    if p.generic_id == "" { p.generic_id = input.resume }
+    if input.resume != "" && p.session == "" { generic_raw_id(input.resume,p.profile_id,input.profile_home,spec=generic_spec)? } else { p.session }
+  } else { input.resume }
+  if spec.runtime is Acp && p.session != "" {
+    if p.warm.generic_instructions_hash == run.fx_hash { run.fx_due = p.warm.generic_instructions_due }
+    else { run.fx_named(kept.sid,false) }
+  }
+  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:resume,loading:false,publish_id:false,retried:(spec.runtime is Acp && p.session == "" && input.resume != "" && resume == ""),prompt_id:""}
   if prompt != "" { p.opening = true }
   if p.session == "" {
     o.send(p.io,o.waiting)?
@@ -225,6 +255,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
       return Err("proxied Antigravity process cannot fall back to HTTP MCP")
     }
+    if spec.runtime is Acp && p.generic_caps is Null { return Err("ACP MCP address changed; reopen the harness") }
     o.stage = 1
     o.session = p.session
     o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
@@ -419,10 +450,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; _ => continue }
       let method = field(frame,"method")
       if method == "session/update" {
-        let up = prop(prop(frame,"params"),"update")
+        let params = prop(frame,"params")
+        let up = prop(params,"update")
+        if spec.runtime is Acp && (o.session == "" || field(params,"sessionId") != o.session ||
+          (o.stage < 4 && (o.stage < 2 || field(up,"sessionUpdate") != "config_option_update"))) { continue }
         acp_track_last_said(p, frame, o.session, o.stage)
         // (Kiro's config options said anew, its snapshot's: kiro.ts `heard`, `absorb`)
-        if (spec.runtime is Kiro || spec.runtime is Fx) && field(up,"sessionUpdate") == "config_option_update" {
+        if (spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp) && field(up,"sessionUpdate") == "config_option_update" {
           match prop(up,"configOptions") { Arr(_) => p.warm.config_options = prop(up,"configOptions"); _ => () }
         }
         if spec.runtime is Devin && field(up,"sessionUpdate") == "config_option_update" {
@@ -436,8 +470,9 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             None => ()
           }
         }
-        run.updated(kept,prop(frame,"params"),o.session,o.prompt_id)
-        if spec.runtime is Fx {
+        run.updated(kept,params,o.session,o.prompt_id)
+        if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
+        if spec.runtime is Fx || spec.runtime is Acp {
           if run.context[0] > 0 { p.warm.fx_context[0] = run.context[0] }
           if run.context[1] > 0 { p.warm.fx_context[1] = run.context[1] }
         }
@@ -466,7 +501,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         if method == "session/update" {
           ()
         } else if method == "session/request_permission" && !matches_null(prop(frame,"id")) {
-          (p.io.write)(base_codec::json_stringify(acp_permit(prop(frame,"id"),prop(prop(frame,"params"),"options")))+"\n")?
+          let params = prop(frame,"params")
+          let active = o.stage == 4 && p.owner != "" && asked_stop < 0L && field(params,"sessionId") == o.session
+          let options = if spec.runtime is Acp && !active { base_codec::json_null() } else { prop(params,"options") }
+          (p.io.write)(base_codec::json_stringify(acp_permit(prop(frame,"id"),options,strict=spec.runtime is Acp))+"\n")?
         } else if !matches_null(prop(frame,"id")) {
           // (what it asks of its own, a question or a plan to approve, is answered in the chat: acp.ts)
           let denied = RpcFailure::{jsonrpc:"2.0",id:prop(frame,"id"),error:RpcError::{code:-32601,message:method+" is not supported"}}
@@ -498,7 +536,26 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           return Ok(())
         }
         // (a conversation it would not load goes on in a new one, as Node opens one afresh: agy.ts `starting`)
-        if o.stage == 2 && o.loading && !o.retried {
+        if spec.runtime is Acp && o.stage == 2 {
+          let err = prop(frame,"error")
+          if o.loading && generic_resume_miss(err) {
+            if o.waiting.method == "session/resume" && prop(p.generic_caps,"loadSession") is Bool(true) {
+              o.send(p.io,acp_ask("open","session/load",acp_opening(spec,run,o.session,true)))?
+            } else {
+              o.retried = true
+              o.loading = false
+              o.session = ""
+              o.send(p.io,acp_ask("open","session/new",acp_opening(spec,run,"",false)))?
+            }
+            continue
+          }
+          if o.waiting.method == "session/new" && !(prop(o.waiting.params,"systemPrompt") is Null) && generic_rpc_code(err) == -32602 && !generic_refused(err) {
+            run.generic_prompt = false
+            o.send(p.io,acp_ask("open","session/new",acp_opening(spec,run,"",false)))?
+            continue
+          }
+        }
+        if !(spec.runtime is Acp) && o.stage == 2 && o.loading && !o.retried {
           o.retried = true
           o.session = ""
           o.loading = false
@@ -523,16 +580,33 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         continue
       }
       if o.stage == 0 {
+        if spec.runtime is Acp {
+          if !generic_protocol_v1(res) { return Err("ACP harness did not negotiate protocol version 1") }
+          p.generic_caps = prop(res,"agentCapabilities")
+          p.warm.generic_agent_version = field(prop(res,"agentInfo"),"version")
+          run.generic_prompt = generic_capability(prop(prop(p.generic_caps,"sessionCapabilities"),"systemPrompt"))
+        }
         for ask in run.initialized(res)? { o.asks.push(ask) }
         o.stage = 1
       } else if o.stage == 2 {
-        o.session = optional(field(res,"sessionId")).unwrap_or(o.session)
+        if !(spec.runtime is Acp) || !o.loading { o.session = optional(field(res,"sessionId")).unwrap_or(o.session) }
         if !run.session_valid(o.session) { finish_chunk(idx,acked); return Err("invalid ACP session id") }
         // (what it runs on checked before the session id is kept anywhere: agy.ts `ready` AgyNoCatalog)
         for ask in run.opened(o.session,res)? { o.asks.push(ask) }
-        run.fx_named(o.session,!o.loading)
         p.opened_on(res)
-        if run.keeps {
+        if spec.runtime is Acp {
+          if o.loading { take_generic_transcript(kept,p.generic_id,o.session)? }
+          else {
+            let id = match locate::encode_acp_session_id(fresh_id(),p.profile_id,o.session) { Some(id) => id; None => return Err("invalid ACP session identity") }
+            start_generic_transcript(kept,input.data,id,spec.cwd,o.session,generic_spec)?
+            p.generic_id = id
+          }
+          p.warm.current_model = run.model
+          run.fx_named(kept.sid,!o.loading)
+          p.warm.generic_instructions_due = run.fx_due
+          p.warm.generic_instructions_hash = run.fx_hash
+        } else if run.keeps {
+          run.fx_named(o.session,!o.loading)
           kept.named(o.session,spec.cwd,!o.loading,header=run.header)
         } else {
           kept.session.session = js_json::utf16_units(o.session)
@@ -541,12 +615,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         state.tracker.session_id = o.session
         state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
         o.publish_id = !o.loading
-        if o.loading && !input.report(Request::RuntimeId(input.key,input.turn,o.session)) { finish_chunk(idx,acked); return Err("station stopped") }
+        if o.loading && !input.report(Request::RuntimeId(input.key,input.turn,if spec.runtime is Acp { p.generic_id } else { o.session })) { finish_chunk(idx,acked); return Err("station stopped") }
         o.stage = 3
       } else if o.stage == 3 {
         p.answered(o.waiting)
-        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx => p.warm.config_options = prop(res,"configOptions"); _ => () }
+        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp => p.warm.config_options = prop(res,"configOptions"); _ => () }
         for ask in run.followed(o.waiting,res,o.session) { o.asks.push(ask) }
+        if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
       } else if o.stage == 4 {
         let stop_reason = field(res,"stopReason")
         if spec.runtime is Devin && asked_stop < 0L && stop_reason == "end_turn" && kept.session.turn.steering.length() > 0 {
@@ -758,9 +833,9 @@ fn acp_agy_terminal_error(w : Option[World], p : AcpProcess, fail_kind : Array[T
 
 // A permission the runtime asks for a step (acp.ts `permit`): the station's agents run unattended, so the one-time
 // allowance it offers is taken, else the request is cancelled.
-fn acp_permit(id : base_codec::Json, options : base_codec::Json) -> base_codec::Json {
+fn acp_permit(id : base_codec::Json, options : base_codec::Json, strict~ : Bool = false) -> base_codec::Json {
   let mut chosen = ""
-  match options { Arr(xs) => { for o in xs { if field(o,"kind") == "allow_once" { chosen = field(o,"optionId"); break } } }; _ => () }
+  match options { Arr(xs) => { for o in xs { if field(o,"kind") == "allow_once" && (!strict || field(o,"optionId").trim() != "") { chosen = field(o,"optionId"); break } } }; _ => () }
   let outcome = if chosen == "" { base_codec::json_obj([("outcome",base_codec::json_str("cancelled"))]) } else {
     base_codec::json_obj([("outcome",base_codec::json_str("selected")),("optionId",base_codec::json_str(chosen))])
   }

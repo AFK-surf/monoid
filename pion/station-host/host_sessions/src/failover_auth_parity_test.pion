@@ -602,3 +602,42 @@ test "parity(multi-account): subset non-leakage and cross-runtime spend" {
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+// accounts.ts `runOn` (2026-12-11): a session whose borrowed profile's host went away (its lent token ran out, the
+// host could not lend another, so its check reads `failed`) is never moved before its turn to a profile that only
+// signs in, its week used up, to wait days for that refill: here such a profile is no candidate
+// (`select_profile_with_config`), so it waits for its own host; one able to run it now takes it.
+test "parity(borrowed-host-away): pre-turn failover never moves to a signed-in but spent profile" {
+  let dir = fo_temp("host-away")
+  let now = 1765440000000L
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let prof = fn(id : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/" + id + "\",\"models\":[\"claude-opus-5-5\"]}"
+  }
+  let week = fn(used : Int) -> String {
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"7d\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + 172800000L).to_string() + "}],\"checkedAt\":" + now.to_string() + "}"
+  }
+  let chk = fn(state : String) -> String {
+    "{\"state\":\"" + state + "\",\"models\":[\"claude-opus-5-5\"],\"checkedAt\":" + now.to_string() + "}"
+  }
+  fo_set_status(db, "lent", chk("failed"), week(43))
+  fo_set_status(db, "spent", chk("ok"), week(100))
+  fo_set_status(db, "fresh", chk("ok"), week(10))
+  fo_seed_session(db, "s-away", "claude", "lent", 0, "NULL", "claude-opus-5-5")
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("key", base_codec::json_str("s-away"))
+  row.set("runtime", base_codec::json_str("claude"))
+  row.set("profile", base_codec::json_str("lent"))
+  row.set("model", base_codec::json_str("claude-opus-5-5"))
+  let two = match base_codec::json_parse("{\"profiles\":[" + prof("lent") + "," + prof("spent") + "]}") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(profile_needs_preturn_failover_with_config(db, owner, two, now, "claude", "lent", Some("claude-opus-5-5")), "its own cannot run it")
+  let (rt1, p1) = maybe_failover_before_turn_with_config(None, db, owner, two, None, now, row, "s-away", "claude", "lent", false)
+  debug_assert(rt1 == "claude" && p1 == "lent", "stays on its own rather than a spent account, got " + rt1 + "/" + p1)
+  let three = match base_codec::json_parse("{\"profiles\":[" + prof("lent") + "," + prof("spent") + "," + prof("fresh") + "]}") { Ok(v) => v; Err(e) => panic(e) }
+  let (rt2, p2) = maybe_failover_before_turn_with_config(None, db, owner, three, None, now, row, "s-away", "claude", "lent", false)
+  debug_assert(rt2 == "claude" && p2 == "fresh", "moves to one able to run it now, got " + rt2 + "/" + p2)
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -46,6 +46,7 @@ fn ClientCore::outline_elsewhere(
   }
   let heard_keys : Array[String] = []
   for k in member_keys {
+    self.chat_page_reads.deps.read("said:" + tk(self.page_station(st), k))
     let detail = store::session_detail(self.db, st, k)
     if self.heard_elsewhere(st, k, detail) {
       heard_keys.push(k)
@@ -55,6 +56,7 @@ fn ClientCore::outline_elsewhere(
     return []
   }
   let overview = self.choose_overview_or_null(st)
+  self.page_overview_read(st, overview, ["connects"])
   let bot_ids : Map[String, Bool] = Map::new()
   for c in present::cj_arr(overview, "connects") {
     match present::bot_of(c) {
@@ -665,7 +667,7 @@ pub fn ClientCore::sent_elsewhere_of(
     overview,
     sessions: fn() -> Array[base_codec::Json] { store::sessions_listed(self.db, st) },
     bots,
-    members: self.live_members(present::choose_scope_of(st)),
+    members: self.live_members_index(present::choose_scope_of(st)),
     lang,
   })
 }

@@ -1,0 +1,167 @@
+// The heavy views among a router's subscriptions (`lazy_when_idle`), kept apart as they are subscribed, asked again
+// under their id and let go of: what stages them (`stage_lazy_where`) visits them alone, never every subscription, and
+// what makes one key again (`refresh_lazy_key`, `sync`'s `cc_view_refresh.pion`, a key a step) reads that key's alone.
+
+/// The heavy views' subscription ids, in `sub_ids`' order, whole and by `topic_key`.
+struct LazySubs {
+  ids : Array[Int64]
+  by_key : Map[String, Array[Int64]]
+}
+
+fn LazySubs::new() -> LazySubs {
+  LazySubs::{ ids: [], by_key: Map::new() }
+}
+
+/// `id` (a heavy view of `key`) noted where it stands in `order` (the router's `sub_ids`): at the end where it was
+/// just added there (`last`), else among those before and after it.
+fn LazySubs::note(self : LazySubs, id : Int64, key : String, order : Array[Int64], last : Bool) -> Unit {
+  lazy_place(self.ids, id, order, last)
+  match self.by_key.get(key) {
+    Some(ids) => lazy_place(ids, id, order, last)
+    None => self.by_key.set(key, [id])
+  }
+}
+
+/// `id` (of `key`) let go of, where it was noted.
+fn LazySubs::forget(self : LazySubs, id : Int64, key : String) -> Unit {
+  // (a key with no heavy view noted: nothing of it to let go of, nothing read)
+  match self.by_key.get(key) {
+    Some(ids) => {
+      if !lazy_drop(ids, id) { return }
+      if ids.length() == 0 { self.by_key.remove(key) }
+      let _ = lazy_drop(self.ids, id)
+    }
+    None => ()
+  }
+}
+
+/// `id` put in `ids` as `order` places it (`ids` keeps `order`'s order): pushed where it is `order`'s last.
+fn lazy_place(ids : Array[Int64], id : Int64, order : Array[Int64], last : Bool) -> Unit {
+  // (one just added to `order` was never noted: pushed as it is)
+  if last || ids.length() == 0 {
+    ids.push(id)
+    return
+  }
+  // (an id asked again with a heavy view where it held another topic: rare, so read where each stands)
+  let at : Map[Int64, Int] = Map::new()
+  for i in 0..<order.length() { at.set(order[i], i) }
+  let mine = at.get(id).unwrap_or(order.length())
+  let next : Array[Int64] = []
+  let mut placed = false
+  for other in ids {
+    if !placed && at.get(other).unwrap_or(order.length()) > mine {
+      next.push(id)
+      placed = true
+    }
+    next.push(other)
+  }
+  if !placed { next.push(id) }
+  ids.clear()
+  for one in next { ids.push(one) }
+}
+
+/// `id` taken out of `ids`, the others kept in their order; whether it was there.
+fn lazy_drop(ids : Array[Int64], id : Int64) -> Bool {
+  let next : Array[Int64] = []
+  for one in ids {
+    if one != id { next.push(one) }
+  }
+  if next.length() == ids.length() { return false }
+  ids.clear()
+  for one in next { ids.push(one) }
+  true
+}
+
+/// Every heavy view `include` takes staged (`stage_refresh`: its first read made stale; a hidden page's left for when
+/// it is shown), each staged told to `staged` with its key, in subscription order. Only the heavy views are visited.
+pub fn Slice1Router::stage_lazy_where(self : Slice1Router, include : (Topic) -> Bool, staged : (Topic, String) -> Unit) -> Unit {
+  // (read in place: neither `include` nor staging subscribes or lets go of one)
+  let ids = self.lazy.ids
+  let mut i = 0
+  while i < ids.length() {
+    let id = ids[i]
+    i += 1
+    match self.subs.get(id) {
+      Some(sub) => if include(sub.topic) && self.stage_refresh(id) { staged(sub.topic, sub.topic_key) }
+      None => ()
+    }
+  }
+}
+
+/// The subscriptions of heavy view `key` that are standing now and `include` takes, made again as
+/// `refresh_topics_matching` makes them: its projection read once, each subscription's own change; a hidden page's left
+/// for when it is shown. Only that key's subscriptions are visited.
+pub fn Slice1Router::refresh_lazy_key(
+  self : Slice1Router,
+  key : String,
+  include : (Topic) -> Bool,
+  timing : Option[RefreshTiming] = None,
+) -> Array[(Topic, CoreEvent)] {
+  let out : Array[(Topic, CoreEvent)] = []
+  let ids = match self.lazy.by_key.get(key) {
+    Some(ids) => ids.copy()
+    None => return out
+  }
+  let projected : Map[String, (CoreEvent, Bool, Option[String])] = Map::new()
+  for id in ids {
+    let sub = match self.subs.get(id) { Some(s) => s; None => continue }
+    // (its id asked again with another topic as an earlier key was made: not this key's)
+    if sub.topic_key != key || !include(sub.topic) || self.defer_unseen_refresh(sub) { continue }
+    match self.refresh_lazy_read(sub, projected, timing) {
+      Some(ev) => out.push((sub.topic, ev))
+      None => ()
+    }
+  }
+  out
+}
+
+/// The first read of heavy view `key` made stale again (a change told while it was being made: `stage_refresh`'s mark,
+/// which making it put back).
+pub fn Slice1Router::stale_lazy_key(self : Slice1Router, key : String) -> Unit {
+  match self.lazy.by_key.get(key) {
+    Some(ids) => {
+      for id in ids {
+        match self.subs.get(id) {
+          Some(sub) => sub.projected_at = -1L
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+/// A heavy view's subscription made again (`defer_unseen_refresh` asked before): its key's projection read once in
+/// `projected`, shared by every subscription of the key, and its own change against what went to it.
+fn Slice1Router::refresh_lazy_read(
+  self : Slice1Router,
+  sub : ActiveSub,
+  projected : Map[String, (CoreEvent, Bool, Option[String])],
+  timing : Option[RefreshTiming],
+) -> Option[CoreEvent] {
+  let read = match projected.get(sub.topic_key) {
+    Some(was) => was
+    None => {
+      let start = refresh_tick(timing)
+      let made = self.evaluate_read(sub.id, sub.topic)
+      match timing {
+        Some(t) => {
+          let spent = (t.now)() - start
+          t.compute += spent
+          t.topics += 1
+          if spent >= t.slowest_ms {
+            t.slowest = sub.topic.name
+            t.slowest_ms = spent
+          }
+        }
+        None => ()
+      }
+      projected.set(sub.topic_key, made)
+      made
+    }
+  }
+  let start = refresh_tick(timing)
+  let update = self.refresh_sub_read(sub, read)
+  match timing { Some(t) => t.diff += (t.now)() - start; None => () }
+  update
+}

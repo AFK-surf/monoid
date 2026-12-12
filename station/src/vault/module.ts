@@ -163,6 +163,7 @@ export const VaultLive = Layer.effectDiscard(
         events,
         beforeWrite: () => writes.wait(),
         boxed: (l, cert) => secrets.boxed(l, cert),
+        now: () => wall.now(),
       }),
       ...requestRoutes({ secrets, plain: secrets.plain, lock: (ws, viewer) => lock(ws, viewer), events }),
       ...signInRoutes(signIns),

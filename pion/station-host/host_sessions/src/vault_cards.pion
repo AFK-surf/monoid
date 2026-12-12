@@ -349,6 +349,7 @@ fn vault_use_card_payload(words : host_upkeep::Words, asked : host_vault::UseAsk
     None => ()
   }
   if asked.mine { vault.push(("mine", base_codec::json_bool(true))) }
+  if asked.mine_ask { vault.push(("mineAsk", base_codec::json_bool(true))) }
   let card : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("options")), ("options", base_codec::json_arr(options))]
   if asked.owner != "" { card.push(("assignee", base_codec::json_str(asked.owner))) }
   card.push(("vault", base_codec::json_obj(vault)))

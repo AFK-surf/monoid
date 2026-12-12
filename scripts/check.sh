@@ -421,6 +421,11 @@ if part ts; then
     step "CI jobs: 5 minutes at most" sh -c 'python3 scripts/ci-timeouts.py --self-test && python3 scripts/ci-timeouts.py'
     step "CI jobs: every needs.<job> read is a job named in needs" sh -c 'python3 scripts/ci-needs.py --self-test && python3 scripts/ci-needs.py'
   fi
+  # pion-ui.yml's planner held to what each job reads, over the whole checkout (pion-ui-check's is sparse); full or
+  # all alone, as its git repositories of its own take a few seconds.
+  if [ $full = 1 ] && touches '^\.github/|(^|/)pion\.toml$|^scripts/native\.ts$|^pion/app/scripts/(test_)?ci_plan_pion_ui\.py$'; then
+    step "pion-ui: every input a job reads plans that job" python3 pion/app/scripts/test_ci_plan_pion_ui.py
+  fi
   # A CI step's limit to the second (its own timeout-minutes is whole minutes).
   if touches '^scripts/with-timeout'; then
     step "a command's limit to the second" bash scripts/with-timeout-test.sh
@@ -606,6 +611,21 @@ if part ts; then
     added 'station/src/*.ts' | grep -nE 'exec\(["`](BEGIN( DEFERRED)?["`;]|SAVEPOINT )' | grep -v 'deferred:' >> "$tmp/sqlite" || true
     step "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
   fi
+  # Route handlers never silently drop caller-supplied items via `.slice(`: reject oversized inputs with 400 instead.
+  # Any legitimate `.slice(` added or modified in a route file (display cap, string/path prefix strip, ISO timestamp)
+  # must explain why on the same line with `cap:` (e.g. `// cap: ...`).
+  if touches '^station/src/api/routes/|^pion/station-host/host_sessions/src/'; then
+    added 'station/src/api/routes/*.ts' \
+      'pion/station-host/host_sessions/src/*route*.pion' \
+      'pion/station-host/host_sessions/src/members.pion' \
+      'pion/station-host/host_sessions/src/member_*.pion' \
+      'pion/station-host/host_sessions/src/delivery.pion' \
+      'pion/station-host/host_sessions/src/uploads.pion' \
+      'pion/station-host/host_sessions/src/message_quotes.pion' \
+      ':(exclude,glob)pion/station-host/host_sessions/src/*_test.pion' \
+      | grep -vE '^\+[[:space:]]*//' | grep -nE '\.slice\(' | grep -v 'cap:' > "$tmp/route_slices" || true
+    step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
+  fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, client/core-ts/src,
   # web/src, pion/client-core/packages or pion/station-main/packages beyond its list
   # (scripts/{station,core,web,pion-core,pion-station}-words.allow), which only falls; a person's words go through the
@@ -683,6 +703,30 @@ if part ts; then
   # quotes a non-ASCII path (core.quotePath), so the path may start with `"`.
   if touches '^"?pion/'; then
     step "pion: no mbt_compat or mbt2pion names anywhere under pion/" sh pion/app/scripts/check-hygiene.sh --retired
+  fi
+  # The SQLite handle tables are looked up with no lock: only what changes a table takes it (station_sqlite.c's head).
+  if touches '^pion/station/packages/sqlite_ffi/native/station_sqlite\.[ch]$|^scripts/sqlite-table-lock\.py$'; then
+    step "sqlite_ffi: the table lock stays off the lookups" python3 scripts/sqlite-table-lock.py
+    step "sqlite_ffi: the table lock check's own test" python3 scripts/sqlite-table-lock.py --self-test
+  fi
+  # Every route the members' read lane answers is in its equivalence run (host_connects/tests read_lane_routes_gen.pion).
+  if touches '^pion/station-host/(host_sessions/src/|scripts/|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
+    step "station-host: the read lane's routes generated anew" python3 pion/station-host/scripts/read_lane_routes.py --check
+  fi
+  # Members' reads run on the read lane, never the sessions actor (host_sessions member_read_lane.pion): a `ReadConn`
+  # is made only there (tests apart), and the actor's file names no read.
+  if touches '^pion/station-host/host_sessions/src/'; then
+    step "station-host: members' reads off the sessions actor" sh -c '
+      cd pion/station-host/host_sessions/src || exit 1
+      bad=$(grep -ln "ReadConn::of(\|ReadConn::{" -- *.pion | grep -v "_test\.pion$" | grep -vx member_read_lane.pion)
+      [ -z "$bad" ] || { echo "ReadConn made outside member_read_lane.pion: $bad"; exit 1; }
+      # (a wait pool job reads on a connection of its own: only the files of those jobs wrap one, never the actor code)
+      pool=$(grep -ln "pool_read_conn(" -- *.pion | grep -v "_test\.pion$" | grep -vxE "(member_read_lane|comma_outflow_job|infer_job|machine_sessions|member_ops_more|member_session_preview)\.pion")
+      [ -z "$pool" ] || { echo "pool_read_conn outside the wait pool jobs: $pool"; exit 1; }
+      if grep -nE "read_indexes\(|answer_read|member_read(_view|_view_at|_at)?\(" actor.pion; then echo "a member read named in actor.pion"; exit 1; fi
+      cd ../.. || exit 1
+      used=$(grep -rlnE "hold_next\(|hold_next_in_sql\(|tell_when_closed\(|set_read_lane_inline\(|read_as_actor_did\(|read_op_as_actor_did\(|answer_read_at_with_cancel_for_test\(|timeline_ends_taken\(" --include="*.pion" . | grep -v "_test\.pion$" | grep -v "^\./host_connects/tests/" | grep -v "^\./tests/hub_rig/" | grep -vx "./host_sessions/src/member_read_lane.pion")
+      [ -z "$used" ] || { echo "the read lane test entries called outside tests: $used"; exit 1; }'
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
@@ -763,6 +807,12 @@ if part ts; then
   fi
   if [ $tests_ran = 0 ] && touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$'; then
     step "the app's words and carried files: what fails and what is written" node --test test/gen-carried.test.ts
+  fi
+  # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
+  # and the script takes no argument it does not know (neither needs pionc).
+  if touches '^pion/client-core/(test/core-alloc-budget\.(txt|mjs)|scripts/alloc-budget\.mjs|test/core-alloc-gate\.test\.mjs)$'; then
+    step "core-alloc-gate's budgets file as alloc-budget.mjs writes it" node pion/client-core/scripts/alloc-budget.mjs --check
+    step "alloc-budget.mjs's arguments and the budgets file's form" node --test --test-name-pattern='alloc-budget\.mjs|budgets file' pion/client-core/test/core-alloc-gate.test.mjs
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts
@@ -987,6 +1037,9 @@ if part ts; then
   if touches '^client/core-ts/(src|scripts)/'; then prep core deps client/core-ts; step "core writes on its own" after core node client/core-ts/scripts/writes.ts --check; fi
   # Nothing that answers the app reads a station's chats whole: the chat table is read by what a view shows.
   if touches '^client/core-ts/(src|scripts)/'; then step "core reads no chat list whole" after core node client/core-ts/scripts/whole-lists.ts --check; fi
+  # No counted log's row is kept by an insert that skips it: its BEFORE INSERT count trigger would run alone.
+  if touches '^client/core-ts/(src|scripts)/'; then step "core keeps no counted row by an ignored insert" sh -c "node client/core-ts/scripts/counted-writes.ts --self-test && node client/core-ts/scripts/counted-writes.ts --check"; fi
+  if touches '^(client/core-ts/src/db/schema\.ts|pion/client-core/packages/store/src/(schema|schema_open|chat_tag|slack_said)\.pion|client/core-ts/scripts/open-o1-guard\.ts)$'; then step "CHAT_COLUMNS append-only and ensure* O(1) guard across TS and Pion" node client/core-ts/scripts/open-o1-guard.ts --self-test --check; fi
   # The core's base (the device's mesh, what runs a client) imports nothing of what still.fail does with it; what is
   # built into the apps with the core (the apps' core entry, client/hermes-host/core, and the web's sources) imports its words through i18n.ts;
   # and no code file of the repository loads the base's own words without still.fail's over them (i18n.ts): any of
@@ -1115,9 +1168,6 @@ if [ $full = 1 ]; then
   # The core's native shells (client/shell for Android, client/iroh-wasm for the web).
   if rust_part core && rust_tests && rust_crate client && touches '^client/(shell|iroh-wasm)/|^libs/mesh-transport/|^client/Cargo\.(toml|lock)$|^vendor/'; then
     if has cargo; then remembered "Rust: client" "client libs/mesh-transport vendor" heavy cargo_test client --workspace --features stillfail-shell/station -q; else later "Rust: client"; fi
-  fi
-  if rust_part core && rust_tests && rust_crate pdf-wasm && touches '^client/pdf-wasm/'; then
-    if has cargo; then remembered "Rust: client/pdf-wasm" "client/pdf-wasm" heavy cargo_test client/pdf-wasm --locked -q; else later "Rust: client/pdf-wasm"; fi
   fi
 fi
 

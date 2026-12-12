@@ -18,9 +18,9 @@ pub struct SharedOfDone {
 struct SharedOfJob {
   data : String
   db_path : String
-  names : Array[(String, String)]
-  sessions : Array[String]
-  threads : Array[Int64]
+  names : ImmArray[(String, String)]
+  sessions : ImmArray[String]
+  threads : ImmArray[Int64]
   whole : Bool
   seq : Int64
   is_baseline : Bool
@@ -42,18 +42,8 @@ fn SharedOfJob::deliver(self : SharedOfJob, done : SharedOfDone) -> Unit {
   wake()
 }
 
-fn SharedOfJob::run(self : SharedOfJob, w : World) -> Unit {
-  self.execute(clock_now_ms(w))
-}
-
-fn SharedOfJob::execute(self : SharedOfJob, now_ms : Int64) -> Unit {
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => {
-      self.deliver(SharedOfDone::{ seq: self.seq, is_baseline: self.is_baseline, ok: false, body: e.message })
-      return
-    }
-  }
+// On the members' read lane's connection (`LaneJob::SharedOf`).
+fn SharedOfJob::execute(self : SharedOfJob, conn : ReadConn, now_ms : Int64, bring : Option[BringBudget] = Some(BringBudget::whole())) -> Unit {
   let names_map : Map[String, String] = Map::new()
   for pair in self.names {
     names_map.set(pair.0, pair.1)
@@ -71,8 +61,7 @@ fn SharedOfJob::execute(self : SharedOfJob, now_ms : Int64) -> Unit {
     }
     [("sessions", base_codec::json_arr(sj)), ("threads", base_codec::json_arr(tj))]
   }
-  let rep = answer_read_at(db, self.data, names_map, "zh", "sharedOf", fields, now_ms, cancel=Some(self.cancel))
-  db.close()
+  let rep = answer_read_at_with_cancel(conn, self.data, names_map, "zh", "sharedOf", fields, now_ms, self.cancel, bring=bring)
   let ok = rep.status == 200
   self.deliver(SharedOfDone::{ seq: self.seq, is_baseline: self.is_baseline, ok, body: rep.body })
 }
@@ -307,6 +296,40 @@ fn MemberEvents::drain_shared_for_handover(
       }
     }
   }
+  // Drain pending and in-flight `SessionsOfJob` completions under the same handover deadline
+  // so `hand_over()` does not discard `run/events.json` because of an in-flight session summary read.
+  while true {
+    if !self.shared.sessions.reading {
+      if self.shared.sessions.pending.length() > 0 {
+        self.flush_sessions()
+      }
+      if !self.shared.sessions.reading {
+        break
+      }
+    }
+    let ch = match self.shared.sessions.inflight_done {
+      Some(c) => c
+      None => break
+    }
+    let rem = deadline - events_now()
+    if rem <= 0L {
+      match self.shared.sessions.inflight_cancel {
+        Some(c) => host_runtime::cancel(c)
+        None => ()
+      }
+      break
+    }
+    match ch.recv_timeout(rem) {
+      Ok(Some(done)) => self.sessions_read_done(done)
+      Ok(None) | Err(_) => {
+        match self.shared.sessions.inflight_cancel {
+          Some(c) => host_runtime::cancel(c)
+          None => ()
+        }
+        break
+      }
+    }
+  }
 }
 
 fn MemberEvents::drain_pending_opens_503(self : MemberEvents) -> Unit {
@@ -353,6 +376,15 @@ fn MemberEvents::open_local_async(
 }
 
 fn MemberEvents::fail_shared(self : MemberEvents) -> Unit {
+  let _ = host_shim::write_stderr_line(
+    "events: fail_shared resetting event log shared_reading=" + self.shared.reading.to_string() +
+    " shared_pending=" + self.shared_has_work().to_string() +
+    " sessions_reading=" + self.shared.sessions.reading.to_string() +
+    " sessions_pending=" + self.shared.sessions.pending.length().to_string() +
+    " clients=" + self.clients.length().to_string() +
+    " local_clients=" + self.local_clients.length().to_string() +
+    " listened=" + self.listened.to_string(),
+  )
   self.reset_shared()
   self.log.clear()
   for token in self.clients.keys() {
@@ -373,7 +405,7 @@ fn MemberEvents::submit_shared_job(
   whole : Bool,
   is_baseline : Bool,
 ) -> Bool {
-  let (pool, box) = match (self.shared.pool, self.shared.box) {
+  let (_, box) = match (self.shared.pool, self.shared.box) {
     (Some(p), Some(b)) => (p, b)
     _ => return false
   }
@@ -396,20 +428,22 @@ fn MemberEvents::submit_shared_job(
   }
   let reply : Channel[SharedOfDone] = Channel::new(1)
   let cancel = host_runtime::CancelToken::new()
-  let job = Job::SharedOf(SharedOfJob::{
+  let job = SharedOfJob::{
     data: own_str(self.data),
     db_path: own_str(self.data + "/stillfail.db"),
-    names: names_copy,
-    sessions: s_copy,
-    threads: t_copy,
+    names: names_copy.to_imm(),
+    sessions: s_copy.to_imm(),
+    threads: t_copy.to_imm(),
     whole,
     seq,
     is_baseline,
     box,
     reply,
     cancel,
-  })
-  if pool.submit(job) {
+  }
+
+  let taken = match member_read_lane_for(self.data) { Some(l) => l.submit(LaneJob::SharedOf(job), quiet=true); None => false }
+  if taken {
     self.shared.reading = true
     self.shared.inflight_done = Some(reply)
     self.shared.inflight_cancel = Some(cancel)

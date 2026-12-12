@@ -276,9 +276,10 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
         sql::SqlResult::Ok(_) => ()
       }
       let raw = base_codec::json_stringify(base_codec::json_arr(existing))
+      let before_gen = b.db.table_generation("outbox")
       match b.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(raw)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, th, before_gen, b.db.table_generation("outbox"))
       }
     }
   }
@@ -373,16 +374,17 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  let before_gen = b.db.table_generation("outbox")
   if filtered.length() == 0 {
     match b.run(sql_outbox_delete(), params=[base_codec::json_str(st), base_codec::json_int(thread)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, thread, before_gen, b.db.table_generation("outbox"))
     }
   } else {
     let raw = base_codec::json_stringify(base_codec::json_arr(filtered))
     match b.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(thread), base_codec::json_str(raw)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, thread, before_gen, b.db.table_generation("outbox"))
     }
   }
   self.staged_entry_reconciles.push((st, thread, client_key, server_n))
@@ -1330,7 +1332,7 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   }
   // (its files let go of with it: `chatDiscard`'s `release`)
   (self.on_uploads_sent)(upload_ids_of(m.raw_json))
-  self.outbox.tell(CoreEvent::OverlayRolledBack(station, m.client_key, "chat.send", "discarded", ""))
+  self.tell_send_rollback(m, "discarded", "")
   // (what waited behind it goes now)
   if self.online {
     self.pump_thread(rt, station, thread)

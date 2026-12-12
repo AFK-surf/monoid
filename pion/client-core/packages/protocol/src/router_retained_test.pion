@@ -1,0 +1,35 @@
+// What a heavy page let go of last is kept of four pages at most, and nothing of a page once let go of
+// (`router_retained.pion`).
+
+import "base_codec"
+
+fn rrt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn rrt_page(ws : String) -> (String, Retained) {
+  let topic = Topic::{ name: "newChat", params: [("scope", base_codec::json_str(ws))] }
+  (topic_key(topic), Retained::{ topic, value: base_codec::Json::Null, stamp: "s-" + ws, auth_gen: 0L, vault_gen: 0L, db: 1, reads_chats: false })
+}
+
+test "retained: the pages of five workspaces opened and let go of in turn are four kept, the first let go of" {
+  let kept = RetainedValues::new()
+  let keys : Array[String] = []
+  for i in 0..<5 {
+    let (key, r) = rrt_page("ws-" + i.to_string())
+    keys.push(key)
+    kept.keep(key, r)
+    rrt_must(kept.values.length() == kept.order.length() && kept.order.length() <= RETAINED_MOST, "four at most: " + kept.order.length().to_string())
+  }
+  rrt_must(kept.order.length() == 4 && !kept.values.contains(keys[0]) && kept.values.contains(keys[4]), "the first let go of")
+  // one asked again goes last, once
+  let (key, r) = rrt_page("ws-2")
+  kept.keep(key, r)
+  rrt_must(kept.order.length() == 4 && kept.order[3] == key, "kept once, last: " + kept.order.join(","))
+  kept.forget_where(fn(t : Topic) -> Bool { topic_workspace(t) == Some("ws-3") })
+  rrt_must(kept.order.length() == 3 && kept.values.length() == 3, "one workspace let go of")
+  kept.forget_where(fn(_t : Topic) -> Bool { true })
+  rrt_must(kept.order.length() == 0 && kept.values.length() == 0, "none once all let go of")
+}

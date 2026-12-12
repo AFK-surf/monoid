@@ -467,7 +467,7 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     match p {
       ParkedRetry(key, body) => match retry_failed(w, s, e, db, owner, key, body) { Err((_, why)) => io_eprintln(w, "retry " + key + ": " + why); _ => () }
       ParkedCompact(key, true) => { let _ = try_compact_to_cap(w, s, e, db, owner, key) }
-      ParkedCompact(key, false) => match compact_chat(w, s, e, db, owner, key) { Err(why) => io_eprintln(w, "compact " + key + ": " + why); _ => () }
+      ParkedCompact(key, false) => match compact_chat(w, s, e, db, owner, key) { Err(why) => io_eprintln(w, "compact " + key + ": " + why.text()); _ => () }
       // (the auto-resume's own entry, as at the start: its checks, what waits for the session now, its failure left
       // to be resumed by hand)
       ParkedResume(key, ResumeAfterRestart(turn, tid)) => launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid)

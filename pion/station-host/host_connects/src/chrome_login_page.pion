@@ -7,11 +7,12 @@ pub struct LoginPageLife {
   home_at_end : Mutex[Option[String]]
   shown : Mutex[String]
   last_url : Mutex[String]
+  asked : Mutex[String]
   url_wake : AtomicInt
 }
 
 pub fn LoginPageLife::new() -> LoginPageLife {
-  LoginPageLife::{stop:host_runtime::CancelToken::new(),home_at_end:Mutex::new(None),shown:Mutex::new(""),last_url:Mutex::new(""),url_wake:AtomicInt::new(0)}
+  LoginPageLife::{stop:host_runtime::CancelToken::new(),home_at_end:Mutex::new(None),shown:Mutex::new(""),last_url:Mutex::new(""),asked:Mutex::new(""),url_wake:AtomicInt::new(0)}
 }
 
 pub fn LoginPageLife::arm_url_wake(self : LoginPageLife, event : Int) -> Unit {
@@ -23,6 +24,26 @@ pub fn LoginPageLife::take_url(self : LoginPageLife) -> Option[String] {
   if u != "" { self.last_url.set("") }
   self.last_url.unlock()
   if u == "" { None } else { Some(u) }
+}
+
+/// The last page of this machine the tab asked for ("" where none), answered or not.
+pub fn LoginPageLife::asked_url(self : LoginPageLife) -> String {
+  let u = self.asked.lock()
+  self.asked.unlock()
+  u
+}
+
+fn LoginPageLife::note_asked(self : LoginPageLife, url : String) -> Unit {
+  let _ = self.asked.lock()
+  self.asked.set(url)
+  self.asked.unlock()
+}
+
+/// Where the page last went, left for `take_url` ("" where it went nowhere, or that was taken).
+pub fn LoginPageLife::current_url(self : LoginPageLife) -> String {
+  let u = self.last_url.lock()
+  self.last_url.unlock()
+  u
 }
 
 fn LoginPageLife::notify_url(self : LoginPageLife, url : String) -> Unit {

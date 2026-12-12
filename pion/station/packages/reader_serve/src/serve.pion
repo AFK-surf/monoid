@@ -1400,15 +1400,16 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
   }
 }
 
-/// What a read says to Node to log as the readers' slow reads are (served.ts), once it took `READ_SLOW_US` or more
-/// (none before): its op, its run (`ms`, `cpuMs`), `waitedMs` from the host having the whole request (`ready_at`, -1:
-/// not known) to the read starting (`begun`: this program answers one request at a time, so a request behind another
-/// waits in the host's queue), and its connection's statements of the most steps (`sql`, `Db::turn_line`).
+/// What a read says to Node to log as the readers' slow reads are (served.ts), once its total latency
+/// (queue wait plus execution) took `READ_SLOW_US` or more (none before): its op, its run (`ms`, `cpuMs`),
+/// `waitedMs` from the host having the whole request (`ready_at`, -1: not known) to the read starting (`begun`:
+/// this program answers one request at a time, so a request behind another waits in the host's queue), and its
+/// connection's statements of the most steps (`sql`, `Db::turn_line`).
 fn slow_read(op : String, took_us : Int64, cpu_ms : Int64, ready_at : Int64, begun : Int64, sql : String) -> Option[base_codec::Json] {
-  if took_us < reader_data::READ_SLOW_US {
+  let waited = if ready_at >= 0L && begun > ready_at { begun - ready_at } else { 0L }
+  if took_us + waited * 1000L < reader_data::READ_SLOW_US {
     return None
   }
-  let waited = if ready_at >= 0L && begun > ready_at { begun - ready_at } else { 0L }
   Some(
     base_codec::json_obj([
       ("op", base_codec::json_str(op)),
@@ -1932,7 +1933,8 @@ fn ServeRunner::read_path(
   let (us0, cpu0) = (clock_monotonic_us(), sql_db::thread_cpu_ns())
   let read = self.reader.read_text(op, ask, signals)
   let took = clock_monotonic_us() - us0
-  if took >= reader_data::READ_SLOW_US {
+  let waited = if self.ready_at >= 0L && begun > self.ready_at { begun - self.ready_at } else { 0L }
+  if took + waited * 1000L >= reader_data::READ_SLOW_US {
     let sql = match self.reader.reading { Some(db) => db.turn_line(took); None => "" }
     match slow_read(op, took, (sql_db::thread_cpu_ns() - cpu0) / 1000000L, self.ready_at, begun, sql) {
       Some(slow) => self.say(base_codec::json_obj([("slow", slow)]))
@@ -2640,7 +2642,14 @@ fn ServeRunner::prepare_say(
     Some(v) => jscase::trim(js_json::stringify(v))
   }
   let given_quotes = jval_get(js, "quotes")
-  let quotes = quotes_for_say(given_quotes, words, lang)
+  let quotes = match quotes_for_say(given_quotes, words, lang) {
+    Ok(qs) => qs
+    Err(_) => {
+      let msg = word("tooManyQuotes")
+      let fallback = if lang == "en" { "Too many quotes (at most 20)" } else { "引用数量过多（最多 20 条）" }
+      return Ok(SayPrep::Immediate(400, worded_json(if msg != "" { msg } else { fallback }, "station.admin.tooManyQuotes")))
+    }
+  }
   if said == "" && quotes.length() == 0 {
     return Ok(SayPrep::Immediate(400, worded_json(word("emptyMessage"), "station.admin.emptyMessage")))
   }

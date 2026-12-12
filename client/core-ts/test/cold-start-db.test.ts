@@ -5987,11 +5987,80 @@ test("an AccountDb's open times each of its steps (core.start's stillfail.ensure
   const runner = new Runner(new FakeHost().time.clock);
   let at = 0;
   const db = new AccountDb("s1", "account-s1", sql, runner, chatDerive, () => (at += 1));
-  const steps = ["migrate", "readSchemaSnapshot", "ensureLetters", "ensureLogNumbersOnOpen", "openMoved", "openSharedSidecar", "openSaid", "openParts", "openDetail", "kept.open", "ensureChatColumns", "slack.open", "openEvicted", "openLogBytes", "openMediaTables"];
+  const steps = ["migrate", "readSchemaSnapshot", "ensureLetters", "ensureLogNumbersOnOpen", "ensureThreadUnreadOnOpen", "openMoved", "openSharedSidecar", "openSaid", "openParts", "openDetail", "kept.open", "ensureChatFind", "ensureChatColumns", "slack.open", "openEvicted", "openLogBytes", "openMediaTables"];
   assert.deepEqual(Object.keys(db.openSteps).sort(), [...steps].sort());
   for (const step of steps) assert.equal(db.openSteps[step], 1, step);
   // (none timed where no clock is given)
   assert.deepEqual(new AccountDb("s1", "account-s1", sql, runner, chatDerive).openSteps, {});
   db.close();
   runner.shutdown();
+});
+
+test("read-only AccountDb falls back to FIRST when thread_unread exists but chat_recent is missing", () => {
+  const raw = new DatabaseSync(":memory:");
+  const counted = new CountingSql(new NodeSql(raw, true));
+  const runner = new Runner(new FakeHost().time.clock);
+  try {
+    const seed = new AccountDb("s1", "account-s1", counted, runner, chatDerive);
+    counted.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES ('w/a', 1, 1, 3, 0, 1, 10, 10, '{}')");
+    counted.run("INSERT INTO chat (station, id, archived, ord, thread, pinned_at, json) VALUES ('w/a', 'c1', 0, 0, 1, 5, '{\"id\":\"c1\",\"thread\":1}')");
+    seed.close();
+
+    const recentSql = String(counted.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'")[0]![0]);
+    counted.exec("DROP INDEX chat_recent");
+    counted.exec("PRAGMA user_version = 9999");
+
+    const roMissing = new AccountDb("s1", "account-s1", counted, runner, chatDerive);
+    assert.equal(roMissing.readOnly, true);
+    counted.reset();
+    assert.deepEqual(roMissing.threadsBehind("w/a", 20), [1]);
+    assert.ok(counted.reads.length > 0 && counted.reads.every((q) => !q.includes("sqlite_autoindex_thread_1")), "read-only open without chat_recent must read FIRST");
+    roMissing.close();
+
+    counted.exec(recentSql);
+    const roBoth = new AccountDb("s1", "account-s1", counted, runner, chatDerive);
+    assert.equal(roBoth.readOnly, true);
+    counted.reset();
+    assert.deepEqual(roBoth.threadsBehind("w/a", 20), [1]);
+    assert.ok(counted.reads.some((q) => q.includes("sqlite_autoindex_thread_1")), "read-only open with both indexes reads FIRST_FOUND");
+    roBoth.close();
+  } finally {
+    runner.shutdown();
+    raw.close();
+  }
+});
+
+test("non-empty thread defers thread_unread to index:thread_unread and switches from FIRST to FIRST_FOUND", () => {
+  const raw = new DatabaseSync(":memory:");
+  const counted = new CountingSql(new NodeSql(raw, true));
+  const runner = new Runner(new FakeHost().time.clock);
+  try {
+    const seed = new AccountDb("s1", "account-s1", counted, runner, chatDerive);
+    counted.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES ('w/a', 1, 1, 3, 0, 1, 10, 10, '{}')");
+    counted.run("INSERT INTO chat (station, id, archived, ord, thread, pinned_at, json) VALUES ('w/a', 'c1', 0, 0, 1, 5, '{\"id\":\"c1\",\"thread\":1}')");
+    seed.close();
+
+    counted.exec("DROP INDEX thread_unread");
+    const db = new AccountDb("s1", "account-s1", counted, runner, chatDerive);
+    assert.equal(db.readOnly, false);
+    assert.equal(counted.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_unread'").length, 0, "non-empty thread defers thread_unread on open");
+
+    counted.reset();
+    assert.deepEqual(db.threadsBehind("w/a", 20), [1]);
+    assert.ok(counted.reads.length > 0 && counted.reads.every((q) => !q.includes("sqlite_autoindex_thread_1")), "reads FIRST before index:thread_unread");
+
+    const task = db.maintTasks().find((t) => t.name === "index:thread_unread");
+    assert.ok(task !== undefined, "index:thread_unread queued in maintTasks");
+    const stepped = task.step(db.maintCtx(1, null));
+    assert.deepEqual(stepped, { more: false });
+    assert.equal(counted.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_unread'").length, 1, "thread_unread created by maint task");
+
+    counted.reset();
+    assert.deepEqual(db.threadsBehind("w/a", 20), [1]);
+    assert.ok(counted.reads.some((q) => q.includes("sqlite_autoindex_thread_1")), "switches to FIRST_FOUND after index:thread_unread");
+    db.close();
+  } finally {
+    runner.shutdown();
+    raw.close();
+  }
 });

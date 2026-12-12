@@ -549,7 +549,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   }
 
   if op == "l5real.movedSay" {
-    return Some(match sync::statements_planned_json(args) {
+    return Some(match sync::statements_planned_json(args, sync::native_person_crypto()) {
       Ok(j) => ok_resp(j)
       Err(why) => err_resp("not said: " + why)
     })
@@ -829,9 +829,23 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   if op == "l5real.history" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
-    let db = match sql::Sql::open(sh, "real") {
-      sql::SqlResult::Ok(d) => d
-      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    let use_open = match base_codec::json_get(args, "open") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+    let db = if use_open {
+      match store::open_account_db(sh, "real") {
+        sql::SqlResult::Ok(h) => h.db
+        sql::SqlResult::Err(e) => return Some(err_resp("open_account_db failed: " + e.to_string()))
+      }
+    } else {
+      let d = match sql::Sql::open(sh, "real") {
+        sql::SqlResult::Ok(d) => d
+        sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+      }
+      // (`thread_unread` and `chat_recent` both seen made as a read-only open sees them, `schema.pion`: without `chat_recent`, `FIRST_FOUND` fails)
+      match d.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN ('thread_unread', 'chat_recent')") {
+        sql::SqlResult::Ok(rows) => if rows.length() == 2 { store::thread_unread_seen(d) }
+        sql::SqlResult::Err(_) => ()
+      }
+      d
     }
     let what = j_s(args, "what")
     let st = j_s(args, "station")
@@ -846,8 +860,90 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     if what == "threadIds" {
       return Some(ok_resp(ints(store::history_thread_ids(db, st, j_i(args, "first"), older))))
     }
+    if what == "entriesBatch" {
+      let ids : Array[Int] = []
+      match base_codec::json_get(args, "ids") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              base_codec::Json::Num(v, _) => ids.push(v.to_int())
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      match store::history_entries_batch(db, st, ids) {
+        sql::SqlResult::Ok(sums) => {
+          let rows : Array[base_codec::Json] = []
+          for s in sums {
+            rows.push(base_codec::json_obj([
+              ("id", base_codec::json_int(s.id)),
+              ("last", base_codec::json_int(s.last)),
+              ("count", base_codec::json_int(s.cnt)),
+              ("min", base_codec::json_int(s.min_n)),
+              ("max", base_codec::json_int(s.max_n)),
+            ]))
+          }
+          return Some(ok_resp(base_codec::json_arr(rows)))
+        }
+        sql::SqlResult::Err(e) => return Some(err_resp("history_entries_batch failed: " + e.to_string()))
+      }
+    }
+    // (every thread and session paged by its key, a long thread's numbers a window at a time: `history_reads.pion`)
+    if what == "threadPage" {
+      let before = match base_codec::json_get(args, "before") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int()); _ => None }
+      match store::history_thread_page(db, st, before, j_i(args, "most")) {
+        sql::SqlResult::Ok(rows) => {
+          let out : Array[base_codec::Json] = []
+          for r in rows {
+            out.push(base_codec::json_arr([base_codec::json_int(r.0), base_codec::json_int(r.1)]))
+          }
+          return Some(ok_resp(base_codec::json_arr(out)))
+        }
+        sql::SqlResult::Err(e) => return Some(err_resp("history_thread_page failed: " + e.to_string()))
+      }
+    }
+    if what == "sessionPage" {
+      let after = match base_codec::json_get(args, "after") { Some(base_codec::Json::Str(k)) => Some(k); _ => None }
+      match store::history_session_page(db, st, after, j_i(args, "most")) {
+        sql::SqlResult::Ok(rows) => {
+          let out : Array[base_codec::Json] = []
+          for r in rows {
+            out.push(base_codec::json_arr([base_codec::json_str(r.0), base_codec::json_int(r.1)]))
+          }
+          return Some(ok_resp(base_codec::json_arr(out)))
+        }
+        sql::SqlResult::Err(e) => return Some(err_resp("history_session_page failed: " + e.to_string()))
+      }
+    }
+    if what == "numbersBelow" {
+      match store::history_entry_numbers_window_desc(db, st, j_i(args, "thread"), j_i(args, "top"), j_i(args, "most")) {
+        sql::SqlResult::Ok(ns) => return Some(ok_resp(ints(ns)))
+        sql::SqlResult::Err(e) => return Some(err_resp("history_entry_numbers_window_desc failed: " + e.to_string()))
+      }
+    }
     if what == "threadsBehind" {
       return Some(ok_resp(ints(store::history_threads_behind(db, st, j_i(args, "first")))))
+    }
+    if what == "threadsBehindDeferred" {
+      let first = j_i(args, "first")
+      let before_seen = db.verified_tables.contains(store::THREAD_UNREAD_SEEN)
+      let before_behind = store::history_threads_behind(db, st, first)
+      let stepped = match store::maint_log_index(db, None, store::THREAD_UNREAD_NAME) {
+        store::MaintStepped::More(false) => "done"
+        store::MaintStepped::More(true) => "more"
+        _ => "other"
+      }
+      let after_seen = db.verified_tables.contains(store::THREAD_UNREAD_SEEN)
+      let after_behind = store::history_threads_behind(db, st, first)
+      return Some(ok_resp(base_codec::json_obj([
+        ("beforeSeen", base_codec::json_bool(before_seen)),
+        ("beforeBehind", ints(before_behind)),
+        ("stepped", base_codec::json_str(stepped)),
+        ("afterSeen", base_codec::json_bool(after_seen)),
+        ("afterBehind", ints(after_behind)),
+      ])))
     }
     if what == "threadLast" {
       return Some(ok_resp(base_codec::json_int(store::history_thread_last(db, st, j_i(args, "thread")))))

@@ -434,6 +434,117 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
   md_of_kept(md_store, text, thread, now_ms).0
 }
 
+fn md_has_chat_to(to : Option[base_codec::Json]) -> Bool {
+  match to {
+    Some(j) =>
+    match base_codec::json_get(j, "chat") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn md_project_node(node : base_codec::Json, origin : String) -> (base_codec::Json, Bool) {
+  let elems = match node {
+    base_codec::Json::Arr(xs) => xs
+    _ => return (node, false)
+  }
+  if elems.length() == 0 {
+    return (node, false)
+  }
+  let kind = match elems[0] {
+    base_codec::Json::Str(k) => k
+    _ => return (node, false)
+  }
+  if kind == "a" {
+    let attrs_idx = if elems.length() >= 3 {
+      2
+    } else if elems.length() == 2 {
+      match elems[1] {
+        base_codec::Json::Obj(_) => 1
+        _ => return (node, false)
+      }
+    } else {
+      return (node, false)
+    }
+    let fs = match elems[attrs_idx] {
+      base_codec::Json::Obj(fs) => fs
+      _ => return (node, false)
+    }
+    let attrs = base_codec::json_obj(fs)
+    let href = match base_codec::json_get(attrs, "href") {
+      Some(base_codec::Json::Str(h)) => h
+      _ => return (node, false)
+    }
+    let next_to = link_to(href, origin~)
+    if md_has_chat_to(base_codec::json_get(attrs, "to")) == md_has_chat_to(next_to) {
+      return (node, false)
+    }
+    let next_fs : Array[(String, base_codec::Json)] = []
+    for kv in fs {
+      if kv.0 != "to" {
+        next_fs.push(kv)
+      }
+    }
+    match next_to {
+      Some(t) => next_fs.push(("to", t))
+      None => ()
+    }
+    let next_elems : Array[base_codec::Json] = []
+    for i in 0..<elems.length() {
+      next_elems.push(if i == attrs_idx { base_codec::json_obj(next_fs) } else { elems[i] })
+    }
+    return (base_codec::json_arr(next_elems), true)
+  }
+  if elems.length() >= 2 {
+    match elems[1] {
+      base_codec::Json::Arr(kids) => {
+        let mut changed = false
+        let next_kids : Array[base_codec::Json] = []
+        for k in kids {
+          let (p, c) = md_project_node(k, origin)
+          if c {
+            changed = true
+          }
+          next_kids.push(p)
+        }
+        if changed {
+          let next_elems : Array[base_codec::Json] = []
+          for i in 0..<elems.length() {
+            next_elems.push(if i == 1 { base_codec::json_arr(next_kids) } else { elems[i] })
+          }
+          return (base_codec::json_arr(next_elems), true)
+        }
+      }
+      _ => ()
+    }
+  }
+  (node, false)
+}
+
+/// Project a pure-text `Md` tree for `origin`, returning the cached tree unchanged on cloud/empty origins and
+/// shallow-copying only changed `"a"` nodes and their ancestors on custom origins.
+pub fn md_for_origin(tree : base_codec::Json, origin : String) -> base_codec::Json {
+  if origin == "" || is_cloud_origin_url(origin) {
+    return tree
+  }
+  let top = match tree {
+    base_codec::Json::Arr(xs) => xs
+    _ => return tree
+  }
+  let mut changed = false
+  let out : Array[base_codec::Json] = []
+  for n in top {
+    let (p, c) = md_project_node(n, origin)
+    if c {
+      changed = true
+    }
+    out.push(p)
+  }
+  if changed { base_codec::json_arr(out) } else { tree }
+}
+
 /// `md_of`, and whether the tree is of an older reading, taken till its own is read anew in the background
 /// (`markdown.ts` `isProvisionalMarkdown`).
 fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Bool) {
@@ -1039,12 +1150,12 @@ pub fn project_chat(
         None => {
           let (j, provisional) = md_of_kept(md_store, text, thread, now_ms)
           md_provisional = provisional
-          j
+          md_for_origin(j, notice_ctx.origin)
         }
       }))
     } else if author_kind == "person" {
       // (a person's words drawn as they wrote them: `views.ts` `drawn`, `refLinks.ts` `personWords`)
-      mf.push(("words", drawn_words(words_units(text), false)))
+      mf.push(("words", drawn_words(words_units(text), false, origin=notice_ctx.origin)))
     }
     // (a project its agent proposes to make, as its station keeps it with how it went: `entries.ts` `messageOf`)
     match base_codec::json_get(raw, "proposal") {
@@ -1184,7 +1295,7 @@ pub fn project_chat(
   }
   let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, false), now_ms, utc_offset_min, lang, memo=message_memo)
   chat_agents_answered(chat_agents_out, chat_agents_raw, under, outbox_out)
-  let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms)
+  let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms, origin=notice_ctx.origin)
   // (its people as its thread names them, `views.ts` `#chat`: each named as the viewer knows them as it goes out)
   let chat_people_out = match thread_rec {
     Some(tr) => j_arr(parse_json_or_null(tr.json), "people")

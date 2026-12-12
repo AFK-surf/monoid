@@ -8,6 +8,8 @@ import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "locate"
+import "nodepath"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -443,6 +445,7 @@ pub struct DeleteSessionCleanup {
   pub ws : String
   pub cwd : String
   pub other_job_cwds_json : String
+  pub removed_attachments_json : String
 }
 
 /// Runs transcript/room discovery, fresh DB ownership re-check, and recursive filesystem
@@ -483,6 +486,42 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
       for f in collect_codex_exclusive_files(real_data, sid) {
         remove_if_inside_data(None, f, real_data, false)
       }
+    } else if srt == "agy" && station_drivers::agy_is_id(sid) {
+      // (its station transcript, and what its CLI keeps of it in every home under the data directory, under the
+      // station's lock of its conversations: lifecycle.ts `deleteSession`, agy-kept.ts; that lock held now, the CLI's
+      // is left for `relieve_orphan_transcripts_now`, no session naming it any more)
+      let base = real_data + "/transcripts/agy/" + sid
+      remove_if_inside_data(None, base + ".jsonl", real_data, false)
+      remove_if_inside_data(None, base + ".jsonl.zst", real_data, false)
+      let _ = host_upkeep::agy_locked(self.data, fn() -> Int {
+        let mut gone = 0
+        for home in host_upkeep::agy_homes(real_data) {
+          match station_drivers::agy_kept(home, sid, "/") {
+            Some(k) => gone = gone + host_upkeep::agy_let_go(k, real_data, false)
+            None => ()
+          }
+        }
+        gone
+      })
+    } else if srt == "acp" {
+      match locate::parse_acp_session_id(sid) {
+        Some(id) => {
+          let cfg = failover_disk_json(None,real_data + "/config.json").unwrap_or(base_codec::json_null())
+          let mut home = real_data + "/homes/" + id.profile
+          for p in values(prop(cfg,"profiles")) {
+            if field(p,"id") == id.profile { home = home_of_profile(real_data,p); break }
+          }
+          for dir in [generic_acp_dir(home),real_data + "/transcripts/acp"] {
+            match station_sys::realpath(dir) {
+              Some(parent) if del_within(parent,real_data) && parent != real_data => {
+                for ext in [".jsonl",".jsonl.zst",".instructions"] { let _ = station_sys::unlink_under_nofollow(parent,id.local + ext) }
+              }
+              _ => ()
+            }
+          }
+        }
+        None => ()
+      }
     } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx") && kept_sid_valid(sid) {
       // (a transcript the station keeps, in the runtime's one shared place: lifecycle.ts `deleteSession`; fx's note of
       // the instructions its session was given beside it)
@@ -507,7 +546,17 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
       }
     }
   }
-  if let Some(db) = db_opt { db.close() }
+  if let Some(db) = db_opt {
+    // Clean external session managed uploads dir, 4-gate legacy `<repo>/uploads/` files, and derivative caches.
+    let removed_atts = decode_string_list(self.removed_attachments_json)
+    if is_external_workspace(self.data, self.ws) {
+      let managed_dir = session_uploads_dir(self.data, self.key, self.ws)
+      remove_if_inside_data(None, managed_dir, real_data, true)
+      clean_legacy_external_uploads(db, self.data, self.key, self.ws, removed_atts)
+    }
+    clean_attachment_derivative_caches(real_data, removed_atts)
+    db.close()
+  }
   if !room_ok { return Ok("shared_kept") }
   if self.ws != "" {
     let real_ws = station_sys::realpath(self.ws).unwrap_or(self.ws)
@@ -802,11 +851,17 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
     exclusive_sources.push(srt + "\n" + sid)
   }
 
+  let removed_attachments = collect_exclusive_thread_attachments(db, key)
+  let anchor = sql_db::conversation_of(db, key).unwrap_or(key)
+  host_upkeep::cloud_deleting_begin(anchor)
   let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
-  match st.delete_session(key) {
+  let del_res = st.delete_session(key)
+  host_upkeep::cloud_deleting_end(anchor)
+  match del_res {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
+  host_upkeep::cloud_archive_kick_now(now)
 
   let limit_file = owner.data + "/workspace-limits/" + crypto::sha256_hex(key.to_bytes()) + ".json"
   Ok(DeleteSessionCleanup::{
@@ -819,5 +874,178 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
     ws: ws,
     cwd: cwd,
     other_job_cwds_json: encode_string_list(other_job_cwds),
+    removed_attachments_json: encode_string_list(removed_attachments),
   })
+}
+
+fn collect_exclusive_thread_attachments(db : sql_db::Db, key : String) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_raw = fn(raw : String) -> Unit {
+    if raw == "" || raw == "[]" { return }
+    match base_codec::json_parse(raw) {
+      Ok(base_codec::Json::Arr(items)) => {
+        for item in items {
+          match base_codec::json_get(item, "path") {
+            Some(base_codec::Json::Str(p)) if p != "" && !seen.contains(p) => {
+              seen.set(p, true)
+              out.push(p)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let trows = match db.all("SELECT thread FROM thread_sessions WHERE session = ?1", [base_codec::json_str(key)]) {
+    Ok(rs) => rs
+    Err(_) => return out
+  }
+  for tr in trows {
+    let tid = match tr.get("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => continue }
+    let tid_j = sql_db::int64_to_json(tid)
+    match db.first("SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session <> ?2 LIMIT 1", [tid_j, base_codec::json_str(key)]) {
+      Ok(Some(_)) => continue
+      _ => ()
+    }
+    for table in ["entries", "letters"] {
+      let mut after = -9007199254740991L
+      while true {
+        let rows = match db.all("SELECT n, attachments FROM " + table + " WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 500", [tid_j, sql_db::int64_to_json(after)]) {
+          Ok(rs) => rs
+          Err(_) => break
+        }
+        if rows.length() == 0 { break }
+        for r in rows {
+          let att = text_column(r, "attachments")
+          if att != "" && att != "[]" { add_raw(att) }
+          match r.get("n") { Some(base_codec::Json::Num(nv, _)) => after = nv.to_int64(); _ => () }
+        }
+        if rows.length() < 500 { break }
+      }
+    }
+  }
+  out
+}
+
+fn workspace_attachment_referenced(db : sql_db::Db, data : String, real_ws : String, real_file : String, except_key : String) -> Bool {
+  let sess_prefix = data + "/sessions/%"
+  let real_d = real_dir(data)
+  let real_sess_prefix = if real_d != "" { real_d + "/sessions/%" } else { sess_prefix }
+  let candidates = match db.all(
+    "SELECT key, workspace, cloud_evicted_at FROM sessions WHERE key <> ?1 AND workspace <> '' AND workspace NOT LIKE ?2 AND workspace NOT LIKE ?3 LIMIT 1025",
+    [base_codec::json_str(except_key), base_codec::json_str(sess_prefix), base_codec::json_str(real_sess_prefix)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return true
+  }
+  if candidates.length() > 1024 { return true }
+  if candidates.length() == 0 { return false }
+  let keys : Array[base_codec::Json] = []
+  for r in candidates {
+    let cand_ws = text_column(r, "workspace")
+    let cand_real = match station_sys::realpath(cand_ws) { Some(p) => p; None => continue }
+    if cand_real != real_ws { continue }
+    // Fail closed if any surviving sibling session sharing this workspace (including via symlink) is cloud-evicted.
+    match r.get("cloud_evicted_at") {
+      Some(base_codec::Json::Null) | None => ()
+      _ => return true
+    }
+    keys.push(base_codec::json_str(text_column(r, "key")))
+    if keys.length() > 64 { return true }
+  }
+  if keys.length() == 0 { return false }
+  let keys_j = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))
+  let threads = match db.all("SELECT DISTINCT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session IN (SELECT value FROM json_each(?1)) LIMIT 513", [keys_j]) {
+    Ok(rs) => rs
+    Err(_) => return true
+  }
+  if threads.length() > 512 { return true }
+  let check_raw = fn(raw : String) -> Bool {
+    if raw == "" || raw == "[]" { return false }
+    match base_codec::json_parse(raw) {
+      Ok(base_codec::Json::Arr(items)) => {
+        for item in items {
+          match base_codec::json_get(item, "path") {
+            Some(base_codec::Json::Str(p)) if station_sys::realpath(p).unwrap_or(nodepath::join("/", [p])) == real_file => return true
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+  }
+  for tr in threads {
+    let tid_j = sql_db::row_val(tr, "thread")
+    for table in ["entries", "letters"] {
+      let mut after = -9007199254740991L
+      while true {
+        let rows = match db.all("SELECT n, attachments FROM " + table + " WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 500", [tid_j, sql_db::int64_to_json(after)]) {
+          Ok(rs) => rs
+          Err(_) => return true
+        }
+        if rows.length() == 0 { break }
+        for r in rows {
+          if check_raw(text_column(r, "attachments")) { return true }
+          match r.get("n") { Some(base_codec::Json::Num(nv, _)) => after = nv.to_int64(); _ => () }
+        }
+        if rows.length() < 500 { break }
+      }
+    }
+  }
+  false
+}
+
+fn clean_legacy_external_uploads(db : sql_db::Db, data : String, key : String, workspace : String, attachment_paths : Array[String]) -> Unit {
+  if attachment_paths.length() == 0 { return }
+  let raw_uploads = workspace + "/uploads"
+  match station_sys::lstat_raw(raw_uploads) {
+    Some(st) if st.starts_with("dir|") => ()
+    _ => return
+  }
+  let real_uploads = match station_sys::realpath(raw_uploads) { Some(r) => r; None => return }
+  let real_ws = match station_sys::realpath(workspace) { Some(r) => r; None => return }
+  let real_d = real_dir(data)
+  if real_d != "" && del_within(real_ws, real_d) { return }
+  for raw_path in attachment_paths {
+    match station_sys::lstat_raw(raw_path) {
+      Some(st) if st.starts_with("file|") => ()
+      _ => continue
+    }
+    let real_file = match station_sys::realpath(raw_path) { Some(r) => r; None => continue }
+    if !del_within(real_file, real_uploads) || real_file == real_uploads { continue }
+    let parts = real_file.split("/")
+    let base = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
+    if !is_station_upload_name(base) { continue }
+    if workspace_attachment_referenced(db, data, real_ws, real_file, key) { continue }
+    if host_upkeep::is_git_tracked_or_unsafe(real_ws, real_file) { continue }
+    let _ = station_sys::unlink(real_file)
+  }
+}
+
+fn clean_attachment_derivative_caches(real_data : String, attachment_paths : Array[String]) -> Unit {
+  if attachment_paths.length() == 0 { return }
+  let thumbs_root = station_sys::realpath(real_data + "/thumbs")
+  let served_root = station_sys::realpath(real_data + "/remote/served")
+  let thumb_exts = [".jpg", ".png", ".webp", ".p.jpg", ".p.png", ".p.webp", ".b.jpg", ".b.png", ".b.webp"]
+  for p in attachment_paths {
+    match thumbs_root {
+      Some(tr) if del_within(tr, real_data) => {
+        let id = crypto::sha256_hex(p.to_bytes()).slice(0, 32)
+        for ext in thumb_exts {
+          let _ = station_sys::unlink(tr + "/" + id + ext)
+        }
+      }
+      _ => ()
+    }
+    match served_root {
+      Some(sr) if del_within(sr, real_data) => {
+        let h = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(p)])).to_bytes())
+        let _ = station_sys::unlink(sr + "/" + h)
+      }
+      _ => ()
+    }
+  }
 }

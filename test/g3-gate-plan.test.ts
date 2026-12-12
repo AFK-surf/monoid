@@ -9,7 +9,7 @@ import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
 // The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts) as a merge
 // check: scripts/check.sh's part station runs it (pipeline.yml's check-base, in gate.needs) for a change to what it
-// runs, with the binaries it runs planned by scripts/plan.sh. And pionc's CAS kept per job (.github/actions/pion-cas).
+// runs, with the binaries it runs planned by scripts/plan.sh. Each pionc CAS slot has one writer (.github/actions/pion-cas).
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const check = readFileSync(join(root, "scripts/check.sh"), "utf8");
@@ -127,27 +127,33 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.match(check, /if part station && \[ -n "\$g3_host" \] && touches_but "\$g3_paths" "\$g3_paths_but"; then/);
 });
 
-test("every job that restores pionc's CAS saves its own slot after, bounded, and no two jobs share one", () => {
+test("each writable pionc CAS slot has one bounded save step after its restore", () => {
   for (const file of ["pipeline.yml", "pion-station-main.yml"]) {
     const yml = readFileSync(join(root, ".github/workflows", file), "utf8");
     // (a step: from its "      - " to the next one's; the CAS's are those using the action)
     const steps = yml.split(/\n(?= {6}- )/).filter((s) => /^ {8}uses: \.\/\.github\/actions\/pion-cas$|^ {6}- uses: \.\/\.github\/actions\/pion-cas$/m.test(s));
-    const restores = new Map<string, number>(), saves = new Map<string, number>();
+    const restores = new Map<string, number>(), saves = new Map<string, number>(), readonlyRestores = new Set<string>();
     for (const s of steps) {
-      const m = /with: \{ (mode: save, )?slot: (?:"([^"]+)"|([^,} ]+))/.exec(s);
+      const m = /with: \{ (mode: (save|restore), )?slot: (?:"([^"]+)"|([^,} ]+))/.exec(s);
       assert.ok(m, `${file}: a pion-cas step says its slot\n${s}`);
-      const into = m[1] ? saves : restores, slot = m[2] ?? m[3]!;
-      into.set(slot, (into.get(slot) ?? 0) + 1);
-      if (m[1]) {
+      const mode = m[2], slot = m[3] ?? m[4]!;
+      if (mode === "save") {
+        saves.set(slot, (saves.get(slot) ?? 0) + 1);
         assert.match(s, /timeout-minutes: 1\n/, `${file}: a save is bounded\n${s}`);
         assert.match(s, /if: always\(\) && !cancelled\(\)/, `${file}: a save runs after a failed build too\n${s}`);
         assert.match(s, /key: "\$\{\{ steps\.pion-cas\.outputs\.key \}\}", hit: "\$\{\{ steps\.pion-cas\.outputs\.hit \}\}"/, `${file}: a save takes restore's key\n${s}`);
+      } else if (mode === "restore") {
+        // Explicit `mode: restore` without `id: pion-cas` is a read-only borrower of another job's slot (no extra slot, no save).
+        assert.doesNotMatch(s, /id: pion-cas\n/, `${file}: a read-only restore omits id: pion-cas\n${s}`);
+        readonlyRestores.add(slot);
       } else {
+        restores.set(slot, (restores.get(slot) ?? 0) + 1);
         assert.match(s, /id: pion-cas\n/, `${file}: a restore is the step its save reads\n${s}`);
       }
     }
     assert.ok(restores.size > 0, `${file} keeps pionc's CAS`);
     assert.deepEqual([...saves.keys()].sort(), [...restores.keys()].sort(), `${file}: a save for every restore`);
+    for (const slot of readonlyRestores) assert.ok(saves.has(slot), `${file}: read-only restore borrows an existing saved slot (${slot})`);
     // (hosted build/reader steps are YAML anchors shared across natives-build-linux/natives-build and the 5 reader/harness
     // jobs: plan builds a target's Pion parts in one of those jobs a run, never two)
     for (const [slot, n] of [...restores, ...saves]) assert.equal(n, 1, `${file}: slot ${slot} once`);
@@ -155,6 +161,22 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
   // (main alone saves: a branch's entries pushed others out of a full cache and were evicted in minutes themselves)
   const action = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
   assert.match(action, /if \[ "\$GITHUB_REF" != refs\/heads\/main \]; then\n\s+echo "pion-cas: not saving on a branch/);
+});
+
+test("all station-host-e2e shards restore the same host CAS and only faults-0 on main saves it", () => {
+  const workflow = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const job = workflow.split("\n  station-host-e2e:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
+  assert.ok(job);
+  const shards = [...job.matchAll(/^          - shard: (\S+)$/gm)].map((m) => m[1]!);
+  assert.equal(shards.filter((shard) => shard.toLowerCase() === "faults-0").length, 1, "one writer in the matrix");
+  const steps = job.split(/\n(?= {6}- )/).filter((s) => s.includes("uses: ./.github/actions/pion-cas"));
+  assert.equal(steps.length, 2, "one restore and one save");
+  const [restore, save] = steps;
+  assert.ok(restore && save);
+  assert.doesNotMatch(restore, /^\s*(?:- )?if:/m, "every shard restores");
+  assert.match(restore, /^        with: \{ slot: station-host-e2e-faults-0, seed: station-host-engines \}$/m);
+  assert.match(save, /^        with: \{ mode: save, slot: station-host-e2e-faults-0, key: "\$\{\{ steps\.pion-cas\.outputs\.key \}\}", hit: "\$\{\{ steps\.pion-cas\.outputs\.hit \}\}" \}$/m);
+  assert.equal(save.split("\n")[0]?.trim(), "- if: always() && !cancelled() && github.ref == 'refs/heads/main' && matrix.shard == 'faults-0'");
 });
 
 test("pion-cas scopes station-host git checkouts & sources separately, verifies subdir manifests, and drops bare repos/", () => {
@@ -594,15 +616,14 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   assert.deepEqual(cratesOf(["station/native/rescue/src/main.rs"]), ["rescue"]);
   assert.deepEqual(cratesOf(["station/native/screen/src/lib.rs"]), ["screen"]);
   assert.deepEqual(cratesOf(["station/native/screen-linux/src/lib.rs"]), ["screen-linux"]);
-  assert.deepEqual(cratesOf(["client/pdf-wasm/src/lib.rs"]), ["pdf-wasm"]);
   assert.deepEqual(cratesOf(["client/shell/src/lib.rs"]), ["client"]);
   assert.deepEqual(cratesOf(["client/shell/src/mesh.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["client/shell/src/screen_dgram.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["libs/mesh-transport/src/lib.rs"]), ["mesh", "mesh-transport", "client"]);
   assert.deepEqual(cratesOf(["vendor/noq-udp/src/lib.rs"]), ["mesh", "client"]);
-  const allNine = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client", "pdf-wasm"];
-  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allNine);
-  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allNine);
+  const allEight = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client"];
+  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allEight);
+  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allEight);
 
   // pipeline.yml wires check_rust_matrix into check-rust and skips desktop-updater-win when plan cached & uploaded it.
   assert.match(pipeline, /check_rust_matrix: \$\{\{ steps\.plan\.outputs\.check_rust_matrix \}\}/);

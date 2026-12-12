@@ -32,6 +32,7 @@ if (args[0] !== 'acp') await signIn();
 // `agy models` on a sign-in that ran out: renewed in place, written back with its token and way of signing in alone (as
 // a renewal may leave the rest out).
 function renew() {
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null }) + '\n');
   const path = join(process.env.ANTIGRAVITY_GEMINI_DIR, 'antigravity-cli', 'antigravity-oauth-token');
   const had = JSON.parse(readFileSync(path, 'utf8'));
   writeFileSync(path, JSON.stringify({ token: { ...had.token, access_token: 'renewed', expiry: new Date(Date.now() + 3600_000).toISOString() }, auth_method: had.auth_method }));
@@ -39,7 +40,7 @@ function renew() {
   process.exit(0);
 }
 async function printUsage() {
-  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, key: process.env.GEMINI_API_KEY ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, key: process.env.GEMINI_API_KEY ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
   if (process.env.FAKE_AGY_SIGNED_OUT) {
     process.stdout.write('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\n\nWaiting for authentication (timeout 60s)...\n');
     await new Promise(() => {});

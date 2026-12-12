@@ -301,8 +301,10 @@ pub fn station_runtimes(overview : base_codec::Json) -> base_codec::Json {
   for r in 0..<PP_RUNTIMES.length() {
     let runtime = PP_RUNTIMES[r]
     let models : Array[String] = []
+    let mut matched = false
     for i in 0..<profiles.length() {
       if profile_runs(profiles[i], runtime) {
+        matched = true
         let ms = cj_arr(profiles[i], "models")
         for j in 0..<ms.length() {
           match ms[j] {
@@ -312,7 +314,7 @@ pub fn station_runtimes(overview : base_codec::Json) -> base_codec::Json {
         }
       }
     }
-    if models.length() > 0 {
+    if models.length() > 0 || (runtime == "acp" && matched) {
       out.push(base_codec::json_obj([("runtime", base_codec::json_str(runtime)), ("models", ch_str_arr(sorted_set(models)))]))
     }
   }

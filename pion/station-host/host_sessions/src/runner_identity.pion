@@ -43,7 +43,22 @@ fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
 }
 
 // The digest of who `spec`'s agent runs as, for what (`signature`: its session's settings, warm.pion `warm_signature`).
-fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String) -> String {
+fn generic_acp_digest(spec : station_drivers::DriverLaunchSpec, profile_id : String) -> String {
+  let vals : Map[String,String] = Map::new()
+  for pair in spec.env { vals.set(pair.0,pair.1) }
+  let names = vals.keys()
+  names.sort()
+  let env : Array[base_codec::Json] = []
+  for k in names { env.push(station_common::json_str_arr([k,vals[k]])) }
+  let bytes = base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(profile_id),base_codec::json_str(spec.program),station_common::json_str_arr(spec.args),
+    base_codec::json_arr(env),base_codec::json_str(spec.cwd),
+  ])).to_bytes()
+  crypto::sha256_hex(bytes)
+}
+
+fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> String {
+  if spec.runtime is Acp { return generic_acp_digest(spec,profile_id) }
   let said = StringBuilder::new()
   said.write_string(signature + "\n")
   said.write_string(station_drivers::runtime_kind_to_str(spec.runtime) + "\n" + spec.cwd + "\n")
@@ -59,8 +74,8 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String)
 
 // Who the agent of runner `id` (its runner process `runner`) runs as, kept beside it: whole or not at all, 0600, no link
 // followed.
-fn write_who(runners : String, id : String, runner : Int, spec : station_drivers::DriverLaunchSpec, signature : String) -> Result[Unit,String] {
-  let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec,signature)))])
+fn write_who(runners : String, id : String, runner : Int, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> Result[Unit,String] {
+  let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec,signature,profile_id=profile_id)))])
   match station_sys::write_atomic_under_nofollow(runners,id + ".who",base_codec::json_stringify(doc).to_bytes(),384) {
     Ok(_) => Ok(())
     Err(rc) => Err("who runner " + id + " runs as not kept (" + rc.to_string() + ")")
@@ -145,12 +160,13 @@ fn agy_runner_transport(doc : base_codec::Json, spec : station_drivers::DriverLa
 // host started it) on the settings it was started for, as a warm process here is kept only for them. One that cannot be
 // told is not taken up, nor a DeepSeek Harness one with no digest of its own, nor an Antigravity CLI runner whose
 // recorded `program`/`args` transport (proxied vs direct) is unknown or differs from `spec`.
-fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String) -> Bool {
+fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> Bool {
   let doc = json_under(runners, id + ".json")
   let runner = pid_of(doc, "runner")
   if runner == 0 { return false }
   let who = json_under(runners,id + ".who")
-  if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature) }
+  if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature,profile_id=profile_id) }
+  if spec.runtime is Acp { return false }
   // (DeepSeek Harness and GitHub Copilot are told their model and level in their open, which neither their environment
   // nor Node's snapshot says: one with no digest of this host's is not taken up, its session opened again on the settings
   // asked now; a turn under way on it is followed all the same, adopt_turn.pion)

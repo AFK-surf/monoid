@@ -21,6 +21,7 @@
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { AGY_CLI, agyKept } from "../agents/agy-kept.ts";
 import { claudeProject } from "../read/transcript.ts";
 import { HASH } from "./format.ts";
 import { wall } from "../ops/fibers.ts";
@@ -168,16 +169,16 @@ export function carriedPlace(dataDir: string, path: string): boolean {
 /// (2026-11-16). What a placing puts there it puts at the same profile's id; the profile it runs on there brings it
 /// into its own home as it takes the conversation up (agy.ts `agyBringIn`).
 export const CLI_KEPT = ["conversations", "brain", "annotations"] as const;
-const CLI_HOME = ["agy", ".gemini", "antigravity-cli"] as const;
 /// Whether the parts of a path under the data directory are in one of `CLI_KEPT` of a profile's home.
 export const cliKept = (parts: readonly string[]): boolean =>
-  parts.length >= 7 && parts[0] === "homes" && CLI_HOME.every((p, i) => parts[i + 2] === p) && (CLI_KEPT as readonly string[]).includes(parts[5]!);
-/// What of conversation `id` of the Antigravity CLI of profile `profile` would go along (`cliKept`), under `dataDir`:
-/// the files, and the directory that goes whole. Empty for an id or a profile that is not one path segment.
+  parts.length >= 7 && parts[0] === "homes" && AGY_CLI.every((p, i) => parts[i + 2] === p) && (CLI_KEPT as readonly string[]).includes(parts[5]!);
+/// What of conversation `id` of the Antigravity CLI of profile `profile` would go along (`cliKept`), under `dataDir`
+/// (agy-kept.ts `agyKept`): the files (its database, its `-wal`, its annotations: the `-shm` is made again), and the
+/// directory that goes whole. Empty for an id or a profile that is not one path segment.
 export function cliKeptOf(dataDir: string, profile: string, id: string): { files: string[]; dirs: string[] } {
-  if (!ONE_SEGMENT.test(profile) || !ONE_SEGMENT.test(id)) return { files: [], dirs: [] };
-  const cli = join(dataDir, "homes", profile, ...CLI_HOME);
-  return { files: [join(cli, "conversations", `${id}.db`), join(cli, "conversations", `${id}.db-wal`), join(cli, "annotations", `${id}.pbtxt`)], dirs: [join(cli, "brain", id)] };
+  const kept = ONE_SEGMENT.test(profile) ? agyKept(join(dataDir, "homes", profile), id) : null;
+  if (kept === null) return { files: [], dirs: [] };
+  return { files: [kept.db[0]!, kept.db[1]!, kept.annotations], dirs: [kept.brain] };
 }
 /// (a path segment of its own: no separator, never `.` or `..`)
 const ONE_SEGMENT = /^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*$/;

@@ -59,6 +59,20 @@ fn is_windows_device_name(name : String) -> Bool {
   c3 >= 49 && c3 <= 57 && ((u0 == 67 && u1 == 79 && u2 == 77) || (u0 == 76 && u1 == 80 && u2 == 84))
 }
 
+fn is_hex24(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() != 24 {
+    return false
+  }
+  for i in 0..<24 {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
 fn is_hex12(s : String) -> Bool {
   let b = s.to_bytes()
   if b.length() != 12 {
@@ -154,12 +168,15 @@ pub fn Files::valid_restore_attachment_shape(self : Files, data_dir : String, pa
       return Err("unsafe path segment in restored attachment: " + resolved)
     }
   }
-  let ok_shape = parts.length() >= 6 && parts.length() <= 7 &&
+  let ok_session_ws = parts.length() >= 6 && parts.length() <= 7 &&
   parts[0] == "sessions" && parts[1] != "" && parts[2] != "" &&
   parts[3] == "workspace" && parts[4] == "uploads" &&
   if parts.length() == 6 { valid_single_filename(parts[5]) } else { is_hex12(parts[5]) && valid_single_filename(parts[6]) }
-  if !ok_shape {
-    return Err("unsafe restored attachment path outside sessions/<c>/<id>/workspace/uploads/: " + resolved)
+  let ok_external_uploads = parts.length() >= 3 && parts.length() <= 4 &&
+  parts[0] == "session-uploads" && is_hex24(parts[1]) &&
+  if parts.length() == 3 { valid_single_filename(parts[2]) } else { is_hex12(parts[2]) && valid_single_filename(parts[3]) }
+  if !ok_session_ws && !ok_external_uploads {
+    return Err("unsafe restored attachment path outside sessions/<c>/<id>/workspace/uploads/ or session-uploads/<tag>/: " + resolved)
   }
   Ok(resolved)
 }
@@ -733,18 +750,31 @@ fn export_thread_roots(
     None => ()
   }
   let out_roots : Array[String] = []
-  match db.all_ordered(
-    "SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
-    [sql_db::double_to_json(thread)],
-  ) {
+  let has_cloud_evicted = match db.all_ordered("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'cloud_evicted_at' LIMIT 1", []) {
+    Ok(rs) => rs.length() > 0
+    Err(_) => false
+  }
+  let sql = if has_cloud_evicted {
+    "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ? AND s.cloud_evicted_at IS NULL"
+  } else {
+    "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?"
+  }
+  match db.all_ordered(sql, [sql_db::double_to_json(thread)]) {
     Ok(rows) => {
       for ri in 0..<rows.length() {
         let r = row_of_ordered(rows[ri])
+        let skey = text_or(jval_get(r, "key"), "")
         let sws = text_or(jval_get(r, "workspace"), "")
         if sws != "" {
           match files.session_room_of_path(data_dir, sws) {
             Some(room) => arr_push_unique_str(out_roots, room)
-            None => arr_push_unique_str(out_roots, files.resolve(sws))
+            None => {
+              arr_push_unique_str(out_roots, files.resolve(sws))
+              if skey != "" {
+                let tag = host_shim::sha256_hex(skey.to_bytes()).slice(0, 24)
+                arr_push_unique_str(out_roots, files.join([files.resolve(data_dir), "session-uploads", tag]))
+              }
+            }
           }
         }
       }

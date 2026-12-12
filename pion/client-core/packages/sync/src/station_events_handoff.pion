@@ -36,10 +36,43 @@ struct StreamHandoff {
   mut previous : Option[(String, Int64)]
   // the last event the one taken over from told: what the new one tells again up to it is not told twice
   mut skip_through : Option[String]
+  // what the stream opening or open asks for (`events_path` without its `since`): a change back to it is none
+  mut wants_said : String
+  // this try of the stream did its first round (it opened and `on_connected` ran, or it took over from one open, or
+  // it went on from where it was): only then may it be taken over for a change of what it is wanted for; set false as
+  // each try begins (`stream_loop_k`, a quick reopen too, whose outward state stays `Connected`)
+  mut first_done : Bool
+  // where a host takes turns, the stations whose wants changed this turn (`ClientCore`'s, shared): each looked at once
+  // at the end of it (`ClientCore::settle_station_wants`); none: looked at at once
+  mut wants_queue : Option[Array[String]]
+  mut wants_queued : Bool
 }
 
 fn StreamHandoff::new() -> StreamHandoff {
-  StreamHandoff::{ recent: [], probe: None, retry: None, tries: 0, first: false, previous: None, skip_through: None }
+  StreamHandoff::{
+    recent: [],
+    probe: None,
+    retry: None,
+    tries: 0,
+    first: false,
+    previous: None,
+    skip_through: None,
+    wants_said: "",
+    first_done: false,
+    wants_queue: None,
+    wants_queued: false,
+  }
+}
+
+/// What a stream's path asks for, its `since` left out (it is the last of its query, `events_path`).
+fn wants_of_path(path : String) -> String {
+  let i = path.index_of("&since=")
+  if i >= 0 { path.slice(0, i) } else { path }
+}
+
+/// What a stream opened now would ask for.
+fn StationEvents::wants_now(self : StationEvents) -> String {
+  events_path(self.wants_host, self.wants_open, None, logins=self.wants_logins, logs=self.wants_logs)
 }
 
 /// A new stream opening in the place of one open: what came of it until the stream loop takes it. Each reference it
@@ -265,7 +298,6 @@ fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : S
     Some((r, t)) => {
       p.trace = None
       t.failed = true
-      if timed_out { t.put("stillfail.cancelled", base_codec::json_bool(true)) }
       r.end_span(t)
     }
     None => ()
@@ -322,6 +354,7 @@ fn StationEvents::probe_cancel(self : StationEvents, p : StreamProbe) -> Unit {
   match p.trace {
     Some((r, t)) => {
       p.trace = None
+      t.failed = true
       t.put("stillfail.cancelled", base_codec::json_bool(true))
       r.end_span(t)
     }

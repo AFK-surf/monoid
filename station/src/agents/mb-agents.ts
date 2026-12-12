@@ -41,7 +41,8 @@ export type CodexHeard = { thread: string; events: Json[]; live: Json; batch?: n
 
 /// What takes a batch the program keeps for the actor in the same program (mb-actor.ts): told the batch, once its
 /// events are had here; false: it was not, so it is acknowledged as before (its events not given there).
-export type Router = { program: SessionsProgram; took: (batch: number, proc?: number) => boolean };
+/// During adoption, `after` runs the callback once the actor forwards its queued batches.
+export type Router = { program: SessionsProgram; took: (batch: number, proc?: number) => boolean; after?: (then: () => void) => void };
 
 /// How a process's lines are read: Claude Code's frames, a Codex app-server's JSON-RPC, DeepSeek Harness' or Cursor's
 /// driver's lines (dsh-bridge.mjs, cursor-bridge.mjs; copilot-bridge.mjs speaks Cursor's), an ACP runtime's JSON-RPC, Pi's RPC.
@@ -375,7 +376,7 @@ export class HostedProcess {
     const closed = () => new Error(`${options.label} not started: the station's agents were let go`);
     if (host.closed) throw closed();
     await endRunner(data, id, options.label);
-    const info = await startRunner(data, id, program, args, env, cwd);
+    const info = await startRunner(data, id, program, args, env, cwd, undefined, undefined, () => !host.closed);
     if (host.closed) {
       await endRunner(data, id, options.label, info);
       throw closed();
@@ -407,7 +408,10 @@ export class HostedProcess {
   /// that takes them, or null where none does.
   routeThread(thread: string, router: Router | null, was: boolean): Router | null {
     if (router !== null && (this.kind !== "codex" || this.#host.program() !== router.program)) router = null;
-    if ((router !== null) !== was) this.#host.post({ route: this.n, on: router !== null, thread });
+    if ((router !== null) !== was) {
+      if (router !== null) this.#host.post({ route: this.n, on: true, thread });
+      else this.#lettingGo({ route: this.n, on: false, thread });
+    }
     return router;
   }
 
@@ -416,12 +420,43 @@ export class HostedProcess {
   acceptsRouter(router: Router): boolean { return this.#host.program() === router.program; }
 
   thread(thread: string, live: Json, routed = false) {
+    // A delayed drop or route change must not detach the new owner.
+    if (this.#held.length > 0) {
+      const now = this.#held.filter((m) => !((m.codexDrop !== undefined && m.id === thread) || (m.route !== undefined && m.thread === thread)));
+      this.#held.splice(0, this.#held.length, ...now);
+    }
     this.#host.post({ codexThread: this.n, id: thread, live, ...(routed ? { routed: true } : {}) });
   }
 
   /// A thread no longer a session's.
   dropThread(thread: string) {
-    this.#host.post({ codexDrop: this.n, id: thread });
+    this.#lettingGo({ codexDrop: this.n, id: thread });
+  }
+
+  /// An ack, a route change, a thread drop or `done` can discard a batch.
+  /// Keep them in order until all adopting actors have forwarded their batches.
+  readonly #holds = new Set<object>();
+  readonly #held: Json[] = [];
+
+  /// Hold the process messages that can discard a batch until this router is ready.
+  holdFor(router: Router) {
+    if (router.after === undefined) return;
+    const hold = {};
+    this.#holds.add(hold);
+    router.after(() => {
+      if (this.#holds.delete(hold) && this.#holds.size === 0) this.#letGoHeld();
+    });
+  }
+
+  #lettingGo(message: Json) {
+    if (this.#holds.size === 0) return void this.#host.post(message);
+    const last = this.#held[this.#held.length - 1];
+    if (message.ack !== undefined && last?.ack !== undefined) last.to = Math.max(last.to, message.to);
+    else this.#held.push(message);
+  }
+
+  #letGoHeld() {
+    for (const message of this.#held.splice(0)) this.#host.post(message);
   }
 
   /// No more is held for threads not taken up (`orphans`), nor once the program is started again.
@@ -511,7 +546,7 @@ export class HostedProcess {
     const done = () => {
       if (taken === true || this.gone) return;
       // (acknowledged by the program as its actor takes them)
-      if (router === null || !router.took(heard.batch!, this.n)) this.#host.post({ ack: this.n, to: heard.to });
+      if (router === null || !router.took(heard.batch!, this.n)) this.#lettingGo({ ack: this.n, to: heard.to });
     };
     if (taken instanceof Promise) return taken.then(done);
     done();
@@ -639,7 +674,7 @@ export class HostedProcess {
   }
 
   done() {
-    this.#host.post({ done: this.n });
+    this.#lettingGo({ done: this.n });
   }
 
   async released() {

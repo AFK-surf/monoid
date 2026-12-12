@@ -565,10 +565,10 @@ fn post_state_core(
           let final_attachments : Option[String] = match pre_staged {
             Some(ps) => if ps.attachments_json != "" { Some(ps.attachments_json) } else { None }
             None => if post_paths.length() > 0 && post_ws != "" {
-              let uploads_real = match uploads_of(owner_data, post_ws) {
+              let uploads_real = match uploads_of_session(owner_data, key, post_ws) {
                 Some(u) => {
                   let _ = station_sys::mkdir_p(u)
-                  match uploads_of(owner_data, post_ws) {
+                  match uploads_of_session(owner_data, key, post_ws) {
                     Some(r) => r
                     None => return Err(reject("cannot use chat uploads directory"))
                   }
@@ -643,7 +643,7 @@ fn post_state_core(
             None => ()
           }
         }
-        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." })) } else { Ok("Recorded state "+kind+".") }
+        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + post_titled(t, match owner_opt { Some(o) => Some(o.box); None => None }, post_num, args)) } else { Ok("Recorded state "+kind+".") }
       })
     }
     result = if try_now { station_store::try_now_db(db, run_tx) } else { run_tx() }

@@ -83,7 +83,10 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let on_reopened = match on_reopened { Some(x) => x, None => signals::ref_new(fn(_) { }) }
   let on_stack = match on_stack { Some(x) => x, None => fn() { true } }
 
-  let k = r.station + "\u{1}" + r.session
+  // (drawn as a side chat (side_quiet): this page tells it read alone, never as the chat shown, by a read of its own
+  // (chat_read_key): the same chat in the main pane meanwhile keeps its own)
+  let quiet = side_is_quiet(v)
+  let k = chat_read_key(r, quiet)
   // (the window it is drawn in, taken as it is made: what it tells as shown is that window's being shown, sfbase's
   // in_front_of; a chat's window of its own shown while the first is not)
   let here_wid = ui::current_window_id()
@@ -200,7 +203,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     // chat_follows_foot): the reader is at the chat's end as its list has it, the end it tells the last laid out in
     // sight. Only while the app is in front, what comes behind it not read)
     if sfbase::in_front_of(here_wid) {
-      chat_read_focus(src, r, cv, a, !cv.newer && (s.foot_whole || chat_read_held_following(scroll)))
+      chat_read_focus(src, r, cv, a, !cv.newer && (s.foot_whole || chat_read_held_following(scroll)), quiet)
     }
     // (where it is, the app in front or not: a glide that ends as it goes behind still leaves it there)
     if placing.v && !signals::untracked(fn() { scroll.in_hand() }) {
@@ -357,7 +360,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         (a.refresh)()
         let cv = signals::untracked(view)
         if sfbase::in_front_of(here_wid) {
-          chat_read_focus(src, r, cv, a, false)
+          chat_read_focus(src, r, cv, a, false, quiet)
         }
         chat_read_place(src, r, cv, a, exact=true)
       }
@@ -449,8 +452,8 @@ fn chat_read_held_following(scroll : view::Scroll) -> Bool {
 
 ///|
 /// The core told chat `r` (view `v`) shows, its end seen or not (with `endSeq` from the laid-out Sight), and the last
-/// message seen whole, as any changes.
-fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, a : ChatRead, end : Bool) -> Unit {
+/// message seen whole, as any changes; told read alone where its page is a side chat's (`quiet`).
+fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, a : ChatRead, end : Bool, quiet : Bool) -> Unit {
   let end_seq = if end {
     if a.sight_end_seq >= 0.0 {
       a.sight_end_seq
@@ -459,6 +462,15 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
     }
   } else {
     -1.0
+  }
+  // (a side chat drawn beside the chat shown: never told as shown, which stays the chat beside it (side_quiet); what
+  // it has had seen whole told read alone, as a row's 标为已读 tells it (`chat.read`))
+  if quiet {
+    let read = "read \{dmath::format_double_shortest(a.whole)}"
+    guard !src.read_only && a.whole >= 0.0 && a.told_focus != read && v.thread is Some(thread) else { return }
+    a.told_focus = read
+    (src.call)("chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(a.whole, Option::None))])), sfbase::answer_unread)
+    return
   }
   let said = "\{end} \{dmath::format_double_shortest(end_seq)} \{dmath::format_double_shortest(a.whole)}"
   guard !src.read_only && a.told_focus != said else { return }
@@ -533,6 +545,14 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
 }
 
 ///|
+/// The key of chat `r`'s read in chat_reads: its station and session; a side chat's (`quiet`, side_quiet) one of its
+/// own, so that it and the same chat in the main pane never take each other's read, what each last told, nor which page
+/// is the chat's (closing the side chat let go of the main pane's read with it, which then told the core nothing).
+fn chat_read_key(r : sfbase::ChatRef, quiet : Bool) -> String {
+  if quiet { "side\u{1}" + r.station + "\u{1}" + r.session } else { r.station + "\u{1}" + r.session }
+}
+
+///|
 /// Chat `r`'s window of its own closed with no page of it left in the first window (sfbase's window_chat.pion): where
 /// it was left told the core (`chat.place`, leaving) and its read let go of, as a page left does (chat_read_left), no
 /// `left` said: its window's own let go of as it closed (`closed`).
@@ -557,12 +577,14 @@ fn chat_read_moved(r : sfbase::ChatRef) -> Unit {
 ///|
 /// Chat `r`'s page made as nodes gone (sfapp's chat_left, as the page goes), its view `v` as it was left: the core told
 /// it shows no more, and where it was left, to the pixel (once its list was laid out). False where no such page was the
-/// chat's (the old page's, which tells it itself).
-pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], unless_shown? : Bool, told_left? : Bool) -> Bool {
+/// chat's (the old page's, which tells it itself). `quiet`: a side chat's page (side_quiet), its read its own
+/// (chat_read_key), what the main pane's goes to and goes back to left as it is.
+pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], unless_shown? : Bool, told_left? : Bool, quiet? : Bool) -> Bool {
   let unless_shown = match unless_shown { Some(x) => x, None => false }
   let told_left = told_left.unwrap_or(true)
+  let quiet = quiet.unwrap_or(false)
 
-  let k = r.station + "\u{1}" + r.session
+  let k = chat_read_key(r, quiet)
   guard collections::ordered_map_get_mapkey(chat_reads, k) is Some(a) else { return false }
   // (`unless_shown`: left by a place that is not the stack's (the board's side), the chat may be made on another page
   // already (opened over the whole page from it): that one's, nothing told of it left)
@@ -572,15 +594,19 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
   // (where it was left this moment, a glide still going or not)
   (a.refresh)()
   chat_reads.remove(k)
-  // (what it was to go to, and where back to, gone with it: not gone to in a page made for it later)
-  sfbase::go_tos.remove(k)
-  sfbase::go_to_passages.remove(k)
-  sfbase::go_to_words.remove(k)
-  sfbase::go_back_offsets.remove(k)
-  sfbase::go_back_pieces.remove(k)
-  sfbase::go_to_around.remove(k)
-  sfbase::place_forget(k)
-  find_goes.remove(k)
+  // (what it was to go to, and where back to, gone with it: not gone to in a page made for it later; a side chat's
+  // were never its own)
+  if !quiet {
+    let mk = r.station + "\u{1}" + r.session
+    sfbase::go_tos.remove(mk)
+    sfbase::go_to_passages.remove(mk)
+    sfbase::go_to_words.remove(mk)
+    sfbase::go_back_offsets.remove(mk)
+    sfbase::go_back_pieces.remove(mk)
+    sfbase::go_to_around.remove(mk)
+    sfbase::place_forget(mk)
+    find_goes.remove(mk)
+  }
   match v {
     Some(view) if !src.read_only => {
       if told_left {

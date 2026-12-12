@@ -272,7 +272,7 @@ export async function linkTranscripts(dataDir: string, profiles: ProfileHome[]):
   for (const { id, runtimes, home } of profiles) {
     await mkdir(home, { recursive: true });
     const inData = within(await canonical(home), data);
-    for (const runtime of runtimes) await share(join(home, transcriptDir(runtime)), sharedTranscripts(dataDir, runtime), inData, id);
+    for (const runtime of runtimes) if (runtime !== "acp") await share(join(home, transcriptDir(runtime)), sharedTranscripts(dataDir, runtime), inData, id);
   }
   const named = new Set(await Promise.all(profiles.map((p) => canonical(p.home))));
   const homes = join(dataDir, "homes");
@@ -280,6 +280,7 @@ export async function linkTranscripts(dataDir: string, profiles: ProfileHome[]):
     const home = join(homes, name);
     if (named.has(await canonical(home)) || !(await realDir(home))) continue;
     for (const runtime of RUNTIME_KINDS) {
+      if (runtime === "acp") continue;
       const dir = join(home, transcriptDir(runtime));
       if (!(await realDir(dir))) continue;
       // Codex keeps its rollouts by date, in directories; Claude Code's own sessions/ in a home of its holds files only.

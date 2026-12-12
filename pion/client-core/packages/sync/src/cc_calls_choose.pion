@@ -153,16 +153,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
               }
             }
             match inline_ov {
-              Some(ov) => {
-                let _ = store::upsert_station_doc(self.db, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now()))
-                self.clear_station_overview_baselines(canon)
-                self.choose_overview_came(canon)
-                self.read_profile_pace_if_shown(canon)
-                self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
-                self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-                  t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
-                })
-              }
+              Some(ov) => self.keep_inline_overview(canon, ov)
               None => ()
             }
             if req.effect is OpEffect::Connect(_) || req.effect is OpEffect::Slack {
@@ -930,7 +921,7 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
       continue
     }
     if on || k == key {
-      put(k, (k, false, rev + 1.0, kat))
+      put(k, (k, false, rev + 1.0, at))
     }
   }
   let mut was_key : Option[(String, Bool, Double, Double)] = None
@@ -949,7 +940,11 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
     let (k, on, rev, kat) = next[i]
     fields.push((k, base_codec::json_obj([("on", base_codec::json_bool(on)), ("rev", present::cj_opt_num(Some(rev))), ("at", present::cj_opt_num(Some(kat)))])))
   }
-  self.choose_put("ws:" + scope_ws + ":liked", Some(base_codec::json_obj(fields)))
+  let merged = match views::merge_stars_json(base_codec::json_obj([]), base_codec::json_obj(fields)) {
+    Ok(m) => m
+    Err(msg) => return Err(invalid_params(msg))
+  }
+  self.choose_put("ws:" + scope_ws + ":liked", Some(merged))
   match self.on_stars_changed {
     Some(f) => f(scope_ws)
     None => ()
@@ -1028,5 +1023,36 @@ fn ClientCore::choose_picked_json(self : ClientCore, scope_ws : String) -> base_
   match self.choose_picked_one(scope_ws) {
     Some((p, at, before)) => base_codec::json_obj([("p", p), ("station", base_codec::json_str(at)), ("before", present::cj_opt_str(before))])
     None => base_codec::Json::Null
+  }
+}
+
+/// Atomically persist an inline overview returned by a station call together with its `station_fit` verdict.
+fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base_codec::Json) -> Unit {
+  let rows_before = self.rows_tables()
+  let burst = sql::Burst::new(self.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::upsert_station_doc_in_burst(b, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now())) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if b.db.verified_tables.contains("station_fit") {
+      match keep_overview_fit(b.db, canon, ov) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Ok(_) => {
+      self.clear_station_overview_baselines(canon)
+      self.rows_account_step(rows_before, self.rows_tables())
+      self.choose_overview_came(canon)
+      self.read_profile_pace_if_shown(canon)
+      self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+        t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profileDetail" || t.name == "profileModels" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
+      })
+    }
+    sql::SqlResult::Err(_) => ()
   }
 }

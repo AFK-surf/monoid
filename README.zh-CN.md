@@ -99,7 +99,7 @@ Standard 可用邀请码解锁，或推荐 3 位好友解锁：每位好友通�
 
 - **station（`station/`、`pion/station/`）**：运行在内置 Node 上的 TypeScript 服务，搭配预编译原生组件（Rust 编写的 launcher、runner、mesh、screen，以及 macOS 上的 Swift Helper）和 Pion 编写的读取与索引程序（`pion/station/`，负责所有读取、索引构建与 agent 输出解析）。纯 Pion 实现的 station（`pion/station-host/`，基于 `pion/station-main/` 的包）随版本一起发布，可选启用。station 保持 agent 会话跨重启不中断，主动出站连接 Slack、飞书与 Comma，并将对话保存在本地 SQLite 中。除加密的 iroh mesh 外，外界没有任何入口可以连入 station。
 - **workspace 与云端（`cloud/`）**：workspace 将成员与 station 组织在一起。云端（Cloudflare Workers 或自托管 `workerd`）仅承担账号系统职责：账号、workspace、成员凭证、station 名录和加密中继。对话内容从不进入云端数据库。
-- **客户端（`pion/app/`、`pion/ui/`、`client/core-ts/`、`pion/client-core/`）**：Android、iOS、macOS、Windows、Linux 与网页共用同一套 app，使用 Pion 在 `AFK-surf/invar` 上编写。各端运行 TypeScript 客户端 core（`client/core-ts/`：原生 App 中跑在 Hermes 里，网页版跑在 worker 里），负责本地缓存 workspace 数据并通过 mesh 与各 station 同步。纯 Pion 客户端 core（`pion/client-core/`）已随 Android 正式包一同内置，可按进程手动开启（启动异常时自动回退 Hermes），其他平台可在源码构建时选用（`STILLFAIL_CORE=pion`）。
+- **客户端（`pion/app/`、`pion/ui/`、`client/core-ts/`、`pion/client-core/`）**：Android、iOS、macOS、Windows、Linux 与网页共用同一套 app，使用 Pion 在 `AFK-surf/invar` 上编写。原生端安装包同时内置纯 Pion 核心（`pion/client-core/`）与 TypeScript 核心（`client/core-ts/`，运行在 Hermes 中），每个进程启动时选定其一：测试版默认使用 Pion 核心，正式版默认 Hermes 并可手动开启 Pion，启动异常时自动回退 Hermes（源码构建时也可通过 `STILLFAIL_CORE=pion` 只带 Pion 核心）；网页版在 worker 中运行 TypeScript 核心。客户端核心负责本地缓存 workspace 数据并通过 mesh 与各 station 同步。
 
 ## 仓库结构
 

@@ -87,6 +87,17 @@ test("a session is opened with what the deployment adds to its instructions", as
   assert.equal(site, `${without}\n\nThis machine is a Monoid Machine.`);
 });
 
+test("openOptions passes an approved model explicitly for an allowlist", async () => {
+  const { openOptions } = await import("../src/sessions/actor.ts");
+  const id = "openai/gpt-oss-120b";
+  const row = { key: "k", workspace: "/w/s/workspace", token: "t", cwd: "/w/project", runtime: "claude" };
+  const deps = { mcpUrl: () => "http://127.0.0.1:1/mcp", reposDir: () => "/w/repos", memoryPath: () => "/w/agent/MEMORY.md" };
+  const profile = { id: "router", home: "/h", modelPolicy: "allowlist", model: id, spelling: (model: string) => model === id ? id : null };
+  assert.equal((await openOptions(row, profile, deps, "")).model, id);
+  await assert.rejects(openOptions({ ...row, model: "groq/gpt-oss-120b" }, profile, deps, ""));
+  await assert.rejects(openOptions(row, { ...profile, model: undefined }, deps, ""), /enable a model/);
+});
+
 test("the fixed prompts", () => {
   for (const name of ["NUDGE", "RESUME_AFTER_RESTART", "GO_ON_AFTER_AUTH", "GO_ON_AFTER_SPENT", "GO_ON_AFTER_STALL"] as const) assert.ok(ts[name].length > 20, name);
   assert.ok(ts.waitOver(90).includes("(90 seconds)"));

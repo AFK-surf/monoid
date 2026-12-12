@@ -7,6 +7,7 @@
 // At most 32 confirmed restores also stay as quiet guards against older removal events arriving late; they have no
 // overlay, are reconciled by their own chat on a tell or reconnect, and are discarded as newer guards take their place.
 import { AgyFileTexts } from "../agy-file-input.ts";
+import { undecided } from "../decisions.ts";
 import type { Data } from "../data.ts";
 import { join, SEP } from "../data.ts";
 import type { AccountDb } from "../db/account.ts";
@@ -76,6 +77,8 @@ export type Change = {
   /// An archive its station was not reached for: kept as it is (a restart keeps it too, forgetUnanswered) and asked of
   /// the station as it is reached again (calls.ts `stationBack`), until it answers.
   held?: true;
+  /// A card closed from here (`decision.close`): its post, kept while its chat's row still asks it.
+  seq?: number;
 };
 
 /// A `changing` record as it was kept, by either core: pion/client-core's (`local_outbox_changing.pion`) names its id
@@ -828,11 +831,19 @@ export class Local {
   letGoEnded(station: string, thread: number, seq: number, ok: boolean, rev: number): void {
     const i = this.#lettingGo.findIndex((l) => l.station === station && l.thread === thread && l.seq === seq && l.done === undefined);
     if (i < 0) return;
-    if (ok) this.#lettingGo[i] = { ...this.#lettingGo[i], done: rev };
+    if (ok && this.#stillAsks(station, thread, null, seq)) this.#lettingGo[i] = { ...this.#lettingGo[i], done: rev };
     else {
       this.#lettingGo.splice(i, 1);
       this.#changed({ kind: "letGo", station, thread });
     }
+  }
+
+  /// Whether the card at `seq` in a chat is let go (`decision.dismiss`) or closed (`decision.close`) from here, until its
+  /// own row catches up (pion/client-core `MarksChanging::card_settled`).
+  cardSettled(station: string, thread: number, seq: number): boolean {
+    if (this.lettingGo(station, thread, seq)) return true;
+    this.#seen.changing.read(station);
+    return this.#changing.some((c) => c.station === station && c.thread === thread && c.seq === seq);
   }
 
   /// Whether the card at `seq` in a chat is let go from here.
@@ -878,7 +889,7 @@ export class Local {
     return false;
   }
 
-  changing(station: string, thread: number | null, session: string, row: Record<string, unknown>, archived: boolean | null): number {
+  changing(station: string, thread: number | null, session: string, row: Record<string, unknown>, archived: boolean | null, seq?: number): number {
     const id = ++this.#changes;
     const listed = thread === null && session !== "" ? this.#data.chatForSession(station, session) : thread !== null ? this.#data.chatOfThread(station, thread) : undefined;
     const resolvedThread = thread ?? (typeof get(listed, "thread") === "number" ? (get(listed, "thread") as number) : null);
@@ -895,7 +906,7 @@ export class Local {
       if (this.#archiveRows.size > 32) this.#archiveRows.delete(this.#archiveRows.keys().next().value!);
     }
     const restore = archived === false ? this.#archiveRows.get(key) : undefined;
-    const change: Change = { id, station, thread: resolvedThread, session: resolvedSession, row, archived, ...(restore === undefined ? {} : { restore }) };
+    const change: Change = { id, station, thread: resolvedThread, session: resolvedSession, row, archived, ...(restore === undefined ? {} : { restore }), ...(seq === undefined ? {} : { seq }) };
     this.#changing.push(change);
     this.#data.putLocal(CHANGING, station, String(id), change);
     this.#changed({ kind: "changing", station });
@@ -908,7 +919,7 @@ export class Local {
     const i = this.#changing.findIndex((c) => c.id === id);
     if (i < 0) return;
     const change = this.#changing[i];
-    if (ok) {
+    if (ok && (change.seq === undefined || this.#stillAsks(change.station, change.thread, change.session, change.seq))) {
       delete change.held;
       change.done = { rev };
       this.#data.putLocal(CHANGING, change.station, String(id), change);
@@ -938,7 +949,7 @@ export class Local {
   settle(station: string, rev: number): void {
     for (let i = this.#lettingGo.length - 1; i >= 0; i--) {
       const l = this.#lettingGo[i];
-      if (l.station === station && l.done !== undefined && l.done !== rev) this.#lettingGo.splice(i, 1);
+      if (l.station === station && l.done !== undefined && l.done !== rev && !this.#stillAsks(station, l.thread, null, l.seq)) this.#lettingGo.splice(i, 1);
     }
     for (let i = this.#changing.length - 1; i >= 0; i--) {
       const c = this.#changing[i];
@@ -946,11 +957,19 @@ export class Local {
       const listed = c.archived === null ? undefined : c.thread === null
         ? this.#data.chatForSession(station, c.session)
         : this.#data.chatOfThread(station, c.thread);
-      if (c.done.rev !== rev && (c.archived !== false || (c.restore === undefined && listed !== undefined))) {
+      if (c.done.rev !== rev && (c.archived !== false || (c.restore === undefined && listed !== undefined)) && (c.seq === undefined || !this.#stillAsks(station, c.thread, c.session, c.seq))) {
         this.#changing.splice(i, 1);
         this.#data.putLocal(CHANGING, c.station, String(c.id), undefined);
       }
     }
+  }
+
+  /// Whether a chat's row still asks the card at `seq` undecided: another chat's row may move its station's rows first,
+  /// and what was let go or closed of it stays so until its own row catches up.
+  #stillAsks(station: string, thread: number | null, session: string | null, seq: number): boolean {
+    const row = thread !== null ? this.#data.chatOfThread(station, thread) : session ? this.#data.chatForSession(station, session) : undefined;
+    if (row === undefined || row === null) return false;
+    return undecided(row as Record<string, unknown>).some((d) => d.seq === seq);
   }
 
   /// Completed restores still waiting for the station's list, reconciled by their own keys on a tell or reconnect.

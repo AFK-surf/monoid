@@ -161,10 +161,9 @@ fn cc_prepare_and_pick(
 ) -> Result[Array[CcDestination], String] {
   if to_ids.length() == 0 { return Ok([]) }
   let tid = sql_db::int64_to_json(thread)
-  let mut has_cc_index = false
-  match db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_sessions' LIMIT 1", []) {
-    Ok(Some(_)) => has_cc_index = true
-    _ => ()
+  let has_cc_index = match db.has_schema("table", "cc_sessions") {
+    Ok(b) => b
+    Err(_) => false
   }
   if has_cc_index {
     for _ in 0..<16 {

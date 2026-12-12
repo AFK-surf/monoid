@@ -736,5 +736,22 @@
     ],
     "missing_assertions": [],
     "notes": "Covered in Pion host_upkeep & host_sessions: target/includeTranscripts gating, 1-day seal delay & 15-day eviction, upload/HEAD failure safety, stale receipt on continuing thread, shared transcript preservation, real locate_sources_with_hints Codex rollout discovery, >5 MiB streaming multipart upload, chat/transcript/upload restore + cloud_attachment_reply header parity (Whole/Part/404/502) + BACK_KEEP_MS 0-put re-eviction, truncated/corrupt chat refusal, mid-eviction same-anchor deferral vs unrelated-anchor immediate reply + stale touched_at tx abort + CancelToken stop, Antigravity derived cache cleanup, missing-chunk cache invalidation & scoped object cache, single-flight restored-station receipt recovery past 70 unreceipted sessions with 10-min cooldown, default_hidden/pending_cards & external repo protection, Pion-side Node v1 manifest/SFB1 schema verification, and bounded upkeep cursor (RED->GREEN mutation verified)."
+  },
+  {
+    "ts_file": "station/test/p0-privacy-delete-archive.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/p0_privacy_delete_archive_test.pion",
+        "test": "P0-3: level_s3 retires old gen head, drops obsolete batches, and prunes orphan files"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/p0_privacy_delete_archive_test.pion",
+        "test": "P0-2 & P0-3: cloud archive remote delete protects shared CAS and .jsonl.zst skips double compression"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "P0 privacy delete cascade, external repo upload isolation + 4-gate legacy cleanup, persistent cloud_delete_queue + remote CAS GC with shared-object protection, S3 old-gen retirement + drop/prune, and .jsonl.zst no-double-compression parity."
   }
 ]

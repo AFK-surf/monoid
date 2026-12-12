@@ -337,6 +337,12 @@ export type Snapshot = {
   /// Whether the current turn had produced real output before handover (optional: a station from before does not say).
   turnHadOutput?: boolean;
   stopRequested: boolean;
+  /// Resume on the new settings after this turn ends.
+  switchAfter?: string;
+  /// Pion hands over the runner id without a Node driver snapshot.
+  codexRunner?: string;
+  /// The switching turn was prompted but still lacks the id needed for turn/interrupt.
+  codexInterruptPending?: boolean;
   /// Its allowance ran out with no account to move to: how long until it goes on (optional: a station from before
   /// it does not say).
   refillMs?: number | null;
@@ -561,14 +567,15 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     } else if (row.runtimeSessionId) {
       try {
         agent = await open({ ...base, resume: row.runtimeSessionId });
-        resumable = subagents;
+        if (runtime === "acp" && row.runtimeSessionId !== agent.id()) told.resumeLost = true;
+        else resumable = subagents;
       } catch (error) {
         // (given up, or timed out: nothing said of the conversation, which stays the session's)
         if (error instanceof OpenAborted || how.signal?.aborted) throw error;
         // Nothing wrong with the conversation (the network, the account, a borrowing): it stays the session's, opened
         // again with its next turn. Left for a new one, a long chat lost its whole conversation to a process that could
         // not reach its provider once (tokyo-mac-studio-0, 2026-11-16, as the machine came up).
-        if (isNonSessionOpenError(error)) throw error;
+        if (runtime === "acp" || isNonSessionOpenError(error)) throw error;
         log.warn("session", "resume failed; starting a new runtime session", { session: key, id: row.runtimeSessionId, error: (error as Error).message });
         agent = await open(base);
         told.resumeLost = true;
@@ -860,7 +867,18 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
-  const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
+  let model: string | undefined;
+  if (profile.modelPolicy === "allowlist") {
+    const requested = row.model || (typeof profile.model === "string" ? profile.model : "");
+    model = profile.spelling?.(requested) ?? undefined;
+    if (model === undefined) {
+      const name = typeof profile.name === "string" ? profile.name : profile.id;
+      throw new Error(row.model ? t("station.session.modelOff", { profile: name, model: row.model })
+        : `profile "${name}" has all models disabled; enable a model first`);
+    }
+  } else if (row.model) {
+    model = row.runtime === "acp" ? row.model : profile.spelling?.(row.model) ?? row.model;
+  }
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
   const isolated = isolatedOf(deps, row.key);
@@ -886,6 +904,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,
+    ...(row.runtime === "acp" && (row.noLocalTools === true || isolated) ? { noLocalTools: true } : {}),
     ...(gitIdentity !== null ? { gitIdentity } : {}),
   };
 }

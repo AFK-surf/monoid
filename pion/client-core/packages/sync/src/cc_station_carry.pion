@@ -203,7 +203,13 @@ fn ClientCore::station_send_k(
               None => k(StationGot::NotAnswered("bad_response"))
             }
           }
-          effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
+          effect::Exit::Failed(e) => {
+            let msg = match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+              Some(ce) => ce.message
+              None => effect_error_text(e)
+            }
+            k(StationGot::NotAnswered(msg))
+          }
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
         }
       } else {
@@ -285,7 +291,10 @@ fn ClientCore::stars_keep(self : ClientCore, ws : String, given : base_codec::Js
     Some(h) => h
     None => base_codec::json_obj([])
   }
-  let merged = views::merge_stars_json(base, given)
+  let merged = match views::merge_stars_json(base, given) {
+    Ok(m) => m
+    Err(_) => return
+  }
   let list_before = match raw {
     Some(base_codec::Json::Arr(_)) => true
     _ => false

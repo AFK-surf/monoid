@@ -23,7 +23,8 @@ import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
 
 /// What the hub asks of the cloud archive (replica/cloud-archive.ts `CloudArchive`).
-export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment">;
+export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment" | "cancelConversation" | "releaseConversation">;
+import { resolveSessionUploadsDir } from "./uploads-dir.ts";
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -36,7 +37,7 @@ import { askOf, decisionTransport, firstDecisionModel } from "./model-tiers.ts";
 import { chooseNew, visibilityOf, type NewChoice } from "./visibility.ts";
 import type { Capability } from "./decision.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
-import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeKind } from "../agents/runtime.ts";
+import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
 import { formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState } from "./projects.ts";
@@ -52,7 +53,7 @@ import { type Coded, code, coded, failedCode, type NoticeCode, render } from "..
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
@@ -158,6 +159,9 @@ export interface ColdStorage {
   /// Lets go of the temporary files of Claude runtime session `id` that unarchived session `key` went on from, once
   /// long enough ago. Returns the bytes let go.
   dropLeftTmp?(key: string, id: string, now: number): Promise<number>;
+  /// Lets go of what the Antigravity CLI keeps of conversation `id` that session `key` (archived or not) went on from,
+  /// once long enough ago. Returns the bytes let go.
+  dropLeftAgy?(key: string, id: string, now: number): Promise<number>;
 }
 
 /// The most of a shared file the station fetches, as much as an agent may attach.
@@ -295,6 +299,46 @@ export const HANDOVER_MAX_BYTES = 256 * 1024 * 1024;
 /// successor that cannot read the snapshot (a Pion station sets one over HANDOVER_MAX_BYTES aside) still answers a
 /// retried keyed write with its first answer (`whole_daemon_sessions_host.pion` `KEPT_SENDS_FILE`).
 export const keptSendsFile = (dataDir: string) => join(dataDir, "run", "kept-sends.json");
+
+/// Validates each entry of a legacy `kept-sends.json` or `handover.json` `keptSends` array so a `null` or malformed
+/// item (for example missing `body`) never throws or shadows a valid key; skipped items are logged without content.
+function validKeptSends(raw: unknown[], source: "file" | "snapshot"): KeptSend[] {
+  const out: KeptSend[] = [];
+  let skipped = 0;
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      skipped++;
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+    if (
+      typeof r.viewer !== "string" || r.viewer === "" ||
+      typeof r.thread !== "number" || !Number.isInteger(r.thread) || r.thread < 0 ||
+      typeof r.key !== "string" || r.key === "" ||
+      typeof r.at !== "number" || !Number.isFinite(r.at) ||
+      typeof r.status !== "number" || !Number.isInteger(r.status) || r.status < 100 || r.status >= 600 ||
+      typeof r.body !== "string" ||
+      (r.workspace !== undefined && typeof r.workspace !== "string") ||
+      r.headers === null || typeof r.headers !== "object" || Array.isArray(r.headers) ||
+      !Object.values(r.headers as Record<string, unknown>).every((v) => typeof v === "string")
+    ) {
+      skipped++;
+      continue;
+    }
+    out.push({
+      viewer: r.viewer,
+      thread: r.thread,
+      key: r.key,
+      at: r.at,
+      status: r.status,
+      headers: r.headers as Record<string, string>,
+      body: r.body,
+      ...(r.workspace !== undefined ? { workspace: r.workspace } : {}),
+    });
+  }
+  if (skipped > 0) log.warn("hub", "skipping malformed kept sends", { source, skipped });
+  return out;
+}
 
 /// The file system calls `writeFileAtomic` makes (a test fails one of them).
 function parseClaimedHandoverMeta(name: string): { pid: number; startMs: number | null } | null {
@@ -1314,7 +1358,7 @@ export class Hub {
         this.store.setRunning(key, true);
       }
       this.abortedHandoverOpens.clear();
-      keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      keptSends = this.exportKeptSendsForHandover();
       handed = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
       text = JSON.stringify(handed);
     } catch (error) {
@@ -1337,7 +1381,7 @@ export class Hub {
     // The kept sends first, on their own: the successor answers a retried keyed write whatever becomes of the snapshot.
     const keptFile = keptSendsFile(this.config().dataDir);
     if (keptSends.length > 0) await writeFileAtomic(keptFile, JSON.stringify({ keptSends }));
-    else await rm(keptFile, { force: true });
+    else if (!this.#keptSendsUnread) await rm(keptFile, { force: true });
     log.info("hub", "writing the handover file", { bytes });
     await writeFileAtomic(file, text);
     log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
@@ -1355,7 +1399,7 @@ export class Hub {
     this.unlistenRunning();
     for (const actor of this.actors.values()) actor.close();
     try {
-      const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      const keptSends = this.exportKeptSendsForHandover();
       if (keptSends.length > 0) {
         const keptFile = keptSendsFile(this.config().dataDir);
         await mkdir(join(keptFile, ".."), { recursive: true });
@@ -1401,21 +1445,73 @@ export class Hub {
     else this.#pendingKeptSends.push(...sends);
   }
 
-  /// Takes up <data>/run/kept-sends.json, the kept sends a station handing over wrote apart from its snapshot: given
-  /// back at once, then the file removed (one that does not read is told in the log and removed).
+  /// Kept sends to hand over: admin's own, plus any still-valid file sends held back while the store's `kept_sends`
+  /// table has not been read yet (so a handover or abandon before recovery never drops file-only keys).
+  private exportKeptSendsForHandover(): KeptSend[] {
+    const fromAdmin = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+    if (!this.#keptSendsUnread || this.#keptFileSends.length === 0) return fromAdmin;
+    const now = this.clock.currentTimeMillisUnsafe();
+    const seen = new Set(fromAdmin.map((s) => `${s.viewer}\0${s.workspace ?? ""}\0${s.thread}\0${s.key}`));
+    const merged = [...fromAdmin];
+    for (const s of this.#keptFileSends) {
+      if (now - s.at >= KEPT_SEND_MS) continue;
+      const k = `${s.viewer}\0${s.workspace ?? ""}\0${s.thread}\0${s.key}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push(s);
+    }
+    return merged;
+  }
+
+  /// Takes up what the station before kept of its keyed messages: first those a Pion station kept in the store with them
+  /// within their time (`kept_sends`: there after a crash too, no file written), then <data>/run/kept-sends.json, the
+  /// kept sends a station handing over wrote apart from its snapshot, for the keys the store keeps none of (the store's
+  /// are the newer: host_mesh member_once_store.pion `recover`). Given back at once, then the file removed when the
+  /// store read succeeded (if the store did not read, the file is left on disk and its valid entries stay preserved
+  /// across restart, handOver and abandonHandover; recovery never fires an unawaited unlink that could race a later
+  /// handover's file).
   private async takeUpKeptSends(): Promise<void> {
     const keptFile = keptSendsFile(this.config().dataDir);
     const text = await readFile(keptFile, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
-    if (text === null) return;
-    try {
-      if (text instanceof Error) throw text;
-      const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
-      if (Array.isArray(sends)) this.keepSendsNow(sends as KeptSend[]);
-    } catch (error) {
-      log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+    if (text !== null) {
+      try {
+        if (text instanceof Error) throw text;
+        const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
+        if (Array.isArray(sends)) this.#keptFileSends = validKeptSends(sends, "file");
+      } catch (error) {
+        log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+      }
     }
-    await rm(keptFile, { force: true }).catch(() => {});
+    this.#keptSendsUnread = true;
+    const readOk = this.keptSendsRead();
+    if (!readOk) log.warn("hub", "the kept sends in the store do not read: keyed messages wait for them", { error: this.#keptSendsError });
+    if (readOk && text !== null) await rm(keptFile, { force: true }).catch(() => {});
   }
+
+  /// Whether what the station before kept of its keyed messages is taken up: the store's first, then its file's for the
+  /// keys the store keeps none of. A store that does not read is read again as each keyed message asks (api/admin.ts
+  /// \`handle\`, \`claimSay\`), which waits as for a station starting till it does: never taken for a store with none,
+  /// so none is written twice; nothing else waits on it.
+  keptSendsRead(): boolean {
+    if (!this.#keptSendsUnread) return true;
+    const now = this.clock.currentTimeMillisUnsafe();
+    let stored: KeptSend[];
+    try {
+      stored = this.store.keptSendsWithin(now);
+    } catch (error) {
+      this.#keptSendsError = (error as Error).message;
+      return false;
+    }
+    this.#keptSendsUnread = false;
+    this.keepSendsNow(stored);
+    const file = this.#keptFileSends.filter((s) => now - s.at < KEPT_SEND_MS);
+    this.#keptFileSends = [];
+    this.keepSendsNow(file);
+    return true;
+  }
+  #keptSendsUnread = false;
+  #keptSendsError = "";
+  #keptFileSends: KeptSend[] = [];
 
   /// Takes up what the previous station left: the snapshots of its handover, then the runners it left without one (it
   /// crashed). Sessions taken up with their runtime run on; a turn marked running whose runtime is gone is `recover`'s.
@@ -1431,6 +1527,7 @@ export class Hub {
     let claimedPath: string | null = null;
     let preserveClaimedOnDisk = false;
     let corruptClaimed = false;
+    let hasSnapshot = false;
     const supersededDeadClaims = discovered?.supersededDeadClaims ?? [];
     const handedOverByLauncher = this.options.handedOver?.() === true;
     this.nonUpdateRestart = discovered === null && !handedOverByLauncher;
@@ -1475,7 +1572,13 @@ export class Hub {
             log.info("hub", "reading the handover file", { bytes, source: discovered.winner });
             if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
             handed = JSON.parse(text);
-            if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
+            hasSnapshot = true;
+            if (Array.isArray(handed.keptSends)) {
+              const now = this.clock.currentTimeMillisUnsafe();
+              const live = validKeptSends(handed.keptSends, "snapshot").filter((s) => now - s.at < KEPT_SEND_MS);
+              if (this.#keptSendsUnread) this.#keptFileSends.push(...live);
+              else this.keepSendsNow(live);
+            }
           } catch (error) {
             corruptClaimed = true;
             log.warn("hub", "the handover file is corrupt; quarantining after cold resume", { error: (error as Error).message });
@@ -1514,8 +1617,9 @@ export class Hub {
       if (taken.has(row.key)) continue;
       const runtime = runtimeNamed(row.runtime);
       // Claude's and dsh's runner is the session's own (an idle one is taken up too); codex sessions share their
-      // profile's host, which its driver finds, for a turn that was running.
-      if (!runtime || (runtime !== "codex" ? !runners.has(runnerId(runtime, row.key)) : !row.running)) continue;
+      // profile's host, which its driver finds, for a turn that was running. When a valid handover snapshot was read,
+      // a running Codex session omitted from `handed.sessions` (e.g. mid-switch) is left for `recover()` on its new config.
+      if (!runtime || (runtime !== "codex" ? !runners.has(runnerId(runtime, row.key)) : !row.running || hasSnapshot)) continue;
       // Its latest turn alone: every one it had read for it, the main thread took 254 ms for many on a station (2026-11-03).
       const turn = row.running ? (this.store.latestTurn(row.key) ?? undefined) : undefined;
       const snap: Snapshot = {
@@ -1585,9 +1689,52 @@ export class Hub {
         log.warn("hub", "session handed over is gone", { session: snap.key });
         continue;
       }
+      const latestTurn = snap.turn || (snap.agent !== null && row.running) ? this.store.latestTurn(row.key) : null;
+      const snapTurnOpen = latestTurn !== null && snap.turn !== null && latestTurn.id === snap.turn.id && latestTurn.summary.endedAt === null;
+      const staleIdleWarmSnap = snap.agent !== null && snap.turn === null && row.running && latestTurn !== null && latestTurn.summary.endedAt === null;
+      if ((snap.turn !== null && !snapTurnOpen) || staleIdleWarmSnap) {
+        // Stale handover snapshot (snap.turn already ended in DB, e.g. replaying an older claim after a newer turn
+        // or runtime switch): discard the untrusted snapshot (including old runtime/driver/actor fields) and adopt
+        // via the existing snapshotless recovery path using the DB's current runtime and open turn, preserving only
+        // session-level pending notices.
+        const currentRuntime = runtimeNamed(row.runtime);
+        if (!currentRuntime) continue;
+        const liveTurn = row.running ? latestTurn : null;
+        const hasLiveTurn = liveTurn !== null && liveTurn.summary.endedAt === null;
+        const hasRunner =
+          currentRuntime !== "codex"
+            ? runners.has(runnerId(currentRuntime, row.key))
+            : row.running && hasLiveTurn && row.runtimeSessionId !== null;
+        if (!hasRunner && snap.notices.length === 0) continue;
+        const freshSnap: Snapshot = {
+          key: row.key,
+          runtime: currentRuntime,
+          agent: null,
+          turn:
+            hasRunner && hasLiveTurn
+              ? {
+                  id: liveTurn.id,
+                  authRetried: liveTurn.summary.kind === "auth_retry",
+                  codexRetried: liveTurn.summary.kind === "codex_retry",
+                  by: { profile: null, person: null, thread: null },
+                  declared: liveTurn.summary.declared,
+                  wait: liveTurn.summary.waitSeconds,
+                }
+              : null,
+          workingFor: [],
+          notices: snap.notices,
+          waitingMs: null,
+          waitingSeconds: 0,
+          nudges: 0,
+          stopRequested: false,
+          idleMs: Math.max(0, this.now() - row.lastActiveAt),
+        };
+        await this.adoptOne(row, freshSnap, hasRunner);
+        continue;
+      }
       // One handed over with no agent whose runner is left running (the Pion station host keeps no driver state to hand
       // on) is taken up as one found after a crash, its runner's output read again: never ended as nobody's.
-      const left = snap.agent === null && (snap.runtime !== "codex" ? runners.has(runnerId(snap.runtime, row.key)) : row.running);
+      const left = snap.agent === null && (snap.runtime !== "codex" ? runners.has(runnerId(snap.runtime, row.key)) : row.running && snap.turn !== null);
       await this.adoptOne(row, snap, snap.agent !== null || left);
     }
   }
@@ -1601,9 +1748,24 @@ export class Hub {
       log.warn("hub", "session handed over could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       return;
     }
+    const turnOpen = () => {
+      if (!snap.turn) return false;
+      const latest = this.store.latestTurn(row.key);
+      return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
+    };
+    const stopTargetOpen = snap.stopRequested && turnOpen();
+    const codexRunner = snap.runtime === "codex" && snap.agent === null && typeof snap.codexRunner === "string" && snap.codexRunner ? snap.codexRunner : undefined;
+    const hasAgent = snap.agent != null || codexRunner !== undefined;
+    const switchOpen = hasAgent && !snap.stopRequested &&
+      snap.switchAfter !== undefined && snap.turn?.id === snap.switchAfter && turnOpen();
+    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || stopTargetOpen) && snap.codexInterruptPending === true;
+    if (!switchOpen && snap.switchAfter !== undefined) snap = { ...snap, switchAfter: undefined };
+
     // Its process runs on the profile it was started on (the one its runtime session last ran on), which the session may
     // have been moved off since: taken up there, not moved, it moves before its next turn (actor.ts `ensureAgent`).
     const ranOn = (row.runtimeSessionId ? this.store.ranOn(row.key, row.runtimeSessionId) : null) ?? row.profile;
+    let queuedTurnEnd = false;
+    let queuedClosed = false;
     let agent: AgentSession | null = null;
     if (withProcess) {
       const generation = actor.nextGeneration();
@@ -1614,6 +1776,9 @@ export class Hub {
         const person = await personOf(row, { starterEmail: async (key) => this.#knownStarterEmail(key) });
         const memory = await this.deps.linkSkills(row, person);
         const on = this.accounts.profile(ranOn) ?? this.accounts.runOn(row.key);
+        if (snap.runtime === "acp" && (on.id !== row.profile || on.enabled === false || !allowedIn(on, row.ws, this.workspaces()[0] ?? null))) {
+          throw new Error("The ACP profile is unavailable to this session");
+        }
         // (one on a model server of this station's: its server was taken up before it, agents.ts, and is its still)
         const server = servedBy(on);
         if (server !== undefined) this.servedSessions.set(row.key, server);
@@ -1621,19 +1786,88 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && snap.runtime === "codex" && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
-        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, actor.listener(generation));
+        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const rawListener = actor.listener(generation);
+        const listener = (event: RuntimeEvent) => {
+          if (event.type === "turnEnded") queuedTurnEnd = true;
+          if (event.type === "closed") queuedClosed = true;
+          rawListener(event);
+        };
+        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking, codexRunner, codexInterruptPending }, snap.agent, listener);
       } catch (error) {
         actor.cancelAdopt(generation);
         log.warn("hub", "a session's runtime could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       }
+      // Without a queued end the actor would wait forever. Let recover start the new run.
+      if (agent && switchOpen && !agent.busy() && !queuedTurnEnd) {
+        await agent.dispose().catch(() => {});
+        agent = null;
+        log.info("hub", "the old turn ended before handover, resuming with the new settings", { session: row.key });
+      }
       if (!agent) actor.cancelAdopt(generation);
       this.options.taking?.();
     }
-    // Its runtime not taken up: a turn it had is resumed the usual way (recover).
-    if (withProcess && !agent) return;
+    // A stop-requested turn whose runner already exited (or returned an idle session with no queued terminal event)
+    // before adoption must finish stopped here instead of being left open or stuck running — only when the exact
+    // snap.turn.id is still the open turn.
+    const idleStopTarget = agent !== null && stopTargetOpen && !agent.busy() && !queuedTurnEnd;
+    if ((!agent || idleStopTarget) && snap.stopRequested && snap.turn) {
+      if (stopTargetOpen) {
+        this.store.endTurn(snap.turn.id, "aborted", "other: stopped", null, null);
+        this.store.setRunning(row.key, false);
+        const said = code("station.notice.stopped", {});
+        await postNotice(this.deps, row.key, render(said), null, null, undefined, undefined, said);
+        this.adopted.add(row.key);
+        const adoptAgent = queuedClosed ? null : agent;
+        await actor.adopt({ ...snap, turn: null, stopRequested: false }, adoptAgent, ranOn);
+        if (adoptAgent) this.idleNow(row.key);
+        this.options.taking?.();
+        log.info("hub", "stopped session finalized without active turn during handover", { session: row.key, turn: snap.turn.id, withAgent: adoptAgent !== null });
+        this.syncActiveSlots(row.key);
+        this.modelServerChange(row.key);
+        if (snap.notices.length > 0) void actor.release();
+        return;
+      }
+      if (withProcess) return;
+      return;
+    }
+    // Its runtime not taken up: a turn it had is resumed the usual way (recover), while preserving any session-level
+    // pending notices independently of process adoption (never marking the session adopted).
+    if (withProcess && !agent) {
+      if (snap.notices.length > 0) {
+        await actor.adopt(
+          {
+            key: row.key,
+            runtime: snap.runtime,
+            agent: null,
+            turn: null,
+            workingFor: [],
+            notices: snap.notices,
+            waitingMs: null,
+            waitingSeconds: 0,
+            nudges: 0,
+            stopRequested: false,
+            idleMs: Math.max(0, this.now() - row.lastActiveAt),
+          },
+          null,
+          ranOn,
+        );
+        this.options.taking?.();
+        this.syncActiveSlots(row.key);
+        this.modelServerChange(row.key);
+        if (!row.running) void actor.release();
+      }
+      return;
+    }
     // (taken up whole before its idle time is looked at: `idleNow`)
     await actor.adopt(snap, agent, ranOn);
+    // During adoption Codex can end the stopped turn and start another on the same thread.
+    if (agent && stopTargetOpen && !codexInterruptPending && !queuedTurnEnd && agent.busy() && turnOpen()) {
+      const handed = snap.runtime === "codex" ? (snap.agent as { turnId?: unknown } | null)?.turnId : null;
+      if (typeof handed !== "string" || agent.runningTurnId?.() === handed) {
+        void agent.abort().catch(() => {});
+      }
+    }
     this.options.taking?.();
     log.info("hub", "session taken up from the previous station", { session: row.key, withAgent: agent !== null });
     if (agent) {
@@ -1642,7 +1876,7 @@ export class Hub {
     }
     this.syncActiveSlots(row.key);
     this.modelServerChange(row.key);
-    if (snap.notices.length > 0) void actor.release();
+    if (snap.notices.length > 0 && (!row.running || agent !== null)) void actor.release();
   }
 
   // ── messages in ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2015,7 +2249,7 @@ export class Hub {
     const row = this.store.getSession(key);
     if (!row) throw new Error("unknown session");
     await this.waitRestore(key);
-    const dir = join(row.workspace, "uploads");
+    const dir = await resolveSessionUploadsDir(this.config().dataDir, key, row.workspace);
     const fileId = deferredFileId(file);
     const destPath = join(dir, safeUploadName(fileId, file.name));
     const secret = isEphemeralSecret(file);
@@ -2335,9 +2569,13 @@ export class Hub {
 
   /// After a restart: resume cut-off turns (those not taken up with their runtime), then deliver whatever is still
   /// pending. On a non-update restart (no handover.json), cut-off turns are ended cleanly and await manual resume
-  /// instead of auto-spawning every runtime process at once.
+  /// instead of auto-spawning every runtime process at once, unless the station is set to take them up after a crash
+  /// (`resumeAfterCrash`): then each turn under way that said no state and asks nothing is taken up, once: one cut off
+  /// again as it went on (a crash it may bring on itself) is left for a person, so a crash loop never runs on by itself
+  /// (store.ts `crashResumable`).
   recover() {
     const manualResume = this.nonUpdateRestart;
+    const resumeAfterCrash = manualResume && this.config().resumeAfterCrash;
     this.nonUpdateRestart = false;
     // Those a restart before cut off that nobody took up or let be since are offered again (a second restart lost
     // them while they were kept in memory alone).
@@ -2354,7 +2592,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume) {
+      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;
@@ -2419,7 +2657,7 @@ export class Hub {
   }
 
   private copyProfileScopes(profiles: Profile[]): Profile[] {
-    return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share) }));
+    return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
   /// A profile newly became available to a workspace: retry its failed starts without a second message. A profile
@@ -2439,6 +2677,12 @@ export class Hub {
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
         for (const row of this.store.listSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
+          void this.actors.get(row.key)?.changed(true).catch(() => {});
+        }
+      }
+      if (prev?.runtime === "acp" && JSON.stringify([prev.acp, prev.env, prev.home]) !== JSON.stringify([p.acp, p.env, p.home])) {
+        for (const row of this.store.listSessions()) {
+          if (row.profile !== p.id || row.runtime !== "acp" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
@@ -3083,7 +3327,9 @@ export class Hub {
     const profiles = config.profiles.filter((p) => p.enabled !== false && allowedIn(p, connect.workspace ?? null, this.workspaces()[0] ?? null));
     const ownKey = own.model === null ? null : modelKey(own.model);
     const same = (c: ModelChoice) => c.runtime === own.runtime && (c.model === null || ownKey === null ? c.model === own.model : modelKey(c.model) === ownKey);
-    return [own, ...modelsRun(profiles, null).filter((c) => !same(c))];
+    const bound = connect.bind.profiles ?? (connect.bind.profile ? [connect.bind.profile] : []);
+    const defaults = own.runtime !== "acp" || (bound.length === 1 && profiles.some((p) => p.id === bound[0] && p.runtime === "acp")) ? [own] : [];
+    return [...defaults, ...modelsRun(profiles, null).filter((c) => c.runtime !== "acp" && !same(c))];
   }
 
   /// Of those, the few `user` (a person as the connect's platform names them) is offered before they type anything
@@ -3131,12 +3377,13 @@ export class Hub {
     const fits = chosen === null ? profilesFor(config, connect, home) : config.profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime) && allowedIn(p, connect.workspace ?? null, home) && serves(p, model));
     if (fits.length === 0 && chosen !== null) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
     if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
-    const boundIds = chosen === null && connect.bind.profiles && connect.bind.profiles.length > 0
-      ? connect.bind.profiles
-      : chosen === null && connect.bind.profile !== undefined
-        ? [connect.bind.profile]
-        : null;
+    const useBind = chosen === null || (runtime === "acp" && connect.bind.runtime === "acp");
+    const boundIds = !useBind ? null : connect.bind.profiles?.length ? connect.bind.profiles : connect.bind.profile === undefined ? null : [connect.bind.profile];
     const boundFits = boundIds !== null ? fits.filter((p) => boundIds.includes(p.id) && serves(p, model)) : [];
+    if (runtime === "acp" && (boundIds?.length !== 1 || boundFits.length !== 1 ||
+        (connect.bind.profile !== undefined && connect.bind.profile !== boundIds[0]))) {
+      throw new PermanentSessionError("The ACP connect must bind one enabled profile that serves its model in the home workspace");
+    }
     const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
     const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false);
     const roomDir = sessionRoomDirOf(
@@ -3486,11 +3733,18 @@ export class Hub {
   /// uncapped account before throwing `AccountCapError`.
   private async acquireRunOn(key: string, holding = false, across = false, forceCap = false): Promise<RunOn> {
     const coord = this.slotCoordinator;
+    // Started past the cap as a person asked: on that profile the cap never queues it again (`Store.capAdmitted`), its
+    // later turns and a process opened again after it went idle alike.
+    const admit = (profile: RunOn) => {
+      // (a borrowed account whose host has not told its cap yet is let on too: its cap may come after)
+      if (forceCap && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
+    };
     if (!coord) {
       const profile = this.accounts.runOn(key, holding, false, across, forceCap);
       if (!billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) {
         this.inFlightClaims.set(key, profile.id);
       }
+      admit(profile);
       return profile;
     }
     const initialRow = this.store.getSession(key);
@@ -3527,9 +3781,10 @@ export class Hub {
           this.activeMoved(prev, this.effectiveProfile(key));
         }
         this.finishRunOnNotice(key, initialRow, profile);
+        admit(profile);
         return profile;
       }
-      const force = forceCap || holding || initialRow.profilePinned;
+      const force = forceCap || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
       this.inFlightClaims.set(key, profile.id);
       let claimed: SlotClaimResult;
       try {
@@ -3541,6 +3796,7 @@ export class Hub {
       }
       if (claimed.ok) {
         this.finishRunOnNotice(key, initialRow, profile);
+        admit(profile);
         return profile;
       }
       this.dropInFlight(key);

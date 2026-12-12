@@ -106,18 +106,24 @@ fn with_rail_view(v : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 ///|
-/// Older runs used one full jobs subscription for both the bar and the sheet. New runs keep each separately.
+/// Older runs shared the full view between the jobs bar and its sheet, or the shell and its attention panel.
 // kept across runs: Flow::start says which the next recording has before its first frame
-// moved to 00_init_order.pion: legacy_chat_jobs
+// moved to 00_init_order.pion: legacy_chat_jobs, legacy_workspace_marks
 
 ///|
-/// Match the jobs read by the replay to what this recording's core could say.
-pub fn use_recorded_jobs(r : core::Replay) -> Unit {
+/// Share subscriptions only for topics this recording asked in full alone.
+pub fn use_recorded_summaries(r : core::Replay) -> Unit {
   legacy_chat_jobs.v = !r.has_jobs_summary()
+  legacy_workspace_marks.v = !r.has_marks_summary()
 }
 
 ///|
 fn replay_topic_params(name : String, params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+  if name == "workspaceMarks" && legacy_workspace_marks.v && params.contains("summary") {
+    let full = params.copy()
+    full.remove("summary")
+    return full
+  }
   let out = sfbase::core_topic_params(name, params)
   if name == "chatJobs" && legacy_chat_jobs.v {
     out.remove("summary")
@@ -761,6 +767,8 @@ fn replay_kept(name : String, params : codec::Json) -> Int {
   let policy = sfcore::trace_switch("MBUI_TOPIC_POLICY")
   let on = if name == "chat" {
     sfcore::trace_switch("MBUI_KEEP_CHAT")
+  } else if name == "status" || name == "doing" {
+    sfcore::trace_switch("MBUI_HOME_DELTA")
   } else if sfbase::home_lasting_of(name) {
     sfcore::trace_switch("MBUI_HOME_SAME")
   } else if sfbase::topic_policy_show_kept_by(name, params, views, policy) {

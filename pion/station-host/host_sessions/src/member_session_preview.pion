@@ -315,7 +315,7 @@ fn resolve_session_place(w : World, data : String, names : Map[String, String], 
     ("homedir", base_codec::json_str(station_sys::homedir())),
     ("mac", base_codec::json_bool(station_sys::os_name() == "darwin")),
   ])
-  let rep = answer_read(w, db, data, names, lang, "sessionPlace", [
+  let rep = answer_read(w, pool_read_conn(db), data, names, lang, "sessionPlace", [
     ("key", base_codec::json_str(key)),
     ("path", base_codec::json_str(path_param)),
     ("lang", base_codec::json_str(lang)),
@@ -646,7 +646,9 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
       Err(e) => return Some(Some(said(500, e.message)))
     }
     if wd == "" { return Some(Some(generic(404, "no poster"))) }
-    let job = SessionPreviewJob::{ stop: owner.stop, data: owner.data, names: copied, kind: SessionPreviewKind::Poster(wd + "/uploads", base, owner.data + "/thumbs", pool.poster_flight), ask: ask }
+    let primary_up = session_uploads_dir(owner.data, key, wd)
+    let poster_dir = if station_sys::lstat_raw(primary_up + "/" + base) is Some(_) { primary_up } else { wd + "/uploads" }
+    let job = SessionPreviewJob::{ stop: owner.stop, data: owner.data, names: copied, kind: SessionPreviewKind::Poster(poster_dir, base, owner.data + "/thumbs", pool.poster_flight), ask: ask }
     return if pool.submit(Job::SessionPreview(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
   }
   let lang = ask_lang(ask)

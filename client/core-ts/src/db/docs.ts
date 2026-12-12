@@ -8,8 +8,24 @@ import { type SchemaSnapshot, ensureOverviewParts, ensureSyncTag, HOT_PART_COLUM
 
 export type SyncTagRecord = { etag: string; scope: string };
 
+export type TagConfirmResult = "matched" | "mismatch" | "error";
+
+export type UsageDocMeta = {
+  from: number | null;
+  detailsPreparing: boolean;
+  historyPending: boolean;
+  hasHistory: boolean;
+  historyUnavailable: boolean;
+  hasRemoteRuns: boolean;
+  confirmed: number | null;
+};
+
 export class DocsStore {
   readonly #env: DbEnv;
+  /// Each preloaded window holds every match, so an absent address stays a miss even after chat reads fill the LRU.
+  readonly #loadedByKind = new Map<string, Map<string, J>>();
+  /// Monotonic per-station write counter bumped on every `station(kind='usage')` put/drop (for in-flight SSE baseline checks).
+  readonly #usageRev = new Map<string, number>();
   /// Whether each overview's part the chat list reads is kept (`station_part`; it could not be made without room).
   #parts = false;
   /// Whether cold profile columns live in `station_part_profiles` (vs legacy `station_part` on an older read-only DB).
@@ -57,10 +73,17 @@ export class DocsStore {
     return typeof r?.[0] === "string" && typeof r?.[1] === "string" ? { etag: r[0], scope: r[1] } : null;
   }
 
-  #writeOverviewTagInTx(station: string, tag: SyncTagRecord | null | undefined): void {
+  clearSyncTag(station: string, kind: string): void {
     if (!this.#syncTag) return;
-    if (tag === undefined || tag === null) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'overview'", [station]);
-    else this.#env.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, 'overview', ?, ?)", [station, tag.etag, tag.scope]);
+    this.#env.write(() => {
+      this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", [station, kind]);
+    });
+  }
+
+  #writeStationTagInTx(station: string, kind: "overview" | "usage", tag: SyncTagRecord | null | undefined): void {
+    if (!this.#syncTag) return;
+    if (tag === undefined || tag === null) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", [station, kind]);
+    else this.#env.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", [station, kind, tag.etag, tag.scope]);
   }
 
   /// The account's own documents (`me`, `login_sessions`, `admin/<list>`).
@@ -107,6 +130,9 @@ export class DocsStore {
     const topic: Topic = { topic: "workspace", workspace: id };
     this.#env.write(() => {
       if (this.#workspacePref) this.putWorkspacePref(id, "station_memberships", undefined, null);
+      for (const key of this.#loadedByKind.keys()) {
+        if (key.startsWith(`${id}\0`) || key.startsWith("\0")) this.#loadedByKind.delete(key);
+      }
       this.#dropDoc(K("ws", id), "DELETE FROM workspace WHERE id = ?", [id], topic);
     });
   }
@@ -115,8 +141,24 @@ export class DocsStore {
     return this.#env.sql.all("SELECT id FROM workspace").map((r) => String(r[0]));
   }
 
-  /// A station's overview or usage.
+  clearPreloaded(): void {
+    this.#loadedByKind.clear();
+  }
+
+  forgetStation(station: string): void {
+    for (const rows of this.#loadedByKind.values()) rows.delete(station);
+  }
+
+  #stationWindow(station: string, kind: string): Map<string, J> | undefined {
+    const slash = station.indexOf("/");
+    return slash > 0 ? this.#loadedByKind.get(`${station.slice(0, slash)}\0${kind}`) : undefined;
+  }
+
   stationDoc(station: string, kind: string): J {
+    if (this.#loadedByKind.size > 0) {
+      const rows = this.#stationWindow(station, kind) ?? this.#loadedByKind.get(`\0${kind}`);
+      if (rows) return rows.get(station);
+    }
     const key = K("st", station, kind);
     const read = kind === "overview" && !this.#env.cache.has(key);
     const v = this.#doc(key, "SELECT json FROM station WHERE address = ? AND kind = ?", [station, kind]);
@@ -124,13 +166,153 @@ export class DocsStore {
     return v;
   }
 
-  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null): void {
+  /// Under BINARY collation the prefix "workspace/" ends just before "workspace0".
+  preloadWorkspaceStationDocs(workspace: string, kind: string, addresses: readonly string[]): void {
+    if (kind < "memory" || kind >= "memorz") {
+      // Other kinds have only the primary key. Read just the missing addresses and keep them in the LRU.
+      const missing = addresses.filter((address) => !this.#env.cache.has(K("st", address, kind)));
+      if (missing.length === 0) return;
+      const rows = this.#env.sql.all(
+        "SELECT s.address, s.json FROM json_each(?) AS k CROSS JOIN station AS s WHERE s.address = k.value AND s.kind = ?",
+        [JSON.stringify(missing), kind],
+      );
+      for (const [address, json] of rows) this.#env.cache.set(K("st", String(address), kind), frozen(readable(json)) ?? null);
+      for (const address of missing) {
+        const key = K("st", address, kind);
+        if (!this.#env.cache.has(key)) this.#env.cache.set(key, null);
+      }
+      return;
+    }
+    const window = `${workspace}\0${kind}`;
+    if (this.#loadedByKind.has(window)) return;
+    const prefix = `${workspace}/`;
+    const rows = workspace
+      ? this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind >= 'memory' AND kind < 'memorz' AND address >= ? AND address < ?", [kind, prefix, `${workspace}0`])
+      : this.#env.sql.all("SELECT address, json FROM station WHERE kind = ? AND kind >= 'memory' AND kind < 'memorz'", [kind]);
+    const byAddr = new Map<string, J>();
+    for (const [address, json] of rows) {
+      const station = String(address);
+      const value = frozen(readable(json));
+      if (value != null) byAddr.set(station, value);
+      this.#env.cache.set(K("st", station, kind), value ?? null);
+    }
+    for (const station of addresses) {
+      if ((!workspace || station.startsWith(prefix)) && !byAddr.has(station)) this.#env.cache.set(K("st", station, kind), null);
+    }
+    this.#loadedByKind.set(window, byAddr);
+    if (this.#loadedByKind.size > 64) this.#loadedByKind.delete(this.#loadedByKind.keys().next().value!);
+  }
+
+  stationConfirmed(station: string, kind: string): number | null {
+    const r = this.#env.sql.all("SELECT confirmed FROM station WHERE address = ? AND kind = ?", [station, kind])[0];
+    return typeof r?.[0] === "number" ? r[0] : null;
+  }
+
+  /// Lightweight scalar metadata read of a station's usage doc without loading/parsing the 60-day JSON blob.
+  stationUsageMeta(station: string): UsageDocMeta | null {
+    const cached = this.#env.cache.get(K("st", station, "usage"));
+    if (cached !== undefined && cached !== null && typeof cached === "object") {
+      return {
+        from: typeof cached.from === "number" ? cached.from : null,
+        detailsPreparing: cached.detailsPreparing === true,
+        historyPending: cached.historyPending === true,
+        hasHistory: cached.history !== null && typeof cached.history === "object" && !Array.isArray(cached.history),
+        historyUnavailable: cached.historyUnavailable === true,
+        hasRemoteRuns: Array.isArray(cached.remoteRuns),
+        confirmed: this.stationConfirmed(station, "usage"),
+      };
+    }
+    const r = this.#env.sql.all(
+      "SELECT json_extract(json, '$.from'), json_extract(json, '$.detailsPreparing'), json_extract(json, '$.historyPending'), json_type(json, '$.history'), json_extract(json, '$.historyUnavailable'), json_type(json, '$.remoteRuns'), confirmed FROM station WHERE address = ? AND kind = 'usage'",
+      [station],
+    )[0];
+    if (r === undefined) return null;
+    return {
+      from: typeof r[0] === "number" ? r[0] : null,
+      detailsPreparing: r[1] === 1 || r[1] === "true",
+      historyPending: r[2] === 1 || r[2] === "true",
+      hasHistory: r[3] === "object",
+      historyUnavailable: r[4] === 1 || r[4] === "true",
+      hasRemoteRuns: r[5] === "array",
+      confirmed: typeof r[6] === "number" ? r[6] : null,
+    };
+  }
+
+  usageDocRev(station: string): number {
+    return this.#usageRev.get(station) ?? 0;
+  }
+
+  /// Update only `confirmed` (and optional `sync_tag`) for an unchanged station doc (e.g. 304 Not Modified),
+  /// avoiding rewriting `json` or invalidating `usage_rollup`.
+  touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void {
+    this.#env.write(() => {
+      this.#env.run("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", [confirmed, station, kind]);
+      if (tag !== undefined) this.#writeStationTagInTx(station, kind, tag);
+    });
+  }
+
+  /// Atomically update `confirmed` on a `304 Not Modified` ONLY if `sync_tag` still matches `(sentEtag, sentScope)`
+  /// in the same SQLite write transaction (zero access to `station.json`).
+  /// Returns `"matched"` (including read-only DBs where tag still matches), `"mismatch"` (local doc replaced), or `"error"` (SQL failure).
+  touchStationConfirmedIfTagMatches(
+    station: string,
+    kind: "overview" | "usage",
+    confirmed: number,
+    sentEtag: string,
+    sentScope: string,
+    readOnly: boolean,
+  ): TagConfirmResult {
+    if (!this.#syncTag) return "mismatch";
+    let rows: SqlValue[][];
+    try {
+      rows = this.#env.sql.all("SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", [station, kind]);
+    } catch {
+      return "error";
+    }
+    if (rows.length === 0 || String(rows[0]![0]) !== sentEtag || String(rows[0]![1]) !== sentScope) {
+      return "mismatch";
+    }
+    if (readOnly) {
+      return "matched";
+    }
+    let result: TagConfirmResult = "error";
+    try {
+      this.#env.write(() => {
+        const cur = this.#env.sql.all("SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", [station, kind]);
+        if (cur.length === 0 || String(cur[0]![0]) !== sentEtag || String(cur[0]![1]) !== sentScope) {
+          result = "mismatch";
+          return;
+        }
+        this.#env.run("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", [confirmed, station, kind]);
+        result = "matched";
+      });
+    } catch {
+      return "error";
+    }
+    return result;
+  }
+
+  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null, reuseFrozen = false): void {
+    if (value === undefined) return this.dropStationDoc(station, kind, topic);
+    if (kind === "usage") this.#usageRev.set(station, (this.#usageRev.get(station) ?? 0) + 1);
     const doc = { table: "station", keys: ["address", "kind"], of: [station, kind], confirmed };
-    const write = () => this.#putDoc(K("st", station, kind), value, doc, topic, kind === "overview" ? (put) => this.#overviewWritten(station, put) : undefined, cache);
-    if (kind === "overview") {
+    const around = kind === "overview"
+      ? (put: () => void) => this.#overviewWritten(station, put)
+      : kind === "usage"
+        ? (put: () => void) => this.#usageWritten(station, put)
+        : undefined;
+    // Station memory skips the shared LRU on write. Update any loaded windows in the same transaction.
+    const scoped = this.#stationWindow(station, kind);
+    const all = this.#loadedByKind.get(`\0${kind}`);
+    const keep = scoped || all ? (held: J) => {
+      scoped?.set(station, held);
+      all?.set(station, held);
+    } : undefined;
+    const write = () => this.#putDoc(K("st", station, kind), value, doc, topic, around, cache, reuseFrozen, keep);
+    if (kind === "overview" || kind === "usage") {
       this.#env.write(() => {
         write();
-        this.#writeOverviewTagInTx(station, tag);
+        this.#writeStationTagInTx(station, kind, tag);
       });
       return;
     }
@@ -138,14 +320,20 @@ export class DocsStore {
   }
 
   dropStationDoc(station: string, kind: string, topic: Topic | null): void {
+    if (kind === "usage") this.#usageRev.set(station, (this.#usageRev.get(station) ?? 0) + 1);
     const drop = () => {
-      this.#dropDoc(K("st", station, kind), "DELETE FROM station WHERE address = ? AND kind = ?", [station, kind], topic);
-      if (kind === "overview") this.#writeOverviewTagInTx(station, null);
+      if (this.#env.run("DELETE FROM station WHERE address = ? AND kind = ?", [station, kind]) > 0 && topic) this.#env.tell(topic);
+      this.#env.cache.set(K("st", station, kind), null);
+      this.#stationWindow(station, kind)?.delete(station);
+      this.#loadedByKind.get(`\0${kind}`)?.delete(station);
+      if (kind === "overview" || kind === "usage") this.#writeStationTagInTx(station, kind, null);
     };
     if (kind === "overview") {
       this.#env.write(() => this.#overviewWritten(station, drop));
+    } else if (kind === "usage") {
+      this.#env.write(() => this.#usageWritten(station, drop));
     } else {
-      drop();
+      this.#env.write(drop);
     }
   }
 
@@ -274,6 +462,29 @@ export class DocsStore {
     return this.#env.sql.all("SELECT 1 FROM station WHERE address = ? AND kind = 'overview'", [station]).length > 0;
   }
 
+  /// Station capabilities and maker names used by a model catalog page.
+  overviewModelFields(station: string): J {
+    const cached = this.#env.cache.get(K("st", station, "overview"));
+    if (cached !== undefined) {
+      if (!isObject(cached)) return cached;
+      const { profileModelPolicy, profileModelDelta, profileDisabledModels, modelMakers } = cached;
+      return { profileModelPolicy, profileModelDelta, profileDisabledModels, modelMakers };
+    }
+    const row = this.#env.sql.all(
+      `SELECT json_type(json), json_type(json, '$.profileModelDelta'), json_type(json, '$.profileDisabledModels'),
+              json -> '$.modelMakers', json_type(json, '$.profileModelPolicy') FROM station WHERE address = ? AND kind = 'overview'`,
+      [station],
+    )[0];
+    if (row === undefined) return undefined;
+    if (row[0] !== "object") return null;
+    return {
+      profileModelDelta: row[1] === "true",
+      profileDisabledModels: row[2] === "true",
+      modelMakers: parse(row[3]),
+      profileModelPolicy: row[4] === "true",
+    };
+  }
+
   /// What each column of a station's part is now, as its revision says it (schema.ts partRev): -1 where it holds no text
   /// (none held, or the overview not an object), its revision where it holds one, null where nothing says (a row a core
   /// that knows nothing of them put in, or a database that keeps no parts). A few numbers: no text read.
@@ -303,7 +514,7 @@ export class DocsStore {
       const before = this.#partRevs(station);
       const key = K("st", station, "overview");
       const was = this.#env.cache.get(key);
-      const overview = this.#env.kept.writing("station", [station]);
+      const overview = this.#env.kept.writing("station", [station], "overview");
       const profiled = this.#env.kept.writing("station_part_profiles", [station]);
       write();
       const after = this.#partRevs(station);
@@ -312,13 +523,23 @@ export class DocsStore {
         // (its profiles read one by one, not parsed whole: each read again of them)
         if (column === "profiles") for (const id of this.#profilesRead.get(station) ?? []) this.#env.cache.delete(K("profile", station, id));
         else this.#env.cache.delete(K(column, station));
-        if (column === "profiled") this.#env.kept.wrote(profiled, () => this.#overviewColumn(station, column));
+        if (column === "profiled") this.#env.kept.wrote(profiled, () => this.overviewProfiled(station));
         this.#env.tell({ topic: `$overview-${column}`, station });
       }
       const now = this.#env.cache.get(key);
       if (now === was && now !== undefined) return;
       this.#env.tell({ topic: "$overview-fit", station });
       this.#env.kept.wrote(overview, () => (isObject(now) ? now : undefined));
+    });
+  }
+
+  #usageWritten(station: string, write: () => void): void {
+    this.#env.write(() => {
+      const key = K("st", station, "usage");
+      const usage = this.#env.kept.writing("station", [station], "usage");
+      write();
+      const now = this.#env.cache.get(key);
+      this.#env.kept.wrote(usage, () => (isObject(now) ? now : undefined));
     });
   }
 
@@ -411,7 +632,7 @@ export class DocsStore {
   /// beside it: #overviewWritten). Whether it is the same as the one held is SQLite's to say, by a number: no document's
   /// text comes back to be compared. The same: only when it was confirmed changes. Another, or none held: it is put,
   /// kept in the cache as it is, and told.
-  #putDoc(key: string, value: J, doc: Doc, topic: Topic | null, around?: (put: () => void) => void, cache = true): boolean {
+  #putDoc(key: string, value: J, doc: Doc, topic: Topic | null, around?: (put: () => void) => void, cache = true, reuseFrozen = false, keep?: (held: J) => void): boolean {
     let applied = false;
     this.#env.write(() => {
       const json = JSON.stringify(value);
@@ -438,7 +659,9 @@ export class DocsStore {
             : `INSERT INTO ${doc.table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")}) ON CONFLICT (${doc.keys.join(", ")}) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed)`,
           values,
         );
-        if (cache) this.#env.cache.set(key, frozen(JSON.parse(json)));
+        const held = cache || keep ? frozen(reuseFrozen ? value : JSON.parse(json)) : undefined;
+        keep?.(held);
+        if (cache) this.#env.cache.set(key, held);
         else this.#env.cache.delete(key);
         if (topic) this.#env.tell(topic);
         applied = true;

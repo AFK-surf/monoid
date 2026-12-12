@@ -336,8 +336,8 @@ class Core {
     this.waiters = [];
     this.stderr = "";
     this.proc.stderr.on("data", (d) => (this.stderr += d.toString("utf8")));
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       let nl;
       while ((nl = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, nl).trim();
@@ -937,6 +937,18 @@ async function settle(core, server) {
     await core.call(settleIds++, "prefs.get", {});
     if (server.seen.length === before && server.inflight === 0) return;
   }
+}
+
+/// A freshly booted core starts its own /v1/me reconcile asynchronously; if that
+/// races with an explicit cloud.sync and marks it stale, settle and retry once
+/// the startup reconcile has landed.
+async function syncFresh(core, server, params) {
+  for (let i = 0; i < 4; i++) {
+    const res = await core.call(settleIds++, "cloud.sync", params);
+    if (!res.ok?.stale) return res;
+    await settle(core, server);
+  }
+  return core.call(settleIds++, "cloud.sync", params);
 }
 
 /// Once the file at `file` says what `pred` takes, read again after each round trip to the core (the core writes it on
@@ -2147,7 +2159,7 @@ test("a new directory owner signs the same account in again after a refused seco
   assert.ok((await restarted.waitFor(m => m.auth || m.fatal)).auth);
   // (its own start reads /v1/me too: one answered after this call's makes this one's stale, so wait it out first)
   await settle(restarted, cloud);
-  const result = await restarted.call(3, "cloud.sync");
+  const result = await syncFresh(restarted, cloud);
   assert.equal(result.ok?.email, account.email, JSON.stringify(result));
   assert.equal(saved().session, later.session);
 });
@@ -2255,7 +2267,7 @@ for (const refused of [false, true]) {
     external.exec("BEGIN EXCLUSIVE");
     const temporary = await boot(cloud.origin);
     await settle(temporary, cloud);
-    const synced = await temporary.call(1, "cloud.sync");
+    const synced = await syncFresh(temporary, cloud);
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
     assert.equal(choice().pendingMe["u-live"].workspaces[0].id, WS);
     if (refused) {
@@ -2288,7 +2300,7 @@ for (const refused of [false, true]) {
   });
 }
 
-registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD });
+registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
 registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });

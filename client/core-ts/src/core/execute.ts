@@ -6,7 +6,7 @@ import * as brand from "../brand.ts";
 import type { Inner, Progress } from "../core.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { inkKept } from "../highlight.ts";
-import { markdown } from "../markdown.ts";
+import { markdown, mdForOrigin } from "../markdown.ts";
 import { bookAnswer, keepBook, keptBook, searchBook } from "../reader.ts";
 import { Beside } from "../protocol.ts";
 import * as keymap from "../keymap.ts";
@@ -34,7 +34,7 @@ export const hooks: {
   enrolled?: (inner: Inner, sub: string, workspace: string, made: unknown) => Effect.Effect<unknown, CoreError>;
   /// A station refused this device for the workspace lock (what to say of it); why a station is not asked now
   /// (views/lock.ts).
-  lockRefused?: (inner: Inner, workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }) => CoreError | null;
+  lockRefused?: (inner: Inner, workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown; coded?: CoreError["coded"]; cause?: string }) => CoreError | null;
   lockWaiting?: (inner: Inner, workspace: string, station: string) => CoreError | null;
   /// The cloud said the asks to be let into a workspace's lock changed (its `requests` event): an owner's or admin's
   /// device reads them (views/lock.ts `newcomersRead`).
@@ -161,6 +161,15 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           const emit = call.attrs.cut === true || call.attrs.failed === true || call.durationMs >= 250 || n % 5 === 0;
           if (!emit) return Effect.succeed(null);
           const span = inner.tracer.always("bar.switch", Kind.Internal);
+          span.set("stillfail.duration_ms", Math.round(call.durationMs));
+          for (const [k, v] of Object.entries(call.attrs)) span.set(`stillfail.${k}`, v);
+          span.end();
+          return Effect.succeed(null);
+        }
+        // (an interaction that waited for the core, from its press or push till every wait it began was over, each one:
+        // only those that waited are told, so its spread is the whole of theirs)
+        if (call.metricKind === "interaction") {
+          const span = inner.tracer.always("ui.interaction", Kind.Internal);
           span.set("stillfail.duration_ms", Math.round(call.durationMs));
           for (const [k, v] of Object.entries(call.attrs)) span.set(`stillfail.${k}`, v);
           span.end();
@@ -349,7 +358,7 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
       case "codeInk":
         return Effect.succeed({ ink: inkKept(call.code, call.lang) });
       case "markdown":
-        return Effect.succeed({ md: markdown(call.text) });
+        return Effect.succeed({ md: mdForOrigin(markdown(call.text), inner.host.cloudOrigin()) });
       case "readerBook": {
         const { id, book } = keepBook(call.text, call.markdown);
         return Effect.succeed(bookAnswer(id, book, call.text, call));

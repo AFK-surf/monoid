@@ -53,6 +53,8 @@ function fakeL4es() {
     /** Another create adds the same image just before this one's POST: answered 409, the name taken. */
     raced: false,
     wake: { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' },
+    /** What L4ES answers a sandbox's read with (by its name). */
+    sandbox: { status: 404, body: '{"error":"There is no sandbox named x."}' },
   };
   const respond = (request: OutboundRequest) => {
     const url = new URL(request.url);
@@ -91,6 +93,7 @@ function fakeL4es() {
     if (request.method === "POST" && url.pathname === "/api/workspaces/21/sandboxes") return { ...state.create, headers: { "content-type": "application/json" } };
     if (request.method === "DELETE") return state.member ? { status: state.deleted } : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname === "/api/workspaces/21/volumes") return state.member ? json(200, { volumes: [] }) : json(404, { error: "You are not a member of a workspace named 21." });
+    if (request.method === "GET" && url.pathname.startsWith("/api/workspaces/21/sandboxes/")) return { ...state.sandbox, headers: { "content-type": "application/json" } };
     if (url.pathname === "/v1/wake") return { ...state.wake, headers: { "content-type": "application/json" } };
     return json(404, { error: "not found" });
   };
@@ -299,8 +302,8 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   await refusal(await owner("DELETE", root), 409, "l4es_in_use");
 
   // Hub wakes it through its record; a station still.fail does not run there is not woken.
-  const wake = (stationId: string, key = hubKey, overrides: Partial<Parameters<typeof signHubServiceJwt>[1]> = {}) => {
-    const body = JSON.stringify({ workspace: ws, station: stationId, target: "99:99" });
+  const wake = (stationId: string, key = hubKey, overrides: Partial<Parameters<typeof signHubServiceJwt>[1]> = {}, attempt = 1) => {
+    const body = JSON.stringify({ workspace: ws, station: stationId, target: "99:99", attempt, maxAttempts: 3 });
     const credential = signHubServiceJwt(key, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body, now: h.now(), ...overrides });
     return h.fetch("/v1/hub/wake", { method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" }, body });
   };
@@ -324,6 +327,34 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   await failure(await wake(station.id), 402, "billing_required");
   wakeAnswer(l4es, 200, { status: "started", padding: "x".repeat(16384) });
   await failure(await wake(station.id), 502, "upstream_error");
+  // Hub's last attempt finds the sandbox up (or still starting) and its station not connected: why, as L4ES keeps it,
+  // in one line with neither the token nor the target; before the last attempt nothing more is asked.
+  const sandboxRead = `/api/workspaces/21/sandboxes/monoid-${managed.id}`;
+  l4es.state.sandbox = { status: 200, body: JSON.stringify({ id: 34, name: `monoid-${managed.id}`, state: "running", lifecycle_revision: 7, data_status: "retained", failure: "guest init exited 1", env: { padding: "x".repeat(20000) },
+    last_stop_diagnostics: ["boot ok", "dialing 99:99", `token ${ACCESS}`, "stillfail: hub connect refused", "station exited 42"] }) };
+  wakeAnswer(l4es, 200, { status: "running" });
+  const early = l4es.calls.length;
+  const notLast = await wake(station.id, hubKey, {}, 2);
+  assert.equal(notLast.status, 200);
+  assert.deepEqual(await notLast.json(), { status: "running" });
+  assert.equal(l4es.calls.slice(early).some((c) => c.path === sandboxRead), false);
+  const lastTry = await wake(station.id, hubKey, {}, 3);
+  assert.equal(lastTry.status, 409);
+  assert.deepEqual(await lastTry.json(), { status: "failed", code: "station_not_connecting", error: "L4ES sandbox state running (rev 7, data retained); failure: guest init exited 1; last stop: boot ok | stillfail: hub connect refused | station exited 42" });
+  assert.deepEqual(l4es.calls.at(-1), { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" });
+  const long = "y".repeat(400);
+  l4es.state.sandbox = { status: 200, body: JSON.stringify({ state: "starting", failure: null, last_stop_diagnostics: [long, long, long, "z"] }) };
+  wakeAnswer(l4es, 202, { status: "waking" });
+  const timedOut = await wake(station.id, hubKey, {}, 3);
+  assert.equal(timedOut.status, 409);
+  const said = await timedOut.json() as { code: string; error: string };
+  assert.equal(said.code, "wake_timeout");
+  assert.equal(said.error, `L4ES sandbox state starting; last stop: ${long} | ${long} | z`);
+  // L4ES does not say (the read refused): the wake's own answer, as before.
+  l4es.state.sandbox = { status: 404, body: '{"error":"There is no sandbox named x."}' };
+  const unsaid = await wake(station.id, hubKey, {}, 3);
+  assert.equal(unsaid.status, 202);
+  assert.deepEqual(await unsaid.json(), { status: "waking" });
   // Hub's key rotated while its keys cannot be read: a retry (never a refusal), until they can.
   const later = async (seconds: number) => (await (await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) })).json() as { now: number }).now;
   const rotated = makeHubIdentityKey();

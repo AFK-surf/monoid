@@ -336,6 +336,9 @@ pub fn vault_request_row(
   // The station offers sharing its grant with the owner's other chats there (`vault.approve` with `mine`).
   if mine_offered(r) {
     out.push(("mine", base_codec::json_bool(true)))
+    if !(base_codec::json_get(r, "mine") is Some(base_codec::Json::Bool(true))) {
+      out.push(("mineAsk", base_codec::json_bool(true)))
+    }
   }
   base_codec::json_obj(out)
 }

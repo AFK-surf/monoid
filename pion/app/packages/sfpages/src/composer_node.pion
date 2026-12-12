@@ -10,6 +10,7 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
+import "words"
 
 // A chat's composer made as nodes of the window's tree (composer.mbt's chat_composer, made once): its page made
 // as nodes, in its messages' list's foot (chat_page_made's `foot_node`). What it holds
@@ -325,7 +326,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
   }
   // (its send asking the viewer where what it refers to must be shared (sfbase's outside.mbt): put up as it opens,
   // taken down as it is decided, as the asking says, whenever that changes)
-  v.reacts(fn() { collections::opt_map(sfbase::outside_asking(w.key), fn(s) { s.open.get() }) }, fn(_) { outside_shown(src, w.key) })
+  v.reacts(fn() { collections::opt_map(sfbase::outside_asking(w.key), fn(s) { (s.id, s.open.get()) }) }, fn(_) { outside_shown(src, w.key) })
   let roomy = fn() {
     match made {
       Some(m) => (m.roomy)()
@@ -412,8 +413,10 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
     // with one line, so that opening or letting it go moves none of the messages: composer_open_room's, the old one's
     // least)
     // (roomy, alone in the page's middle: as tall as its box, nothing round it)
+    // (in a sheet itself (a side chat's: composer_in_sheet), none recedes under it)
+    let in_sheet = foot.lent(composer_in_sheet_lent) is Some(_)
     foot
-    .alpha(.By(fn() { if roomy() { 1.0 } else { sf::sheet_foot_alpha(foot) } }), loc="src/sfpages/composer_node.pion@stillfail")
+    .alpha(.By(fn() { if roomy() || in_sheet { 1.0 } else { sf::sheet_foot_alpha(foot) } }), loc="src/sfpages/composer_node.pion@stillfail")
     .padding(.By(fn() {
       if roomy() {
         (0.0, 0.0, 0.0, 0.0)
@@ -485,7 +488,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
     }
     // (wide-layout composer handoff: NewChat -> Chat on send via fresh_composer_at, or bidirectional sidebar
     // NewChat <-> Chat via composer_handoff_at / composer_departed; both use container=true morph on composer_move_flight)
-    let from_at = if signals::untracked(fn() { room.width() }) >= sf::page_narrow_most {
+    let from_at = if !side_pane_is(foot) && signals::untracked(fn() { room.width() }) >= sf::page_narrow_most {
       if made is Option::None && signals::untracked(fn() { sfbase::fresh.became.get() }) == Some(r) {
         let was = signals::untracked(fn() { sfbase::fresh_composer_at.get() })
         sfbase::fresh_composer_at.set(Option::None)
@@ -549,19 +552,14 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       foot_shift.shown(u) -
       composer_backdrop_over
     }
-    let seam_backdrop_top = fn(u : view::View) -> Double {
-      let one_line = sf::dmax(sf::theme().round.side, node_field_line(u.words_scale()))
-      let shut_h = one_line + 2.0 * stand.place().capsule_pad
-      let composer_top = lift_backdrop_top(u) + composer_backdrop_over
-      sf::dmax(composer_top + 1.0, composer_top + shut_h + 4.0 - composer_seam_fade)
-    }
-    composer_foot_scrim_node(foot, roomy, made, seam_backdrop_top, backdrop_top, lift_backdrop_top, fn(u) { shared.morph.shown(u) > 0.001 || shared.sent_over.shown(u) > 0.001 }, fn(u) { shared.sent_over.shown(u) })
+    composer_foot_scrim_node(foot, roomy, made, backdrop_top, lift_backdrop_top, fn(u) { shared.morph.shown(u) }, fn(u) { shared.sent_over.shown(u) })
     match made {
       Option::None =>
       match over_it {
         Some(f) => {
           let field_menu_hides = fn() { ui::field_menu_now() is Some(_) && w.field.focused() }
           foot.box(fn(o) {
+            o.lends(composer_badge_layer, foot) |> ignore
             o
             .width(view::Live::By(fn() { Some(stand.at(if over_full { stand.wide } else { stand.composer_w })) }), loc="src/sfpages/composer_node.pion@stillfail")
             .offset(view::Live::By(fn() { (0.0, over_drawn(o)) }), loc="src/sfpages/composer_node.pion@stillfail")
@@ -612,11 +610,6 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
 }
 
 ///|
-/// The top-fade seam band behind the resting single-line composer while the soft keyboard is down: spans smoothly
-/// across the capsule height into the bottom seam rather than cutting sharply across the lower rim.
-// moved to 00_init_order.pion: composer_seam_fade
-
-///|
 /// How far above the composer's drawn top edge its backdrop fade starts (matching the top bar's soft edge).
 // moved to 00_init_order.pion: composer_backdrop_over
 
@@ -636,7 +629,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
 // moved to 00_init_order.pion: composer_backdrop_out_ms
 
 ///|
-fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option[ComposerNodeFor], seam_backdrop_top : (view::View) -> Double, backdrop_top : (view::View) -> Double, lift_backdrop_top : (view::View) -> Double, expanded : (view::View) -> Bool, sent_over : (view::View) -> Double) -> Unit {
+fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option[ComposerNodeFor], backdrop_top : (view::View) -> Double, lift_backdrop_top : (view::View) -> Double, opened : (view::View) -> Double, sent_over : (view::View) -> Double) -> Unit {
   foot.box(fn(scrim) {
     scrim
     .over(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
@@ -645,79 +638,48 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
     .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
     .points(.Is(false))
     |> ignore
-    // Decorative backdrop only: fill_active already disables glass (`None`) while `m.away()` is true, and scrim
-    // carries no words or hit-testing, so no extra alpha/hides bindings are needed on `scrim`.
     match made {
       Some(_) => scrim.laid_nowhere(.By(roomy), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
       Option::None => ()
     }
+    // (in a sheet itself (a side chat's: composer_in_sheet), none: the sheet's glass is its ground, which a page's
+    // ground cut off at the sheet's foot would stand out from as a band)
+    let in_sheet = scrim.lent(composer_in_sheet_lent) is Some(_)
     let fill_ground = fn() {
-      if made is Option::None && ui::system_tabletop() is Some(_) {
+      if (made is Option::None && ui::system_tabletop() is Some(_)) || in_sheet {
         0L
       } else {
         sf::theme().p.bg
       }
     }
-    let fill_active = fn() {
-      fill_ground() != 0L &&
-      (match made {
-        Some(m) => !(m.away)()
-        Option::None => true
+    let soft = sf::soft_keyboard()
+    let typing = motion::NodeWay::new(if soft && signals::untracked(fn() { scrim.keyboard_inset() }) > 0.0 { 1.0 } else { 0.0 })
+    if soft {
+      scrim.reacts(fn() { scrim.keyboard_inset() > 0.0 }, fn(up) {
+        if up {
+          typing.go_ms(scrim, 1.0, composer_backdrop_in_ms, loc="src/sfpages/composer_node.pion@stillfail")
+        } else {
+          typing.go_ms(scrim, 0.0, composer_backdrop_out_ms, ease=.Leave, loc="src/sfpages/composer_node.pion@stillfail")
+        }
       })
     }
-    // Tracks foot height_share(1.0) so arbitrarily tall composers (unbounded quotes/lines) stay covered past the
-    // viewport bottom, and adds sent_over to ground_drawn.dh so sending a tall draft cancels foot's 1-frame shrink
-    // identically (continuous drawn height for sizes_steady and unbroken coverage through send flight).
-    if !sf::soft_keyboard() {
-      scrim.box(fn(band) {
-        band
-        .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-        .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-        .offset(.By(fn() { (0.0, backdrop_top(band)) }), loc="src/sfpages/composer_node.pion@stillfail")
-        .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
-        .points(.Is(false))
-        |> ignore
-        band.box(fn(fill) {
-          sf::scroll_edge_fill_decorate(fill, fill_ground, active=fn() { fill_active() && expanded(fill) })
-          .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-          .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-          .points(.Is(false))
-          .ground_drawn(.By(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: 300.0 + sent_over(fill), corners: Option::None } }), loc="src/sfpages/composer_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/composer_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/composer_node.pion@stillfail")
-      |> ignore
-      return
-    }
-    // Single pure progressive-blur band for soft keyboards: smoothly interpolates top offset and fade height
-    // between rest seam (t=0) and keyboard-up lift (t=1) so every frame has strictly 1 bottom progressive blur.
-    let typing = motion::NodeWay::new(if signals::untracked(fn() { scrim.keyboard_inset() }) > 0.0 { 1.0 } else { 0.0 })
-    scrim.reacts(fn() { scrim.keyboard_inset() > 0.0 }, fn(up) {
-      if up {
-        typing.go_ms(scrim, 1.0, composer_backdrop_in_ms, loc="src/sfpages/composer_node.pion@stillfail")
-      } else {
-        typing.go_ms(scrim, 0.0, composer_backdrop_out_ms, ease=.Leave, loc="src/sfpages/composer_node.pion@stillfail")
-      }
-    })
     scrim.box(fn(band) {
       band
       .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-      .offset(.By(fn() {
-        let t = typing.shown(band)
-        let y0 = seam_backdrop_top(band)
-        let y1 = lift_backdrop_top(band)
-        (0.0, y0 + (y1 - y0) * t)
-      }), loc="src/sfpages/composer_node.pion@stillfail")
-      .fades(.By(fn() {
-        let t = typing.shown(band)
-        (0.0, composer_seam_fade + (composer_backdrop_fade - composer_seam_fade) * t, 0.0, 0.0)
-      }), loc="src/sfpages/composer_node.pion@stillfail")
+      .offset(.By(fn() { (0.0, if soft { lift_backdrop_top(band) } else { backdrop_top(band) }) }), loc="src/sfpages/composer_node.pion@stillfail")
+      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
       .points(.Is(false))
       |> ignore
       band.box(fn(fill) {
-        sf::scroll_edge_fill_decorate(fill, fill_ground, active=fill_active)
+        fill.ground(.By(fn() {
+          if made is Some(m) && (m.away)() { return 0L }
+          // As the last line leaves, its remaining height uncovers the same
+          // 64 pt of page color that the edge uses for its spatial fade.
+          let sending = sf::dmin(1.0, sent_over(fill) / composer_backdrop_fade)
+          let alpha = sf::dmax(sending, sf::dmax(opened(fill), if soft { typing.shown(fill) } else { 0.0 }))
+          if alpha <= 0.0 { 0L } else { sf::alpha(fill_ground(), alpha) }
+        }), loc="src/sfpages/composer_node.pion@stillfail")
         .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .points(.Is(false))
@@ -812,6 +774,10 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let over_in = match over_in { Some(v2) => v2, None => Option::None }
 
   let draft = w.key
+  // (a side chat's (side_pane) kept apart from the main pane's in composer_nodes, the same chat drawn in both: what
+  // flies from it and what the main pane's composers hand each other never the other's)
+  let in_side = side_pane_is(foot)
+  let node_key = composer_node_key(foot, draft)
   let will_focus = composing_node.focus_waits == draft
   let focused = fn() { w.field.focused() }
   // (roomy, a new chat's in the page's middle: a box all along, its words over its row)
@@ -833,7 +799,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Some(m) => (m.send)(w)
       Option::None =>
       match signals::untracked(head) {
-        Some(v) => send_in_chat_node(src, r, v, w)
+        Some(v) => send_in_chat_node(src, r, v, w, box_key=node_key)
         Option::None => ()
       }
     }
@@ -877,9 +843,10 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     spec.chat &&
     !signals::untracked(locked) &&
     signals::untracked(fn() { parse_btw_command(w.field.composed_said()) }) is Some(_) {
-      let committed = w.field.commit_composing()
+      w.field.commit_composing() |> ignore
+      let committed = sfbase::refs_serialized(w.key, w.field)
       if parse_btw_command(committed) is Some(question) {
-        open_btw_new_chat(src, r, signals::untracked(head), w, question)
+        open_btw_new_chat(src, r, signals::untracked(head), w, question, foot.window().0)
         return
       }
     }
@@ -889,7 +856,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       w.field.focus()
     }
     match (own, spec.send) {
-      (None, Some(send)) => composer_submit(src, w, r.station, locked=signals::untracked(locked), send) |> ignore
+      (None, Some(send)) => composer_submit(src, w, r.station, locked=signals::untracked(locked), send, arm_take=spec.chat) |> ignore
       _ => composer_node_submit(src, w, r.station, locked, send)
     }
   }
@@ -1151,7 +1118,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // (a chat's alone: what flies from it and what is set beside it find it)
     if spec.chat {
       let entry = (box, foot, sent_over, foot_shift)
-      composer_nodes.set(draft, entry)
+      composer_nodes.set(node_key, entry)
       let extra_fn = fn() {
         let (box_was, box_speed) = box.height_going_now()
         let was = if box_speed != 0.0 {
@@ -1172,23 +1139,23 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         let one = stand.at(fn() { node_open_room(stand, wide) - 12.0 - composer_foot_at(wide) })
         sf::dmax(0.0, was - one)
       }
-      composer_extra_heights.set(draft, extra_fn)
+      composer_extra_heights.set(node_key, extra_fn)
       // (none found while its page is put by at rest (a chat's page kept as it is left: drawn nowhere, where it is not
       // the window's), nor once it is let go; found again as it wakes)
       box.on_rest(fn() {
-        if collections::ordered_map_get_mapkey(composer_nodes, draft) is Some(now) && now.0.id() == box.id() {
+        if collections::ordered_map_get_mapkey(composer_nodes, node_key) is Some(now) && now.0.id() == box.id() {
           if !ui::reduced_motion() && box.was_placed() {
-            composer_departed.v = Some((own is Some(_), box.placed_window_now()))
+            if !in_side { composer_departed.v = Some((own is Some(_), box.placed_window_now())) }
           }
-          composer_nodes.remove(draft)
-          composer_extra_heights.remove(draft)
+          composer_nodes.remove(node_key)
+          composer_extra_heights.remove(node_key)
         }
       }, wake=fn() {
         if box.alive() {
-          composer_nodes.set(draft, entry)
-          composer_extra_heights.set(draft, extra_fn)
+          composer_nodes.set(node_key, entry)
+          composer_extra_heights.set(node_key, extra_fn)
           // (kept chat page woken from a wide NewChat sidebar switch: morph composer from departed box)
-          if !ui::reduced_motion() && signals::untracked(stand.wide) >= sf::page_narrow_most {
+          if !in_side && !ui::reduced_motion() && signals::untracked(stand.wide) >= sf::page_narrow_most {
             let wake_from = match signals::untracked(fn() { sfbase::composer_handoff_at.get() }) {
               Some(rect) => {
                 sfbase::composer_handoff_at.set(Option::None)
@@ -1280,7 +1247,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       // (words or quotes going: files alone leave it where it is, as the old flight's, flight_hint_away)
       let has_quotes = signals::untracked(fn() { w.quotes.get().length() > 0 })
       let words_go = signals::untracked(fn() {
-        utf16::trim(w.text.get(), chars=" \n\t") != ""
+        words::js_space_trim(w.text.get()) != ""
       }) || has_quotes
       if words_go {
         sfbase::sent_out_told(draft, at)
@@ -1324,7 +1291,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         // (its foot down at once, words sent from it: what stands beside the list by that foot (对话目录's rail) told
         // how far, and from when, as the old one's tells it: sfbase's chat_foot_dropped)
         if was > one && words_go {
-          sfbase::chat_foot_dropped.set(Some((draft, at, was - one)))
+          sfbase::chat_foot_dropped.set(Some((node_key, at, was - one)))
         }
         let hold = sfbase::sent_out_hold_ms
         sent_over.put(was - one, loc="src/sfpages/composer_node.pion@stillfail")
@@ -1344,14 +1311,14 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       }
     }
     if spec.chat {
-      composer_sent_holds.set(draft, sent_hold)
+      composer_sent_holds.set(node_key, sent_hold)
       box.on_rest(fn() {
-        if collections::ordered_map_get_mapkey(composer_sent_holds, draft) is Some(now) && physical_equal(now, sent_hold) {
-          composer_sent_holds.remove(draft)
+        if collections::ordered_map_get_mapkey(composer_sent_holds, node_key) is Some(now) && physical_equal(now, sent_hold) {
+          composer_sent_holds.remove(node_key)
         }
       }, wake=fn() {
         if box.alive() {
-          composer_sent_holds.set(draft, sent_hold)
+          composer_sent_holds.set(node_key, sent_hold)
         }
       })
       |> ignore
@@ -1404,18 +1371,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     box.ground_drawn(.By(fn() { ground_now(box) }), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
     box.owns(fn() {
-      match collections::ordered_map_get_mapkey(composer_nodes, draft) {
+      match collections::ordered_map_get_mapkey(composer_nodes, node_key) {
         Some((b, _, _, _)) if b.id() == box.id() => {
           if !ui::reduced_motion() && box.was_placed() {
-            composer_departed.v = Some((own is Some(_), box.placed_window_now()))
+            if !in_side { composer_departed.v = Some((own is Some(_), box.placed_window_now())) }
           }
-          composer_nodes.remove(draft)
-          composer_extra_heights.remove(draft)
+          composer_nodes.remove(node_key)
+          composer_extra_heights.remove(node_key)
         }
         _ => ()
       }
-      if spec.chat && collections::ordered_map_get_mapkey(composer_sent_holds, draft) is Some(now) && physical_equal(now, sent_hold) {
-        composer_sent_holds.remove(draft)
+      if spec.chat && collections::ordered_map_get_mapkey(composer_sent_holds, node_key) is Some(now) && physical_equal(now, sent_hold) {
+        composer_sent_holds.remove(node_key)
       }
     })
     |> ignore
@@ -2042,18 +2009,19 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       composing_was.v = signals::untracked(fn() { w.field.composing() })
       text_was.v = txt_now
     }
-  }, edited=fn(now) {
-    // (a message of its history shown: the edit that message's, never the draft's words: composer_recall.mbt)
-    if recall_on(w.key) {
-      recall_edited(src, w, now) |> ignore
-    } else if (now != signals::untracked(fn() { w.text.get() }) || sfbase::writing_waiting(src, w)) && !signals::untracked(fn() { w.starting.get() }) {
+  }, edited=fn(_now) {
+    let now = sfbase::refs_serialized(w.key, w.field)
+    if !recall_edited(src, w, now) &&
+    (now != signals::untracked(fn() { w.text.get() }) || sfbase::writing_waiting(src, w)) &&
+    !signals::untracked(fn() { w.starting.get() }) {
       sfbase::writing_text(src, w, now)
       if spec.chat {
         composer_warm(src, r, words.cause_at())
       }
     }
-  }, submitted=fn(now) {
+  }, submitted=fn(_now) {
     if !signals::untracked(fn() { w.starting.get() }) {
+      let now = sfbase::refs_serialized(w.key, w.field)
       if !recall_on(w.key) && now != signals::untracked(fn() { w.text.get() }) {
         sfbase::writing_text(src, w, now)
       }
@@ -2632,7 +2600,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                     }
                   }, fn() { collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) }, retries=fn() { settings::flag(settings::field(v(), "own"), "retryable") })
                   // (its square, for what is sent to fly from: composer_sent_parts)
-                  composer_sent_parts_kept(w.key + "\u{1}" + id + "\u{1}picture", tile)
+                  composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id + "\u{1}picture", tile)
                 }, whole=fn(h) {
                   let made = signals::untracked(fn() { draft_sent_into(w.key) })
                   h.shared(.By(fn() { composer_quote_shared(w.key, card_key, made) }), sent_part_flight, container=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
@@ -2902,7 +2870,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         }
         let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) }, retries=fn() { settings::flag(v(), "retryable") })
         sf::tip_node(tips, tile, fn() { if settings::text(v(), "error") != "" { settings::text(v(), "error") } else { name() } }) |> ignore
-        composer_sent_parts_kept(w.key + "\u{1}" + id, tile)
+        composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id, tile)
         // (the end of the preview's flight that stays, by the viewer's id of what it opens: drawn nowhere while the
         // viewer shows it, its picture flown from here and back here, View::shared's `stays`, as a message's
         // thumbnail is (message_media_node))
@@ -2987,7 +2955,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
           }
         }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, named=fn() { as_() is .ByPath }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(r.station, id, name(), "", v()) is Some(_))) }, loc="src/sfpages/composer_node.pion@stillfail"),)
         match card.v {
-          Some(c) => composer_sent_parts_kept(w.key + "\u{1}" + id, c)
+          Some(c) => composer_sent_parts_kept(composer_node_key(c, w.key) + "\u{1}" + id, c)
           Option::None => ()
         }
       }, remove, loc="src/sfpages/composer_node.pion@stillfail")
@@ -3279,8 +3247,10 @@ fn composer_sent_part_at(key : String, keep_bottom? : Bool) -> Option[(Double, D
 /// What is written sent into chat `r` from a composer made as nodes (send_in_chat's): in the list in the moment it is
 /// sent, before the core has it (sent_local: its list goes to its end for it, chat_body_node's), the composer empty at
 /// once; then what the core took (`composer.take`) goes (`chat.send`). Not taken in at all: back in the composer unless
-/// something new is written there, saying why.
-pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, w : sfbase::Writing) -> Unit {
+/// something new is written there, saying why. `box_key`: what the composer it is sent from is kept by in composer_nodes
+/// (a side chat's its own: composer_box_node's `node_key`), its draft's where none is said.
+pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, w : sfbase::Writing, box_key? : String) -> Unit {
+  let box_key = box_key.unwrap_or(w.key)
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
@@ -3289,11 +3259,9 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
   let words = sent_words(w)
   let rk = r.station + "\u{1}" + r.session
   remember_sent_pictures_now(src, w, r.station)
-  let marks = sfbase::refs_sent_marks(w.key, words)
-  ignore(marks)
   let runs = sent_runs(w, words)
-  let from = composer_sent_from_node(src, w)
-  let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(w.key) }
+  let from = composer_sent_from_node(src, w, box_key=box_key)
+  let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(box_key) }
   signals::start_batch()
   let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, signals::untracked(fn() { up_files(w) }), going=signals::untracked(fn() { going_files(w) }), quotes=signals::untracked(fn() { sent_quotes(w) }), runs=runs, from=from, now=(src.now)())
   match composer_box {
@@ -3304,15 +3272,17 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
   // (emptied in the change its sent key comes in, as the old composer's take was asked in the build that sent it: its
   // foot giving back its room as that key comes, in the one way of its column; what the core answers a change of its
   // own)
-  sent_from_node(src, r, v, w, rk, row)
+  sent_from_node(src, r, v, w, rk, row, box_key)
   signals::end_batch()
 }
 
 ///|
 /// Where what draft `w`'s composer made as nodes holds stands in it now, as part of what is sent from it (send_in_chat_node's,
 /// a new chat's): its row flies from there, whatever makes it at whatever moment (sent_local's `from`, SentFrom; mbui's
-/// View::flies_in); none with motion reduced.
-pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing) -> Option[sfbase::SentFrom] {
+/// View::flies_in); none with motion reduced. `box_key`: what its composer is kept by (composer_node_key: a side chat's
+/// its own), its draft's where none is said.
+pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_key? : String) -> Option[sfbase::SentFrom] {
+  let box_key = box_key.unwrap_or(w.key)
   if ui::reduced_motion() {
     Option::None
   } else {
@@ -3339,7 +3309,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing) -> Opt
       let id = settings::text(v, "id")
       let pictured = waiting_picture(src, w, v) is Some(_)
       let key = flying_key(v, going.contains(id), pictured)
-      match composer_sent_part_at(w.key + "\u{1}" + id, keep_bottom=!pictured) {
+      match composer_sent_part_at(box_key + "\u{1}" + id, keep_bottom=!pictured) {
         Some(at) if key != "" => parts.push((key, at))
         _ => ()
       }
@@ -3349,7 +3319,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing) -> Opt
       let q = Some(held[i])
       let own = settings::field(q, "own")
       let key = flying_key(own, going.contains(settings::text(own, "id")), true)
-      match composer_sent_part_at(w.key + "\u{1}" + settings::text(q, "id") + "\u{1}picture") {
+      match composer_sent_part_at(box_key + "\u{1}" + settings::text(q, "id") + "\u{1}picture") {
         Some(at) if own is Some(_) && key != "" => parts.push((sfbase::quote_picture_key(i), at))
         _ => ()
       }
@@ -3361,7 +3331,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing) -> Opt
 ///|
 /// Draft `w` sent into chat `r` as row `row` of `rk` from a composer made as nodes (send_in_chat_node's): its ground held
 /// at the shape it had, then taken and sent as any composer's is (chat_draft_take).
-fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, w : sfbase::Writing, rk : String, row : String) -> Unit {
+fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, w : sfbase::Writing, rk : String, row : String, box_key : String) -> Unit {
   // (words sent before these still in the field they set out from: landed in their row first, these flying over none)
   sent_in_field_land(r.station + "\u{1}" + r.session)
   // (emptied as it is taken: laid out at its one line at once, its room under the list's last row with it (the sent
@@ -3369,7 +3339,7 @@ fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
   // was sent left it, as the old composer's on this page does (sfbase's sent_out_hold_ms: till what flies from it begins
   // its rise), then down on their flight's curve, by move_most_ms)
   if !ui::reduced_motion() {
-    match collections::ordered_map_get_mapkey(composer_sent_holds, w.key) {
+    match collections::ordered_map_get_mapkey(composer_sent_holds, box_key) {
       Some(hold) => hold()
       Option::None => ()
     }
@@ -3525,6 +3495,8 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     n.pick(fn() {
       match shown_found() {
         Some((_, topic, _)) if topic.value is None => if topic.error is Some(_) { 2 } else { 1 }
+        // (none found yet of chats the core is still making ready to be found: reading, never 没有找到)
+        Some((_, topic, list)) if list.is_empty() && settings::flag(topic.value, "reading") => 1
         Some((q, _, list)) if list.is_empty() => if q != "" { 3 } else { 4 }
         _ => 0
       }
@@ -3748,11 +3720,12 @@ pub fn composer_node_room(draft : String, at : Double) -> Option[Double] {
 
 ///|
 /// Where the composer made as nodes shown now is laid out (composer_node_box's), whichever draft's it is: none where none
-/// shows. (`at`: what its ground holds over it as words leave it is drawn, not laid out: composer_node_room's.)
+/// shows; never a side chat's (side_pane), which is no main pane's to hand over. (`at`: what its ground holds over it as
+/// words leave it is drawn, not laid out: composer_node_room's.)
 pub fn composer_node_shown(at : Double) -> Option[(Double, Double, Double, Double)] {
   ignore(at)
-  { let it = collections::ordered_map_iter_lazy(composer_nodes); while true { match (it.next)() { Some((_, c)) => {
-    if c.0.alive() {
+  { let it = collections::ordered_map_iter_lazy(composer_nodes); while true { match (it.next)() { Some((k, c)) => {
+    if c.0.alive() && !k.ends_with("\u{1}side") {
       return Some(c.0.placed_window_now())
     }
   }, None => break } } }
@@ -3765,7 +3738,7 @@ pub fn composer_node_shown(at : Double) -> Option[(Double, Double, Double, Doubl
 /// file named by its path is; so the row sent from here says at once what the core's says of it.
 fn sent_words(w : sfbase::Writing) -> String {
   let parts : Array[String] = []
-  let written = utf16::trim(recall_written(w), chars=" \n\t")
+  let written = words::js_space_trim(recall_written(w))
   if written != "" {
     parts.push(written)
   }
@@ -3840,69 +3813,14 @@ fn sent_link_is_external(url : String) -> Bool {
 }
 
 ///|
-/// The runs words sent from draft `w` are drawn in until the core's row has them (`sent_words`'s companion): the typed
-/// field's runs (`refs_sent_runs`), followed by each shared link's title and bare URL (marked with `link` when an
-/// external http(s) URL so its trailing ↗ is present from frame 0 and the right-aligned bubble does not jump in width
-/// when the core's row arrives), then each path ref.
-fn sent_runs(w : sfbase::Writing, words : String) -> Option[codec::Json] {
-  let files = signals::untracked(fn() { sfbase::writing_files(w) })
-  let mut has_link = false
-  for f in files {
-    match settings::field(Some(f), "link") {
-      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
-        has_link = true
-        break
-      }
-      _ => ()
-    }
+/// The runs words sent from draft `w` are drawn in until the core's row has them: computed by the exact same
+/// `words::words_runs_of` segmenter on the exact same `sent_words(w)` string that `composer.take` produces.
+fn sent_runs(_w : sfbase::Writing, words : String) -> Option[codec::Json] {
+  if words == "" {
+    Option::None
+  } else {
+    Some(sfbase::serialized_words_runs(words))
   }
-  if !has_link {
-    return sfbase::refs_sent_runs(w.key, words)
-  }
-  let out : Array[codec::Json] = []
-  let written = utf16::trim(recall_written(w), chars=" \n\t")
-  let mut has_prev = false
-  if written != "" {
-    match sfbase::refs_sent_runs(w.key, written) {
-      Some(codec::Json::Array(a)) =>
-      { for r in a {
-        out.push(r)
-      } }
-      _ => out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(written))])))
-    }
-    has_prev = true
-  }
-  for f in files {
-    match settings::field(Some(f), "link") {
-      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
-        let url = settings::text(l, "url")
-        let title = settings::text(l, "title")
-        let prefix = (if has_prev { "\n" } else { "" }) + (if title != "" { title + "\n" } else { "" })
-        if prefix != "" {
-          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(prefix))])))
-        }
-        if sent_link_is_external(url) {
-          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(url)), ("link", codec::Json::String(url))])))
-        } else {
-          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(url))])))
-        }
-        has_prev = true
-      }
-      _ => ()
-    }
-  }
-  for f in files {
-    match settings::field(Some(f), "ref") {
-      r if (match r { Some(codec::Json::Object(_)) => (settings::text(r, "mode") == "path"), _ => false }) => {
-        let p = (if has_prev { "\n" } else { "" }) +
-        sf::t(if settings::flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[("station", settings::text(r, "stationName")), ("path", settings::text(r, "path"))])
-        out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(p))])))
-        has_prev = true
-      }
-      _ => ()
-    }
-  }
-  Some(codec::Json::Array(out))
 }
 
 ///|
@@ -3931,44 +3849,15 @@ pub fn parse_btw_command(raw : String) -> Option[String] {
 }
 
 ///|
-/// Handles `/btw [question]` from an existing chat's composer: clears the current draft, jumps to NewChat, and prefills
-/// the workspace's new-chat draft with an `@[title]` reference to the current chat (plus any question text), without
-/// sending. Preserves any existing new-chat draft on a following line.
-fn open_btw_new_chat(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], w : sfbase::Writing, question : String) -> Unit {
+/// Handles `/btw [question]` from an existing chat's composer: clears the current draft and opens the workspace's new
+/// chat beside the chat (side_ask: a side chat, `w` wide), its draft prefilled with an `@[title]` reference to the
+/// current chat (plus any question text), without sending. Preserves any existing new-chat draft on a following line.
+fn open_btw_new_chat(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], d : sfbase::Writing, question : String, w : Double) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  let ws = settings::workspace_of(r.station)
-  let title = match v {
-    Some(cv) if cv.title != "" => cv.title
-    _ => r.title
-  }
-  sfbase::refs_put(w.key, w.field, "")
-  sfbase::writing_text(src, w, "")
-  sfbase::fresh_reset()
-  composer_take_focus(drafts=new_chat_drafts)
-  sfbase::open_page(.NewChat)
-  let target = signals::untracked(fn() { sfbase::writing(src, new_chat_drafts + ws) })
-  let prefill = fn(mark : String) {
-    let lead = if mark != "" {
-      if question == "" { mark + " " } else { mark + " " + question }
-    } else {
-      question
-    }
-    if lead == "" {
-      return
-    }
-    // Read `target.text.get()` first so `writing_adopt` loads any persisted core draft before we prepend `lead`.
-    let adopted = signals::untracked(fn() { target.text.get() })
-    let prev = if target.field.text() != "" { target.field.text() } else { adopted }
-    let next = if utf16::trim(prev, chars=" \t\n\r") == "" { lead } else { lead + "\n" + prev }
-    sfbase::writing_set_text(src, target.key, next, caret=utf16::len(lead))
-  }
-  sfbase::refs_make_mark(src, ws, r.station, r.session, title, fn(mark) { prefill(mark) }, fn(why) {
-    prefill("")
-    if why != "" {
-      sfbase::toast_later(why)
-    }
-  })
+  sfbase::refs_put(d.key, d.field, "")
+  sfbase::writing_text(src, d, "")
+  side_ask(src, r, v, question, Option::None, w)
 }

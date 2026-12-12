@@ -463,16 +463,18 @@ test "table_generation isolates single-table DML, skips BEGIN/COMMIT, and fails 
     panic("multi-statement SQL must fail open across all tables")
   }
   db.row_caches.set("k", (1L, Map::new()))
+  db.list_caches.set("l", (1L, []))
   let before_ro = db.table_generation("alpha")
   db.set_read_only(true)
   db.set_read_only(false)
-  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 {
-    panic("read-only toggle must bump table_generation and clear row_caches")
+  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.list_caches.length() != 0 {
+    panic("read-only toggle must bump table_generation and clear row_caches and list_caches")
   }
   db.row_caches.set("k", (1L, Map::new()))
+  db.list_caches.set("l", (1L, []))
   db.close()
-  if db.row_caches.length() != 0 {
-    panic("close() must clear row_caches")
+  if db.row_caches.length() != 0 || db.list_caches.length() != 0 {
+    panic("close() must clear row_caches and list_caches")
   }
 }
 
@@ -492,20 +494,140 @@ test "a read naming an index left to make later by INDEXED BY runs without it, o
   }
 }
 
-test "a handle counts the statements it asks and, given a clock, the time they take, its answers read back included" {
+test "a shell counts the statements asked of it once, writes apart, and given a clock the time they take" {
   let stand = Stand::new()
   let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let t = statements(stand.shell)
   let _ = db.all("SELECT 1")
-  if db.statements != 1L || db.statement_us != 0L { panic("counted with no clock: " + db.statements.to_string() + " " + db.statement_us.to_string()) }
+  if t.calls != 1L || t.us != 0L { panic("counted with no clock: " + t.calls.to_string() + " " + t.us.to_string()) }
   // (a clock that moves 5 µs each time it is read: each statement read twice, before and after)
   let at = [0L]
-  db.clock_us = Some(fn() -> Int64 { at[0] = at[0] + 5L; at[0] })
+  t.clock = fn() -> Int64 { at[0] = at[0] + 5L; at[0] }
   let _ = db.run("INSERT INTO t VALUES (1)")
   let _ = db.exec("CREATE TABLE u (a)")
   let _ = db.all("SELECT 2")
-  if db.statements != 4L || db.statement_us != 15L { panic("counted and timed: " + db.statements.to_string() + " " + db.statement_us.to_string()) }
-  // (a statement refused is asked all the same: counted, never taken back)
+  if t.calls != 4L || t.us != 15L { panic("counted and timed: " + t.calls.to_string() + " " + t.us.to_string()) }
+  if t.write_calls != 2L || t.write_us != 10L { panic("writes apart: " + t.write_calls.to_string() + " " + t.write_us.to_string()) }
+  // (a statement refused is asked all the same: counted, never taken back; another handle on the shell counts in it)
   stand.fails = fn(sql : String) -> Bool { sql.contains("nope") }
   let _ = db.all("SELECT nope")
-  if db.statements != 5L || db.statement_us != 20L { panic("a refused one counted: " + db.statements.to_string()) }
+  let other = unwrap_sql(Sql::open(stand.shell, "other"))
+  let _ = other.all("SELECT 3")
+  if statements(stand.shell).calls != 6L || t.us != 25L { panic("a refused one and another handle's counted: " + t.calls.to_string()) }
+}
+
+fn frame_bytes(hex : String) -> Bytes {
+  match base_codec::hex_decode(hex) {
+    Some(b) => b
+    None => panic("bad frame fixture")
+  }
+}
+
+test "binary positional rows keep integer bits, real bits, plain text and bytes" {
+  let raw = frame_bytes(
+    "00010000000a000000" + "00" +
+    "010000000000000000" + "01ffffffffffffffff" + "010100000000002000" +
+    "010000000000000080" + "01ffffffffffffff7f" +
+    "02000000000000f83f" + "020000000000000080" +
+    "0309000000225c0ae4b8ade69687" + "04030000000080ff",
+  )
+  let rows = unwrap_sql(decode_rows(raw))
+  if rows.length() != 1 || rows[0].length() != 10 { panic("dimensions") }
+  let r = rows[0]
+  match r[0] { base_codec::Json::Null => (); _ => panic("null") }
+  let ints = ["0", "-1", "9007199254740993", "-9223372036854775808", "9223372036854775807"]
+  for i in 0..<ints.length() {
+    if col_int64(r, i + 1).to_string() != ints[i] { panic("integer " + ints[i]) }
+  }
+  if col_double(r, 6) != 1.5 || col_double(r, 7).to_bits() != (-0.0).to_bits() { panic("real") }
+  if col_text(r, 8) != "\"\\\n中文" || base_codec::json_stringify(r[9]) != "[0,128,255]" { panic("text or blob") }
+  for i in 0..<raw.length() {
+    match decode_rows(raw.slice(0, i)) {
+      SqlResult::Err(_) => ()
+      _ => panic("accepted a truncated frame at " + i.to_string())
+    }
+  }
+  if unwrap_sql(decode_rows(frame_bytes("000000000002000000"))).length() != 0 { panic("empty rows") }
+  let two = unwrap_sql(decode_rows(frame_bytes("00020000000100000003000000000400000000")))
+  if two.length() != 2 || base_codec::json_stringify(two[0][0]) != "\"\"" || base_codec::json_stringify(two[1][0]) != "[]" { panic("empty values") }
+}
+
+test "binary rows reject invalid headers, lengths, tags, nonfinite numbers and trailing bytes" {
+  for hex in [
+    "010000000000000000", "00ffffffff01000000", "000100000000000000", "0001000000ffffffff",
+    "00ffffff7fffffff7f", "00010000000100000005", "00010000000100000003ffffffff",
+    "00010000000100000004ffffff7f", "00010000000100000002000000000000f07f", "0001000000010000000000",
+  ] {
+    match decode_rows(frame_bytes(hex)) {
+      SqlResult::Err(_) => ()
+      _ => panic("accepted invalid frame " + hex)
+    }
+  }
+}
+
+fn binary_shell(ops : Array[String], ask : (base_codec::Json) -> shell::AskBinResult) -> shell::Shell {
+  shell::Shell::with_hooks(
+    effect::Runtime::new(), 0L,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, _ : base_codec::Json) -> shell::AskResult {
+      ops.push(op)
+      if op == "sql.all" {
+        shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(9)])]))
+      } else {
+        shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(_ : Int64) -> Option[Bytes] { None },
+    asks_bin=Some(fn(op : String, args : base_codec::Json) -> shell::AskBinResult {
+      ops.push(op)
+      ask(args)
+    }),
+  )
+}
+
+test "both reads use the old shell after one unsupported operation per handle" {
+  let ops : Array[String] = []
+  let sh = binary_shell(ops, fn(_ : base_codec::Json) -> shell::AskBinResult {
+    shell::AskBinResult::Err(shell::ShellError::{ message: "no operation sql.all.bin" })
+  })
+  let db = unwrap_sql(Sql::open(sh, "old"))
+  match db.all_within(budget(steps=Some(5L)), "SELECT 9") {
+    Within::Done(rows) if col_int(rows[0], 0) == 9 => ()
+    _ => panic("old shell within")
+  }
+  if col_int(unwrap_sql(db.all("SELECT 9"))[0], 0) != 9 { panic("old shell all") }
+  if !sql_strs_eq(ops, ["sql.open", "sql.all.bin", "sql.all", "sql.all"]) { panic(ops.join(",")) }
+}
+
+test "binary reads count once, mark through JSON and never retry failures or a partial frame" {
+  let ops : Array[String] = []
+  let sh = binary_shell(ops, fn(args : base_codec::Json) -> shell::AskBinResult {
+    match base_codec::json_get(args, "sql") {
+      Some(base_codec::Json::Str("bad")) => shell::AskBinResult::Ok(Bytes::new(1))
+      Some(base_codec::Json::Str("full")) => shell::AskBinResult::Err(shell::ShellError::{ message: "SQLITE_FULL" })
+      Some(base_codec::Json::Str("out")) => shell::AskBinResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"steps\":20}" })
+      Some(base_codec::Json::Str("refused")) => shell::AskBinResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + "step_open" })
+      _ => {
+        if base_codec::json_get(args, "budget").is_none() { panic("missing budget") }
+        shell::AskBinResult::Ok(frame_bytes("000100000001000000010900000000000000"))
+      }
+    }
+  })
+  let db = unwrap_sql(Sql::attach(sh, "db"))
+  let t = statements(sh)
+  let at = [0L]
+  t.clock = fn() -> Int64 { at[0] = at[0] + 5L; at[0] }
+  t.mark = "sql.total"
+  t.begin()
+  match db.all_within(budget(), "SELECT 9") {
+    Within::Done(rows) if col_int(rows[0], 0) == 9 => ()
+    _ => panic("binary within")
+  }
+  match db.all("bad") { SqlResult::Err(_) => (); _ => panic("bad frame") }
+  match db.all("full") { SqlResult::Err(_) if db.full_error == Some("SQLITE_FULL") => (); _ => panic("full") }
+  match db.all_within(budget(), "out") { Within::Out(v) if base_codec::json_stringify(v) == "{\"steps\":20}" => (); _ => panic("out") }
+  match db.all_within(budget(), "refused") { Within::Refused("step_open") => (); _ => panic("refused") }
+  if t.calls != 5L || t.us != 25L || t.write_calls != 0L || t.marked.is_none() { panic("tally") }
+  if !sql_strs_eq(ops, ["sql.attach", "sql.total", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin"]) { panic(ops.join(",")) }
 }

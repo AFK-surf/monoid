@@ -334,17 +334,16 @@ test "b6e3 features [4]: live ClientCore prefs subscription reflects experimenta
     sub0.contains("\"board\":false") &&
     !sub0.contains("\"terminal\":") &&
     sub0.contains("\"experimentalItems\":[{\"id\":\"board\"") &&
-    sub0.contains("\"selectionIntent\"") &&
     sub0.contains("\"cmdQuote\""),
     "initial prefs experimental view: " + sub0,
   )
 
-  let set_on = b6e3_mk_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":true,\"selectionIntent\":true}}}")
-  b6e3_mk_must(set_on.contains("\"ok\":null"), "prefs.set board+selectionIntent ok: " + set_on)
+  let set_on = b6e3_mk_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":true,\"cmdQuote\":true}}}")
+  b6e3_mk_must(set_on.contains("\"ok\":null"), "prefs.set board+cmdQuote ok: " + set_on)
   let get_on = b6e3_mk_wire(core, "{\"id\":3,\"call\":\"prefs.get\",\"params\":{}}")
   b6e3_mk_must(
-    get_on.contains("\"experimental\":{\"board\":true,\"selectionIntent\":true}") &&
-    get_on.contains("\"features\":{\"board\":true,\"selectionIntent\":true"),
+    get_on.contains("\"experimental\":{\"board\":true,\"cmdQuote\":true}") &&
+    get_on.contains("\"features\":{\"board\":true,\"cmdQuote\":true"),
     "prefs.get reflects enabled switches: " + get_on,
   )
 
@@ -362,10 +361,10 @@ test "b6e3 features [4]: live ClientCore prefs subscription reflects experimenta
 
   // Turning off via `null` and `false` clears `experimental` back to `{}`.
   let _ = b6e3_mk_wire(core, "{\"id\":10,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":null}}}")
-  let _ = b6e3_mk_wire(core, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"selectionIntent\":false}}}")
+  let _ = b6e3_mk_wire(core, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"cmdQuote\":false}}}")
   let get_off = b6e3_mk_wire(core, "{\"id\":12,\"call\":\"prefs.get\",\"params\":{}}")
   b6e3_mk_must(
-    get_off.contains("\"experimental\":{}") && get_off.contains("\"features\":{\"board\":false,\"selectionIntent\":false"),
+    get_off.contains("\"experimental\":{}") && get_off.contains("\"features\":{\"board\":false,\"cmdQuote\":false"),
     "experimental cleared when last switch turned off: " + get_off,
   )
 }
@@ -522,6 +521,9 @@ test "b6e3 R5 P1-1..P1-2: Astra #1 op.queue atomic transfer to outbox, Sol Burst
   let before = match sim.pending_rows.get(station_addr + ":" + pend_key) { Some(v) => v; None => panic("no pending") }
   b6e3_mk_must(before.contains("first message"), "message persisted in pending before listing")
 
+  let _ = b6e3_mk_wire(core, "{\"id\":82,\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"path\":\"/a.png\"}}")
+  let page_work : Map[String, Int] = Map::new()
+  core.chat_page_reads.work = Some(page_work)
   // Sol probe A: fail `DELETE FROM pending` inside `Burst.in_tx` -> transaction MUST error & roll back, leaving memory AND SQLite untouched!
   let row = b6e3_mk_parse("[{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row\",\"clientKey\":\"new:mk-1\"}]")
   sim.fail_sql_contains = "DELETE FROM pending"
@@ -555,6 +557,7 @@ test "b6e3 R5 P1-1..P1-2: Astra #1 op.queue atomic transfer to outbox, Sol Burst
     "rollback after staging reconciled pending kept SQLite and LocalOutbox memory 100% unsplit",
   )
 
+  b6e3_mk_must(!page_work.contains("sub/82") && !core.chat_page_reads.deps.dirty.contains(82L), "rollback published no pending page")
   // Now let `apply_snapshot` succeed: `op.queue` is atomically transferred into `outbox` (`thread: 77`), `pending` is deleted, and `pending_message_count() == 1`!
   match core.events.apply_snapshot(row) {
     sql::SqlResult::Err(e) => panic("apply_snapshot failed: " + e.message)
@@ -562,6 +565,9 @@ test "b6e3 R5 P1-1..P1-2: Astra #1 op.queue atomic transfer to outbox, Sol Burst
   }
   b6e3_mk_must(sim.chats.get(station_addr + ":0:c-made-77").is_some(), "confirmed row persisted")
   b6e3_mk_must(sim.pending_rows.get(station_addr + ":" + pend_key).is_none() && core.local_outbox.pending_of(pend_key).is_none(), "pending deleted on commit")
+  b6e3_mk_must(page_work.get("sub/82") == Some(1), "pending alias and row answered once on commit")
+  page_test_frame(core)
+  b6e3_mk_must(page_work.get("sub/82") == Some(1), "the same committed row is not read again by the frame")
   let ob77 = sim.outbox_rows.get(station_addr + ":77").unwrap_or("")
   b6e3_mk_must(
     ob77.contains("first message") && core.local_outbox.pending_message_count() == 1,

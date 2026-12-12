@@ -309,7 +309,7 @@ for (const cond of CONDITIONS) {
     const [trusted, phone] = await pipe();
     s.inner.runner.fork(serveTrusted(s.inner, NEW, ME, trusted));
     const hello = await s.run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], kind: "app", label: "Pixel 9", sign_key: NEW_SIGNS, personal: { subs: ["s1"], key: NEW_KEY } }), phone.next()));
-    assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"] });
+    assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"], v: 2 });
     const code = (await prompts()).pairing.find((p: { device: string }) => p.device === NEW).code as string;
     cloudAs(s.r, cond.mode);
     s.st.say.silent = true;
@@ -408,7 +408,7 @@ test("a device approved face to face, stations and the cloud answering: one devi
   const [trusted, phone] = await pipe();
   s.inner.runner.fork(serveTrusted(s.inner, NEW, ME, trusted));
   const hello = await s.run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], kind: "app", label: "Pixel 9", sign_key: NEW_SIGNS, personal: { subs: ["s1"], key: NEW_KEY } }), phone.next()));
-  assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"] });
+  assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"], v: 2 });
   const code = (await prompts()).pairing.find((p: { device: string }) => p.device === NEW).code as string;
   const posts = cloudCounting(s.r);
   const isIn = (e: Entry) => e.kind === "device" && (e.body as { id?: string }).id === NEW;
@@ -540,7 +540,7 @@ for (const how of ["down", "503"] as const) {
         const [trusted, phone] = await pipe();
         s.inner.runner.fork(serveTrusted(s.inner, NEW, ME, trusted));
         const hello = await s.run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], kind: "app", label: "Pixel 9", sign_key: NEW_SIGNS, personal: { subs: ["s1"], key: NEW_KEY } }), phone.next()));
-        assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"] });
+        assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"], v: 2 });
         const code = (await prompts()).pairing.find((p: { device: string }) => p.device === NEW).code as string;
         approve = () => timedEffect(s, tryOne(s.inner, { id: ME, d: phone, workspaces: ["person:s1"] }, NEW, code));
       }
@@ -660,7 +660,7 @@ for (const said of ["with its key", "with no key"] as const) {
     const [trusted, phone] = await pipe();
     s.inner.runner.fork(serveTrusted(s.inner, NEW, ME, trusted));
     const hello = await s.run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], kind: "app", label: "", sign_key: null, personal: { subs: ["s1"], later: true } }), phone.next()));
-    assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"] });
+    assert.deepEqual(hello, { t: "code", workspaces: ["person:s1"], v: 2 });
     const code = (await prompts()).pairing.find((p: { device: string }) => p.device === NEW).code as string;
     const later = said === "with its key" ? { label: "Pixel 9", sign_key: NEW_SIGNS, personal: { subs: ["s1"], key: NEW_KEY } } : { label: "Pixel 9" };
     const out = await s.run(Effect.result(tryOne(s.inner, { id: ME, d: phone, workspaces: ["person:s1"] }, NEW, code, Infinity, undefined, later)));

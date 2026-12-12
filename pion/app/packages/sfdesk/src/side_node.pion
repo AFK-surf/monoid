@@ -103,7 +103,8 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           p if p.starts_with("plugin:") => plugin_side_node(s, src, tips, at, p)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
-          _ => lists_side_node(s, src, tips, at, ground?=ground)
+          // The cut includes the header and footer, even under a menu. The list itself can extend past it.
+          _ => lists_side_node(s, src, tips, at, fn() { cut.pointer_within() && seen.get() > 0.0 }, ground?=ground)
         }
       }, loc="src/sfdesk/side_node.pion@stillfail")
     }, loc="src/sfdesk/side_node.pion@stillfail")
@@ -174,7 +175,7 @@ fn side_glass_scrim_active(a : SideAt, v : view::View) -> Bool {
 /// The chats' sidebar (lists_side's) in node `s` as wide as the sidebar: the lists (sfpages' chats_lists_node: 全部,
 /// 我参与的, 监控中, then 已归档 on its track: archive_pane_node) under the band (新建对话 and the filter: lists_band_node)
 /// and over the foot (lists_foot_node).
-fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, ground? : () -> Int64) -> Unit {
+fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, hovered : () -> Bool, ground? : () -> Int64) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   // (the tape's side column or one beside the page: the block's, each its own sidebar made once)
   let list_at = side_list_at(signals::untracked(at))
@@ -198,7 +199,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     }
   }
   // Memoize scrim/glass gating separately from `at()` so window height/width resizes that move `at()` wake ZERO
-  // bindings on `scroll_edge_fill_decorate`, `frame.ground` (avatar rings / sticky headers), or `clip_c`.
+  // bindings on the top band, `frame.ground` (avatar rings / sticky headers), or `clip_c`.
   let scrim_active_c = signals::computed(fn(_) { side_glass_scrim_active(at(), s) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() { scrim_active_c.dispose() }) |> ignore
   let scrim_active = fn() {
@@ -324,7 +325,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, clip_inset=fn() {
+    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, clip_inset=fn() {
       let (ti, fi, _, _) = clip_c.get()
       (ti, fi)
     }, sticky_docked=sticky_docked)
@@ -357,7 +358,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
     }
   }
   o.box(fn(band) {
-    // Pure progressive variable-blur scroll-edge over the lists (solid fallback keeps the block's mixed ground).
+    // Use the block’s own ground as the list fades into the title.
     let band_bg = fn() {
       let a = at()
       if a.tape {
@@ -369,17 +370,26 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         a.ground
       }
     }
-    if sf::comma_look_now() {
-      band.fades(.By(fn() { if sf::comma_look() { (0.0, 0.0, 0.0, 8.0) } else { (0.0, 0.0, 0.0, 14.0) } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
-    } else {
-      band.fades(.Is((0.0, 0.0, 0.0, 14.0)), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
-    }
+    // Keep the last pixels of 新建对话 on the sidebar color. The native tape has a glass workspace button here.
+    band.fades(.By(fn() {
+      let a = band_at()
+      let fade = if a.tape && sf::native_on() {
+        14.0
+      } else if sf::comma_look() {
+        8.0
+      } else {
+        let line = sf::node_sp(band, ui::style_words(sf::theme().chat_list.title).line)
+        let under = if a.tape { band_new_under() } else { band_pane_under(at=a) }
+        sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0))
+      }
+      (0.0, 0.0, 0.0, fade)
+    }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     // (its top row the window's title bar where the window's buttons are in the app's top row, under what is in it: as
     // tall as their row however short the band's own top is (no buttons at its left: a Windows window), not folded;
-    // reuse this over-box for the pure progressive-blur scroll-edge fill so zero extra nodes are added)
+    // the same box carries the fading ground and the draggable row)
     band.box(fn(o) {
       o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
-      sf::scroll_edge_fill_decorate(o, band_bg, active=scrim_active) |> ignore
+      o.ground(.By(fn() { if scrim_active() { band_bg() } else { 0L } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
       o.box(fn(row) {
         row
         .width(.By(fn() { Some(at().laid_w) }), loc="src/sfdesk/side_node.pion@stillfail")
@@ -807,10 +817,10 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
       .height_share(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail")
       |> ignore
       signals::untracked(fn() { scrim.pointed() }) |> ignore
-      sf::scroll_edge_fill_decorate(scrim, band_bg, active=fn() {
+      scrim.ground(.By(fn() {
         let a = at()
-        side_glass_scrim_active(a, scrim) || remote_band_h(side_band_at(a, false)) > 0.5
-      })
+        if side_glass_scrim_active(a, scrim) || remote_band_h(side_band_at(a, false)) > 0.5 { band_bg() } else { 0L }
+      }), loc="src/sfdesk/side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore

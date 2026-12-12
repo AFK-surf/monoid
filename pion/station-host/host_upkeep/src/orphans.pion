@@ -115,7 +115,7 @@ fn runner_file_mtime_ms(path : String) -> Option[Int64] {
 }
 
 fn runner_orphan_base(name : String) -> Option[String] {
-  for ext in [".out", ".err", ".sock", ".tmp"] {
+  for ext in [".out", ".err", ".sock", ".tmp", ".scope"] {
     if name.ends_with(ext) && name.length() > ext.length() {
       return Some(name.slice(0, name.length() - ext.length()))
     }

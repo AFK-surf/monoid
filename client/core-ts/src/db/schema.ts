@@ -136,17 +136,28 @@ const UPSERT = `ON CONFLICT (station, thread, seq) DO UPDATE SET
   at = coalesce(excluded.at, said.at)`;
 
 /// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author, fromBot)` without table lookups.
+const ENTRY_EDIT_INDEX =
+  "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'";
 const ENTRY_PERSON_INDEX =
   "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
 const ENTRY_PERSON_SQL =
   "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
 const SAID_STATION_AT_INDEX = "CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC)";
+/// `meta` key for resumable `said.fill` backfill (`'1'` or JSON `[station, thread, n]`); absent when done.
+export const SAID_FILL_KEY = "said_fill";
+/// Sentinel returned by `ensureSaidOnOpen` when `said.fill` is queued after first views.
+export const SAID_FILL = "said.fill";
 const SLACK_SAID_AT_INDEX = "CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)";
 /// Durable resumable state in `meta` for the `slack_said` `bot` / `group` / `comma` backfill:
 /// missing or `""` starts from the first `(station, session)` in `transcript`, JSON `[station, session]` resumes after
 /// that session, and `"done"` marks completion (0 writes on steady-state cold open).
 export const SLACK_SAID_BOT_BACKFILL_KEY = "slack_said_bot_backfill";
 export const SLACK_SAID_BOT_BACKFILL_DONE = "done";
+/// Durable resumable cursors in `meta` for `slack.fill`, `slack.who`, and `slack.identity` (E3 ②③); absent when done.
+export const SLACK_FILL_KEY = "slack_fill";
+export const SLACK_WHO_FILL_KEY = "slack_who_fill";
+export const SLACK_IDENTITY_FILL_KEY = "slack_identity_fill";
+const SLACK_SAID_USER_INDEX = "CREATE INDEX IF NOT EXISTS slack_said_user ON slack_said (station, user)";
 
 /// Upgrades or creates `entry_person` in place inside a best-effort atomic transaction so a full disk leaves any
 /// existing index intact. Zero-write no-op when `entry_person` already matches `ENTRY_PERSON_SQL`.
@@ -232,20 +243,17 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
     return deferred;
   }
   const had = hasSaid;
+  const deferred: string[] = [];
+  const entryEmpty = !deferNonEmpty || sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length === 0;
   sql.exec("BEGIN IMMEDIATE");
   try {
-    if (personWas !== undefined && !personOk) sql.exec("DROP INDEX entry_person");
+    if (personWas !== undefined && !personOk && entryEmpty) sql.exec("DROP INDEX entry_person");
     sql.exec(`
       CREATE TABLE IF NOT EXISTS said (
         id INTEGER PRIMARY KEY, station TEXT NOT NULL, thread INTEGER NOT NULL, seq INTEGER NOT NULL,
         n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL,
         UNIQUE (station, thread, seq)
       );
-      CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC);
-      -- A message's edits, by the message (for when the entry its words came from goes).
-      CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';
-      -- What people said in a chat, by number, covering time & author so chatOutline never reads entry.json.
-      ${ENTRY_PERSON_INDEX};
       CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN ${SAYS("new")}
       BEGIN
         INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, ${SEQ("new")}, new.n, ${AT("new")}, ${TEXT("new")})
@@ -268,15 +276,33 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
         ${UPSERT};
       END;
     `);
+    const saidEmpty = !deferNonEmpty || !had || sql.all("SELECT 1 FROM said WHERE station >= '' LIMIT 1").length === 0;
+    if (!hasStationAt) {
+      if (saidEmpty) sql.exec(SAID_STATION_AT_INDEX);
+      else deferred.push("said_station_at");
+    }
+    if (!snap.indexes.has("entry_edit")) {
+      if (entryEmpty) sql.exec(ENTRY_EDIT_INDEX);
+      else deferred.push("entry_edit");
+    }
+    if (!personOk) {
+      if (entryEmpty) sql.exec(ENTRY_PERSON_INDEX);
+      else deferred.push("entry_person");
+    }
     if (!had) {
-      // Oldest first, as they came.
-      sql.exec(`
-        INSERT INTO said (station, thread, seq, n, at, text)
-        SELECT e.station, e.thread, ${SEQ("e")}, e.n, ${AT("e")}, ${TEXT("e")} FROM entry e
-        WHERE ${SAYS("e")}
-        ORDER BY e.station, e.thread, e.n
-        ${UPSERT};
-      `);
+      if (!deferNonEmpty) {
+        // Synchronous open (tests): backfill oldest first.
+        sql.exec(`
+          INSERT INTO said (station, thread, seq, n, at, text)
+          SELECT e.station, e.thread, ${SEQ("e")}, e.n, ${AT("e")}, ${TEXT("e")} FROM entry e
+          WHERE ${SAYS("e")}
+          ORDER BY e.station, e.thread, e.n
+          ${UPSERT};
+        `);
+      } else if (!entryEmpty) {
+        sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [SAID_FILL_KEY]);
+        deferred.push(SAID_FILL);
+      }
     }
     sql.exec("COMMIT");
   } catch (e) {
@@ -288,7 +314,64 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
     throw e;
   }
   dropSaidIndex(sql);
-  return [];
+  return deferred;
+}
+
+/// One paginated step of `said.fill` (E3 ①): pages `entry` by composite primary key `(station, thread, n)` using a
+/// JSON cursor stored in `meta['said_fill']` (`'1'` starts from the first row; absent when finished).
+export function saidFillStep(sql: Sql, limit: number): boolean {
+  const n = Math.max(1, limit);
+  const row = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [SAID_FILL_KEY]);
+  if (row.length === 0) return false;
+  const raw = String(row[0]![0]);
+  let cursor: [string, number, number] | null = null;
+  if (raw !== "1" && raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed) && parsed.length === 3 && typeof parsed[0] === "string" && typeof parsed[1] === "number" && typeof parsed[2] === "number") {
+        cursor = [parsed[0], parsed[1], parsed[2]];
+      }
+    } catch {
+      cursor = null;
+    }
+  }
+  const page = cursor === null
+    ? sql.all("SELECT station, thread, n FROM entry WHERE station >= '' ORDER BY station, thread, n LIMIT ?", [n])
+    : sql.all(
+        "SELECT station, thread, n FROM entry WHERE (station, thread, n) > (?, ?, ?) ORDER BY station, thread, n LIMIT ?",
+        [cursor[0], cursor[1], cursor[2], n],
+      );
+  if (page.length === 0) {
+    sql.run("DELETE FROM meta WHERE key = ?", [SAID_FILL_KEY]);
+    return false;
+  }
+  const last = page[page.length - 1]!;
+  const end: [string, number, number] = [String(last[0]), Number(last[1]), Number(last[2])];
+  if (cursor === null) {
+    sql.run(
+      `INSERT INTO said (station, thread, seq, n, at, text)
+       SELECT e.station, e.thread, ${SEQ("e")}, e.n, ${AT("e")}, ${TEXT("e")} FROM entry e
+       WHERE (e.station, e.thread, e.n) <= (?, ?, ?) AND ${SAYS("e")}
+       ORDER BY e.station, e.thread, e.n
+       ${UPSERT}`,
+      end,
+    );
+  } else {
+    sql.run(
+      `INSERT INTO said (station, thread, seq, n, at, text)
+       SELECT e.station, e.thread, ${SEQ("e")}, e.n, ${AT("e")}, ${TEXT("e")} FROM entry e
+       WHERE (e.station, e.thread, e.n) > (?, ?, ?) AND (e.station, e.thread, e.n) <= (?, ?, ?) AND ${SAYS("e")}
+       ORDER BY e.station, e.thread, e.n
+       ${UPSERT}`,
+      [cursor[0], cursor[1], cursor[2], end[0], end[1], end[2]],
+    );
+  }
+  if (page.length < n) {
+    sql.run("DELETE FROM meta WHERE key = ?", [SAID_FILL_KEY]);
+    return false;
+  }
+  sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SAID_FILL_KEY, JSON.stringify(end)]);
+  return true;
 }
 
 /// What the chat list reads of a station's overview, the JSON `j` (views.ts #chats), as SQL: who the viewer is in Slack
@@ -325,8 +408,8 @@ export const overviewPartOf = (j: string) => `json_object(
 /// and parses for every station of a workspace as it is first shown: the row's fields in it made that 1.4-1.7 KB a
 /// station for 0.8-1.1 KB (the real-size workspace), and the list's first answer later by as much.
 export const overviewRowOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
-    THEN json((SELECT json_group_object(o.key, ${j} -> o.fullkey) FROM json_each(${j}) AS o
-      WHERE o.key IN ('viewer', 'counts') OR (o.key IN ('disk', 'drive', 'autoChats', 'features') AND o.type <> 'null')))
+    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["viewer","counts","disk","drive","autoChats","features"]') AS k
+      WHERE json_type(${j}, '$.' || k.value) IS NOT NULL AND (k.value IN ('viewer', 'counts') OR json_type(${j}, '$.' || k.value) <> 'null')))
     END`;
 
 /// What a chat's page reads of its station's overview, the JSON `j` (views.ts #chatOverview: its agents' connects,
@@ -337,8 +420,8 @@ export const overviewRowOf = (j: string) => `CASE WHEN json_type(${j}) = 'object
 /// first answer read the whole overview of its station (25-27 KB of the real-size workspace's). Its agents' accounts
 /// are not in it: each agent's own profile is read alone (overviewProfilesOf).
 export const overviewChatOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
-    THEN json((SELECT json_group_object(o.key, ${j} -> o.fullkey) FROM json_each(${j}) AS o
-      WHERE o.key IN ('connects', 'disk', 'slackUsers', 'updates', 'feedback', 'context', 'features', 'move', 'continueFailed')))
+    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["connects","disk","slackUsers","updates","feedback","context","features","move","continueFailed"]') AS k
+      WHERE json_type(${j}, '$.' || k.value) IS NOT NULL))
     END`;
 
 /// The fields of an overview a chat's page reads (overviewChatOf), for where it is made of an overview in the core (one
@@ -350,7 +433,7 @@ export const OVERVIEW_CHAT = ["connects", "disk", "slackUsers", "updates", "feed
 /// the station's every profile (13 KB of the 17 of a chat's part, #5634, for its one or two agents); `{}` where it has
 /// none. A profile with no id is no agent's.
 export const overviewProfilesOf = (j: string) => `CASE WHEN json_type(${j}, '$.profiles') = 'array'
-    THEN json((SELECT json_group_object(p.value ->> '$.id', p.value) FROM json_each(${j}, '$.profiles') AS p
+    THEN json((SELECT json_group_object(p.value ->> '$.id', json(p.value)) FROM json_each(${j}, '$.profiles') AS p
       WHERE p.type = 'object' AND json_type(p.value, '$.id') = 'text'))
     ELSE json_object() END`;
 
@@ -400,7 +483,7 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
     THEN json_object(
       'connects', json(CASE json_type(${j}, '$.connects') WHEN 'array' THEN ${j} -> '$.connects' ELSE '[]' END),
       'slackApps', json(CASE json_type(${j}, '$.slackApps') WHEN 'array' THEN ${j} -> '$.slackApps' ELSE '[]' END),
-      'profiled', json(CASE WHEN json_type(${j}, '$.profiles') = 'array' AND json_array_length(${j}, '$.profiles') > 0 THEN 'true' ELSE 'false' END),
+      'profiled', json(CASE WHEN json_type(${j}, '$.profiles') = 'array' AND json_type(${j}, '$.profiles[0]') IS NOT NULL THEN 'true' ELSE 'false' END),
       'connectRuntimeChange', json(CASE json_type(${j}, '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),
       'directory', json(CASE json_type(${j}, '$.connectDirectory') WHEN 'array' THEN ${j} -> '$.connectDirectory' ELSE '[]' END),
       'platforms', json('["slack"' ||
@@ -416,8 +499,8 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
 /// not an object. Kept in a column of its own (`station_part.settings`): those pages read and decorated every
 /// station's whole overview for them.
 export const overviewSettingsOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
-    THEN json((SELECT json_group_object(o.key, ${j} -> o.fullkey) FROM json_each(${j}) AS o
-      WHERE o.key IN ('automaticDecisions', 'archiving')))
+    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["automaticDecisions","archiving"]') AS k
+      WHERE json_type(${j}, '$.' || k.value) IS NOT NULL))
     END`;
 
 /// The fields of an overview the settings read (overviewSettingsOf), for where they are made of an overview in the
@@ -465,16 +548,22 @@ const partPutTable = (table: string, cols: [string, (j: string) => string][], j:
         WHERE ${cols.map(([c]) => `${table}.${c} IS NOT excluded.${c}`).join(" OR ")}`,
   `UPDATE ${table} SET ${cols.map(([c]) => `${partRev(c)} = 0`).join(", ")} WHERE address = ${key} AND ${partRev(cols[0][0])} IS NULL`,
 ];
-const triggerPutTable = (table: string, cols: [string, (j: string) => string][]) =>
-  partPutTable(table, cols, "new.json", "new.address", "WHERE json_valid(new.json)", "new.address").map((s) => `${s};`).join("\n        ");
+// OFFSET prevents SQLite from flattening the subquery and parsing the overview for each field.
+const partSource = "FROM (SELECT jsonb(new.json) AS j WHERE json_valid(new.json) LIMIT 1 OFFSET 0) AS s WHERE true";
+const backfillSource = "FROM (SELECT address, jsonb(json) AS j FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1 OFFSET 0) AS s WHERE true";
 
-/// Guard for `station_part_profiles_set`: skip parsing/updating profile columns entirely when none of the fields
-/// `overviewProfilesOf` / `overviewProfiledOf` read changed.
-/// (each field of OVERVIEW_PROFILED, which holds `profiles` too: one added there is watched here, else the part would
-/// keep what it was, a station's whitelist turned on never reaching the profiles)
-const PROFILE_FIELDS_CHANGED =
-  "(NOT json_valid(old.json) OR NOT json_valid(new.json) OR json_type(old.json) IS NOT 'object' OR json_type(new.json) IS NOT 'object'" +
-  OVERVIEW_PROFILED.map((k) => ` OR (old.json -> '$.${k}') IS NOT (new.json -> '$.${k}')`).join("") + ")";
+// A missing key and JSON null both extract as SQL NULL. Booleans also share their SQL values with integers.
+const profileSource = () => {
+  const changed = ["json_type(s.oj) IS NOT 'object'", "json_type(s.nj) IS NOT 'object'"];
+  for (const field of OVERVIEW_PROFILED) {
+    const path = `'$.${field}'`;
+    changed.push(`json_type(s.oj, ${path}) IS NOT json_type(s.nj, ${path})`, `jsonb_extract(s.oj, ${path}) IS NOT jsonb_extract(s.nj, ${path})`);
+  }
+  return "FROM (SELECT CASE WHEN json_valid(old.json) THEN jsonb(old.json) END AS oj, CASE WHEN json_valid(new.json) THEN jsonb(new.json) END AS nj LIMIT 1 OFFSET 0) AS s WHERE s.nj IS NOT NULL AND (" + changed.join(" OR ") + ")";
+};
+
+const triggerPutTable = (table: string, cols: [string, (j: string) => string][], compare = false) =>
+  partPutTable(table, cols, compare ? "s.nj" : "s.j", "new.address", compare ? profileSource() : partSource, "new.address").map((s) => `${s};`).join("\n        ");
 
 /// The triggers keeping each overview's hot (`station_part`) and cold profile (`station_part_profiles`) parts as it
 /// changes or goes, whoever writes it, by name, as sqlite_master keeps them (no `IF NOT EXISTS`: SQLite keeps the
@@ -490,13 +579,12 @@ const overviewTriggers = (): [string, string][] => [
   ["station_part_set", `CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json
       BEGIN
         DELETE FROM station_part WHERE address = new.address AND NOT json_valid(new.json);
-        DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
         ${triggerPutTable("station_part", HOT_PART_COLUMNS)}
       END`],
-  ["station_part_profiles_set", `CREATE TRIGGER station_part_profiles_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND ${PROFILE_FIELDS_CHANGED}
+  ["station_part_profiles_set", `CREATE TRIGGER station_part_profiles_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json
       BEGIN
         DELETE FROM station_part_profiles WHERE address = new.address AND NOT json_valid(new.json);
-        ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS)}
+        ${triggerPutTable("station_part_profiles", PROFILE_PART_COLUMNS, true)}
       END`],
   ["station_part_drop", `CREATE TRIGGER station_part_drop AFTER DELETE ON station WHEN old.kind = 'overview'
       BEGIN
@@ -594,13 +682,13 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
     }
     // (asked first by the rows' keys alone: an overview is read only where its part is missing)
     const missingHot = sql.all("SELECT s.address FROM station s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address)");
-    const [putHot, countedHot] = partPutTable("station_part", HOT_PART_COLUMNS, "st.json", "st.address", "FROM station AS st WHERE st.address = ? AND st.kind = 'overview' AND json_valid(st.json)", "?");
+    const [putHot, countedHot] = partPutTable("station_part", HOT_PART_COLUMNS, "s.j", "s.address", backfillSource, "?");
     for (const [address] of missingHot) {
       sql.run(putHot, [address]);
       sql.run(countedHot, [address]);
     }
     const missingProfiles = sql.all("SELECT s.address FROM station s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address)");
-    const [putProfiles, countedProfiles] = partPutTable("station_part_profiles", PROFILE_PART_COLUMNS, "st.json", "st.address", "FROM station AS st WHERE st.address = ? AND st.kind = 'overview' AND json_valid(st.json)", "?");
+    const [putProfiles, countedProfiles] = partPutTable("station_part_profiles", PROFILE_PART_COLUMNS, "s.j", "s.address", backfillSource, "?");
     for (const [address] of missingProfiles) {
       sql.run(putProfiles, [address]);
       sql.run(countedProfiles, [address]);
@@ -623,6 +711,13 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// updates from older cores that leave `made` untouched.
 export const CHAT_MADE = 5;
 export const CHAT_MADE_ALT = -5;
+/// `meta` key recording the `CHAT_MADE` version all rows have been derived to, or a JSON cursor
+/// `[station, archived, id]` while `chat.derive` is paging through rows after a version bump.
+export const CHAT_MADE_KEY = "chat_made";
+/// Sentinel pushed into `ensureChatColumns`'s `later` array when more `chat` rows remain to derive after first views.
+export const CHAT_DERIVE = "chat.derive";
+/// Version-independent predicate of the partial index `chat_unmade` (P3).
+export const CHAT_UNMADE_PRED = "made IS NULL";
 
 /// The columns of a chat's record that SQLite makes of its JSON (`j`, an expression of it), as the record is put and as a
 /// row another core put is derived again: whether it is hidden; whether an agent leads it (chat_create for itself: its
@@ -745,8 +840,14 @@ const covers = (sql: string | undefined, columns: string[]): boolean => sql !== 
 /// What costs as `chat` holds rows waits where `later` is given (`AccountDb` gives it): an index missing of a table not
 /// empty, and `chat_agent` and `chat_tag` made again whole, each named in `later` and made after the first views
 /// (`ensureChatLater`), so that a schema that changed costs a cold start none of it. Without `later` all is made now.
-export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state: string | null; watched: boolean; waiting?: boolean }, snapshot?: SchemaSnapshot, later?: string[]): ChatColumnsMade {
-  const unmade = `made IS NULL OR made NOT IN (${CHAT_MADE}, ${CHAT_MADE_ALT})`;
+export function ensureChatColumns(
+  sql: Sql,
+  derive: (agents: unknown) => { state: string | null; watched: boolean; waiting?: boolean },
+  snapshot?: SchemaSnapshot,
+  later?: string[],
+  chatMadeMeta?: string | null,
+): ChatColumnsMade {
+  const unmade = CHAT_UNMADE_PRED;
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const listedSql = snap.indexes.get("chat_listed");
   const groupSql = snap.indexes.get("chat_group");
@@ -758,6 +859,12 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_station_archive_project", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_tag_archive"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
+  const unmadeOk = unmadeSql !== undefined && spaced(unmadeSql).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
+  const readChatMade = (): string | null => {
+    if (chatMadeMeta !== undefined) return chatMadeMeta;
+    const rows = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [CHAT_MADE_KEY]);
+    return rows.length > 0 ? String(rows[0]![0]) : null;
+  };
   if (
     snap.tables.has("chat_agent") &&
     snap.tables.has("chat_tag") &&
@@ -772,8 +879,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     /WHERE archived = 0/.test(recentSql) &&
     archiveSql !== undefined &&
     /\bstation\b/.test(archiveSql) &&
-    unmadeSql !== undefined &&
-    unmadeSql.includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`) &&
+    unmadeOk &&
     covers(sessionSql, SESSION_COVERS) &&
     covers(snap.indexes.get("chat_thread"), THREAD_COVERS) &&
     marksSql !== undefined &&
@@ -796,6 +902,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       tagCols.has("archived_mark") &&
       tagArchiveSql !== undefined &&
       /\barchived_mark\b/.test(tagArchiveSql) &&
+      readChatMade() === String(CHAT_MADE) &&
       sql.all(`SELECT 1 FROM chat WHERE ${unmade} LIMIT 1`).length === 0
     ) {
       return { rows: 0, read: 0, bytes: 0 };
@@ -824,11 +931,20 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       sql.exec("DROP INDEX chat_group");
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
-    let tagTableDropped = false;
-    if (tagCols.size > 0 && (!tagCols.has("unread") || !tagCols.has("archived_at") || !tagCols.has("archived_mark"))) {
-      sql.exec("DROP TABLE chat_tag");
-      tagTableDropped = true;
-    } else {
+    let tagTableAltered = false;
+    if (tagCols.size > 0) {
+      if (!tagCols.has("unread")) {
+        sql.exec("ALTER TABLE chat_tag ADD COLUMN unread INTEGER");
+        tagTableAltered = true;
+      }
+      if (!tagCols.has("archived_at")) {
+        sql.exec("ALTER TABLE chat_tag ADD COLUMN archived_at INTEGER");
+        tagTableAltered = true;
+      }
+      if (!tagCols.has("archived_mark")) {
+        sql.exec("ALTER TABLE chat_tag ADD COLUMN archived_mark INTEGER NOT NULL DEFAULT 0");
+        tagTableAltered = true;
+      }
       const tagArchiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_tag_archive'");
       if (tagArchiveWas.length > 0 && !/\barchived_mark\b/.test(String(tagArchiveWas[0]![0]))) sql.exec("DROP INDEX chat_tag_archive");
     }
@@ -842,13 +958,16 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     // archive's place on a phone, 2026-11-19. Made again partial and covering)
     const archiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_archive'");
     if (archiveWas.length > 0 && !/\bstation\b/.test(String(archiveWas[0]![0]))) sql.exec("DROP INDEX chat_archive");
-    // (`chat_unmade`, a partial index over unmade rows alone: 0 index writes on steady-state chat upserts that alternate
-    // `made` between CHAT_MADE and CHAT_MADE_ALT, and an empty covering index to check at open. Rebuild whenever
-    // CHAT_MADE / CHAT_MADE_ALT changes so old DBs don't fall back to SCAN chat. `chat_made` is the name of the whole
-    // index of a core from before, which makes it again where it is missing and asks by it: left to it under that name,
-    // never made partial there (its `made < ?` would read the table whole), and dropped here)
+    // (`chat_unmade`, a version-independent partial index `WHERE made IS NULL` (P3): 0 index writes on steady-state
+    // chat upserts that alternate `made` between CHAT_MADE and CHAT_MADE_ALT, and never rebuilt on future CHAT_MADE
+    // bumps. Upgrading from the legacy version-bound predicate drops the old index and rebuilds it in the N-tier
+    // index queue when `chat` is non-empty.)
     const unmadeWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_unmade'");
-    if (unmadeWas.length > 0 && !String(unmadeWas[0]![0]).includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`)) sql.exec("DROP INDEX chat_unmade");
+    const unmadeDropped = unmadeWas.length > 0 && !spaced(String(unmadeWas[0]![0])).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
+    if (unmadeDropped) {
+      sql.exec("DROP INDEX chat_unmade");
+      sql.run("DELETE FROM meta WHERE key = ?", [CHAT_MADE_KEY]);
+    }
     sql.exec("DROP INDEX IF EXISTS chat_made");
     // (`chat_session` as the first schema made it, of (station, session) alone, and the primary key, of (station,
     // archived, id) alone: a link's chat found by either (chat-reads.ts `named`, `namedMany`) read the table's row for
@@ -877,11 +996,11 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     };
     for (const [name, table, statement] of chatIndexes()) {
       if (madeIndexes.has(name)) continue;
-      if (later === undefined || name === "chat_unmade" || isEmpty(table)) sql.exec(statement);
+      if (later === undefined || isEmpty(table)) sql.exec(statement);
       else later.push(name);
     }
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
-    let remade = tagTableDropped;
+    let remade = tagTableAltered;
     for (const [name, statement] of chatTriggers()) {
       const was = had.get(name);
       if (was !== undefined && spaced(was) === spaced(statement)) continue;
@@ -890,20 +1009,23 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       remade = true;
     }
     const out: ChatColumnsMade = { rows: 0, read: 0, bytes: 0 };
-    // (by the partial covering index `chat_unmade` alone: literal predicate matches the index WHERE, no table row read)
-    const any = sql.all(`SELECT 1 FROM chat WHERE ${unmade} LIMIT 1`).length > 0;
-    if (any) {
-      out.rows = sql.run(`UPDATE chat SET ${CHAT_COLUMNS.map(([c, of]) => `${c} = ${of("chat.json")}`).join(", ")} WHERE ${unmade}`);
-      for (;;) {
-        // (of each its agents alone, as SQLite reads them of its JSON)
-        const page = sql.all(`SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE ${unmade} LIMIT 256`);
-        if (page.length === 0) break;
-        for (const [rowid, agents] of page) {
-          out.read++;
-          out.bytes += typeof agents === "string" ? agents.length : 0;
-          const d = derive(typeof agents === "string" ? JSON.parse(agents) : agents);
-          sql.run("UPDATE chat SET state = ?, watched = ?, waiting = ?, made = ? WHERE rowid = ?", [d.state, d.watched ? 1 : 0, d.waiting ? 1 : 0, CHAT_MADE, rowid as number]);
-        }
+    const chatEmpty = isEmpty("chat");
+    const madeVal = unmadeDropped ? null : readChatMade();
+    if (chatEmpty) {
+      if (madeVal !== String(CHAT_MADE)) sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_MADE_KEY, String(CHAT_MADE)]);
+    } else if (later === undefined) {
+      while (deriveChatStep(sql, derive, 256, out)) {
+        // Synchronous open (tests): finish all pages in this transaction.
+      }
+    } else {
+      // Cold open: derive at most one page (O(1)) before first views and defer the rest to `chat.derive`.
+      const unmadeDeferred = later.includes("chat_unmade");
+      if (madeVal !== String(CHAT_MADE)) {
+        if (deriveChatStep(sql, derive, 256, out)) later.push(CHAT_DERIVE);
+      } else if (unmadeDeferred) {
+        later.push(CHAT_DERIVE);
+      } else if (sql.all(`SELECT 1 FROM chat WHERE ${unmade} LIMIT 1`).length > 0) {
+        if (deriveChatStep(sql, derive, 256, out)) later.push(CHAT_DERIVE);
       }
     }
     // (`chat_agent` and `chat_tag` made again whole where a trigger or `chat_tag` was made again: now where `chat` is
@@ -948,7 +1070,6 @@ const CHAT_TABLES = `
 /// The indexes ensureChatColumns makes, by name, of their table, in the order made: those of `chat` the lists read
 /// first (a deferred one is made in this order, after the first views).
 function chatIndexes(): readonly (readonly [string, string, string])[] {
-  const unmade = `made IS NULL OR made NOT IN (${CHAT_MADE}, ${CHAT_MADE_ALT})`;
   return [
     ["chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
     ["chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
@@ -957,7 +1078,7 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
     ["chat_unread", "chat", "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
     ["chat_watched", "chat", "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1"],
     ["chat_hidden", "chat", "CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1"],
-    ["chat_unmade", "chat", `CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE ${unmade}`],
+    ["chat_unmade", "chat", `CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE ${CHAT_UNMADE_PRED}`],
     ["chat_archived_at", "chat", "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1"],
     ["chat_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1"],
     ["chat_station_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1"],
@@ -1002,8 +1123,122 @@ export function ensureChatLater(sql: Sql, name: string): void {
   if (index !== undefined) sql.exec(index[2]);
 }
 
-/// `chat_agent` and `chat_tag` made again whole with the `meta` mark deleted, in a step of the caller's own (account.ts
-/// `#remakeStep`).
+const CHAT_DERIVE_UPDATE = `UPDATE chat SET ${CHAT_COLUMNS.map(([c, of]) => `${c} = ${of("chat.json")}`).join(", ")}, state = ?, watched = ?, waiting = ?, made = ? WHERE rowid = ?`;
+
+/// One paginated step of `chat.derive` (§11.1): writes both SQL-derived `CHAT_COLUMNS` and core-derived
+/// `(state, watched, waiting, made)` in a single `UPDATE` per row. When `meta['chat_made']` already equals
+/// `String(CHAT_MADE)`, drains `WHERE made IS NULL LIMIT ?` via `chat_unmade`; otherwise pages `chat` by primary key
+/// `(station, archived, id)` using a JSON cursor stored in `meta['chat_made']` and stamps `String(CHAT_MADE)` on completion.
+export function deriveChatStep(
+  sql: Sql,
+  derive: (agents: unknown) => { state: string | null; watched: boolean; waiting?: boolean },
+  limit: number,
+  out?: ChatColumnsMade,
+): boolean {
+  const n = Math.max(1, limit);
+  const madeRow = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [CHAT_MADE_KEY]);
+  const madeVal = madeRow.length > 0 ? String(madeRow[0]![0]) : null;
+  if (madeVal === String(CHAT_MADE)) {
+    const page = sql.all(`SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE ${CHAT_UNMADE_PRED} LIMIT ?`, [n]);
+    for (const [rowid, agents] of page) {
+      if (out) {
+        out.rows++;
+        out.read++;
+        out.bytes += typeof agents === "string" ? agents.length : 0;
+      }
+      const d = derive(typeof agents === "string" ? JSON.parse(agents) : agents);
+      sql.run(CHAT_DERIVE_UPDATE, [d.state, d.watched ? 1 : 0, d.waiting ? 1 : 0, CHAT_MADE, rowid as number]);
+    }
+    return page.length === n;
+  }
+  let cursor: [string, number, string] | null = null;
+  if (madeVal !== null && madeVal.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(madeVal) as unknown;
+      if (Array.isArray(parsed) && parsed.length === 3 && typeof parsed[0] === "string" && typeof parsed[1] === "number" && typeof parsed[2] === "string") {
+        cursor = [parsed[0], parsed[1], parsed[2]];
+      }
+    } catch {
+      cursor = null;
+    }
+  }
+  const page = cursor === null
+    ? sql.all("SELECT rowid, station, archived, id, made, json_extract(json, '$.agents') FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?", [n])
+    : sql.all(
+        "SELECT rowid, station, archived, id, made, json_extract(json, '$.agents') FROM chat WHERE (station, archived, id) > (?, ?, ?) ORDER BY station, archived, id LIMIT ?",
+        [cursor[0], cursor[1], cursor[2], n],
+      );
+  for (const [rowid, , , , made, agents] of page) {
+    if (made === CHAT_MADE || made === CHAT_MADE_ALT) continue;
+    if (out) {
+      out.rows++;
+      out.read++;
+      out.bytes += typeof agents === "string" ? agents.length : 0;
+    }
+    const d = derive(typeof agents === "string" ? JSON.parse(agents) : agents);
+    sql.run(CHAT_DERIVE_UPDATE, [d.state, d.watched ? 1 : 0, d.waiting ? 1 : 0, CHAT_MADE, rowid as number]);
+  }
+  if (page.length < n) {
+    sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_MADE_KEY, String(CHAT_MADE)]);
+    return false;
+  }
+  const last = page[page.length - 1]!;
+  sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_MADE_KEY, JSON.stringify([String(last[1]), Number(last[2]), String(last[3])])]);
+  return true;
+}
+
+const REMAKE_SQL = (TASKS_JSON as { remake: { first: readonly string[]; mid: readonly string[]; last: readonly string[] } }).remake;
+
+/// `chat_agent` and `chat_tag` reconciled one bounded page of `chat` at a time (§11.2, §11.5), using the shared
+/// first/mid/last SQL from `maintenance.json` and cursor `[station, archived, id]` in `meta['chat_tag_rebuild']`.
+/// Returns `true` while more pages remain, `false` once finished (deleting the `meta` key).
+export function remakeChatTagsStep(sql: Sql, limit: number): boolean {
+  const n = Math.max(1, limit);
+  const row = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [CHAT_REMAKE]);
+  if (row.length === 0) return false;
+  const raw = String(row[0]![0]);
+  let cursor: [string, number, string] | null = null;
+  if (raw !== "1" && raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed) && parsed.length === 3 && typeof parsed[0] === "string" && typeof parsed[1] === "number" && typeof parsed[2] === "string") {
+        cursor = [parsed[0], parsed[1], parsed[2]];
+      }
+    } catch {
+      cursor = null;
+    }
+  }
+  if (cursor === null) {
+    const page = sql.all("SELECT station, archived, id FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?", [n]);
+    if (page.length < n) {
+      remakeChatTags(sql);
+      sql.run("DELETE FROM meta WHERE key = ?", [CHAT_REMAKE]);
+      return false;
+    }
+    const last = page[page.length - 1]!;
+    const end: [string, number, string] = [String(last[0]), Number(last[1]), String(last[2])];
+    for (const stmt of REMAKE_SQL.first) sql.run(stmt, end);
+    sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_REMAKE, JSON.stringify(end)]);
+    return true;
+  }
+  const page = sql.all(
+    "SELECT station, archived, id FROM chat WHERE (station, archived, id) > (?, ?, ?) ORDER BY station, archived, id LIMIT ?",
+    [cursor[0], cursor[1], cursor[2], n],
+  );
+  if (page.length < n) {
+    for (const stmt of REMAKE_SQL.last) sql.run(stmt, cursor);
+    sql.run("DELETE FROM meta WHERE key = ?", [CHAT_REMAKE]);
+    return false;
+  }
+  const last = page[page.length - 1]!;
+  const end: [string, number, string] = [String(last[0]), Number(last[1]), String(last[2])];
+  const params = [cursor[0], cursor[1], cursor[2], end[0], end[1], end[2]];
+  for (const stmt of REMAKE_SQL.mid) sql.run(stmt, params);
+  sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_REMAKE, JSON.stringify(end)]);
+  return true;
+}
+
+/// `chat_agent` and `chat_tag` made again whole with the `meta` mark deleted (tests / synchronous callers).
 export function remakeChatTagsMarked(sql: Sql): void {
   remakeChatTags(sql);
   sql.run("DELETE FROM meta WHERE key = ?", [CHAT_REMAKE]);
@@ -1067,6 +1302,29 @@ export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): str
   return deferred;
 }
 
+/// Only possible media, links and edits. Keep the partial predicate identical to LogsStore.logThings.
+export const ENTRY_THINGS = "CREATE INDEX IF NOT EXISTS entry_things ON entry (station, thread, n) WHERE json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit'";
+
+/// The threads of a station with something unread, by an index of their own (`sessions-threads.ts` `FIRST_FOUND`):
+/// those few found without every listed thread of the station walked. Made on open where `thread` is empty, else
+/// after the first views (`index:thread_unread`, `ensureLogNumberIndex`), FIRST read till then. Its statement is
+/// pion/client-core store's history_reads.pion `THREAD_UNREAD`, byte for byte.
+export const THREAD_UNREAD_NAME = "thread_unread";
+export const THREAD_UNREAD = "CREATE INDEX IF NOT EXISTS thread_unread ON thread (station, id, listed, unread) WHERE listed = 1 AND unread > 0";
+
+/// On open: `thread_unread` made now where `thread` is empty. Whether it is there (false: left to after the first views).
+export function ensureThreadUnreadOnOpen(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  if (threadUnreadMade(sql, snapshot)) return true;
+  if (sql.all("SELECT 1 FROM thread WHERE station >= '' LIMIT 1").length > 0) return false;
+  sql.exec(THREAD_UNREAD);
+  return true;
+}
+
+/// Whether `thread_unread` is made.
+export function threadUnreadMade(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  return snapshot ? snapshot.indexes.has(THREAD_UNREAD_NAME) : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [THREAD_UNREAD_NAME]).length > 0;
+}
+
 /// Creates or upgrades one deferred large-table index by name (after the first views: account.ts `#indexStep`), in a
 /// step of the caller's own where `inStep`.
 export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): void {
@@ -1075,7 +1333,11 @@ export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): vo
     sql.exec(entry[1]);
     return;
   }
-  if (name === "entry_person") {
+  if (name === "entry_things") {
+    sql.exec(ENTRY_THINGS);
+  } else if (name === "entry_edit") {
+    sql.exec(ENTRY_EDIT_INDEX);
+  } else if (name === "entry_person") {
     if (!inStep) return ensureEntryPersonIndex(sql);
     const was = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0]?.[0];
     if (typeof was === "string" && spaced(was) === spaced(ENTRY_PERSON_SQL)) return;
@@ -1085,6 +1347,10 @@ export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): vo
     sql.exec(SAID_STATION_AT_INDEX);
   } else if (name === "slack_said_at") {
     sql.exec(SLACK_SAID_AT_INDEX);
+  } else if (name === THREAD_UNREAD_NAME) {
+    sql.exec(THREAD_UNREAD);
+  } else if (name === "slack_said_user") {
+    sql.exec(SLACK_SAID_USER_INDEX);
   }
 }
 
@@ -1104,10 +1370,16 @@ export function ensureMoved(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// marks (`shared_mark`) so cold-start mark diffs re-project only changed rows by index. Made where missing at every
 /// open, as `said` and `moved`.
 export function ensureSyncTag(sql: Sql, snapshot?: SchemaSnapshot): void {
-  const has = snapshot ? snapshot.tables.has("sync_tag") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_tag'").length > 0;
-  if (has) return;
+  const hasTable = snapshot ? snapshot.tables.has("sync_tag") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_tag'").length > 0;
+  const hasTriggers = snapshot
+    ? snapshot.triggers.has("sync_tag_usage_put") && snapshot.triggers.has("sync_tag_usage_set") && snapshot.triggers.has("sync_tag_usage_drop")
+    : sql.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('sync_tag_usage_put', 'sync_tag_usage_set', 'sync_tag_usage_drop')").length === 3;
+  if (hasTable && hasTriggers) return;
   sql.exec(
-    "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID;" +
+    "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_put AFTER INSERT ON station WHEN new.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
+    "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_set AFTER UPDATE OF json ON station WHEN new.kind = 'usage' AND old.json IS NOT new.json BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
+    "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_drop AFTER DELETE ON station WHEN old.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = old.address AND kind = 'usage'; END;",
   );
 }
 
@@ -1244,9 +1516,10 @@ export function mdKeptTriggers(): [string, string][] {
   ];
 }
 
-/// Each table counted in `log_bytes`, the column its logs are kept by and the column numbering its items within one:
-/// the order they are counted a part at a time in (kept-cache.ts `countLogsStep`), the logs' primary key's, `md_kept`'s
-/// of its index `md_kept_of` (its trees by what they were read for, then by key).
+/// Each table counted in `log_bytes` (every one with a BEFORE INSERT trigger; `scripts/counted-writes.ts` and
+/// `pion/client-core/scripts/check-structure.mjs` rule 11 read them here), the column its logs are kept by and the column
+/// numbering its items within one: the order they are counted a part at a time in (kept-cache.ts `countLogsStep`), the
+/// logs' primary key's, `md_kept`'s of its index `md_kept_of` (its trees by what they were read for, then by key).
 export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] = [
   ["entry", "thread", "n"],
   ["transcript", "session", "i"],
@@ -1330,6 +1603,36 @@ export function dropLogCountCursor(sql: Sql, table: string): void {
   for (const [name] of logCountCursorTriggers(table)) sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
 }
 
+/// The `meta` key of a database whose logs' counts were made again once (`recountLogs`, the register's
+/// `log.bytes:again`): pion/client-core's former records import put its rows with `INSERT OR IGNORE`, and each it
+/// skipped over a counted log's row ran that log's BEFORE INSERT trigger alone, taking the kept row's length off its
+/// count for good (below 0 too, once the rest went), till it put them `WHERE NOT EXISTS` (store's `kept_log_insert`).
+export const LOG_RECOUNT = "log_bytes_recount";
+
+/// Whether this database's logs' counts are yet to be looked at once (`LOG_RECOUNT`).
+export function logsToRecount(sql: Sql): boolean {
+  return sql.all("SELECT 1 FROM meta WHERE key = ?", [LOG_RECOUNT]).length === 0;
+}
+
+/// The logs' counts made again once where they may have been kept short: a database the former records were put in
+/// (`formerRows`, `imported` 'former records': pion/client-core core_runtime's former_records.pion and
+/// former_history.pion alone write them; this core's own import, db/import.ts, puts no row over another) has every
+/// count let go of (`resetLogCounts`), to be counted anew a step at a time (`log.bytes`); any other only marked. 1:1
+/// with pion/client-core store's transcript_room.pion `recount_logs`.
+export function recountLogs(sql: Sql): void {
+  if (sql.all("SELECT 1 FROM meta WHERE key = 'formerRows' OR (key = 'imported' AND value = 'former records') LIMIT 1").length > 0) resetLogCounts(sql, () => true);
+  sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'done')", [LOG_RECOUNT]);
+}
+
+/// Every count let go of, to be counted anew (`ensureLogBytes` making a trigger again, `recountLogs`): both tables
+/// whole, with no `WHERE` (SQLite empties a table with no trigger on it by its pages, not row by row), and each station
+/// counted in parts let go of where its cursor's triggers stand (`had`). 1:1 with pion/client-core store's
+/// transcript_room.pion `reset_log_counts`.
+export function resetLogCounts(sql: Sql, had: (trigger: string) => boolean): void {
+  sql.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;");
+  for (const [table] of LOG_CURSOR_TABLES) if (logCountCursorTriggers(table).some(([name]) => had(name))) dropLogCountCursor(sql, table);
+}
+
 export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const md = snap.tables.has(MD_COUNTED);
@@ -1361,10 +1664,7 @@ export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
     }
     // (a trigger missing or not this core's: what was counted may have missed a write; and a station counted in parts
     // with them, its cursor and triggers let go of)
-    if (remade) {
-      sql.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;");
-      for (const [table] of LOG_CURSOR_TABLES) if (logCountCursorTriggers(table).some(([name]) => had.has(name))) dropLogCountCursor(sql, table);
-    }
+    if (remade) resetLogCounts(sql, (name) => had.has(name));
     // (the trees' counts, where they are kept: let go of with the logs' above, or alone with a trigger of theirs made again)
     if (md) ensureMdKeptBytes(sql, had);
     sql.exec("COMMIT");
@@ -1396,25 +1696,28 @@ export function ensureFilesKept(sql: Sql): void {
 /// core that reads otherwise reads afresh); `of`, the chat (`t:<thread>`) or agent (`s:<session>`) it was read for,
 /// let go with it; `size` and `used` as file_kept's (the least lately shown let go first past MD_KEPT, account.ts).
 /// Made as the first is kept.
-export function ensureMdKept(sql: Sql, counted = false): void {
+export function ensureMdKept(sql: Sql, counted = false, fresh = false): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS md_kept (
     station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL,
     json TEXT NOT NULL, PRIMARY KEY (station, key)
   ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept (used); CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept (station, of);`);
-  // (its counts kept with it where the logs' are: `counted`, `log_bytes` there)
-  if (counted) ensureMdKeptBytes(sql, new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'").map((r) => [String(r[0]), String(r[1])])));
+  // (its counts kept with it where the logs' are: `counted`, `log_bytes` there; when `fresh`, `md_kept` did not exist
+  // before this call so it cannot have stale triggers, skipping a full scan of `sqlite_master`)
+  if (counted) ensureMdKeptBytes(sql, fresh ? new Map<string, string>() : new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'").map((r) => [String(r[0]), String(r[1])])));
 }
 
 /// What agents said in Slack and heard from it, read from their transcripts as they are written (elsewhere.ts): kept
 /// beyond the transcript's items (let go for room, they are still shown in their chats). Made where missing at every
 /// open, as `said`; answers whether it was made now (to be filled from the transcripts held).
 export type SlackSaidOpenResult = {
-  /// True only for newly created or pre-`refused` tables that need initial synchronous fill.
+  /// True only for newly created or pre-`refused` tables that need initial fill.
   fillNow: boolean;
   /// True when `slack_said_at` was deferred because `slack_said` already holds rows.
   deferAtIndex: boolean;
   /// True when a resumable background `bot` / `group` / `comma` backfill is queued in `meta`.
   backfillBot: boolean;
+  /// True when a resumable background `agent_identity` backfill is queued in `meta`.
+  backfillIdentity: boolean;
 };
 
 export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
@@ -1461,7 +1764,7 @@ function ensureSlackSaidInner(
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
   if (cols !== null && cols.has("refused") && cols.has("agent_identity") && cols.has("bot")) {
     const deferAtIndex = handleAtIndex();
-    return { fillNow: false, deferAtIndex, backfillBot: !isBackfillDone() };
+    return { fillNow: false, deferAtIndex, backfillBot: !isBackfillDone(), backfillIdentity: false };
   }
   // Upgrading an existing table that lacks `bot`: add the column and clear any stale done sentinel atomically
   // (returning `fillNow: false`), so cold open never scans/parses 256 MB–1 GB of `transcript` rows and an
@@ -1481,15 +1784,13 @@ function ensureSlackSaidInner(
       throw e;
     }
     const deferAtIndex = handleAtIndex();
-    return { fillNow: false, deferAtIndex, backfillBot: hasMeta };
+    return { fillNow: false, deferAtIndex, backfillBot: hasMeta, backfillIdentity: false };
   }
-  // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
-  // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
-  // `transcript` table (which can hold 256 MB–1 GB of unrelated tool outputs and blocked cold start for 10+ s).
-  // Incoming rows (`out = 0`) never carry `agent_identity`, and `slack_who` is unaffected; if `bot` is also added,
-  // schedule the resumable background backfill marker in the same transaction.
+  // Upgrading an existing table that only lacks `agent_identity`: on cold open (`deferNonEmpty`), record a durable
+  // `meta['slack_identity_fill']` cursor so `slack.identity` backfills outgoing rows in bounded steps after first views.
   if (cols !== null && cols.has("refused") && !cols.has("agent_identity")) {
     const addingBot = !cols.has("bot");
+    let backfillIdentity = false;
     sql.exec("BEGIN IMMEDIATE");
     try {
       sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
@@ -1497,17 +1798,22 @@ function ensureSlackSaidInner(
         sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
         clearBackfillDone();
       }
-      sql.exec(`UPDATE slack_said
-        SET agent_identity = (
-          SELECT CASE WHEN json_valid(t.json)
-            THEN CASE WHEN json_type(t.json, '$.agentIdentity') = 'object' THEN json_extract(t.json, '$.agentIdentity') END
-          END
-          FROM transcript AS t
-          WHERE t.station = slack_said.station
-            AND t.session = slack_said.session
-            AND t.i = slack_said.i
-        )
-        WHERE rowid > 0 AND out = 1 AND agent_identity IS NULL`);
+      if (!deferNonEmpty) {
+        sql.exec(`UPDATE slack_said
+          SET agent_identity = (
+            SELECT CASE WHEN json_valid(t.json)
+              THEN CASE WHEN json_type(t.json, '$.agentIdentity') = 'object' THEN json_extract(t.json, '$.agentIdentity') END
+            END
+            FROM transcript AS t
+            WHERE t.station = slack_said.station
+              AND t.session = slack_said.session
+              AND t.i = slack_said.i
+          )
+          WHERE rowid > 0 AND out = 1 AND agent_identity IS NULL`);
+      } else if (hasMeta && sql.all("SELECT 1 FROM slack_said WHERE station >= '' LIMIT 1").length > 0) {
+        sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [SLACK_IDENTITY_FILL_KEY]);
+        backfillIdentity = true;
+      }
       sql.exec("COMMIT");
     } catch (e) {
       try {
@@ -1518,7 +1824,7 @@ function ensureSlackSaidInner(
       throw e;
     }
     const deferAtIndex = handleAtIndex();
-    return { fillNow: false, deferAtIndex, backfillBot: addingBot ? hasMeta : !isBackfillDone() };
+    return { fillNow: false, deferAtIndex, backfillBot: addingBot ? hasMeta : !isBackfillDone(), backfillIdentity };
   }
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
     station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,
@@ -1535,7 +1841,70 @@ function ensureSlackSaidInner(
   const addedBot = cols !== null && !cols.has("bot");
   if (addedBot) sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
   const deferAtIndex = handleAtIndex();
-  return { fillNow: !had || addedRefused, deferAtIndex, backfillBot: false };
+  return { fillNow: !had || addedRefused, deferAtIndex, backfillBot: false, backfillIdentity: false };
+}
+
+/// One paginated step of `slack.identity` (E3 ③): backfills `slack_said.agent_identity` by PK `(station, session, i, k)`
+/// using a durable JSON cursor in `meta['slack_identity_fill']`.
+export function slackIdentityFillStep(sql: Sql, limit: number): boolean {
+  const n = Math.max(1, limit);
+  const row = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [SLACK_IDENTITY_FILL_KEY]);
+  if (row.length === 0) return false;
+  const raw = String(row[0]![0]);
+  let cursor: [string, string, number, number] | null = null;
+  if (raw !== "1" && raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 4 &&
+        typeof parsed[0] === "string" &&
+        typeof parsed[1] === "string" &&
+        typeof parsed[2] === "number" &&
+        typeof parsed[3] === "number"
+      ) {
+        cursor = [parsed[0], parsed[1], parsed[2], parsed[3]];
+      }
+    } catch {
+      cursor = null;
+    }
+  }
+  const page = cursor === null
+    ? sql.all("SELECT station, session, i, k FROM slack_said WHERE station >= '' ORDER BY station, session, i, k LIMIT ?", [n])
+    : sql.all(
+        "SELECT station, session, i, k FROM slack_said WHERE (station, session, i, k) > (?, ?, ?, ?) ORDER BY station, session, i, k LIMIT ?",
+        [cursor[0], cursor[1], cursor[2], cursor[3], n],
+      );
+  if (page.length === 0) {
+    sql.run("DELETE FROM meta WHERE key = ?", [SLACK_IDENTITY_FILL_KEY]);
+    return false;
+  }
+  const last = page[page.length - 1]!;
+  const end: [string, string, number, number] = [String(last[0]), String(last[1]), Number(last[2]), Number(last[3])];
+  const expr = `(
+    SELECT CASE WHEN json_valid(t.json)
+      THEN CASE WHEN json_type(t.json, '$.agentIdentity') = 'object' THEN json_extract(t.json, '$.agentIdentity') END
+    END
+    FROM transcript AS t
+    WHERE t.station = slack_said.station AND t.session = slack_said.session AND t.i = slack_said.i
+  )`;
+  if (cursor === null) {
+    sql.run(
+      `UPDATE slack_said SET agent_identity = ${expr} WHERE (station, session, i, k) <= (?, ?, ?, ?) AND out = 1 AND agent_identity IS NULL`,
+      end,
+    );
+  } else {
+    sql.run(
+      `UPDATE slack_said SET agent_identity = ${expr} WHERE (station, session, i, k) > (?, ?, ?, ?) AND (station, session, i, k) <= (?, ?, ?, ?) AND out = 1 AND agent_identity IS NULL`,
+      [cursor[0], cursor[1], cursor[2], cursor[3], end[0], end[1], end[2], end[3]],
+    );
+  }
+  if (page.length < n) {
+    sql.run("DELETE FROM meta WHERE key = ?", [SLACK_IDENTITY_FILL_KEY]);
+    return false;
+  }
+  sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_IDENTITY_FILL_KEY, JSON.stringify(end)]);
+  return true;
 }
 
 /// The Slack people a station's agents heard from (`slack_said`'s rows heard with a name), one row a person by their
@@ -1544,14 +1913,21 @@ function ensureSlackSaidInner(
 /// (every message a station's agents ever heard, read whole as each chat was shown). Made where missing at every open;
 /// answers whether it was made now (to be filled from `slack_said`). The index finds a person's rows in `slack_said`
 /// again as some of them go.
-export function ensureSlackWho(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+export function ensureSlackWho(sql: Sql, snapshot?: SchemaSnapshot, deferIndex?: string[]): boolean {
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const had = snap.tables.has("slack_who");
   if (had && snap.indexes.has("slack_said_user")) return false;
-  sql.exec(`CREATE TABLE IF NOT EXISTS slack_who (
+  if (!had) sql.exec(`CREATE TABLE IF NOT EXISTS slack_who (
     station TEXT NOT NULL, user TEXT NOT NULL, first INTEGER NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY (station, user)
-  ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS slack_said_user ON slack_said (station, user)`);
+  ) WITHOUT ROWID`);
+  if (!snap.indexes.has("slack_said_user")) {
+    if (deferIndex !== undefined && sql.all("SELECT 1 FROM slack_said WHERE station >= '' LIMIT 1").length > 0) {
+      deferIndex.push("slack_said_user");
+    } else {
+      sql.exec(SLACK_SAID_USER_INDEX);
+    }
+  }
   return !had;
 }
 
@@ -1705,6 +2081,10 @@ export function migrate(sql: Sql): boolean {
   }
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
+  // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {
+    sql.exec("CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz'");
   }
   return true;
 }
