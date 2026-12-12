@@ -103,7 +103,8 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           p if p.starts_with("plugin:") => plugin_side_node(s, src, tips, at, p)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
-          _ => lists_side_node(s, src, tips, at, ground?=ground)
+          // The cut includes the header and footer, even under a menu. The list itself can extend past it.
+          _ => lists_side_node(s, src, tips, at, fn() { cut.pointer_within() && seen.get() > 0.0 }, ground?=ground)
         }
       }, loc="src/sfdesk/side_node.pion@stillfail")
     }, loc="src/sfdesk/side_node.pion@stillfail")
@@ -174,7 +175,7 @@ fn side_glass_scrim_active(a : SideAt, v : view::View) -> Bool {
 /// The chats' sidebar (lists_side's) in node `s` as wide as the sidebar: the lists (sfpages' chats_lists_node: 全部,
 /// 我参与的, 监控中, then 已归档 on its track: archive_pane_node) under the band (新建对话 and the filter: lists_band_node)
 /// and over the foot (lists_foot_node).
-fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, ground? : () -> Int64) -> Unit {
+fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, hovered : () -> Bool, ground? : () -> Int64) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   // (the tape's side column or one beside the page: the block's, each its own sidebar made once)
   let list_at = side_list_at(signals::untracked(at))
@@ -324,7 +325,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, clip_inset=fn() {
+    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, clip_inset=fn() {
       let (ti, fi, _, _) = clip_c.get()
       (ti, fi)
     }, sticky_docked=sticky_docked)
