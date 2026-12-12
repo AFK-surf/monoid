@@ -384,13 +384,14 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       }
     }
   }
-  let set_zoom = fn(next_raw : Int) {
+  let set_zoom = fn(next_raw : Int) -> Int {
     let clamped = if next_raw < 60 { 60 } else if next_raw > 200 { 200 } else { next_raw }
     local_zoom.set(Some(clamped))
     let zval : codec::Json = if clamped == 100 { codec::Json::Null } else { codec::Json::String(clamped.to_string()) }
     (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("terminalZoom", zval)]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
+    clamped
   }
-  let step_zoom = fn(delta : Int) {
+  let step_zoom = fn(delta : Int) -> Int {
     set_zoom(signals::untracked(zoom_pct) + delta)
   }
   let is_new_ask = at.terminal == "new" || at.terminal.starts_with("new#")
@@ -864,11 +865,11 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
     match terminal_zoom_key(k) {
       Some(0) => {
-        set_zoom(100)
+        sfbase::zoom_toast(set_zoom(100).to_string() + "%")
         return
       }
       Some(delta) => {
-        step_zoom(delta)
+        sfbase::zoom_toast(step_zoom(delta).to_string() + "%")
         return
       }
       Option::None => ()
@@ -1018,11 +1019,11 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-          sf::button_node(zrow, fn() { "−" }, fn() { step_zoom(-10) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::button_node(zrow, fn() { "−" }, fn() { step_zoom(-10) |> ignore }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           zrow.show(fn() { zoom_pct() != 100 }, fn(rst) {
-            sf::button_node(rst, fn() { "100%" }, fn() { set_zoom(100) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            sf::button_node(rst, fn() { "100%" }, fn() { set_zoom(100) |> ignore }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
-          sf::button_node(zrow, fn() { "+" }, fn() { step_zoom(10) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::button_node(zrow, fn() { "+" }, fn() { step_zoom(10) |> ignore }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
         g.show(fn() { cwd() != "" }, fn(fd) {
@@ -1424,7 +1425,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         let steps = (pinch_rem.v / 12.0).trunc().to_int()
         if steps != 0 {
           pinch_rem.v -= steps.to_double() * 12.0
-          step_zoom(steps * 5)
+          sfbase::zoom_toast(step_zoom(steps * 5).to_string() + "%")
         }
         return true
       }

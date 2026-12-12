@@ -446,6 +446,12 @@ test "a window of this run sized on its own: ⌘+ in it zooms it alone, the firs
   if !(here.v == 1.0) { panic("assert_eq failed at station_peek_test.mbt:438") }
   if !(there.v > 1.0) { panic("assertion failed at station_peek_test.mbt:439: \{dmath::format_double_shortest(there.v)}") }
   if !(prefs_set.v == 0) { panic("assert_eq failed at station_peek_test.mbt:440") }
+  // The zoom ratio toast appears in the zoomed secondary window only, not in the main window.
+  let (toast_here, toast_there) = (signals::ref_new(false), signals::ref_new(false))
+  toast_here.v = t.query(.Status, label="缩放 110%") is Some(_)
+  t.in_window(wid, fn() { toast_there.v = t.query(.Status, label="缩放 110%") is Some(_) })
+  if toast_here.v { panic("secondary window zoom toast must not appear in main window") }
+  if !toast_there.v { panic("expected 缩放 110% toast in secondary window") }
 }
 
 ///|

@@ -40,6 +40,7 @@ fn zoom_do(src : sfbase::Source, action : String, kept? : Bool) -> Unit {
   }
   let (value, zoom) = window_zoom_levels[next]
   ui::set_window_zoom(zoom)
+  sfbase::zoom_toast(if value == "" { "100%" } else { value + "%" })
   if kept && next != at {
     settings::set_pref_with(src.call, fn(words) { sfbase::toast_later(words) }, "windowZoom", value)
   }

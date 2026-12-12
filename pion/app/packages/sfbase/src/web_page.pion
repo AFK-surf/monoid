@@ -1684,6 +1684,7 @@ pub fn web_zoom_step(s : WebSession, way : Int) -> Unit {
   }
   s.zoom.set(next)
   s.view.set_scale(next)
+  zoom_toast((next * 100.0).round().to_int().to_string() + "%")
 }
 
 ///|
