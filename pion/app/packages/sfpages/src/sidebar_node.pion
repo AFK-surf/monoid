@@ -545,20 +545,24 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
   })
   |> ignore
-  // its lines' keys: those before its days, its visible days (collapse applied AFTER held_order), optional load_more, its foot
-  let keys = fn() {
+  // Count the rows as we apply collapse to the held order. Include the active chat and undo rows.
+  let column = signals::computed_ref(fn(_) {
     let (lead, has_days) = lead_lines.get()
     let out = lead.copy()
+    let mut row_count = 0
     if has_days {
+      let mlines = motion.lines(day_lines.get())
       if !is_grouped.get() {
-        out.extend(motion.lines(day_lines.get()))
-
+        for lk in mlines {
+          out.push(lk)
+          if lk.starts_with("r/") {
+            row_count += 1
+          }
+        }
       } else {
-        // Walk `motion.lines(day_lines.get())` so archived-undo rows stay visible in grouped mode too.
         // Keep the currently active chat visible even when its project group is collapsed.
         let cur_days = days()
         let active_row_key = active_row_key_in(cur_days, kept_open.get())
-        let mlines = motion.lines(day_lines.get())
         let mut cur_collapsed = false
         let mut any_collapsed = false
         let mut kept_now = ""
@@ -584,11 +588,13 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             }
             if !cur_collapsed || lk == active_row_key || motion.gone_item(lk) is Some(_) {
               out.push(lk)
+              row_count += 1
             }
           } else {
             out.push(lk)
           }
         }
+        // Repeated reads of the same retained row leave both kept_moves and collapsed_kept unchanged.
         if kept_now != prev_kept {
           let until = v.cause_at() + ui::move_most_ms
           kept_moves.clear()
@@ -609,7 +615,33 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       }
     }
     out.push("foot")
-    out
+    (out, row_count)
+  }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  let keys = fn() { column.get().0 }
+  // Both est_by and the scrollbar follow changes to the font scale and theme.
+  let step = fn() { sf::list_row_step(v, frame.at) }
+  // During a hover, a page can replace unloaded rows with rows that the held order hides.
+  // Keep the old count within that range until the pointer leaves.
+  let bar_rows = signals::computed(fn(was : Option[(sfbase::ListQuery, Int)]) -> (sfbase::ListQuery, Int) {
+    let q = query()
+    let shown = column.get().1
+    let left = collections::int_max(0, more.get())
+    if !is_grouped.get() {
+      // In time order, held_order appends the next page as more decreases by the same count.
+      return (q, shown + left)
+    }
+    guard read().0 is Some(raw) else { return (q, shown) }
+    let (extra, held) = sfbase::project_rows_remaining(src, id, days(), raw, left)
+    let rows = shown + extra
+    let count = match was {
+      Some((previous, old)) if previous == q => collections::int_clamp(old, min=rows, max=rows + held)
+      _ => rows
+    }
+    (q, count)
+  }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  let bar_items : view::BarItems[String] = view::BarItems::{
+    counts: fn(k) { k.starts_with("r/") },
+    total: fn() { (bar_rows.get().1.to_double(), step()) },
   }
   // (each row's chat by its name, as the days have it now: what reads it told only as that row's chat changes)
   let item_of = fn(name : String) -> Option[sfbase::ChatItem] { rows.get(name) }
@@ -938,7 +970,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       .Flow | .Active => on_toggle_collapse(gk)
     }
   }
-  v.scrolls_window(scroll, keys, est=signals::untracked(fn() { sf::theme().chat_list.row_h }), bar=ui::tree_scroll_bar(), top_covered=frame.top, bar_clear=fn() { ((frame.top)(), (frame.foot)()) }, place=list_place, comes=fn(k) {
+  v.scrolls_window(scroll, keys, est_by=step, bar=ui::tree_scroll_bar(), bar_items=bar_items, top_covered=frame.top, bar_clear=fn() { ((frame.top)(), (frame.foot)()) }, place=list_place, comes=fn(k) {
     if motion.comes(k) || kept_moving(k) {
       true
     } else {
