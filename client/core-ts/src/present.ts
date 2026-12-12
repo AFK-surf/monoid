@@ -428,6 +428,7 @@ export function shapeOf(topic: Topic): Ty | undefined {
     return ty === undefined ? undefined : typeof ty === "object" && "opt" in ty ? ty : { opt: ty };
   }
   if (topic.topic === "usage" && topic.prices === true) return "UsagePricesView";
+  if (topic.topic === "connectCandidates" && topic.station === "hub") return "HubModelCandidates";
   return TOPIC_SHAPES[topic.topic];
 }
 

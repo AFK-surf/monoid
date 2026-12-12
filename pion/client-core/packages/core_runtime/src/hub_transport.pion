@@ -63,6 +63,7 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
         if !sess.stopped {
           emit_topic_refresh(sess, "connects")
           emit_topic_refresh(sess, "connect")
+          emit_topic_refresh(sess, "connectCandidates")
           emit_topic_refresh(sess, "hub")
           emit_topic_refresh(sess, "hubNet")
         }

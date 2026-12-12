@@ -412,6 +412,8 @@ fn fixture_reset() -> Unit {
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
+  fx_hub_bind.v = None
+  fx_hub_revision.v = 3.0
   fx_worker_model.v = ""
   fx_auto_run.v = ""
   fx_visibility.v = ""
@@ -1737,7 +1739,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profiles-manage" => "profiles-manage"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
-    "settings-connect-hub-hosted" => "connect:hub#k1"
+    "settings-connect-hub-hosted" | "settings-connect-hub-codex" => "connect:hub#k1"
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     // (实验性功能 where the app carries both cores: sfapp's fixture_open says the host's switch)
     "settings-experimental-core" | "settings-experimental-core-saved" | "settings-experimental-core-fallback" => "experimental"
@@ -3615,7 +3617,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
     "connects" if mode == "settings-connects-offline" || mode == "settings-connect-offline" =>
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
-    "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
+    "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" || mode == "settings-connect-hub-codex" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     // (Maple offering WeChat's, Comma's and the group's besides, Willow Slack's and Feishu's alone)
     "connects" if mode == "settings-connects-stations" || mode == "settings-connects-stations-hub" =>
@@ -4640,6 +4642,12 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
     // connect k1's automatic run turned on (its decision model named) or off (null), as the station saves it
     // connect k1's new conversations' visibility, as the station saves it
+    "connect.hubUpsert" if has(field(p, "config"), "bind") => {
+      fx_hub_revision.v += 1.0
+      fx_hub_bind.v = field(field(p, "config"), "bind")
+      fx_changed()
+      Some(Ok(obj([("id", str(text(p, "id")))])))
+    }
     "connect.put" if field(field(p, "input"), "defaultVisibility") is Some(_) => {
       fx_visibility.v = text(field(p, "input"), "defaultVisibility")
       fx_changed()

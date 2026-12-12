@@ -276,6 +276,15 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["decisionModel", "String"],
     ["decisionName", "String", { said: true, doc: "Its decision model as people call it." }],
   ]),
+  HubModel: struct([
+    ["id", "String"],
+    ["name", "String", { said: true }],
+    ["efforts", vec("String")],
+    ["partial", opt("bool"), { skipNone: true, doc: "Only some online routing targets offer this model." }],
+  ]),
+  HubModelCandidates: struct([
+    ["hubModels", opt(vec("HubModel")), { skipNone: true, doc: "Only while a Hub administrator chooses a model for this binding." }],
+  ]),
   ConnectCandidates: struct([
     ["candidates", vec("ConnectCandidate"), { doc: "Its station's sessions of its runtime, the latest first." }],
   ], { doc: "What a single-session connect's choice of the session it delivers into lists (the `connectCandidates` topic,\nasked by its page while that choice can be opened, so it opens on them)." }),
