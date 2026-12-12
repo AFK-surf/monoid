@@ -23,7 +23,7 @@ import { type AddressInfo, createServer as tcpServer, type Server, type Socket }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import { type Entry, bodyHash, endpointBytes, entryHash, lockResetMessage, parseLockResetReceipt, signedBytes, wsTag } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint, type Stream as MeshStream } from "../src/mesh/native.ts";
@@ -52,10 +52,22 @@ const fresh = (what: string) => {
 };
 const children: ChildProcess[] = [];
 const cleanups: (() => void | Promise<void>)[] = [];
-after(async () => {
+async function drainCleanups() {
   for (const fn of cleanups.splice(0).reverse()) {
     try { await fn(); } catch {}
   }
+}
+// Each test owns a separate workspace. Take its cleanup stack before the first await
+// and let only this workspace's shutdown overlap the next test.
+let pending = Promise.resolve();
+afterEach(() => {
+  const previous = pending;
+  pending = drainCleanups();
+  return previous;
+});
+after(async () => {
+  await pending;
+  await drainCleanups();
   const left = children.filter((c) => c.exitCode === null && c.signalCode === null);
   for (const c of left) c.kill("SIGKILL");
   await Promise.all(left.map((c) => (c.exitCode === null && c.signalCode === null ? new Promise<void>((r) => c.once("exit", () => r())) : undefined)));
@@ -298,7 +310,7 @@ async function stations(ws: string, names: string[], build = "9300") {
     }, 20_000, () => s.run.err().slice(-2000));
   }
   cleanups.push(async () => {
-    for (const s of out) await s.run.stop().catch(() => {});
+    await Promise.all(out.map((s) => s.run.stop().catch(() => {})));
   });
   /// The station started again on its data, as a restart does.
   const restart = async (s: Station) => {
