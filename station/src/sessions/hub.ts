@@ -57,12 +57,12 @@ import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, de
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
-import { comingWs, handedWs, sees } from "../store/rows.ts";
+import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
 import { isNotice, markNotice } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
-import { AccountCapError, Accounts, overageCreditsCode, type RunOn } from "./accounts.ts";
+import { AccountCapError, Accounts, capChoiceNotice, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
 
 /// Cross-station concurrency coordinator (`Sharing`) wired into `Hub`.
@@ -723,6 +723,8 @@ export class Hub {
   private servedSessions = new Map<string, string>();
   /// In-flight turn opens/starts reserving a local concurrency slot before `processState()` becomes `"running"`.
   private inFlightClaims = new Map<string, string>();
+  /// A recent owner refusal confirms that a full snapshot is still current. A lower count always gets a new try.
+  private readonly fullAt = new Map<string, { active: number; cap: number; at: number }>();
   /// Profile of each session whose actor runs now, as last synced (`syncActiveSlots`): counted without a store read.
   private runningProfiles = new Map<string, string>();
   /// Last overage-credit epoch (`${accountKey}\0${epochKey}`) already announced in each session's chat.
@@ -3274,7 +3276,7 @@ export class Hub {
       throw new PermanentSessionError("The ACP connect must bind one enabled profile that serves its model in the home workspace");
     }
     const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
-    const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false);
+    const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false, { newChat: runtime });
     const roomDir = sessionRoomDirOf(
       config.dataDir,
       key,
@@ -3487,13 +3489,14 @@ export class Hub {
       return typeof name === "string" ? name : null;
     };
     const change = { was: runShown(was, named), now: runShown(now, named) };
-    // Before a brand-new session has ever opened a runtime process, falling back to another auto-picked account on the
-    // same runtime/model is still initial account selection, not a mid-conversation switch.
+    // Initial selection can include a local prewarm. Imported transcripts already have a conversation.
     if (
       !was.profilePinned &&
       !runChanged(change) &&
-      was.runtimeSessionId === null &&
-      this.store.runtimeSessions(key).length === 0
+      !was.cwd &&
+      (was.runtimeSessionId === null
+        ? this.store.runtimeSessions(key).length === 0
+        : !this.store.hasTurns(key) && this.store.ranOn(key, was.runtimeSessionId) === was.profile)
     ) {
       return;
     }
@@ -3617,19 +3620,126 @@ export class Hub {
     this.activeMoved(prev, this.effectiveProfile(key));
   }
 
-  /// Selects the profile for session `key` and, when the chosen profile is a capped borrowed subscription, atomically
-  /// claims a cross-station concurrency slot on its host station; if the host reports it full, falls back to any other
-  /// uncapped account before throwing `AccountCapError`.
+  /// Run inside the same serial actor task that delivers the pending input. Reserve the slot before publishing
+  /// a change, so a failed or late claim leaves the source profile, transcript and queue position untouched.
+  private async reassignCap(key: string, thread: number, seq: number, ahead: number): Promise<boolean> {
+    const actor = this.actors.get(key);
+    const waiting = () => {
+      if (!actor?.acceptsCapMove() || actor !== this.actors.get(key)) return null;
+      const row = this.store.getSession(key);
+      if (!row || row.running || row.archivedAt !== null || row.profilePinned || this.heldChats.has(key)) return null;
+      const turn = this.store.latestTurnWithProfile(key);
+      if (turn?.profile !== row.profile || !this.store.hasRunInContext(row) || turn.summary.outcome !== "failed" || turn.summary.detail !== "other: session_cap") return null;
+      const about = turn.summary.about;
+      if (!about || about.thread !== thread || about.seq !== seq) return null;
+      const entry = this.store.getEntry(thread, seq);
+      if (entry?.authorKind !== STATION_AUTHOR || entry.ts !== about.ts ||
+          !capChoiceNotice(entry.noticeCode?.key)) return null;
+      return { row, id: turn.id };
+    };
+    const initial = waiting();
+    if (!initial) return false;
+    const { row } = initial;
+    const current = () => {
+      const now = waiting();
+      return now?.id === initial.id && now.row.profile === row.profile && now.row.runtime === row.runtime &&
+        now.row.model === row.model && now.row.runtimeSessionId === row.runtimeSessionId ? now.row : null;
+    };
+    const coord = this.slotCoordinator;
+    const source = this.accounts.profile(row.profile);
+    // Drain a local opening in order. Only skip the switch if this chat can take a slot after earlier waiters.
+    if (ahead >= 0 && source && !coord?.needsRemoteSlot(source) && this.accounts.accountMaxSessions(source.id) !== undefined &&
+        this.accounts.underCap(source, key)) {
+      const canResume = ahead === 0 || this.accounts.underCap(source, key, ahead);
+      this.drainCapQueue();
+      if (canResume) return false;
+    }
+    const rejected = new Set<string>();
+    for (;;) {
+      let live = current();
+      if (!live) return false;
+      const candidates = this.accounts.capAlternatives(live).filter((p) => !rejected.has(this.accounts.accountKeyOf(p.id)));
+      if (candidates.length === 0) {
+        const said = code("station.notice.accountCapChoiceUnavailable");
+        const last = this.store.entriesBefore(thread, null, 1)[0];
+        if (last?.authorKind === STATION_AUTHOR && last.noticeCode?.key === said.key) return false;
+        await postNotice(this.deps, key, render(said), null, null, undefined, undefined, said);
+        return false;
+      }
+      const target = this.accounts.pick(candidates, row.model, true, key);
+      const account = this.accounts.accountKeyOf(target.id);
+      const remote = coord?.needsRemoteSlot(target);
+      this.inFlightClaims.set(key, target.id);
+      let moved = false;
+      try {
+        if (remote && coord) {
+          rejected.add(account);
+          let grant;
+          try {
+            grant = await coord.claimBorrowedSlot(target, key, false, row.ws);
+          } catch {
+            continue;
+          }
+          if (!grant.ok || (grant.fallback && coord.needsRemoteSlot(target))) continue;
+          live = current();
+          if (!live) return false;
+          if (!this.accounts.capAlternatives(live).some((p) => p.id === target.id && this.accounts.accountKeyOf(p.id) === account)) continue;
+        } else {
+          this.activeMoved(undefined, target.id);
+        }
+        // An imported id has no source row until its first open. Keep its owner for startsAfresh.
+        if (live.runtimeSessionId) this.store.ranIn(key, live.runtimeSessionId, live.profile);
+        this.store.setSessionProfile(key, target.id, false, live.profiles ?? null);
+        moved = true;
+        this.notifyMoved(key, row);
+        return true;
+      } finally {
+        if (!moved) this.releaseClaim(key);
+      }
+    }
+  }
+
+  /// A borrowed count is a hint. Even a full snapshot may predate a release, but starting on that snapshot
+  /// requires a real grant from the owner. No local fallback, forced admission or speculation on another account.
+  private async claimWaitingSlot(row: SessionRow, profile: RunOn, coord: SlotCoordinator, full: AccountCapError): Promise<RunOn> {
+    const key = row.key;
+    const recent = this.fullAt.get(profile.id);
+    if (recent && recent.cap === full.cap && recent.active === full.active && this.now() - recent.at < 5000) throw full;
+    this.inFlightClaims.set(key, profile.id);
+    let accepted = false;
+    try {
+      const grant = await coord.claimBorrowedSlot(profile, key, false, row.ws);
+      if (!grant.ok || grant.fallback) {
+        this.fullAt.set(profile.id, { active: full.active, cap: full.cap, at: this.now() });
+        if (!grant.ok) throw this.accounts.waitingOn(row, grant.active, grant.cap, grant.protection);
+        throw full;
+      }
+      this.fullAt.delete(profile.id);
+      accepted = true;
+      return profile;
+    } finally {
+      if (!accepted) this.releaseClaim(key);
+    }
+  }
+
+  /// Select and claim a slot. Only chats without context can automatically reroute on a cap refusal.
   private async acquireRunOn(key: string, holding = false, across = false, forceCap = false): Promise<RunOn> {
     const coord = this.slotCoordinator;
+    // Only a choice binds Retry to the original account. A legacy notice can be for an account its
+    // session has yet to move to (a rate limit on A, waiting on B). Resolve this before any move.
+    const queued = forceCap ? this.store.latestTurnWithProfile(key) : null;
+    const about = queued?.summary.detail === "other: session_cap" ? queued.summary.about : null;
+    const admission = about && capChoiceNotice(this.store.getEntry(about.thread, about.seq)?.noticeCode?.key)
+      ? queued?.profile ?? false : forceCap;
+    const forced = (profile: RunOn) => admission === true || admission === profile.id;
     // Started past the cap as a person asked: on that profile the cap never queues it again (`Store.capAdmitted`), its
     // later turns and a process opened again after it went idle alike.
     const admit = (profile: RunOn) => {
       // (a borrowed account whose host has not told its cap yet is let on too: its cap may come after)
-      if (forceCap && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
+      if (forced(profile) && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
     };
     if (!coord) {
-      const profile = this.accounts.runOn(key, holding, false, across, forceCap);
+      const profile = this.accounts.runOn(key, holding, false, across, admission);
       if (!billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) {
         this.inFlightClaims.set(key, profile.id);
       }
@@ -3654,9 +3764,15 @@ export class Hub {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       let profile: RunOn;
       try {
-        profile = this.accounts.runOn(key, holding, true, across, forceCap, rejectedCapped.size > 0 ? rejectedCapped : undefined);
+        profile = this.accounts.runOn(key, holding, true, across, admission, rejectedCapped.size > 0 ? rejectedCapped : undefined);
       } catch (e) {
         this.dropInFlight(key);
+        if (e instanceof AccountCapError && e.wait && e.profileId === initialRow.profile) {
+          const own = this.accounts.profile(e.profileId);
+          if (own && coord.needsRemoteSlot(own) && this.localActiveForAccount(e.wait.account) < e.cap) {
+            return this.claimWaitingSlot(initialRow, own, coord, e);
+          }
+        }
         if (e instanceof AccountCapError && lastReject !== null && rejectedCapped.has(e.profileId) && e.active < lastReject.active) {
           throw new AccountCapError(lastReject.profile, lastReject.profileId, lastReject.active, lastReject.cap, lastReject.protection);
         }
@@ -3673,7 +3789,10 @@ export class Hub {
         admit(profile);
         return profile;
       }
-      const force = forceCap || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
+      // A switch claimed by reassignCap (or by the warm agent's profile check) already owns this slot.
+      if (this.inFlightClaims.get(key) === profile.id && coord.hasBorrowedSlot(key)) return profile;
+      this.fullAt.delete(profile.id);
+      const force = forced(profile) || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
       this.inFlightClaims.set(key, profile.id);
       let claimed: SlotClaimResult;
       try {
@@ -3684,12 +3803,26 @@ export class Hub {
         throw e;
       }
       if (claimed.ok) {
+        if (claimed.fallback && !force && profile.id === initialRow.profile) {
+          const last = this.store.latestTurnWithProfile(key);
+          // A timeout cannot wake a queued turn. An explicit legacy reply still needs room now.
+          if (last?.profile === profile.id && last.summary.detail === "other: session_cap" && last.summary.outcome === "failed" &&
+              (coord.needsRemoteSlot(profile) || !this.accounts.underCap(profile, key))) {
+            this.releaseClaim(key);
+            const cap = this.accounts.accountMaxSessions(profile.id) ?? 1;
+            throw this.accounts.waitingOn(initialRow, cap, cap, this.accounts.accountInProtection(profile.id));
+          }
+        }
         this.finishRunOnNotice(key, initialRow, profile);
         admit(profile);
         return profile;
       }
       this.dropInFlight(key);
       restoreInitial();
+      if (profile.id === initialRow.profile && !force && this.store.hasRunInContext(initialRow)) {
+        this.fullAt.set(profile.id, { active: claimed.active, cap: claimed.cap, at: this.now() });
+        throw this.accounts.waitingOn(initialRow, claimed.active, claimed.cap, claimed.protection);
+      }
       rejectedCapped.add(profile.id);
       lastReject = { profile: profile.name, profileId: profile.id, active: claimed.active, cap: claimed.cap, protection: claimed.protection };
     }
@@ -3787,6 +3920,7 @@ export class Hub {
       },
       chat: (connect) => this.chatOf(connect),
       driver: (runtime) => this.sessionDriver(runtime),
+      reassignCap: (key, thread, seq, ahead) => this.reassignCap(key, thread, seq, ahead),
       runOn: (key, holding, across, forceCap) => this.servedNow(this.accounts.runOn(key, holding, false, across, forceCap)),
       acquireRunOn: async (key, holding, across, forceCap) => this.served(key, await this.acquireRunOn(key, holding, across, forceCap)),
       releaseClaim: (key) => this.releaseClaim(key),

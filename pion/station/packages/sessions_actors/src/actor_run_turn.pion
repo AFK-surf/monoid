@@ -1350,6 +1350,11 @@ fn ActorsGen::pump_after_guards_k(
   before_failures : Int,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  // A reply to a choice joins the pending batch. Keep the actor visibly queued throughout.
+  if a.paused_cap && a.cap_choice {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
   let mut reserved = false
   if !is_some(a.turn) && !a.starting_turn {
     a.starting_turn = true
@@ -2189,7 +2194,17 @@ pub fn ActorsGen::pause_for_session_cap_k(
   by : base_codec::Json,
   turn : Option[Turn],
   k : (effect::Exit[Unit]) -> Unit,
+  wait : base_codec::Json = base_codec::json_null(),
 ) -> Unit {
+  let account = sessions_core::text_of(wait, "account")
+  if a.cap_account != account {
+    a.cap_wait_notified = false
+  }
+  a.cap_account = account
+  a.cap_choice = is_opt_json_true(sessions_core::jget(wait, "choice"))
+  if is_opt_json_true(sessions_core::jget(wait, "notified")) {
+    a.cap_wait_notified = true
+  }
   self.enqueue_cap_wait(a)
   a.paused_cap = true
   a.force_session_cap = false
@@ -2246,7 +2261,9 @@ pub fn ActorsGen::pause_for_session_cap_k(
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(_) => {
-              let notice_key = if protection {
+              let notice_key = if a.cap_choice {
+                if protection { "station.notice.accountCapProtectionChoice" } else { "station.notice.accountCapChoice" }
+              } else if protection {
                 "station.notice.accountCapProtectionPaused"
               } else {
                 "station.notice.accountCapPaused"
@@ -2303,10 +2320,19 @@ pub fn ActorsGen::pause_for_session_cap_k(
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(v) => {
               let id = str_or(sessions_core::str_of(Some(v)), "")
+              let queued_by = if account == "" {
+                by
+              } else {
+                base_codec::json_obj([
+                  ("person", sessions_core::field_of(by, "person")),
+                  ("thread", sessions_core::field_of(by, "thread")),
+                  ("profile", sessions_core::field_of(wait, "profileId")),
+                ])
+              }
               self.store_k(
                 a,
                 "startTurnFor",
-                [sessions_core::jstr(id), sessions_core::jstr(a.key), sessions_core::jstr(kind), by],
+                [sessions_core::jstr(id), sessions_core::jstr(a.key), sessions_core::jstr(kind), queued_by],
                 fn(ex_s : effect::Exit[base_codec::Json]) -> Unit {
                   match ex_s {
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2548,6 +2574,10 @@ pub fn ActorsGen::start_turn_k(
                           Some(t) => self.emit_turn_trace(a, t, "cap")
                           None => ()
                         }
+                        let wait = match asked_cause(e) {
+                          Some(err) => sessions_core::field_of(err, "wait")
+                          None => base_codec::json_null()
+                        }
                         self.pause_for_session_cap_k(
                           a,
                           profile,
@@ -2582,6 +2612,7 @@ pub fn ActorsGen::start_turn_k(
                               }
                             }
                           },
+                          wait=wait,
                         )
                         return
                       }
@@ -3731,113 +3762,119 @@ pub fn ActorsGen::wake_cap_queued_k(
 ) -> Unit {
   self.enqueue_k(
     a,
-    fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      if a.phase == "closed" || is_some(a.turn) {
-        tk(effect::Exit::Succeeded(()))
-        return
-      }
-      self.archived_k(a, fn(ex_ar : effect::Exit[Bool]) -> Unit {
-        match ex_ar {
-          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
-          effect::Exit::Succeeded(false) => {
-            self.busy_k(a, fn(ex_b : effect::Exit[Bool]) -> Unit {
-              match ex_b {
-                effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
-                effect::Exit::Succeeded(false) => {
-                  self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
-                    match ex_h {
-                      effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                      effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-                      effect::Exit::Succeeded(true) => {
-                        a.paused_cap = true
-                        tk(effect::Exit::Succeeded(()))
-                      }
-                      effect::Exit::Succeeded(false) => {
-                        self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
-                          match ex_hp {
-                            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-                            effect::Exit::Succeeded(has_p) => {
-                              // (as `wake_queued_k`: what came since it was queued is had first, its own turn given up
-                              // for it)
-                              match a.queued_retry {
-                                Some(r) => {
-                                  a.queued_retry = None
-                                  if !has_p {
-                                    self.start_turn_k(
-                                      a,
-                                      r.kind,
-                                      r.text,
-                                      r.by,
-                                      None,
-                                      r.passive,
-                                      0,
-                                      r.fresh,
-                                      fn(ex_st : effect::Exit[Unit]) -> Unit {
-                                        match ex_st {
-                                          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                                          effect::Exit::Failed(e) => {
-                                            if is_some(session_cap_info(e)) {
-                                              a.queued_retry = Some(r)
-                                            }
-                                            tk(effect::Exit::Failed(e))
-                                          }
-                                          effect::Exit::Succeeded(_) => {
-                                            match a.turn {
-                                              Some(nt) => {
-                                                if r.codex_retried {
-                                                  nt.codex_retried = true
-                                                }
-                                              }
-                                              None => ()
-                                            }
-                                            tk(effect::Exit::Succeeded(()))
-                                          }
-                                        }
-                                      },
-                                    )
-                                    return
-                                  }
-                                }
-                                None => ()
-                              }
-                              // (notices it was refused a turn on, and those come while it waited: never woken otherwise)
-                              let after_pump = fn(ex_p : effect::Exit[Unit]) -> Unit {
-                                match ex_p {
-                                  effect::Exit::Succeeded(_) => {
-                                    if !is_some(a.turn) && !a.paused_cap && a.notices.length() > 0 {
-                                      self.give_notices_k(a, tk)
-                                    } else {
-                                      tk(effect::Exit::Succeeded(()))
-                                    }
-                                  }
-                                  _ => tk(ex_p)
-                                }
-                              }
-                              if has_p {
-                                self.pump_k(a, -1, after_pump)
-                              } else {
-                                after_pump(effect::Exit::Succeeded(()))
-                              }
-                            }
-                          }
-                        })
-                      }
-                    }
-                  })
-                }
-              }
-            })
-          }
-        }
-      })
-    },
+    fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit { self.resume_cap_k(a, tk) },
     k,
   )
+}
+
+fn ActorsGen::resume_cap_k(
+  self : ActorsGen,
+  a : Actor,
+  tk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if a.phase == "closed" || is_some(a.turn) {
+    tk(effect::Exit::Succeeded(()))
+    return
+  }
+  self.archived_k(a, fn(ex_ar : effect::Exit[Bool]) -> Unit {
+    match ex_ar {
+      effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
+      effect::Exit::Succeeded(false) => {
+        self.busy_k(a, fn(ex_b : effect::Exit[Bool]) -> Unit {
+          match ex_b {
+            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
+            effect::Exit::Succeeded(false) => {
+              self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
+                match ex_h {
+                  effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                  effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+                  effect::Exit::Succeeded(true) => {
+                    a.paused_cap = true
+                    tk(effect::Exit::Succeeded(()))
+                  }
+                  effect::Exit::Succeeded(false) => {
+                    self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                      match ex_hp {
+                        effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                        effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+                        effect::Exit::Succeeded(has_p) => {
+                          // (as `wake_queued_k`: what came since it was queued is had first, its own turn given up
+                          // for it)
+                          match a.queued_retry {
+                            Some(r) => {
+                              a.queued_retry = None
+                              if !has_p {
+                                self.start_turn_k(
+                                  a,
+                                  r.kind,
+                                  r.text,
+                                  r.by,
+                                  None,
+                                  r.passive,
+                                  0,
+                                  r.fresh,
+                                  fn(ex_st : effect::Exit[Unit]) -> Unit {
+                                    match ex_st {
+                                      effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                                      effect::Exit::Failed(e) => {
+                                        if is_some(session_cap_info(e)) {
+                                          a.queued_retry = Some(r)
+                                        }
+                                        tk(effect::Exit::Failed(e))
+                                      }
+                                      effect::Exit::Succeeded(_) => {
+                                        match a.turn {
+                                          Some(nt) => {
+                                            if r.codex_retried {
+                                              nt.codex_retried = true
+                                            }
+                                          }
+                                          None => ()
+                                        }
+                                        tk(effect::Exit::Succeeded(()))
+                                      }
+                                    }
+                                  },
+                                )
+                                return
+                              }
+                            }
+                            None => ()
+                          }
+                          // (notices it was refused a turn on, and those come while it waited: never woken otherwise)
+                          let after_pump = fn(ex_p : effect::Exit[Unit]) -> Unit {
+                            match ex_p {
+                              effect::Exit::Succeeded(_) => {
+                                if !is_some(a.turn) && !a.paused_cap && a.notices.length() > 0 {
+                                  self.give_notices_k(a, tk)
+                                } else {
+                                  tk(effect::Exit::Succeeded(()))
+                                }
+                              }
+                              _ => tk(ex_p)
+                            }
+                          }
+                          if has_p {
+                            self.pump_k(a, -1, after_pump)
+                          } else {
+                            after_pump(effect::Exit::Succeeded(()))
+                          }
+                        }
+                      }
+                    })
+                  }
+                }
+              })
+            }
+          }
+        })
+      }
+    }
+  })
 }
 
 pub fn ActorsGen::fire_wait_k(

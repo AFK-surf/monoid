@@ -29,20 +29,20 @@ import "view"
 
 fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> MessageRowNode {
   message_row_frame_node(v, key, side, top, fn(r) {
-    notice_body_node(r, src, here, m, opened, copied)
+    notice_body_node(r, src, here, m, opened, copied, fn() { (here.width)() - 2.0 * side() })
   })
 }
 
 ///|
 /// A notice's pill and its time under it (system_notice's notice_across) in `v`: notice_said_node's.
-fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
+fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double) -> Unit {
   let open = fn() { opened.get(m().ts).unwrap_or(false) }
   v.box(fn(across) {
     sf::style_node(across, fn() { notice_across() }, loc="src/sfpages/message_notice_node.pion@stillfail")
     across.box(fn(beside) {
       sf::style_node(beside, fn() { notice_with_action() }, loc="src/sfpages/message_notice_node.pion@stillfail")
       beside.fits(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      notice_pill_node(beside, src, here, m, open, opened, copied, across)
+      notice_pill_node(beside, src, here, m, open, opened, copied, across, width)
     }, loc="src/sfpages/message_notice_node.pion@stillfail")
     |> ignore
     // (its time under it while it is open: one against nothing said to leave, as a show said so would not (it holds
@@ -90,14 +90,14 @@ fn notice_words_of(m : sfbase::Message, open : Bool) -> NoticeWords {
 
 ///|
 /// What a notice's pill ends in (system_notice's): · 安装 where the station lacks the chat's runtime, else its 取消, 重试,
-/// 继续 or 重新分配账号 while offered (notice_after), else what to do of the profile it is about (· 重新登录, · 设置代理:
+/// 继续, 重试 with 换账号 or 重新分配账号 while offered (notice_after), else what to do of the profile it is about (· 重新登录, · 设置代理:
 /// its page), else · 上报 where the failure is reportable, else nothing.
 
 #derive(Eq)
 enum NoticeEnd {
   Install
   Software
-  Act
+  Act(NoticeAction, Double, Double, sf::NoticeEndLayout)
   ProfileAction
   Report
   NoEnd
@@ -106,10 +106,10 @@ enum NoticeEnd {
 ///|
 /// A notice's pill (system_notice's `pill`) in `v`: round on the neutral ground (a failure's, the danger's), rounded less
 /// open; pressed, open or closed; its words, what it ends in, and open, what failed said of it.
-fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View) -> Unit {
+fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View, width : () -> Double) -> Unit {
   let failed = fn() { m().notice_failed }
   let ink = fn() -> ui::Color { if failed() { .Danger } else { .Fg } }
-  let end = fn() {
+  let offer : signals::Computed[NoticeEnd] = signals::computed(fn(_) {
     let now = m()
     match now.install {
       Some(i) if i.action != "" => Install
@@ -117,8 +117,14 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       match now.notice_software {
         Some(sw) if sw.action != "" => Software
         _ =>
-        if notice_after(now) is Some(_) {
-          Act
+        if notice_after(now) is Some(action) {
+          let layout = if action.switch_account {
+            let short = if now.notice_short != "" { now.notice_short } else { now.notice_words }
+            sf::notice_end_layout(v, width(), short, now.notice_count, action.label, sf::t("common.switchAccount"))
+          } else {
+            sf::NoticeEndLayout::Inline
+          }
+          Act(action, now.thread, now.notice_last_seq, layout)
         } else if now.profile != "" && now.notice_profile_action != "" {
           ProfileAction
         } else if now.reportable {
@@ -127,6 +133,13 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           NoEnd
         }
       }
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/message_notice_node.pion@stillfail")
+  let end = fn() { offer.get() }
+  let below = fn() {
+    match end() {
+      Act(_, _, _, layout) => layout != .Inline
+      _ => false
     }
   }
   sf::notice_pill_node(v, fn() { notice_label(m()) }, open, failed, fn() { m().notice_count }, // (opened or closed by the person's press: its pill goes from the shape it had to the one it comes to, across and
@@ -140,7 +153,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         across.resizes(loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
         opened.put(ts, !opened.get(ts).unwrap_or(false))
       })
-    }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, src, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, end=fn(line, strut) {
+    }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, src, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, end_below=below, end=fn(line, strut) {
       line.pick(end, fn(e, which) {
         match which {
           Install => {
@@ -153,27 +166,32 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
             notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (here.view)().offline, here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (here.view)().offline, here.station, signals::untracked(sw)) })
           }
-          Act => {
-            // (as it was last offered while it goes)
-            let last = signals::ref_new(("", "", ""))
-            let after = fn() {
-              match notice_after(m()) {
-                Some(a) => {
-                  last.v = a
-                  a
+          Act(action, thread, seq, layout) => {
+            let session = action.session
+            let key = "notice/" + here.station + "/" + session
+            let calls = if action.switch_account { ["session.retry", "session.reassign"] } else { [action.call] }
+            let busy = fn() {
+              src.read_only || (here.view)().offline || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)])
+            }
+            let button = fn(label : String, call : String, dot : Bool) {
+              sf::notice_end_action_node(e, fn() { label }, failed, busy, strut=strut, dot=dot, wrap=layout == .Stacked, feedback=action.switch_account, fn() {
+                // A press begun before a fold or a change of offer cannot act on the next turn.
+                if signals::untracked(end) == which && !busy() {
+                  sfbase::act(src, label, key, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
                 }
-                Option::None => last.v
+              }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+            }
+            if action.switch_account {
+              if layout == .Stacked {
+                e.lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+              } else {
+                e.row(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
               }
             }
-            let on = fn() { [("station", here.station), ("key", after().0)] }
-            notice_action_node(e, fn() { after().1 }, ink, fn() { src.read_only || (here.view)().offline || sfbase::core_doing(src, [after().2], on()) }, strut=strut, fn() {
-              let now = signals::untracked(m)
-              let (session, label, call) = signals::untracked(after)
-              if !src.read_only && !(here.view)().offline {
-                sfbase::act(src, label, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("thread", codec::Json::Number(now.thread, Option::None)), (// (of a notice folding several, the last: what its turn is bound to)
-                  "seq", codec::Json::Number(now.notice_last_seq, Option::None))])))
-              }
-            })
+            button(action.label, action.call, layout == .Inline)
+            if action.switch_account {
+              button(sf::t("common.switchAccount"), "session.reassign", layout != .Stacked)
+            }
           }
           ProfileAction =>
           notice_action_node(e, fn() { m().notice_profile_action }, ink, fn() { false }, strut=strut, fn() {

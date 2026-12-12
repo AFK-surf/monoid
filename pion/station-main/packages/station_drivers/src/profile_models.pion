@@ -143,3 +143,13 @@ pub fn profile_serves_model(p : Profile, model : Option[String]) -> Bool {
   }
   false
 }
+
+// A chat with no explicit model will run the chosen profile's default. Serving the
+// former default in a catalog alone would still change the model it starts with.
+pub fn keeps_default_model(p : Profile, previous : Option[String]) -> Bool {
+  match (p.model, previous) {
+    (Some(a), Some(b)) => station_sessions::same_model(a, b) && profile_serves_model(p, Some(a))
+    (None, None) => profile_serves_model(p, None)
+    _ => false
+  }
+}

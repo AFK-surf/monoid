@@ -195,7 +195,7 @@ test "claude login: a start waiting for its login is held as an opening run ever
   debug_assert(owner.failover.login_starts.contains("s-open"), "kept to go on with")
   let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc\",\"enabled\":true,\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}]}") { Ok(j) => j; Err(e) => panic(e) }
   match cap_account_state(None, db, owner, cfg, "cc", "s-other") {
-    Some((_, _, cap, act, _, _)) => debug_assert(cap == Some(1) && act == 1, "another session on the account finds it full: " + act.to_string())
+    Some((_, _, cap, act, _, _, _)) => debug_assert(cap == Some(1) && act == 1, "another session on the account finds it full: " + act.to_string())
     None => panic("the account's state")
   }
 }

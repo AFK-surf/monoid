@@ -1155,7 +1155,7 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
 
 import * as brand from "../brand.ts";
 import { isExternalFailure, noticeOf, softwareNoticeTarget } from "../notice.ts";
-import { codeWords, errorSaid, noticeClassOf, noticeShown } from "../notice-code.ts";
+import { codeWords, errorSaid, noticeClassOf, noticeShown, validCode } from "../notice-code.ts";
 import { runChangeOf } from "../run-change.ts";
 import { isOwnSurface, isStationAuthor, withoutMentions } from "../titles.ts";
 export { noticeOf, softwareNoticeTarget };
@@ -6974,16 +6974,16 @@ export class Views implements Owner {
       const key = str(get(session, "key"));
       const detail = str(get(turn, "detail")) ?? "";
       const outcome = get(turn, "outcome");
-      if (key === undefined || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
-      // Waiting to retry at capacity, or with its model not reached: 取消; else one that failed for the provider or the connection, or is queued at its
-      // account concurrency cap (`other: session_cap`, where `retryFailed` jumps the queue), or one the station stopped
-      // asking for a state (回复即可继续), or one cut off by a non-update station restart, and is still where the session
-      // stands: 重试, as a reply would (station actor.ts `retryable`).
+      if (!key || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
+      // A pending retry at capacity or on a lost connection offers cancellation. A provider or connection failure,
+      // a pause at the account cap, a missing final state or a restart interruption can offer another attempt.
+      // With an account choice only an explicit retry jumps the queue. Older notices also allow a reply to do so.
       const status = present.sessionStatus(session);
       const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
+      const capped = outcome === "failed" && status === "queued" && detail === "other: session_cap";
       const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
-        : outcome === "failed" && status === "queued" && detail === "other: session_cap" ? "againSession"
+        : capped ? "againSession"
         : canContinue && outcome === "failed" && status === "failed" && CONTINUE.some((reason) => detail.startsWith(`${reason}:`)) ? "continueSession"
         // Its allowance asked again showed a limit its words did not name: 重新分配账号 (actor.ts `LIMIT_SHOWN`).
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
@@ -6995,6 +6995,16 @@ export class Views implements Owner {
       const notice = messages[at];
       if (notice && isObject(notice.notice)) {
         const next: J = { ...notice, ...(mark !== null ? { notice: { ...notice.notice, [mark]: key } } : {}) };
+        // Only the station's offer on this very turn authorizes switching. Read the merged entry by identity:
+        // shownMessage drops its code, and blockedUnder can remove earlier rows.
+        if (capped && notice.ts && typeof notice.ts === "string") {
+          const raw = said.find((m) => m.seq === notice.seq && m.ts === notice.ts);
+          const code = raw?.noticeCode;
+          if (raw && (raw.thread === null || raw.thread === id) && validCode(code) && !code.failed && code.restAt === undefined &&
+              (code.key === "station.notice.accountCapChoice" || code.key === "station.notice.accountCapProtectionChoice")) {
+            next.notice.reassignSession = key;
+          }
+        }
         if (nonReportable && next.reportable !== undefined) delete next.reportable;
         messages[at] = next;
       }

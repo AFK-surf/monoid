@@ -740,9 +740,13 @@ pub fn ActorsGen::ensure_agent_k(
             effect::Exit::Succeeded(_) => {
               match a.agent {
                 Some(g) => {
+                  let was_queued = a.cap_wait_notified
                   a.force_session_cap = false
                   a.paused_cap = false
                   a.cap_wait_notified = false
+                  if was_queued {
+                    self.say_now(a)
+                  }
                   result = Some(g)
                   sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
                   return
@@ -1522,6 +1526,45 @@ pub fn ActorsGen::continue_after_codex_update_k(
   })
 }
 
+/// The original input is still pending. Validate its exact notice and claim a normal slot before
+/// retiring even a warm process. A rejected claim changes nothing about this actor's place in line.
+fn ActorsGen::reassign_cap_k(
+  self : ActorsGen,
+  a : Actor,
+  thread : base_codec::Json,
+  seq : base_codec::Json,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.interrupted(a) || a.compacting {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  let args = [sessions_core::jstr(a.key), thread, seq, sessions_core::jint(self.cap_wait_ahead(a))]
+  self.deps_k(a, "reassignCap", args, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    match ex {
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Succeeded(base_codec::Json::Bool(true)) => {
+        self.remove_cap_wait(a.key)
+        a.paused_cap = false
+        a.cap_wait_notified = false
+        a.force_session_cap = false
+        // A stop during disposal must drop this queued input. The old cap refusal is no longer a failed start.
+        a.failed_handed = ""
+        let agent = a.agent
+        self.set_agent(a, None)
+        self.end_process_k(a, agent, fn(ended : effect::Exit[Unit]) -> Unit {
+          match ended {
+            effect::Exit::Succeeded(_) => self.resume_cap_k(a, k)
+            _ => k(ended)
+          }
+        })
+      }
+      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+    }
+  })
+}
+
 /// Move off a profile whose allowance showed spent when asked (`actor_run.mbt:548-598`).
 pub fn ActorsGen::reassign_k(
   self : ActorsGen,
@@ -1536,12 +1579,15 @@ pub fn ActorsGen::reassign_k(
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
       effect::Exit::Succeeded(false) => {
+        if a.cap_wait_notified && a.cap_choice {
+          self.reassign_cap_k(a, thread, seq, k)
+          return
+        }
         self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
           match ex_hp {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
-            effect::Exit::Succeeded(false) => {
+            effect::Exit::Succeeded(pending) => {
               self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
                 match ex_lt {
                   effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -1551,6 +1597,16 @@ pub fn ActorsGen::reassign_k(
                     !opt_str_is(sessions_core::str_of(sessions_core::jget(last, "outcome")), "failed") ||
                     !about_is(last, thread, seq) {
                       k(effect::Exit::Succeeded(()))
+                      return
+                    }
+                    // After restart a press may precede the kick restoring the in-memory choice.
+                    // Only a cap wait keeps its original input. The hub verifies the exact notice.
+                    if pending {
+                      if is_cap_paused_turn(last) {
+                        self.reassign_cap_k(a, thread, seq, k)
+                      } else {
+                        k(effect::Exit::Succeeded(()))
+                      }
                       return
                     }
                     self.rpc_k(

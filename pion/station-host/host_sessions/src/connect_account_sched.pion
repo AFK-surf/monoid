@@ -63,7 +63,7 @@ fn connect_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : O
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
   let pick = fn(uncapped : Bool, unopened : Bool) -> Result[station_drivers::Profile, String] {
-    select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, uncapped=uncapped, unopened=unopened)
+    select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, new_chat=new_chat && !kept.pinned, uncapped=uncapped, unopened=unopened)
   }
   let station_full = if new_chat { station_sessions_full(cfg, owner.active.length()) } else { None }
   let why = match station_full {

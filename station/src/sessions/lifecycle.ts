@@ -324,10 +324,10 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   // (one that names no preset of its workspace makes no chat, nor its directory)
   if (!options.presetCopy && preset !== null && bound === null) throw new NoPreset(preset);
   const pickAccount = (candidates: Profile[]) => {
-    if (options.speed !== "ultrafast") return hub.accounts.pick(candidates, model, true);
+    if (options.speed !== "ultrafast") return hub.accounts.pick(candidates, model, true, { newChat: runtime });
     const eligible = candidates.filter((p) => hub.accounts.supportsUltrafast(p, model));
     checkSpeed(runtime, options.speed, eligible.length > 0, lang);
-    return hub.accounts.pick(eligible, model, true);
+    return hub.accounts.pick(eligible, model, true, { newChat: runtime });
   };
   let profile;
   let candidatePool: Profile[] = profiles;

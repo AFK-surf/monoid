@@ -2622,6 +2622,8 @@ export class Sharing {
   needsRemoteSlot(profile: Json): boolean {
     if (profile?.share?.borrowed === true && allowlistProfile(profile)) return true;
     if (!this.borrowedSubscription(profile)) return false;
+    // Only an explicit unsupported reply permits local accounting. A new host epoch clears it.
+    if (this.slotUnsupportedHosts.has(profile.share.host)) return false;
     const shareId = typeof profile?.share?.id === "string" ? profile.share.id : null;
     if (shareId === null) return false;
     const cap = profile.maxConcurrentSessions;

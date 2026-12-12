@@ -942,26 +942,9 @@ fn preturn_prepare_turn(
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let home = failover_home_ws(w_opt, owner.data)
   let (rt, prof_next) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
-  let mut prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
+  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
   match w_opt {
     Some(w) => {
-      // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
-      let admitted = cap_admitted(db, key) == prof_id
-      if !pinned && !admitted && owner.borrow.is_slot_capped(w, key, prof_id) {
-        let listed = parse_session_profiles(row)
-        match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
-          Ok(next_p) if next_p.id != prof_id => {
-            // (its slot let go and the turn started on the other account only once the row says it: else not started now)
-            match switch_session_profile(db, key, row, next_p.id, from=Some(prof_id)) {
-              Ok(1) => row_switched(db, key, row, rt, next_p.id)
-              _ => return false
-            }
-            owner.borrow.release_slot(key)
-            prof_id = next_p.id
-          }
-          _ => ()
-        }
-      }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id) { return false }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return false }

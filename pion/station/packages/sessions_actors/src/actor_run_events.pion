@@ -68,7 +68,7 @@ pub fn ActorsGen::say(self : ActorsGen, a : Actor, status : base_codec::Json) ->
   // (FB-149: waiting on its account's concurrency cap, its people told so, it says nothing of working until it has its
   // process: every turn ending elsewhere wakes it, and a try meeting the cap again would only take back what it said,
   // a Feishu card posted and recalled each time. `say_now` says it once the process stands.)
-  if a.cap_wait_notified && !is_some(a.agent) && sessions_core::str_of(Some(status)) != Some("") {
+  if a.cap_wait_notified && sessions_core::str_of(Some(status)) != Some("") {
     return
   }
   let items : Array[base_codec::Json] = []

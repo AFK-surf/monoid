@@ -1639,7 +1639,7 @@ export class CmftConnectRuntime {
     const enabled = config.profiles.filter(
       (p) => p.enabled !== false && allowedIn(p, targetWs, home),
     );
-    const pickFrom = (pool: typeof enabled, model: string | null) => {
+    const pickFrom = (pool: typeof enabled, model: string | null, runtime: NonNullable<ReturnType<typeof runtimeNamed>>) => {
       const boundFits =
         boundProfileIds !== null && boundProfileIds.length > 0
           ? pool.filter((p) => boundProfileIds.includes(p.id))
@@ -1647,7 +1647,7 @@ export class CmftConnectRuntime {
       const picked =
         boundFits.length === 1
           ? boundFits[0]!
-          : this.deps.hub.accounts.pick(boundFits.length > 0 ? boundFits : pool, model, false);
+          : this.deps.hub.accounts.pick(boundFits.length > 0 ? boundFits : pool, model, false, { newChat: runtime });
       // The session keeps the whole pool it is bound to, not the part running now, so one back later is rotated onto;
       // it is pinned only to a pool of one it is on (Pion keeps `sessions.profiles` the same).
       const bound = boundProfileIds !== null && boundProfileIds.length > 0 ? [...boundProfileIds] : null;
@@ -1667,12 +1667,12 @@ export class CmftConnectRuntime {
     if (wantedRt !== null) {
       const fitsModel = enabled.filter((p) => p.runtimes.includes(wantedRt) && serves(p, wantModel));
       if (fitsModel.length > 0) {
-        const chosen = pickFrom(fitsModel, wantModel);
+        const chosen = pickFrom(fitsModel, wantModel, wantedRt);
         return { runtime: wantedRt, model: wantModel, ...chosen };
       }
       const fitsRt = enabled.filter((p) => p.runtimes.includes(wantedRt));
       if (fitsRt.length > 0) {
-        const chosen = pickFrom(fitsRt, null);
+        const chosen = pickFrom(fitsRt, null, wantedRt);
         return { runtime: wantedRt, model: null, ...chosen };
       }
     }
@@ -1680,7 +1680,7 @@ export class CmftConnectRuntime {
       const rt = p.runtimes[0];
       if (rt !== undefined && rt !== "acp") {
         const fits = enabled.filter((cand) => cand.runtimes.includes(rt));
-        const chosen = pickFrom(fits, null);
+        const chosen = pickFrom(fits, null, rt);
         return { runtime: rt, model: null, ...chosen };
       }
     }

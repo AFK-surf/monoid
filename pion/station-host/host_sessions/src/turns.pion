@@ -411,9 +411,29 @@ fn session_has_prior_turns(db : sql_db::Db, key : String, current_turn : String)
   }
 }
 
+// A first message can leave an empty warm session on another account. Require
+// the current turn and a single known source before omitting the read-back note.
+fn warm_first_message(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String) -> Bool {
+  let id = text_column(row, "runtime_session_id")
+  if turn == "" || id == "" || owner.read_back.contains(key) || text_column(row, "cwd") != "" || session_has_prior_turns(db, key, turn) { return false }
+  match db.first(
+    "SELECT 1 FROM turns t JOIN runtime_sessions r ON r.session_key=t.session_key AND r.id=?3 " +
+    "WHERE t.session_key=?1 AND t.id=?2 AND t.ended_at IS NULL AND t.profile=?4 " +
+    "AND r.runtime=?5 AND r.profile<>'' AND r.profile<>t.profile " +
+    "AND NOT EXISTS (SELECT 1 FROM runtime_sessions prior WHERE prior.session_key=r.session_key AND prior.id<>r.id)",
+    [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_str(id), sql_db::row_val(row, "profile"), sql_db::row_val(row, "runtime")],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
 fn build_turn_prompt(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, given : String, compact : Bool, turn~ : String = "") -> (Option[String], String, Map[String,base_codec::Json], String) {
   let (afresh_note, resume_id, plan_row) = turn_afresh_plan(db, owner, row, key, compact)
-  let base_prompt = match afresh_note { Some(note) => noted_prompt(given,note); None => given }
+  let base_prompt = match afresh_note {
+    Some(note) if !warm_first_message(db, owner, row, key, turn) => noted_prompt(given, note)
+    _ => given
+  }
   let after_long = if !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key) && !base_prompt.contains("This chat is long") {
     match told_long_chat(db, key) {
       Some(long_note) => noted_prompt(base_prompt, long_note)
@@ -828,13 +848,14 @@ fn retry_failed_preflight(db : sql_db::Db, owner : TurnOwner, key : String, raw_
   if owner.rooms.held(key) || owner.active.get(key).is_some() || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) {
     return Err((409, "session is busy"))
   }
-  let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {
+  let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts,profile FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {
     Ok(Some(r)) => r
     _ => return Err((409, "no failed turn to retry"))
   }
   let about_thread = match sql_db::row_val(last, "about_thread") { Num(d, _) => d.to_int64(); _ => -1L }
   let about_n = match sql_db::row_val(last, "about_n") { Num(d, _) => d.to_int64(); _ => -1L }
-  if about_thread != thread || about_n != seq {
+  let wrong_profile = text_column(last, "detail") == "other: session_cap" && text_column(last, "profile") != "" && text_column(last, "profile") != text_column(srow, "profile")
+  if about_thread != thread || about_n != seq || wrong_profile {
     return Err((409, "notice is not the latest failed turn"))
   }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((500, err)); Ok(p) => p }
@@ -867,7 +888,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let _ = owner.nudging.remove(key)
   cancel_waiting(owner, key)
   if cap_paused && has_pending {
-    owner.failover.cap_queue.force_jump(key)
+    owner.borrow.release_slot(key)
+    owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
     let _ = owner.failed_input.remove(key)
     match deliver_pending(w, s, e, db, owner) {
       Ok(_) => return Ok(())

@@ -3657,6 +3657,61 @@ test("only the notice of a failed turn still where its agent stands offers 重�
   assert.equal(u.value.messages[2].notice.againSession, undefined);
 });
 
+test("only the current queued turn's coded account choice offers both retry and switching", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/st", 7));
+  const chat = thread(7, ["k"], t.host.nowMs());
+  t.set(workspace(), oneStation());
+  t.set(threads("ws/st"), [chat]);
+  const args = { profile: "Work", active: 8, cap: 8 };
+  const offer = { key: "station.notice.accountCapChoice", args };
+  const message = (n: number, noticeCode: J) => ({
+    ...entry(n, words(offer.key, args)), authorKind: "station", author: "station", noticeCode,
+  });
+  const entries = [
+    message(1, offer), message(2, offer),
+    message(3, { ...offer, key: "station.notice.accountCapProtectionChoice" }),
+    message(4, { ...offer, key: "station.notice.accountCapPaused" }),
+    message(5, { ...offer, key: "station.notice.accountCapProtectionPaused" }),
+    message(6, { ...offer, args: { profile: "Work", active: 8 } }),
+    message(7, undefined), { ...entry(8, "queued"), noticeCode: offer },
+    message(9, offer), { ...entry(10, "changed"), kind: "edit", target: 9 },
+    message(11, { key: "station.notice.accountCapChoiceUnavailable" }),
+  ];
+  t.set(pageOf("ws/st", 7), { first: 1, last: 11, entries, end: false, thread: chat });
+  const show = async (seq: number, patch: J = {}, state: J = {}) => {
+    const lastTurn = { kind: "input", outcome: "failed", declared: null, detail: "other: session_cap",
+      about: { thread: 7, seq, ts: `${seq}.0` }, startedAt: 10, endedAt: 11, ...patch };
+    t.set(sessionOf("ws/st", "k"), { session: fullSession("k", { lastTurn, ...state }), threads: [chat], turns: [] });
+    await t.read(u, 1);
+    const ms: J[] = u.value.messages;
+    for (const m of ms) {
+      assert.equal(m.noticeCode, undefined);
+      if (m.seq !== seq) assert.equal(m.notice?.reassignSession, undefined);
+    }
+    const m = ms.find((m) => m.seq === seq);
+    assert.equal(m.reportable, undefined);
+    return [m.notice?.againSession, m.notice?.reassignSession];
+  };
+  t.set(link("ws/st"), { state: "offline" });
+  assert.deepEqual(await show(2), ["k", "k"]);
+  assert.equal(u.value.offline, true);
+  assert.equal(u.value.messages[1].notice.short, "⏳ 排队中 · 并发已满（8/8）");
+  assert.match(u.value.messages[1].notice.lines[0], /补充消息会一起排队/);
+  t.set(link("ws/st"), { state: "online" });
+  assert.deepEqual(await show(2, {}, { pending: 2 }), ["k", "k"]);
+  assert.equal(u.value.offline, false);
+  assert.deepEqual(await show(3), ["k", "k"]);
+  for (const n of [4, 5, 6, 7, 9, 11]) assert.deepEqual(await show(n), ["k", undefined]);
+  assert.deepEqual(await show(8), [undefined, undefined]);
+  for (const about of [{ thread: 8, seq: 2, ts: "2.0" }, { thread: 7, seq: 1, ts: "2.0" }, { thread: 7, seq: 2, ts: "1.0" }]) {
+    assert.deepEqual(await show(2, { about }), [undefined, undefined]);
+  }
+  assert.deepEqual(await show(2, { detail: "other: different" }), ["k", undefined]);
+  assert.deepEqual(await show(2, {}, { process: "running" }), [undefined, undefined]);
+});
+
 test("chats view aggregates online stations' restart-interrupted summaries and omits the field when empty", async () => {
   const t = setup();
   const u = ui();
