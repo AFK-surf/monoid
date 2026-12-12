@@ -1939,6 +1939,30 @@ test("P2-7: sync_tag table and usage invalidation triggers are byte-identical be
   }
 });
 
+test("entry originals: open skips unrelated trigger bodies and repairs a changed preview trigger", async (t) => {
+  const db = nodeSql(":memory:");
+  t.after(() => db.close());
+  migrate(db);
+  ensureLogBytes(db);
+  const expected = roomOf(db);
+  db.exec(`
+    CREATE TRIGGER unrelated AFTER INSERT ON entry BEGIN SELECT 1; END;
+    DROP TRIGGER entry_preview_put;
+    CREATE TRIGGER entry_preview_put AFTER INSERT ON entry BEGIN SELECT 1; END;
+  `);
+  const seen = [];
+  await pion.open({
+    ...db,
+    all(sql, params) {
+      const rows = db.all(sql, params);
+      for (const row of rows) if (row[0] === "trigger" && row[1] === "unrelated") seen.push(row);
+      return rows;
+    },
+  });
+  assert.deepEqual(seen, [["trigger", "unrelated", null]]);
+  assert.deepEqual(roomOf(db), expected, "restored the triggers made by schema.ts");
+});
+
 test("entry originals: upgrade either way preserves counts, replacements and cuts retire only their own rows", async () => {
   for (const tsFirst of [true, false]) {
     const db = nodeSql(path.join(dir, "originals-" + tsFirst + ".db"));

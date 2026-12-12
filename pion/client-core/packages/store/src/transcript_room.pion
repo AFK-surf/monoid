@@ -133,6 +133,12 @@ fn log_tables_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS log_bytes_done (tbl TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (tbl, station)) WITHOUT ROWID;"
 }
 
+// Cursor cleanup needs trigger names. Only definitions we compare need to cross the SQL bridge.
+fn sql_log_trigger_inventory() -> String {
+  "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*' OR name GLOB 'entry_preview_*') THEN sql END " +
+  "FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('entry', 'entry_preview', 'transcript', 'md_kept')) OR (type = 'table' AND name = 'md_kept')"
+}
+
 /// Install the log tables and triggers where missing. Adding the originals alone keeps existing counts.
 pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> sql::SqlResult[Unit] {
   let triggers = log_triggers()
@@ -143,7 +149,7 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
   // (the logs' triggers and the trees', and whether the trees are kept at all, in one read: an open's statements are few)
   let had : Map[String, String] = Map::new()
   let mut md = false
-  for r in room_rows(db, "SELECT type, name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('entry', 'entry_preview', 'transcript', 'md_kept')) OR (type = 'table' AND name = 'md_kept')", []) {
+  for r in room_rows(db, sql_log_trigger_inventory(), []) {
     if sql::col_text(r, 0) == "table" {
       md = true
     } else {

@@ -364,7 +364,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       rows.push(base_codec::json_arr([base_codec::json_str("log_bytes_done")]))
       rows.push(base_codec::json_arr([base_codec::json_str("entry_preview")]))
     }
-  } else if stmt == "SELECT type, name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('entry', 'entry_preview', 'transcript', 'md_kept')) OR (type = 'table' AND name = 'md_kept')" {
+  } else if stmt == sql_log_trigger_inventory() {
     // (the logs' triggers; no `md_kept` table here)
     for name in self.room_triggers.keys() {
       rows.push(base_codec::json_arr([base_codec::json_str("trigger"), base_codec::json_str(name), base_codec::json_str(self.room_triggers.get(name).unwrap_or(""))]))
