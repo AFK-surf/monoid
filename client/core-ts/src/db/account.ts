@@ -55,12 +55,12 @@ import {
 } from "./collection.ts";
 import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
-import { KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
+import { type KeptHost, KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
 import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { CHAT_COUNTS_REMAKE } from "./chat-counts.ts";
-import { type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
@@ -106,6 +106,8 @@ export class AccountDb {
   /// Whether `chat_find` and `chat_find_gram` were verified/created at open (false when read-only or disk-full rollback).
   readonly chatFindVerified: boolean = false;
   readonly #runner: Runner;
+  /// The connection stores and kept values use: while a fresh account is created, its one transaction (`CreatingAccount`).
+  #using: Sql;
   #inTx = false;
   /// The stations whose events wrote in this transaction. A write outside an event has no known station.
   #fromStation: string | null = null;
@@ -195,11 +197,15 @@ export class AccountDb {
     this.sub = sub;
     this.name = name;
     this.sql = sql;
+    this.#using = sql;
     this.#runner = runner;
     this.#derive = derive;
     this.found = versionOf(sql);
-    this.kept = new KeptValues({
-      sql,
+    const using = () => this.#using;
+    const keptHost = {
+      get sql() {
+        return using();
+      },
       write: (fn) => this.#write(fn),
       run: (q, params) => void this.#run(q, params),
       cache: this.#cache,
@@ -208,53 +214,83 @@ export class AccountDb {
         return v === null ? undefined : v;
       },
       record: (d, owner) => (d.source.table === "chat" ? this.chat(owner[0], owner[1]) : d.source.table === "station" ? this.stationDoc(owner[0], d.source.kind ?? "overview") : this.overviewProfiled(owner[0])),
-    });
-    this.readOnly = !timed("migrate", () => migrate(sql));
+    } satisfies KeptHost;
+    this.kept = new KeptValues(keptHost);
 
-    const env: DbEnv = {
-      sql,
-      readOnly: this.readOnly,
-      kept: this.kept,
-      cache: this.#cache,
-      derive,
-      unbuilt: this.#unbuilt,
-      full: () => this.#full,
-      failed: () => this.#failed !== null,
-      write: (fn) => this.#write(fn),
-      run: (q, params) => this.#run(q, params),
-      tell: (topic) => this.#tell(topic),
-      tellChat: (station, id, before, after) => this.#tellChat(station, id, before, after),
-      tellChatRead: (station, archived, id, before, after, ordBefore, ordAfter) => this.#tellChatRead(station, archived, id, before, after, ordBefore, ordAfter),
-      tellLogChange: (key, entry) => void this.#changes.logs.set(key, entry),
-      tellFreed: (station, session) => void this.#changes.freed.push([station, session]),
-      tellCame: (station, session) => void this.#changes.came.push([station, session]),
-      listed: (station, list) => this.listed(station, list),
-      markListed: (station, list, confirmed, changed) => this.#markListed(station, list, confirmed, changed),
-      bumpRev: (station, list) => this.#bumpRev(station, list),
-      loadedList: (station, kind) => this.#loadedList(station, kind),
-      byKey: (found, all, byKey, keyOf, make) => this.#byKey(found, all, byKey, keyOf, make),
-      cached: (key, json, make, read) => this.#cached(key, json, make, read),
-    };
+    const fresh = this.found === 0 && sql.all("SELECT 1 FROM sqlite_master LIMIT 1").length === 0;
+    if (fresh) sql.exec("BEGIN IMMEDIATE");
+    try {
+      const opening = fresh ? new CreatingAccount(sql) : sql;
+      this.readOnly = !timed("migrate", () => migrate(opening));
 
-    this.#docs = new DocsStore(env);
-    this.#slack = new SlackSaidStore(env);
-    this.#logs = new LogsStore(env, this.#slack);
-    this.#keptCache = new KeptCacheStore(env, this.#logs);
-    this.#jobs = new JobsStore(env);
-    this.#chats = new ChatsStore(env, (station, key) => this.#sessions.summary(station, key));
-    this.#sessions = new SessionsThreadsStore(env, {
-      summaryCame: (station, key, summary) => this.#chats.summaryCame(station, key, summary),
-      readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
-      tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
-      forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
-    });
+      const env = {
+        get sql() {
+          return using();
+        },
+        readOnly: this.readOnly,
+        kept: this.kept,
+        cache: this.#cache,
+        derive,
+        unbuilt: this.#unbuilt,
+        full: () => this.#full,
+        failed: () => this.#failed !== null,
+        write: (fn) => this.#write(fn),
+        run: (q, params) => this.#run(q, params),
+        tell: (topic) => this.#tell(topic),
+        tellChat: (station, id, before, after) => this.#tellChat(station, id, before, after),
+        tellChatRead: (station, archived, id, before, after, ordBefore, ordAfter) => this.#tellChatRead(station, archived, id, before, after, ordBefore, ordAfter),
+        tellLogChange: (key, entry) => void this.#changes.logs.set(key, entry),
+        tellFreed: (station, session) => void this.#changes.freed.push([station, session]),
+        tellCame: (station, session) => void this.#changes.came.push([station, session]),
+        listed: (station, list) => this.listed(station, list),
+        markListed: (station, list, confirmed, changed) => this.#markListed(station, list, confirmed, changed),
+        bumpRev: (station, list) => this.#bumpRev(station, list),
+        loadedList: (station, kind) => this.#loadedList(station, kind),
+        byKey: (found, all, byKey, keyOf, make) => this.#byKey(found, all, byKey, keyOf, make),
+        cached: (key, json, make, read) => this.#cached(key, json, make, read),
+      } satisfies DbEnv;
 
+      this.#docs = new DocsStore(env);
+      this.#slack = new SlackSaidStore(env);
+      this.#logs = new LogsStore(env, this.#slack);
+      this.#keptCache = new KeptCacheStore(env, this.#logs);
+      this.#jobs = new JobsStore(env);
+      this.#chats = new ChatsStore(env, (station, key) => this.#sessions.summary(station, key));
+      this.#sessions = new SessionsThreadsStore(env, {
+        summaryCame: (station, key, summary) => this.#chats.summaryCame(station, key, summary),
+        readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
+        tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
+        forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
+      });
+
+      this.#using = opening;
+      this.chatFindVerified = this.#open(opening, derive, timed);
+      if (fresh) opening.exec("COMMIT");
+      this.#using = sql;
+    } catch (error) {
+      this.#using = sql;
+      if (fresh) {
+        try {
+          sql.exec("ROLLBACK");
+        } catch {
+          // SQLite already rolled back.
+        }
+      }
+      throw error;
+    }
+    this.#bursts = Effect.runSync(Queue.unbounded<void>());
+    // The one write fiber: a burst is committed once what started it has run.
+    this.#writer = runner.fork(Effect.forever(Effect.andThen(Queue.take(this.#bursts), Effect.andThen(Effect.yieldNow, Effect.sync(() => this.#commit())))));
+  }
+
+  #open(sql: Sql, derive: Derive, timed: <T>(step: string, f: () => T) => T): boolean {
+    let verified = false;
     const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
     this.#legacyEntryThings = snapshot.indexes.has("entry_things");
     let keptMakings: Map<string, unknown> | undefined;
     if (!this.readOnly) {
       try {
-        this.sql.exec("PRAGMA journal_size_limit = 8388608");
+        sql.exec("PRAGMA journal_size_limit = 8388608");
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
@@ -272,7 +308,7 @@ export class AccountDb {
         SLACK_IDENTITY_FILL_KEY,
         ...keptKeys,
       ];
-      const metaRows = this.sql.all(`SELECT key, value FROM meta WHERE key IN ('account', ${metaKeys.map(() => "?").join(", ")})`, metaKeys);
+      const metaRows = sql.all(`SELECT key, value FROM meta WHERE key IN ('account', ${metaKeys.map(() => "?").join(", ")})`, metaKeys);
       keptMakings = new Map(metaRows.filter((r) => keptKeys.includes(String(r[0]))).map((r) => [String(r[0]), r[1]]));
       let hadAccount = false;
       let botBackfillDone = false;
@@ -292,7 +328,7 @@ export class AccountDb {
         else if (r[0] === SLACK_WHO_FILL_KEY) slackWhoPending = true;
         else if (r[0] === SLACK_IDENTITY_FILL_KEY) slackIdentityPending = true;
       }
-      if (!hadAccount) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
+      if (!hadAccount) sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [this.sub]);
       timed("ensureLetters", () => ensureLetters(sql, snapshot));
       try {
         this.#pendingLogNumbers = timed("ensureLogNumbersOnOpen", () => ensureLogNumbersOnOpen(sql, snapshot));
@@ -329,7 +365,7 @@ export class AccountDb {
       try {
         // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
         timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
-        this.chatFindVerified = true;
+        verified = true;
       } catch {
         // No room to make it: fall back cleanly without touching `chat_find` / `chat_find_gram`.
       }
@@ -386,9 +422,7 @@ export class AccountDb {
       this.#sessions.openDetail(true, snapshot);
       if (threadUnreadMade(this.sql, snapshot) && snapshot.indexes.has("chat_recent")) this.#sessions.firstFound();
     }
-    this.#bursts = Effect.runSync(Queue.unbounded<void>());
-    // The one write fiber: a burst is committed once what started it has run.
-    this.#writer = runner.fork(Effect.forever(Effect.andThen(Queue.take(this.#bursts), Effect.andThen(Effect.yieldNow, Effect.sync(() => this.#commit())))));
+    return verified;
   }
 
   // ── writing ──

@@ -5,7 +5,7 @@
 // archives or deletes its record, and each core makes the rows marked under its own key (`ts/1/<lang>/` or
 // `pion/1/<lang>/`) in bounded steps. Alternating opens between the two cores never drop or recreate the table.
 import type { Sql, SqlValue } from "../host.ts";
-import type { SchemaSnapshot } from "./schema.ts";
+import { schemaStep, type SchemaSnapshot } from "./schema.ts";
 
 export const CHAT_FIND_TABLE =
   "CREATE TABLE chat_find (station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, last_active INTEGER NOT NULL, gram_made INTEGER NOT NULL DEFAULT 0, thread INTEGER, flags INTEGER NOT NULL DEFAULT 0, session TEXT, agents TEXT, shared TEXT, title TEXT, rest TEXT, PRIMARY KEY (station, id))";
@@ -61,8 +61,7 @@ export function ensureChatFind(sql: Sql, snapshot?: SchemaSnapshot): void {
   ) {
     return;
   }
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  schemaStep(sql, () => {
     for (const [name] of CHAT_FIND_TRIGGERS) sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
     sql.exec("DROP TABLE IF EXISTS chat_find_gram");
     sql.exec("DROP TABLE IF EXISTS chat_find");
@@ -73,15 +72,7 @@ export function ensureChatFind(sql: Sql, snapshot?: SchemaSnapshot): void {
     // (the records there to be marked from the start; none there, none to mark)
     sql.run("INSERT OR REPLACE INTO meta (key, value) SELECT ?, CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0) THEN '' ELSE 'done' END", [CHAT_FIND_FILL]);
     sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('kept chat_find', ?)", [CHAT_FIND_MAKING]);
-    sql.exec("COMMIT");
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
 }
 
 /// Where marking the records already there stands (`CHAT_FIND_FILL`): the `rowid` it goes on after, null all marked

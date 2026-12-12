@@ -1,6 +1,6 @@
 // The sparse set of entries that may contribute to a chat's links or media.
 import type { Sql, SqlValue } from "../host.ts";
-import type { SchemaSnapshot } from "./schema.ts";
+import { schemaStep, type SchemaSnapshot } from "./schema.ts";
 
 export const ENTRY_THING_FILL_KEY = "entry_thing_fill";
 const pred = (json: string) => `json_array_length(${json}, '$.attachments') > 0 OR instr(COALESCE(json_extract(${json}, '$.text'), ''), '://') > 0 OR json_extract(${json}, '$.kind') = 'edit'`;
@@ -22,8 +22,7 @@ export function openEntryThings(sql: Sql, snap: SchemaSnapshot, readOnly: boolea
   const changed = entryThingTriggers.filter(([name, ddl]) => snap.triggers.get(name) !== ddl);
   if (tableMatches && !changed.length) return !pending;
   if (readOnly) return false;
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  return schemaStep(sql, () => {
     if (!tableMatches) {
       if (table !== undefined) sql.exec("DROP TABLE entry_thing");
       sql.exec(ENTRY_THING_TABLE);
@@ -38,12 +37,8 @@ export function openEntryThings(sql: Sql, snap: SchemaSnapshot, readOnly: boolea
     } else {
       sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [ENTRY_THING_FILL_KEY]);
     }
-    sql.exec("COMMIT");
     return empty;
-  } catch (error) {
-    sql.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }
 
 // Called inside the maintenance transaction. The page and its checkpoint commit together.
