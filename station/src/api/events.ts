@@ -948,13 +948,16 @@ export const isFor = (to: To, { viewer, lang }: { viewer: Viewer; lang: Lang }, 
   (to.vault === undefined || whose.inVault?.(viewer, to.vault) === true) &&
   (to.sees === undefined || ("ws" in to.sees ? sees(viewer, to.sees.ws) : (whose.seen?.(viewer, to.sees) ?? true)));
 
+// Keep this in sync with member_events_shared.pion. Bump it when a new reader changes existing rows.
+const SHARED_ROW_VERSION = 1;
+
 /// What goes over to the next process (`eventsHandoverFile`), by whom (`pid`) and when it was written: what the log
 /// keeps, what each device's streams were told last of their overview, by `overviewKey`, who followed last, and the shared
 /// chat list as it was told last.
 type Handed = {
   pid: number; at: number; log: Kept<To>; overviews: [string, string][]; last: { viewer: Viewer; lang: Lang } | null;
   overviewSeqs?: [string, number][];
-  shared?: { rows: [string, string][]; until: number };
+  shared?: { rows: [string, string][]; until: number; rowVersion?: number };
   names?: [string, string][];
   langs?: Lang[];
 };
@@ -1166,6 +1169,8 @@ export class Events {
             }
           }
           this.linger();
+          // Compare against the old rows so a resumed stream gets only the rows the new reader changed.
+          if (this.sharedTold !== null && handed.shared?.rowVersion !== SHARED_ROW_VERSION) this.rowsChanged(null, true);
           if (droppedScreenLangs.size > 0) this.deps.refreshScreens?.([...droppedScreenLangs]);
           log.info("events", "what the process before told goes on here", { ...this.log.state(), viewers: overviews.size });
         }
@@ -1211,12 +1216,12 @@ export class Events {
     }
     this.clearOverviewCountsLater();
     for (;;) {
+      // Taking up a file can schedule a shared read, even while this process is about to hand over again.
+      if (this.takingUp !== null) await this.takingUp;
       const telling = [...this.reading, ...(this.flushing ? [this.flushing] : [])];
       if (telling.length === 0) break;
       await Promise.allSettled(telling);
     }
-    // A taking up under way (the file's read) is waited for: whether it was this one's turn is known after it.
-    if (this.takingUp !== null) await this.takingUp;
     const listening = this.listening();
     const turn = this.taking === null;
     const at = this.time.now();
@@ -1227,7 +1232,7 @@ export class Events {
     if (!listening) return await removeHanded(file);
     // Who followed last, to read a thread's entries with: not their device's lock proof.
     const last = this.last && { viewer: { ...this.last.viewer, lockDevice: undefined }, lang: this.last.lang };
-    const shared = this.sharedTold !== null ? { rows: [...this.sharedTold] as [string, string][], until: at + KEPT_MS } : undefined;
+    const shared = this.sharedTold !== null ? { rowVersion: SHARED_ROW_VERSION, rows: [...this.sharedTold] as [string, string][], until: at + KEPT_MS } : undefined;
     const names = this.deps.readers?.names ? [...this.deps.readers.names] as [string, string][] : [];
     const langs = [...this.langs];
     const active = new Set(this.clients.map((c) => overviewKey(c.viewer, c.lang)));

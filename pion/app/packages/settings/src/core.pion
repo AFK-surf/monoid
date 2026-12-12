@@ -584,6 +584,7 @@ pub fn place_left(name : String) -> Unit {
 ///|
 /// As at the start: nothing chosen, no sheet (tests).
 pub fn reset() -> Unit {
+  second_device_dismissed.set([])
   local_said_kept.v = Option::None
   browser_tabs_seen.clear()
   tabs_made.v = 0

@@ -165,8 +165,21 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
   debug_assert(!codex_needs_repair_with(f_native, os, failed), "failed features list does not need repair")
   debug_assert(!codex_needs_repair_with(f_wrap, os, active), "shell wrapper does not need repair")
   let native_helper = dirname_of(f_native.real) + "/codex-code-mode-host"
-  debug_assert(station_sys::write_file_atomic(native_helper, elf), "install native companion")
-  debug_assert(!codex_needs_repair_with(f_native, os, active), "native binary with companion present does not need repair")
+  // Directory named codex-code-mode-host is not a usable companion.
+  debug_assert(station_sys::mkdir_p(native_helper), "mkdir bogus companion dir")
+  debug_assert(codex_needs_repair_with(f_native, os, active), "directory at companion path still needs repair")
+  debug_assert(station_sys::rmdir(native_helper), "rmdir bogus companion dir")
+  // Non-executable (0600) regular file is not a usable companion.
+  debug_assert(station_sys::write_file_atomic(native_helper, elf), "install non-exec native companion")
+  debug_assert(station_sys::chmod(native_helper, 384), "chmod 0600 companion")
+  debug_assert(codex_needs_repair_with(f_native, os, active), "non-executable companion still needs repair")
+  // Other-only executable (0601) regular file is not executable by owner (non-root access(X_OK) fails).
+  if station_sys::geteuid() != 0 {
+    debug_assert(station_sys::chmod(native_helper, 385), "chmod 0601 companion")
+    debug_assert(codex_needs_repair_with(f_native, os, active), "other-only-exec (0601) companion still needs repair")
+  }
+  debug_assert(station_sys::chmod(native_helper, 493), "chmod 0755 native companion")
+  debug_assert(!codex_needs_repair_with(f_native, os, active), "native binary with executable companion does not need repair")
 
   // 2. npm launcher resolves platform vendor executable and diagnoses missing vs present companion.
   let target = os + "-" + station_sys::arch_name()
@@ -194,6 +207,7 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
     debug_assert(codex_needs_repair_with(f_npm, os, active), "npm launcher missing companion diagnosed by codex_needs_repair_with")
     let helper = dirname_of(want_bin.unwrap_or(vendor_bin)) + "/codex-code-mode-host"
     debug_assert(station_sys::write_file_atomic(helper, elf), "write companion")
+    debug_assert(station_sys::chmod(helper, 493), "chmod 0755 companion")
     debug_assert(!codex_needs_repair_with(f_npm, os, active), "npm launcher with companion present no longer needs repair")
   }
 

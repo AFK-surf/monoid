@@ -5,15 +5,32 @@ import "base_codec"
 /// Run inside the caller's current transaction, or start a batch with one scheduled commit.
 pub fn Sql::run_soon(
   self : Sql, stmt : String, params : Array[base_codec::Json], schedule : (() -> Unit) -> (() -> Unit),
+  deadline_ms : Option[Int64] = None,
 ) -> SqlResult[Int] {
   if self.read_only || self.closed {
     return SqlResult::Ok(0)
+  }
+  self.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    b.run(stmt, params=params)
+  }, deadline_ms=deadline_ms)
+}
+
+/// Borrow the caller's transaction or share a deferred commit on this connection.
+/// The earliest absolute deadline wins. The callback writes only through the borrowed burst.
+pub fn Sql::in_soon_tx[T](
+  self : Sql,
+  schedule : (() -> Unit) -> (() -> Unit),
+  f : (Burst) -> SqlResult[T],
+  deadline_ms : Option[Int64] = None,
+) -> SqlResult[T] {
+  if self.read_only || self.closed {
+    return f(Burst::in_step(self))
   }
   let mut opened = false
   if !self.soon_open {
     match self.in_transaction() {
       SqlResult::Err(e) => return SqlResult::Err(e)
-      SqlResult::Ok(true) => return self.run_now(stmt, params)
+      SqlResult::Ok(true) => return f(Burst::in_step(self))
       SqlResult::Ok(false) =>
       match self.exec_now("BEGIN IMMEDIATE") {
         SqlResult::Err(e) => return SqlResult::Err(e)
@@ -24,9 +41,16 @@ pub fn Sql::run_soon(
       }
     }
   }
-  match self.run_now(stmt, params) {
+  match f(Burst::in_step(self)) {
     SqlResult::Ok(n) => {
-      if opened {
+      let earlier = match (deadline_ms, self.soon_deadline_ms) {
+        (Some(d), Some(old)) => d < old
+        (Some(_), None) => true
+        _ => false
+      }
+      if opened || earlier {
+        if !opened { self.stop_soon_timer() }
+        self.soon_deadline_ms = deadline_ms
         let ready = [false]
         self.soon_ready = Some(ready)
         self.cancel_soon = Some(schedule(fn() -> Unit { ready[0] = true }))
@@ -34,13 +58,14 @@ pub fn Sql::run_soon(
       SqlResult::Ok(n)
     }
     SqlResult::Err(e) => {
-      self.rollback_soon()
+      if self.soon_open { self.rollback_soon() }
       SqlResult::Err(e)
     }
   }
 }
 
 fn Sql::stop_soon_timer(self : Sql) -> Unit {
+  self.soon_deadline_ms = None
   self.soon_ready = None
   let stop = self.cancel_soon
   self.cancel_soon = None

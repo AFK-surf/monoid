@@ -901,6 +901,17 @@ export class Accounts {
     log.info("accounts", "config changed from the admin page", { what, by: viewer.email });
   }
 
+  /// Edits config.json durably (serialized behind queued writes, told only once on disk), said in the log as `what`.
+  private async saveDurable(viewer: Viewer, what: string, edit: (raw: Json) => void): Promise<void> {
+    try {
+      await this.deps.config.updateDurable(edit);
+    } catch (e) {
+      if (e instanceof Refusal) throw e;
+      throw new Refusal(400, (e as Error).message);
+    }
+    log.info("accounts", "config changed from the admin page", { what, by: viewer.email });
+  }
+
   /// PUT /profiles/:id: a profile made or edited. Its new state is checked after (in the background). `withheld`:
   /// the workspaces (home or joined) where this profile is disabled on this station ([] or null: none), set by
   /// those who manage the station only; applies to profiles owned by this station. Legacy `workspaces`: the
@@ -3309,7 +3320,7 @@ export class Accounts {
     if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.autoChats.managersOnly"));
     if (typeof input.enabled !== "boolean") throw new Refusal(400, tr(lang, "station.autoChats.badSettings"));
     const enabled = input.enabled;
-    await this.save(viewer, "auto chats", (raw) => {
+    await this.saveDurable(viewer, "auto chats", (raw) => {
       raw.acceptAutoChats = enabled;
     });
   }

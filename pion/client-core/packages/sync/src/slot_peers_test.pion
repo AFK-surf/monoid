@@ -42,7 +42,6 @@ fn sp_asking(device : String, epoch : Int64) -> PairAsking {
     hidden: false, proved: false, pending_id: None, on_settled: fn(_ : base_codec::Json) -> Unit { () },
     on_away: fn() -> Unit { () },
     on_end: fn() -> Unit { () },
-    pending: None,
     personal: None,
     chains: [],
     adopt_root: None,

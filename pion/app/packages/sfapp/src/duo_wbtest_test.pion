@@ -1556,15 +1556,18 @@ test "an iPhone Duo on its side: a finger's swipe across the page, wherever on i
 test "an iPhone Duo: the chat's … in the system's bars is a menu of the system's own, its rows the chat's menu's, a row chosen run" {
   let t = native_chat(951.0, 669.0, true, side=84.0)
   let said = t.nav_said()
-  // (its rows as the page's menu has them: the chat's own group, a line, where else it goes; no line closing it)
-  for s in ["\"id\":\"page/chat/more/0\",\"title\":\"" + sf::t("web-main.chat.rename") + "\"", "\"id\":\"-\"", sf::t("web-main.chat.share")] {
+  // (its rows as the page's menu has them: the quick bar, a line, the chat's own group, a line, where else it goes; no line closing it)
+  for s in ["\"id\":\"page/chat/more/0\",\"title\":\"" + sf::t("web-main.chat.archive") + "\"", "\"id\":\"page/chat/more/2\",\"title\":\"" + sf::t("web-main.chat.title") + "\"", "\"id\":\"-\"", sf::t("web-main.chat.share")] {
     if !said.contains(s) {
       panic("abort: fail at duo_wbtest.mbt:1506: the chat's … handed holds no \{s}: \{said}")
     }
   }
   if said.contains("\"id\":\"-\",\"title\":\"\",\"checked\":false,\"icon\":\"\"}]") { panic("assertion failed at duo_wbtest.mbt:1509: " + said) }
-  // the first row chosen in the system's menu: 重命名 asked
-  t.post(hostapi::system_channel, "{\"nav\":\"page/chat/more/0\"}")
+  // The system invokes select, then the title menu offers both actions.
+  t.post(hostapi::system_channel, "{\"nav\":\"page/chat/more/2\"}")
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-main.chat.regenerateTitle")) is Some(_)) { panic("native title menu missing regenerate") }
+  t.tap_text(sf::t("web-main.chat.rename"))
   t.run_for(ui::move_most_ms)
   if !(t.find(sf::t("android-chat.rename.title")) is Some(_)) { panic("assertion failed at duo_wbtest.mbt:1513: expected true") }
 }

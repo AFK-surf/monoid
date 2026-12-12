@@ -292,7 +292,7 @@ struct UsageDocCached {
   raw_json : Option[String]
   raw_doc : base_codec::Json
   read : present::UsageRead
-  index : Option[present::StationUsageIndex]
+  mut index : Option[present::StationUsageIndex]
   rev : Int64
 }
 
@@ -560,7 +560,18 @@ fn UsageMemoState::drop_stations(self : UsageMemoState, stations : Array[String]
   self.view_cache.clear()
 }
 
-fn usage_doc_cached_make(raw_json : Option[String], doc : base_codec::Json, rev : Int64) -> UsageDocCached {
+// A seven-day view reads the rollup. Only a full document read needs the index.
+fn usage_doc_ensure_index(entry : UsageDocCached) -> UsageDocCached {
+  if entry.index.is_none() {
+    match entry.read {
+      present::UsageRead::Said(stamped) => entry.index = Some(present::usage_station_index_of(stamped))
+      _ => ()
+    }
+  }
+  entry
+}
+
+fn usage_doc_cached_make(raw_json : Option[String], doc : base_codec::Json, rev : Int64, build_index : Bool = true) -> UsageDocCached {
   if present::cj_is_obj(doc) {
     match (present::cj_num(doc, "__errStatus"), present::cj_string(doc, "__errMessage")) {
       (Some(st_n), Some(msg)) =>
@@ -571,13 +582,14 @@ fn usage_doc_cached_make(raw_json : Option[String], doc : base_codec::Json, rev 
         } else {
           present::cj_with(doc, "from", base_codec::json_int64(0L))
         }
-        UsageDocCached::{
+        let entry = UsageDocCached::{
           raw_json,
           raw_doc: doc,
           read: present::UsageRead::Said(stamped),
-          index: Some(present::usage_station_index_of(stamped)),
+          index: None,
           rev,
         }
+        if build_index { usage_doc_ensure_index(entry) } else { entry }
       }
     }
   } else {
@@ -596,7 +608,7 @@ fn ClientCore::usage_memo_note_station_doc(self : ClientCore, st : String, doc_o
       self.usage_memo.next_rev += 1L
       let rev = self.usage_memo.next_rev
       match doc_opt {
-        Some(doc) => self.usage_memo.put_doc(st, usage_doc_cached_make(None, doc, rev))
+        Some(doc) => self.usage_memo.put_doc(st, usage_doc_cached_make(None, doc, rev, build_index=false))
         None => self.usage_memo.put_doc(st, UsageDocCached::{ raw_json: None, raw_doc: base_codec::Json::Null, read: present::UsageRead::Unread, index: None, rev })
       }
       store::station_usage_cache_preserved(self.db, before_gen)
@@ -719,10 +731,12 @@ fn ClientCore::write_held_station_usage_json(
   st : String,
   doc : base_codec::Json,
   tag : Option[(String, String)] = None,
+  raw_json : Option[String] = None,
 ) -> Unit {
   self.station_usage.errors.remove(st)
+  let json = match raw_json { Some(raw) => raw; None => base_codec::json_stringify(doc) }
   let before_gen = self.db.table_generation("station")
-  match store::upsert_station_doc_with_tag(self.db, st, "usage", base_codec::json_stringify(doc), confirmed=Some(self.rt.now()), tag=tag) {
+  match store::upsert_station_doc_with_tag(self.db, st, "usage", json, confirmed=Some(self.rt.now()), tag=tag) {
     sql::SqlResult::Ok(_) => {
       self.usage_memo.usage_tags.set(st, tag)
       self.usage_memo_note_station_doc(st, Some(doc), before_gen)
@@ -1182,6 +1196,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   }
   let inm = match use_tag { Some((et, _)) => Some(et); None => None }
   let resp_etag : Array[Option[String]] = [None]
+  let resp_raw : Array[Option[String]] = [None]
   self.mark_usage_http_inflight(st, req_id)
   let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
     let claimed = self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id)
@@ -1240,24 +1255,25 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
             _ => ()
           }
         }
-        let stamped = if base_codec::json_get(answer, "from").is_some() {
-          answer
+        // Only an unchanged full response can use the original JSON.
+        let (stamped, raw_json) = if base_codec::json_get(answer, "from").is_some() {
+          (answer, resp_raw[0])
         } else {
-          present::cj_with(answer, "from", base_codec::json_int64(from_ms))
+          (present::cj_with(answer, "from", base_codec::json_int64(from_ms)), None)
         }
         let save_tag = if !present::cj_true(answer, "detailsPreparing") {
           match resp_etag[0] { Some(et) => Some((et, path)); None => None }
         } else {
           None
         }
-        self.write_held_station_usage_json(st, stamped, tag=save_tag)
+        self.write_held_station_usage_json(st, stamped, tag=save_tag, raw_json=raw_json)
         maybe_followup(cur_slot)
       } else {
         self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, Some((status, answer)))
       }
       StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, None)
     }
-  }, on_drop=on_drop_cb, may=may_send, require_json=true, if_none_match=inm, on_etag=Some(fn(et) { resp_etag[0] = et }))
+  }, on_drop=on_drop_cb, may=may_send, require_json=true, if_none_match=inm, on_etag=Some(fn(et) { resp_etag[0] = et }), on_raw=Some(fn(raw) { resp_raw[0] = Some(raw) }))
   if !sent {
     on_drop_cb()
   }

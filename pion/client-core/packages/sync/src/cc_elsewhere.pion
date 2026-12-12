@@ -394,6 +394,7 @@ pub fn ClientCore::slack_said_range_of(
     return []
   }
   let ck = tk(st, key)
+  self.transcript_sync_losses()
   match self.transcripts.slack_said_cache.get(ck) {
     Some(hit) if hit.own == own => {
       self.transcripts.touch_slack_said_order(ck)

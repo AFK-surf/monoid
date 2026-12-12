@@ -992,7 +992,7 @@ test("R2 (Astra P1-2 & P2-4): moved forceOf digest word reacts to extraDevices r
   }
 });
 
-test("R4 (Astra P1-1 & P1-3): signer-isolated vault_box_signers/vault_ask_signers with legacy fallback, and same-epoch cross-member box swap rejected", async () => {
+test("R4 (Astra P1-1 & P1-3): signer-isolated vault_box_signers/vault_ask_signers, and same-epoch cross-member box swap rejected", async () => {
   const makePersonWithDev = (sub: string, devId: string, at: number): Person => {
     const log = ed(), signer = ed(), box = newBoxPair();
     const g: Omit<Entry, "sig"> = {
@@ -1037,9 +1037,7 @@ test("R4 (Astra P1-1 & P1-3): signer-isolated vault_box_signers/vault_ask_signer
     const aliceViewer = { sub: "alice", email: "alice@x.com", workspace: WS, device: sharedDev, role: "owner" };
     const bobViewer = { sub: "bob", email: "bob@x.com", workspace: WS, device: sharedDev, role: "member" };
 
-    // Legacy pre-upgrade row in `vault_boxes` ONLY (empty `vault_box_signers`) belonging to Bob with higher `at: 5000`.
-    const bobCertLegacy = bobPerson.cert(5000);
-    db.prepare("INSERT INTO vault_boxes (ws, device, body) VALUES (?, ?, ?)").run(WS, sharedDev, JSON.stringify(bobCertLegacy));
+    vaults.putBox(bobPerson.cert(5000));
 
     // Alice publishes her cert with LOWER `at: 1000` -> MUST NOT get Bob's cert back and MUST store both!
     const aliceCert = alice.cert(1000);
@@ -1111,7 +1109,7 @@ test("R4 (Astra P1-1 & P1-3): signer-isolated vault_box_signers/vault_ask_signer
     assert.ok(asksBody.asks.some((a: { sig: { key: string } }) => a.sig.key === bobSigner.id));
 
     // PUT /vault/joins: Alice's join request for a Bob-created workspace vault still finds Alice's box cert even when
-    // Bob occupies legacy `vault_boxes` for `sharedDev`!
+    // Bob has a newer certificate for the same device id.
     const bobOnlyVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ3";
     const wvBobOnly: Vault = signed({
       v: 1 as const, ws: WS, id: bobOnlyVaultId, seq: 0, owner: "alice", name: "JoinMe", scope: "workspace" as const,

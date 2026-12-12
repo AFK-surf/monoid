@@ -108,7 +108,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const base = job("check-base");
   assert.match(base, /STILLFAIL_CHECK_PART: station core/);
   assert.match(base, /uses: \.\/\.github\/actions\/natives\n/);
-  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) \}\}/);
+  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) && \(github\.ref != 'refs\/heads\/main' \|\| github\.event_name == 'workflow_dispatch'\) \}\}/);
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
@@ -252,12 +252,12 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   ] as const) {
     const out = runKey(slot, parts);
     assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
-    assert.equal(out.git_prefix, "pion-station-git-host-v1-");
-    assert.equal(out.git_seed_prefix, "pion-station-git-v1-");
-    assert.equal(out.git_key, `pion-station-git-host-v1-${"4".repeat(64)}`);
+    assert.equal(out.git_prefix, "pion-station-git-host-v2-");
+    assert.equal(out.git_seed_prefix, "pion-station-git-v2-");
+    assert.equal(out.git_key, `pion-station-git-host-v2-${"4".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"2".repeat(64)}`), `${slot} uses HOST_SOURCES`);
     // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
-    assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v\d+-$/);
+    assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v2-$/);
   }
 
   for (const [slot, parts] of [
@@ -269,9 +269,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   ] as const) {
     const out = runKey(slot, parts);
     assert.equal(out.git_scope, "station", `${slot} (${parts}) scope`);
-    assert.equal(out.git_prefix, "pion-station-git-v1-");
+    assert.equal(out.git_prefix, "pion-station-git-v2-");
     assert.equal(out.git_seed_prefix, "");
-    assert.equal(out.git_key, `pion-station-git-v1-${"3".repeat(64)}`);
+    assert.equal(out.git_key, `pion-station-git-v2-${"3".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"1".repeat(64)}`), `${slot} uses SOURCES`);
   }
 
@@ -494,7 +494,7 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
       cwd: root,
       encoding: "utf8",
       input: `${path}\n`,
-      env: { ...process.env, ...extraEnv },
+      env: { ...process.env, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "workflow_dispatch", ...extraEnv },
     });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
@@ -509,12 +509,12 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
   ]) {
     assert.match(runPlan(p), /^station_host_sessions=true$/m, `${p} must enable station_host_sessions`);
   }
-  // Push to refs/heads/main must always enable station_host_sessions (matching pion-station-main.yml --main host_unit=true).
+  // The PR already tested Linux host sessions before the beta push.
   for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh"]) {
     assert.match(
       runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }),
-      /^station_host_sessions=true$/m,
-      `main push touching ${p} must enable station_host_sessions`,
+      /^station_host_sessions=false$/m,
+      `main push touching ${p} must skip station_host_sessions`,
     );
   }
   assert.match(
@@ -708,7 +708,7 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   const hostGitLocksLine = pionCas.split("\n").find((l) => l.includes("HOST_GIT_LOCKS:"))?.trim();
   assert.ok(hostSourcesLine && warmer.includes(hostSourcesLine), "macos-pion-cache.yml HOST_SOURCES must match pion-cas/action.yml");
   assert.ok(hostGitLocksLine && warmer.includes(hostGitLocksLine), "macos-pion-cache.yml HOST_GIT_LOCKS must match pion-cas/action.yml");
-  assert.ok(pionCas.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS"));
+  assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS"));
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
   const lookupBlocks = warmer.split(/\n(?= {6}- id: hit-)/).slice(1);
   assert.equal(lookupBlocks.length, 5, "expected 5 lookup-only cache probes in check job");

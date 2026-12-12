@@ -106,7 +106,7 @@ test "workspaceMarks: unrelated station rows read no pending dismiss or close, a
     }
     let pending = core.local_outbox.queued_overlays
     ch_must(pending.length() == size, "all cards await their own rows")
-    ch_must(pending[1].op_kind == "decision.close" && pending[0].op_kind == "decision.dismiss", "both operations")
+    ch_must(pending.values()[1].op_kind == "decision.close" && pending.values()[0].op_kind == "decision.dismiss", "both operations")
     meter.statements.clear()
     marks_commit_row(core, 999)
     ch_must(meter.count(store::sql_chat_by_thread()) == 0, "an unrelated chat reads no pending card")
@@ -115,7 +115,7 @@ test "workspaceMarks: unrelated station rows read no pending dismiss or close, a
     ch_must(meter.fail_once == "" && pending.length() == size, "a failed read must keep the overlay")
     ch_must(marks_wait(core, true) == "absent", "no card resurfaces")
     marks_commit_row(core, 1)
-    ch_must(pending.length() == size - 1 && pending[0].op_kind == "decision.close", "only the confirmed row retires")
+    ch_must(pending.length() == size - 1 && pending.values()[0].op_kind == "decision.close", "only the confirmed row retires")
     core.stop()
   }
 }
@@ -144,7 +144,7 @@ fn marks_held_cost(size : Int) -> (Int, Int, Int) {
   cw_say("workspaceMarks held=" + size.to_string() + " statements=" + cost.0.to_string() + " rows=" + cost.1.to_string() + " touched=" + cost.2.to_string())
   ch_must(cost.2 == 1, "one affected card")
   // A write outside LocalOutbox forces a full reload. A full list can consume the change before the summary.
-  mt_run(core.db, sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(core.local_outbox.queued_overlays[size].op_id)])
+  mt_run(core.db, sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(core.local_outbox.queued_overlays.values()[size].op_id)])
   ch_must(marks_wait(core, false) == "1" && marks_wait(core, true) == "1", "both readers see the bypass deletion")
   ch_must(meter.count(store::sql_changing_all()) == 1, "one full reload")
   core.stop()
@@ -170,7 +170,7 @@ test "workspaceMarks: discarding a queued quick reply restores the same card for
     let _ = ch_ok(core, 2 * i + 1, "decision.answer", target + "\"seq\":4,\"option\":\"Yes\"}")
     ch_must(core.local_outbox.queued_messages.length() == 1, "one queued reply")
     ch_must(marks_wait(core, false) == "absent" && marks_wait(core, true) == "absent", "the reply settles the card")
-    let id = core.local_outbox.queued_messages[0].id
+    let id = core.local_outbox.queued_messages.values()[0].id
     let _ = ch_ok(core, 2 * i + 2, "chat.discard", target + "\"id\":\"" + id + "\"}")
   }
   core.stop()

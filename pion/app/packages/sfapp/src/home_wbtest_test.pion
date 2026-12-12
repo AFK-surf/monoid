@@ -235,17 +235,17 @@ test "hiding a running chat leaves it in the hidden list, where it can be restor
   t.run_for(ui::tap_indication_ms + sfpages::hold_ms)
   t.release(x, y)
   t.frame()
-  t.tap_text("关闭提醒")
-  // (its notice gone: over the foot of the menu held open next, where 隐藏 is)
+  t.tap_text("静音")
+  // (its notice gone: before the next long press opens the menu)
   t.run_for(sf::toast_ms + motion::presence_out_ms)
   let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
   t.press_at(x, y)
   t.run_for(ui::tap_indication_ms + sfpages::hold_ms)
   t.release(x, y)
   t.frame()
-  if !(t.find("开启提醒") is Some(_)) { panic("assertion failed at home_wbtest.mbt:227: expected true") }
+  if !(t.find("取消静音") is Some(_)) { panic("assertion failed at home_wbtest.mbt:227: expected true") }
   t.tap_text("隐藏")
-  // (its notice, with its 撤销, gone: over the foot of the menu held open next, where 取消隐藏 is)
+  // (its notice, with its 撤销, gone: before opening the hidden chat's menu)
   t.run_for(sf::toast_action_ms + motion::presence_out_ms)
   if !(t.find("整理发布清单") is Option::None) { panic("assertion failed at home_wbtest.mbt:231: expected true") }
   tap_home_filter(t)
@@ -256,7 +256,7 @@ test "hiding a running chat leaves it in the hidden list, where it can be restor
   t.run_for(ui::tap_indication_ms + sfpages::hold_ms)
   t.release(x, y)
   t.frame()
-  if !(t.find("开启提醒") is Some(_)) { panic("assertion failed at home_wbtest.mbt:240: expected true") }
+  if !(t.find("取消静音") is Some(_)) { panic("assertion failed at home_wbtest.mbt:240: expected true") }
   t.tap_text("取消隐藏")
   t.run_for(ui::move_most_ms)
   if !(t.find("整理发布清单 · 已隐藏") is Option::None) { panic("assertion failed at home_wbtest.mbt:243: expected true") }
@@ -500,19 +500,20 @@ fn hold_row(t : ui::Tester, title : String) -> Unit {
 }
 
 ///|
-test "a row held long: its menu (固定, 重命名, 归档, 分享), the chat not opened; 重命名 its sheet" {
+test "a row held long: its menu (固定, 标题, 归档, 分享), the chat not opened; 重命名 its sheet" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, w=390.0, h=844.0, platform=2)
   hold_row(t, "夜里的构建又失败了")
   if !(sfbase::app.nav.depth() == 1) { panic("assert_eq failed at home_wbtest.mbt:506") }
   // felt as it opened, once
   if !(t.haptics() == [ui::Haptic::LongPress]) { panic("assert_eq failed at home_wbtest.mbt:508") }
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at home_wbtest.mbt:509: expected true") }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at home_wbtest.mbt:509: expected true") }
   if !(t.find("分享") is Some(_)) { panic("assertion failed at home_wbtest.mbt:510: expected true") }
   // just below the row
   let (_, row_y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
-  let (_, menu_y) = collections::opt_unwrap(t.find("重命名"))
+  let (_, menu_y, _, _) = collections::opt_unwrap(board_words_at(t, "标题"))
   if !(menu_y > row_y) { panic("assertion failed at home_wbtest.mbt:514: expected true") }
+  board_tap_words(t, "标题")
   t.tap_text("重命名")
   if !(t.find("保存") is Some(_)) { panic("assertion failed at home_wbtest.mbt:516: expected true") }
 }
@@ -579,7 +580,7 @@ test "a row held long, its 分享: the next level in the menu's sheet, one sheet
     if !(sheet_tops(t).length() == 1) { panic("assert_eq failed at home_wbtest.mbt:578") }
     if !(row_lifted(t, ry)) { panic("assertion failed at home_wbtest.mbt:579: expected true") }
   }
-  if !(t.find("复制会话链接") is Some(_) && t.find("重命名") is Option::None) { panic("assertion failed at home_wbtest.mbt:581: expected true") }
+  if !(t.find("复制会话链接") is Some(_) && board_words_at(t, "标题") is Option::None) { panic("assertion failed at home_wbtest.mbt:581: expected true") }
   if !(sheet_tops(t)[0] > top0[0] + 20.0) { panic("assertion failed at home_wbtest.mbt:582: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(top0, fn(x) { dmath::format_double_shortest(x) }))}") }
   let added = collections::arr_filter(t.audit(), fn(f) { !held.contains(f) })
   if !(added == []) { panic("assert_eq failed at home_wbtest.mbt:584") }
@@ -589,7 +590,7 @@ test "a row held long, its 分享: the next level in the menu's sheet, one sheet
     if !(sheet_tops(t).length() == 1) { panic("assert_eq failed at home_wbtest.mbt:588") }
     if !(row_lifted(t, ry)) { panic("assertion failed at home_wbtest.mbt:589: expected true") }
   }
-  if !(t.find("重命名") is Some(_) && t.find("复制会话链接") is Option::None) { panic("assertion failed at home_wbtest.mbt:591: expected true") }
+  if !(board_words_at(t, "标题") is Some(_) && t.find("复制会话链接") is Option::None) { panic("assertion failed at home_wbtest.mbt:591: expected true") }
   if !((sheet_tops(t)[0] - top0[0]).abs() < 0.5) { panic("assertion failed at home_wbtest.mbt:592: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(top0, fn(x) { dmath::format_double_shortest(x) }))}") }
   t.back()
   t.run_for(ui::move_most_ms * 2.0)
@@ -604,6 +605,7 @@ test "a row held long, its 重命名: the question in its menu's place, the row 
   hold_row(t, "夜里的构建又失败了")
   t.run_for(ui::move_most_ms)
   if !(row_lifted(t, ry)) { panic("assertion failed at home_wbtest.mbt:605: expected true") }
+  board_tap_words(t, "标题")
   t.tap_text("重命名")
   for _ in 0..<40 {
     t.run_for(ui::frame_period_default)
@@ -1047,7 +1049,7 @@ test "a toast with 撤销 stays its longer time; one without, its 2.6 s" {
   let t = tester("home-hide")
   hold_row(t, "整理发布清单")
   t.frame()
-  t.tap_text("关闭提醒")
+  t.tap_text("静音")
   t.run_for(sf::toast_ms + motion::presence_out_ms)
   hold_row(t, "整理发布清单")
   t.frame()
@@ -1407,7 +1409,7 @@ test "the only row of the list in view archived from its row: no line kept for i
   let t = wide_tester(calls, mode="home-hide", w=390.0, h=844.0, platform=2)
   hold_row(t, "整理发布清单")
   t.frame()
-  t.tap_text("关闭提醒")
+  t.tap_text("静音")
   t.run_for(sf::toast_ms + motion::presence_out_ms)
   hold_row(t, "整理发布清单")
   t.frame()

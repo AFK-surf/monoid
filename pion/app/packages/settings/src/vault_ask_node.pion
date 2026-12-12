@@ -60,7 +60,7 @@ let BITWARDEN_TARGET : String = "bitwarden:"
 /// where the item may be given for the chat, a row to tick over the buttons, ticked to begin with where the item is
 /// shared so already (`shared()`), unticked where it is not yet. Ticked, how long is chosen as ever but for 仅一次 (one
 /// use is no grant to share: choosing it unticks the row), and approved for the chat with that timeout.
-pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, extra_shown? : () -> Bool, bitwarden_save? : () -> Option[(String, String, String, String)], default_vault? : () -> String, on_vault? : Bool, on_set_up? : () -> Unit, shares? : () -> Bool, shared? : () -> Bool) -> Unit {
+pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, extra_shown? : () -> Bool, bitwarden_save? : () -> Option[(String, String, String, String)], default_vault? : () -> String, on_vault? : Bool, on_trust? : () -> Unit, on_set_up? : () -> Unit, shares? : () -> Bool, shared? : () -> Bool) -> Unit {
   let describe = match describe { Some(v2) => v2, None => fn() { false } }
   let remove = match remove { Some(v2) => v2, None => fn() { false } }
   let browse = match browse { Some(v2) => v2, None => fn() { false } }
@@ -557,8 +557,20 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       sf::button_node(p, fn() { tr("android-settings.vault.turnOn") }, open_setup, tone=.Primary, card_words=foot, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       |> ignore
     } else if kind == 2 {
-      // (this device does not hold a key to this vault yet: open Vault to request access or recover)
-      sf::button_node(p, fn() { tr("web-pages.vault.approve.authorize") }, fn() { (core.push)(Route::Vault) }, tone=.Primary, card_words=foot, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      // Only a missing device approval leads to Security. A missing vault key still goes to Vault.
+      let join = fn() {
+        let lock = (core.topic)("lock", collections::ordered_map_from_array([("workspace", str(ws()))])).get().value
+        let me = field(lock, "me")
+        let standing = text(field(lock, "own"), "standing")
+        (on_trust is Some(_)) && flag(lock, "canSign") && (standing == "outside" || standing == "replaced" || flag(me, "ownStep") ||
+          (flag(lock, "locked") && (!flag(me, "confirmed") || flag(me, "ownLock"))))
+      }
+      sf::button_node(p, fn() { if join() { tr("web-pages.security.trustGo") } else { tr("web-pages.vault.approve.authorize") } }, fn() {
+        match on_trust {
+          Some(go) if signals::untracked(join) => go()
+          _ => (core.push)(Route::Vault)
+        }
+      }, tone=.Primary, card_words=foot, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       |> ignore
     } else {
       sf::button_node(p, fn() {
@@ -1154,7 +1166,7 @@ pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit) -> Unit {
 /// Request `request()` in workspace `ws()` as its card in `v` (vault_card's, as nodes), as its message says it now:
 /// what is asked, and its answer at its foot as the card says it (`answer()`: card_answer), answered in place once
 /// `ended()` says how it went (status, scope).
-pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, answer : () -> Answer, ended : () -> Option[(String, String)], bitwarden_enabled? : () -> Bool) -> Unit {
+pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, answer : () -> Answer, ended : () -> Option[(String, String)], on_trust? : () -> Unit, bitwarden_enabled? : () -> Bool) -> Unit {
   let bitwarden_enabled = match bitwarden_enabled { Some(x) => x, None => fn() { false } }
   // (one sealed before this device's vault was on (NotHere) is refused as one with no key here is: `vault.deny` signs
   // with the device alone, never opening it, and says what to do where that is not this device's to sign)
@@ -1177,7 +1189,7 @@ pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request :
     vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) }, chosen=fn() { vault_save_chosen(core, ws(), request(), ask().save_targets) })
     answered_in_place_node(k, fn() { collections::opt_map(ended(), fn(e) { (e.0 == "granted", vault_outcome_words(ask(), e.0, e.1)) }) }, fn(a) {
       ask_tray_node(a, fn(tray) {
-        vault_foot_node(tray, core, ws, request, fn() { Some(answer()) }, fn() { ask().writes() }, fn() { ask().typed_in() }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { ask().save_targets }, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, shares=fn() { ask().mine }, shared=fn() { ask().mine && !ask().mine_ask })
+        vault_foot_node(tray, core, ws, request, fn() { Some(answer()) }, fn() { ask().writes() }, fn() { ask().typed_in() }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { ask().save_targets }, on_trust?=on_trust, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, shares=fn() { ask().mine }, shared=fn() { ask().mine && !ask().mine_ask })
       })
     })
   })

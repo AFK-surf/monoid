@@ -4846,7 +4846,7 @@ test("another_chats_letter_given_in_a_slack_thread_is_on_the_letters_page_not_sa
   const title = `<@${bot}> 你来领导 UIUX，看看上下文，现在哪些做得不对`;
   const link = "https://app.still.fail/o/w/s/chat%3Ac-src";
   const said = `同步一个 \`mbui words_over\` 遮挡判定假阳性问题（cc <@${bot}>）`;
-  t.set({ topic: "letters", station: "ws/a", thread: 7 }, { entries: [], whole: true, letters: [
+  t.set({ topic: "letters", station: "ws/a", thread: 7, legacy: true }, { entries: [], whole: true, letters: [
     { thread: 7, n: 1, kind: "message", ts: "l1", authorKind: "agent", author: "peer/chat:c-src", authorName: null, at: 5, text: `来自 [${title}](${link})：\n\n${said}`, letter: { way: "in", title, link } },
   ] });
   // A core from before kept that letter as said in the thread (slack_said, as Markdown).

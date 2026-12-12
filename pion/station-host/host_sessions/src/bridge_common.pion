@@ -190,9 +190,8 @@ fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Ar
   let payload = "{\"session\":" + key_json + ",\"event\":" + event + "}"
   let step = "{\"type\":\"step\",\"event\":" + event + ",\"key\":" + key_json + "}"
   let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
-  if !input.events.send(host_http::Publication::{ name: "live", data: payload }) {
-    return Err("station stopped")
-  }
+  // Sessions has the step. The local HTTP stream can close before the runner is handed over.
+  let _ = input.events.try_send(host_http::Publication::{ name: "live", data: payload })
   Ok(())
 }
 

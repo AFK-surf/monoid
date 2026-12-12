@@ -305,11 +305,8 @@ fn tools_unreachable_switch(
   }
 }
 
-// The turn that starts the process again for its tools, its prompt `TOOLS_LOST` alone (or, `kind` and `prompt`, one that
-// goes on after a silent stall: stall_reopen.pion). What the turn before was given and
-// never wrote (a steer still in its input when it ended) is not carried: the new turn's `Written` acknowledges only its
-// own prompt, and those deliveries, still undelivered, are given to it as steers or to the next turn (as actor_run_turn's
-// resume turn starts with no input).
+// Only a caller that resends run.prompt can carry its unwritten input in pending, as stall_reopened
+// does while run.opening. Tools retries send TOOLS_LOST with pending=None. Steers remain undelivered.
 fn start_tools_resume_turn(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -324,6 +321,8 @@ fn start_tools_resume_turn(
   now_ms : Int64,
   finish_prev : Bool,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+  pending~ : Option[PendingInput] = None,
+  tried~ : Array[String] = [],
   kind~ : String = "resume",
   prompt~ : String = user_line(station_drivers::TOOLS_LOST),
 ) -> Bool {
@@ -348,21 +347,14 @@ fn start_tools_resume_turn(
     }
     Ok(_) => ()
   }
-  let res = match on_start {
-    Some(cb) => cb(srow, turn, prompt, [])
-    None => match (w_opt, s_opt) {
-      (Some(w), Some(s)) => start_runner(w, s, engine, db, owner, srow, key, turn, prompt, false)
-      _ => Err("no runner context")
-    }
+  let res = if on_start.is_none() && (w_opt.is_none() || s_opt.is_none()) {
+    Err("no runner context")
+  } else {
+    let launch = PendingFailover::{ row: srow, turn, prompt, tried, pending, thread_id, trigger_ts, unsupported: false, on_start }
+    begin_failover_result(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
   match res {
-    Ok(_) => {
-      if owner.active.contains(key) {
-        owner.active[key].thread_id = thread_id
-        owner.active[key].trigger_ts = trigger_ts
-      }
-      true
-    }
+    Ok(_) => true
     Err(err) => {
       let _ = finish_with(w_opt, engine, db, key, turn, Some(err), now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=s_opt, opener=owner.opener)
       false
@@ -492,7 +484,7 @@ fn handle_tools_unheard_turn_end(
   match tools_unreachable_switch(w_opt, db, owner, key, run.profile, runtime, now_ms) {
     Some(_) => {
       let _ = owner.nudging.remove(key)
-      if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start) {
+      if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, tried=[run.profile]) {
         return ToolsHandled
       }
       ToolsGiveUp
@@ -518,7 +510,7 @@ fn fire_due_tools_retry_with(
   let due = owner.failover.tools.take_due_retries(now_mono_ms, is_held=fn(k : String) -> Bool { owner.rooms.held(k) })
   let mut fired = 0
   for item in due {
-    if owner.active.contains(item.key) { continue }
+    if owner.active.contains(item.key) || has_suspended_turn(owner, item.key) { continue }
     let thread_val = if item.thread_id > 0L { sql_db::int64_to_json(item.thread_id) } else { base_codec::json_null() }
     if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, item.key, "", thread_val, item.thread_id, item.trigger_ts, now_ms, false, on_start=on_start) {
       fired += 1

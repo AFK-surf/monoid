@@ -916,7 +916,7 @@ pub struct TreeSize {
 
 /// Bounded tree byte measurement (`station/src/ops/storage.ts` `treeBytes`).
 /// Background/CLI convenience wrapper; main-loop callers use `WalkCursor::step` via `step_sweep`.
-pub fn tree_bytes(fs : FsPort, path : String, most : Int = 1000000) -> TreeSize {
+pub fn tree_bytes(fs : FsPort, path : String, most : Int = 1000000, cancelled~ : () -> Bool = fn() -> Bool { false }) -> TreeSize {
   let mut total : Int64 = 0.to_int64()
   let opts = WalkOptions::{
     same_device: true,
@@ -929,6 +929,7 @@ pub fn tree_bytes(fs : FsPort, path : String, most : Int = 1000000) -> TreeSize 
     follow_links: false,
   }
   let res = walk_bounded(fs, [path], opts, fn(e : WalkEntry) -> VisitAction {
+    if cancelled() { return VisitAction::Stop }
     match e.stats {
       Some(st) => {
         if st.size > 0.to_int64() {

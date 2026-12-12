@@ -430,6 +430,11 @@ fn ClientCore::answer_chat_view(
     None => None
   }
   self.spent_end("chat.entries", entries_from)
+  // (a gap its window now shows, at its end: asked for, `cc_chat_gap.pion`)
+  match (eff_th, read) {
+    (Some(th), Some(sql::SqlResult::Ok(_))) if for_sub => self.chat_gap_mend(final_st, th, page, online)
+    _ => ()
+  }
   let entries = match read {
     Some(sql::SqlResult::Ok(raw)) => Some(raw)
     Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

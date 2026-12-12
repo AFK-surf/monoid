@@ -17576,7 +17576,7 @@ let station_updates_watch_core : signals::Ref[Option[settings::Core]] = signals:
 
 // origin: station_updates.mbt:272:1:41:41
 fn station_updates_block() -> ui::Style {
-  style_kept("station_updates_block", fn() { ui::style(pt=.S3_5, mx=sf::room_of(-sf::text_in)) })
+  css_kept("pt=S2 gap=S3")
 }
 
 // origin: station_updates.mbt:350:1:29:29
@@ -17589,10 +17589,12 @@ let su_lines_gap : Double = 2.0
 let su_name : ui::TextStyle = sw_name.then(ui::text_style(w=.Cut))
 
 // origin: station_updates.mbt:364:1:34:34
-let su_version : ui::TextStyle = sw_note
+let su_version : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, tabular=true)
+
+let su_auto : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Link)
 
 fn su_first_line() -> ui::Style {
-  css_kept("row gap=S2_5 align=ACenter")
+  css_kept("row gap=S2_5 align=AStart")
 }
 
 // origin: station_updates.mbt:369:1:38:38

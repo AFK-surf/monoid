@@ -1,9 +1,11 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` runs on pushes (`branches: ["**"]`): `scripts/plan.sh` picks checks and main beta deploys
-  (`scripts/plan-covers.ts` checks inputs). `contributions` runs fork PRs with no secrets; never give pipeline a fork's
-  trigger.
-- A PR merges once checks pass (`gh pr merge --squash`). Red on main blocks no one and is fixed forward.
+- `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks, including the ARM64 shell for
+  portable tests. Forks use `contributions`. Drafts skip pipeline. The queue (`merge_group`) tests the combined
+  tree on Linux, Mac and Windows, including release smoke tests. Both stages require `gate`. Main pushes only
+  publish beta. Use `workflow_dispatch` for manual checks. `scripts/plan.sh` selects parts and checks.
+- `scripts/wait-shell.sh` and `scripts/acquire-*` find runs by head SHA (push only on main). Verify receipts
+  against the artifact suffix (PR merge SHA). Keep checkout, OIDC and uploads on `github.sha`.
 - `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`,
   `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use
   `push: [main]` + `pull_request: [main]` (same `paths`, PR-number concurrency, draft/fork job guards; L4ES excludes
@@ -23,8 +25,8 @@
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
 - Pion station jobs use `actions/pion-cas` before builds. Give each writer one CAS slot (`pion-cas-v2-*`).
   All `station-host-e2e` shards build the same host and read one slot. Only `faults-0` writes it.
-  Share `pion.lock` checkouts per scope (`pion-station-git-v1-*` for station/station-main/harness,
-  `pion-station-git-host-v1-*` for `pion/station-host` and `station-pion`). Drop bare mirrors before saving.
+  Share `pion.lock` checkouts per scope (`pion-station-git-v2-*` for station/station-main/harness,
+  `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`). Drop bare mirrors before saving.
   Save only on main with `reserve` seconds left before `JOB_END`. Skip caches on persistent self-hosted runners.
   The Pion station's real-process closed loop
   (`station/side/pion-station-sessions-host-e2e.test.ts`) runs in `check-base` (`scripts/check.sh` part station,
@@ -43,7 +45,7 @@
   `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
   `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend on
   `natives-build-linux` (+ `natives-readers-linux`), bypassing cross-builds and `natives` (a status for
-  other workflows and `gate`; main's jobs need its four builds); branches scope `win32-*` to `station`/`station_windows_test`
+  other workflows and `gate`; main's jobs need its four builds); queue runs scope `win32-*` to `station`/`station_windows_test`
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
@@ -51,11 +53,9 @@
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
-  use `macos-26` on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`, `desktop-build` via R2 `--hand`;
-  `workflows/macos-pion-cache.yml` warms `macos-26` CAS/toolchain on main for PRs). A branch plans `natives-mac`
-  only when used, `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
-  `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
-  `station`/`mac_build_macos`/`release_smoke`. Those four on main's self-hosted Macs and
+  use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). `desktop-build` uses R2 `--hand`.
+  `workflows/macos-pion-cache.yml` warms hosted CAS and toolchains. Keep the four `natives-mac*` builds separate
+  so readers and the station shell can finish within five minutes. On main's self-hosted Macs these jobs and
   `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
   env), never `--publish` (Shanghai's uploads cut at 5m; native-artifacts keeps main's newest 10); `macos-26` or no
   token use `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
@@ -143,10 +143,9 @@
   `win32-arm64`) are built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
   Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `shell-station`, `pion-reader`,
   `station-pion`) are cross-built on Linux in `natives-build` as x64's are (`aarch64-pc-windows-gnullvm`, zig's
-  `aarch64-windows-gnu`), and a branch that changes the station runs them on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
-  new target's first shell-station and mesh, cold, take longer than a branch job's 5 minutes, and a branch's warmed
-  Cargo cache is evicted within minutes: its archives were built once elsewhere and put in `native-artifacts` by key, as
-  main's `--publish` puts them, so natives-build plans only what changes after. Its pionc CAS slot is its own
+  `aarch64-windows-gnu`), and the queue runs changed station parts on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
+  new target needs initial shell-station and mesh archives in `native-artifacts` by key before CI can meet 5m.
+  Give it its own pionc CAS slot
   (`desktop-win-arm64`, `preview-win-arm64`): an x64 object never passes for an ARM64 one.
 - GitHub's Windows images fill C: lazily from remote storage: a file's first read runs at 2-3 MB/s across small
   headers on most runners (clang.exe alone 8-14 s to start), 200 MB/s once read, so a Windows build's time is mostly

@@ -650,6 +650,25 @@ test("the phone lends on a signed grant alone, and no more once it is taken back
   }
 });
 
+test("a fresh core converts personal waiting actions, bounds failures and allows dismissal", async () => {
+  const c = cloud();
+  const a = device(c, "a");
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body({ exp: 4_000_000_000 }), "why"));
+    const entry = a.lock.entries(SUB)[0]!;
+    const items = Array.from({ length: 10 }, (_, i) => ({ id: String(i), entry, act: "approve", name: "a", at: 1, state: i === 9 ? "waiting" : "failed" }));
+    await a.runner.run(a.host.storageSet("personal-lock-pending-7331", new TextEncoder().encode(JSON.stringify([...items, { ...items[9], id: "internal", act: null }]))));
+    const again = new PersonalLock({ host: a.host, runner: a.runner, cloud: c.call, device: () => Effect.succeed(a.id), label: () => "a", changed: () => {} });
+    await a.runner.run(again.refresh(SUB));
+    assert.deepEqual(again.pending(SUB).map((r) => r.id), items.slice(2).map((r) => r.id));
+    assert.equal(again.pending(SUB).at(-1)?.state, "failed");
+    again.dismissPending(SUB, "9");
+    assert.deepEqual(again.pending(SUB).map((r) => r.id), items.slice(2, 9).map((r) => r.id));
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
 test("a phone started anew reads the lock it pinned, and lends for its grants before any station is reached", async () => {
   const c = cloud();
   const a = device(c, "a");

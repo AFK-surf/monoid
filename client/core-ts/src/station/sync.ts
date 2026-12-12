@@ -292,19 +292,21 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const idText = (v: unknown): string | null => (typeof v === "string" ? v : typeof v === "number" ? String(v) : null);
 
 /// One `step` event, as useLiveSession applies it. `held`: how far the transcript held here goes (its last item's number
-/// and one), kept with a step as it ends. A phase event or the next main step replaces finished thinking and
-/// writing placeholders even when the transcript has not caught up. Tools and subagents can run in parallel.
+/// and one), kept with a step as it ends. A new main step replaces thinking or writing even if its end never came.
+/// Tools and subagents can run in parallel. A responding phase can follow the start of the current step.
 export function applyStep(view: LiveView, event: unknown, now: number, held = 0): void {
   const kind = str(get(event, "kind")) ?? "";
   const id = get(event, "id") ?? null;
   if (kind === "phase") {
-    view.steps = view.steps.filter((step) => !endedModelStep(step));
-    view.phase = { phase: get(event, "phase") ?? null, since: Math.round(now) };
+    const phase = get(event, "phase") ?? null;
+    const replace = phase === "requesting" || phase === "working";
+    view.steps = view.steps.filter((step) => !endedModelStep(step) && !(replace && isMainModelStep(step)));
+    view.phase = { phase, since: Math.round(now) };
   } else if (kind === "start") {
     const before = view.steps.find((s) => equal(get(s, "id"), id));
     const startedAt = get(before, "startedAt");
     const subagent = get(event, "subagent") === true;
-    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || !endedModelStep(step)));
+    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || (!endedModelStep(step) && !isMainModelStep(step))));
     const input = get(event, "input");
     const step: Record<string, unknown> = { id, step: get(event, "step") ?? null, input: typeof input === "string" ? input : "", startedAt: typeof startedAt === "number" ? startedAt : Math.round(now) };
     const tool = get(event, "tool");
@@ -317,6 +319,11 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
     // On new steps: the ones there are in the live topic's value as it was made (shared).
     view.steps = view.steps.map((s) => (equal(get(s, "id"), id) && isObject(s) ? { ...s, ended: true, held } : s));
   }
+}
+
+function isMainModelStep(step: unknown): boolean {
+  const kind = get(step, "step");
+  return get(step, "subagent") !== true && (kind === "thinking" || kind === "text");
 }
 
 function endedModelStep(step: unknown): boolean {
@@ -3210,7 +3217,13 @@ export class StationsSync {
   /// `read` of a thread's entries as a read of its station's history, the read after it while items come.
   #historyReadAs(address: string, id: number, read: fill.Read): HistoryRead {
     const asked = this.channels.batchedAs(entriesOf(address, id), read);
-    return { path: asked.path, apply: (a, _gen, window) => (asked.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) }) > 0 ? this.#entriesNext(address, id, window) : null) };
+    return {
+      path: asked.path,
+      apply: (a, _gen, window) => {
+        asked.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
+        return asked.progressed ? this.#entriesNext(address, id, window) : null;
+      },
+    };
   }
 
   /// A thread's next read after a page of it came (`channels.ts` `next`): of its kept span where it is small, else of
@@ -3236,8 +3249,8 @@ export class StationsSync {
     const read = this.channels.batched(channel, headHint);
     if (read === null) return null;
     const apply = (a: { status: number; body: unknown }, _gen: number, window: { used: boolean }) => {
-      const came = read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
-      if (came <= 0) return null;
+      read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
+      if (!read.progressed) return null;
       return channel.kind === ENTRIES ? this.#entriesNext(channel.station, Number(channel.id), window) : this.#channelRead(channel);
     };
     return { path: read.path, apply };
