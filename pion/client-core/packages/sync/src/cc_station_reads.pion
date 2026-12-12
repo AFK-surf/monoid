@@ -242,7 +242,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
     let sc = topic_text(topic, "scope")
     return (if sc.length() > 0 { sc } else { self.workspace }) == ws
   }
-  (is_station_read_topic(topic.name) || transcript_topic_names().contains(topic.name)) && resource_key == "chats:" + topic_text(topic, "station")
+  (is_station_read_topic(topic.name) || transcript_topic_names().contains(topic.name) || pick_session_key(topic).is_some()) && resource_key == "chats:" + topic_text(topic, "station")
 }
 
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.

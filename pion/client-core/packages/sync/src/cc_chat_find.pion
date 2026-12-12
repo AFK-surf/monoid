@@ -501,6 +501,11 @@ fn ClientCore::chat_find_parts(self : ClientCore, w : ChatFindWalk, takes : (sto
   }
 }
 
+/// Live walks and cumulative parts, for measuring the work done before an app request.
+pub fn ClientCore::chat_find_progress(self : ClientCore) -> (Int, Int) {
+  (self.station_searches.find_walks.length(), self.station_searches.find_parts_walked)
+}
+
 /// One turn's part of the walks left (`chat_find_parts`): those whose page is gone dropped, one walked on, its page
 /// said again once walked. Whether one was walked on.
 pub fn ClientCore::chat_find_walk_turn(self : ClientCore) -> Bool {

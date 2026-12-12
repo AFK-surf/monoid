@@ -2046,7 +2046,8 @@ export class Choose implements Owner {
           fast: get(s, "fast") ?? null,
           ...speedFields(s), ...tuiFields(s),
           context: contextOf(get(s, "context")),
-          ...sessionPickAccounts(s),
+          // A chat row can name the model without saying which accounts the session allows.
+          ...(["profile", "profiles", "profilePinned"].some((f) => get(s, f) !== undefined) ? sessionPickAccounts(s) : {}),
         };
         const current = isObject(agent.account) ? agent.account : null;
         const ov = overview();
@@ -3070,8 +3071,13 @@ export class Choose implements Owner {
         saved = { done: { saved: true } };
         break;
       case "session": {
-        const params: J = { station, key: o.key, model: next.model, effort: next.effort, profile: next.profile };
-        if (Array.isArray(next.profiles) && next.profiles.length > 1) params.profiles = next.profiles;
+        const params: J = { station, key: o.key, model: next.model, effort: next.effort };
+        // A missing selection leaves it alone. An explicit null in the draft means all accounts.
+        const draft = this.#drafts.get(key) ?? {};
+        if ("profile" in v.value || "profile" in draft || "profiles" in draft) {
+          params.profile = next.profile;
+          if (Array.isArray(next.profiles) && next.profiles.length > 1) params.profiles = next.profiles;
+        }
         if (next.runtime !== v.value.runtime) params.runtime = next.runtime;
         if (v.claudeModeAvailable && (next.tui === true) !== (v.value.tui === true)) params.tui = next.tui === true;
         if (v.fastAvailable === true) params.fast = next.fast;

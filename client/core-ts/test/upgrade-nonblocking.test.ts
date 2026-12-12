@@ -46,6 +46,44 @@ async function openData(sql: NodeSql) {
   return { data, runner, host };
 }
 
+test("entry_things is deferred on nonempty databases and optional on a future read-only schema", async () => {
+  const raw = new DatabaseSync(":memory:");
+  const sql = new NodeSql(raw, true);
+  const first = await openData(sql);
+  first.data.putItems("entry", ST, "7", [[1, { thread: 7, n: 1, kind: "message", text: "https://example.com" }]]);
+  await run(first.data.written);
+  await run(first.data.logNumbersEnsured);
+  first.runner.shutdown();
+  sql.exec("DROP INDEX entry_things");
+  const queries: string[] = [];
+  const all = sql.all.bind(sql);
+  sql.all = (q, params) => {
+    queries.push(q);
+    return all(q, params);
+  };
+  const changes = () => JSON.stringify(all("SELECT total_changes(), (SELECT schema_version FROM pragma_schema_version)"));
+  const before = changes();
+  const old = await openData(sql);
+  assert.equal(changes(), before, "no DDL or DML on open");
+  assert.equal(old.data.logThings(ST, "7", 1).size, 1);
+  assert.doesNotMatch(queries.find(q => q.includes("json_array_length"))!, /INDEXED BY entry_things/);
+  await run(old.data.logNumbersEnsured);
+  assert.equal(all("SELECT 1 FROM sqlite_master WHERE name = 'entry_things'").length, 1, "maintenance committed the index");
+  queries.length = 0;
+  old.data.logThings(ST, "7", 2);
+  assert.match(queries.find(q => q.includes("json_array_length"))!, /INDEXED BY entry_things/);
+  old.runner.shutdown();
+  sql.exec("DROP INDEX entry_things; PRAGMA user_version = 99");
+  const newer = changes();
+  queries.length = 0;
+  const ro = await openData(sql);
+  assert.equal(ro.data.logThings(ST, "7", 1).size, 1);
+  assert.doesNotMatch(queries.find(q => q.includes("json_array_length"))!, /INDEXED BY entry_things/);
+  assert.equal(changes(), newer);
+  ro.runner.shutdown();
+  raw.close();
+});
+
 test("pre-#11144/#11187 non-empty DB upgrade defers large indexes and slack_said bot backfill off cold open, resumes across restart, and writes 0 on reopen", async () => {
   const raw = new DatabaseSync(":memory:");
   const sql = new NodeSql(raw, true);

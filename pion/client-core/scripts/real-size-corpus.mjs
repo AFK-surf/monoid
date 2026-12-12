@@ -31,7 +31,7 @@ import {
   sharedPlace, sidecarOf, digest, threadAfter, LAST_SEEN, chatPeekKey, topicKey, workloadWindow,
   ASKED, CAUSES, LONG, WINDOWS, WINDOW_STEP, held, topicOf,
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, CHAT_MESSAGES, JOB, JOB_LOG_LINES, LETTERS_COUNT, MOVES_ASKED, OUTLINED, PEOPLE, STATIONS, UP,
-  changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, liveStepped, messageAdded, more, othersPresetsOf,
+  changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
   outlinedEdit, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
   chatArchived, chatRenamed, DRIVE, driveAdded, SEARCH, subchatSearchOf,
   devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, netOf, resourcesOf,
@@ -203,6 +203,7 @@ const RUN = {
     const said = messageAdded(h.base, h.t.host.nowMs(), h.chat, thingSaid(h.t.host.nowMs()));
     await agentSaid(h, said);
     h.t.set({ topic: "letters", station: CHAT.station, thread: CHAT.thread }, lettersHeld(h.base, undefined, [said[0][1].entries.at(-1)]));
+    h.t.set({ topic: "letters", station: CHAT.station, thread: CHAT.thread, things: true }, thingsHeld(h.base, [said[0][1].entries.at(-1)]));
   },
 };
 
@@ -713,7 +714,7 @@ function steps(h, long) {
   const out = [];
   const call = (op, args) => out.push({ op, args });
   const wire = (msg) => call("core.wire", { msg });
-  const rows = [...fixtureOf(h), ...more(h.base)];
+  const rows = [...fixtureOf(h), ...more(h.base)].filter(([topic]) => !(topic.topic === "letters" && topic.things === true));
   const accountRecords = records(h.base);
   const me = accountRecords.find(([table, key]) => table === "me" && key === "s1")[2];
   call("sql.run", { sql: "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", params: ["ws", "heard:" + CHAT.station, JSON.stringify(HEARD)] });

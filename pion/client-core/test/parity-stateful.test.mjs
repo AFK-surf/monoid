@@ -296,6 +296,59 @@ test("a read the station refused: kept or rolled back, asked again, then told by
   }
 });
 
+function pickerStation() {
+  const answers = base();
+  const model = "gpt-6-astra";
+  const profiles = ["p1", "p2"].map((id) => ({
+    id, name: id + "@example.com", runtime: "codex", runtimes: ["codex"], models: [model], access: { kind: "subscription" }, check: { state: "ok" },
+  }));
+  answers["GET /overview"] = { ...answers["GET /overview"], profiles, accountSubsets: true };
+  Object.assign(answers["GET /chats?shared=1"][0].agents[0], { runtime: "codex", model });
+  const session = { ...answers["GET /sessions"][0], runtime: "codex", model, profile: "p1" };
+  answers["GET /sessions"] = [session];
+  answers["GET /sessions/k1"].session = session;
+  return answers;
+}
+
+test("a session picker leaves an unknown account selection alone when saving effort", async () => {
+  const pair = await Pair.of("session-save", () => {
+    const answers = pickerStation();
+    answers["GET /sessions"] = status(503, {});
+    answers["GET /sessions/k1"] = status(503, {});
+    answers["POST /sessions/k1/settings"] = { ok: true };
+    return answers;
+  });
+  try {
+    await pair.tell("overview", pair.answers[0]["GET /overview"]);
+    const params = { station: "ws/st", of: "session:k1" };
+    await pair.say({ id: 1, subscribe: { topic: "pick", ...params } });
+    await pair.say({ id: 2, call: "pick.save", params: { ...params, effort: "medium" } });
+    const writes = [pair.ts, pair.station].map(({ host }) => host.requests
+      .filter((r) => r.method === "POST" && r.url.endsWith("/sessions/k1/settings"))
+      .map((r) => JSON.parse(new TextDecoder().decode(r.body))));
+    assert.deepEqual(writes, [[{ model: "gpt-6-astra", effort: "medium" }], [{ model: "gpt-6-astra", effort: "medium" }]]);
+  } finally {
+    pair.close();
+  }
+});
+
+test("the open session picker follows the current account and a later pin", async () => {
+  const pair = await Pair.of("session-pick", pickerStation);
+  const selection = (v) => ({ current: v.accounts.find((a) => a.current)?.id, pinned: v.draft.profile, repick: v.repick });
+  try {
+    await pair.say({ id: 1, subscribe: { topic: "session", station: "ws/st", key: "k1" } });
+    await pair.say({ id: 2, subscribe: { topic: "pick", station: "ws/st", of: "session:k1" } });
+    await pair.tell("overview", pair.answers[0]["GET /overview"]);
+    const auto = same(pair, 2, "automatic allocation", selection);
+    assert.equal(auto.current, "p1");
+    assert.ok(auto.repick);
+    await pair.tell("session", { ...pair.answers[0]["GET /sessions"][0], profile: "p2", profilePinned: true });
+    assert.deepEqual(same(pair, 2, "pinned account", selection), { current: "p2", pinned: "p2", repick: undefined });
+  } finally {
+    pair.close();
+  }
+});
+
 test("a second agent joins a chat and a new chat comes: sessions and threads merged into the list", async () => {
   const pair = await Pair.of("merge", base);
   try {

@@ -12,7 +12,7 @@ import { parseTopic, type Topic } from "../src/protocol.ts";
 import { deepFreeze, isObject } from "../src/util.ts";
 import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
-  chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
+  chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, thingsHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
   netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
   usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf,
 } from "./real-size.ts";
@@ -576,6 +576,7 @@ export const CAUSES: Record<string, Cause> = {
       told(t, base, said);
       // (and the chat's whole log, where its things are found: views.ts `#thingsMade`)
       t.set({ topic: "letters", station, thread: CHAT.thread }, lettersHeld(base, undefined, [(said[0]![1] as J).entries.at(-1)]));
+      t.set({ topic: "letters", station, thread: CHAT.thread, things: true }, thingsHeld(base, [(said[0]![1] as J).entries.at(-1)]));
     },
   },
   // A letter more from another chat.

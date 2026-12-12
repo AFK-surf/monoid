@@ -292,12 +292,14 @@ test "小屏顶栏：大字号(1.3x)且标题缩短为短标题时自动收起�
   }
   if !(bar_extra_target(bar_ref) > 30.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:271: expected true") }
   if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:272") }
+  if chat_title_alpha(t, row2_title_bot(t, long_title)) < 0.9 { panic("large expanded title shows the chat underneath") }
   // Title shrinks to short title -> collapses smoothly to Row 1
   title_sig.set("短")
   t.run_for(chat_bar_collapse_ms + ui::move_most_ms)
   if !(bar_extra_target(bar_ref) == 0.0) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:276") }
   let short_hits = collections::arr_filter(t.words(), fn(w) { w.0 == "短" && w.5 > 0.5 })
   if !(short_hits.length() == 1) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:278") }
+  if chat_title_alpha(t, short_hits[0].2 + short_hits[0].4) < 0.9 { panic("large collapsed title shows the chat underneath") }
   if !(short_hits[0].2 < 50.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:279: expected true") }
   if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:280") }
 }
@@ -913,32 +915,27 @@ test "小屏输入框上方胶囊：390/340/320/280 下 Gemini 4 Neon · 高 逐
 }
 
 ///|
-/// The bar's progressive scroll-edge scrim drawn in the last frame (the frosted glass at the window's top fading out
-/// towards its foot): where it ends and how far above that its color is opaque.
-fn bar_scrim_of(t : ui::Tester) -> Option[(Double, Double)] {
-  let mut got : Option[(Double, Double)] = Option::None
-  for f in t.drawn_fades() {
-    if f.0 == 0 && f.1 < 0.5 && f.6 > 0.0 {
-      let bot = f.1 + f.2
-      match got {
-        Some((b, _)) if b >= bot => ()
-        _ => got = Some((bot, f.6))
-      }
-    }
-  }
-  got
+/// The full-width ground behind the title. The rendered instance carries a negative length for smoothstep.
+fn chat_title_band(t : ui::Tester) -> Option[Array[Double]] {
+  let width = t.ctx().width
+  let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
+    a[5] == 0.0 && a[0] == 0.0 && a[1] == 0.0 && a[2] == width && a[55] != 0.0
+  })
+  if bands.length() > 1 { panic("multiple full-width title fades") }
+  collections::arr_get(bands, 0)
 }
 
 ///|
-/// The opacity of the bar’s bottom fade at `y` (0 at its foot, 1 over the title).
-fn bar_scrim_ramp(t : ui::Tester, y : Double) -> Double {
-  match bar_scrim_of(t) {
-    Some((bot, fade)) => {
+/// Measure the reach independently of the curve, including on the old linear band.
+fn bar_scrim_of(t : ui::Tester) -> Option[(Double, Double)] {
+  collections::opt_map(chat_title_band(t), fn(band) { (band[54], band[55].abs()) })
+}
 
-      sf::dclamp((bot - y) / fade, 0.0, 1.0)
-    }
-    _ => { { panic("abort: fail at chat_bar_node_wbtest.mbt:933: no bar scrim drawn: \{repr_array(collections::arr_map(t.drawn_fades(), fn(x) { repr_tuple([(x.0).to_string(), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5), dmath::format_double_shortest(x.6)]) }))}") } }
-  }
+///|
+fn chat_title_alpha(t : ui::Tester, bottom : Double) -> Double {
+  let band = collections::opt_unwrap(chat_title_band(t))
+  if band[55] >= 0.0 { panic("expected a smooth chat title fade") }
+  title_band_alpha(band, bottom)
 }
 
 ///|
@@ -948,6 +945,60 @@ fn row2_title_bot(t : ui::Tester, title : String) -> Double {
 
     hits[0].2 + hits[0].4
   } else { { panic("abort: fail at chat_bar_node_wbtest.mbt:940: Row 2 title expected once: \{repr_array(collections::arr_map(hits, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}") } }
+}
+
+///|
+/// The list can start with a row that loads older messages, above the first author.
+fn check_chat_list_start(t : ui::Tester, bot : Double, message_y : Double, older~ : Bool = true) -> Unit {
+  for rows in t.list_row_boxes() {
+    for row in rows {
+      let (_, y, _, h) = row
+      guard message_y >= y && message_y < y + h else { continue }
+      if (bot - rows[0].1).abs() > 0.01 {
+        panic("title fade ends at \{dmath::format_double_shortest(bot)}, list starts at \{dmath::format_double_shortest(rows[0].1)}")
+      }
+      if !older && y != rows[0].1 { panic("expected the first message at the list start") }
+      for w in t.words() {
+        if w.0 == "Claude" && w.5 > 0.5 && w.2 >= y && w.2 < y + h {
+          if t.press_lands_at(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0) != "pressed" { panic("first author cannot be pressed") }
+          return
+        }
+      }
+      panic("first author missing")
+    }
+  }
+  panic("first message missing from the chat list")
+}
+
+///|
+test "小屏顶栏：没有更早消息时，短标题和自动展开的标题下第一条消息的作者可见且可点" {
+  let no_older = fn(name : String, topic : sfbase::Topic) -> sfbase::Topic {
+    guard name == "chat" && topic.value is Some(codec::Json::Object(chat)) else { return topic }
+    let full = chat.copy()
+    full.set("more", codec::Json::False)
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(full)) }
+  }
+  for sample in [(390.0, "短标题"), (230.0, "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开")] {
+    let (width, title) = sample
+    let (t, _) = chat_bar_node_tester(title, archivable=true, w=width, msg_count=14, at=14.0, over=no_older)
+    t.move_to(width / 2.0, 400.0)
+    t.wheel(width / 2.0, 400.0, -10000.0)
+    t.run_for(ui::move_most_ms)
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: title, station_name: "Willow" }
+    if width == 230.0 {
+      if !(bar_extra_target(r) > 30.0) { panic("expected the title on the second row") }
+    } else if bar_extra_target(r) != 0.0 { panic("expected a single title row") }
+    let first = collections::opt_unwrap(t.rect_of("第1条："))
+    check_chat_list_start(t, collections::opt_unwrap(bar_scrim_of(t)).0, first.1, older=false)
+    if bar_node_audit(t) != [] { panic("title audit failed at the first message") }
+    t.dispose()
+  }
+}
+
+///|
+fn check_title_list_start(t : ui::Tester, bot : Double) -> Unit {
+  let first = collections::opt_unwrap(first_msg_top(t, "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。"))
+  check_chat_list_start(t, bot, first)
 }
 
 ///|
@@ -961,45 +1012,44 @@ test "小屏顶栏：长标题展开到第 2 行时，底色渐隐随第 2 行�
   t.run_for(ui::move_most_ms)
   let bar_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: long_title, station_name: "Willow" }
   if !(bar_extra_target(bar_ref) == 0.0) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:954") }
-  // Collapsed: the scrim ends 28pt past the bar's foot (Apple iOS 27 .soft feather), keeping the status bar at fade_r = 1.0
+  // The status bar stays opaque. The list starts where the fade ends.
   match bar_scrim_of(t) {
     Some((bot0, fade0)) => {
-
-      let foot0 = bar_foot_at(390.0)
-      if !((bot0 - (foot0 + 28.0)).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:958: collapsed scrim foot \{dmath::format_double_shortest(bot0)} vs bar foot \{dmath::format_double_shortest(foot0)} + 28") }
-      if !(fade0 > 28.0 && fade0 < bot0 - 47.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:959: collapsed fade \{dmath::format_double_shortest(fade0)} starts below the title (bot \{dmath::format_double_shortest(bot0)})") }
+      check_title_list_start(t, bot0)
+      if !(fade0 > list_room && fade0 < bot0 - 47.0) { panic("collapsed fade \{dmath::format_double_shortest(fade0)} outside the title area ending at \{dmath::format_double_shortest(bot0)}") }
       let row1_words = collections::arr_filter(t.words(), fn(w) { w.2 < 100.0 && w.1 > 44.0 && w.5 > 0.5 && w.0 == long_title })
       if row1_words.length() > 0 {
 
+        if chat_title_alpha(t, row1_words[0].2 + row1_words[0].4) < 0.9 { panic("collapsed title shows the chat underneath") }
         t.tap(row1_words[0].1 + 20.0, row1_words[0].2 + row1_words[0].4 / 2.0)
         t.run_for(chat_bar_expand_ms / 2.0)
         match bar_scrim_of(t) {
           Some((bot_mid, fade_mid)) => {
-
+            check_title_list_start(t, bot_mid)
             t.run_for(chat_bar_expand_ms)
             let extra = bar_extra_target(bar_ref)
             if !(extra >= 30.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:967: expanded Row 2 height \{dmath::format_double_shortest(extra)}") }
             match bar_scrim_of(t) {
               Some((bot1, fade1)) => {
-
+                check_title_list_start(t, bot1)
                 if !(bot_mid > bot0 + 1.0 && bot_mid < bot1 - 1.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:969: mid-expand scrim foot \{dmath::format_double_shortest(bot0)} < \{dmath::format_double_shortest(bot_mid)} < \{dmath::format_double_shortest(bot1)}") }
-                let foot1 = foot0 + extra
-                if !((bot1 - (foot1 + 28.0)).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:971: expanded scrim foot \{dmath::format_double_shortest(bot1)} vs bar foot \{dmath::format_double_shortest(foot1)} + 28") }
                 let title_bot = row2_title_bot(t, long_title)
-                let ramp = bar_scrim_ramp(t, title_bot)
+                let ramp = chat_title_alpha(t, title_bot)
                 if !(ramp >= 0.9) { panic("assertion failed at chat_bar_node_wbtest.mbt:974: Row 2 title foot \{dmath::format_double_shortest(title_bot)} under scrim \{dmath::format_double_shortest(bot1)} (fade \{dmath::format_double_shortest(fade1)}): ramp \{dmath::format_double_shortest(ramp)} < 0.9") }
                 // (open, the fade a band at the bar's foot; on its way, narrowing from the collapsed one towards it)
-                if !(fade1 <= 52.0 + 0.01) { panic("assertion failed at chat_bar_node_wbtest.mbt:979: expanded fade \{dmath::format_double_shortest(fade1)} <= 52") }
+                if (fade1 - 26.4).abs() > 0.01 { panic("expanded title fade must span 1.2 times the 8pt padding and 14pt gap") }
                 if !(fade_mid >= fade1 - 0.01 && fade_mid <= fade0 + 0.01) { panic("assertion failed at chat_bar_node_wbtest.mbt:980: mid-expand fade \{dmath::format_double_shortest(fade_mid)} between \{dmath::format_double_shortest(fade1)} and \{dmath::format_double_shortest(fade0)}") }
                 if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:984: expanded audit: \{repr_array(collections::arr_map(bar_node_audit(t), fn(x) { utf16::debug_quote(x) }))}") }
                 // Tap Row 2 to collapse: back to the baseline
                 let row2_hits = collections::arr_filter(t.words(), fn(w) { w.2 >= 48.0 && w.0 == long_title && w.5 > 0.5 })
                 t.tap(row2_hits[0].1 + row2_hits[0].3 / 2.0, row2_hits[0].2 + row2_hits[0].4 / 2.0)
-                t.run_for(chat_bar_collapse_ms * 1.5)
+                t.run_for(chat_bar_collapse_ms / 2.0)
+                check_title_list_start(t, collections::opt_unwrap(bar_scrim_of(t)).0)
+                t.run_for(chat_bar_collapse_ms)
                 if !(bar_extra_target(bar_ref) == 0.0) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:989") }
                 match bar_scrim_of(t) {
                   Some((bot2, fade2)) => {
-
+                    check_title_list_start(t, bot2)
                     if !((bot2 - bot0).abs() < 0.5 && (fade2 - fade0).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:991: back to \{dmath::format_double_shortest(bot0)}/\{dmath::format_double_shortest(fade0)}: \{dmath::format_double_shortest(bot2)}/\{dmath::format_double_shortest(fade2)}") }
                     if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:992") }
                   }
@@ -1022,18 +1072,19 @@ test "小屏顶栏：放不下 3 字而自动展开到第 2 行时，第 2 行�
   let tight_title = "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开"
   let (t, _) = chat_bar_node_tester(tight_title, archivable=true, w=230.0, msg_count=14, at=14.0)
   t.run_for(ui::move_most_ms)
+  t.move_to(115.0, 400.0)
+  t.wheel(115.0, 400.0, -10000.0)
+  t.run_for(ui::move_most_ms)
   let bar_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: tight_title, station_name: "Willow" }
   let extra = bar_extra_target(bar_ref)
   if !(extra > 30.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:1002: must auto-expand on mount") }
   match bar_scrim_of(t) {
     Some((bot, fade)) => {
-
-      let foot = bar_foot_at(230.0) + extra
-      if !((bot - (foot + 28.0)).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:1005: scrim foot \{dmath::format_double_shortest(bot)} vs bar foot \{dmath::format_double_shortest(foot)} + 28") }
+      check_chat_list_start(t, bot, collections::opt_unwrap(t.rect_of("第1条：")).1)
       let title_bot = row2_title_bot(t, tight_title)
-      let ramp = bar_scrim_ramp(t, title_bot)
+      let ramp = chat_title_alpha(t, title_bot)
       if !(ramp >= 0.9) { panic("assertion failed at chat_bar_node_wbtest.mbt:1008: Row 2 title foot \{dmath::format_double_shortest(title_bot)} under scrim \{dmath::format_double_shortest(bot)} (fade \{dmath::format_double_shortest(fade)}): ramp \{dmath::format_double_shortest(ramp)} < 0.9") }
-      if !(fade <= 52.0 + 0.01) { panic("assertion failed at chat_bar_node_wbtest.mbt:1009: fade \{dmath::format_double_shortest(fade)} <= 52") }
+      if (fade - 26.4).abs() > 0.01 { panic("auto-expanded title fade has the wrong length") }
       if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:1010: auto-expanded audit: \{repr_array(collections::arr_map(bar_node_audit(t), fn(x) { utf16::debug_quote(x) }))}") }
     }
     _ => { { panic("abort: fail at chat_bar_node_wbtest.mbt:1003: no scrim") } }
@@ -1092,10 +1143,17 @@ test "小屏聊天条：仅后台任务时不显示 web 胶囊，ⓘ 对话信�
 ///|
 test "小屏顶栏：标题背后绘制底色渐隐，不抓取聊天背景" {
   let (t, _) = chat_bar_node_tester("标题可读性")
-  let fade = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && a[1] < 1.0 && a[2] > 300.0 && a[55] > 0.0 })
-  if fade.length() != 1 { panic("expected one full-width title fade") }
+  let band = collections::opt_unwrap(chat_title_band(t))
+  if band[55] >= 0.0 { panic("expected a smooth chat title fade") }
+  let end = band[54]
+  // At the default font size, the 22.4pt line in a 50pt bar leaves 13.8pt below it.
+  let length = 33.36
+  if (-band[55] - length).abs() > 0.01 { panic("wrong collapsed fade length") }
+  for sample in [(0.0, 0.0), (0.25, 0.15625), (0.5, 0.5), (0.75, 0.84375), (1.0, 1.0)] {
+    if (title_band_alpha(band, end - sample.0 * length) - sample.1).abs() > 0.001 { panic("wrong chat title fade") }
+  }
   let title = collections::opt_unwrap(t.rect_of("标题可读性"))
-  if title_band_alpha(fade[0], title.1 + title.3) < 0.9 { panic("title shows the chat underneath") }
+  if title_band_alpha(band, title.1 + title.3) < 0.9 { panic("title shows the chat underneath") }
   if !collections::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 && g.1 < 100.0 && g.2 < 180.0 }) {
     panic("missing liquid glass title button")
   }
@@ -1106,8 +1164,36 @@ test "小屏顶栏：标题背后绘制底色渐隐，不抓取聊天背景" {
 }
 
 ///|
+test "小屏顶栏：父级链接下沿仍有底色，两条链接均能打开，渐隐止于列表留白末端" {
+  for scale in [1.0, 1.3, 0.85] {
+    for target in [("根规划", "s-c6"), ("任务拆分", "s-c4")] {
+      let (label, session) = target
+      let calls : Array[Made] = []
+      let t = decide_core(calls, "chat-lineage")
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+      let link = collections::opt_unwrap(t.query(.Link, label=label))
+      let (x, y, w, h) = link.rect
+      let bottom = y + h
+      let alpha = chat_title_alpha(t, bottom)
+      if alpha < 0.9 { panic("\{label} at scale \{scale.to_string()} has ground alpha \{alpha.to_string()} at its foot") }
+      let end = collections::opt_unwrap(chat_title_band(t))[54]
+      if (end - bottom - 8.0 - list_room).abs() > 0.01 { panic("fade must end after the breadcrumb padding and list gap") }
+      t.tap(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+      match sfbase::app.nav.top() {
+        .Chat(r) if r.session == session => ()
+        _ => panic("tapping \{label} did not open \{session}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+///|
 /// Effective ground alpha at a text line's lower edge, including the band's bottom fade.
 fn title_band_alpha(a : Array[Double], y : Double) -> Double {
-  if y < a[1] || y > a[1] + a[3] || a[55] <= 0.0 { return 0.0 }
-  a[11] * sf::dclamp((a[54] - y) / a[55], 0.0, 1.0)
+  if y < a[1] || y > a[1] + a[3] || a[55] == 0.0 { return 0.0 }
+  let u = (a[54] - y) / a[55].abs()
+  a[11] * (if a[55] < 0.0 { bar_smoothstep(0.0, 1.0, u) } else { sf::dclamp(u, 0.0, 1.0) })
 }

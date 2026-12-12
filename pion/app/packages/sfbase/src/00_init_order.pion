@@ -345,6 +345,7 @@ pub let board_lanes : Array[String] = ["draft", "wait", "run", "done", "watch"]
 
 // origin: board.mbt:402:1:48:67
 let board_writing_here : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let board_edit_failed : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
 let board_writing_failed : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_new()
 
 // origin: board.mbt:607:5:42:54
@@ -8944,6 +8945,7 @@ let words_keys : String =
 "web-pages.profiles.disableModalLead\u{1e}" +
 "web-pages.profiles.disableProfileBody\u{1e}" +
 "web-pages.profiles.disabled\u{1e}" +
+"web-pages.profiles.disabledHereShort\u{1e}" +
 "web-pages.profiles.enableAllAction\u{1e}" +
 "web-pages.profiles.enableAllModels\u{1e}" +
 "web-pages.profiles.enableModel\u{1e}" +
@@ -13879,6 +13881,7 @@ let en_packed : String =
 "Turning off a workspace stops its chats from using this account. Turning off all disables it everywhere.\u{1e}" +
 "The account and its settings are kept, and can be enabled again. Sessions using it move to another Profile, or stop if none is available. Stations with shared copies sync the disabled state after they update.\u{1e}" +
 "Disabled\u{1e}" +
+"Disabled here\u{1e}" +
 "Enable all\u{1e}" +
 "enable all models\u{1e}" +
 "Enable {model}\u{1e}" +
@@ -18802,6 +18805,7 @@ let ja_packed : String =
 "ワークスペースをオフにすると、そのチャットではこのアカウントを使わなくなります。すべてオフにすると全体で停止します。\u{1e}" +
 "アカウントと設定は保持され、あとから再度有効化できます。使用中のセッションは別の Profile に切り替わり、利用可能な Profile がない場合は停止します。共有コピーを持つ station も更新後に無効状態が同期されます。\u{1e}" +
 "無効\u{1e}" +
+"ここでは無効\u{1e}" +
 "すべて有効にする\u{1e}" +
 "すべてのモデルを有効化\u{1e}" +
 "{model} を有効化\u{1e}" +
@@ -23725,6 +23729,7 @@ let ko_packed : String =
 "워크스페이스를 끄면 해당 대화에서 이 계정을 사용하지 않습니다. 모두 끄면 전체에서 중지됩니다.\u{1e}" +
 "계정과 설정은 그대로 유지되며 나중에 다시 활성화할 수 있습니다. 사용 중인 대화는 다른 Profile로 전환되고, 사용할 수 있는 Profile이 없으면 중지됩니다. 공유 사본이 있는 station은 업데이트 후 사용 중지 상태를 동기화합니다.\u{1e}" +
 "사용 중지됨\u{1e}" +
+"여기서 사용 안 함\u{1e}" +
 "모두 사용\u{1e}" +
 "모든 모델 사용\u{1e}" +
 "{model} 사용\u{1e}" +
@@ -28648,6 +28653,7 @@ let zh_packed : String =
 "关闭某个 workspace 后，那里的对话不再使用此账号；全部关闭即全局停用。\u{1e}" +
 "账号和配置会保留，以后可以重新启用。使用它的会话会切换到其他 Profile；没有可用的 Profile 时会停止。共享副本的 station 更新后会同步停用状态。\u{1e}" +
 "已停用\u{1e}" +
+"此处已停用\u{1e}" +
 "全部启用\u{1e}" +
 "全选\u{1e}" +
 "启用 {model}\u{1e}" +
@@ -33571,6 +33577,7 @@ let zh_tw_packed : String =
 "關閉某個 workspace 後，那裡的對話不再使用此帳號；全部關閉即全域停用。\u{1e}" +
 "帳號和設定會保留，以後可以重新啟用。使用它的會話會切換到其他 Profile；沒有可用的 Profile 時會停止。共享副本的 station 更新後會同步停用狀態。\u{1e}" +
 "已停用\u{1e}" +
+"此處已停用\u{1e}" +
 "全部啟用\u{1e}" +
 "全選\u{1e}" +
 "啟用 {model}\u{1e}" +
@@ -37696,9 +37703,9 @@ let ws_row_icon : Double = 20.0
 
 let ws_action_icon_mouse : Double = 15.0
 
-let ws_row_mouse : ui::Style = ui::css("min_h=S10")
+let ws_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5, gap=.S1_5)
 
-let ws_action_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5)
+let ws_row_mouse_comma : ui::Style = ui::style(min_h=.S8, py=.S1, gap=.S1_5)
 
 // origin: workspace_row_node.mbt:254:1:29:29
 let ws_row_check : Double = 14.0

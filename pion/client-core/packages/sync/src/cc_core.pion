@@ -12,6 +12,14 @@ import "sql"
 import "store"
 import "views"
 
+/// A pause alone is still drained by run_ready_from for the current app message. The timer only
+/// enqueues work: tick_while can give way to the next message between the named tasks it runs.
+fn ClientCore::fork_after_message(self : ClientCore, name : String, task : ((effect::Exit[Unit]) -> Unit) -> Unit) -> Unit {
+  self.rt.after(0, fn() -> Unit {
+    let _ = self.rt.fork_quiet_named(name, task)
+  })
+}
+
 struct MarksWanted {
   mut in_flight : Bool
   /// A read waits for the burst of events asking it to end (`EVENTS_COALESCE_MS`, sync.ts `marksFlushing`).

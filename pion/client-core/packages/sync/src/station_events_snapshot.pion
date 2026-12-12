@@ -489,6 +489,7 @@ pub fn StationEvents::apply_thread_entries(
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_thread_entries" })
   }
   let before = self.db.write_generation()
+  let before_entry = self.db.table_generation("entry")
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
     self.apply_thread_entries_in_burst(b, expected_thread, payload, quiet=quiet)
@@ -500,6 +501,12 @@ pub fn StationEvents::apply_thread_entries(
     }
     sql::SqlResult::Ok((count, entries, added_entries)) => {
       self.burst_committed()
+      if entries.length() > 0 {
+        let numbers : Array[(Int, Int)] = []
+        for e in entries { numbers.push((expected_thread, j_int(e, "n"))) }
+        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers)
+        (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), [expected_thread])
+      }
       self.commit_thread_entries_side_effects(expected_thread, entries, before, self.db.write_generation(), quiet, added_entries)
       sql::SqlResult::Ok(count)
     }
@@ -572,6 +579,7 @@ pub fn StationEvents::apply_snapshot(
 ) -> sql::SqlResult[Int] {
   let changed_chats : Array[String] = []
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
+  let before_entry = self.db.table_generation("entry")
   let snap_events : Array[CoreEvent] = []
   let (has_chats_arr, chats_arr) : (Bool, Array[base_codec::Json]) = match snapshot {
     base_codec::Json::Arr(xs) => (true, xs)
@@ -771,6 +779,16 @@ pub fn StationEvents::apply_snapshot(
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(count) => {
+      if added_entries.length() > 0 {
+        let threads : Array[Int] = []
+        let numbers : Array[(Int, Int)] = []
+        for e in added_entries {
+          threads.push(e.0)
+          numbers.push((e.0, e.1.n))
+        }
+        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers)
+        (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), threads)
+      }
       self.burst_committed()
       match shared_fence {
         Some(fence) if waiting => {

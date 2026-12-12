@@ -1104,6 +1104,82 @@ describe("the Codex driver", { concurrency: true }, () => {
     assert.equal(starts(p.dump).length, 1);
   });
 
+  test("a Codex installation check that finishes after handover cannot request a repair", async () => {
+    const missing = Promise.withResolvers<{ binary: string; helper: string }>();
+    let reported = false;
+    const first = driver({ missingHost: () => missing.promise, incompleteInstallation: () => { reported = true; } });
+    const opening = first.open(options(profile()), listen().push);
+    first.detach();
+    missing.resolve({ binary: "/codex", helper: "/codex-code-mode-host" });
+    await assert.rejects(opening, /agents were let go/);
+    assert.equal(reported, false);
+  });
+
+  test("a Codex open that crosses handover cannot take the runner back", async () => {
+    const probing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<null>();
+    // Adopt the first thread so this driver's first version check is the one we hold.
+    const seed = driver();
+    const p = profile();
+    const a = listen();
+    const one = await seed.open(options(p), a.push);
+    await one.prompt("hold:1");
+    await a.until((e) => said(e).includes("d0 "));
+    await seed.freeze();
+    const initial = one.snapshot();
+    seed.detach();
+    await allLeft();
+
+    const first = driver({ installedVersion: () => {
+      probing.resolve();
+      return release.promise;
+    } });
+    const resume = options(p, { resume: one.id() });
+    const running = await first.adopt(resume, initial, listen().push);
+    const opening = first.open(options(p), listen().push);
+    await probing.promise;
+    await first.freeze();
+    const snapshot = running.snapshot();
+    first.detach();
+    await allLeft();
+
+    const next = driver();
+    const b = listen();
+    const taken = await next.adopt(resume, snapshot, b.push);
+    release.resolve(null);
+    await assert.rejects(opening, /agents were let go/);
+    await assert.rejects(first.open(options(p), listen().push), /agents were let go/);
+    await assert.rejects(first.adopt(resume, snapshot, listen().push), /agents were let go/);
+    assert.equal(first.ownedRunners().size, 0);
+    assert.equal(await taken.steer("finish"), true);
+    await b.until(ended(1));
+    assert.deepEqual(outcome(b.events), { kind: "completed" });
+    assert.equal(b.events.some((e) => e.type === "closed"), false);
+    assert.equal(starts(p.dump).length, 1);
+  });
+
+  test("a driver detached during Codex replay leaves the runner for the next driver", async () => {
+    const first = driver();
+    const p = profile();
+    const a = listen();
+    const one = await first.open(options(p), a.push);
+    await one.prompt("hold:1");
+    await a.until((e) => said(e).includes("d0 "));
+    first.detach();
+    await allLeft();
+
+    const resume = options(p, { resume: one.id() });
+    const middle = driver({ takeUpBytes: 1, taking: () => middle.detach() });
+    await assert.rejects(middle.adopt(resume, null, listen().push), /agents were let go/);
+    assert.equal(middle.ownedRunners().size, 0);
+    const b = listen();
+    const taken = await driver().adopt(resume, null, b.push);
+    assert.equal(await taken.steer("finish"), true);
+    await b.until(ended(1));
+    assert.deepEqual(outcome(b.events), { kind: "completed" });
+    assert.equal(starts(p.dump).length, 1);
+  });
+
   test("a Pion switch never adopts a different runner of the same profile", async () => {
     const first = driver();
     const p = profile();

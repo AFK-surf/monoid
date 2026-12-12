@@ -714,9 +714,11 @@ pub struct StationEvents {
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
-  // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
+  mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)]) -> Unit
+  mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
   mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
+  // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
@@ -807,6 +809,7 @@ pub struct StationEvents {
   mut on_searched : () -> Unit
   mut on_state_changed : (ConnectionState) -> Unit
   // last observed overview projections for volatile-tick isolation (`overview_fit.pion`)
+  mut last_page_fields : Option[(base_codec::Json, base_codec::Json, Bool)]
   mut last_model_overview : Option[base_codec::Json]
   mut last_agent_overview : Option[base_codec::Json]
   mut last_profiled_overview : Option[base_codec::Json]
@@ -829,6 +832,8 @@ pub fn StationEvents::new(
 ) -> StationEvents {
   StationEvents::{
     kept_docs: StationSearches::new(fn() -> Unit { }),
+    on_entry_numbers: fn(_, _, _) -> Unit {},
+    on_entries_committed: fn(_, _, _) -> Unit {},
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
     workspace: workspace,
@@ -944,6 +949,7 @@ pub fn StationEvents::new(
     on_job_detail: fn(_key : String) -> Unit { () },
     on_searched: fn() -> Unit { () },
     on_state_changed: fn(_s : ConnectionState) -> Unit { () },
+    last_page_fields: None,
     last_model_overview: None,
     last_agent_overview: None,
     last_profiled_overview: None,
@@ -965,6 +971,7 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
   if self.db.verified_tables.contains("sync_tag") {
     let _ = self.db.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'overview'", params=[base_codec::json_str(self.station)])
   }
+  self.last_page_fields = None
   self.last_model_overview = None
   self.last_agent_overview = None
   self.last_profiled_overview = None
@@ -1228,6 +1235,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
+  self.on_entry_numbers = fn(_, _, _) -> Unit {}
+  self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit { }
@@ -1463,35 +1472,4 @@ fn StationEvents::set_state(self : StationEvents, next : ConnectionState) -> Uni
   self.outbox.tell(CoreEvent::ConnectionChanged(self.station, next))
   let cb = self.on_state_changed
   cb(next)
-}
-
-fn sse_event_establishes_stream(
-  ev : wire::Event,
-  stream_resumed : Bool,
-  has_build_header : Bool,
-  has_replay_end : Bool,
-  saw_made : Bool,
-) -> Bool {
-  if stream_resumed {
-    if has_replay_end {
-      ev.name == "replay-end"
-    } else {
-      ev.name.length() > 0 || match ev.id {
-        Some(id) => id.length() > 0
-        None => false
-      }
-    }
-  } else {
-    match ev.id {
-      Some(ev_id) if ev_id.length() > 0 => true
-      _ =>
-      !has_build_header &&
-      !saw_made &&
-      ev.name.length() > 0 &&
-      ev.name != "made" &&
-      ev.name != "missed" &&
-      ev.name != "login-screen" &&
-      ev.name != "log"
-    }
-  }
 }

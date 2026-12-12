@@ -29,6 +29,7 @@ answers the same header for `STILLFAIL_CORE=pion`.
   where no prebuilt one is used, and runs the programs in `core/` (`smoke`, `listen`, `exit`, `collate`, `chat-open`,
   `ws-switch`, `mermaid-smoke`, …); `pion/app/scripts/win.sh` runs Windows' (`collate`, `sealed`, `hello`,
   `engine-sync`), as `preview.yml`'s `windows` job does.
+- `apple_core.mm` calls the Keychain only through its `kc_*` helpers, never `SecItem*` directly: macOS's legacy keychain ignores `kSecUseAuthenticationUIFail` for an item another build made and asks the person, so each call runs with its user interaction off.
 - No C++ exception leaves a core into C, Rust or the UI: every C entry and callback runs its body under `sf_guard`
   (`engine/fatal.h`), and a fatal said where memory ran out is `fatalNoThrow`'s fixed buffer, never a `std::string`
   built inside a `catch` (a second `std::bad_alloc` there is `std::terminate`, a crash with nothing reported).

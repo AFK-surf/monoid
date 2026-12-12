@@ -19,6 +19,7 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "present"
+import "store"
 
 /// Where `newChat.place` put a new chat (`Placement`): the station's address, whether the workspace's scheduler chose
 /// it, and what was picked for it on the station the page showed.
@@ -52,7 +53,7 @@ fn ClientCore::choose_auto_mode(self : ClientCore, scope_ws : String) -> Bool {
 /// `enforcing`: whether station row `s` says its workspace's scheduling policy is in force (`schedulingEnforced`).
 fn ClientCore::choose_enforcing(self : ClientCore, s : base_codec::Json) -> Bool {
   match cj_string(s, "station") {
-    Some(at) => present::cj_true(self.choose_model_overview_or_null(at), "schedulingEnforced")
+    Some(at) => at.length() > 0 && self.can_read_station_key(at, "chats:" + at) && store::station_scheduling_enforced(self.db, at)
     None => false
   }
 }
@@ -69,7 +70,7 @@ fn ClientCore::choose_auto_pool(self : ClientCore, online : Array[base_codec::Js
   for i in 0..<online.length() {
     if cj_string(online[i], "mode") != Some("tasks") && cj_string(online[i], "station").is_some() {
       full.push(online[i])
-      if self.choose_enforcing(online[i]) { said = true }
+      if !said && self.choose_enforcing(online[i]) { said = true }
     }
   }
   if !said {

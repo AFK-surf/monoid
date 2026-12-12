@@ -56,6 +56,7 @@ struct MdList {
   ordered : Bool
   start : Int
   tight : Bool
+  has_task : Bool
   items : Array[MdItem]
 }
 impl Eq for MdList {
@@ -192,6 +193,7 @@ fn core_blocks(nodes : Array[codec::Json], text : String) -> Array[MdBlock] {
       "quote" => out.push(MdBlock::Quote(core_blocks(kids, text)))
       "list" => {
         let mut tight = true
+        let mut has_task = false
         let items = collections::arr_map(kids, fn(li) {
           let (_,k,a) = md_parts(li)
           let mut loose = false
@@ -204,10 +206,11 @@ fn core_blocks(nodes : Array[codec::Json], text : String) -> Array[MdBlock] {
           }
           if loose { tight = false }
           let checked = match math_field(a, "checked") { codec::Json::True => Some(true); codec::Json::False => Some(false); _ => Option::None }
+          if checked is Some(_) { has_task = true }
           MdItem::{ task:checked, blocks:core_item(k, text) }
         })
         let start = math_number(math_field(a, "start")).to_int()
-        out.push(List(MdList::{ ordered:math_field(a, "ordered") == codec::Json::True, start:if start>0 {start}else{1}, tight: tight, items: items }))
+        out.push(List(MdList::{ ordered:math_field(a, "ordered") == codec::Json::True, start:if start>0 {start}else{1}, tight: tight, has_task: has_task, items: items }))
       }
       "table" => {
         let rows = collections::arr_map(kids, fn(r) { let (_,cells,_) = md_parts(r); collections::arr_map(cells, fn(c) { let (_,k,_) = md_parts(c); core_inlines(k, text) }) })

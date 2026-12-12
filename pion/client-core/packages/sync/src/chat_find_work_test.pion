@@ -306,8 +306,9 @@ test "chat_find work: three workspaces, two stations each, words, columns and co
         ts += 1
         cfp_message(core, briefs[i % 6].address, i, ts)
         let _ = cf_made(core)
-        let _ = cf_found(core, briefs, terms, "", 8, true, [])
+        let hits = cf_found(core, briefs, terms, "", 8, true, [])
         let us = clock_monotonic_us() - t
+        cf_must((hits != "") == (q != "zzz"), "unexpected write+search hits: " + q + " " + hits)
         samples.add(us, cw_meter(s, "").0)
       }
       samples.report(label + "write+search q=" + q)

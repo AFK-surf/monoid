@@ -25,8 +25,8 @@ pub fn workspace_label_node(parent : view::View, label : () -> String, loc~ : St
 /// A row of the workspaces' list in `parent`: what (`label`), a line under it (`sub`, none where ""), the one in use
 /// (`checked`, as it says now) checked where it stands, read out selected; lit as pressed while `lit` says so (a finger
 /// that opened the list held over it); before it what `lead` makes (a workspace's
-/// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line), and
-/// last, past its check, what `end` makes (its pin: one column down the list whichever row is checked), each on the
+/// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line),
+/// then what `end` makes (its pin), and last at the far right its check when `checked`, each on the
 /// first line of its words, never across both. `press` done as it is pressed, rippling (clip(Smooth(
 /// LIST_ROW_CORNER)).clickable); read out a button named `label`. Its mark and words on a panel's words' line, every
 /// row's on one.
@@ -50,8 +50,8 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       let pill_row = small && !sf::theme().touch
       sf::style_node(r, fn() {
         if pill_row {
-          let base = if is_action { ws_row().then(ws_action_row_mouse) } else { ws_row().then(ws_row_mouse) }
-          base.then(ui::style(px=sf::room_of(sf::corner_inset)))
+          let mouse = if sf::comma_look_now() { ws_row_mouse_comma } else { ws_row_mouse }
+          ws_row().then(mouse).then(ui::style(px=sf::room_of(sf::corner_inset)))
         } else if small {
           ws_row().then(ui::style(min_h=.Fixed(sf::dmax(ws_row_small, ui::room_least())), px=sf::room_of(sf::panel_title_at_node(r))))
         } else {
@@ -64,7 +64,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       // (its ripple a card's corner in a panel; on desktop popovers, a concentric pill ground highlights the active
       // workspace and pointer hover)
       let corner : view::Live[Double] = if pill_row {
-        let row_r = fn() { sf::look_corner(sf::small_panel_inner(sf::r_menu)) }
+        let row_r = fn() { if sf::comma_look_now() { 6.0 } else { sf::small_panel_inner(sf::r_menu) } }
         let c : view::Live[Double] = .By(row_r)
         r.radius(c, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
         sf::corner_card_node(r, row_r, inset=fn() { sf::corner_inset })
@@ -132,15 +132,15 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         Some(make) => make(r)
         Option::None => ()
       }
-      r.show(checked, fn(k) {
-        k.shrink(.Is(0.0), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
-        sf::first_line_node(k, .Ui, fn(c) { sf::icon_node(c, "check", ws_row_check, .By(fn() { sf::theme().p.accent_text }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore }, loc="src/sfbase/workspace_row_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       match end {
         Some(make) => make(r)
         Option::None => ()
       }
+      r.show(checked, fn(k) {
+        k.shrink(.Is(0.0), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+        sf::first_line_node(k, .Ui, fn(c) { sf::icon_node(c, "check", ws_row_check, .By(fn() { sf::theme().p.text }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/workspace_row_node.pion@stillfail")

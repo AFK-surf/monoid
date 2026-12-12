@@ -296,7 +296,7 @@ export class AccountDb {
       timed("openDetail", () => this.#sessions.openDetail(false, snapshot));
       try {
         if (timed("ensureThreadUnreadOnOpen", () => ensureThreadUnreadOnOpen(sql, snapshot))) this.#sessions.firstFound();
-        else this.#pendingLogNumbers.push(THREAD_UNREAD_NAME);
+        else this.#pendingLogNumbers.unshift(THREAD_UNREAD_NAME);
       } catch {
         // No room to make it: the first threads are found by FIRST this time.
       }
@@ -407,6 +407,8 @@ export class AccountDb {
       } catch {
         // Ended already.
       }
+      this.#cache.clear();
+      this.#docs.clearPreloaded();
       try {
         this.sql.exec("BEGIN IMMEDIATE");
         this.#noTx = false;
@@ -562,6 +564,7 @@ export class AccountDb {
       changes.rolledBack = true;
       // What was read is not what is kept any more.
       this.#cache.clear();
+      this.#docs.clearPreloaded();
       this.kept.forget();
       this.#logs.onRollback();
       this.#keptCache.invalidate();
@@ -886,6 +889,7 @@ export class AccountDb {
     if (!("done" in w)) return w;
     this.#unbuilt.delete(name);
     if (name === "entry_person") this.#logs.markEntryPersonReady();
+    if (name === "entry_things") this.#logs.markEntryThingsReady();
     if (name === THREAD_UNREAD_NAME) this.#sessions.firstFound();
     return { more: false };
   }
@@ -1114,6 +1118,7 @@ export class AccountDb {
     this.#closed = true;
     if (this.#recovery) this.#runner.interrupt(this.#recovery);
     this.#runner.interrupt(this.#writer as Fiber.Fiber<unknown, unknown>);
+    this.#docs.clearPreloaded();
     this.sql.close();
   }
 
@@ -1397,6 +1402,11 @@ export class AccountDb {
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
   entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
+  numbersBelow(station: string, id: number, top: number, most: number): number[] { return this.#sessions.numbersBelow(station, id, top, most); }
+  priorityThreads(station: string, first: number): number[] { return this.#sessions.priorityThreads(station, first); }
+  unreadPage(station: string, before: number, most: number): number[] { return this.#sessions.unreadPage(station, before, most); }
+  threadPage(station: string, before: number | null, most: number): [number, number][] { return this.#sessions.threadPage(station, before, most); }
+  sessionPage(station: string, after: string | null, most: number): [string, number][] { return this.#sessions.sessionPage(station, after, most); }
   threadsBehind(station: string, first: number): number[] { return this.#sessions.threadsBehind(station, first); }
   threadFirst(station: string, id: number, first: number): boolean { return this.#sessions.threadFirst(station, id, first); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
@@ -1444,12 +1454,18 @@ export class AccountDb {
     return { more: true };
   }
   logNumbers(table: LogTable, station: string, id: string): readonly number[] { return this.#logs.logNumbers(table, station, id); }
+  logEnds(table: LogTable, station: string, id: string): { min: number; max: number } | null { return this.#logs.logEnds(table, station, id); }
+  logNumbersBetween(table: LogTable, station: string, id: string, from: number, to: number, desc = false): number[] { return this.#logs.logNumbersBetween(table, station, id, from, to, desc); }
+  logGrown(table: LogTable, station: string, id: string): number { return this.#logs.logGrown(table, station, id); }
+  logUnbrokenLowStep(table: LogTable, station: string, id: string): { done: true; low: number } | { done: false } { return this.#logs.logUnbrokenLowStep(table, station, id); }
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, J> { return this.#logs.logRange(table, station, id, from, to); }
+  logThings(station: string, thread: number, to: number): Map<number, J> { return this.#logs.logThings(station, thread, to); }
   peopleEntries(station: string, thread: number, upTo: number): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntries(station, thread, upTo); }
   peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo); }
   peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntriesOf(station, thread, upTo, seqs); }
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null { return this.#logs.logSpan(table, station, id); }
   primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void { this.#logs.primeLogSpan(table, station, id, span); }
+  logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined { return this.#logs.logSpanKept(table, station, id); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
   putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).
@@ -1513,6 +1529,7 @@ export class AccountDb {
       this.#keptCache.forgetStation(station);
       this.#logs.forgetStation(station);
       this.kept.forgetStation(station);
+      this.#docs.forgetStation(station);
       this.#cache.clear();
       for (const key of [...this.#lists.keys()]) if (key.endsWith(`\u0001${station}`)) this.#lists.delete(key);
       this.#chats.forgetStation(station);

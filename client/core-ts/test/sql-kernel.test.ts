@@ -55,6 +55,8 @@ test("the WASM build exports what a budget and the meter take", () => {
   const own = of(version("../package.json")), web = of(version("../../../package.json"));
   assert.ok(own, "client/core-ts declares @sqlite.org/sqlite-wasm");
   assert.equal(own, web, "the core's @sqlite.org/sqlite-wasm is the web's (the repository root's package.json)");
+  // Before 3.54, opfs-sahpool always reported a reserved lock. SQLite skipped the hot journal after a worker stopped mid-commit.
+  assert.ok(sqlite3.capi.sqlite3_libversion_number() >= 3054000, "OPFS must recover interrupted commits (test/browser/opfs-recovery.mjs)");
 });
 
 test("a budget interrupts an endless read by steps and by time; giving way is the native hosts' alone", () => {

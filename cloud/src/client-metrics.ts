@@ -134,7 +134,7 @@ function networkOf(cf: unknown): string {
   return /^[A-Z]{2}$/.test(country) && org ? Array.from(`${country} · ${org}`).slice(0, 64).join("") : "unknown";
 }
 
-function isErrorStatus(span: RecordValue): boolean {
+export function isErrorStatus(span: RecordValue): boolean {
   const code = object(span.status)?.code;
   return code === 2 || code === "2" || code === "STATUS_CODE_ERROR";
 }
@@ -329,8 +329,9 @@ export function extractClientMetrics(
           case "station.connect":
           case "station.reconnect": {
             count(span.name === "station.connect" ? "station_samples" : "station_reconnects");
+            if (get("cancelled") === true) break;
             if (isErrorStatus(span)) {
-              if (get("cancelled") !== true) count("station_open_failures");
+              count("station_open_failures");
             } else {
               count("station_open_ok");
               const ms = duration(span);
