@@ -184,10 +184,31 @@ fn content_length(w : World, stop : host_runtime::CancelToken, url : String) -> 
     Ok((200, _, head)) if agy_content_length(head) > 0L => return agy_content_length(head)
     _ => ()
   }
-  match host_connects::http_request_head_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station"), ("range", "bytes=0-0")], "", 15000) {
-    Ok((206, _, head)) => range_total(head)
-    _ => 0L
+  first_byte_total(w, stop, url)
+}
+
+extern "C" fn hn_http_full(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_len : Ptr, body_out_len : Ptr) -> Ptr
+
+/// What a GET of `url`'s first byte says of the whole (0: nothing). A server ignoring the range (200) is let go of at
+/// its second byte: what it sends is never read whole only to be thrown away.
+fn first_byte_total(w : World, stop : host_runtime::CancelToken, url : String) -> Int64 {
+  if host_runtime::cancelled(stop) { return 0L }
+  let wake = host_runtime::subscribe(stop)
+  if wake < 0 { return 0L }
+  let out = ptr_alloc(12L)
+  let headers = "User-Agent: stillfail-station\nRange: bytes=0-0\n"
+  let raw = hn_http_full("GET".as_cstr(), url.as_cstr(), headers.as_cstr(), ptr_null(), 0, wake, 15000, 1, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
+  host_runtime::unsubscribe(w, stop, wake)
+  if ptr_is_null(raw) {
+    ptr_free(out)
+    return 0L
   }
+  let status = ptr_read_i32(out, 0L)
+  let head_len = ptr_read_i32(out, 4L)
+  let head = if head_len > 0 { bytes_from_ptr(raw, head_len).to_string() } else { "" }
+  ptr_free(out)
+  ptr_free(raw)
+  if status == 206 { range_total(head) } else { 0L }
 }
 
 /// The whole a `Content-Range` header line says (`bytes 0-0/<size>`; 0: none, or `*`).
