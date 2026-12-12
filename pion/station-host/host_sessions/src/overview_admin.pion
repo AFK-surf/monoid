@@ -278,6 +278,7 @@ fn build_overview_fields(
     ("modelSpeeds", base_codec::json_bool(true)),
     ("claudeTui", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
+    ("cancelRefill", base_codec::json_bool(true)),
     ("consoleSignIn", base_codec::json_bool(true)),
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (profiles_member.pion:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).

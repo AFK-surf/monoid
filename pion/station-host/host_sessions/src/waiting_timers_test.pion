@@ -323,6 +323,15 @@ test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with G
     None => panic("expected chat:refill_recent to be re-armed")
   }
 
+  // stop_waiting_session on a waiting rate_limit session persists abort in SQLite so restart never resurrects it.
+  owner.failover.refill_failures.set("chat:refill_recent", 2)
+  debug_assert(stop_waiting_session(db, owner, "chat:refill_recent"), "stop_waiting_session must abort rate_limit turn in DB")
+  debug_assert(!owner.waiting.contains("chat:refill_recent"), "removed rate_limit timer from memory")
+  debug_assert(!owner.failover.refill_failures.contains("chat:refill_recent"), "cleared refill_failures")
+  let owner_restarted = wt_test_owner(data)
+  restore_waiting_timers(db, owner_restarted, Map::new(), now_ms + 1000L, now_mono + 1000L)
+  debug_assert(!owner_restarted.waiting.contains("chat:refill_recent"), "stopped rate_limit refill must never resurrect on restart")
+
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

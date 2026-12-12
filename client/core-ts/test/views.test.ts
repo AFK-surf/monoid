@@ -2805,11 +2805,18 @@ test("external_failure_notices_are_never_reportable_and_offer_continue_when_curr
     const m = u.value.messages[i + 1 + externalTexts.length];
     assert.equal(m.reportable ?? false, true, `potentially still.fail notice stays reportable: ${reportableTexts[i]}`);
   }
-  // Current rate_limit turn offers continueSession (· 继续) and no reportable.
+  // Current rate_limit turn offers continueSession (· 继续) and no reportable; without cancelRefill, no retrySession.
   assert.equal(u.value.messages[1].notice.continueSession, "k");
+  assert.equal(u.value.messages[1].notice.retrySession, undefined, "older station without cancelRefill must not offer dead 停止");
   assert.equal(u.value.messages[1].notice.againSession, undefined);
   assert.equal(u.value.messages[1].reportable, undefined);
-  // Blocked, denied, context also offer continueSession when current.
+  // Updated station with cancelRefill: true offers both continueSession (· 继续) and retrySession (· 停止) on rate_limit alone.
+  t.set(overview("ws/a"), { ...overviewOf([], []), feedback: true, continueFailed: true, cancelRefill: true });
+  await t.read(u, 1);
+  assert.equal(u.value.messages[1].notice.continueSession, "k");
+  assert.equal(u.value.messages[1].notice.retrySession, "k");
+  assert.equal(u.value.messages[1].reportable, undefined);
+  // Blocked, denied, context also offer continueSession when current, and never retrySession.
   for (const [idx, detail] of [[10, "blocked: cloudflare"], [11, "denied: 403"], [9, "context: too long"]] as const) {
     const seq = idx + 1;
     const turn = { kind: "input", outcome: "failed", declared: null, detail, startedAt: 3, endedAt: 4, about: { thread: 7, seq, ts: `${seq}.0` } };
@@ -2819,8 +2826,10 @@ test("external_failure_notices_are_never_reportable_and_offer_continue_when_curr
     t.set(rows("ws/a"), [{ ...r, agents: [...r.agents] }]);
     await t.read(u, 1);
     assert.equal(u.value.messages[idx].notice.continueSession, "k", detail);
+    assert.equal(u.value.messages[idx].notice.retrySession, undefined, `${detail} does not auto-retry`);
     assert.equal(u.value.messages[idx].reportable, undefined, detail);
     assert.equal(u.value.messages[1].notice.continueSession, undefined, "older rate_limit loses continueSession");
+    assert.equal(u.value.messages[1].notice.retrySession, undefined, "older rate_limit loses retrySession");
     assert.equal(u.value.messages[1].reportable, undefined, "older rate_limit stays non-reportable");
   }
 });

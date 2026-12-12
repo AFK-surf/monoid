@@ -2615,7 +2615,7 @@ fn with_limit_turn(v : codec::Json, moved : Bool) -> codec::Json {
 
 ///|
 /// A quota-spent turn ("chat-turn-quota-before" / "chat-turn-quota"): before, the pill ended in · 上报; after, it ends
-/// in · 继续 (resuming via `session.retry` when pressed) and never falls back to · 上报.
+/// in · 继续 · 停止 (resuming via `session.retry` or stopping auto-retry via `session.cancelRetry`) and never falls back to · 上报.
 fn with_quota_turn(v : codec::Json, after : Bool, resumed : Bool) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
@@ -2625,6 +2625,7 @@ fn with_quota_turn(v : codec::Json, after : Bool, resumed : Bool) -> codec::Json
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your weekly usage limit · resets Nov 30 at 9am (Asia/Tokyo)."))])
       if after && !resumed {
         notice.set("continueSession", codec::Json::String("s-c1"))
+        notice.set("retrySession", codec::Json::String("s-c1"))
       }
       let extra : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("notice", codec::Json::Object(notice))])
       if !after {

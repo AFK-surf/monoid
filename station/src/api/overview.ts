@@ -281,6 +281,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     modelSpeeds: true,
     claudeTui: true,
     continueFailed: true,
+    cancelRefill: true,
     modelMakers: profileBundle.modelMakers,
     contextCaps: profileBundle.contextCaps,
     processes,

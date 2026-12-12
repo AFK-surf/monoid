@@ -36,7 +36,7 @@ fn part_of(column : String, j : String) -> String {
     "    END"
     "chat" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"connects\",\"disk\",\"slackUsers\",\"updates\",\"feedback\",\"context\",\"features\",\"move\",\"continueFailed\"]') AS k\n" +
+    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"connects\",\"disk\",\"slackUsers\",\"updates\",\"feedback\",\"context\",\"features\",\"move\",\"continueFailed\",\"cancelRefill\"]') AS k\n" +
     "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL))\n" +
     "    END"
     "profiles" =>

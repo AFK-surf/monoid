@@ -5847,6 +5847,62 @@ test "reassign_k reassignNone enforces refill backoff on past refillsAt and allo
   assert_run_rt_clean(s.actors.host.rt)
 }
 
+test "cancelRetry cancels a rate_limit refill wait, calls stopWait with refill=true, keeps jobs, and ignores stale notices" {
+  let s = r2_new()
+  let mut stop_wait_refill : Option[Bool] = None
+  let mut stop_jobs_called = 0
+  let mut notice_key = ""
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "store.lastTurn" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("outcome", sessions_core::jstr("failed")),
+            ("declared", base_codec::json_null()),
+            ("detail", sessions_core::jstr("rate_limit: usage limit reached")),
+            ("endedAt", sessions_core::jnum(10000.0)),
+            ("about", base_codec::json_obj([("thread", sessions_core::jint(7)), ("seq", sessions_core::jint(9))])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.stopWait" {
+      stop_wait_refill = Some(args.length() > 1 && sessions_core::truthy(args[1]))
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "deps.stopJobs" {
+      stop_jobs_called = stop_jobs_called + 1
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "t" {
+      notice_key = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+      return Some(Ok(sessions_core::jstr("已取消重试")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  let a = s.actors.actor("s1", "claude")
+  s.now = 10000.0
+  s.actors.current.await_refill(a, 70000.0)
+  a.refill_failures = 2
+
+  // Stale notice seq does nothing.
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"cancelRetry\",\"args\":[7,8],\"now\":12000}", s.disp)
+  s.drive(responder)
+  assert_run(is_some(a.refill), "stale notice must leave refill armed")
+  assert_run(stop_wait_refill.is_none(), "stale notice must not call stopWait")
+
+  // Matching notice cancels refill, calls stopWait(key, true), keeps jobs, and posts retryCanceled.
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"cancelRetry\",\"args\":[7,9],\"now\":12000}", s.disp)
+  s.drive(responder)
+  assert_run(!is_some(a.refill), "refill cleared after cancelRetry")
+  assert_run(a.refill_failures == 0, "refill_failures cleared after cancelRetry")
+  assert_run(stop_wait_refill == Some(true), "stopWait called with refill=true")
+  assert_run(stop_jobs_called == 0, "cancelRetry must keep running jobs")
+  assert_run(notice_key == "station.notice.retryCanceled", "posts station.notice.retryCanceled")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
 test "agy borrowed token expiry on passive turn probes lentExpired, skips recheck, and reopens" {
   let s = r2_new()
   let a = s.actors.actor("s1", "agy")

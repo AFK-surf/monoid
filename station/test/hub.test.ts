@@ -4595,6 +4595,38 @@ test("an overload notice identifies the retry it can cancel, even after another 
   await r.close();
 });
 
+test("cancelling a quota-spent auto-retry stops refill resumption, keeps jobs, and ignores stale notices", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const agent = r.claude.last();
+  const key = agent.options.route;
+  const thread = r.thread("C1", m.threadTs);
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const notice = r.said(thread.id).find((entry) => entry.text.includes("额度已用完"))!;
+  assert.ok(notice);
+  assert.deepEqual(r.store.lastTurn(key)!.about, { thread: thread.id, seq: notice.n, ts: notice.ts });
+  r.store.insertJob({ ...watchJob(key), id: "build-quota", token: "tqbuild", port: null, watch: false });
+  // Stale notice seq does nothing.
+  await r.hub.cancelRetry(key, thread.id, notice.n + 1);
+  assert.equal(r.store.lastTurn(key)!.outcome, "failed");
+  // Matching notice cancels the refill wait, marks the turn aborted, keeps running jobs, and posts retryCanceled.
+  await r.hub.cancelRetry(key, thread.id, notice.n);
+  assert.equal(r.store.lastTurn(key)!.outcome, "aborted");
+  assert.equal(r.store.getJob("build-quota")!.state, "running");
+  assert.ok(r.chat.lastText().includes("已取消重试"), r.chat.lastText());
+  // Neither the refill timer nor an allowance reset resumes the stopped session.
+  await time.adjust(3_600_000);
+  await settle();
+  r.hub.allowanceReset(r.store.getSession(key)!.profile!);
+  await settle();
+  assert.equal(agent.prompts.length, 1);
+  await r.close();
+});
+
 test("a failed turn's notice tries it again (重试) only while that turn is still where its session stands", async () => {
   const r = new Rig();
   const m = message();

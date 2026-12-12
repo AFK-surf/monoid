@@ -398,6 +398,7 @@ pub fn mark_turn_notices(
   agents : Array[base_codec::Json],
   thread : Int,
   continue_failed : Bool,
+  cancel_refill~ : Bool = false,
 ) -> Unit {
   for ai in 0..<agents.length() {
     let session = match base_codec::json_get(agents[ai], "session") {
@@ -451,6 +452,7 @@ pub fn mark_turn_notices(
     } else {
       None
     }
+    let stop_refill = cancel_refill && failed && status == "failed" && detail.starts_with("rate_limit:")
     let mut non_reportable = failed && detail == "other: session_cap"
     if failed {
       for p in NOTICE_NON_REPORTABLE {
@@ -459,7 +461,7 @@ pub fn mark_turn_notices(
         }
       }
     }
-    if mark.is_none() && !non_reportable {
+    if mark.is_none() && !stop_refill && !non_reportable {
       continue
     }
     let about_seq = nv_int(about, "seq")
@@ -476,15 +478,19 @@ pub fn mark_turn_notices(
       continue
     }
     let mut next = messages[at]
-    match mark {
-      Some(mk) => {
-        let notice = match base_codec::json_get(next, "notice") {
-          Some(n) => n
-          None => base_codec::json_null()
-        }
-        next = nv_set(next, "notice", nv_set(notice, mk, base_codec::json_str(key)))
+    if mark.is_some() || stop_refill {
+      let mut notice = match base_codec::json_get(next, "notice") {
+        Some(n) => n
+        None => base_codec::json_null()
       }
-      None => ()
+      match mark {
+        Some(mk) => notice = nv_set(notice, mk, base_codec::json_str(key))
+        None => ()
+      }
+      if stop_refill {
+        notice = nv_set(notice, "retrySession", base_codec::json_str(key))
+      }
+      next = nv_set(next, "notice", notice)
     }
     if non_reportable && base_codec::json_get(next, "reportable").is_some() {
       next = nv_del(next, "reportable")

@@ -97,6 +97,7 @@ fn notice_words_of(m : sfbase::Message, open : Bool) -> NoticeWords {
 enum NoticeEnd {
   Install
   Software
+  ContinueOrStop
   Act
   ProfileAction
   Report
@@ -117,7 +118,9 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       match now.notice_software {
         Some(sw) if sw.action != "" => Software
         _ =>
-        if notice_after(now) is Some(_) {
+        if notice_continue_stop(now) {
+          ContinueOrStop
+        } else if notice_after(now) is Some(_) {
           Act
         } else if now.profile != "" && now.notice_profile_action != "" {
           ProfileAction
@@ -152,6 +155,46 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           Software => {
             let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
             notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (here.view)().offline, here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (here.view)().offline, here.station, signals::untracked(sw)) })
+          }
+          ContinueOrStop => {
+            // (as last offered while it goes: both 继续 and 停止 on a quota-spent auto-retry notice)
+            let last_continue = signals::ref_new("")
+            let last_retry = signals::ref_new("")
+            let continue_session = fn() {
+              let s = m().notice_continue_session
+              if s != "" {
+                last_continue.v = s
+                s
+              } else {
+                last_continue.v
+              }
+            }
+            let retry_session = fn() {
+              let s = m().notice_retry_session
+              if s != "" {
+                last_retry.v = s
+                s
+              } else {
+                last_retry.v
+              }
+            }
+            let on = fn() { [("station", here.station), ("key", continue_session())] }
+            let busy = fn() { src.read_only || (here.view)().offline || sfbase::core_doing(src, ["session.retry", "session.cancelRetry"], on()) }
+            e.row(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+            notice_action_node(e, fn() { sf::t("common.continue") }, ink, busy, strut=strut, fn() {
+              let now = signals::untracked(m)
+              let session = signals::untracked(continue_session)
+              if !src.read_only && !(here.view)().offline {
+                sfbase::act(src, sf::t("common.continue"), "", "session.retry", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])))
+              }
+            })
+            notice_action_node(e, fn() { sf::t("common.stop") }, ink, busy, strut=strut, fn() {
+              let now = signals::untracked(m)
+              let session = signals::untracked(retry_session)
+              if !src.read_only && !(here.view)().offline {
+                sfbase::act(src, sf::t("common.stop"), "", "session.cancelRetry", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])))
+              }
+            })
           }
           Act => {
             // (as it was last offered while it goes)
