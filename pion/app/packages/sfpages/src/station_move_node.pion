@@ -285,7 +285,8 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
   }
   sf::group_node(b, fn(g) {
     // (made again only as there comes to be an action at its end or none: which it is, the action alone)
-    g.pick(fn() { main() != "" }, fn(r, acts) {
+    g.pick(fn() { (main() != "", sf::look_node(g) is .Narrow && ui::font_scale() >= 1.3) }, fn(r, layout) {
+      let (acts, action_under) = layout
       sf::row_box_node(r, fn() { sf::t("web-pages.stations.move.to") }, opener=fn(at) {
         sf::menu_drag_button(at, count=fn() { if settings::field(v(), "moving") is Some(codec::Json::Object(_)) { 0 } else { targets().length() } }, search=true) |> ignore
         fn() {
@@ -309,7 +310,7 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
         s.value(fn() { if targets().is_empty() { sf::t("web-pages.stations.move.none") } else { name() } })
         s.tail(fn(e) { station_move_chevron(e, fn() { "chevron-right" }) }, shown=fn() { !targets().is_empty() && !(settings::field(v(), "moving") is Some(codec::Json::Object(_))) })
         if acts {
-          s.control(fn(c : view::View) {
+          let action = fn(c : view::View) {
             c.pick(main, fn(a, what) {
               if what == "remove" {
                 sf::button_node(a, fn() { sf::t("web-pages.stations.retire.remove") }, remove, tone=.Primary, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
@@ -320,7 +321,15 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
                 |> ignore
               }
             }, loc="src/sfpages/station_move_node.pion@stillfail")
-          })
+          }
+          if action_under {
+            s.below(fn(c) {
+              c.row(.Is(true), loc="src/sfpages/station_move_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+              action(c)
+            })
+          } else {
+            s.control(action)
+          }
         }
       }, loc="src/sfpages/station_move_node.pion@stillfail")
     }, loc="src/sfpages/station_move_node.pion@stillfail")
