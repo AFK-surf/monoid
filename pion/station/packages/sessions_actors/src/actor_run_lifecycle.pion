@@ -3534,6 +3534,14 @@ pub fn ActorsGen::called_k(
     // would, in this same task so nothing ends between, and the turn is taken up again on the new run as it ends
     // stopped, `on_turn_ended_notices_k`, rather than left to finish on the old one; what waits to be handed stays)
     let now = sessions_core::truthy(arg_or_null(args, 1))
+    let withdrawn = sessions_core::str_of(Some(arg_or_null(args, 2)))
+    match withdrawn {
+      Some(id) if !is_some(a.opening_rpc) && (!is_some(a.agent) || !opt_str_is(sessions_core::str_of(Some(a.profile)), id)) => {
+        k(effect::Exit::Succeeded(base_codec::json_null()))
+        return
+      }
+      _ => ()
+    }
     let was_paused_cap = a.paused_cap
     a.paused_cap = false
     a.cap_wait_notified = false
@@ -3552,8 +3560,15 @@ pub fn ActorsGen::called_k(
     self.enqueue_k(
       a,
       fn(tk0 : (effect::Exit[Unit]) -> Unit) -> Unit {
+        match withdrawn {
+          Some(id) if !is_some(a.agent) || !opt_str_is(sessions_core::str_of(Some(a.profile)), id) => {
+            tk0(effect::Exit::Succeeded(()))
+            return
+          }
+          _ => ()
+        }
         let go = fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.catch_up_k(a, !is_some(a.turn) && !is_some(a.waiting), fn(ex_cu : effect::Exit[Unit]) -> Unit {
+          self.catch_up_k(a, !is_some(a.turn) && (is_some(withdrawn) || !is_some(a.waiting)), fn(ex_cu : effect::Exit[Unit]) -> Unit {
             match ex_cu {
               effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
               effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))

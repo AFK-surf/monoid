@@ -2671,20 +2671,25 @@ export class Hub {
     return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
-  /// A profile newly became available to a workspace: retry its failed starts without a second message. A profile
-  /// belonging to another workspace is not available, even when its copy has arrived at this station.
+  /// A borrowed account that stops serving a workspace retires the processes using it there. A profile newly
+  /// available to a workspace wakes its failed starts without a second message.
   profilesChanged() {
     const before = this.profileScopes;
     const after = this.config().profiles;
     this.profileScopes = this.copyProfileScopes(after);
     if (before === null) return;
-    const scope = (p: Profile) => {
-      const share = p.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
-      return JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share?.borrowed, share?.workspaces]);
-    };
+    const share = (p: Profile) => p.share as { borrowed?: unknown; workspaces?: unknown; paused?: unknown } | undefined;
+    const scope = (p: Profile) => JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share(p)?.borrowed, share(p)?.workspaces]);
     const previous = new Map(before.map((p) => [p.id, p]));
+    const current = new Map(after.map((p) => [p.id, p]));
+    const changed: Profile[] = [];
+    const changedIds = new Set(previous.keys());
     for (const p of after) {
       const prev = previous.get(p.id);
+      if (!prev || scope(prev) !== scope(p)) {
+        changed.push(p);
+        changedIds.add(p.id);
+      } else changedIds.delete(p.id);
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
         for (const row of this.store.listSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
@@ -2712,13 +2717,23 @@ export class Hub {
         }
       }
     }
-    const changed = after.filter((p) => !previous.has(p.id) || scope(previous.get(p.id)!) !== scope(p));
-    if (changed.length === 0) return;
+    if (changedIds.size === 0) return;
     const home = this.workspaces()[0] ?? null;
     for (const actor of this.actors.values()) {
       const row = this.store.getSession(actor.key);
-      if (!row || row.archivedAt !== null || this.handedOver(row.key) || !this.store.hasPending(row.key) || !this.online(row)) continue;
+      if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
       const allowed = (p: Profile) => p.enabled !== false && p.runtimes.includes(actor.runtime) && allowedIn(p, row.ws ?? null, home);
+      const profileId = actor.processProfile() ?? (actor.isOpening() ? row.profile : null);
+      if (profileId !== null && changedIds.has(profileId)) {
+        const prior = previous.get(profileId);
+        const next = current.get(profileId);
+        // A copy paused here is already handled by Accounts' profileGone callback.
+        const pausedHere = next?.enabled === false && share(next)?.paused === true;
+        if (prior && share(prior)?.borrowed === true && !pausedHere && allowed(prior) && (!next || !allowed(next))) {
+          void actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message }));
+        }
+      }
+      if (changed.length === 0 || !this.store.hasPending(row.key) || !this.online(row)) continue;
       const added = new Set(changed.filter((p) => allowed(p) && (!previous.has(p.id) || !allowed(previous.get(p.id)!))).map((p) => p.id));
       if (added.size === 0) continue;
       // A start may still be in flight when the profile arrives. Once its queue reaches this barrier, retry only if
