@@ -12,6 +12,14 @@ import "sql"
 import "store"
 import "views"
 
+/// A pause alone is still drained by run_ready_from for the current app message. The timer only
+/// enqueues work: tick_while can give way to the next message between the named tasks it runs.
+fn ClientCore::fork_after_message(self : ClientCore, name : String, task : ((effect::Exit[Unit]) -> Unit) -> Unit) -> Unit {
+  self.rt.after(0, fn() -> Unit {
+    let _ = self.rt.fork_quiet_named(name, task)
+  })
+}
+
 struct MarksWanted {
   mut in_flight : Bool
   /// A read waits for the burst of events asking it to end (`EVENTS_COALESCE_MS`, sync.ts `marksFlushing`).
@@ -411,9 +419,14 @@ pub struct ClientCore {
   chat_row_dest_ws : Map[Int64, String]
   station_workloads : Map[String, base_codec::Json]
   station_workload_keys : Array[String]
-  station_workloads_inflight : Map[String, Int]
-  station_workloads_pending : Map[String, Bool]
-  station_workloads_seq : Map[String, Int]
+  station_workloads_live : Map[String, Bool]
+  station_workloads_disk_loaded : Map[String, Bool]
+  station_workloads_deferred : Map[String, (String, Int64, Int64, Int)]
+  station_usage_http_inflight : Map[String, (Int64, (Int64, Int64))]
+  station_workloads_inflight : Map[String, WorkloadInflight]
+  mut workload_req_next : Int64
+  mut station_sync_gen_next : Int64
+  station_sync_gen : Map[String, Int64]
   station_usage : StationUsageState
   usage_memo : UsageMemoState
   mut on_prefs_saved : Option[(base_codec::Json, Bool) -> Result[Unit, String]]
@@ -510,6 +523,13 @@ pub fn ClientCore::new(
   events.kept_docs = station_searches
   events.woke.reports = Some(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
+  let workspace_marks = views::MarksMemo::new()
+  local_outbox.on_outbox_db_changed = Some(fn(st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {
+    workspace_marks.outbox_changed(st, th, before_gen, after_gen)
+  })
+  local_outbox.on_changing_db_changed = Some(fn(db_id, writes, before_gen, after_gen) {
+    workspace_marks.changing_changed(db_id, writes, before_gen, after_gen)
+  })
   local_outbox.send_reports = Some(reports)
   let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
   let composers = ComposerManager::new(db)
@@ -643,7 +663,7 @@ pub fn ClientCore::new(
     chat_rows_moved: Map::new(),
     search_stamps: SearchStamps::new(),
     minute_clock: MinuteClock::new(),
-    workspace_marks: views::MarksMemo::new(),
+    workspace_marks: workspace_marks,
     profile_pace_reads: Map::new(),
     link_cards: LinkCards::new(),
     station_resources: StationResources::new(),
@@ -771,9 +791,14 @@ pub fn ClientCore::new(
     chat_row_dest_ws: Map::new(),
     station_workloads: Map::new(),
     station_workload_keys: [],
+    station_workloads_live: Map::new(),
+    station_workloads_disk_loaded: Map::new(),
+    station_workloads_deferred: Map::new(),
+    station_usage_http_inflight: Map::new(),
     station_workloads_inflight: Map::new(),
-    station_workloads_pending: Map::new(),
-    station_workloads_seq: Map::new(),
+    workload_req_next: 0L,
+    station_sync_gen_next: 0L,
+    station_sync_gen: Map::new(),
     station_usage: StationUsageState::new(),
     usage_memo: UsageMemoState::new(),
     on_prefs_saved: None,

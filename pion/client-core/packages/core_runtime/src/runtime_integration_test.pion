@@ -502,8 +502,9 @@ fn Harness::new(
   hold_damage : Bool = false,
   verify : (base_codec::Json) -> Option[Bool] = fn(_args) { None },
   verified_storage : Option[Map[String, Bytes]] = None,
+  // (a host's clock, `Runtime::live`, for a test that drives its timers through the host's own wakes)
+  rt : effect::Runtime = effect::Runtime::new(),
 ) -> Harness {
-  let rt = effect::Runtime::new()
   let holder : Array[Harness] = []
   let held : Array[HeldCall] = []
   let marks : Map[String, Bytes] = Map::new()

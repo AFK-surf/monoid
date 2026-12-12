@@ -65,7 +65,6 @@ export const KNOWN_RUN = {
   "fleet | stations | 77240084ef9a2993 | steps": 2783,
   "fleet | stations | 77240084ef9a2993 | stepsMax": 2783,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
-  "lock | stations | 0ef1b4a4a0feb376 | calls": 30,
   "modelCache | stations | * | perOutSteps": 11121,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | steps": 9747,
@@ -93,9 +92,6 @@ export const KNOWN_RUN = {
   "stationMove station | stations | * | perOutSteps": 360,
   "stationMove | stations | * | perOutCalls": 23,
   "stationMove | stations | * | perOutSteps": 375,
-  "stationUpdates | stations | 0ef1b4a4a0feb376 | calls": 15,
-  "stationUpdates | stations | d1b453b40d5bfd7b | steps": 633,
-  "stationUpdates | stations | d1b453b40d5bfd7b | stepsMax": 633,
   "tags | chats | c43da52527c35775 | stepsMax": 195,
   "tags | stations | c43da52527c35775 | calls": 15,
   "usageWorkload 30d | stations | * | perOutCalls": 8,
@@ -157,7 +153,6 @@ export const KNOWN_TEN = {
   "fleet | stations | 77240084ef9a2993 | steps": 9153,
   "fleet | stations | 77240084ef9a2993 | stepsMax": 9153,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
-  "lock | stations | 0ef1b4a4a0feb376 | calls": 100,
   "modelCache | stations | * | perOutSteps": 32133,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
   "modelCache/h6 | stations | * | perOutSteps": 32133,
@@ -193,9 +188,6 @@ export const KNOWN_TEN = {
   "stationMove station | stations | * | perOutSteps": 882,
   "stationMove | stations | * | perOutCalls": 49,
   "stationMove | stations | * | perOutSteps": 882,
-  "stationUpdates | stations | 0ef1b4a4a0feb376 | calls": 50,
-  "stationUpdates | stations | d1b453b40d5bfd7b | steps": 2033,
-  "stationUpdates | stations | d1b453b40d5bfd7b | stepsMax": 2033,
   "tags | chats | c43da52527c35775 | steps": 344,
   "tags | chats | c43da52527c35775 | stepsMax": 411,
   "tags | stations | c43da52527c35775 | calls": 50,
@@ -282,8 +274,6 @@ export const WHY = {
     "Run once a station or a row more as the data grows (moved). Mender: the database performance line, ordering it by what core.held shows in use.",
   "cbf769503e95152e":
     "Run once a station: whether a station's list is kept (list), read again for each of the workspace's stations, so its runs grow with them. Mender: the database performance line, ordering it by what core.held shows in use.",
-  "d1b453b40d5bfd7b":
-    "Its steps a run grow with the data (station). Mender: the database performance line, ordering it by what core.held shows in use.",
   "e05f06de6ed2962b":
     "The chat list's counts (count, state) of every station in one statement, over every listed chat of each by chat_listed. Counted as read: linear in the chats; to become a count kept as rows are written. Mender: the database performance line, ordering it by what core.held shows in use.",
   "f8a1423f2dbf18c0":

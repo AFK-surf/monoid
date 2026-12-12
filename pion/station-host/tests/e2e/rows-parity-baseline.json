@@ -93,6 +93,21 @@
       "why": "a backfill step under the backfill permit, run as the station gets to it after it starts",
       "done": "none"
     },
+    "turn_workload_by_id": {
+      "by": "the turn-workload-ended builder (turn-workload-ended.ts, builders_legacy legacy.pion) and triggers on turns",
+      "why": "a covering index of turns backfilled under the backfill permit on large stores and mirroring turns' rows by triggers",
+      "done": "turn_workload_meta.complete"
+    },
+    "turn_workload_ended": {
+      "by": "the turn-workload-ended builder (turn-workload-ended.ts, builders_legacy legacy.pion) and triggers on turns",
+      "why": "a covering index of turns backfilled under the backfill permit on large stores and mirroring turns' rows by triggers",
+      "done": "turn_workload_meta.complete"
+    },
+    "turn_workload_meta": {
+      "by": "the turn-workload-ended builder (turn-workload-ended.ts, builders_legacy legacy.pion)",
+      "why": "backfill completion cursor for turn_workload_ended under the backfill permit",
+      "done": "its own row"
+    },
     "usage": {
       "by": "the usage counter (--builder usage-counter, usage/counter-mb.ts; Pion's in host_sessions) reading the agents' transcripts",
       "why": "it reads a transcript after its file changed, on its own step: which calls it recorded by the stop, and the event each was read in, is when it ran",

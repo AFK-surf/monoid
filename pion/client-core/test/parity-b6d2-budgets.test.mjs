@@ -278,10 +278,10 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
   assert.deepEqual([...new Set([...registry.matchAll(/name == "([^"]+)"/g)].map(m => m[1]))].sort(), [...corpus.topics].sort());
   const changing = new Set(["live", ...changed.map(c => c.name)]);
   assert.deepEqual(Object.keys(corpus.still).sort(), Object.keys(asked).filter(n => !changing.has(n)).sort());
-  assert.equal(Object.keys(asked).length, 93);
+  assert.equal(Object.keys(asked).length, 94);
   assert.deepEqual(Object.keys(first).sort(), Object.keys(asked).sort());
   assert.equal(causes.length, 45);
-  assert.equal(changed.length, 147);
+  assert.equal(changed.length, 148);
   const replay = (name, base, next = [], keep = false) =>
     rpc("budget.replay", { topic: asked[name], first: values[base], next: next.map(i => values[i]), keep });
   for (const [name, base] of Object.entries(first)) {

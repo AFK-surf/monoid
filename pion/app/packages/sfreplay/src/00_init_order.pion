@@ -147,6 +147,7 @@ let init_source : Unit = {
 
 // origin: source.mbt:101:1:36:48
 let legacy_chat_jobs : signals::Ref[Bool] = signals::ref_new(false)
+let legacy_workspace_marks : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: source.mbt:265:1:48:86
 let holders : collections::OrderedMap[String, collections::OrderedMap[String, Bool]] = collections::ordered_map_new()

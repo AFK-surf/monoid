@@ -121,6 +121,7 @@ class Armed {
 /// An account's database in SQLite's WASM build: statements prepared once and kept (LRU-bounded), each measured
 /// (`WEB_METER`), and run under a budget when asked (`*Within`, `step`), as the shell's (client/shell/src/sql.rs).
 export class WasmSql implements Sql {
+  entryGeneration = 0;
   readonly #db: WasmDb;
   readonly #statements = new Map<string, WasmStmt>();
   readonly #prints = new Map<string, Print>();
@@ -287,6 +288,7 @@ export class WasmSql implements Sql {
   }
 
   exec(sql: string): void {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     const armed = this.#ambient();
     this.#writes = true;
     this.#begin(armed);
@@ -308,6 +310,7 @@ export class WasmSql implements Sql {
 
   /// `run` under `armed` (the step's, a call's own, or none), measured.
   #run(armed: Armed | null, sql: string, params: readonly SqlValue[]): number {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     this.#writes = true;
     const s = this.#prepare(sql);
     this.#begin(armed);

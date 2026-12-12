@@ -41,10 +41,15 @@ fn ran_on(db : sql_db::Db, key : String, id : String, profile : String) -> Strin
 }
 
 // `row` with `profile` the one its process runs on.
-fn row_on(row : Map[String, base_codec::Json], profile : String) -> Map[String, base_codec::Json] {
+fn row_on(row : Map[String, base_codec::Json], profile : String, runtime~ : String = "") -> Map[String, base_codec::Json] {
   let on : Map[String, base_codec::Json] = Map::new()
   for k in row.keys() { on.set(k, row[k]) }
   on.set("profile", base_codec::json_str(profile))
+  // The new runtime's model settings cannot be used to validate the old process's launch.
+  if runtime != "" && runtime != text_column(row, "runtime") {
+    on.set("runtime", base_codec::json_str(runtime))
+    for name in ["model", "effort", "speed", "fast"] { on.set(name, base_codec::json_null()) }
+  }
   on
 }
 
@@ -61,7 +66,7 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // session's, or a Codex app-server its profile's sessions share) is followed; every other turn left under way (one
 // `handed` names, or a running session's) is ended as cut off. `crash_resume`: a restart no update made, the station
 // set to take up what it cut off (config.json `resumeAfterCrash`, hub.ts `recover`).
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false) -> Unit {
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new()) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
@@ -78,7 +83,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
               let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
             } else {
               io_eprintln(w, "handover: a turn left under way not taken up (" + why + ")")
-              left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) })
+              left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching~)
             }
           }
         }
@@ -87,7 +92,8 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
   }
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
-  follow_codex_turns(w, s, e, db, owner, handed, crash_resume~, stop_requested=stop_requested, has_snapshot=has_snapshot)
+  follow_codex_turns(w, s, e, db, owner, handed, crash_resume~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=switching, interrupt_pending~)
+  resume_handed_switching(owner, switching, stop_requested~)
   // A handed-over turn already marked `stopRequested` whose runner exited before adoption ends stopped (never cut off / auto-resumed).
   finish_unadopted_stop_requested_with(Some(w), e, db, owner, stop_requested, owner.wall_ms(w), fn(msg : String) -> Unit { io_eprintln(w, msg) })
   adopt_cut_off_turns_with(
@@ -108,9 +114,9 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 // A turn left under way whose runner was found but could not be followed (`follow_left_turn`, codex_runner.pion
 // `follow_codex_host`): after a crash with the station set to take such turns up, left under way for
 // `adopt_cut_off_turns_with` to judge as every other (hub.ts `takeUp` hands one it could not adopt to `recover`);
-// otherwise ended as cut off.
-fn left_not_taken_up(crash_resume : Bool, key : String, turn : String, end : (String, String) -> Unit) -> Unit {
-  if !crash_resume { end(key, turn) }
+// a switch also recovers on its new run. Otherwise ended as cut off.
+fn left_not_taken_up(crash_resume : Bool, key : String, turn : String, end : (String, String) -> Unit, switching~ : Map[String, String] = Map::new()) -> Unit {
+  if !crash_resume && switching.get(key) != Some(turn) { end(key, turn) }
 }
 
 fn finish_unadopted_stop_requested_with(
@@ -365,12 +371,13 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   }
   let kind = match warm_kind_of_id(id) { Some(k) => k; None => return Err("its runtime is not followed here") }
   let profile = ran_on(db, key, text_column(row, "runtime_session_id"), text_column(row, "profile"))
+  let on = row_on(row, profile, runtime=station_drivers::runtime_kind_to_str(kind))
   // (Claude Code's login as the profile says it now; another runtime's whole launch, as a turn now would have it on the
   // profile its process was started on, which the session may have been moved off since: hub.ts `adoptOne`'s `ranOn`)
   let (home, token, planned) = match kind {
     station_drivers::RuntimeKind::Claude => { let (h, t) = login_of(w, owner.data, profile); (h, t, None) }
     _ => {
-      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(row, profile), None, served_endpoint=model_server_endpoint_for_session(owner, key))?
+      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, on, None, served_endpoint=model_server_endpoint_for_session(owner, key))?
       (h, None, Some(spec))
     }
   }
@@ -412,12 +419,12 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     host_runtime::cancel(if turn_cancels(kind) { turn_stop } else { slot.stop })
   }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", skills_dir: skills_dir, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
   let _ = owner.left.remove(id)
   if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
   owner.warm.set(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
-  owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), true)
+  owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
   owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)

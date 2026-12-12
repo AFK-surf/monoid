@@ -191,7 +191,7 @@ test "an overview written with nothing of its accounts moved places no account a
     for head in [
       "INSERT OR REPLACE INTO pc_view_gen",
       "INSERT OR REPLACE INTO pc_account_member", "DELETE FROM pc_account_member", "INSERT OR REPLACE INTO pc_account ", "DELETE FROM pc_account ",
-      "INSERT OR REPLACE INTO pc_profile", "INSERT OR REPLACE INTO pc_station_head", "SELECT raw FROM pc_profile", "SELECT key FROM pc_account_member",
+      "INSERT OR REPLACE INTO pc_profile", "INSERT OR REPLACE INTO pc_station_head", "SELECT raw FROM pc_profile", "SELECT key FROM pc_account_member", "SELECT key, ord, owns, twin FROM pc_account_member",
       "SELECT address, pid, ord, owns, twin",
     ] {
       pcs_must(pcs_asked(s, from, to, head) == 0, n.to_string() + " stations: asked " + pcs_asked(s, from, to, head).to_string() + " of " + head)
@@ -487,5 +487,63 @@ test "pc_settle short-circuits unchanged 12-key overview slices, misses on key o
   pcs_turns(rt)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "all 10 stations settled across turns")
   pcs_same_as_whole(core, rt, "10 stations settled in 4-station turns")
+  core.stop()
+}
+
+/// Read each account with its own station map. Any difference in the representative, host, order, seed or
+/// other column would cause a write because pc_account_same checks every field.
+fn pcs_check_accounts(core : ClientCore) -> Unit {
+  let roster = match core.pc_roster(OPS_WS) {
+    Some(r) => r
+    None => panic("no roster")
+  }
+  let keys = match core.db.all("SELECT key FROM pc_account ORDER BY key", params=[]) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  pcs_must(keys.length() == 25, "all accounts kept")
+  let b = sql::Burst::new(core.db)
+  for row in keys {
+    let key = sql::col_text(row, 0)
+    match core.pc_account_again(b, OPS_WS, roster, key, Map::new()) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+    pcs_must(!b.is_open(), "account changed with a separate station map: " + key)
+  }
+}
+
+test "one settle reads each station head once across accounts and each touched member once" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 5)
+  for i in 1..<6 {
+    let profiles = [pcs_lent(if i == 1 { "host" } else { "user" })]
+    for j in 0..<24 {
+      let id = "team-" + j.to_string()
+      profiles.push(pcs_sub(id, id, id + "@example.com", true))
+    }
+    pcs_write(core, i, pcs_overview(profiles, 0))
+    pcs_turns(rt)
+  }
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 5") == 25, "five stations on each account")
+  for online in [false, true] {
+    core.note_station_link(pcs_address(1), if online { ConnectionState::Connected } else { ConnectionState::Disconnected("lost") })
+    let from = s.ran.length()
+    core.pc_settle(OPS_WS)
+    let to = s.ran.length()
+    let heads = pcs_asked(s, from, to, "SELECT head FROM pc_station_head WHERE address = ?")
+    let mut points = 0
+    for i in from..<to {
+      if s.ran[i].starts_with("SELECT ") && s.ran[i].contains(" FROM pc_account_member WHERE address = ? AND pid = ?") {
+        points += 1
+      }
+    }
+    pcs_must(heads <= 5, "station reads: " + heads.to_string())
+    // Station 1 has 25 profiles. The four copies of its share also need a check.
+    pcs_must(points == 29, "member reads: " + points.to_string())
+    pcs_must(pcs_asked(s, from, to, "SELECT members, owners, rep_address") == 25, "checked all 25 accounts")
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE host_address IS NOT NULL AND json_extract(seed, '$.usable') = 1") == (if online { 1 } else { 0 }), "share follows its host")
+    pcs_check_accounts(core)
+  }
   core.stop()
 }

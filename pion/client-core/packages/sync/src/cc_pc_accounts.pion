@@ -372,6 +372,7 @@ fn pc_share_cut(p : base_codec::Json) -> base_codec::Json {
 /// station whose overview was written but says of all that as before is in none: nothing of it is placed again.
 /// `changed`: whether anything kept was written or let go of (those, a station's connects, the logins it offers).
 struct PcTouched {
+  heads : Map[String, PcStationHead]
   addresses : Array[String]
   shares : Array[String]
   hosts : Array[String]
@@ -541,7 +542,8 @@ fn ClientCore::pc_materialize(
       }
     }
   }
-  let head = base_codec::json_stringify(pc_head_of_overview(ov, online))
+  let flags = pc_head_of_overview(ov, online)
+  let head = base_codec::json_stringify(flags)
   match store::pc_head_of(self.db, address) {
     sql::SqlResult::Ok(Some(h)) if h == head => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -559,6 +561,11 @@ fn ClientCore::pc_materialize(
         _ => ()
       }
     }
+  }
+  // Save the head only after the comparison and any write. No account needs to read it back.
+  match rs {
+    Some(x) => t.heads.set(address, PcStationHead::{ station: self.pc_profiles_station(x, flags), kept: true })
+    None => ()
   }
   match self.pc_put_offered(b, ws, address, rs, ov, t) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -664,17 +671,42 @@ fn pc_row_key(address : String, pid : String) -> String {
   address + "\n" + pid
 }
 
+/// One settle uses one map of station heads. A host check needs to know if the row exists,
+/// even when its JSON does not parse.
+struct PcStationHead {
+  station : present::ProfilesStation
+  kept : Bool
+}
+
+fn ClientCore::pc_station_head(self : ClientCore, rs : PcRosterStation, heads : Map[String, PcStationHead]) -> Result[PcStationHead, shell::ShellError] {
+  match heads.get(rs.address) {
+    Some(h) => return Ok(h)
+    None => ()
+  }
+  let raw = match store::pc_head_of(self.db, rs.address) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => return Err(e)
+  }
+  let flags = match raw {
+    Some(h) => pc_parse(h)
+    None => base_codec::Json::Null
+  }
+  let head = PcStationHead::{ station: self.pc_profiles_station(rs, flags), kept: raw.is_some() }
+  heads.set(rs.address, head)
+  Ok(head)
+}
+
 /// Whether station `id` (of the roster) is up and its overview read: a copy of a share it hosts but whose host it no
 /// more is left out.
-fn ClientCore::pc_up_read(self : ClientCore, roster : PcRoster, id : String, seen : Map[String, Bool]) -> Bool {
+fn ClientCore::pc_up_read(self : ClientCore, roster : PcRoster, id : String, seen : Map[String, Bool], heads : Map[String, PcStationHead]) -> Bool {
   match seen.get(id) {
     Some(v) => return v
     None => ()
   }
   let v = match roster.by_id.get(id) {
     Some(i) => {
-      let a = roster.list[i].address
-      self.pc_online(a) && (match store::pc_head_of(self.db, a) { sql::SqlResult::Ok(Some(_)) => true; _ => false })
+      let rs = roster.list[i]
+      self.pc_online(rs.address) && (match self.pc_station_head(rs, heads) { Ok(h) => h.kept; Err(_) => false })
     }
     None => false
   }
@@ -786,12 +818,12 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       Some(x) => x
       None => continue
     }
-    let was = match store::pc_key_of(self.db, r.address, r.pid) {
+    let was = match store::pc_member_with_key(self.db, r.address, r.pid) {
       sql::SqlResult::Ok(x) => x
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     match was {
-      Some(w) => pc_push_new(keys, w)
+      Some((w, _)) => pc_push_new(keys, w)
       None => ()
     }
     let p = parse_of(r)
@@ -801,7 +833,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       None => None
     }
     let host_up = match present::cj_text(present::cj_at(p, "share"), "host") {
-      Some(h) => self.pc_up_read(roster, h, seen)
+      Some(h) => self.pc_up_read(roster, h, seen, t.heads)
       None => false
     }
     let key = match rs {
@@ -814,14 +846,9 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
         let m = store::PcMember::{ address: r.address, pid: r.pid, ord: x.ord * 65536 + r.at, owns: present::account_owns(p), twin: 1 }
         // (kept of this account at this place already: not written again; how many of the account its station has is
         // counted with the account, `pc_account_again`)
-        let kept = if was == Some(k) {
-          match store::pc_member_of(self.db, r.address, r.pid) {
-            sql::SqlResult::Ok(Some(h)) => h.ord == m.ord && h.owns == m.owns
-            sql::SqlResult::Ok(None) => false
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          }
-        } else {
-          false
+        let kept = match was {
+          Some((old, h)) => old == k && h.ord == m.ord && h.owns == m.owns
+          None => false
         }
         if !kept {
           match store::pc_put_member(b, ws, k, m) {
@@ -842,7 +869,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     return sql::SqlResult::Err(failed[0])
   }
   for k in keys {
-    match self.pc_account_again(b, ws, roster, k) {
+    match self.pc_account_again(b, ws, roster, k, t.heads) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -911,7 +938,7 @@ fn ClientCore::pc_host_station(self : ClientCore, roster : PcRoster, p : base_co
 
 /// Account `key` counted again, in `b`: its members, those that own it, which stands for it (`rank`'s first best) and
 /// its host's member; each member told how many of the account its station has. Gone where it has no member.
-fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, key : String) -> sql::SqlResult[Unit] {
+fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, key : String, heads : Map[String, PcStationHead]) -> sql::SqlResult[Unit] {
   let (members, sums) = match self.pc_all_members(ws, key) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -942,7 +969,7 @@ fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, 
   }
   // (the account's item as the list makes it of its members' rows: which stands for it, its place in the list's
   // order and whether it needs a look, of what its stations said, never of what is being put of it)
-  let (stations, list) = match self.pc_account_list(roster, members, false, ws=ws, sums=sums) {
+  let (stations, list) = match self.pc_account_list(roster, members, false, ws=ws, sums=sums, heads=heads) {
     Ok(x) => x
     Err(e) => return sql::SqlResult::Err(e)
   }
@@ -1010,7 +1037,7 @@ fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, 
 /// `shown`: what is being put of them shown over them. `sums`: what each member's profile of workspace `ws` was as kept (`pc_all_members`),
 /// where it is known: its JSON read and parsed, and its row made, only where that moved since it was last
 /// (`pc_parsed_of`), so counting an account again costs what of it changed, never every member of it.
-fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : Array[store::PcMember], shown : Bool, ws : String = "", sums : Array[Option[String]] = []) -> Result[(Array[present::ProfilesStation], Array[(present::ProfilesStation, base_codec::Json)]), shell::ShellError] {
+fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : Array[store::PcMember], shown : Bool, ws : String = "", sums : Array[Option[String]] = [], heads : Map[String, PcStationHead] = Map::new()) -> Result[(Array[present::ProfilesStation], Array[(present::ProfilesStation, base_codec::Json)]), shell::ShellError] {
   let by : Map[String, present::ProfilesStation] = Map::new()
   let stations : Array[present::ProfilesStation] = []
   let station_of = fn(rs : PcRosterStation) -> Result[present::ProfilesStation, shell::ShellError] {
@@ -1018,12 +1045,11 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
       Some(x) => return Ok(x)
       None => ()
     }
-    let head = match store::pc_head_of(self.db, rs.address) {
-      sql::SqlResult::Ok(Some(h)) => pc_parse(h)
-      sql::SqlResult::Ok(None) => base_codec::Json::Null
-      sql::SqlResult::Err(e) => return Err(e)
+    // Each account keeps its own station order, even when another account read the head first.
+    let x = match self.pc_station_head(rs, heads) {
+      Ok(h) => h.station
+      Err(e) => return Err(e)
     }
-    let x = self.pc_profiles_station(rs, head)
     by.set(rs.address, x)
     stations.push(x)
     Ok(x)
@@ -1192,7 +1218,10 @@ fn ClientCore::pc_settle_soon(self : ClientCore, ws : String) -> Unit {
 /// where they are kept or being made.
 fn ClientCore::pc_station_written(self : ClientCore, ws : String) -> Unit {
   if self.pc.built.get(ws).is_some() || self.pc.building.get(ws).is_some() {
-    self.pc_settle_soon(ws)
+    match store::pc_dirty_any(self.db, ws) {
+      sql::SqlResult::Ok(false) => return
+      _ => self.pc_settle_soon(ws)
+    }
   }
 }
 
@@ -1282,7 +1311,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     }
   }
   // (all let go of to be made again, or what is kept as it stood: `changed`)
-  let t = PcTouched::{ addresses: [], shares: [], hosts: [], gone: [], rows: [], changed: whole_again }
+  let t = PcTouched::{ heads: Map::new(), addresses: [], shares: [], hosts: [], gone: [], rows: [], changed: whole_again }
   // (its view kept whole of this roster already: written again only where a making changed what is kept)
   let view_whole = !whole_again && (match view { Some((_, sig)) => sig == roster.sig; None => false })
   let settled_slices : Array[(String, Option[(Int, String, Bool)])] = []

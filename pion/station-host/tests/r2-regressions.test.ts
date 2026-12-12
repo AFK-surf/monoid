@@ -426,6 +426,8 @@ test("a Claude chat receives station instructions and resumes its SQLite session
   writeFileSync(join(data, "agent/skills/machines/here.md"), "Fixture station memory", { mode: 0o644 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
     maxWarmClaude: 0,
+    // Naming an untitled chat would resume Claude before the cold restart.
+    askToName: false,
     profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "fixture" }, home: "homes/cc" }],
   }));
   inWorkspace(data);
@@ -502,6 +504,9 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     station = await launch(data, app, env);
     await send(await ready(station), "After restart");
     assert.equal((await completed(key, 2)).runtime_session_id, saved);
+    using db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const turns = db.prepare("SELECT kind FROM turns WHERE session_key=? ORDER BY rowid").all(key);
+    assert.deepEqual(turns.map((turn) => turn.kind), ["message", "message"]);
     assert.deepEqual(readFileSync(join(profile, "launches"), "utf8").trim().split("\n"), ["--session-id " + saved, "--resume " + saved]);
   } finally {
     if (station.child.exitCode === null && station.child.signalCode === null) station.tell({ op: "stop" });

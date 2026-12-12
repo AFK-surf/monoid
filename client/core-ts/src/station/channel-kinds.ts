@@ -107,10 +107,15 @@ export function heldIn(data: Data, transcriptSpared?: (station: string, key: str
   const lettersRaised = new Map<string, number>();
   const lettersHead = (c: Channel) => {
     const said = u64(get(data.thread(c.station, Number(c.id)), "lettersLast")) ?? 0;
-    return Math.max(said, lettersRaised.get(`${c.station}\u0001${c.id}`) ?? 0, data.logSpan("letter", c.station, c.id)?.max ?? 0);
+    return Math.max(said, lettersRaised.get(`${c.station}\u0001${c.id}`) ?? 0, data.logEnds("letter", c.station, c.id)?.max ?? 0);
   };
   return {
     numbers: (c) => data.logNumbers(table(c), c.station, c.id),
+    kept: (c) => data.logSpanKept(table(c), c.station, c.id),
+    ends: (c) => data.logEnds(table(c), c.station, c.id),
+    numbersBetween: (c, from, to, desc) => data.logNumbersBetween(table(c), c.station, c.id, from, to, desc),
+    grown: (c) => data.logGrown(table(c), c.station, c.id),
+    unbrokenLowStep: (c) => data.logUnbrokenLowStep(table(c), c.station, c.id),
     span: (c) => data.logSpan(table(c), c.station, c.id),
     count: (c, from, to) => data.logCount(table(c), c.station, c.id, from, to),
     put: (c, items, cutAfter) => (c.kind === TRANSCRIPT && cutAfter === null ? data.putItemsSoon(c.station, c.id, items) : data.putItems(table(c), c.station, c.id, items, cutAfter)),

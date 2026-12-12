@@ -77,11 +77,13 @@ export const FILE_PEEKS_KEPT = 30;
 export const MESSAGE_PEEK_KEY = "messagePeek\n";
 export const messagePeekKey = (thread: number, seq: number) => `${MESSAGE_PEEK_KEY}${thread}\n${seq}`;
 export const MESSAGE_PEEKS_KEPT = 30;
-/// Windowed concurrency and machine resource series (`GET /usage/workload`, the `stationWorkload` topic), held in RAM
-/// alone (bounded to the latest 8 windows per station; zero SQLite writes).
+/// Windowed concurrency and machine resource series (`GET /usage/workload`, the `stationWorkload` topic), persisted
+/// in the station memory namespace (`memory\nworkload\n…`) and bounded to the latest 4 windows per station.
 export const WORKLOAD_KEY = "workload\n";
 export const workloadKey = (from: number, to: number, stepMs: number) => `${WORKLOAD_KEY}${from}\n${to}\n${stepMs}`;
-export const WORKLOADS_KEPT = 8;
+export const WORKLOADS_KEPT = 4;
+/// Windows of a station held in memory at least (and every window a page shows), apart from the 4 kept.
+export const WORKLOADS_HELD = 8;
 /// One chat's row (archived or unlisted), as the station answered GET /chats?archived=1&session=… for it last (the
 /// `chatPeek` topic), in the link's memory: the latest few kept.
 export const CHAT_PEEK_KEY = "chatPeek\n";
@@ -167,6 +169,15 @@ export const OPEN_MOST = 16;
 
 /// Whether a stream opened for `open` gives what `wants` asks: the same host samples, logs and logins, and the live
 /// events of every session `wants` asks (one let go of left on it).
+/// Whether a page shows the window `key` (`workloadKey`) of `address` now.
+function workloadShown(core: Inner, address: string, key: string): boolean {
+  for (const t of core.store.liveTopics()) {
+    if (t.topic !== "stationWorkload" || t.station !== address || !core.store.inUse(t)) continue;
+    if (workloadKey(t.from as number, t.to as number, t.stepMs as number) === key) return true;
+  }
+  return false;
+}
+
 function covers(open: EventsFor, wants: EventsFor): boolean {
   const spare = open.spare ?? null;
   const asked = wants.spare ?? null;
@@ -188,7 +199,7 @@ function openWithKept(shown: string[], recent: string[]): string[] {
 
 /// A read of a station's history (sync.ts `#history`): its path, how much of a batch it takes, and what its answer
 /// does (and the read after it, as a channel has more to bring).
-export type HistoryRead = { path: string; apply: (answer: { status: number; body: unknown }, readGen: number) => HistoryRead | null };
+export type HistoryRead = { path: string; detail?: boolean; apply: (answer: { status: number; body: unknown }, readGen: number, window: { used: boolean }) => HistoryRead | null };
 
 /// Local link diagnostics recorded as `#follow` connects, disconnects and backs off (`Link.diag`).
 export type LinkDiag = {
@@ -209,6 +220,44 @@ export type OwedRead = "screens" | "terminals" | "machineLogins";
 /// One station's link and what is held of it beyond the records.
 /// The streams opened of all links, each numbered by it (`Link.stream`).
 let streamsOpened = 0;
+
+/// A batch can put back only reads it took from the front. Release consumed slots as we go.
+export class HistoryQueue<T> {
+  #head = 0;
+  #tail = 0;
+  readonly #items = new Map<number, T>();
+  get length() { return this.#tail - this.#head; }
+  push(item: T) { this.#items.set(this.#tail++, item); }
+  take(): T {
+    const item = this.#items.get(this.#head)!;
+    this.#items.delete(this.#head++);
+    return item;
+  }
+  putBack(items: T[]) {
+    for (let i = items.length - 1; i >= 0; i--) this.#items.set(--this.#head, items[i]!);
+  }
+  snapshot(): T[] {
+    const out: T[] = [];
+    for (let i = this.#head; i < this.#tail; i++) out.push(this.#items.get(i)!);
+    return out;
+  }
+}
+
+export class HoleProbes {
+  readonly #queue = new HistoryQueue<number>();
+  readonly #ids = new Set<number>();
+  get length() { return this.#queue.length; }
+  push(id: number) {
+    if (this.#ids.has(id)) return;
+    this.#ids.add(id);
+    this.#queue.push(id);
+  }
+  take() {
+    const id = this.#queue.take();
+    this.#ids.delete(id);
+    return id;
+  }
+}
 
 export class Link {
   readonly address: string;
@@ -343,12 +392,16 @@ export class Link {
   /// When the station said it has no POST /batch (one from before): its history is read a request a read a while.
   batchRefused: number | null = null;
   /// What is left of the sweep of its history under way (#history), and what the sweep asked (each read once).
-  history: HistoryRead[] = [];
+  history = new HistoryQueue<HistoryRead>();
+  historyDetails = new HistoryQueue<HistoryRead>();
   /// What is left of the rest of it, brought only while the lane has nothing else to do (#history `idle`).
-  idleHistory: HistoryRead[] = [];
+  idleHistory = new HistoryQueue<HistoryRead>();
+  restCursor: Generator<void | "busy", HistoryQueue<HistoryRead>> | null = null;
   /// The rest of the sweep not looked for yet: its workspace was out of view as the sweep was prepared (sync.ts
   /// `#workspaceInView`). Looked for, and brought, once it is in view.
   idleHistoryOwed = false;
+  /// Long threads' holes still to look for, a window a turn, as the rest is looked for (sync.ts `#probe`).
+  holeProbes = new HoleProbes();
   /// The sweep whose first is all asked (sync.ts `#historyRest`): from then on its rest may go while in view.
   historyFirstDone = 0;
   /// Done as its workspace goes out of view: a batch of the rest under way gives way, what did not come put back.
@@ -733,12 +786,14 @@ export class Links {
       bound: (prefix, most) => core.data.boundStationMemory(address, prefix, most),
       now: () => core.host.nowMs(),
       later: (ms, run) => void core.runner.fork(Effect.andThen(laterSleep(ms), Effect.sync(run)), scoped),
+      shown: (key) => key.startsWith(WORKLOAD_KEY) && workloadShown(core, address, key),
     };
     const memory = new Memory(
       keeper,
-      [[LOG_KEY, LOGS_KEPT], [LINK_PREVIEW_KEY, LINK_PREVIEWS_KEPT], [FILE_PEEK_KEY, FILE_PEEKS_KEPT], [MESSAGE_PEEK_KEY, MESSAGE_PEEKS_KEPT], [CHAT_PEEK_KEY, CHAT_PEEKS_KEPT], [WORKLOAD_KEY, WORKLOADS_KEPT]],
-      [PRESETS, LOG_KEY, WORKLOAD_KEY],
+      [[LOG_KEY, LOGS_KEPT], [LINK_PREVIEW_KEY, LINK_PREVIEWS_KEPT], [FILE_PEEK_KEY, FILE_PEEKS_KEPT], [MESSAGE_PEEK_KEY, MESSAGE_PEEKS_KEPT], [CHAT_PEEK_KEY, CHAT_PEEKS_KEPT], [WORKLOAD_KEY, WORKLOADS_KEPT, WORKLOADS_HELD]],
+      [PRESETS, LOG_KEY],
       [[LAST_SEEN, LAST_SEEN_KEEP_MS]],
+      [WORKLOAD_KEY],
     );
     const link = new Link(address, addr, scoped, memory);
     this.#links.set(address, link);
