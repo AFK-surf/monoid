@@ -7,7 +7,7 @@ import "store"
 import "sync"
 
 extern "C" fn pion_rt_test_enqueue(json : Ptr, len : Int64) -> Unit
-extern "C" fn pion_rt_test_run_queue(id : Int) -> Unit
+extern "C" fn pion_rt_test_run_queue(id : Int, send : Ptr, len : Int64) -> Unit
 extern "C" fn pion_rt_test_sample_us(i : Int) -> Int64
 extern "C" fn queue_getenv(name : Ptr) -> Ptr = "getenv"
 
@@ -68,8 +68,12 @@ test "chat_find queue: CoreRuntime answers sends before the active search finish
     let station = IT_WS1 + "/" + IT_ST1
     let count = if bench { 200 } else { 2 }
     let mut id = 5000
-    for mention in [false, true] {
+    for mode in [(false, false), (false, true), (true, false), (true, true)] {
+      let (compose, mention) = mode
       let text = if mention { "hi [标题](https://app.still.fail/w/" + IT_WS1 + "/s/" + IT_ST1 + "/chats/c-2)" } else { "hi 标题" }
+      let draft = station + ":c-6"
+      let put = ("{\"id\":4001,\"call\":\"composer.text\",\"params\":{\"key\":\"" + draft + "\",\"text\":\"" + text + "\",\"encoding\":1}}").to_bytes()
+      let take = ("{\"id\":4002,\"call\":\"composer.take\",\"params\":{\"key\":\"" + draft + "\",\"station\":\"" + station + "\"}}").to_bytes()
       let waits : Array[Int64] = []
       let execs : Array[Int64] = []
       let totals : Array[Int64] = []
@@ -86,13 +90,21 @@ test "chat_find queue: CoreRuntime answers sends before the active search finish
         core.db.with_read_trace(fn(q) {
           if !posted[0] && q.contains("INDEXED BY chat_find_recent") {
             posted[0] = true
-            pion_rt_test_enqueue(bytes_data_ptr(msg), msg.length().to_int64())
+            if compose {
+              pion_rt_test_enqueue(bytes_data_ptr(put), put.length().to_int64())
+              pion_rt_test_enqueue(bytes_data_ptr(take), take.length().to_int64())
+            } else {
+              pion_rt_test_enqueue(bytes_data_ptr(msg), msg.length().to_int64())
+            }
             if !app_waits() { panic("queued send invisible") }
           }
-        }, fn() { pion_rt_test_run_queue(id) })
+        }, fn() { pion_rt_test_run_queue(id, bytes_data_ptr(msg), if compose { msg.length().to_int64() } else { 0L }) })
         let enq = pion_rt_test_sample_us(0)
         let deq = pion_rt_test_sample_us(1)
         let done = pion_rt_test_sample_us(2)
+        if compose && (emitted("\"id\":4001,\"ok\":") != 1 || emitted("\"id\":4002,\"ok\":{\"text\":\"" + text + "\"") != 1) {
+          panic("composer did not return the sent text: " + emitted_text())
+        }
         let (left, after) = core.chat_find_progress()
         if !posted[0] || enq <= 0L || deq < enq || done < deq || app_waits() {
           panic("missing queued reply: " + emitted_text())
@@ -109,7 +121,7 @@ test "chat_find queue: CoreRuntime answers sends before the active search finish
         pion_core_runtime_on_wake()
         if core.chat_find_progress().0 != 0 { panic("unsubscribed walk retained") }
       }
-      let line = ("CORE_QUEUE n=" + n.to_string() + " mention=" + mention.to_string() + " samples=" + count.to_string() +
+      let line = ("CORE_QUEUE n=" + n.to_string() + " compose=" + compose.to_string() + " mention=" + mention.to_string() + " samples=" + count.to_string() +
         " queue_wait_us " + queue_dist(waits) + " exec_us " + queue_dist(execs) + " e2e_us " + queue_dist(totals) +
         " walk_parts " + queue_dist(parts)).to_bytes()
       pion_rt_test_say(bytes_data_ptr(line), line.length().to_int64())

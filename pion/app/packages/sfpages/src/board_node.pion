@@ -2002,28 +2002,23 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
   }
   let card_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   // (started from `from` in the window: its chat's card flies in from there, board_chat_card's)
-  let start_from = fn(from : (Double, Double, Double, Double)) {
-    match signals::untracked(d) {
-      Some(d) => {
-        board_dispatch(own, signals::untracked(own.ws), d, Some(from))
-      }
-      Option::None => ()
+  let dispatch = fn(reopen : Option[() -> Unit]) {
+    guard signals::untracked(d) is Some(draft) else { return }
+    let from = match card_at.v {
+      Some(c) if c.alive() => c.placed_window_now()
+      _ => (0.0, 0.0, 0.0, 0.0)
     }
-  }
-  let start = fn() {
-    match card_at.v {
-      Some(c) if c.alive() => start_from(c.placed_window_now())
-      _ => start_from((0.0, 0.0, 0.0, 0.0))
-    }
+    board_dispatch(own, signals::untracked(own.ws), draft, Some(from), reopen?=reopen)
   }
   let delete = fn() { sfbase::board_draft_remove(src, signals::untracked(own.ws), id) }
   // (pressed: its panel beside it, where it is edited and started)
   let edit = fn() {
     match card_at.v {
-      Some(c) if c.alive() => draft_panel(src, own, id, c, start)
+      Some(c) if c.alive() => draft_panel(src, own, id, c, fn() { dispatch(None) })
       _ => ()
     }
   }
+  let start = fn() { dispatch(Some(edit)) }
   let hand = CardHand::new()
   let lift = CardLift::new()
   // (its menu: start it now, delete it; held long, from the card, felt as it opens, the card lifted over its scrim)
@@ -2119,13 +2114,26 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
 
 ///|
 /// Check the exact saved title before creating a chat, including launches from a card's menu.
-fn board_dispatch(own : BoardOwn, ws : String, d : sfbase::BoardDraft, from : Option[(Double, Double, Double, Double)]) -> Unit {
+fn board_dispatch(own : BoardOwn, ws : String, d : sfbase::BoardDraft, from : Option[(Double, Double, Double, Double)], reopen? : () -> Unit) -> Unit {
+  let latest = fn() {
+    let current = signals::untracked(fn() { sfbase::board_drafts_of(own.src, ws) })
+    collections::arr_iter(current).find_first(fn(now) { now.id == d.id })
+  }
+  if sfbase::board_wait_save(ws, d.id, fn(ok) {
+    if ok && signals::untracked(own.ws) == ws && latest() is Some(saved) {
+      board_dispatch(own, ws, saved, from)
+    }
+  }) { return }
+  if sfbase::board_unsaved_edit(ws, d.id).is_some() {
+    sfbase::toast_later(sf::t("web-main.projects.save_failed"))
+    if reopen is Some(edit) { edit() }
+    return
+  }
   // Older stations can drop encoding, and a station can change its display name.
   let stale = fn() {
-    let current = signals::untracked(fn() { sfbase::board_drafts_of(own.src, ws) })
-    !collections::arr_iter(current).any(fn(now) {
-      now.id == d.id && now.title == d.title && now.station == d.station && now.files == d.files
-    })
+    if sfbase::board_saving(ws, d.id) || sfbase::board_unsaved_edit(ws, d.id).is_some() { return true }
+    guard latest() is Some(now) else { return true }
+    now.title != d.title || now.station != d.station || now.files != d.files
   }
   sfbase::send_sharing(own.src, "board-dispatch:" + ws, d.station, d.title, fn(_) {
     own.start_from = collections::opt_map(from, fn(r) { (d.station + "/" + sfbase::board_key_of(d), r) })
