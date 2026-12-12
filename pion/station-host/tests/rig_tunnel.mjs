@@ -1644,8 +1644,8 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   };
 
   // NOTE: Intentionally NO `rig/grants.json` on disk at startup!
-  let child = spawnRig();
-  let ended = once(child, "exit");
+  const child = spawnRig();
+  const ended = once(child, "exit");
   try {
     await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
 
@@ -1729,50 +1729,46 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
       const keptRev = await peerRpcOn(rpcConn, { method: "file.get", session: "s-r9", key: "k-rev", path: "kept.txt", whole: true });
       assert.equal(keptRev.head.error, undefined);
       assert.equal(keptRev.body.toString("utf8"), "REVOKED-KEPT");
-    } finally {
-      try { rpcConn.close(0, "done"); } catch {}
-    }
 
-    // 4. P1-3: Idle grant busy renewal (60s idle grant with only 4s left runs a 7s task without premature kill).
-    child.kill("SIGTERM");
-    assert.deepEqual(await ended, [0, null]);
-
-    const now2 = Math.floor(Date.now() / 1000);
-    const gIdleBusy = owner.signRig("grant", {
-      v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
-      request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
-      timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
-    });
-    await mkdir(join(rigDir, "rig"), { recursive: true });
-    await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
-      chains: { [owner.genesis]: owner.chain },
-      devices: { "ws-r9": {} },
-      scopedGrants: {
-        "ws-r9": {
-          "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
+      // 4. P1-3: The 7s task must outlast the 4s left on the idle grant.
+      // Reload the grant on the live rig so startup and reconnect cannot use up those 4s.
+      await mkdir(join(rigDir, "rig"), { recursive: true });
+      const grantsTmp = join(rigDir, "rig/grants.json.tmp");
+      const now2 = Math.floor(Date.now() / 1000);
+      const gIdleBusy = owner.signRig("grant", {
+        v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
+        request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
+        timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
+      });
+      await writeFile(grantsTmp, JSON.stringify({
+        chains: { [owner.genesis]: owner.chain },
+        devices: { "ws-r9": {} },
+        scopedGrants: {
+          "ws-r9": {
+            "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
+          },
         },
-      },
-    }));
+      }));
+      await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+      await until(async () => {
+        const d = await ask({ method: "rig.describe" });
+        assert.equal(d.error, undefined);
+        assert.ok(d.result?.rig?.grants?.some((g) => g.request === "req-r9-idle-busy"), "rig.describe must show the idle-busy grant");
+      }, 5000, 100);
 
-    child = spawnRig();
-    ended = once(child, "exit");
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
-    const rpcConn2 = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
-    const ask2 = async (req) => (await peerRpcOn(rpcConn2, req)).head;
-    try {
-      const prepBusy = await ask2({ method: "task.prepare", session: "s-idle-busy", key: "k-busy", spec: { name: "busy", command: "sleep 7; echo BUSY-RENEWED-OK", small: true } });
+      const prepBusy = await ask({ method: "task.prepare", session: "s-idle-busy", key: "k-busy", spec: { name: "busy", command: "sleep 7; echo BUSY-RENEWED-OK", small: true } });
       assert.equal(prepBusy.error, undefined, `task.prepare idle-busy failed: ${JSON.stringify(prepBusy)}`);
-      const startBusy = await ask2({ method: "task.start", session: "s-idle-busy", key: "k-busy" });
+      const startBusy = await ask({ method: "task.start", session: "s-idle-busy", key: "k-busy" });
       assert.equal(startBusy.error, undefined, `task.start idle-busy failed: ${JSON.stringify(startBusy)}`);
       await until(async () => {
-        const g = await ask2({ method: "task.get", session: "s-idle-busy", key: "k-busy" });
+        const g = await ask({ method: "task.get", session: "s-idle-busy", key: "k-busy" });
         assert.equal(g.error, undefined);
         assert.notEqual(g.result?.job?.state, "stopped", `idle grant must NOT kill active running task: ${JSON.stringify(g)}`);
         assert.equal(g.result?.job?.state, "exited");
         assert.equal(g.result?.job?.exitCode, 0);
       }, 15000, 200);
     } finally {
-      try { rpcConn2.close(0, "done"); } catch {}
+      try { rpcConn.close(0, "done"); } catch {}
     }
   } finally {
     acceptRunning = false;
