@@ -51,6 +51,22 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  let reads = self.chat_page_reads
+  let db = self.db
+  let history = self.history
+  events.on_entry_numbers = fn(before, after, numbers) -> Unit {
+    if !db.is_read_only() { history.entry_suffix_committed(db.id, station, before, after, numbers) }
+  }
+  events.on_entries_committed = fn(before, after, threads) -> Unit {
+    if db.is_read_only() || reads.things_kept.length() == 0 { return }
+    for th in threads { reads.things_kept.remove(station + "\u{1}" + th.to_string()) }
+    for key in reads.things_kept.keys() {
+      match reads.things_kept.get(key) {
+        Some(c) if c.db_id == db.id && c.entry_gen == before => c.entry_gen = after
+        _ => ()
+      }
+    }
+  }
   let pages = self.chat_pages
   events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
   events.log_indices = Some(self.log_indices)

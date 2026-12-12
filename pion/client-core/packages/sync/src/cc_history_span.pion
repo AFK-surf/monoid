@@ -108,7 +108,9 @@ fn ClientCore::entry_span_committed(
   after_gen : Int64,
   committed : Array[(Int, Array[base_codec::Json])],
 ) -> Unit {
-  if self.db.is_read_only() || self.history.entry_spans.length() == 0 {
+  if self.db.is_read_only() { return }
+  self.entry_suffix_committed(st, before_gen, after_gen, committed)
+  if self.history.entry_spans.length() == 0 {
     return
   }
   let touched : Map[String, Bool] = Map::new()

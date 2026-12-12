@@ -498,6 +498,24 @@ test("the threads behind among the first are found by three small sets, by one p
         runPion: (s) => pion.call(s, "l5real.history", { what: "entriesBatch", station: "w/a", ids: [1, 2] }, false),
         params: ["[1,2]", "w/a"],
       },
+      {
+        label: "threadPage",
+        runTs: () => tsStore.threadPage("w/a", 9, 64),
+        runPion: (s) => pion.call(s, "l5real.history", { what: "threadPage", station: "w/a", before: 9, most: 64 }, false),
+        params: ["w/a", 9, 64],
+      },
+      {
+        label: "sessionPage",
+        runTs: () => tsStore.sessionPage("w/a", "k", 32),
+        runPion: (s) => pion.call(s, "l5real.history", { what: "sessionPage", station: "w/a", after: "k", most: 32 }, false),
+        params: ["w/a", "k", 32],
+      },
+      {
+        label: "numbersBelow",
+        runTs: () => tsStore.numbersBelow("w/a", 1, 600, 512),
+        runPion: (s) => pion.call(s, "l5real.history", { what: "numbersBelow", station: "w/a", thread: 1, top: 600, most: 512 }, false),
+        params: ["w/a", 1, 600, 512],
+      },
     ];
     for (const op of ops) {
       tsRan.length = 0;

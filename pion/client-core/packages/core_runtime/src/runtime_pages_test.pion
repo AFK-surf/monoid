@@ -67,8 +67,42 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
       }
       [base_codec::json_arr([base_codec::json_int(xs.length()), base_codec::json_int(max)])]
     }
+    if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" || stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? AND n <= ? ORDER BY n DESC LIMIT ?" {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<entries.length() {
+        let n = entries[entries.length() - i - 1].0
+        if p.length() == 2 || n <= sql::col_int(p, 2) { out.push(base_codec::json_arr([base_codec::json_int(n)])) }
+        if p.length() == 2 || out.length() >= sql::col_int(p, 3) { break }
+      }
+      return Some(out)
+    }
     if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" {
       return Some(range(entries))
+    }
+    if stmt.starts_with("SELECT n, json FROM entry") && stmt.contains("n BETWEEN 1 AND ? AND (json_array_length") {
+      let to = sql::col_int(p, 2)
+      let out : Array[base_codec::Json] = []
+      for x in entries {
+        if x.0 >= 1 && x.0 <= to && (x.1.contains("://") || x.1.contains("\"attachments\"") || x.1.contains("\"edit\"")) {
+          out.push(base_codec::json_arr([base_codec::json_int(x.0), base_codec::json_str(x.1)]))
+        }
+      }
+      return Some(out)
+    }
+    if stmt.starts_with("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (") {
+      let out : Array[base_codec::Json] = []
+      for x in entries {
+        let ids = match base_codec::json_parse(sql::col_text(p, 2)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        for i in 0..<ids.length() {
+          if sql::col_int(ids, i) == x.0 {
+            out.push(base_codec::json_arr([base_codec::json_int(x.0), base_codec::json_str(x.1)]))
+          }
+        }
+      }
+      return Some(out)
     }
     if stmt == "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" {
       return Some(range(letters))
@@ -309,7 +343,8 @@ test "runtime: Slack names refresh the chat pages that read the affected station
   re_heard(sess, first, "speaker", "introduces a Slack name")
   reads.clear()
   let _ = drain_and_emit(sess)
-  rp_must(reads == [first, first], "only the two pages of the changed station read again: " + reads.join(","))
+  // (its letters' page alone reads the letters' log: its things' page reads none of it)
+  rp_must(reads == [first], "only the letters page of the changed station read again: " + reads.join(","))
   re_heard(sess, first, "speaker", "the same name again")
   reads.clear()
   let _ = drain_and_emit(sess)

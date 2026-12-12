@@ -99,6 +99,7 @@ export class StationTopics implements Owner {
   /// Each live topic's page before what it shows, while it is read or after its read failed (why, and how many times in a
   /// row): asked for once at a time, and not again till a while after a failure, the history saying which.
   readonly #olders = new Map<string, { reading: boolean; failed: string | null; misses: number }>();
+  readonly #thingsProbes = new Map<string, symbol>();
   /// Each open `letters` topic: how far its chat went when all of it was last asked for.
   readonly #wholes = new Map<string, number>();
   /// What each topic shown makes urgent in the sync now (`#urgent`), as it was last said to the scheduler.
@@ -341,6 +342,7 @@ export class StationTopics implements Owner {
     this.#raised.delete(key);
     if (topic.topic === "thread") this.#core.data.opened("entry", station, String(topic.thread), false);
     this.#wholes.delete(key);
+    this.#thingsProbes.delete(key);
     if (topic.topic === "live") this.#core.data.opened("transcript", station, topic.key as string, false);
     if (topic.topic === "stationSearch") this.#sync.searchHidden(topic);
     if (topic.topic === "stationUsage") this.#sync.usageHidden(station);
@@ -657,7 +659,7 @@ export class StationTopics implements Owner {
     const station = topic.station as string;
     const key = topic.key as string;
     const data = this.#core.data;
-    const span = data.logSpan("transcript", station, key);
+    const span = data.logEnds("transcript", station, key);
     const link = this.#sync.link(station);
     const view = link?.lives.get(key);
     const end = span ? span.max + 1 : 0;
@@ -859,7 +861,7 @@ export class StationTopics implements Owner {
 
   /// How far a thread is known to go: its summary's last, or what is held past it.
   #latest(station: string, id: number): number {
-    const held = this.#core.data.logSpan("entry", station, String(id));
+    const held = this.#core.data.logEnds("entry", station, String(id));
     return Math.max(u64(get(this.summary(station, id), "last")) ?? 0, held ? held.max : 0);
   }
 
@@ -874,7 +876,7 @@ export class StationTopics implements Owner {
   #opening(station: string, id: number): { window: Window | null; bring: [number, number] | null } {
     const data = this.#core.data;
     const summary = this.summary(station, id);
-    const span = data.logSpan("entry", station, String(id));
+    const span = data.logEnds("entry", station, String(id));
     const latest = this.#latest(station, id);
     // Where the chat is to be read: the first entry not read while something is unread, else where it was left, else
     // its end.
@@ -937,7 +939,7 @@ export class StationTopics implements Owner {
     const summary = this.summary(station, id);
     // (its summary come after it opened: its agents' sessions urgent too)
     if (summary !== null && this.#raised.has(tk)) this.#raise(topic, station);
-    const span = data.logSpan("entry", station, String(id));
+    const span = data.logEnds("entry", station, String(id));
     const latest = this.#latest(station, id);
     let window = this.#windows.get(tk);
     // A window opened on a chat with nothing in it (#opening: from 1, nothing caught) whose entries came after, but not
@@ -999,22 +1001,57 @@ export class StationTopics implements Owner {
     return { ok: value };
   }
 
+  /// Check one window now and resume on later turns. A pending probe is not evidence of a gap.
+  #thingsWhole(topic: Topic, station: string, id: string, latest: number, last: number): boolean | undefined {
+    if (latest === 0) return true;
+    if (last < latest) return false;
+    const key = topicKey(topic);
+    if (this.#thingsProbes.has(key)) return undefined;
+    const { data, runner, store } = this.#core;
+    const step = data.logUnbrokenLowStep("entry", station, id);
+    if (step.done) return step.low === 1;
+    const token = Symbol();
+    const db = data.of(station);
+    const probes = this.#thingsProbes;
+    probes.set(key, token);
+    runner.fork(Effect.gen(function* () {
+      try {
+        for (;;) {
+          yield* store.turn();
+          if (probes.get(key) !== token || data.of(station) !== db || !store.inUse(topic)) return;
+          if (data.logUnbrokenLowStep("entry", station, id).done) return;
+        }
+      } finally {
+        if (probes.get(key) === token) {
+          probes.delete(key);
+          if (data.of(station) === db && store.inUse(topic)) store.invalidate(topic);
+        }
+      }
+    }));
+    return undefined;
+  }
+
   /// What two chats' agents wrote each other in a chat (`letters`): all of its entries held, from its first; those not
   /// held yet asked for once each time it goes further (a chat's page holds only a window of it). `whole` once all are
-  /// here.
+  /// here. With `things`, only its entries that may say something besides words (`logThings`), never its letters.
   #letters(topic: Topic): Value | undefined {
     const station = topic.station as string;
     const id = topic.thread as number;
     const data = this.#core.data;
-    if (this.summary(station, id) === null) return undefined;
-    const latest = this.#latest(station, id);
-    const held = data.logRange("entry", station, String(id), 1, latest);
+    const summary = this.summary(station, id);
+    if (summary === null) return undefined;
+    const last = data.logEnds("entry", station, String(id))?.max ?? 0;
+    const latest = Math.max(u64(get(summary, "last")) ?? 0, last);
+    const things = topic.things === true;
+    const held = things ? data.logThings(station, String(id), latest) : data.logRange("entry", station, String(id), 1, latest);
+    const whole = things ? this.#thingsWhole(topic, station, String(id), latest, last) : held.size >= latest;
     const tk = topicKey(topic);
-    if (held.size < latest && (this.#wholes.get(tk) ?? 0) < latest) {
+    if (whole === false && (this.#wholes.get(tk) ?? 0) < latest) {
       this.#wholes.set(tk, latest);
       this.#core.runner.fork(Effect.ignore(this.#sync.ask(station, `range/${id}/1`, this.#sync.channels.range(entriesOf(station, id), 1, latest, { quiet: false })), { log: "Unhandled", message: "range read" }));
     }
     const entries = [...held.keys()].sort((a, b) => a - b).map((n) => held.get(n));
+    if (things) return { ok: { entries, letters: [], whole: whole === true, thread: summary } };
     // Its letters' own log (channel-kinds.ts LETTERS; those from before it are among its entries): all of it, read as
     // its entries are.
     const lettersLast = u64(get(this.summary(station, id), "lettersLast")) ?? 0;
