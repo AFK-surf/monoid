@@ -931,7 +931,12 @@ fn StationEvents::write_overview(
   }
   let st_gen_before = b.db.table_generation("station")
   let rows_before = rows_tables_of(b.db)
-  match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(self.station), base_codec::json_str(base_codec::json_stringify(value))]) {
+  // A full event has no patch base. Reuse a warm one only while this station's generation still matches.
+  let prior_fields = match (prev_fields, self.rd.kept) {
+    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) => Some(fs)
+    _ => prev_fields
+  }
+  match store::upsert_overview_with_parts(b, self.station, value, base_codec::json_stringify(value), before, edited, prior_fields, sql_station_overview_upsert()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => {
       match write_sync_tag_in_burst(b, self.station, "overview", overview_tag) {
@@ -953,6 +958,12 @@ fn StationEvents::write_overview(
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
       store::station_overview_row_written(b.db, self.station, st_gen_before)
+      if edited.is_none() && prior_fields.is_some() {
+        self.rd.kept = match value {
+          base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
+          _ => None
+        }
+      }
       let (after, chats_after) = store::station_part_revisions(b, self.station)
       let mut fit_known = false
       let mut fit_changed = false
@@ -1185,6 +1196,10 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   self.woke.overview_dirty_gen += 1
   // (written whole with the readings it says now: none held over it after)
   let next = overview_with_edits(fields, edits)
+  // The disk and copies held over the saved document are also being written now.
+  for r in readings {
+    if !edits.contains(r.0) { edits.set(r.0, Some(r.1)) }
+  }
   let wrote = self.write_overview(b, base_codec::json_obj(next), events, edited=Some(edits), prev_fields=Some(fields))
   match wrote {
     sql::SqlResult::Ok(_) => self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), next))

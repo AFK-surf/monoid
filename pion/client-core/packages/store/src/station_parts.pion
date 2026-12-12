@@ -137,9 +137,9 @@ fn part_triggers() -> Array[(String, String)] {
   let cold = part_trigger_put(true)
   let bad = delete_invalid_part(false)
   let bad_cold = delete_invalid_part(true)
-  let changed = " AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json"
+  let changed = " AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND old.made IS new.made"
   [
-    ("station_part_put", "CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview'\n      BEGIN\n        " + bad + "\n        " + bad_cold + "\n        " + hot + "\n        " + cold + "\n      END"),
+    ("station_part_put", "CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL\n      BEGIN\n        " + bad + "\n        " + bad_cold + "\n        " + hot + "\n        " + cold + "\n      END"),
     ("station_part_set", "CREATE TRIGGER station_part_set" + changed + "\n      BEGIN\n        " + bad + "\n        " + hot + "\n      END"),
     ("station_part_profiles_set", "CREATE TRIGGER station_part_profiles_set" + changed + "\n      BEGIN\n        " + bad_cold + "\n        " + part_trigger_put(true, compare=true) + "\n      END"),
     ("station_part_drop", "CREATE TRIGGER station_part_drop AFTER DELETE ON station WHEN old.kind = 'overview'\n      BEGIN\n        DELETE FROM station_part WHERE address = old.address;\n      END"),
@@ -162,11 +162,30 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
   let missing = " FROM station AS s WHERE s.kind = 'overview' AND (NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.part_rev IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address AND p.profiles_rev IS NOT NULL)) AND json_valid(s.json)"
   if fix.length() == 0 {
     match db.all("SELECT 1" + missing + " LIMIT 1") {
-      sql::SqlResult::Ok(rows) if rows.length() == 0 => return sql::SqlResult::Ok(())
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => {
+        db.verified_tables.set("station_part_made", true)
+        return sql::SqlResult::Ok(())
+      }
       _ => ()
     }
   }
-  sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+  let migrated = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Bool] {
+    // Some hosts accept DDL without reporting any columns. Use the original writer there.
+    let mut verified = false
+    for attempt in 0..<2 {
+      let rows = match tx.all("PRAGMA table_info(station)") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => rs
+      }
+      for row in rows {
+        if sql::col_text(row, 1) == "made" { verified = true }
+      }
+      if verified || rows.length() == 0 || attempt == 1 { break }
+      match tx.exec("ALTER TABLE station ADD COLUMN made INTEGER") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     for cold in [false, true] {
       let table = parts_table(cold)
       let initial = if cold { "address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER" } else { "address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT" }
@@ -179,6 +198,7 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => { for row in rows { cols.set(sql::col_text(row, 1), true) } }
       }
+      if !cols.contains(if cold { "profiles" } else { "part" }) { verified = false }
       for col in part_fields(cold) {
         for spec in [(col, " TEXT"), (col + "_rev", " INTEGER")] {
           if !cols.contains(spec.0) {
@@ -217,8 +237,15 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         }
       }
     }
-    sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(verified)
   })
+  match migrated {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(verified) => {
+      if verified { db.verified_tables.set("station_part_made", true) }
+      sql::SqlResult::Ok(())
+    }
+  }
 }
 
 fn profile_part_path(id : String) -> base_codec::Json {
