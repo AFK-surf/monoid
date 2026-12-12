@@ -349,6 +349,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
   }
 
   async open(options: OpenOptions, events: Events): Promise<ClaudeSession> {
+    this.checkRunning();
     const home = options.profile.home;
     await mkdir(home, { recursive: true });
     if (options.resume !== undefined) {
