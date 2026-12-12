@@ -253,6 +253,16 @@ fn telegram_unbind(w : World, job : MemberConnects, asker : Asker, call : Connec
   Ok(route_answer(base_codec::json_null(), "*", true))
 }
 
+// What a new token is checked against where it is written, on the config as it is then: the connect is still there
+// (404) and still the bot the token was checked against (400, `otherBot`).
+fn tg_token_target(asker : Asker, cfg : base_codec::Json, id : String, bot_id : String, username : String) -> Result[Unit, Refusal] {
+  let c = tg_existing(asker, cfg, id)?
+  if bot_id != field(prop(c, "telegram"), "botId") {
+    return Err(refusal(400, asker.tr("station.telegram.otherBot", [("username", username)])))
+  }
+  Ok(())
+}
+
 // PUT /telegram/connects/:id/token: the same bot's new token.
 fn telegram_set_token(w : World, job : MemberConnects, asker : Asker, call : ConnectsCall, id : String, input : base_codec::Json) -> Result[Answered, Refusal] {
   let _ = call
@@ -267,8 +277,9 @@ fn telegram_set_token(w : World, job : MemberConnects, asker : Asker, call : Con
   }
   let me = l.me
   edit_config(w, job.data, fn(doc : Array[(String, base_codec::Json)]) -> Result[Bool, Refusal] {
-    // (a move may have begun while Telegram was asked)
+    // (a move may have begun, the connect gone or become another bot's while Telegram was asked)
     tg_busy(w, job.data, id)?
+    tg_token_target(asker, base_codec::json_obj(doc), id, tg_scalar(me, "id"), field(me, "username"))?
     let list : Array[base_codec::Json] = []
     for c in connects_of(base_codec::json_obj(doc)) {
       if field(c, "id") == id {

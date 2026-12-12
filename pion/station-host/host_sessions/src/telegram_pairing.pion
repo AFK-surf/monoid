@@ -47,6 +47,10 @@ fn tg_config_of(data : String, id : String) -> Option[host_connects::LiveConnect
 /// A new code of `by` for connect `id` (the one it had goes), as the routes answer it: a new code for the member asking (`asker`). Where the station cannot keep one (its state file cannot be read) none is made,
 /// and the person is told to ask again from the connect's page: a connect just made stays, with no code.
 fn telegram_pairing_start(w : World, data : String, id : String, asker : Asker) -> Result[base_codec::Json, Refusal] {
+  // (the connect was looked at before: it may be gone, moving or full by now)
+  let c = tg_existing(asker, base_codec::json_obj(read_config_obj(w, data)), id)?
+  tg_busy(w, data, id)?
+  if tg_connect_full(c) { return Err(refusal(400, asker.tr("station.telegram.tooManyUsers", []))) }
   telegram_pairing_keep(data, id, asker, clock_now_ms(w))
 }
 

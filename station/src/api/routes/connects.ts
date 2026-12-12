@@ -284,6 +284,12 @@ export function connectEdits(deps: ConnectEditDeps) {
       const existing = connects.find((c) => c?.id === id);
       if (existing !== undefined && !ofViewer(r, existing)) throw new Refused(404, `unknown connect ${id}`);
       if (existing?.hubTransfer !== undefined) throw new Refused(409, "Finish or cancel this connector's Hub move first");
+      // (what was looked at before the waits above is looked at again where it is written: another station may have claimed
+      // the id, or a move may have begun, meanwhile)
+      if (existing === undefined) {
+        const there = deps.claimedElsewhere?.(r.viewer.workspace || home(), id) ?? null;
+        if (there !== null) throw new Refused(409, tr(lang, "station.connect.heldElsewhere", { station: there }));
+      } else if (deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
       // (the workspace whose profiles its automatic run may ask: its own, else the one it is added in)
       const autoWs: string | null = typeof existing?.workspace === "string" && existing.workspace !== "" ? existing.workspace : existing === undefined && home() !== null && r.viewer.workspace !== home() ? r.viewer.workspace : null;
       const made = bindOf(raw, lang, i.bind, existing && isObject(existing.bind) ? existing.bind : null, null, false, null, autoWs);

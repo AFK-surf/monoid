@@ -81,6 +81,12 @@ fn claimed_elsewhere(w : World, data : String, plane : Option[host_mesh::PlaneIn
   if here == "" { return "" }
   let holder = host_upkeep::connect_claimed_elsewhere(w,data,here,ws,id)
   if holder == "" { return "" }
+  holder_name(p,ws,holder)
+}
+
+// A station's name as the workspace's roster says it (its id where it has none). Asks the plane: never inside the
+// config lock.
+fn holder_name(p : host_mesh::PlaneInbox, ws : String, holder : String) -> String {
   let roster = plane_answer(p,true,ws)
   let stations = match prop(roster,"stations") { Arr(ss) => ss; _ => [] }
   for s in stations {
@@ -90,6 +96,19 @@ fn claimed_elsewhere(w : World, data : String, plane : Option[host_mesh::PlaneIn
     }
   }
   holder
+}
+
+// What a new connect is checked against where it is written, on the config as it is then, after every wait: the
+// caller's own refusal (`refuse`), then whether another station claimed the id meanwhile (`holder_of`: the holder's id,
+// "" for none; it is noted in `claimed` so the refusal is worded after the config lock: it needs the roster).
+fn connect_write_check(cfg : Array[(String,base_codec::Json)], id : String, refuse : (Array[(String,base_codec::Json)]) -> Result[Unit,Refusal], holder_of : () -> String, claimed : Array[String]) -> Result[Unit,Refusal] {
+  refuse(cfg)?
+  let holder = holder_of()
+  if holder != "" {
+    claimed.push(holder)
+    return Err(refusal(409,"connect " + id + " is held by another station"))
+  }
+  Ok(())
 }
 
 // `add_connect` after checking the connect directory (`claimed_elsewhere`) and asking the workspace's other stations
@@ -109,10 +128,20 @@ fn add_connect_held_guarded(w : World, job : MemberConnects, asker : Asker, id :
   let held = held_by(job.plane,ws,kind,own)
   if held != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",held)]))) }
   if !(prop(input,"enabled") is Bool(false)) { hub_check_duplicate(job,ws,connect_print(kind,own))? }
-  edit_config(w,job.data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
-    refuse(cfg)?
+  // (the directory is looked at again where the connect is written: another station may have claimed the id meanwhile)
+  let here = match job.plane { Some(p) => here_of(p).0; None => "" }
+  let claimed : Array[String] = []
+  let holder_of = fn() -> String { if here == "" || ws == "" || id == "" { "" } else { host_upkeep::connect_claimed_elsewhere(w,job.data,here,ws,id) } }
+  match edit_config(w,job.data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+    connect_write_check(cfg,id,refuse,holder_of,claimed)?
     match put_new_connect(cfg,asker,id,input) { Ok(_) => Ok(true); Err(r) => Err(r) }
-  })
+  }) {
+    Ok(_) => Ok(())
+    Err(r) => match (claimed.length() > 0, job.plane) {
+      (true, Some(p)) => Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",holder_name(p,ws,claimed[0]))])))
+      _ => Err(r)
+    }
+  }
 }
 
 fn hub_check_duplicate(job : MemberConnects, workspace : String, fp : String) -> Result[Unit,Refusal] {

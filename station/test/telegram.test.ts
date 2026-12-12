@@ -1030,6 +1030,89 @@ describe("telegram routes", () => {
     );
   });
 
+  it("a token change for a connect deleted while Telegram was asked is 404 and writes nothing", async () => {
+    await withWorld({}, async (w) => {
+      const routes = route(w.parts, w);
+      // (the connect is deleted while the fake getMe is pending)
+      w.fake.handlers.getMe = () => {
+        w.config.update((doc) => void (doc.connects = []));
+        return BOT;
+      };
+      const put = await call(routes, "PUT", "/telegram/connects/mybot/token", { botToken: TOKEN });
+      assert.equal(put.status, 404);
+      assert.equal(put.body.error, "unknown connect mybot");
+      assert.deepEqual(w.config.raw().connects, [], "nothing was written back");
+    });
+  });
+
+  it("a token change for a connect whose bot was another meanwhile is refused where it is written", async () => {
+    await withWorld({}, async (w) => {
+      const routes = route(w.parts, w);
+      w.fake.handlers.getMe = () => {
+        w.config.update((doc) => void (doc.connects[0].telegram.botId = "999"));
+        return BOT;
+      };
+      const put = await call(routes, "PUT", "/telegram/connects/mybot/token", { botToken: TOKEN });
+      assert.equal(put.status, 400);
+      assert.match(put.body.error, /my_bot/);
+      assert.equal(w.config.raw().connects[0].telegram.botId, "999");
+      assert.equal(w.config.raw().connects[0].telegram.botToken, TOKEN, "the token is as it was");
+    });
+  });
+
+  it("a pairing for a connect deleted during the recheck is 404, not 500, and one that began moving or filled up there is refused", async () => {
+    await withWorld({}, async (w) => {
+      let moving = false;
+      const routes = route(w.parts, w, { busy: () => moving });
+      const recheck = w.parts.telegramState.recheck.bind(w.parts.telegramState);
+      const during = (f: () => void) => {
+        w.parts.telegramState.recheck = async () => {
+          f();
+          await recheck();
+        };
+      };
+      during(() => w.config.update((doc) => void (doc.connects = [])));
+      const gone = await call(routes, "POST", "/telegram/connects/mybot/pairings");
+      assert.equal(gone.status, 404);
+      assert.deepEqual(w.parts.pairings.of("alice@example.com", null), []);
+    });
+    await withWorld({}, async (w) => {
+      let moving = false;
+      const routes = route(w.parts, w, { busy: () => moving });
+      w.parts.telegramState.recheck = async () => void (moving = true);
+      const busy = await call(routes, "POST", "/telegram/connects/mybot/pairings");
+      assert.equal(busy.status, 409);
+      assert.deepEqual(w.parts.pairings.of("alice@example.com", null), []);
+    });
+    await withWorld({}, async (w) => {
+      const routes = route(w.parts, w);
+      w.parts.telegramState.recheck = async () => w.config.update((doc) => void (doc.connects[0].telegram.users = Array.from({ length: MAX_USERS }, (_, i) => ({ id: String(100 + i), name: `U${i}`, by: null }))));
+      const full = await call(routes, "POST", "/telegram/connects/mybot/pairings");
+      assert.equal(full.status, 400);
+      assert.equal(full.body.error, tr("en", "station.telegram.tooManyUsers"));
+    });
+  });
+
+  it("a connect added while another station claimed it meanwhile is refused where it is written", async () => {
+    await withWorld({ connects: false }, async (w) => {
+      let claimed = false;
+      let asked = 0;
+      // (the claim appears while `putConnect` asks who else holds the bot, after its first look at the directory: only the
+      // check where the connect is written sees it. The route asks once before, the put asks the second time)
+      const routes = route(w.parts, w, {
+        heldBy: async () => {
+          if (++asked === 2) claimed = true;
+          return null;
+        },
+        claimedElsewhere: () => (claimed ? "desktop" : null),
+      });
+      const made = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } });
+      assert.equal(made.status, 409);
+      assert.equal(made.body.error, tr("en", "station.connect.heldElsewhere", { station: "desktop" }));
+      assert.equal(w.config.raw().connects.length, 0, "nothing was written");
+    });
+  });
+
   it("verifies a token, makes a connect once per bot with a code for its maker, and refuses what is not right", async () => {
     await withWorld({ connects: false }, async (w) => {
       const routes = route(w.parts, w);

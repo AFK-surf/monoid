@@ -894,6 +894,8 @@ fn patch_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : Str
 
 fn update_connect(w : World, data : String, asker : Asker, id : String, input : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
   edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+    // (a move may have begun since the route looked: connects.ts `putConnect` looks again where it writes)
+    if host_upkeep::connect_busy(w,data,id) { return Err(refusal(409,"connect " + id + " is moving to another station: edit it once it is there")) }
     if expected != "" { check_connect_edit(cfg,id,expected)? }
     patch_connect(cfg,asker,id,input,local)?
     Ok(true)

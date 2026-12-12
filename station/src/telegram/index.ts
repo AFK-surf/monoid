@@ -70,6 +70,9 @@ const same = (a: string, b: string): boolean => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
+/// A pairing code asked for a connect that is not there (it was deleted meanwhile).
+export class UnknownConnect extends Error {}
+
 export type TelegramOptions = ConnectsOptions & {
   clock?: Clock.Clock;
   fetch?: FetchLike;
@@ -175,7 +178,7 @@ export function makeTelegram(options: TelegramOptions) {
     pairings: {
       async start(id: string, workspace: string | null, by: string, byName: string) {
         const c = find(id);
-        if (c === undefined) throw new Error(`unknown connect ${id}`);
+        if (c === undefined) throw new UnknownConnect(`unknown connect ${id}`);
         const p: Pairing = { connect: id, workspace, code: newCode(), by, byName, expiresAt: now() + PAIRING_MS };
         // (given only once the file has it: a code a restart would lose is none)
         await state.addPairing(p, now());

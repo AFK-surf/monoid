@@ -163,3 +163,39 @@ test "a pairing code whose write fails is refused and leaves no code; the next o
   sched_must(station_sys::chmod(dir, 448), "the directory can be written again")
   sched_must(telegram_pairing_keep(dir, "mybot", asker, 1000L) is Ok(_) && host_connects::telegram_pairings(dir, 1000L).length() == 1, "the next code is kept")
 }
+
+test "a token change is checked again where it is written: a connect gone is 404, one of another bot is 400" {
+  let cfg = tg_jp("{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"123456\"}}]}")
+  let mine = asker_as("owner", "wsA", "wsHome")
+  debug_assert(tg_token_target(mine, cfg, "mybot", "123456", "my_bot") is Ok(_), "the same bot")
+  match tg_token_target(mine, cfg, "mybot", "999", "other_bot") {
+    Err(r) => debug_assert(r.status == 400 && r.words.contains("other_bot"), "another bot: " + r.words)
+    Ok(_) => panic("another bot's token is refused")
+  }
+  match tg_token_target(mine, tg_jp("{\"connects\":[]}"), "mybot", "123456", "my_bot") {
+    Err(r) => debug_assert(r.status == 404 && r.words == "unknown connect mybot", "a connect gone: " + r.words)
+    Ok(_) => panic("a connect that is gone is not written back")
+  }
+  match tg_token_target(asker_as("owner", "wsB", "wsHome"), cfg, "mybot", "123456", "my_bot") {
+    Err(r) => debug_assert(r.status == 404, "another workspace's is none of theirs")
+    Ok(_) => panic("another workspace's connect")
+  }
+}
+
+test "a new connect is checked again where it is written: the caller's refusal first, then a claim another station made meanwhile" {
+  let cfg : Array[(String, base_codec::Json)] = []
+  let none : Array[String] = []
+  let ok = fn(_c : Array[(String, base_codec::Json)]) -> Result[Unit, Refusal] { Ok(()) }
+  debug_assert(connect_write_check(cfg, "bot", ok, fn() -> String { "" }, none) is Ok(_) && none.length() == 0, "no claim: written")
+  let claimed : Array[String] = []
+  match connect_write_check(cfg, "bot", ok, fn() -> String { "station-b" }, claimed) {
+    Err(r) => debug_assert(r.status == 409 && claimed == ["station-b"], "claimed meanwhile: 409, the holder noted for the words")
+    Ok(_) => panic("a claim made meanwhile refuses the write")
+  }
+  let refused = fn(_c : Array[(String, base_codec::Json)]) -> Result[Unit, Refusal] { Err(refusal(409, "mine")) }
+  let again : Array[String] = []
+  match connect_write_check(cfg, "bot", refused, fn() -> String { "station-b" }, again) {
+    Err(r) => debug_assert(r.words == "mine" && again.length() == 0, "the caller's refusal comes first")
+    Ok(_) => panic("refused")
+  }
+}

@@ -10,7 +10,7 @@ import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { tr } from "../../ops/i18n.ts";
 import { TOKEN_RE, TelegramApiError } from "../../telegram/client.ts";
-import { type TelegramParts, telegramConnects } from "../../telegram/index.ts";
+import { type TelegramParts, UnknownConnect, telegramConnects } from "../../telegram/index.ts";
 import { PairingNotKept } from "../../telegram/state.ts";
 import { MAX_USERS } from "../../telegram/surface.ts";
 import type { EntryEdit } from "../../connects/connections.ts";
@@ -95,10 +95,15 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
   /// and the person is told to ask again from the connect's page: a connect just made stays, with no code.
   const start = async (r: Request, id: string) => {
     await telegram.telegramState.recheck();
+    // (the connect was looked at before that wait: it may be gone, moving or full by now)
+    const c = telegramConnects({ connects: [existing(r, id)] })[0]!;
+    busy(id);
+    if (c.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
     try {
       return await telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
     } catch (e) {
       if (e instanceof PairingNotKept) throw new Refused(503, tr(r.lang, "station.telegram.pairingNotKept"));
+      if (e instanceof UnknownConnect) throw new Refused(404, e.message);
       throw e;
     }
   };
@@ -236,10 +241,12 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         if (String(me.id) !== String(had.telegram?.botId)) throw new Refused(400, tr(r.lang, "station.telegram.otherBot", { username: String(me.username ?? "") }));
         return ok(
           await save(r, `telegram token of ${id}`, (doc) => {
-            // (a move may have begun while Telegram was asked)
+            // (a move may have begun, the connect gone or become another bot's while Telegram was asked)
             busy(id);
             const entry = connectsRaw(doc).find((c: Json) => c?.id === id && c?.kind === "telegram");
-            if (entry) entry.telegram = { ...entry.telegram, botToken: token, username: String(me.username ?? entry.telegram.username), botName: String(me.first_name ?? entry.telegram.botName) };
+            if (entry === undefined) throw new Refused(404, `unknown connect ${id}`);
+            if (String(me.id) !== String(entry.telegram?.botId)) throw new Refused(400, tr(r.lang, "station.telegram.otherBot", { username: String(me.username ?? "") }));
+            entry.telegram = { ...entry.telegram, botToken: token, username: String(me.username ?? entry.telegram.username), botName: String(me.first_name ?? entry.telegram.botName) };
           }),
         );
       }),
