@@ -128,6 +128,8 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
     const core = new Core(dir,cloud.origin);
     t.after(async () => { await core.stop(); await cloud.close(); fs.rmSync(dir,{recursive:true,force:true}); });
     assert.ok((await core.waitFor(m => m.auth || m.fatal)).auth);
+    core.send({ id: 4, subscribe: { topic: "workspaces" } });
+    await core.waitFor(m => m.id === 4 && Array.isArray(viewOf(core, 4)) && viewOf(core, 4).find(group => group.account?.sub === "u-live")?.loaded === true);
     await settle(core, cloud);
     assert.equal((await core.call(1, "cloud.sync")).ok?.email, "lin@example.com");
     const name = encodeURIComponent("credential/u-live/" + WS);

@@ -200,7 +200,7 @@ test "pick skips a session read when a listed summary is enough" {
   core.stop()
 }
 
-test "pick reads a changed chat row only on the same station and for a matching session" {
+test "pick wakes a new chat and the matching session on the station whose row changed" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   let st = ch_st("st1")
   pick_chat(core)
@@ -215,7 +215,8 @@ test "pick reads a changed chat row only on the same station and for a matching 
       ChatRefresh::Topic("pick", include) => {
         found = true
         ch_must(include(topic(st, "session:s-1")), "the changed chat")
-        ch_must(!include(topic(st, "session:other")) && !include(topic(ch_st("st2"), "session:s-1")) && !include(topic(st, "new")), "only that chat")
+        ch_must(!include(topic(st, "session:other")) && !include(topic(ch_st("st2"), "session:s-1")), "only that session")
+        ch_must(include(topic(st, "new")) && !include(topic(ch_st("st2"), "new")), "a new chat on that station alone")
       }
       _ => ()
     }
