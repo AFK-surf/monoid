@@ -972,6 +972,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   let epoch = self.account_epoch
 
   let on_drop_cb = fn() -> Unit {
+    self.usage_http_settled(st, req_id)
     match self.station_usage.slots.get(st) {
       Some(s) =>
       if s.inflight_req_id == req_id {
@@ -1054,7 +1055,9 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
           } else {
             None
           }
+          self.mark_usage_http_inflight(st, req_id)
           let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
+            self.usage_http_settled(st, req_id)
             let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
               Some(s) => s
               None => return
@@ -1153,7 +1156,9 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   }
   let inm = match use_tag { Some((et, _)) => Some(et); None => None }
   let resp_etag : Array[Option[String]] = [None]
+  self.mark_usage_http_inflight(st, req_id)
   let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
+    self.usage_http_settled(st, req_id)
     let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
       Some(s) => s
       None => return

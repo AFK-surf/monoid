@@ -750,12 +750,15 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let now_ms = self.rt.now()
   let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min, offset_at=self.utc_offset_at)
+  if scope_ok && briefs.length() > 0 {
+    self.preload_station_workloads_from_db(ws_scope, win.from_ms, win.to_ms, win.step_ms)
+  }
   if self.live && scope_ok {
     for i in 0..<briefs.length() {
       let b = briefs[i]
       if b.online && self.can_read_station_key(b.address, "chats:" + b.address) {
-        if self.get_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms).is_none() {
-          self.fetch_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms, false)
+        if self.station_workloads_live.get(workload_cache_key_cc(b.address, win.from_ms, win.to_ms, win.step_ms)).is_none() {
+          self.want_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms, false)
         }
       }
     }

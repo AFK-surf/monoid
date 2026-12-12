@@ -145,6 +145,28 @@ export class DocsStore {
     return v;
   }
 
+  /// Reads the `station(address, kind)` rows of those of `addresses` not cached yet into `#env.cache`, in one statement
+  /// by primary key whatever their number: what it reads follows the stations asked, never the workspace's other rows.
+  preloadWorkspaceStationDocs(_workspace: string, kind: string, addresses: readonly string[]): void {
+    const missing: string[] = [];
+    for (const addr of addresses) if (!this.#env.cache.has(K("st", addr, kind))) missing.push(addr);
+    if (missing.length === 0) return;
+    const rows = this.#env.sql.all(
+      "SELECT s.address, s.json FROM json_each(?) AS k CROSS JOIN station AS s WHERE s.address = k.value AND s.kind = ?",
+      [JSON.stringify(missing), kind],
+    );
+    for (const row of rows) {
+      const key = K("st", String(row[0]), kind);
+      if (this.#env.cache.has(key)) continue;
+      const value = readable(row[1]);
+      this.#env.cache.set(key, value !== undefined ? frozen(value) : null);
+    }
+    for (const addr of missing) {
+      const key = K("st", addr, kind);
+      if (!this.#env.cache.has(key)) this.#env.cache.set(key, null);
+    }
+  }
+
   stationConfirmed(station: string, kind: string): number | null {
     const r = this.#env.sql.all("SELECT confirmed FROM station WHERE address = ? AND kind = ?", [station, kind])[0];
     return typeof r?.[0] === "number" ? r[0] : null;
