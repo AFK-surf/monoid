@@ -512,3 +512,50 @@ test "a text card commits an Android underlined composing word when 回复 is ta
   if !(settings::text(Some(replies()[0].1), "text") == "stillfail") { panic("assert_eq failed at message_decision_node_wbtest.mbt:552") }
   if !(t.ime_let_go() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:553") }
 }
+
+///|
+test "approval slot changes message without replaying a resolution or answering an old request" {
+  sf::presenters_reset()
+  rows_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let src = dec_src(signals::signal(Option::None), calls)
+  let key = signals::signal("m:ts8")
+  let slice = signals::signal(0)
+  let ids : Array[() -> (String, Int)] = []
+  let first = dec_msg("asked")
+  let second = sfbase::Message::{ ..dec_msg("answered"), seq: 9.0, ts: "ts9" }
+  let third = sfbase::Message::{ ..first, seq: 10.0, ts: "ts10" }
+  let t = dec_new(760.0, fn() { dec_view() }, fn(f, here) {
+    let message = fn(k : String) {
+      match k {
+        "m:ts8" => first
+        "m:ts9" => second
+        _ => third
+      }
+    }
+    chat_bound_slice(f, fn() { key.get() }, fn() { slice.get() }, fn(k) {
+      Some(ChatBodyRow::{ entry: .Said(message(k)), gap: .Apart, slices: 1 })
+    }, fn(slot, which, part, _) {
+      ids.push(fn() { (which(), part()) })
+      message_decision_node(slot, src, here, fn() { message(which()) })
+    })
+  })
+  t.run_for(ui::move_most_ms)
+  let before = t.get(.Button, label="一起换").rect
+  let felt = t.haptics().length()
+  key.set("m:ts9")
+  t.frame()
+  if t.find("先不换") is Some(_) || t.find("你 选择了「一起换」") is None { panic("the resolved card must replace the options at once") }
+  key.set("m:ts10")
+  t.frame()
+  if t.find("你 选择了「一起换」") is Some(_) || t.get(.Button, label="一起换").rect != before { panic("the new options must appear in place at once") }
+  if t.haptics().length() != felt || !calls.is_empty() { panic("taking a slot triggered an action") }
+  t.click(.Button, label="一起换")
+  t.run_for(ui::move_most_ms)
+  let answers = collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" })
+  if answers.length() != 1 || settings::number(Some(answers[0].1), "seq") != 10.0 { panic("wrong request answered") }
+  slice.set(1)
+  t.frame()
+  if ids.length() != 4 || (ids[0])() != ("m:ts8", 0) || (ids[2])() != ("m:ts10", 0) || (ids[3])() != ("m:ts10", 1) { panic("old callbacks followed a reused slot") }
+  t.dispose()
+}
