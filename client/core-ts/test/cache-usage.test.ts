@@ -5,6 +5,7 @@
 // station forgotten); a database from before counted once, as it is first asked, never as it opens; each chat's title
 // as its whole record makes it, read of the few fields it is made of.
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Data, dbName } from "../src/data.ts";
@@ -47,7 +48,7 @@ class Noted implements Sql {
   close(): void {}
 }
 
-function fresh() {
+function fresh(full: RegExp | null = null) {
   const host = new FakeHost();
   let noted: Noted | null = null;
   host.openDbHook = (name) => {
@@ -55,6 +56,7 @@ function fresh() {
       const sql = new NodeSql(new DatabaseSync(":memory:"), true);
       host.sqls.set(name, sql);
       noted = new Noted(sql);
+      noted.full = full;
     }
     return noted;
   };
@@ -114,6 +116,45 @@ function sameAsRows(sql: Sql, label: string): void {
 }
 
 const text = (n: number, c = "x") => c.repeat(n);
+
+test("an_entry_batch_survives_when_the_preview_table_cannot_be_created", async () => {
+  const create = /CREATE TABLE IF NOT EXISTS entry_preview\b/;
+  const { open, sql, runner } = fresh(create);
+  try {
+    let data = await open();
+    const db = sql();
+    assert.equal(db.statements.filter((s) => create.test(s)).length, 1);
+    assert.deepEqual(db.inner.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'entry_preview'"), []);
+    db.full = null;
+    db.statements.length = 0;
+    const plain = { kind: "message", text: "hello" };
+    const source = "报告";
+    const file = { name: "a.htm", path: "/a.htm", size: Buffer.byteLength(source), type: "text/html" };
+    const other = { name: "b.htm", path: "/b.htm", size: 12 };
+    const message = { kind: "message", authorKind: "agent", text: "files" };
+    const report = { ...message, attachments: [{ ...file, inlinePreview: source }, { ...other, inlinePreview: [2, "forged"] }] };
+    const entries = () => db.inner.all("SELECT n, json FROM entry WHERE station = 'w/a' AND thread = 8 ORDER BY n");
+    data.putItems("entry", "w/a", "8", [[1, plain], [2, report]]);
+    await run(data.written);
+    assert.deepEqual({ rows: entries(), previewWrites: db.statements.filter((s) => /INTO entry_preview\b/.test(s)) }, {
+      rows: [[1, JSON.stringify(plain)], [2, JSON.stringify({ ...message, attachments: [file, other] })]],
+      previewWrites: [],
+    });
+
+    data = await open();
+    data.putItems("entry", "w/a", "8", [[2, report]]);
+    await run(data.written);
+    const marked = { ...file, inlinePreview: [2, hash("sha256", source)] };
+    assert.deepEqual(entries(), [[1, JSON.stringify(plain)], [2, JSON.stringify({ ...message, attachments: [marked, other] })]]);
+    const previews = () => db.inner.all("SELECT n, json FROM entry_preview WHERE station = 'w/a' AND thread = 8");
+    assert.deepEqual(previews(), [[2, JSON.stringify({ 0: source })]]);
+    data.putItems("entry", "w/a", "8", [[2, plain]]);
+    await run(data.written);
+    assert.deepEqual(previews(), []);
+  } finally {
+    runner.shutdown();
+  }
+});
 
 test("what_each_chat_keeps_is_counted_as_its_rows_are_written_and_go_byte_for_byte", async () => {
   const { open, sql, runner } = fresh();

@@ -23,6 +23,7 @@ const MD_EVICT_PAGE = 128;
 const MD_MANY = 200;
 
 export type KeptCacheLogs = {
+  entryPreviews: boolean;
   clearLogCache(): void;
   forgetEntries(station: string, thread: number): void;
   tellLog(table: string, station: string, id: string, put?: number[] | null): void;
@@ -60,6 +61,7 @@ export class KeptCacheStore {
     try {
       ensureLogBytes(this.#env.sql, snapshot);
       this.#logBytes = true;
+      this.#logs.entryPreviews = true;
     } catch {
       // No room to make it: what each chat keeps is counted of its rows this time.
     }

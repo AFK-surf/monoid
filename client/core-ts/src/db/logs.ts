@@ -1,6 +1,6 @@
 // Thread entries, letters, session transcripts, log caches/spans/revisions, room eviction, and message search (account.ts).
 import type { SqlValue } from "../host.ts";
-import { splitEntry } from "../inline-previews.ts";
+import { publicEntry, splitEntry } from "../inline-previews.ts";
 import { lowerBound, upperBound } from "../ordered.ts";
 import { get } from "../util.ts";
 import { work } from "../work.ts";
@@ -67,6 +67,8 @@ export class ThingsSnapshot {
 }
 
 export class LogsStore {
+  /// Only after ensureLogBytes has made the table and its triggers. Otherwise the file reader has the attachment.
+  entryPreviews = false;
   readonly #env: DbEnv;
   readonly #slack: SlackSaidStore;
   /// Whether what was said can be found (`said` is there; it could not be made without room).
@@ -1094,10 +1096,12 @@ export class LogsStore {
         const held = new Map<number, SqlValue>();
         for (const r of this.#env.sql.all(`SELECT ${col}, json FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ?`, [station, k, lo, hi])) held.set(r[0] as number, r[1]);
         const toWrite: [number, string][] = [];
+        const previews = table === "entry" && this.entryPreviews;
+        const metadataOnly = table === "entry" && !previews;
         let originals: Map<number, string> | undefined;
         for (const [n, item] of items) {
-          const split = table === "entry" ? splitEntry(item, n) : undefined;
-          const value = split ? split[0] : item;
+          const split = previews ? splitEntry(item, n) : undefined;
+          const value = metadataOnly ? publicEntry(item) : split ? split[0] : item;
           const json = JSON.stringify(value);
           const was = held.get(n);
           if (was === json || (keep && was !== undefined)) continue;
