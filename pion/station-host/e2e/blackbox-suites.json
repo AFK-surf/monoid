@@ -2567,7 +2567,8 @@
             "refuses to change a moving connect's token, even when the move starts while Telegram is asked",
             "refuses a create whose id another station of the workspace already holds",
             "refuses a bot another workspace of this station connected, naming nothing of it, and stays idempotent in its own",
-            "tells a person whose pairing code the station cannot keep what to do next, and a connect just made stays without one"
+            "tells a person whose pairing code the station cannot keep what to do next, and a connect just made stays without one",
+            "refuses a create of a bot another workspace connects while this one is being made, where it writes"
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right",
