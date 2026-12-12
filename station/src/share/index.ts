@@ -80,7 +80,7 @@ import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
-import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
+import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
 import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
 import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
@@ -4648,7 +4648,6 @@ export class Sharing {
   /// reads a customer's own accounts.
   async poolState(): Promise<Json> {
     if (this.pool.role === "pool") await this.notePoolLogins();
-    const c = this.deps.cloud.state as Json;
     const state = this.readState();
     const accounts: Json[] = [];
     const zoneSaid = new Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>();
@@ -4660,6 +4659,7 @@ export class Sharing {
         const refusal = this.poolRefusal(p);
         const health = this.deps.poolHealth?.(p.id) ?? { check: null, quota: null };
         const said = poolHealth(health.check, health.quota);
+        const plan = [health.quota?.plan, health.check?.plan].find((v) => typeof v === "string" && v.trim() !== "");
         let email: string | null = null;
         try {
           email = await this.emailOf(p);
@@ -4679,6 +4679,7 @@ export class Sharing {
           health: said,
           check_text: said !== "ok" && isObject(health.check) && typeof health.check.detail === "string" && health.check.detail !== "" ? clipped(health.check.detail, 500) : null,
           quota_summary: quotaSummary(health.quota),
+          ...(plan ? { plan: unitsCut(plan.trim(), 64) } : {}),
           active_targets: [] as SaidTarget[],
         });
         // (the stations it lends to: those named, and those of a whole workspace heard as targets, never "*", within
@@ -4706,6 +4707,9 @@ export class Sharing {
       if (typeof p?.runtime !== "string" || p.runtime === "") continue;
       borrowed.push({ share_id: id, host: had.host, host_workspace: had.hostWorkspace ?? null, runtime: clipped(p.runtime, 32), reachable: !this.unreachable.has(had.host) });
     }
+    const c = this.deps.cloud.state;
+    const workspace = typeof c?.workspace === "string" && c.workspace !== "" && c.removed_at === undefined ? c.workspace : null;
+    const name = workspace && typeof c?.workspace_name === "string" ? c.workspace_name.trim() : "";
     const out = {
       supported: true,
       // (this station borrows from a pool too; a Pion station says false)
@@ -4716,7 +4720,8 @@ export class Sharing {
       revision: this.pool.revision,
       role: this.pool.role,
       station: typeof c?.station === "string" ? c.station : null,
-      workspace: typeof c?.workspace === "string" && c.removed_at === undefined ? c.workspace : null,
+      workspace,
+      ...(name ? { workspace_name: unitsCut(name, 200) } : {}),
       origin: typeof c?.origin === "string" ? c.origin : null,
       accounts: poolCapped(accounts, (a) => (a.active_targets.length > 0 ? 0 : a.lendable ? 1 : 2)),
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),

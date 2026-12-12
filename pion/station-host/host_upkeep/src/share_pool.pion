@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "jscase"
 import "station_common"
 
 // An account pool across workspaces, this station its pool (station/src/share/pool.ts, share/index.ts
@@ -645,6 +646,8 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
         ("active_targets", base_codec::json_arr(active)),
       ]))
       let fields = obj_fields(accounts[accounts.length() - 1])
+      let plan = pool_first([jscase::trim(jstr(quota, "plan")), jscase::trim(jstr(check, "plan"))])
+      if plan != "" { fields.push(("plan", base_codec::json_str(station_common::truncate_utf16(plan, 64)))) }
       match counts { Some(c) => base_codec::json_obj_set(fields, "workspace_counts", c); None => () }
       match named_told { Some(b) => base_codec::json_obj_set(fields, "named_told", base_codec::json_str(b)); None => () }
       said_of.push((fields, named, zone))
@@ -657,11 +660,11 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   // (a consumer's side is not this host's yet: said unsupported, so the console never takes it for one that borrows)
   let unsupported = role == "consumer" || pool_array(self.pool, "hosts").length() > 0
   let station = self.rosters.station
-  let home = self.rosters.home
+  let home = if self.rosters.removed { "" } else { self.rosters.home }
   let out = base_codec::json_obj([
     ("supported", base_codec::json_bool(!unsupported)), ("consumer_supported", base_codec::json_bool(false)), ("workspace_targets_supported", base_codec::json_bool(true)), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
-    ("workspace", if home == "" || self.rosters.removed { base_codec::json_null() } else { base_codec::json_str(home) }),
+    ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", base_codec::json_null()),
     ("accounts", base_codec::json_arr(pool_capped(accounts))), ("trusted_hosts", base_codec::json_arr(trusted)), ("borrowed_leases", base_codec::json_arr([])),
     ("error", if unsupported { base_codec::json_str(POOL_CONSUMER_UNSUPPORTED) } else { base_codec::json_null() }),
@@ -669,6 +672,8 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
     ("login", if reserve { base_codec::json_str(pool_room_mark()) } else { self.pool_login_now() }),
   ])
   if role == "pool" { base_codec::json_obj_set(obj_fields(out), "browser_supported", base_codec::json_bool(true)) }
+  let name = jscase::trim(self.rosters.home_name)
+  if home != "" && name != "" { base_codec::json_obj_set(obj_fields(out), "workspace_name", base_codec::json_str(station_common::truncate_utf16(name, 200))) }
   pool_state_budgeted(out, accounts, said_of)
   if reserve { base_codec::json_obj_set(obj_fields(out), "login", base_codec::json_null()) }
   out

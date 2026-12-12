@@ -49,10 +49,12 @@ test "a pool lends a subscription to its targets alone, a key never, and a targe
   let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"name\":\"Claude Pro #1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/claude-sub-1\",\"share\":{\"email\":\"lin@example.com\"}},{\"id\":\"deepseek\",\"name\":\"DeepSeek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-made-up\"}}]}"
   debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
   // What the station last found of its accounts (`profile_status`): said as each account's health.
+  let mut tier = "P"
+  for _ in 0..<31 { tier = tier + "🌊" }
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(_) => panic("stillfail.db") }
   debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "profile_status")
-  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-sub-1"), base_codec::json_str("{\"state\":\"ok\",\"detail\":\"\"}"), base_codec::json_str("{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":42.4,\"resetsAt\":1796878800000},{\"label\":\"7d\",\"usedPercent\":12}]}")]).is_ok(), "claude status")
-  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, NULL)", [base_codec::json_str("deepseek"), base_codec::json_str("{\"state\":\"login\",\"detail\":\"signed out\"}")]).is_ok(), "key status")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-sub-1"), base_codec::json_str("{\"state\":\"ok\",\"plan\":\"Other\",\"detail\":\"\"}"), base_codec::json_str("{\"state\":\"ok\",\"plan\":\"" + tier + "🌊\",\"extra\":\"private\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":42.4,\"resetsAt\":1796878800000},{\"label\":\"7d\",\"usedPercent\":12}]}")]).is_ok(), "claude status")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("deepseek"), base_codec::json_str("{\"state\":\"login\",\"detail\":\"signed out\",\"plan\":\" Pro \"}"), base_codec::json_str("{\"plan\":\"　\"}")]).is_ok(), "key status")
   db.close()
   let sharing = sp_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":7,\"role\":\"pool\",\"leases\":[{\"lease_id\":\"pl_1\",\"profile_id\":\"claude-sub-1\",\"share_id\":null,\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]},{\"profile_id\":\"deepseek\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]}]}")) {
@@ -68,6 +70,8 @@ test "a pool lends a subscription to its targets alone, a key never, and a targe
   debug_assert(pool_array(accounts[0], "active_targets").length() == 1 && jget(pool_array(accounts[0], "active_targets")[0], "told_version") is Null, "not told yet: null")
   debug_assert(jget(put, "error") is Null && jtrue(put, "supported"), "no error for a pool")
   debug_assert(jstr(accounts[0], "health") == "ok" && jget(accounts[0], "check_text") is Null, "a signed-in account is ok, as Node says")
+  debug_assert(jstr(accounts[0], "plan") == tier && jstr(accounts[1], "plan") == "Pro", "quota plan within 64 UTF-16 units, then check plan")
+  debug_assert(!base_codec::json_stringify(put).contains("private"), "no other quota fields")
   let summary = jget(accounts[0], "quota_summary")
   debug_assert(jget(summary, "used_pct") is Num(n, _) && n == 42.0 && jstr(summary, "reset_at") == "2026-12-10T05:00:00.000Z", "the most used window, rounded, and when it resets")
   debug_assert(jstr(accounts[1], "health") == "needs_signin" && jstr(accounts[1], "check_text") == "signed out" && jget(accounts[1], "quota_summary") is Null, "one signed out says so")
@@ -156,6 +160,15 @@ test "pool ids are taken as the console makes them, and the pool's state says st
   let sharing = sp_sharing(root)
   let state = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}")) { Ok(v) => v; Err(e) => panic(e) }
   let bare = pool_array(state, "accounts")[0]
+  debug_assert(base_codec::json_get(bare, "plan").is_none() && base_codec::json_get(state, "workspace_name").is_none(), "unknown fields omitted")
+  let mut home = "组"
+  for _ in 0..<99 { home = home + "🌊" }
+  sharing.rosters = parse_rosters(share_json("{\"home\":\"pool-ws\",\"home_name\":\"" + home + "🌊\"}"))
+  let named = sharing.pool_state(None)
+  debug_assert(jstr(named, "workspace") == "pool-ws" && jstr(named, "workspace_name") == home, "the home name within 200 UTF-16 units")
+  sharing.rosters = Rosters::{..sharing.rosters,removed:true}
+  let removed = sharing.pool_state(None)
+  debug_assert(jget(removed, "workspace") is Null && base_codec::json_get(removed, "workspace_name").is_none(), "removed home omitted")
   debug_assert(jget(bare, "runtime") is Str(r) && r == "", "a runtime is a string, \"\" where none is said")
   debug_assert(jget(bare, "access_kind") is Str(k) && k == "", "an access kind is a string, \"\" where none is said")
   debug_assert(jstr(bare, "label").length() == 200 && !jtrue(bare, "lendable"), "a label within what the console takes")
@@ -683,11 +696,12 @@ test "the pool's state keeps within its budget whatever its accounts say, every 
   for _ in 0..<180 { han = han + "汉" }
   let accounts : Array[base_codec::Json] = []
   for i in 0..<512 {
-    accounts.push(base_codec::json_obj([("profile_id", base_codec::json_str("claude-sub-" + i.to_string())), ("label", base_codec::json_str(han)), ("email", base_codec::json_str(han)), ("check_text", base_codec::json_str(han)), ("active_targets", base_codec::json_arr([]))]))
+    accounts.push(base_codec::json_obj([("profile_id", base_codec::json_str("claude-sub-" + i.to_string())), ("label", base_codec::json_str(han)), ("email", base_codec::json_str(han)), ("check_text", base_codec::json_str(han)), ("plan", base_codec::json_str(han.slice(0, 64))), ("active_targets", base_codec::json_arr([]))]))
   }
-  let out = base_codec::json_obj([("accounts", base_codec::json_arr(accounts))])
+  let out = base_codec::json_obj([("workspace", base_codec::json_str("pool-ws")), ("workspace_name", base_codec::json_str(han)), ("accounts", base_codec::json_arr(accounts))])
   debug_assert(base_codec::json_stringify(out).to_bytes().length() > POOL_STATE_BUDGET, "over before")
   pool_state_budgeted(out, accounts, [])
+  debug_assert(base_codec::json_get(out, "workspace_name").is_none() && base_codec::json_get(accounts[0], "plan").is_none(), "optional fields cut")
   debug_assert(base_codec::json_stringify(out).to_bytes().length() <= POOL_STATE_BUDGET && pool_array(out, "accounts").length() == 512, "within, every account")
   // 21 accounts lent to 220 named stations each: the stations named cut, every count kept.
   let named : Array[base_codec::Json] = []

@@ -303,7 +303,7 @@ fn pool_first_of(xs : Array[base_codec::Json], n : Int) -> Array[base_codec::Jso
 // The pool's state kept within POOL_STATE_BUDGET bytes of JSON whatever it says (pool.ts `poolStateWithin`): within
 // it, left as it is; over it, each account's `active_targets` names only the stations told by a whole workspace's
 // target (those its lease names are all in `named_told`), then, each while still over: fewer of them, one at the
-// least; no `check_text`, `label` and `email` cut to 48 then none, no `quota_summary`, a pool's `borrowed_leases` none;
+// least; no `plan`, `workspace_name`, `check_text`, `label` and `email` cut to 48 then none, no `quota_summary`, a pool's `borrowed_leases` none;
 // within it now, as many again as fit; else none of them, fewer `borrowed_leases`, `workspace_counts`, no `named_told`,
 // fewer accounts.
 fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json], said_of : Array[(Array[(String, base_codec::Json)], Array[base_codec::Json], Array[base_codec::Json])]) -> Unit {
@@ -325,6 +325,8 @@ fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json
   let mut zone = most
   say(zone)
   while zone > 1 && over() { zone = if zone / 2 < 1 { 1 } else { zone / 2 }; say(zone) }
+  if over() { for a in accounts { remove_key(obj_fields(a), "plan") } }
+  if over() { remove_key(obj_fields(out), "workspace_name") }
   if over() { for a in accounts { base_codec::json_obj_set(obj_fields(a), "check_text", base_codec::json_null()) } }
   if over() {
     for a in accounts {

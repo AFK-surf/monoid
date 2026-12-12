@@ -167,6 +167,37 @@ const CODEX = { id: "codex-sub", name: "ChatGPT Plus", runtime: "codex", access:
 
 const borrowedCopy = (s: Station) => s.config.raw().profiles.find((p: any) => p.share?.borrowed === true);
 
+test("pool state takes only the home name and plan from the current snapshots, within UTF-16 limits", async () => {
+  all.clear();
+  const home = "组" + "🌊".repeat(99);
+  const tier = "P" + "🌊".repeat(31);
+  const state = { ...cloudFor(A).state!, workspace_name: home + "🌊", name: "station" };
+  const cloud = Object.create(cloudFor(A), { state: { value: state } });
+  const health = { check: { plan: " Pro " }, quota: { plan: tier + "🌊", extra: "private" } };
+  const pool = station(A, [SUB], () => health, { cloud });
+  const put = await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
+  assert.equal(put.workspace, POOL);
+  assert.equal(put.workspace_name, home);
+  assert.equal(put.accounts[0].plan, tier);
+  assert.equal(put.accounts[0].quota_summary, null);
+  assert.ok(!JSON.stringify(put).includes("private"));
+
+  health.quota.plan = "　";
+  state.workspace_name = " ";
+  const fallback = await pool.sharing.poolState();
+  assert.equal(fallback.accounts[0].plan, "Pro");
+  assert.equal(fallback.workspace, POOL);
+  assert.ok(!("workspace_name" in fallback));
+
+  health.check.plan = "";
+  state.workspace_name = "Old name";
+  state.removed_at = 1;
+  const removed = await pool.sharing.poolState();
+  assert.equal(removed.workspace, null);
+  assert.ok(!("workspace_name" in removed));
+  assert.ok(!("plan" in removed.accounts[0]));
+});
+
 test("an account pool lends a subscription across workspaces one way, and takes it back at once", async () => {
   all.clear();
   const pool = station(A, [SUB, KEY, SERVICE], (pid) => (pid === SUB.id
@@ -392,7 +423,8 @@ function onSocket(path: string, method: string, url: string, body?: string): Pro
 
 test("the local status socket serves the pool's state and takes its config, the status as before", async () => {
   all.clear();
-  const pool = station(A, [SUB]);
+  const cloud = Object.create(cloudFor(A), { state: { value: { ...cloudFor(A).state, workspace_name: "Example Team" } } });
+  const pool = station(A, [SUB], () => ({ check: null, quota: { plan: "Pro" } }), { cloud });
   const time = testClock();
   const fibers = new Fibers("pool-status", time.clock);
   const dir = mkdtempSync(join(tmpdir(), "pool-sock-"));
@@ -409,7 +441,7 @@ test("the local status socket serves the pool's state and takes its config, the 
     side = { state: () => pool.sharing.poolState(), put: (c) => pool.sharing.putPoolConfig(c) };
     const none = await onSocket(path, "GET", "/v1/pool/state");
     assert.equal(none.status, 200);
-    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, revision: 0, role: "none", station: A, workspace: POOL, origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null });
+    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, revision: 0, role: "none", station: A, workspace: POOL, workspace_name: "Example Team", origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null });
     assert.equal((await onSocket(path, "PUT", "/v1/pool/config", "{not json")).status, 400);
     const leaky = await onSocket(path, "PUT", "/v1/pool/config", JSON.stringify({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, targets: [], access_token: "x" }] }));
     assert.equal(leaky.status, 400);
@@ -417,6 +449,7 @@ test("the local status socket serves the pool's state and takes its config, the 
     const body = JSON.stringify({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, share_id: null, targets: [{ workspace: CUST, station: C }] }] });
     const first = await onSocket(path, "PUT", "/v1/pool/config", body);
     assert.equal(first.status, 200);
+    assert.equal(first.json.accounts[0].plan, "Pro");
     assert.deepEqual(first.json.accounts[0].active_targets, [{ workspace: CUST, station: C, told_version: null }], "not told yet: null");
     const again = await onSocket(path, "PUT", "/v1/pool/config", body);
     assert.deepEqual(again.json, first.json, "idempotent");
@@ -1463,10 +1496,12 @@ test("the pool's state keeps within its budget whatever its accounts say, every 
   const han = (n: number) => "汉".repeat(n);
   // 512 accounts, each with a long name and a long check said.
   const many = Array.from({ length: 512 }, (_, i) => ({ ...SUB, id: `claude-sub-${i}`, name: han(160), home: `homes/claude-sub-${i}` }));
-  const pool = station(A, many, () => ({ check: { state: "failed", detail: han(180), models: null, checkedAt: 1 }, quota: null }));
+  const pool = station(A, many, () => ({ check: { state: "failed", plan: han(64), detail: han(180), models: null, checkedAt: 1 }, quota: null }));
   await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
   const state = await pool.sharing.poolState();
   assert.equal(state.accounts.length, 512, "every account");
+  assert.ok(state.accounts.every((a: any) => !("plan" in a)));
+  assert.ok(!("workspace_name" in state));
   assert.ok(Buffer.byteLength(JSON.stringify(state)) <= POOL_STATE_BUDGET, `within: ${Buffer.byteLength(JSON.stringify(state))}`);
   // 21 accounts lent to 220 named stations each and a whole workspace.
   all.clear();
