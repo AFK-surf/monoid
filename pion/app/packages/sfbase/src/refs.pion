@@ -458,11 +458,19 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   } else {
     []
   }
-  if !ranges.is_empty() && !spans.is_empty() {
+  let escapes = !spans.is_empty() && now.contains("\\")
+  if (!ranges.is_empty() || escapes) && !spans.is_empty() {
     let kept : Array[ui::AtomicSpan] = []
     let mut i = 0
+    // Only the first surviving span after the edit can gain a backslash prefix.
+    // Do not decode the whole field once per mention in a long draft.
+    let mut check_escape = escapes
     for sp in spans {
       while i < ranges.length() && ranges[i].1 <= sp.start { i += 1 }
+      if check_escape && sp.start >= put {
+        check_escape = false
+        if words::is_escaped_at(now, sp.start) { continue }
+      }
       if i == ranges.length() || ranges[i].0 >= sp.end { kept.push(sp) }
     }
     if kept.length() != spans.length() {

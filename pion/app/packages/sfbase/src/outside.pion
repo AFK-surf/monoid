@@ -197,7 +197,13 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     }
     let chats = match res {
       Ok(v) => outside_refs_of(v)
-      Err(_) => []
+      // Older cores lack this call. A recheck follows an earlier successful lookup.
+      Err(e) if !recheck && settings::text(Some(e), "code") == "unknown_call" => []
+      Err(e) => {
+        outside_abort(s)
+        toast_later(sf::t("web-main.outside.failed", args=[("error", error_words(e))]))
+        return
+      }
     }
     if chats.length() == 0 {
       if recheck {

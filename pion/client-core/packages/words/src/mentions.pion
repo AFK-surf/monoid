@@ -215,6 +215,13 @@ fn mn_escaped(u : Array[Int], lo : Int, pos : Int) -> Bool {
   (k % 2) == 1
 }
 
+/// Whether the character at UTF-16 offset `pos` follows an odd run of backslashes.
+pub fn is_escaped_at(text : String, pos : Int) -> Bool {
+  if pos <= 0 { return false }
+  let u = words_units(text)
+  pos <= u.length() && mn_escaped(u, 0, pos)
+}
+
 /// Parse non-code slice `u[lo..hi)` for unescaped `[title](chat_link)` mentions, appending to `sb` and `mentions`.
 fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_len : Array[Int], mentions : Array[MentionSpan], origin~ : String = "") -> Unit {
   let mut s = lo

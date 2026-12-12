@@ -14,6 +14,7 @@
 
 #include "core_former_file.h"
 #include "core_worker_slot.h"
+#include "core_runtime_test_queue.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,7 @@ static void put_bytes(char **buf, size_t *len, const char *p, size_t n) {
 }
 
 int32_t mb_core_emit(const char *json, int64_t len, const uint8_t *bytes, int64_t blen) {
+    measure_reply(json, len);
     if (len > 0) {
         put_bytes(&g_emitted, &g_emitted_len, json, (size_t)len);
     }
@@ -145,21 +147,6 @@ void pion_rt_test_set_cpu_us(int64_t us) {
 
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
-static int64_t g_queued = 0;
-static int64_t g_taken_wait_ms = 0;
-
-int64_t mb_core_queued(void) {
-    return g_queued;
-}
-
-const int64_t *mb_core_queued_word(void) {
-    return &g_queued;
-}
-
-int64_t mb_core_taken_wait_ms(void) {
-    return g_taken_wait_ms;
-}
-
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
     g_queued = n;
     g_taken_wait_ms = taken_wait_ms;

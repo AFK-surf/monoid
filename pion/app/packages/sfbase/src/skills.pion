@@ -241,7 +241,7 @@ pub fn skills_pick_now(key : String, input : ui::Field, start : Int, name : Stri
     return
   }
   let inserted = "/" + name + " "
-  refs_put(key, input, utf16::exact_view(now, end=start) + inserted + utf16::clamped_view(now, start=caret), caret=start + utf16::len(inserted))
+  input.replace_with_spans(start, caret, inserted, spans=[], caret=start + utf16::len(inserted))
 }
 
 ///|
