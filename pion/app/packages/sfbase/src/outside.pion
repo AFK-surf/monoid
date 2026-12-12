@@ -38,6 +38,7 @@ pub struct OutsideAsk {
   pub draft_id : String
   pub content_rev : Double
   pub local_seq : Int
+  pub stale : () -> Bool
   pub arm_take : Bool
   pub send : (String) -> Unit
   pub chats : sf::LiveArray[OutsideRef]
@@ -68,6 +69,7 @@ fn outside_draft_rev(key : String) -> (String, Double, Int) {
 ///|
 /// Whether the draft for `s` changed since `s` started its cross-workspace check.
 fn outside_is_stale(s : OutsideAsk) -> Bool {
+  if (s.stale)() { return true }
   if collections::ordered_set_contains_mapkey(writing_recalled, s.key) != s.recalled { return true }
   match collections::ordered_map_get_mapkey(writings, s.key) {
     Some(w) => {
@@ -116,8 +118,9 @@ fn has_outside_mention(station : String, words : String) -> Bool {
 ///|
 /// Sends what draft `key` holds (`words`, serialized `[title](href)` form, written on `station`) by `send`, once
 /// cross-workspace mentions (if any) are checked/shared. Local-only or no-mention drafts send immediately with 0 RPCs.
-pub fn send_sharing(src : Source, key : String, station : String, words : String, send : (String) -> Unit, arm_take? : Bool, recheck~ : Bool = false) -> Unit {
+pub fn send_sharing(src : Source, key : String, station : String, words : String, send : (String) -> Unit, arm_take? : Bool, stale? : () -> Bool, recheck~ : Bool = false) -> Unit {
   let arm_take = match arm_take { Some(v) => v, None => true }
+  let stale = match stale { Some(check) => check, None => fn() { false } }
   let has_outside = !src.read_only && station.contains("/") && has_outside_mention(station, words)
   if has_outside {
     match collections::ordered_map_get_mapkey(writings, key) {
@@ -133,7 +136,7 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
             return
           }
           if cur_words != "" || !w.state.files.untracked().is_empty() || !w.state.quotes.untracked().is_empty() {
-            send_sharing(src, key, station, cur_words, send, arm_take=arm_take, recheck~)
+            send_sharing(src, key, station, cur_words, send, arm_take=arm_take, stale=stale, recheck~)
           }
         })
         return
@@ -142,7 +145,7 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     }
   }
   if !has_outside {
-    if recheck {
+    if recheck || stale() {
       toast_later(sf::t("web-main.outside.changed"))
       return
     }
@@ -172,6 +175,7 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     draft_id: draft_id,
     content_rev: content_rev,
     local_seq: local_seq,
+    stale: stale,
     arm_take: arm_take,
     send: send,
     chats: sf::LiveArray::from([]),
@@ -318,7 +322,7 @@ fn outside_recheck(src : Source, s : OutsideAsk) -> Unit {
         writing_text(src, w, raw)
       }
       let current = words::js_space_trim(raw)
-      send_sharing(src, s.key, s.station, current, s.send, arm_take=s.arm_take, recheck=true)
+      send_sharing(src, s.key, s.station, current, s.send, arm_take=s.arm_take, stale=s.stale, recheck=true)
     }
     _ => toast_later(sf::t("web-main.outside.changed"))
   }
@@ -354,14 +358,12 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
   (src.call)("chat.outsideShare", codec::Json::Object(params), fn(res) {
     s.busy.set(false)
     if !outside_is(s) || !s.open.get() { return }
+    if outside_is_stale(s) {
+      outside_recheck(src, s)
+      return
+    }
     match res {
-      Ok(_) => {
-        if outside_is_stale(s) {
-          outside_recheck(src, s)
-        } else {
-          outside_goes(s)
-        }
-      }
+      Ok(_) => outside_goes(s)
       Err(e) => {
         if settings::text(Some(e), "code") == "draft_changed" {
           // The refusal can arrive before the new topic. Never recheck the rejected snapshot.

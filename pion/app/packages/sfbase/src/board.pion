@@ -550,8 +550,8 @@ pub fn board_draft_display_title(title : String, encoding : Int) -> String {
 }
 
 ///|
-/// Serialized edit left behind by a panel whose save was refused.
-pub fn board_unsaved_title(ws : String, id : String) -> Option[String] {
+/// Serialized title and station left behind by a panel whose save was refused.
+pub fn board_unsaved_edit(ws : String, id : String) -> Option[(String, String)] {
   collections::ordered_map_get_mapkey(board_edit_failed, board_file_key(ws, id))
 }
 
@@ -564,6 +564,7 @@ pub fn board_draft_set(src : Source, ws : String, id : String, title : String, s
     board_edit_failed.remove(key)
     if on_saved is Some(done) { done() }
   }
+  let edit_title = title
   let words = words::js_space_trim(title)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
   guard collections::arr_iter(was).find_first(fn(d) { d.id == id }) is Some(d) else {
@@ -586,7 +587,7 @@ pub fn board_draft_set(src : Source, ws : String, id : String, title : String, s
   }
   let updated = BoardDraft::{ ..d, title, station, station_name, encoding }
   board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } }), changed=[updated], on_saved=saved, on_failed=fn(err) {
-    board_edit_failed.set(key, title)
+    board_edit_failed.set(key, (edit_title, station))
     if on_failed is Some(failed) { failed(err) }
   })
 }

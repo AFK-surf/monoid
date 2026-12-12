@@ -345,7 +345,7 @@ pub let board_lanes : Array[String] = ["draft", "wait", "run", "done", "watch"]
 
 // origin: board.mbt:402:1:48:67
 let board_writing_here : collections::OrderedMap[String, String] = collections::ordered_map_new()
-let board_edit_failed : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let board_edit_failed : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
 let board_writing_failed : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_new()
 
 // origin: board.mbt:607:5:42:54

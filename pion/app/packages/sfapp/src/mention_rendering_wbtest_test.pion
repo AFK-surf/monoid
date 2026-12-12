@@ -1804,7 +1804,7 @@ test "mention_s11: rejected board edits stay editable and dispatch waits for the
     sffixture::board_drafts_set(puts[1].params)
     (puts[1].done)(Ok(mention_obj([])))
     t.run_for(ui::move_most_ms)
-    if sfbase::board_unsaved_title("ws1", d.id).is_some() || !named(calls, "chat.outsideRefs").is_empty() { panic("saved local draft retained a failed edit or asked to share") }
+    if sfbase::board_unsaved_edit("ws1", d.id).is_some() || !named(calls, "chat.outsideRefs").is_empty() { panic("saved local draft retained a failed edit or asked to share") }
     mention_sent_once(calls, d.title + " " + link)
   }
 }
@@ -1823,7 +1823,7 @@ test "mention_s11: a failed save on Escape restores the panel's atomic title" {
   if puts.length() != 1 { panic("Escape did not save") }
   (puts[0].done)(Err(mention_obj([("message", codec::Json::String("保存被拒"))])))
   t.run_for(ui::move_most_ms)
-  if sfbase::toast_words() != "保存被拒" || sfbase::board_unsaved_title("ws1", d.id) != Some(d.title + " " + link) { panic("refused edit lost") }
+  if sfbase::toast_words() != "保存被拒" || sfbase::board_unsaved_edit("ws1", d.id) != Some((d.title + " " + link, d.station)) { panic("refused edit lost") }
   t.click(.Button, label=d.title)
   t.run_for(ui::move_most_ms)
   let value = fn() { collections::opt_map(t.focused(), fn(f) { f.value }).unwrap_or("") }
@@ -1833,7 +1833,7 @@ test "mention_s11: a failed save on Escape restores the panel's atomic title" {
   if value() != d.title + " " { panic("reopened link split") }
   t.enter()
   t.run_for(ui::move_most_ms)
-  if sfbase::board_unsaved_title("ws1", d.id).is_some() || t.find("编辑待办").is_some() { panic("no-op save did not finish") }
+  if sfbase::board_unsaved_edit("ws1", d.id).is_some() || t.find("编辑待办").is_some() { panic("no-op save did not finish") }
   mention_not_started(calls)
 }
 
@@ -1931,6 +1931,113 @@ test "mention_s11: Escape keeps edits made during a pending board dispatch" {
   if both.length() != 2 { panic("missing final save") }
   (both[1].done)(Err(mention_obj([("message", codec::Json::String("保存被拒"))])))
   t.run_for(ui::move_most_ms)
-  if sfbase::board_unsaved_title("ws1", d.id) != Some(d.title + " " + link + "更新") { panic("lost last edit") }
+  if sfbase::board_unsaved_edit("ws1", d.id) != Some((d.title + " " + link + "更新", d.station)) { panic("lost last edit") }
+  mention_not_started(calls)
+}
+
+test "mention_s11: deleting identical literal text can expose an escaped atomic mention" {
+  let calls : Array[Made] = []
+  let (t, src) = desk_composer_tester(calls)
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let field = sfbase::writing(src, key).field
+  t.paste("\\@标题[标题](https://app.still.fail/w/ws1/s/st1/chats/c2)")
+  t.frame()
+  if field.text() != "\\@标题@标题" || field.spans().length() != 1 || field.spans()[0].start != 4 { panic("missing second mention") }
+  t.key(ui::key_code_left)
+  for _ in 0..<3 { t.key(ui::key_code_left, mods=ui::mod_shift_key) }
+  if field.selection() != (4, 1) && field.selection() != (1, 4) { panic("wrong literal selection") }
+  t.backspace()
+  t.frame()
+  if !field.spans().is_empty() || field.text() != "\\@标题" || sfbase::refs_serialized(key, field) != "\\@标题" {
+    panic("escaped survivor: " + sfbase::refs_serialized(key, field))
+  }
+}
+
+test "mention_s11: board checks the current card before sharing but accepts a legacy echo" {
+  for change in ["edit", "remove", "legacy", "after-share"] {
+    let calls : Array[Made] = []
+    let (t, src) = mention_board(calls, "")
+    let d = sfbase::board_drafts_of(src, "ws1")[0]
+    let link = "[清单](https://app.still.fail/w/ws2/s/st9/chats/s-p1)"
+    let title = d.title + " " + link
+    t.click(.Button, label=d.title)
+    t.run_for(ui::move_most_ms)
+    t.paste(" " + link)
+    t.frame()
+    t.click(.Button, label="派发")
+    t.run_for(ui::move_most_ms)
+    if t.find("分享对话").is_none() || !named(calls, "chat.outsideShare").is_empty() { panic("expected pending confirmation") }
+    let late = change == "after-share"
+    if late {
+      t.tap_text("分享并发送")
+      t.frame()
+    }
+    // Publish a new boardDrafts snapshot through the fixture without touching the panel.
+    let card = mention_obj([
+      ("id", codec::Json::String(d.id)),
+      ("station", codec::Json::String(d.station)),
+      ("stationName", codec::Json::String("Renamed")),
+      ("title", codec::Json::String(if change == "legacy" { title } else { "更新" })),
+    ])
+    let drafts = if change == "remove" { [] } else { [card] }
+    (src.call)("board.drafts", mention_obj([("workspace", codec::Json::String("ws1")), ("drafts", codec::Json::Array(drafts))]), fn(_) { })
+    t.frame()
+    let current = sfbase::board_drafts_of(src, "ws1")
+    if change == "remove" {
+      if !current.is_empty() { panic("card still present") }
+    } else if current.length() != 1 || current[0].encoding != 0 || current[0].station_name != "Renamed" {
+      panic("board snapshot not applied")
+    }
+    if !late {
+      t.tap_text("分享并发送")
+      t.frame()
+    }
+    mention_not_started(calls)
+    let shares = named(calls, "chat.outsideShare")
+    if late || change == "legacy" {
+      if shares.length() != 1 { panic("missing allowed share") }
+      (shares[0].done)(Ok(mention_obj([])))
+    } else if !shares.is_empty() {
+      panic("shared a changed or removed card")
+    }
+    t.run_for(ui::move_most_ms)
+    if change == "legacy" {
+      mention_sent_once(calls, title)
+    } else {
+      mention_not_started(calls)
+      if sfbase::toast_words() != sf::t("web-main.outside.changed") { panic("missing changed warning") }
+    }
+  }
+}
+
+test "mention_s11: Escape does not repeat a refused save and reopening restores the station" {
+  let calls : Array[Made] = []
+  let (t, src) = mention_board(calls, "board.drafts")
+  let d = sfbase::board_drafts_of(src, "ws1")[0]
+  t.click(.Button, label=d.title)
+  t.run_for(ui::move_most_ms)
+  t.type_text("更新")
+  t.click(.Button, label="在哪台机器上运行: Willow")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="Maple")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="完成")
+  t.frame()
+  let saves = named(calls, "board.drafts")
+  if saves.length() != 1 { panic("missing board save") }
+  (saves[0].done)(Err(mention_obj([("message", codec::Json::String("保存被拒"))])))
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words() != "保存被拒" { panic("missing refusal") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if named(calls, "board.drafts").length() != 1 || sfbase::board_unsaved_edit("ws1", d.id) != Some((d.title + "更新", "ws1/st2")) {
+    panic("retried or forgot the rejected edit")
+  }
+  t.click(.Button, label=d.title)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="在哪台机器上运行: Maple").is_none() || collections::opt_map(t.focused(), fn(f) { f.value }) != Some(d.title + "更新") {
+    panic("failed edit did not restore its station and title")
+  }
   mention_not_started(calls)
 }

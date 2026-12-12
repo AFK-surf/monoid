@@ -148,7 +148,7 @@ void pion_rt_test_set_cpu_us(int64_t us) {
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
-    g_queued = n;
+    __atomic_store_n(&g_queued, n, __ATOMIC_RELEASE);
     g_taken_wait_ms = taken_wait_ms;
 }
 

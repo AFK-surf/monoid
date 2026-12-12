@@ -27,7 +27,9 @@ static void measure_reply(const char *json, int64_t len) {
 
 void pion_rt_test_enqueue(const char *json, int64_t len) {
     mb_core_send(json, (size_t)len, NULL, 0);
+    pthread_mutex_lock(&g_lock);
     sample_us[0] = g_tail ? g_tail->queued_ns / 1000 : 0;
+    pthread_mutex_unlock(&g_lock);
 }
 
 static void sample_send(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx) {
@@ -59,7 +61,9 @@ void pion_rt_test_run_queue(int32_t id) {
     g_wake_fn = sample_wake;
     g_started = 1;
     core_worker_main(NULL);
+    pthread_mutex_lock(&g_lock);
     drain_queue_locked();
+    pthread_mutex_unlock(&g_lock);
     g_data_dir = g_cloud_origin = NULL;
     g_driver.on_send = NULL;
     g_wake_fn = NULL;
@@ -69,5 +73,6 @@ void pion_rt_test_run_queue(int32_t id) {
 }
 
 int64_t pion_rt_test_sample_us(int32_t i) {
+    if (i < 0 || i >= 3) return 0;
     return sample_us[i];
 }

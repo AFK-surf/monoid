@@ -462,14 +462,13 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   if (!ranges.is_empty() || escapes) && !spans.is_empty() {
     let kept : Array[ui::AtomicSpan] = []
     let mut i = 0
-    // Only the first surviving span after the edit can gain a backslash prefix.
-    // Do not decode the whole field once per mention in a long draft.
-    let mut check_escape = escapes
     for sp in spans {
       while i < ranges.length() && ranges[i].1 <= sp.start { i += 1 }
-      if check_escape && sp.start >= put {
-        check_escape = false
-        if words::is_escaped_at(now, sp.start) { continue }
+      // Identical titles can hide which span survived a deletion. Check its actual prefix.
+      if escapes {
+        let mut p = sp.start
+        while p > 0 && utf16::code_unit_at(now, p - 1).to_int() == 92 { p -= 1 }
+        if (sp.start - p) % 2 == 1 { continue }
       }
       if i == ranges.length() || ranges[i].0 >= sp.end { kept.push(sp) }
     }
