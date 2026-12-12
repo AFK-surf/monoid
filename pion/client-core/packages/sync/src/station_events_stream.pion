@@ -947,6 +947,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.paused_for_admission = true
         self.clear_handover()
         aborted[0] = true
+        if !opened_box[0] { emit_open_span(2, true) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(false)
         return
@@ -972,6 +973,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
         ended[0] = ENDED_REPLACED
         aborted[0] = true
+        if !opened_box[0] { emit_open_span(2, true) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(true)
         return
@@ -1138,14 +1140,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           ck(effect::Exit::Interrupted)
         }
         effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
+          if !opened_box[0] {
+            // EOF and a read error both fail a pending open unless we let the stream go.
+            let cancelled = aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch
+            emit_open_span(2, cancelled)
+          }
           match ex {
-            effect::Exit::Failed(e) => {
-              if !opened_box[0] {
-                emit_open_span(2, false)
-              }
-              ended_err[0] = Some(e)
-            }
-            _ => if !opened_box[0] { emit_open_span(1, false) }
+            effect::Exit::Failed(e) => ended_err[0] = Some(e)
+            _ => ()
           }
           if hub_watched[0] && !established[0] && opened_box[0] && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
             self.next_hub_bypass = true
@@ -1213,6 +1215,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                   self.next_hub_bypass = true
                 }
                 ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
+                // The deadline failed this open. Cancelling the transport may call back immediately or never.
+                if !opened_box[0] {
+                  emit_open_span(2, self.current_account_epoch() != stream_account_epoch)
+                }
                 aborted[0] = true
                 self.cancel_active_stream()
                 let _ = done_sig.succeed(true)

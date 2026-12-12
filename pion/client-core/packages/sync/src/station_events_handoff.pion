@@ -298,7 +298,6 @@ fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : S
     Some((r, t)) => {
       p.trace = None
       t.failed = true
-      if timed_out { t.put("stillfail.cancelled", base_codec::json_bool(true)) }
       r.end_span(t)
     }
     None => ()
@@ -355,6 +354,7 @@ fn StationEvents::probe_cancel(self : StationEvents, p : StreamProbe) -> Unit {
   match p.trace {
     Some((r, t)) => {
       p.trace = None
+      t.failed = true
       t.put("stillfail.cancelled", base_codec::json_bool(true))
       r.end_span(t)
     }
