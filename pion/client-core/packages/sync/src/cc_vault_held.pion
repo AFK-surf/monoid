@@ -98,6 +98,8 @@ struct VaultMem {
   before_out : Map[String, (vault::LockView, Array[(String, String)])]
   /// What a prefix of a chain took (`prefixTook`'s `took`), by the chain and the version.
   took_cache : Map[String, Option[vault::LockView]]
+  /// Only the full personal chain can supply this view. Treat its maps as read-only.
+  personal_lock_cache : Map[String, Result[vault::LockView, protocol::CoreError]]
   /// Keys held solely to resume one verified roster change, never used to open a vault.
   roster_keys : Map[String, VaultRosterKey]
   removal_keys : Map[String, VaultRemovalKey]
@@ -167,7 +169,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new() }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -202,6 +204,11 @@ fn vault_err(code : String, message : String) -> protocol::CoreError {
   protocol::CoreError::{ code: code, message: message }
 }
 
+fn VaultMem::clear_lock_views(self : VaultMem) -> Unit {
+  self.took_cache.clear()
+  self.personal_lock_cache.clear()
+}
+
 // ── what is kept ──
 
 /// The workspace's `vault` record (`held`): empty where none is kept; Err where one is kept and cannot be read.
@@ -230,14 +237,14 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
     Ok(h) => h
     Err(_) => return false
   }
-  let before_text = h.text()
   let e = VaultHeldEdit::of(h)
   f(e)
   if !e.dirty {
     return true
   }
   let text = e.held.text()
-  if raw.is_some() && text == before_text {
+  // VaultHeld.with and without copy the fields. Serialize the original only for an edit.
+  if raw.is_some() && text == h.text() {
     return true
   }
   // (what is written is read back as it will be: a record that would not read is never written)
@@ -248,7 +255,7 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
   match store::put_workspace_pref(self.db, ws, "vault", text) {
     sql::SqlResult::Ok(_) => {
       // (the teammates' chains and roles a person's own lock is read with may have moved: nothing found before kept)
-      self.vault.took_cache.clear()
+      self.vault.clear_lock_views()
       self.vault_keep_took(ws)
       self.vault_touched(ws)
       true
@@ -380,7 +387,10 @@ fn VaultHeldEdit::set_in(self : VaultHeldEdit, field : String, key : String, v :
 }
 
 fn VaultHeldEdit::get_in(self : VaultHeldEdit, field : String, key : String) -> Option[base_codec::Json] {
-  base_codec::json_obj_get(self.map(field), key)
+  match self.held.get(field) {
+    Some(m) => base_codec::json_get(m, key)
+    None => None
+  }
 }
 
 /// A list field of strings (`keeps`, `plainOn`).
@@ -708,7 +718,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.decided.clear()
   self.vault.out.clear()
   self.vault.before_out.clear()
-  self.vault.took_cache.clear()
+  self.vault.clear_lock_views()
   self.vault.ask_gen.clear()
   self.vault.ask_fallback.clear()
   self.vault.keeps.clear()
@@ -771,7 +781,7 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
   self.vault.tofu_snaps = snaps
   self.vault.out.remove(ws)
   self.vault.before_out.remove(ws)
-  self.vault.took_cache.clear()
+  self.vault.clear_lock_views()
   self.vault.cache_gen += 1
   self.vault.ask_memo.clear()
   for key in self.vault.ask_gen.keys() {
