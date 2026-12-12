@@ -1,18 +1,41 @@
 // Read the local message index after sending the first chat matches. A station reply only merges what is already held.
+//
+// A search returns its chat matches first. It sets reading until the first walk of said ends. The core walks at most
+// SAID_WALK_PARTS batches per wake and checks for app messages between them. Closing a page cancels its walk.
+//
+// When entries change, check the displayed rows by key. Remove stale results at once, but keep valid ones. Finish the
+// current walk before starting another so that frequent writes cannot keep the first results from reaching the page.
 
 import "base_codec"
-import "effect"
 import "present"
 import "protocol"
 import "sql"
 import "store"
 import "views"
 
+/// The SQL statement limits the rows it checks, including rows that do not match.
+let SAID_PART_ROWS : Int = 256
+
+let SAID_WALK_PARTS : Int = 4
+
 struct LocalSearch {
   workspace : String
-  mut ready : Bool
+  /// The account it was asked under: another mounted since drops it.
+  epoch : Int64
   mut station_keys : String
+  /// What is shown: what the last walk found, read again since (None: none ended yet, or what was could not be read).
   mut hits : Option[Array[store::ListedMessage]]
+  /// The search (what begins its walks and reads what is shown again), and the walk under way.
+  mut spec : Option[store::SaidWalk]
+  mut walk : Option[store::SaidWalk]
+  /// Entries were committed since the walk under way began: walked again once it ends.
+  mut stale : Bool
+  /// The chat walk already sent the page since the latest change, with the messages held here.
+  mut told : Bool
+  /// The last walk or reading again failed: none begun again until entries are next committed.
+  mut failed : Bool
+  /// The `chat` table's generation `hits` was read at.
+  mut chat_gen : Int64
 }
 
 fn is_ascii_ws_sl(c : Int) -> Bool {
@@ -201,44 +224,163 @@ fn ClientCore::search_touches_stations(self : ClientCore, topic : protocol::Topi
   false
 }
 
-fn ClientCore::search_local_state(self : ClientCore, topic : protocol::Topic, ws : String, defer_messages : Bool = true) -> LocalSearch {
+fn ClientCore::search_local_state(self : ClientCore, topic : protocol::Topic, ws : String) -> LocalSearch {
   let key = protocol::topic_key(topic)
   let local = self.station_searches.local
   match local.get(key) {
-    Some(held) if held.workspace == ws => return held
+    Some(held) if held.workspace == ws && held.epoch == self.account_epoch => return held
     _ => ()
   }
-  let held = LocalSearch::{ workspace: ws, ready: !defer_messages, station_keys: "", hits: None }
-  let epoch = self.account_epoch
-  local.set(key, held)
-  if !defer_messages {
-    return held
+  let held = LocalSearch::{
+    workspace: ws, epoch: self.account_epoch, station_keys: "", hits: None, spec: None, walk: None, stale: false, told: false, failed: false, chat_gen: -1L,
   }
-  let _ = self.rt.fork_quiet_named("search-local", fn(done : (effect::Exit[Unit]) -> Unit) {
-    match local.get(key) {
-      Some(current) if physical_equal(current, held) && self.account_epoch == epoch => {
-        if self.topic_held_now(key) {
-          held.ready = true
-          self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+  local.set(key, held)
+  held
+}
+
+/// Whether `topic`'s messages are still being looked for (`search_said_turn`).
+fn ClientCore::search_said_reading(self : ClientCore, topic : protocol::Topic) -> Bool {
+  match self.station_searches.local.get(protocol::topic_key(topic)) {
+    Some(held) => held.walk.is_some() && (match held.hits { Some(hits) => hits.length() == 0; None => true })
+    None => false
+  }
+}
+
+/// Whether two lists of messages found show the same.
+fn listed_same(a : Array[store::ListedMessage], b : Array[store::ListedMessage]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.station != y.station || x.thread != y.thread || x.seq != y.seq || x.text != y.text || x.chat_id != y.chat_id ||
+    x.last_active != y.last_active || x.chat_json != y.chat_json || x.entry_json != y.entry_json ||
+    x.at.unwrap_or(-1L) != y.at.unwrap_or(-1L) || x.at.is_none() != y.at.is_none() ||
+    x.pinned_at.unwrap_or(-1L) != y.pinned_at.unwrap_or(-1L) || x.pinned_at.is_none() != y.pinned_at.is_none() ||
+    x.unread.unwrap_or(-1) != y.unread.unwrap_or(-1) || x.unread.is_none() != y.unread.is_none() {
+      return false
+    }
+  }
+  true
+}
+
+/// Entries committed on a search's stations (`search_entries_changed`): its walk begun again (now, or once the one
+/// under way ends) and what it shows read again by its key; whether the page is to be said again now (what it shows
+/// moved, or it keeps no messages of its own here).
+fn ClientCore::search_said_changed(self : ClientCore, key : String) -> Bool {
+  let held = match self.station_searches.local.get(key) { Some(h) => h; None => return true }
+  let spec = match held.spec { Some(s) => s; None => return true }
+  held.told = false
+  match held.walk {
+    Some(_) => held.stale = true
+    None => {
+      held.walk = Some(spec.fresh())
+      held.failed = false
+    }
+  }
+  match held.hits {
+    Some(shown) =>
+    match spec.recheck(self.db, shown) {
+      sql::SqlResult::Ok(now) => {
+        held.chat_gen = self.station_searches.chat_table_gen.gen
+        if listed_same(shown, now) {
+          false
         } else {
+          held.hits = Some(now)
+          true
+        }
+      }
+      sql::SqlResult::Err(_) => {
+        // (what cannot be read again is shown no more: the walk begun says what is)
+        held.hits = None
+        true
+      }
+    }
+    None => false
+  }
+}
+
+/// One turn's part of the walks of what was said: those whose page is gone dropped, one walked on (each in turn, so a
+/// search asked beside another is never left behind it), its page said again once walked. Whether one was walked on.
+pub fn ClientCore::search_said_turn(self : ClientCore, yield_now : () -> Bool = fn() -> Bool { false }) -> Bool {
+  let local = self.station_searches.local
+  let keys : Array[String] = []
+  for key in local.keys() {
+    match local.get(key) {
+      Some(held) if held.walk.is_some() => {
+        if held.epoch != self.account_epoch || !self.topic_held_now(key) {
           local.remove(key)
+        } else {
+          keys.push(key)
         }
       }
       _ => ()
     }
-    done(effect::Exit::Succeeded(()))
-  })
-  held
+  }
+  if keys.length() == 0 {
+    return false
+  }
+  let s = self.station_searches
+  s.said_turns += 1
+  let key = keys[s.said_turns % keys.length()]
+  let held = match local.get(key) { Some(h) => h; None => return false }
+  let walk = match held.walk { Some(w) => w; None => return false }
+  let mut n = 0
+  let mut ended = false
+  let mut failed = false
+  while n < SAID_WALK_PARTS && !ended && (n == 0 || !yield_now()) {
+    match walk.step(self.db, SAID_PART_ROWS) {
+      sql::SqlResult::Ok(done) => ended = done
+      sql::SqlResult::Err(_) => {
+        failed = true
+        ended = true
+      }
+    }
+    n += 1
+  }
+  if ended {
+    held.walk = None
+    let found = if failed { None } else {
+      match walk.finish(self.db) {
+        sql::SqlResult::Ok(rows) => Some(rows)
+        sql::SqlResult::Err(_) => None
+      }
+    }
+    // The chat walk can finish first. Its answer also sent the messages we kept while reading again.
+    let already_sent = match (held.hits, found) {
+      (Some(shown), Some(now)) => held.told && shown.length() > 0 && listed_same(shown, now)
+      _ => false
+    }
+    held.told = false
+    match found {
+      Some(rows) => {
+        held.hits = Some(rows)
+        held.failed = false
+        held.chat_gen = self.station_searches.chat_table_gen.gen
+        // (entries committed as it walked: walked again from its start, what it found shown meanwhile)
+        if held.stale {
+          held.stale = false
+          held.walk = Some(walk.fresh())
+        }
+      }
+      None => {
+        // (unreadable now: nothing unread shown, none begun again till entries are next committed)
+        held.hits = None
+        held.failed = true
+        held.stale = false
+      }
+    }
+    if !already_sent {
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+    }
+  }
+  true
 }
 
-fn ClientCore::search_chat_state(
-  self : ClientCore,
-  topic : protocol::Topic,
-  ws : String,
-  defer_messages : Bool,
-) -> LocalSearch {
+fn ClientCore::search_chat_state(self : ClientCore, topic : protocol::Topic, ws : String) -> LocalSearch {
   self.ensure_search_chat_observer()
-  self.search_local_state(topic, ws, defer_messages=defer_messages)
+  self.search_local_state(topic, ws)
 }
 
 /// The chats `words` find among `briefs`' stations, the best `limit` (`listed_search_ranked_hits`'s): read of what
@@ -303,9 +445,48 @@ fn ClientCore::search_picker_chat_matches(
 }
 
 fn ClientCore::search_chat_matches(
-  self : ClientCore, briefs : Array[views::StationBrief], words : Array[String], limit : Int,
+  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  self.search_cached_hits(briefs, words, "", limit, false, [])
+  let indexed = match self.search_cached_hits(briefs, words, "", limit, false, []) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(hits) => hits
+  }
+  if words.length() == 0 || briefs.length() == 0 || limit <= 0 || self.rows_memo.cached_count() == 0 ||
+  (self.station_searches.find_partial && self.station_searches.find_defer) || !self.chat_find_kept() || !self.chat_find_left() {
+    return sql::SqlResult::Ok(indexed)
+  }
+  // The list can show a title before chat_find has made its row. Check the current records in one
+  // read by key. These extra hits belong to this answer alone, never to the index's cache.
+  let names : Map[String, String] = Map::new()
+  for b in briefs { names.set(b.address, b.name) }
+  let keys = self.rows_memo.shown_title_keys(ws, names, words, indexed, WINDOW_UNTOLD)
+  if keys.length() == 0 { return sql::SqlResult::Ok(indexed) }
+  let records = match store::chat_find_records(self.db, keys) {
+    sql::SqlResult::Err(_) => return sql::SqlResult::Ok(indexed)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  let ranked : Array[(Int, Int, store::SearchChatHit)] = []
+  let places : Map[String, Int] = Map::new()
+  for r in records {
+    let name = match names.get(r.station) { Some(n) => n; None => continue }
+    match views::listed_search_entry(
+      r.station, name, r.id, r.thread, r.last_active, r.json, search_decode(r.json), words, "", self.lang, false, places, 0,
+    ) {
+      Some(hit) if hit.0 == 2 => ranked.push(hit)
+      _ => ()
+    }
+  }
+  if ranked.length() == 0 { return sql::SqlResult::Ok(indexed) }
+  for hit in indexed {
+    let rank = views::listed_search_rank(search_decode(hit.json), names.get(hit.station).unwrap_or(""), words, self.lang)
+    ranked.push((rank, 0, hit))
+  }
+  let out : Array[store::SearchChatHit] = []
+  for hit in views::js_sort(ranked, views::listed_search_cmp) {
+    if out.length() >= limit { break }
+    out.push(hit.2)
+  }
+  sql::SqlResult::Ok(out)
 }
 
 fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json, chat : base_codec::Json, station : String, local : Bool) -> String {
@@ -348,29 +529,54 @@ fn ClientCore::with_local_search_messages(
   if stations.length() == 0 {
     return doc
   }
+  self.ensure_search_chat_observer()
   let held = self.search_local_state(topic, ws)
-  if !held.ready {
-    return doc
-  }
   let keys = stations.join("\n")
   if keys != held.station_keys {
     held.station_keys = keys
     held.hits = None
+    held.spec = None
+    held.told = false
+    held.walk = None
+    held.stale = false
+    held.failed = false
+  }
+  let spec = match held.spec {
+    Some(s) => s
+    None => {
+      let s = store::said_walk(
+        stations, words, topic_text(topic, "exclude"), limit + 1,
+        exclude_led=(topic.name == "chatSearch"),
+        post_filter=unicode_terms_filter(words),
+        char_groups=views::unicode_search_char_groups(words),
+      )
+      held.spec = Some(s)
+      s
+    }
+  }
+  // (the first walk: in the turns after this one)
+  if held.walk.is_none() && held.hits.is_none() && !held.failed {
+    held.walk = Some(spec.fresh())
+  }
+  // (a chat changed since what is shown was read: read again by its key before it is shown)
+  let chat_gen = self.station_searches.chat_table_gen.gen
+  match held.hits {
+    Some(shown) if held.chat_gen != chat_gen =>
+    match spec.recheck(self.db, shown) {
+      sql::SqlResult::Ok(now) => {
+        held.hits = Some(now)
+        held.chat_gen = chat_gen
+      }
+      sql::SqlResult::Err(_) => {
+        held.hits = None
+        held.failed = true
+      }
+    }
+    _ => ()
   }
   let hits = match held.hits {
     Some(rows) => rows
-    None => match store::search_listed_messages(
-      self.db, stations, words, topic_text(topic, "exclude"), limit + 1,
-      exclude_led=(topic.name == "chatSearch"),
-      post_filter=unicode_terms_filter(words),
-      char_groups=views::unicode_search_char_groups(words),
-    ) {
-      sql::SqlResult::Ok(rows) => {
-        held.hits = Some(rows)
-        rows
-      }
-      sql::SqlResult::Err(_) => return doc
-    }
+    None => return doc
   }
   let messages : Array[base_codec::Json] = []
   let clock = self.station_clock()

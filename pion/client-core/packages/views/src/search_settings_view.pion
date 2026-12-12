@@ -295,6 +295,39 @@ pub fn listed_search_opened_places(opened : Array[(String, String)]) -> Map[Stri
   places
 }
 
+/// While the search index fills, use titles the list has shown only to choose keys to read again.
+/// The memo has one row per workspace, station and id. Only its newest matching keys need a read.
+pub fn RowsMemo::shown_title_keys(
+  self : RowsMemo, ws : String, stations : Map[String, String], words : Array[String],
+  indexed : Array[store::SearchChatHit], most : Int,
+) -> Array[(String, String)] {
+  let found : Map[String, Bool] = Map::new()
+  for hit in indexed { found.set(scoped_memo_key(ws, hit.station, hit.id), true) }
+  let candidates : Array[(Int64, String, String)] = []
+  let prefix = ws + "\u{1}"
+  for key in self.rows.keys() {
+    if !key.starts_with(prefix) || found.contains(key) { continue }
+    let entry = match self.rows.get(key) { Some(e) => e; None => continue }
+    let station = j_str(entry.row, "station")
+    if entry.archived || !stations.contains(station) || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
+      continue
+    }
+    candidates.push((entry.last_active, station, j_str(entry.row, "id")))
+  }
+  let sorted = js_sort(candidates, fn(a : (Int64, String, String), b : (Int64, String, String)) -> Int {
+    if a.0 > b.0 { -1 } else if a.0 < b.0 { 1 } else {
+      let by_station = cmp_str_pv(a.1, b.1)
+      if by_station != 0 { by_station } else { cmp_str_pv(a.2, b.2) }
+    }
+  })
+  let keys : Array[(String, String)] = []
+  for row in sorted {
+    if keys.length() >= most { break }
+    keys.push((row.1, row.2))
+  }
+  keys
+}
+
 pub fn listed_search_cmp(a : (Int, Int, store::SearchChatHit), b : (Int, Int, store::SearchChatHit)) -> Int {
   if a.0 != b.0 { b.0 - a.0 }
   else if a.1 != b.1 { a.1 - b.1 }

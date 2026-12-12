@@ -11,8 +11,8 @@
 // A search makes at most `CHAT_FIND_INLINE` rows first (those a station's last writes marked); the rest are a task of
 // the database's register (`chat.find`, cc_maint.pion: registered as the database is mounted and as a search finds rows
 // left), a step of at most its size a turn under its budget, the records already there marked first
-// (`store::chat_find_fill_part`). A row not made yet is not found: a search answered while rows were left is said again
-// once all are made.
+// (`store::chat_find_fill_part`). This index finds only completed rows. Global search can also check the titles
+// shown in the chat list. A search answered while rows were left is said again once all are made.
 //
 // A walk passes every row under the key where few or none take its words (`zzz`): a page's search walks in parts of
 // `CHAT_FIND_PART_ROWS` rows (`chat_find_parts`), at most `CHAT_FIND_WALK_PARTS` asked and each turn after, its page
@@ -299,7 +299,13 @@ fn ClientCore::chat_find_answering(self : ClientCore, id : Int64, topic : protoc
   s.find_asker = Some(ChatFindAsker::{
     topic: key,
     held: fn() -> Bool { self.topic_held_now(key) },
-    again: fn() -> Unit { self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key }) },
+    again: fn() -> Unit {
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+      match s.local.get(key) {
+        Some(held) if held.walk.is_some() && held.hits.is_some() => held.told = true
+        _ => ()
+      }
+    },
   })
   s.find_partial = false
   s.find_defer = self.router.active_sub_value(id).is_some()
