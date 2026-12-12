@@ -68,6 +68,8 @@ pub struct StationTroubleIn {
   pub online : Bool
   pub link : base_codec::Json
   pub read : Bool
+  /// Safe mode on and this station (a whole one, not a rig) not named by it (`stationsGuard`'s `protects`).
+  pub unprotected : Bool
 }
 
 pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
@@ -207,6 +209,8 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
       }
     } else if state == "connecting" && s.read {
       troubles.push(("reconnecting", i18n::tr(lang, "core-views.station.reconnecting", [("name", s.name)]), None, s.address))
+    } else if state == "online" && s.unprotected {
+      troubles.push(("unprotected", i18n::tr(lang, "core-views.station.unprotected", [("name", s.name)]), None, s.address))
     }
   }
   if unknown_runtimes.length() > 0 {
@@ -231,7 +235,7 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
     return Some(base_codec::json_obj(fs))
   }
   let mut worst = "offline"
-  for w in ["error", "offline", "reconnecting", "incompatible"] {
+  for w in ["error", "offline", "reconnecting", "incompatible", "unprotected"] {
     let mut found = false
     for t in troubles {
       if t.0 == w {

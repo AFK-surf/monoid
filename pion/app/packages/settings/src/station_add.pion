@@ -266,8 +266,28 @@ fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, cl
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { !(now.joining)() && step() == 0 }, fn(p) { make_command_node(p, core, here) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 }, fn(p) {
+  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) == 0 }, fn(p) {
     sf::button_node(p, fn() { tr("common.done") }, fn() { close() }, tone=.Primary, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  // (joined, not in safe mode: 跳过 beside the step that protects it, joined_foot_kind)
+  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) > 0 }, fn(p) {
+    sf::button_node(p, fn() { tr("android-settings.station.protectSkip") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) == 2 }, fn(p) {
+    let s = fn() { station_joined(core, here) }
+    let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here.workspace), ("station", text(s(), "id"))]) }
+    sf::button_node(p, fn() { tr("web-pages.security.joinShort") }, fn() {
+      let now = signals::untracked(s)
+      join_dialog(core, here.workspace, text(now, "id"), text(now, "name"))
+    }, tone=.Primary, busy=joining, disabled=joining, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) == 1 }, fn(p) {
+    sf::button_node(p, fn() { sf::t("web-pages.stations.unprotected.toSecurity") }, fn() {
+      close()
+      (core.push)(.Security)
+    }, tone=.Primary, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, now.joining, fn(p) {
     let chosen = fn() { join_chosen(core, here, (now.rows)()) }
@@ -742,7 +762,8 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
         own_step_node(b, core, close)
       }
       1 => {
-        joined_line_node(b, fn() { text(station_joined(core, here), "name") })
+        joined_line_node(b, fn() { text(station_joined(core, here), "name") }, bare=fn() { joined_unprotected(core, here) is Some(_) })
+        joined_safe_node(b, core, here)
         b.show(fn() { joined_is_windows(station_joined(core, here)) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -791,6 +812,52 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
       }
     }
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
+}
+
+///|
+/// The station joined since 添加 station opened, where the workspace is in safe mode and does not name it (its row's
+/// `unprotected`; one too old for it is told to update on its own page), and not one that only runs tasks.
+fn joined_unprotected(core : Core, here : Here) -> Option[codec::Json] {
+  if adding.tasks.get() {
+    return Option::None
+  }
+  let s = station_joined(core, here)
+  if flag(s, "unprotected") && text(field(s, "safeModeBlock"), "reason") != "tooOld" { s } else { Option::None }
+}
+
+///|
+/// Under 「name」已加入, while it is not in safe mode (joined_unprotected): what that means, as its page says it (sfpages'
+/// station_unprotected_node); what to do is the foot's (add_station_foot). Gone once it is protected.
+fn joined_safe_node(b : view::View, core : Core, here : Here) -> Unit {
+  let s = fn() { joined_unprotected(core, here) }
+  b.show(fn() { s() is Some(_) }, fn(c) {
+    sf::words_node(c, fn() {
+      let name = text(s(), "name")
+      if flag(s(), "protect") {
+        sf::t("web-pages.stations.unprotected.leadOwner", args=[("name", name)])
+      } else if text(workspace_view(core, here).value, "role") == "owner" {
+        sf::t("web-pages.stations.unprotected.leadOwnerDevice", args=[("name", name)])
+      } else {
+        match manager_names(workspace_view(core, here).value, here.sub, roles=["owner"]) {
+          "" => sf::t("web-pages.stations.unprotected.leadMember", args=[("name", name)])
+          names => sf::t("web-pages.stations.unprotected.leadMemberNamed", args=[("name", name), ("names", names)])
+        }
+      }
+    }, fn() { step_run_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+}
+
+///|
+/// What the foot offers once the machine joined: 完成; or, while it is not in safe mode and the viewer is an owner,
+/// 跳过 beside the step that protects it, the primary: 加入安全模式 (`lock.joinStation`, its confirm) on a device that
+/// signs, else 前往设置 › 安全. 2, 1 and 0 as these.
+fn joined_foot_kind(core : Core, here : Here) -> Int {
+  match joined_unprotected(core, here) {
+    Some(s) if flag(Some(s), "protect") => 2
+    Some(_) if text(workspace_view(core, here).value, "role") == "owner" => 1
+    _ => 0
+  }
 }
 
 ///|
@@ -855,8 +922,10 @@ fn joined_is_windows(joined : Option[codec::Json]) -> Bool {
 
 ///|
 /// The machine joined, in node `v`: on green's ground at 0.12, round 12, 12 and 10 in, its check (16, on the first line)
-/// and 「name」已加入 in green beside it, 8 apart.
-fn joined_line_node(v : view::View, name : () -> String) -> Unit {
+/// and 「name」已加入，现在可以打开 in green beside it, 8 apart (`bare`: 「name」已加入 alone, while it cannot be opened
+/// yet).
+fn joined_line_node(v : view::View, name : () -> String, bare? : () -> Bool) -> Unit {
+  let bare = bare.unwrap_or(fn() { false })
   v.box(fn(r) {
     sf::style_node(r, fn() { joined_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     r.ground(.By(fn() { sf::alpha(sf::theme().p.green, 0.12) }), loc="src/sfapp/settings/station_add.pion@stillfail").radius(.Is(12.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
@@ -866,7 +935,7 @@ fn joined_line_node(v : view::View, name : () -> String) -> Unit {
     r.box(fn(w) {
       w.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
       w
-      .words(.By(fn() { fill("android-settings.station.joined", [("name", name())]) }), loc="src/sfapp/settings/station_add.pion@stillfail")
+      .words(.By(fn() { fill(if bare() { "android-settings.station.joinedBare" } else { "android-settings.station.joined" }, [("name", name())]) }), loc="src/sfapp/settings/station_add.pion@stillfail")
       .words_look(.By(fn() { ui::style_words(joined_words) }), loc="src/sfapp/settings/station_add.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.green }), loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore

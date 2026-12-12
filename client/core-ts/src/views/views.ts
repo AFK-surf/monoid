@@ -4113,6 +4113,9 @@ export class Views implements Owner {
     );
     let projects = false;
     let projectsWritable = false;
+    // Safe mode on and a station it does not name (a whole station, not a rig): said with the others' trouble, so that
+    // 待处理 and the list's foot lead to it (its 加入安全模式 on the stations' page).
+    const guard = this.#core.guard?.(scope) ?? null;
     for (const s of stations) {
       const read = reads.get(s.address);
       const part = data.overviewPart(s.address);
@@ -4155,6 +4158,7 @@ export class Views implements Owner {
         else troubles.push(["error", t("core-views.station.unreachable", { name: s.name }), null, s.address]);
       } else if (state === "connecting" && read === "ok") troubles.push(["reconnecting", t("core-views.station.reconnecting", { name: s.name }), null, s.address]);
       else if (state === "online" && get(this.link(s.address), "hostUnreadable") === true) troubles.push(["incompatible", t("core-views.station.incompatible_named", { name: s.name }), null, s.address]);
+      else if (state === "online" && guard !== null && !rigIds.has(s.id) && !guard.protects(String(s.id))) troubles.push(["unprotected", t("core-views.station.unprotected", { name: s.name }), null, s.address]);
       const cause = state === "offline" ? get(this.link(s.address), "cause") : undefined;
       // Refused for a security mode: why.
       if (cause === "lock") message = get(this.link(s.address), "message") ?? null;
@@ -4173,7 +4177,7 @@ export class Views implements Owner {
     let trouble: J = null;
     if (troubles.length === 1) trouble = { text: troubles[0][1], state: troubles[0][0], retry: false, ...(troubles[0][3] !== "" ? { station: troubles[0][3] } : {}) };
     else if (troubles.length > 1) {
-      const worst = ["error", "offline", "reconnecting", "incompatible"].find((w) => troubles.some(([s]) => s === w)) ?? "offline";
+      const worst = ["error", "offline", "reconnecting", "incompatible", "unprotected"].find((w) => troubles.some(([s]) => s === w)) ?? "offline";
       // Every one down as the device's network is, or finding this app too old: that, once, and not as so many stations
       // amiss.
       const once = troubles[0][2];

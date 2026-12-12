@@ -10141,6 +10141,9 @@ let words_keys : String =
 "web-pages.stations.unprotected.leadMemberNamed\u{1e}" +
 "web-pages.stations.unprotected.leadOwner\u{1e}" +
 "web-pages.stations.unprotected.leadOwnerDevice\u{1e}" +
+"web-pages.stations.unprotected.list\u{1e}" +
+"web-pages.stations.unprotected.listMember\u{1e}" +
+"web-pages.stations.unprotected.listMemberNamed\u{1e}" +
 "web-pages.stations.unprotected.modelHint\u{1e}" +
 "web-pages.stations.unprotected.modelHintMember\u{1e}" +
 "web-pages.stations.unprotected.modelHintNamed\u{1e}" +
@@ -15078,6 +15081,9 @@ let en_packed : String =
 "Security mode is on for this workspace, so {name} cannot be used until it is protected. Ask {names}, the workspace's owner, to protect it on a trusted device.\u{1e}" +
 "Security mode is on for this workspace. Add {name} to security mode to connect and use it; other protected stations will sync with it automatically.\u{1e}" +
 "Security mode is on for this workspace, so {name} cannot be used until it is protected. Open Settings › Security on a trusted app device to protect it.\u{1e}" +
+"{n} stations are not in Safe Mode\u{1f}1 station is not in Safe Mode\u{1e}" +
+"{n} stations are not in Safe Mode · ask a workspace owner to protect them\u{1f}1 station is not in Safe Mode · ask a workspace owner to protect it\u{1e}" +
+"{n} stations are not in Safe Mode · ask {names} (owner) to protect them\u{1f}1 station is not in Safe Mode · ask {names} (owner) to protect it\u{1e}" +
 "Unprotected by Safe Mode · shared accounts paused\u{1e}" +
 "Unprotected by Safe Mode · ask a workspace owner to protect\u{1e}" +
 "Unprotected by Safe Mode · ask {names} (owner) to protect\u{1e}" +
@@ -20003,6 +20009,9 @@ let ja_packed : String =
 "このワークスペースではセキュリティモードが有効なため、「{name}」は保護されるまで接続できません。ワークスペースのオーナー {names} に依頼して、信頼済みデバイスで保護してもらってください。\u{1e}" +
 "このワークスペースではセキュリティモードが有効です。接続して使用するには「{name}」をセキュリティモードに追加してください。保護済みの他の station とも自動的に同期されます。\u{1e}" +
 "このワークスペースではセキュリティモードが有効なため、「{name}」は保護されるまで接続できません。信頼済みデバイスのアプリから「設定 › セキュリティ」を開いて保護してください。\u{1e}" +
+"{n} 台の station がセーフモード未参加\u{1e}" +
+"{n} 台の station がセーフモード未参加・オーナーに保護を依頼\u{1e}" +
+"{n} 台の station がセーフモード未参加・オーナーの {names} に保護を依頼\u{1e}" +
 "セーフモード未保護・共有アカウント停止中\u{1e}" +
 "セーフモード未保護・オーナーに保護を依頼\u{1e}" +
 "セーフモード未保護・オーナーの {names} に保護を依頼\u{1e}" +
@@ -24928,6 +24937,9 @@ let ko_packed : String =
 "이 워크스페이스는 보안 모드가 켜져 있어 '{name}' station이 보호되기 전까지 연결할 수 없습니다. 워크스페이스 소유자 {names}에게 신뢰할 수 있는 기기에서 보호해 달라고 요청하세요.\u{1e}" +
 "이 워크스페이스는 보안 모드가 켜져 있습니다. '{name}' station을 보안 모드에 추가해야 연결하여 사용할 수 있으며, 보호된 다른 station도 자동으로 동기화됩니다.\u{1e}" +
 "이 워크스페이스는 보안 모드가 켜져 있어 '{name}' station이 보호되기 전까지 연결할 수 없습니다. 신뢰할 수 있는 앱 기기에서 '설정 › 보안'을 열어 보호하세요.\u{1e}" +
+"station {n}대가 보안 모드에 추가되지 않음\u{1e}" +
+"station {n}대가 보안 모드에 추가되지 않음 · 소유자에게 보호 요청\u{1e}" +
+"station {n}대가 보안 모드에 추가되지 않음 · 소유자 {names}에게 보호 요청\u{1e}" +
 "안전 모드 미보호 · 공유 계정 일시 중지\u{1e}" +
 "안전 모드 미보호 · 소유자에게 보호 요청\u{1e}" +
 "안전 모드 미보호 · 소유자 {names}에게 보호 요청\u{1e}" +
@@ -29853,6 +29865,9 @@ let zh_packed : String =
 "当前 workspace 已开启安全模式。「{name}」尚未受保护，暂无法连接。请联系 workspace 的 owner {names} 在受信任设备上保护它。\u{1e}" +
 "当前 workspace 已开启安全模式。「{name}」加入安全模式后才能连接和使用，其他受保护的 station 也会自动与它同步。\u{1e}" +
 "当前 workspace 已开启安全模式。「{name}」尚未受保护，暂无法连接。请使用你的受信任客户端设备打开「设置 › 安全」保护它。\u{1e}" +
+"{n} 台 station 未加入安全模式\u{1e}" +
+"{n} 台 station 未加入安全模式，请联系 owner 保护\u{1e}" +
+"{n} 台 station 未加入安全模式，请联系 owner {names} 保护\u{1e}" +
 "未受安全模式保护，无共享账号\u{1e}" +
 "未受安全模式保护，无共享账号，请联系 owner\u{1e}" +
 "未受安全模式保护，无共享账号，请联系 owner {names}\u{1e}" +
@@ -34778,6 +34793,9 @@ let zh_tw_packed : String =
 "目前 workspace 已開啟安全模式。「{name}」尚未受保護，暫時無法連線。請聯絡 workspace 的 owner {names} 在受信任裝置上保護它。\u{1e}" +
 "目前 workspace 已開啟安全模式。「{name}」加入安全模式後才能連線和使用，其他受保護的 station 也會自動與它同步。\u{1e}" +
 "目前 workspace 已開啟安全模式。「{name}」尚未受保護，暫時無法連線。請使用你的受信任用戶端裝置開啟「設定 › 安全」保護它。\u{1e}" +
+"{n} 台 station 未加入安全模式\u{1e}" +
+"{n} 台 station 未加入安全模式，請聯絡 owner 保護\u{1e}" +
+"{n} 台 station 未加入安全模式，請聯絡 owner {names} 保護\u{1e}" +
 "未受安全模式保護，無共享帳號\u{1e}" +
 "未受安全模式保護，無共享帳號，請聯絡 owner\u{1e}" +
 "未受安全模式保護，無共享帳號，請聯絡 owner {names}\u{1e}" +
