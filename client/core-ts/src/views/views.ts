@@ -610,14 +610,16 @@ function originOf(connect: J, origin: J): { originKind: string; originText: stri
   const feishu = text("surface")?.startsWith("feishu:") === true || format.isFeishuChat(text("channel") ?? "");
   // A WeChat chat's: its conversation by name, no #.
   const weixin = text("surface")?.startsWith("weixin:") === true || format.isWeixinChat(text("channel") ?? "");
+  // A Telegram chat's: its conversation by name, no #.
+  const telegram = text("surface")?.startsWith("telegram:") === true || format.isTelegramChat(text("channel") ?? "");
   // A Comma Task's: Comma and the Group, no place (a Task is not in a channel).
   const comma = text("surface")?.startsWith("comma:") === true;
   // A group connect's: its conversation by name (a group's, a private chat's other member's), no #.
   const group = text("surface")?.startsWith("group:") === true;
   const place = comma || (text("channel") === null && channelName === null) ? null : format.placeName(text("surface") ?? "slack", text("channel") ?? "", channelName ?? "");
   const out: { originKind: string; originText: string; originThread?: number } = {
-    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : "slack",
-    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
+    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : telegram ? "telegram" : "slack",
+    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : telegram ? t("core-views.telegram") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
   };
   const originThread = get(o, "thread");
   if (typeof originThread === "number") out.originThread = originThread;
@@ -5370,7 +5372,7 @@ export class Views implements Owner {
     if (c !== undefined && isObject(raw.origin)) {
       const o = raw.origin as J;
       const kind = str(get(c, "kind"));
-      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
+      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "telegram" ? `telegram:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
       const where = this.#whereIn(station, [{ connect: c }], surface, str(o.channel) ?? "", str(o.channelName) ?? "", str(o.threadTs) ?? "", connects, get(o, "links"));
       if (where.slackUrl !== null) out.slackUrl = where.slackUrl;
       if (where.slackApp !== null) out.slackApp = where.slackApp;
@@ -8484,10 +8486,11 @@ export class Views implements Owner {
     const strOf = (v: J, k: string) => str(get(v, k)) ?? "";
     const feishu = surface.startsWith("feishu:") || format.isFeishuChat(channel);
     const weixin = surface.startsWith("weixin:") || format.isWeixinChat(channel);
+    const telegram = surface.startsWith("telegram:") || format.isTelegramChat(channel);
     const group = surface.startsWith("group:");
     // (a Comma Task is in no channel, and opens in no Slack: originOf's rule)
     const comma = surface.startsWith("comma:");
-    const slack = !isOwnSurface(surface) && !feishu && !weixin && !group && !comma;
+    const slack = !isOwnSurface(surface) && !feishu && !weixin && !telegram && !group && !comma;
     const place = comma ? null : format.placeName(surface, channel, channelName);
     // A Feishu chat opens in Feishu (Lark's own app for its connect's).
     const feishuConnect = (connects ?? arr(get(this.#chatOverview(station), "connects"))).find((c) => `feishu:${strOf(c, "id")}` === surface);

@@ -17,7 +17,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["stationIcon", opt("String"), { doc: "Its station's icon, when its workspace gave it one and has more stations than it: as StationView `icon`." }],
   ["state", opt("Badge"), { doc: "block | run | failed" }],
   ["originText", opt("String"), { doc: "Where it came from (Slack · workspace · #channel), for a Slack chat; a Feishu one's (飞书 · tenant · group); a Comma Task's (Comma · Group)." }],
-  ["originKind", opt("String"), { doc: "slack | feishu | weixin | comma | group: the kind of connect it came from (its mark)." }],
+  ["originKind", opt("String"), { doc: "slack | feishu | weixin | telegram | comma | group: the kind of connect it came from (its mark)." }],
   ["originThread", opt("i64"), { client: opt("I54"), doc: "The external connect's thread id, used for personal hide/unhide before a still.fail chat thread exists." }],
   ["offline", opt("String"), { doc: "Its station is offline, in words (\"Willow 离线\"): the row is shown greyed and marked. Absent while online,\nand from the `chats` list's rows, whose station says it once (StationState `offline`)." }],
   ["updating", opt("bool"), { doc: "Its station gone for its update: marked with the update's mark in place of the unplugged one. Absent otherwise,\nand from the `chats` list's rows (StationState `updating`)." }],

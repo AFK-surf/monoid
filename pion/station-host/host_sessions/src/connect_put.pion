@@ -340,6 +340,7 @@ fn kind_entry(words : host_upkeep::Words, kind : String, given : base_codec::Jso
     "slack" => Ok(slack_entry(given,had))
     "feishu" => Ok(feishu_entry(given,had))
     "weixin" => weixin_entry(given,had)
+    "telegram" => telegram_entry(given,had)
     "comma" => Ok(comma_entry(given,had))
     "group" => group_entry(words,given,had)
     _ => Ok(None)
@@ -784,6 +785,7 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
     if field(connects[i],"id") == id { existing_idx = i; break }
   }
   if existing_idx < 0 {
+    telegram_put_new_refused(whole,id,input)?
     return put_new_connect(cfg,asker,id,input)
   }
   let existing = connects[existing_idx]
@@ -883,6 +885,7 @@ fn check_connect_edit(cfg : Array[(String,base_codec::Json)], id : String, expec
 
 fn patch_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : String, input : base_codec::Json, local : Bool) -> Result[Unit,Refusal] {
   if !local { return put_connect_entry(cfg,asker,id,input) }
+  match telegram_edit_refused(cfg,id,input) { Some(why) => return Err(refusal(400,why)); None => () }
   match host_connects::apply_connect_config_patch(cfg,id,input) {
     Ok(_) => Ok(())
     Err(why) => Err(refusal(409,why))

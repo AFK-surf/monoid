@@ -62,7 +62,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "chat.outsideShare" | "chat.pin" | "chat.regenerateTitle" | "chat.relay" | "chat.rename" |
     "chat.report" | "chat.retry" | "chat.xshare" | "chat.xshareAdd" |
     "comma.createConnect" | "connect.bindSession" | "connect.create" | "connect.delete" | "connect.drain" |
-    "connect.flow.config" | "connect.flow.create" | "connect.flow.make" | "connect.flow.register" | "connect.flow.verify" |
+    "connect.flow.config" | "connect.flow.create" | "connect.flow.make" | "connect.flow.pair" | "connect.flow.register" | "connect.flow.verify" |
     "connect.hubDelete" | "connect.hubMoveIn" | "connect.hubMoveOut" | "connect.hubReconnect" | "connect.hubResume" |
     "connect.hubUpsert" | "connect.hubVerify" | "connect.move" | "connect.putSlackApp" | "connect.reconnect" |
     "connect.takeover" | "copies.handoff" | "copies.restore" | "copies.retire" | "copies.retireAgain" |
@@ -100,7 +100,8 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "slack.addConfigToken" | "slack.dropApp" | "slack.installed" | "slack.makeApp" | "slack.removeConfigToken" |
     "slack.tokens.verify" | "slack.verify" | "software.check" | "software.uninstall" | "software.update" |
     "software.updateAll" | "software.wait" | "station.dismissInterrupted" | "station.join" | "station.restart" |
-    "station.resumeInterrupted" | "station.switchToMonoid" | "tag.delete" | "tag.rename" | "terminal.end" |
+    "station.resumeInterrupted" | "station.switchToMonoid" | "tag.delete" | "tag.rename" | "telegram.cancelPairing" |
+    "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.unbind" | "telegram.verify" | "terminal.end" |
     "tools.setAccess" | "vault.acceptTofu" | "vault.addDevice" | "vault.addMember" | "vault.approve" |
     "vault.ask" | "vault.cancelJoin" | "vault.confirmRecovery" | "vault.create" | "vault.delete" |
     "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" |

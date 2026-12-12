@@ -63,6 +63,8 @@ test("GET /usage parses remoteRuns=0, emits deterministic ETag, pre-checks 304 w
       const slackNames = JSON.parse(fs.readFileSync(path.join(dir, "slack-names.json"), "utf8"));
       const remoteConnects = JSON.parse(fs.readFileSync(path.join(dir, "remote-connects.json"), "utf8"));
       const cfg = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
+      const tgFile = path.join(dir, "telegram-names.json");
+      const tgName = fs.existsSync(tgFile) ? JSON.parse(fs.readFileSync(tgFile, "utf8"))["u:b:1"].person.name : "";
       const baseBody = {
         from: 1000,
         to: 2000,
@@ -70,6 +72,7 @@ test("GET /usage parses remoteRuns=0, emits deterministic ETag, pre-checks 304 w
         people: { U1: slackNames.U1 },
         connectName: remoteConnects.c1?.name ?? "",
         cfgV: cfg.v,
+        tgName,
         nameCount: names.size,
       };
       const body = args.remoteRuns === false ? baseBody : { ...baseBody, remoteRuns: [{ at: 1500, session: "s1" }] };
@@ -134,8 +137,25 @@ test("GET /usage parses remoteRuns=0, emits deterministic ETag, pre-checks 304 w
   assert.notEqual(rSlack.headers.etag, etagBeforeSlack);
   assert.equal(JSON.parse((rSlack.body as Buffer).toString("utf8")).people.U1, "Alice New");
 
+  // 5b. The same for telegram-names.json: made, then edited to the same length (a stale 304 would show old names).
+  const etagBeforeTg = rSlack.headers.etag as string;
+  fs.writeFileSync(path.join(dir, "telegram-names.json"), JSON.stringify({ "u:b:1": { person: { name: "Eve" } } }));
+  const rTgMade = await route.handle(
+    req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], { "if-none-match": etagBeforeTg }),
+    [],
+  );
+  assert.equal(rTgMade.status, 200, "a new telegram-names.json must never return stale 304");
+  assert.notEqual(rTgMade.headers.etag, etagBeforeTg);
+  fs.writeFileSync(path.join(dir, "telegram-names.json"), JSON.stringify({ "u:b:1": { person: { name: "Eva" } } }));
+  const rTgEdit = await route.handle(
+    req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], { "if-none-match": rTgMade.headers.etag }),
+    [],
+  );
+  assert.equal(rTgEdit.status, 200, "a same-length telegram-names.json edit must never return stale 304");
+  assert.notEqual(rTgEdit.headers.etag, rTgMade.headers.etag);
+
   // 6. Modifying remote-connects.json invalidates pre-check and returns 200 + new connectName + new ETag.
-  const etagBeforeRemote = rSlack.headers.etag as string;
+  const etagBeforeRemote = rTgEdit.headers.etag as string;
   fs.writeFileSync(path.join(dir, "remote-connects.json"), JSON.stringify({ c1: { name: "New Conn" } }));
   const rRemote = await route.handle(
     req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], { "if-none-match": etagBeforeRemote }),

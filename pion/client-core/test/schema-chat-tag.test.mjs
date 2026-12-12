@@ -1414,7 +1414,7 @@ test("overview writes tell exactly the projections that changed and retain uncha
       part: { slackUsers: ["U"] }, row: { viewer: { name: "Lin" } }, chat: { context: { afreshAbove: 0.3 } },
       formerly: { copies: { formerly: ["w/old"] } }, profiles: { profiles: [{ id: "p", name: "New" }] },
       profiled: { mesh: { name: "Desk" } }, software: { updates: [{ id: "station", latest: "2" }] },
-      connects: { slackApps: [{ appId: "A" }] }, settings: { archiving: { days: 120 } },
+      connects: { slackApps: [{ appId: "A" }], weixin: true, telegram: true, comma: true, group: true }, settings: { archiving: { days: 120 } },
       origin: { mesh: { name: "Desk", origin: "https://example.com" } },
     };
     const cols = PART_COLUMNS.map(([name]) => name);

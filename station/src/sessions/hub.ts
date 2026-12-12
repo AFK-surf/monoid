@@ -53,7 +53,7 @@ import { type Coded, code, coded, failedCode, type NoticeCode, render } from "..
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, telegramSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
@@ -2103,8 +2103,8 @@ export class Hub {
         }
       } catch (error) {
         log.error("hub", "cannot create session", { session: key, error: (error as Error).message });
-        // Durable-cursor transports like WeChat must not acknowledge or advance their cursor on transient failures.
-        if (connect.kind === "weixin" && !(error instanceof PermanentSessionError)) {
+        // Durable-cursor transports like WeChat and Telegram must not acknowledge or advance their cursor on transient failures.
+        if ((connect.kind === "weixin" || connect.kind === "telegram") && !(error instanceof PermanentSessionError)) {
           throw error;
         }
         await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
@@ -3259,6 +3259,7 @@ export class Hub {
     if (kind === "comma") return commaSurface(connect);
     if (kind === "group") return groupSurface(connect);
     if (kind === "weixin") return weixinSurface(connect);
+    if (kind === "telegram") return telegramSurface(connect);
     if (connect === "channel" && kind === undefined) return STILLFAIL_SURFACE;
     return slackSurface(connect, this.chatOf(connect)?.workspace() ?? null);
   }

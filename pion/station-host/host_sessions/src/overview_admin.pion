@@ -262,6 +262,8 @@ fn build_overview_fields(
     ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("weixin", base_codec::json_bool(true)),
     ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("telegram", base_codec::json_bool(true)),
+    ("telegramPairings", telegram_pairings_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr(api_providers_overview_json())),

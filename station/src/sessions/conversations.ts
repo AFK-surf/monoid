@@ -926,10 +926,13 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
   seen?.push(...messages.flatMap((m) => m.attachments));
   const chat = hub.chatOf(connect);
   const names = new Map<string, string>();
+  const handles = new Map<string, string>();
   for (const m of messages.filter((m) => m.authorKind === "person")) {
     if (names.has(m.author)) continue;
     const name = (await chat?.userName?.(m.author).catch(() => null)) ?? null;
     if (name !== null) names.set(m.author, name);
+    const handle = (await chat?.userHandle?.(m.author).catch(() => null)) ?? null;
+    if (handle !== null) handles.set(m.author, handle);
   }
   const cards = new Map<number, { card: Json; pending: boolean; chose?: { by: string; option: string } }>();
   for (const e of hub.store.messagePageEntries(thread.id, messages.map((m) => m.n))) {
@@ -950,7 +953,7 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
     }
   }
   const deferred = thread.surface === STILLFAIL_SURFACE || !thread.hasDeferred ? new Map() : hub.store.deferredFiles(thread.id, messages.map((m) => m.n));
-  return formatHistory(messages, thread.surface, threadAddress(thread.channel, thread.threadTs), key, names, cards, deferred);
+  return formatHistory(messages, thread.surface, threadAddress(thread.channel, thread.threadTs), key, names, cards, deferred, handles);
 }
 
 /// The Slack connect a session calls as when it names none: its own, or (a still.fail chat) the station's Slack bot in its

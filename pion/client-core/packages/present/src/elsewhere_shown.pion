@@ -366,6 +366,8 @@ fn es_place_kind(surface : String, channel : String) -> String {
     "feishu"
   } else if surface.starts_with("weixin:") || is_weixin_chat(channel) {
     "weixin"
+  } else if surface.starts_with("telegram:") || is_telegram_chat(channel) {
+    "telegram"
   } else if surface.starts_with("comma:") {
     "comma"
   } else if surface.starts_with("group:") {

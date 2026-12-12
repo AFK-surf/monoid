@@ -172,6 +172,12 @@ export const PARAMS: Record<string, string> = {
   "weixin.verify": "id:string code:string",
   "weixin.cancelRegistration": "id:string",
   "weixin.createConnect": "weixin:json bind?:json mode?:string requireMention?:boolean owner?:json",
+  "telegram.verify": "botToken:string",
+  "telegram.createConnect": "telegram:json bind?:json mode?:string requireMention?:boolean owner?:json",
+  "telegram.pair": "id:string",
+  "telegram.cancelPairing": "id:string",
+  "telegram.unbind": "id:string user:string",
+  "telegram.setToken": "id:string botToken:string",
   "comma.createConnect": "line:string bind?:json",
   "group.createConnect": "group:json bind?:json mode?:string requireMention?:boolean owner?:json",
   "slack.verify": "connect?:string install?:string appToken?:string botToken?:string",
@@ -816,6 +822,20 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("DELETE", () => `/weixin/registrations/${p.at("id")}`, null, OVERVIEW);
     case "weixin.createConnect":
       return op("POST", () => "/weixin/connects", p.pick(["weixin", "bind", "mode", "requireMention", "owner"]), { kind: "connect", id: null });
+    // Telegram bots (@BotFather): a token checked, a connect made with its first pairing code, pairing codes made and
+    // withdrawn, a user unbound, and the same bot's token replaced.
+    case "telegram.verify":
+      return op("POST", () => "/telegram/verify", p.pick(["botToken"]), NONE);
+    case "telegram.createConnect":
+      return op("POST", () => "/telegram/connects", p.pick(["telegram", "bind", "mode", "requireMention", "owner"]), { kind: "connect", id: null });
+    case "telegram.pair":
+      return op("POST", () => `/telegram/connects/${p.at("id")}/pairings`, null, OVERVIEW);
+    case "telegram.cancelPairing":
+      return op("DELETE", () => `/telegram/connects/${p.at("id")}/pairings`, null, OVERVIEW);
+    case "telegram.unbind":
+      return op("DELETE", () => `/telegram/connects/${p.at("id")}/users/${p.at("user")}`, null, OVERVIEW);
+    case "telegram.setToken":
+      return op("PUT", () => `/telegram/connects/${p.at("id")}/token`, p.pick(["botToken"]), OVERVIEW);
     case "slack.verify":
       return op("POST", () => "/slack/verify", p.pick(["connect", "install", "appToken", "botToken"]), NONE);
     case "slack.makeApp":

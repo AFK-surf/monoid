@@ -237,6 +237,7 @@ enum Job {
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
   LocalSlackLive(LocalSlackLiveJob)
+  TelegramShow(TelegramShowJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
@@ -375,6 +376,7 @@ struct ConnectPostJob {
   is_comma : Bool
   is_group : Bool
   is_weixin : Bool
+  is_telegram : Bool
   is_plugin : Bool
   session_workspace : String
   channel : String
@@ -580,6 +582,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
           Some(LocalSlackLive(job)) => job.run(w)
+          Some(TelegramShow(job)) => job.run(w)
           Some(ConnectRefused(job)) => job.run(w)
           Some(EmptyWorkspace(j)) => {
             match host_upkeep::empty_workspace(w, j.stop, j.data, j.room, raw_room=j.raw_room) {
@@ -738,6 +741,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
     LocalSlackLive(j) => j.refuse()
+    TelegramShow(_) => ()
     ConnectRefused(_) => ()
     EmptyWorkspace(j) => {
       let _ = j.inflight.fetch_add(-1)

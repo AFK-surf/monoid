@@ -589,8 +589,12 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
       if !m.slack || js_trim(m.text) == "" || opened == Some(false) {
         continue
       }
-      // When it was said in Slack (a Unix epoch ts >= 2001, not a small sequence number like group/Comma), else when the agent was given it.
-      let when = match js_number(m.ts) {
+      // When it was said in Slack (a Unix epoch ts >= 2001, not a small sequence number like group/Comma), else when the agent was given it:
+      // a Telegram message's ts is its id in its chat, no time (station instructions.ts `timeAttr`).
+      let to = m.thread.unwrap_or("")
+      let slash = to.index_of("/")
+      let numbered = if is_telegram_chat(if slash < 0 { to } else { to.slice(0, slash) }) { None } else { js_number(m.ts) }
+      let when = match numbered {
         Some(ts) => if ts >= 1000000000.0 || (ts > 0.0 && at < 1000000000000.0) { (ts * 1000.0).floor() } else { at }
         None => at
       }
@@ -605,7 +609,7 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
         user: if m.user == "" { None } else { Some(m.user) },
         who: m.name,
         at: when,
-        to: m.thread.unwrap_or(""),
+        to,
         text: rendered,
         failed: false,
         refused: false,

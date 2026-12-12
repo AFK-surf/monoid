@@ -152,6 +152,12 @@ fn refresh_connect_bots_from(
 ) -> Unit {
   out.clear()
   for c in configs {
+    // (a Telegram bot is its display name, else its @username, and its id: `botName()`, `botUserId()`)
+    if c.kind == "telegram" && c.id != "" {
+      let name = if c.bot_name != "" { c.bot_name } else if c.telegram_username != "" { "@" + c.telegram_username } else { "" }
+      if name != "" { out.set(c.id, (name, c.telegram_bot_id)) }
+      continue
+    }
     if c.id == "" || c.bot_name == "" { continue }
     let uid = match live_ids.get(c.id) {
       Some(id) if id != "" => id
@@ -239,6 +245,7 @@ fn connect_self(bots : Map[String, (String, String)], connect : String, surface 
     "feishu" => "<at id=" + uid + "></at>"
     "comma" | "group" => "@" + name
     "weixin" => "@" + uid
+    "telegram" => host_connects::telegram_mention(uid, "")
     _ => "<@" + uid + ">"
   }
   name + " (" + mention + ")"
@@ -247,12 +254,16 @@ fn connect_self(bots : Map[String, (String, String)], connect : String, surface 
 // What a person is called where `connect` carries them (`ChatSurface.userName`), None where it is not known here: in
 // the station's own chats what the page calls them (their email; `local`, the station's admin: `InternalChat.names`),
 // elsewhere what the connect told this station of them.
-fn person_name_in(connect : String, author : String, data : String, people : Option[host_connects::PeopleNames]) -> Option[String] {
+fn person_name_in(connect : String, author : String, data : String, people : Option[host_connects::PeopleNames], telegram~ : Bool = false) -> Option[String] {
   // (hub.ts `chatOf`: the station's own chats, a CMFT chat's home thread among them)
   if connect == "chat" || connect == "channel" {
     if author == "" || author == "UEMBER" { None } else if author == "local" { Some(failover_words_for(None, data).tr("station.author.admin", [])) } else { Some(author) }
   } else {
     match people { Some(p) => match p.known(connect, author) { Some(n) => return Some(n); None => () }; None => () }
+    // (a Telegram person as the names book keeps them, `userName`'s other source: read for a Telegram connect alone)
+    if telegram && data != "" {
+      match host_connects::telegram_known_person(data, connect, author) { Some(n) if n != "" => return Some(n); _ => () }
+    }
     match remote_meta_cache_get_user_name(connect, author) { Some(n) if n != "" => Some(n); _ => None }
   }
 }
@@ -348,7 +359,11 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
     } else { "" }
     if title != "" { title } else { agent_prompt_name(db, mark.thread, author, bots) }
   } else if person {
-    match person_name_in(connect, author, data, people) { Some(name) => name + " (" + author + ")"; None => author }
+    match person_name_in(connect, author, data, people, telegram=surface.starts_with("telegram:")) {
+      // (`formatInbound`: a Telegram person's `@username` where they have one, else their id)
+      Some(name) => name + " (" + host_connects::telegram_handle_of(connect, author).unwrap_or(author) + ")"
+      None => author
+    }
   } else {
     author
   }

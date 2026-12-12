@@ -2414,6 +2414,122 @@
       ]
     },
     {
+      "ts_file": "station/test/telegram.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-telegram.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume"
+      ],
+      "node_cases": {
+        "blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume": [
+          "verifies a token, makes a connect once per bot with a code for its maker, and refuses what is not right",
+          "refuses a bot another station of the workspace holds, and the editing of a bot's identity and users",
+          "binds a user by a code, once, only in a private chat and only while it lasts",
+          "sends an options question as buttons, a text question without, a refused keyboard as numbered words",
+          "answers a button once, from the card as it stands, a second press and a stranger's apart",
+          "takes the buttons off a question that ended some other way",
+          "takes no keyboard off a text card (it has none): Telegram refuses that, and the words still say why it ended",
+          "names its sender to the agent as Telegram calls them, with their @username in the parentheses (`from=\\\"<name> (@<username>)\\\"`)",
+          "stops for a conflict, tries nothing by itself, and starts again once reconnected",
+          "asks from the offset it kept after a restart"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "the pure functions Node's test calls on both stations' shared vectors: MarkdownV2 escaping, splitting, a question's card and its callback data, each kind of update parsed, failures classified, thread addresses, and the state file's bytes",
+          "why": "in-process functions of Node's client and surface; the vectors (station/test/fixtures/telegram-vectors.json) are the one source both stations are held to",
+          "node_tests": [
+            "escapes as the vectors say (shared with the Pion station)",
+            "splits long text, closing and opening a code block at each cut, every piece at most 4096 once converted",
+            "makes the card of a question as the vectors say, its callback data within 64 bytes",
+            "parses each kind of update as the vectors say, and the places of its threads",
+            "classifies failures as the vectors say",
+            "names threads: chats, supergroups, forum topics, and not what is no address",
+            "writes the state file as the Pion station does",
+            "answers a card from before a restart: its words are on the card"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: markdown vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: chunk vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: card vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: thread addresses",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline"
+          ]
+        },
+        {
+          "assertion": "the worker's poll loop on Node's fake fetch and test clock: waits and back-offs as Telegram's retry_after says, a long poll ended at stop, a refused token or set webhook halting it, an offset kept only once the update was taken, a duplicate update taken once, a stranger's message taken for nothing",
+          "why": "Node's TestClock and fetch double; the binary's own poll, 409 stop and offset resume are the black-box case's",
+          "node_tests": [
+            "waits as Telegram's retry_after says, and backs off 1 s to 60 s, telling of it from the third failure",
+            "ends a long poll that is out when it stops, asks nothing after, and takes no 409 after",
+            "stops for a refused token, with a word of its own, and for a webhook that is set",
+            "keeps an update's offset only once it is kept, and asks for it again after a failure",
+            "leaves one message once in the hub when an update comes again",
+            "takes a stranger's message for nothing: no event, no answer, and its offset kept all the same"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: an offset is kept only after delivery, and a failed update comes again",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram poll steps: halt, wait as asked, back off quietly then say so",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state keeps what it does not own and prunes what left"
+          ]
+        },
+        {
+          "assertion": "the client's and the surface's sends and downloads against Node's fake Bot API: a file's size and kind, a download by its id and its limit, a blocked bot's words and a supergroup's migration, what Telegram's status says (never a URL or the token), a failed parse then a refused keyboard and the other way round",
+          "why": "a fake fetch and the surface's in-process methods; the Pion calls go through one worker and are held to the same words by the shared send matrix",
+          "node_tests": [
+            "refuses a file over 50 MB before it sends anything, sends images as photos and the rest as documents",
+            "downloads by getFile and the file url, and stops a stream at the limit",
+            "downloads a file by its id, refuses one Telegram does not give",
+            "tells a blocked bot's agent why, waits a short retry_after once, and sends to the supergroup a group became",
+            "reports Telegram's status, never a URL or the token, and asks only api.telegram.org",
+            "sends text as MarkdownV2, once more as plain text where Telegram cannot read it",
+            "says the numbered words as plain words when the keyboard is refused first and then the markup",
+            "says the numbered words as plain words when the markup is refused first and then the keyboard"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram errors never carry the token",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram uploads say sizes as Telegram people read them",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a keyboard Telegram refuses gives the numbered words, as markup or as plain words by what stands",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: requests carry no more than the API asks, and a file path is safe",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix"
+          ]
+        },
+        {
+          "assertion": "the pairing's rules on Node's parts: a code kept ten minutes and five wrong ones silencing a person, the 21st user refused, a text of letters outside ASCII answered as wrong, a connect gone between the check and the write, codes made and users unbound, a full connect given no code again, no token in the overview and a deleted connect's state dropped",
+          "why": "Node's in-process pairings and config; the binary's pairing, used once, is the black-box case's",
+          "node_tests": [
+            "refuses a code after ten minutes, and goes quiet after five wrong ones",
+            "refuses a 21st user, and never gives a user the pairing of another connect",
+            "answers a code with letters outside ASCII as wrong, moves on, and still pairs the next stranger",
+            "answers wrong, not paired, when the connect went between the check and the write",
+            "makes codes and unbinds users for those who may, and keeps a bot's offset when its token changes, refusing another bot's",
+            "gives a bot's connect that is full of people no new code when it is made again, as asking its code does",
+            "keeps no token in the overview and drops a deleted connect's state and codes"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing codes are eight characters of the alphabet",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing: a text is no code unless it has a code's shape, and what a stranger sends cannot get past it",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing: nothing is written once the connect is gone, full, or the person is in it",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram connect: one with as many people as it takes is full, so no code is made for it again either",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram_entry keeps bot, token and users read-only on edit, and takes none new through it",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer"
+          ]
+        },
+        {
+          "assertion": "a person with no username named to the agent by their numeric id",
+          "why": "the agent's prompt is made by Node's formatInbound; the binary's prompt for a person with a username is the black-box case's",
+          "node_tests": [
+            "names a sender with no username by their numeric id (`from=\\\"<name> (<id>)\\\"`)"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/inbound_format_test.pion::inbound: a person on a connect goes by the name its connect learned of them, else by their id"
+          ]
+        }
+      ]
+    },
+    {
       "ts_file": "station/test/weixin.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-weixin.test.ts",
       "status": "partial",

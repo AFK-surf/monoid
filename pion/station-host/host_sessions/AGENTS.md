@@ -73,3 +73,4 @@
   before any member is served (`OnceBook::recover`) and takes no message's key while it cannot; Node's
   `<data>/run/kept-sends.json` is written once as it hands over, before handover.json, never as a message is kept: a file
   written later would be taken up again by the next process after it removed the first.
+- A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).

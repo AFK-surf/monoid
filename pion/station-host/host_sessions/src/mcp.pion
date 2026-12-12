@@ -524,7 +524,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           if fetch_ids.length() > 0 {
             let to_str = field(coerced, "to").trim()
             let fetch_surf = match db.first(
-              "SELECT t.surface FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND (t.surface LIKE 'comma:%' OR t.surface LIKE 'group:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu%') LIMIT 1",
+              "SELECT t.surface FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND (t.surface LIKE 'comma:%' OR t.surface LIKE 'group:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu%') LIMIT 1",
               [base_codec::json_str(session), base_codec::json_str(to_str)],
             ) {
               Ok(Some(r)) => text_column(r, "surface")

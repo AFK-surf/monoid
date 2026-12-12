@@ -20,6 +20,8 @@ let g_hp_feishu_ts : regex::Regex = ts_re("^[A-Za-z0-9_-]+$")
 
 let g_hp_weixin_ts : regex::Regex = ts_re("^[A-Za-z0-9._-]+$")
 
+let g_hp_telegram_topic : regex::Regex = ts_re("^[0-9]{1,12}$")
+
 let g_hp_channel : regex::Regex = ts_re("^[A-Z0-9]+$")
 
 let g_hp_digits : regex::Regex = ts_re("^[0-9]+$")
@@ -45,6 +47,11 @@ pub fn is_feishu_chat(channel : String) -> Bool {
 /// `titles.ts` `isWeixinChat`: a WeChat peer id (`...@im.<domain>` or `wxid_...`).
 pub fn is_weixin_chat(channel : String) -> Bool {
   views::is_weixin_chat(channel)
+}
+
+/// `titles.ts` `isTelegramChat`: a Telegram chat's id (`tg_<chat id>`, negative for a group).
+pub fn is_telegram_chat(channel : String) -> Bool {
+  views::is_telegram_chat(channel)
 }
 
 /// `titles.ts` `isOwnChannel`: one of the station's own chats' channels.
@@ -194,6 +201,13 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
   if is_feishu_chat(channel) {
     return if g_hp_feishu_ts.is_match(ts) { Some((channel, ts)) } else { None }
   }
+  if is_telegram_chat(channel) {
+    if ts == channel {
+      return Some((channel, ts))
+    }
+    let prefix = channel + ".t"
+    return if ts.starts_with(prefix) && g_hp_telegram_topic.is_match(ts.slice(prefix.length(), ts.length())) { Some((channel, ts)) } else { None }
+  }
   if is_weixin_chat(channel) {
     if ts == channel {
       return Some((channel, ts))
@@ -211,7 +225,7 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
   if valid { Some((channel, ts)) } else { None }
 }
 
-/// `titles.ts` `placeName`: where a Slack, Feishu, WeChat, Comma or group thread is, in words; none for a still.fail chat.
+/// `titles.ts` `placeName`: where a Slack, Feishu, WeChat, Telegram, Comma or group thread is, in words; none for a still.fail chat.
 /// `format.ts` `placeName`: where a Slack, Feishu, Comma or group thread is, in the viewer's words; none for a
 /// still.fail chat.
 pub fn place_name(surface : String, channel : String, channel_name : String, lang : String) -> Option[String] {
@@ -314,7 +328,7 @@ pub fn chat_origin_links(surface : String, origin : base_codec::Json, connects :
     if channel.length() == 0 { return [] }
     return [("feishuUrl", base_codec::json_str(feishu_applink(domain) + "/client/chat/open?openChatId=" + encode_uri_component(channel)))]
   }
-  if is_own_surface(surface) || is_weixin_chat(channel) || surface.starts_with("weixin:") || surface.starts_with("group:") { return [] }
+  if is_own_surface(surface) || is_weixin_chat(channel) || surface.starts_with("weixin:") || is_telegram_chat(channel) || surface.starts_with("telegram:") || surface.starts_with("group:") { return [] }
   for c in connects {
     if hw_str(c, "kind") != Some("slack") { continue }
     let connection = hw_at(c, "connection")
@@ -382,6 +396,13 @@ pub fn hist_place(
     return named([
       ("name", base_codec::json_str(n)),
       ("surface", base_codec::json_str("weixin")),
+      ("session", session),
+    ])
+  }
+  if is_telegram_chat(channel) || sf.starts_with("telegram:") {
+    return named([
+      ("name", base_codec::json_str(n)),
+      ("surface", base_codec::json_str("telegram")),
       ("session", session),
     ])
   }

@@ -413,20 +413,22 @@ export function plainText(text: string): string {
 export const splitWhitespace = titles.splitWhitespace;
 
 
-/// Where a Slack, Feishu, WeChat, Comma or group thread is, in words (titles.ts placeName); null for a still.fail chat.
+/// Where a Slack, Feishu, WeChat, Telegram, Comma or group thread is, in words (titles.ts placeName); null for a still.fail chat.
 export function placeName(surface: string, channel: string, channelName: string): string | null {
   return titles.placeName(surface, channel, channelName, {
     directMessage: tr(current(), "core-views.direct_message"),
     feishu: tr(current(), "core-logic.format.thread.feishu"),
     weixin: tr(current(), "core-logic.format.thread.weixin"),
+    telegram: tr(current(), "core-logic.format.thread.telegram"),
   });
 }
 
-/// The platform of a thread that is not a still.fail chat, by its surface (`feishu:…`, `weixin:…`, `comma:…`, `group:…`, else
-/// Slack's) or a Feishu/WeChat chat's id: a Place's `surface`, the mark the app draws it with.
-export function placeKind(surface: string, channel: string): "feishu" | "weixin" | "comma" | "group" | "slack" {
+/// The platform of a thread that is not a still.fail chat, by its surface (`feishu:…`, `weixin:…`, `telegram:…`, `comma:…`, `group:…`,
+/// else Slack's) or a Feishu/WeChat/Telegram chat's id: a Place's `surface`, the mark the app draws it with.
+export function placeKind(surface: string, channel: string): "feishu" | "weixin" | "telegram" | "comma" | "group" | "slack" {
   if (surface.startsWith("feishu:") || isFeishuChat(channel)) return "feishu";
   if (surface.startsWith("weixin:") || isWeixinChat(channel)) return "weixin";
+  if (surface.startsWith("telegram:") || isTelegramChat(channel)) return "telegram";
   if (surface.startsWith("comma:")) return "comma";
   if (surface.startsWith("group:")) return "group";
   return "slack";
@@ -462,13 +464,18 @@ export const isFeishuChat = titles.isFeishuChat;
 /// A WeChat chat's id (`…@im.wechat` or `wxid_…`).
 export const isWeixinChat = titles.isWeixinChat;
 
-/// "C0OPS/1727.0001" → its channel and thread; a Feishu chat's "oc_…/om_…" or a WeChat chat's "…@im.wechat/…" too.
+/// A Telegram chat's id (`tg_<chat id>`, negative for a group).
+export const isTelegramChat = titles.isTelegramChat;
+
+/// "C0OPS/1727.0001" → its channel and thread; a Feishu chat's "oc_…/om_…", a WeChat chat's "…@im.wechat/…" or a Telegram
+/// chat's "tg_<id>/tg_<id>" (a forum topic's "tg_<id>/tg_<id>.t<topic>") too.
 export function splitThread(address: string): [string, string] | null {
   const slash = address.indexOf("/");
   if (slash < 0) return null;
   const channel = address.slice(0, slash);
   const ts = address.slice(slash + 1);
   if (isFeishuChat(channel)) return /^[A-Za-z0-9_-]+$/.test(ts) ? [channel, ts] : null;
+  if (isTelegramChat(channel)) return ts === channel || (ts.startsWith(`${channel}.t`) && /^[0-9]{1,12}$/.test(ts.slice(channel.length + 2))) ? [channel, ts] : null;
   if (isWeixinChat(channel)) {
     if (ts === channel) return [channel, ts];
     if (ts.startsWith(`${channel}.`)) {
@@ -535,6 +542,9 @@ export function place(threads: unknown[], address: string, offsetMin: number, wo
   }
   if (isWeixinChat(channel) || surface?.startsWith("weixin:")) {
     return { name: str(get(thread, "channelName")) || tr(current(), "core-logic.format.thread.weixin"), surface: "weixin", session };
+  }
+  if (isTelegramChat(channel) || surface?.startsWith("telegram:")) {
+    return { name: str(get(thread, "channelName")) || tr(current(), "core-logic.format.thread.telegram"), surface: "telegram", session };
   }
   // A Comma Task is in no channel (`TASK`) and opens in no Slack: Comma by name (placeName's) and mark (originOf's rule),
   // with validated web/app links when Comma gave them.
@@ -668,7 +678,7 @@ export function connection(state: unknown, kind?: string | null): [string, strin
     case "disabled":
       return [said("core-logic.format.connection.disabled"), "offline"];
     default:
-      return [said(kind === "feishu" ? "core-logic.format.connection.no_feishu" : kind === "weixin" ? "core-logic.format.connection.no_weixin" : kind === "comma" ? "core-logic.format.connection.no_comma" : kind === "group" ? "core-logic.format.connection.no_group" : "core-logic.format.connection.no_slack"), "offline"];
+      return [said(kind === "feishu" ? "core-logic.format.connection.no_feishu" : kind === "weixin" ? "core-logic.format.connection.no_weixin" : kind === "telegram" ? "core-logic.format.connection.no_telegram" : kind === "comma" ? "core-logic.format.connection.no_comma" : kind === "group" ? "core-logic.format.connection.no_group" : "core-logic.format.connection.no_slack"), "offline"];
   }
 }
 

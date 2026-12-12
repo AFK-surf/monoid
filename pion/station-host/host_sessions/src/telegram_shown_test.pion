@@ -1,0 +1,62 @@
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "telegram(working): group_notify_live gives a Telegram thread's status to the live callback" {
+  let base = "/tmp/stillfail-test-telegram-live-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base), "mkdir base")
+  let st = match station_store::Store::open(base + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(st.db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s_tg','tgc','thread','claude','cc','/w/t','ws1','tok',1,1)").is_ok(), "seed session")
+  let trow = match st.db.first("INSERT INTO threads(surface,channel,thread_ts,created_at) VALUES('telegram:tgc','tg_-100','tg_-100.t5',1) RETURNING id", []) { Ok(Some(r)) => r; _ => panic("thread") }
+  let tid = match row_id(trow, "id") { Ok(v) => v; Err(_) => panic("tid") }
+  debug_assert(st.db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s_tg','tgc',1)", [sql_db::int64_to_json(tid)]).is_ok(), "join")
+  let seen : Array[String] = []
+  let rl : Option[(String, String, String, String, String, Option[String], Option[String]) -> Unit] = Some(fn(cid : String, ws : String, space : String, tts : String, stxt : String, _mts : Option[String], _page : Option[String]) -> Unit {
+    seen.push(cid + "|" + ws + "|" + space + "|" + tts + "|" + stxt)
+  })
+  group_notify_live(host_connects::GroupBridge::new(), st.db, "ws1", "s_tg", tid, "working", data=base, remote_live=rl)
+  debug_assert(seen.length() == 1, "one dispatch, got " + seen.length().to_string())
+  debug_assert(seen[0] == "tgc|ws1|tg_-100|tg_-100.t5|working", "dispatch: " + seen[0])
+  st.close()
+}
+
+test "telegram(card-ends): a question that stopped waiting is changed once, unless a button pressed it" {
+  let (dir, path, store) = d4_open_temp_store("ce-telegram")
+  let db = store.db
+  let _ = d4_setup_session(store, "a")
+  let tx = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // Threads 10 (a person's message ends the card), 20 (a button's `cb-` message), 30 (a newer card replaces it),
+    // 40 (a login card), 50 (a Slack thread: not Telegram's).
+    let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'telegram:tgc','tg_-100','tg_-100',1),(20,'telegram:tgc','tg_-100','tg_-100.t5',1),(30,'telegram:tgc','tg_7','tg_7',1),(40,'telegram:tgc','tg_8','tg_8',1),(50,'slack:T1','C1','5.1',1)", [])?
+    let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'a','tgc',1),(20,'a','tgc',1),(30,'a','tgc',1),(40,'a','tgc',1),(50,'a','tgc',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(10,1,'message','101','agent','a','merge?','{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,2,'message','102','person','777','wait',2)", [])?
+    let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(10,2,'a',2)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(20,1,'message','201','agent','a','pick','{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(20,2,'message','cb-99','person','777','yes',2)", [])?
+    let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(20,2,'a',2)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(30,1,'message','301','agent','a','first?','{\"type\":\"text\"}',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(30,2,'message','302','agent','a','second?','{\"type\":\"text\"}',2)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(40,1,'message','401','agent','a','login','{\"type\":\"login\",\"login\":\"l1\"}',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(50,1,'message','5.2','agent','a','merge?','{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(50,2,'message','5.3','person','U1','wait',2)", [])?
+    let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(50,2,'a',2)", [])?
+    Ok(())
+  })
+  debug_assert(tx.is_ok(), "seed")
+  match build_telegram_card_ended_job(db, dir, 10L, 1L) {
+    Some(job) => debug_assert(job.ended == "message" && job.by == "777" && job.ts == "101" && job.channel == "tg_-100" && job.connect_id == "tgc" && job.status == "", "ended by a person's message")
+    None => panic("expected the card of thread 10 to be changed")
+  }
+  debug_assert(build_telegram_card_ended_job(db, dir, 20L, 1L).is_none(), "a button pressed changed it as it was pressed")
+  match build_telegram_card_ended_job(db, dir, 30L, 1L) {
+    Some(job) => debug_assert(job.ended == "replaced", "replaced by a newer card")
+    None => panic("expected the replaced card to be changed")
+  }
+  debug_assert(build_telegram_card_ended_job(db, dir, 40L, 1L).is_none(), "a login card is not changed")
+  debug_assert(build_telegram_card_ended_job(db, dir, 50L, 1L).is_none(), "a Slack thread is Slack's")
+  store.close()
+  d4_cleanup_dir(dir, path)
+}

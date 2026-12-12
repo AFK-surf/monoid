@@ -941,6 +941,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                       }
                       Err(outcome.error)
                     }
+                  } else if job.is_telegram {
+                    telegram_post_job_message(w, job, staged_files)
                   } else if job.is_slack {
                     slack_post_with_files(w, job, staged_files)
                   } else {
@@ -1136,16 +1138,16 @@ fn try_post_connect_async(
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
   let is_plugin = match existing { Some(row) => text_column(row, "surface").starts_with("plugin:"); None => false }
-  let (is_slack, is_comma, is_group, is_weixin, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
+  let (is_slack, is_comma, is_group, is_weixin, is_telegram, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
       let surf = text_column(row, "surface")
       let cid = text_column(row, "connect")
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
       let tid_n = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
-      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
+      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), surf.starts_with("telegram:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
     }
-    None => (false, false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
+    None => (false, false, false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
   }
   if card_raw.is_some() && about.is_some() {
     return Some(Some(text_result("omit about when posting a new card", true)))
@@ -1178,6 +1180,7 @@ fn try_post_connect_async(
     is_comma: is_comma,
     is_group: is_group,
     is_weixin: is_weixin,
+    is_telegram: is_telegram,
     is_plugin: is_plugin,
     session_workspace: session_workspace,
     channel: channel,

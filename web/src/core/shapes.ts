@@ -64,7 +64,7 @@ export interface Creator {
 	id: string;
 	name: string;
 	email?: string;
-	/** local | cloud | slack | feishu | weixin */
+	/** local | cloud | slack | feishu | weixin | telegram */
 	via: string;
 	/** A Slack person's picture, as their Slack shows it; absent for others and from a station that does not say. */
 	picture?: string;
@@ -602,6 +602,31 @@ export interface WeixinConnect {
 	hasToken?: boolean;
 }
 
+/** A Telegram account paired with a bot connect. */
+export interface TelegramUser {
+	/** The Telegram user id. */
+	id: string;
+	name: string;
+	/** The member who paired them, as the station names them. */
+	by?: string;
+}
+
+/** A Telegram bot connect (a bot made in @BotFather). */
+export interface TelegramConnect {
+	/** The bot's Telegram id. */
+	botId: string;
+	/** The bot's @username, without the @. */
+	username: string;
+	/** The bot's display name. */
+	botName?: string;
+	/** Whether a bot token is saved (never exposed to clients). */
+	hasToken?: boolean;
+	/** https://t.me/<username>: opens the bot in Telegram. */
+	link: string;
+	/** The Telegram accounts paired with the bot: the only ones it answers. */
+	users: TelegramUser[];
+}
+
 /** A group connect: the IM server of AFK-surf/group it is a member of. */
 export interface GroupConnect {
 	/** The IM server's endpoint id (64 hex). */
@@ -691,6 +716,8 @@ export interface Connect {
 	feishu?: FeishuApp;
 	/** A personal WeChat (ClawBot / iLink) connect; absent for another kind. */
 	weixin?: WeixinConnect;
+	/** A Telegram bot connect; absent for another kind. */
+	telegram?: TelegramConnect;
 	/** A group connect's server and who it is there; absent for another kind. */
 	group?: GroupConnect;
 	connection: ConnectState;
@@ -1207,6 +1234,16 @@ export interface WeixinRegistration {
 	botId?: string;
 	connectId?: string;
 	rebindConnectId?: string;
+}
+
+/** A pairing code made for a member to bind a Telegram account: only its starter sees it. */
+export interface TelegramPairing {
+	connect: string;
+	/** The one-time code to send the bot in a private chat. */
+	code: string;
+	/** https://t.me/<username>?start=<code>: opens the bot with the code. */
+	link: string;
+	expiresAt: number;
 }
 
 export interface DiskRoom {
@@ -1750,6 +1787,8 @@ export interface Overview {
 	group?: boolean;
 	/** The station has the WeChat connect: WeChat is offered as a platform. Absent from one without it. */
 	weixin?: boolean;
+	/** The station has the Telegram connect: Telegram is offered as a platform. Absent from one without it. */
+	telegram?: boolean;
 	/**
 	 * The Feishu bots the viewer is making by scanning. Absent from a station without the Feishu
 	 * connect, which is then not offered.
@@ -1757,6 +1796,8 @@ export interface Overview {
 	feishuRegistrations?: FeishuRegistration[];
 	/** The WeChat bindings the viewer is scanning. Absent from a station without the WeChat connect. */
 	weixinRegistrations?: WeixinRegistration[];
+	/** The pairing codes the viewer made for Telegram bots. Absent from a station without the Telegram connect. */
+	telegramPairings?: TelegramPairing[];
 	disk?: DiskRoom;
 	logins: PendingLogin[];
 	/** This machine's own logins (none from a station older than them). */
