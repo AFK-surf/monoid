@@ -197,6 +197,7 @@ pub fn ClientCore::attach_station_transport(
       ev.viewer_email = self.events.viewer_email
       ev.viewer_selves = self.events.viewer_selves
       ev.shared_lang = self.lang
+      ev.shared_origin = self.cloud_origin
       let sy = SyncScheduler::new(target_ws, station, ev, transport)
       self.wire_station_hooks(station, ev, sy)
       self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
@@ -598,6 +599,7 @@ pub fn ClientCore::refresh_station_after_downgrade(self : ClientCore, station : 
     }
   }
   self.refresh_active_station_topic_keys(station)
+  self.usage_auth_refreshed(station)
 }
 
 /// Refresh all attached admitted stations of workspace `ws` (used e.g. when exiting Safe Mode while

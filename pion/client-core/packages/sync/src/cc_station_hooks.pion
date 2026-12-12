@@ -55,6 +55,7 @@ fn ClientCore::wire_station_hooks(
   events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
   events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
+  events.shared_origin = self.cloud_origin
   let contacts = self.station_contacts
   let clock = self.choose.wall_now
   let contact_due = self.station_contact_due

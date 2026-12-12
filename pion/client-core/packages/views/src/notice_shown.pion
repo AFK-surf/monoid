@@ -597,14 +597,14 @@ pub fn fold_notices(messages : Array[base_codec::Json], after : Array[Int64] = [
 }
 
 /// Each notice's words read as Markdown, as its pill draws them (`drawn`: `notice.md`), kept as an agent's are.
-pub fn notice_md(messages : Array[base_codec::Json], md_store : store::MdStore, thread : Int, now_ms : Int64) -> Array[base_codec::Json] {
+pub fn notice_md(messages : Array[base_codec::Json], md_store : store::MdStore, thread : Int, now_ms : Int64, origin~ : String = "") -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for i in 0..<messages.length() {
     let m = messages[i]
     match base_codec::json_get(m, "notice") {
       Some(base_codec::Json::Obj(fs)) => {
         let notice = base_codec::json_obj(fs)
-        out.push(nv_set(m, "notice", nv_set(notice, "md", md_of(md_store, j_str(notice, "words"), thread, now_ms))))
+        out.push(nv_set(m, "notice", nv_set(notice, "md", md_for_origin(md_of(md_store, j_str(notice, "words"), thread, now_ms), origin))))
       }
       _ => out.push(m)
     }

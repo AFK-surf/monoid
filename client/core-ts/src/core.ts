@@ -25,7 +25,7 @@ import { DriveKept } from "./drive-kept.ts";
 import { CoreError, HostError, asCoreError, failedIn, hostFailedLine } from "./error.ts";
 import { HEDGE, type Host } from "./host.ts";
 import { t } from "./i18n.ts";
-import { markdown } from "./markdown.ts";
+import { markdown, mdForOrigin } from "./markdown.ts";
 import { AHEAD_AFTER_MS, MdAhead } from "./md-ahead.ts";
 import * as prefs from "./prefs.ts";
 import { Beside, parseClientMessage, topicKey, type CallAuth, type ClientId, type ClientMessage, type CoreMessage, type RequestId, type Topic, type WireGen } from "./protocol.ts";
@@ -652,6 +652,7 @@ export class Core {
           ...ownLockEnv(inner),
           changed: () => {
             inner.adb.touched();
+            pairing.personalChanged(inner);
             inner.rigs?.touched();
             for (const [ws] of inner.workspaces.owned()) {
               lockSeen(inner).touch(`lock ${ws}`);
@@ -808,14 +809,15 @@ export class Core {
           const title = /^https?:\/\//.test(link) ? inner.views?.chatTitleOfLink(link) : undefined;
           return title === undefined ? r : { key: r.key, value: copiedRef(title, link).plain, form: "long" as const };
         };
+        const origin = inner.host.cloudOrigin();
         // Markdown read here for the clients that draw its tree (markdown.ts), as everywhere else.
         const withMd = (parts: ToolPart[]) =>
           parts.map((part) => {
-            if (part.kind === "markdown") return { ...part, md: markdown(part.text) };
+            if (part.kind === "markdown") return { ...part, md: mdForOrigin(markdown(part.text), origin) };
             if (part.kind === "fields") {
               return {
                 ...part,
-                rows: part.rows.map(titled).map((r) => (r.form === "long" ? { ...r, md: markdown(r.value) } : r)),
+                rows: part.rows.map(titled).map((r) => (r.form === "long" ? { ...r, md: mdForOrigin(markdown(r.value), origin) } : r)),
               };
             }
             return part;
@@ -827,7 +829,7 @@ export class Core {
       };
       handlers.words = (_i, call) => {
         const c = call as Extract<Call, { kind: "words" }>;
-        return Effect.sync(() => wordsAnswer(c.what, c.text, c.caret, c.here));
+        return Effect.sync(() => wordsAnswer(c.what, c.text, c.caret, c.here, inner.host.cloudOrigin()));
       };
       handlers.chatFindGo = (_i, call) => {
         const c = call as Extract<Call, { kind: "chatFindGo" }>;

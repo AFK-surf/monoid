@@ -134,6 +134,7 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
     span("mesh.speed", { via: "relay-a.example.com", bytes: 10_000, ms: 25, bps: 400_000, station: "example-station" }),
     span("mesh.speed", { via: "lin@example.com", bps: 70_000 }),
     span("client.error", { source: "native_crash", message: "example-message" }),
+    span("client.error", { source: "core_pion_fallback", message: "{\"reason\":\"crash\",\"build\":\"0.1.14400\"}" }),
     span("client.error", { source: "example-secret" }),
   ], fields);
   const delta = extractClientMetrics(data, { country: "CN", asOrganization: "Example Mobile", city: "Example City", region: "Example Region" })!;
@@ -144,8 +145,8 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
   const rows = Object.fromEntries(delta.dims.map(({ kind, dim, samples }) => [`${kind}:${dim}`, samples]));
   assert.deepEqual(rows, {
     "via:direct": 1, "via:relay-a.example.com": 1, "via:unknown": 1,
-    "network:CN · Example Mobile": 3, "platform:windows": 5, "version:unknown": 5,
-    "error_source:native_crash": 1, "error_source:other": 1,
+    "network:CN · Example Mobile": 3, "platform:windows": 6, "version:unknown": 6,
+    "error_source:native_crash": 1, "error_source:core_pion_fallback": 1, "error_source:other": 1,
   });
   assert.match(JSON.stringify(extractClientMetrics(data, undefined)), /"dim":"unknown"/);
   assert.deepEqual(extractClientMetrics(data, undefined)!.dims.filter((row) => row.kind === "network").map((row) => row.dim), ["unknown"]);

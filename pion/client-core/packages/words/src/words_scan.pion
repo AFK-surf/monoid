@@ -504,7 +504,7 @@ pub fn is_words_call(name : String) -> Bool {
 }
 
 /// The answer to a question of `words.ts` (`wordsAnswer`): `caret` in UTF-16 units, already within the text.
-pub fn words_answer(what : String, text : String, caret : Int, here : String, lang : String) -> base_codec::Json {
+pub fn words_answer(what : String, text : String, caret : Int, here : String, lang : String, origin~ : String = "") -> base_codec::Json {
   let u = words_units(text)
   match what {
     "ref.at" => base_codec::json_obj([("at", wd_null_or(wd_at(u, caret, 64)))])
@@ -517,7 +517,7 @@ pub fn words_answer(what : String, text : String, caret : Int, here : String, la
       }),
     ])
     "ref.marks" => base_codec::json_obj([("marks", wd_marks(u))])
-    "ref.words" => base_codec::json_obj([("runs", draft_words(u))])
+    "ref.words" => base_codec::json_obj([("runs", draft_words(u, origin~))])
     "ref.styles" => base_codec::json_obj([("styles", draft_styles(u))])
     "ref.enter" => base_codec::json_obj([("put", wd_null_or(wd_item_after(u, caret)))])
     "ref.pasted" => base_codec::json_obj([("refs", wd_pasted_refs(u, here))])

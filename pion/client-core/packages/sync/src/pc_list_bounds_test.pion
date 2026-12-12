@@ -183,6 +183,67 @@ test "a profile's enabled being put shows in its row at once, as the list made a
   core.stop()
 }
 
+test "pw_profiles_whole and pw_profiles_window compute reauthText and reauthShort before and after expiry" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  core.lang = "zh"
+  core.utc_offset_min = 480
+  let reauth_at : Int64 = 1797583320000L
+  let clock_ms : Array[Int64] = [reauth_at - 3600000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { clock_ms[0] })
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"role\":\"owner\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true,\"joined\":true}]}", confirmed=Some(1000L))
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let overview = base_codec::json_stringify(base_codec::json_obj([
+    ("profiles", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("pi-1")), ("name", base_codec::json_str("lin@example.com")), ("runtime", base_codec::json_str("pi")),
+      ("email", base_codec::json_str("lin@example.com")), ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("plan", base_codec::json_str("google-ai-ultra"))])),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("已登录，lin@example.com")), ("reauthAt", base_codec::json_int64(reauth_at)), ("checkedAt", base_codec::json_int64(reauth_at - 7200000L))])),
+      ("quota", base_codec::json_obj([("state", base_codec::json_str("unsupported")), ("windows", base_codec::json_arr([])), ("detail", base_codec::json_null())])),
+    ])])),
+    ("connects", base_codec::json_arr([])),
+    ("machineLogins", base_codec::json_arr([])),
+  ]))
+  match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(overview)]) {
+    sql::SqlResult::Err(e) => panic("pc list bounds: ultra overview: " + e.message)
+    _ => ()
+  }
+  let _ = core.evaluate_view_topic(0L, pl_whole())
+  rt.advance(10)
+  let _ = rt.run_ready()
+  let reauth_of = fn(v : base_codec::Json) -> String {
+    let items = pl_arr(v, "items")
+    pl_must(items.length() == 1, "one ultra item")
+    match base_codec::json_get(items[0], "profile") {
+      Some(p) => pl_text(p, "reauthText")
+      None => ""
+    }
+  }
+  let short_of = fn(v : base_codec::Json) -> String {
+    match base_codec::json_get(pl_arr(v, "items")[0], "profile") {
+      Some(p) => pl_text(p, "reauthShort")
+      None => ""
+    }
+  }
+  let whole_before = pl_value(core.pw_profiles_whole(0L, OPS_WS), "whole before expiry")
+  let win_before = pl_value(core.pw_profiles_window(0L, pl_window(), OPS_WS), "window before expiry")
+  pl_must(reauth_of(whole_before) == "下次登录 12月18日 16:42", "whole before: " + reauth_of(whole_before))
+  pl_must(reauth_of(win_before) == "下次登录 12月18日 16:42", "window before: " + reauth_of(win_before))
+  pl_must(short_of(whole_before) == "16:42 重登", "whole short before: " + short_of(whole_before))
+  pl_must(short_of(win_before) == "16:42 重登", "window short before: " + short_of(win_before))
+  // Advance past reauth_at: cached PwWhole.shaped entry must refresh via refill_sig.
+  clock_ms[0] = reauth_at + 60000L
+  let whole_after = pl_value(core.pw_profiles_whole(0L, OPS_WS), "whole after expiry")
+  let win_after = pl_value(core.pw_profiles_window(0L, pl_window(), OPS_WS), "window after expiry")
+  pl_must(reauth_of(whole_after) == "需重新登录", "whole after: " + reauth_of(whole_after))
+  pl_must(reauth_of(win_after) == "需重新登录", "window after: " + reauth_of(win_after))
+  pl_must(short_of(whole_after) == "需重新登录", "whole short after: " + short_of(whole_after))
+  pl_must(short_of(win_after) == "需重新登录", "window short after: " + short_of(win_after))
+  core.stop()
+}
+
 test "profile models committed in the overview refresh the account detail before its index rebuilds" {
   let rt = effect::Runtime::new()
   let core = pl_open(rt)

@@ -126,13 +126,51 @@ fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
   if !link.rest_owed {
     return
   }
+  self.history_idle_prepare_rest(st, sweep, link.each_sweep == sweep)
+}
+
+/// Resumable cursor for idle rest preparation so `sy.lane` can be released on `Preempt` between slices.
+struct HistoryIdleCursor {
+  first_threads : Array[Int]
+  older_threads : Array[Int]
+  first_sessions : Array[String]
+  older_sessions : Array[String]
+  mut phase : Int
+  mut at : Int
+  reads : Array[HistoryRead]
+}
+
+/// Prepare `rest` (capturing both `first` and `older` layers) cooperatively at `priority_idle`.
+/// Releases `sy.lane` between slices whenever `preempt.is_preempted()` and resumes from the saved cursor.
+/// When `each_mode` is true (legacy pre-batch station), enqueues each unasked read via `history_one` on completion.
+fn ClientCore::history_idle_prepare_rest(self : ClientCore, st : String, sweep : Int, each_mode : Bool) -> Unit {
+  let link = match self.history.links.get(st) {
+    Some(l) => l
+    None => return
+  }
+  if link.sweep != sweep || !link.rest_owed {
+    return
+  }
   let sy = match self.station_sync(st) {
     Some(s) => s
     None => return
   }
   let f = self.history_fence(st, sweep)
+  let cursor_box : Array[Option[HistoryIdleCursor]] = [None]
+  self.history_idle_cursor_step(st, sweep, f, link, sy, cursor_box, each_mode)
+}
+
+fn ClientCore::history_idle_cursor_step(
+  self : ClientCore,
+  st : String,
+  sweep : Int,
+  f : HistoryFence,
+  link : HistoryLink,
+  sy : SyncScheduler,
+  cursor_box : Array[Option[HistoryIdleCursor]],
+  each_mode : Bool,
+) -> Unit {
   let key = st + ":history/rest/" + sweep.to_string()
-  let lane = sy.lane
   link.queued += 1
   let started : Array[Bool] = [false]
   let begun = fn() -> Unit {
@@ -143,26 +181,288 @@ fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
   }
   let current = fn() -> Bool { self.history_stands(st, f) && link.rest_owed && self.history_in_view(st) }
   let _ = self.rt.fork_quiet_named(key, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    lane.run_k(key, effect::priority_idle(), fn(_p : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.lane.run_k(key, effect::priority_idle(), fn(preempt : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
       begun()
-      if current() {
-        let (_, rest) = self.history_reads(st, true)
-        match rest {
-          Some(r) => if current() {
-            link.rest_owed = false
-            link.rest = r
-            if r.length() > 0 {
-              self.history_enqueue(st, sweep, 0, true)
-            }
+      if !current() {
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
+      if preempt.is_preempted() {
+        self.history_idle_cursor_step(st, sweep, f, link, sy, cursor_box, each_mode)
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
+      let cur = match cursor_box[0] {
+        Some(c) => c
+        None => {
+          // Capture both layers' ids at once so a chat moving between them meanwhile is never missed.
+          let c = HistoryIdleCursor::{
+            first_threads: store::history_thread_ids(self.db, st, PRIORITY_THREADS, false),
+            older_threads: store::history_thread_ids(self.db, st, PRIORITY_THREADS, true),
+            first_sessions: store::history_session_keys(self.db, st, PRIORITY_SESSIONS, false),
+            older_sessions: store::history_session_keys(self.db, st, PRIORITY_SESSIONS, true),
+            phase: 0,
+            at: 0,
+            reads: [],
           }
-          None => ()
+          cursor_box[0] = Some(c)
+          c
         }
       }
-      tk(effect::Exit::Succeeded(()))
+      self.history_idle_slice_k(st, sweep, f, link, sy, cursor_box, cur, each_mode, preempt, tk)
     }, fn(_ex : effect::Exit[Unit]) -> Unit {
       begun()
       fk(effect::Exit::Succeeded(()))
     })
+  })
+}
+
+fn ClientCore::history_idle_slice_k(
+  self : ClientCore,
+  st : String,
+  sweep : Int,
+  f : HistoryFence,
+  link : HistoryLink,
+  sy : SyncScheduler,
+  cursor_box : Array[Option[HistoryIdleCursor]],
+  cur : HistoryIdleCursor,
+  each_mode : Bool,
+  preempt : effect::Preempt,
+  tk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let current = fn() -> Bool { self.history_stands(st, f) && link.rest_owed && self.history_in_view(st) }
+  if !current() {
+    tk(effect::Exit::Succeeded(()))
+    return
+  }
+  if preempt.is_preempted() {
+    self.history_idle_cursor_step(st, sweep, f, link, sy, cursor_box, each_mode)
+    tk(effect::Exit::Succeeded(()))
+    return
+  }
+  // Advance past empty phases until we have a non-empty slice or finish all 4 phases.
+  while cur.phase < 4 {
+    if cur.phase == 0 && cur.at >= cur.first_threads.length() {
+      cur.phase = 1
+      cur.at = 0
+      continue
+    }
+    if cur.phase == 1 && cur.at >= cur.first_sessions.length() {
+      cur.phase = 2
+      cur.at = 0
+      continue
+    }
+    if cur.phase == 2 && cur.at >= cur.older_threads.length() {
+      cur.phase = 3
+      cur.at = 0
+      continue
+    }
+    if cur.phase == 3 && cur.at >= cur.older_sessions.length() {
+      cur.phase = 4
+      cur.at = 0
+      break
+    }
+    break
+  }
+  if cur.phase >= 4 {
+    if current() {
+      link.rest_owed = false
+      if each_mode {
+        for r in cur.reads {
+          if link.asked.get(r.path()).is_some() {
+            continue
+          }
+          link.asked.set(r.path(), true)
+          self.history_one(st, sweep, r, effect::priority_idle())
+        }
+      } else {
+        link.rest = cur.reads
+        if cur.reads.length() > 0 {
+          self.history_enqueue(st, sweep, 0, true)
+        }
+      }
+    }
+    tk(effect::Exit::Succeeded(()))
+    return
+  }
+  // Execute exactly one bounded slice (64 threads or 32 sessions).
+  if cur.phase == 0 || cur.phase == 2 {
+    let ids = if cur.phase == 0 { cur.first_threads } else { cur.older_threads }
+    let end = if cur.at + HISTORY_SLICE_THREADS < ids.length() { cur.at + HISTORY_SLICE_THREADS } else { ids.length() }
+    let slice : Array[Int] = []
+    for i in cur.at..<end {
+      slice.push(ids[i])
+    }
+    let entry_gen = self.db.table_generation("entry")
+    match store::history_entries_batch(self.db, st, slice) {
+      sql::SqlResult::Err(_) => {
+        // Fail closed: leave `link.rest_owed = true` on SQL error.
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
+      sql::SqlResult::Ok(sums) => {
+        let same_gen = self.db.table_generation("entry") == entry_gen
+        for sum in sums {
+          if same_gen {
+            self.entry_span_put(st, sum.id, entry_gen, if sum.cnt > 0 { Some((sum.min_n, sum.max_n, sum.cnt)) } else { None })
+          }
+          match self.history_entries_read_summary(st, sum) {
+            Some(r) => cur.reads.push(r)
+            None => ()
+          }
+        }
+      }
+    }
+    cur.at = end
+  } else {
+    let keys = if cur.phase == 1 { cur.first_sessions } else { cur.older_sessions }
+    let end = if cur.at + HISTORY_SESSION_GROUP < keys.length() { cur.at + HISTORY_SESSION_GROUP } else { keys.length() }
+    let group : Array[String] = []
+    for i in cur.at..<end {
+      group.push(keys[i])
+    }
+    for pair in store::history_sessions_to_read(self.db, st, group) {
+      if pair.1 {
+        cur.reads.push(HistoryRead::Detail(pair.0, history_session_path(pair.0)))
+      }
+    }
+    cur.at = end
+  }
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      self.history_idle_slice_k(st, sweep, f, link, sy, cursor_box, cur, each_mode, preempt, tk)
+    } else {
+      tk(effect::Exit::Succeeded(()))
+    }
+  })
+}
+
+/// Threads batched per cooperative slice during history prepare (`history_entries_batch`).
+let HISTORY_SLICE_THREADS : Int = 64
+
+/// Cooperatively inspect `ids` in `HISTORY_SLICE_THREADS` batches via `history_entries_batch`, yielding via
+/// `effect::pause_k` between slices and aborting immediately if `still_current()` turns false.
+fn ClientCore::history_layer_threads_k(
+  self : ClientCore,
+  st : String,
+  ids : Array[Int],
+  at : Int,
+  reads : Array[HistoryRead],
+  still_current : () -> Bool,
+  done : (Option[Array[HistoryRead]]) -> Unit,
+) -> Unit {
+  if !still_current() {
+    done(None)
+    return
+  }
+  if at >= ids.length() {
+    done(Some(reads))
+    return
+  }
+  let end = if at + HISTORY_SLICE_THREADS < ids.length() { at + HISTORY_SLICE_THREADS } else { ids.length() }
+  let slice : Array[Int] = []
+  for i in at..<end {
+    slice.push(ids[i])
+  }
+  let entry_gen = self.db.table_generation("entry")
+  match store::history_entries_batch(self.db, st, slice) {
+    sql::SqlResult::Err(_) => {
+      done(None)
+      return
+    }
+    sql::SqlResult::Ok(sums) => {
+      let same_gen = self.db.table_generation("entry") == entry_gen
+      for sum in sums {
+        if same_gen {
+          self.entry_span_put(st, sum.id, entry_gen, if sum.cnt > 0 { Some((sum.min_n, sum.max_n, sum.cnt)) } else { None })
+        }
+        match self.history_entries_read_summary(st, sum) {
+          Some(r) => reads.push(r)
+          None => ()
+        }
+      }
+    }
+  }
+  if end >= ids.length() {
+    done(Some(reads))
+    return
+  }
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      self.history_layer_threads_k(st, ids, end, reads, still_current, done)
+    } else {
+      done(None)
+    }
+  })
+}
+
+/// Cooperatively inspect `keys` in `HISTORY_SESSION_GROUP` batches via `history_sessions_to_read`, yielding between
+/// groups and aborting if `still_current()` turns false.
+fn ClientCore::history_layer_sessions_k(
+  self : ClientCore,
+  st : String,
+  keys : Array[String],
+  at : Int,
+  reads : Array[HistoryRead],
+  still_current : () -> Bool,
+  done : (Option[Array[HistoryRead]]) -> Unit,
+) -> Unit {
+  if !still_current() {
+    done(None)
+    return
+  }
+  if at >= keys.length() {
+    done(Some(reads))
+    return
+  }
+  let end = if at + HISTORY_SESSION_GROUP < keys.length() { at + HISTORY_SESSION_GROUP } else { keys.length() }
+  let group : Array[String] = []
+  for i in at..<end {
+    group.push(keys[i])
+  }
+  for pair in store::history_sessions_to_read(self.db, st, group) {
+    if pair.1 {
+      reads.push(HistoryRead::Detail(pair.0, history_session_path(pair.0)))
+    }
+  }
+  if end >= keys.length() {
+    done(Some(reads))
+    return
+  }
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      self.history_layer_sessions_k(st, keys, end, reads, still_current, done)
+    } else {
+      done(None)
+    }
+  })
+}
+
+/// One layer of a sweep (`#historyReads`' `layer`), sliced cooperatively across threads and sessions.
+fn ClientCore::history_layer_k(
+  self : ClientCore,
+  st : String,
+  thread_ids : Array[Int],
+  session_keys : Array[String],
+  still_current : () -> Bool,
+  done : (Option[Array[HistoryRead]]) -> Unit,
+) -> Unit {
+  let reads : Array[HistoryRead] = []
+  self.history_layer_threads_k(st, thread_ids, 0, reads, still_current, fn(res : Option[Array[HistoryRead]]) -> Unit {
+    match res {
+      None => done(None)
+      Some(out) => if thread_ids.length() > 0 && session_keys.length() > 0 {
+        effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+          if ex is effect::Exit::Succeeded(_) {
+            self.history_layer_sessions_k(st, session_keys, 0, out, still_current, done)
+          } else {
+            done(None)
+          }
+        })
+      } else {
+        self.history_layer_sessions_k(st, session_keys, 0, out, still_current, done)
+      }
+    }
   })
 }
 

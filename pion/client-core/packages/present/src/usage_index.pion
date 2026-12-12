@@ -329,7 +329,14 @@ fn uv_cmp_split_item(prev : UsageItem, cur : UsageItem) -> Int {
 
 fn uv_item_share(it : UsageItem, total : UsageSum, by_cost : Bool) -> Double {
   if by_cost {
-    it.sum.cost / total.cost
+    let diff = it.sum.cost - total.cost
+    let adiff = if diff < 0.0 { 0.0 - diff } else { diff }
+    let scale = if total.cost > 1.0 { total.cost } else { 1.0 }
+    if it.sum.calls == total.calls && it.sum.unpriced == total.unpriced && total.calls > 0.0 && adiff <= 1.0e-9 * scale {
+      1.0
+    } else {
+      it.sum.cost / total.cost
+    }
   } else if total.calls > 0.0 {
     it.sum.calls / total.calls
   } else {
@@ -367,12 +374,17 @@ fn uv_build_list(
   total : UsageSum,
   show_all : Bool,
   lang : String,
+  extra_count : Int = 0,
 ) -> base_codec::Json {
   uv_sort_items(listed, uv_cmp_usage_item)
   let by_cost = total.cost > 0.0
-  let total_count = listed.length()
+  let total_count = listed.length() + extra_count
   let truncated = !show_all && total_count > USAGE_LIST_LIMIT
-  let lim = if truncated { USAGE_LIST_LIMIT } else { total_count }
+  let lim = if truncated {
+    if USAGE_LIST_LIMIT < listed.length() { USAGE_LIST_LIMIT } else { listed.length() }
+  } else {
+    listed.length()
+  }
   let shown_items : Array[base_codec::Json] = []
   for i in 0..<lim {
     shown_items.push(uv_format_item(listed[i], total, by_cost, lang))
@@ -380,8 +392,13 @@ fn uv_build_list(
   let parts : Array[base_codec::Json] = []
   if total_count > 1 {
     let first_len = if total_count > USAGE_PARTS + 1 { USAGE_PARTS } else { total_count }
-    for i in 0..<first_len {
-      let it = listed[i]
+    let mut top_cost = 0.0
+    let mut top_calls = 0.0
+    let mut fi = 0
+    while fi < first_len && fi < listed.length() {
+      let it = listed[fi]
+      top_cost += it.sum.cost
+      top_calls += it.sum.calls
       let sh = uv_item_share(it, total, by_cost)
       parts.push(base_codec::json_obj([
         ("key", base_codec::json_str(it.key)),
@@ -391,14 +408,28 @@ fn uv_build_list(
         ("share", pt_num(sh)),
         ("shareText", base_codec::json_str(uv_percent(sh, 1.0))),
       ]))
+      fi += 1
     }
     if total_count > first_len {
       let mut r_cost = 0.0
       let mut r_share = 0.0
-      for i in first_len..<total_count {
-        let it = listed[i]
-        r_cost += it.sum.cost
-        r_share += uv_item_share(it, total, by_cost)
+      if extra_count > 0 {
+        let diff_c = total.cost - top_cost
+        r_cost = if diff_c > 0.0 { diff_c } else { 0.0 }
+        r_share = if by_cost {
+          if total.cost > 0.0 { r_cost / total.cost } else { 0.0 }
+        } else if total.calls > 0.0 {
+          let diff_k = total.calls - top_calls
+          if diff_k > 0.0 { diff_k / total.calls } else { 0.0 }
+        } else {
+          0.0
+        }
+      } else {
+        for i in first_len..<listed.length() {
+          let it = listed[i]
+          r_cost += it.sum.cost
+          r_share += uv_item_share(it, total, by_cost)
+        }
       }
       parts.push(base_codec::json_obj([
         ("key", base_codec::json_str("")),
@@ -529,4 +560,120 @@ pub fn usage_allowances(
     ]))
   }
   allowances
+}
+
+fn uv_change(now_v : Double, before_v : Double, lang : String) -> (base_codec::Json, String) {
+  if !(before_v > 0.0) {
+    return (base_codec::Json::Null, "")
+  }
+  let p = ((now_v - before_v) / before_v) * 100.0
+  let ap = if p < 0.0 { 0.0 - p } else { p }
+  if ap < 0.5 {
+    return (base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.same")), "")
+  }
+  let n_s = if ap >= 10.0 { ch_num_text(js_round(ap)) } else { uv_cut1(ap) }
+  let arrow = if p > 0.0 { "↑" } else { "↓" }
+  let trend = if p > 0.0 { "up" } else { "down" }
+  (base_codec::json_str(arrow + n_s + "%"), trend)
+}
+
+fn uv_person_shown(p : base_codec::Json, me : base_codec::Json, members : views::Members, lang : String) -> base_codec::Json {
+  let fields = match p {
+    base_codec::Json::Obj(fs) => fs
+    _ => return p
+  }
+  let id = cj_text(p, "id").unwrap_or("")
+  let email = cj_text(p, "email")
+  let member = cv_member_of(members, match email { Some(e) => e; None => id })
+  let m_name = cj_text(member, "name")
+  let name = if id == "local" {
+    i18n::tr(lang, "core-views.present.local_page")
+  } else {
+    match m_name {
+      Some(n) => n
+      None => match cj_text(p, "name") { Some(n) => n; None => match email { Some(e) => e; None => id } }
+    }
+  }
+  let me_id = match cj_text(me, "id") {
+    Some(mi) => Some(mi)
+    None => cj_text(me, "sub")
+  }
+  let me_email = cj_text(me, "email")
+  let is_v = fn(target : String) -> Bool {
+    if target == "" {
+      return false
+    }
+    if me_id == Some(target) {
+      return true
+    }
+    match me_email {
+      Some(me_em) => mn_lower(me_em) == mn_lower(target)
+      None => false
+    }
+  }
+  let mine = is_v(id) || (match email { Some(e) => is_v(e); None => false })
+  let picture = match cj_text(p, "picture") {
+    Some(x) => base_codec::json_str(x)
+    None => match cj_text(member, "picture") { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null }
+  }
+  let shown = base_codec::json_obj([
+    ("name", base_codec::json_str(name)),
+    ("display", base_codec::json_str(if mine { i18n::tr(lang, "core-views.present.you") } else { name })),
+    ("picture", picture),
+    ("mine", base_codec::json_bool(mine)),
+  ])
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    if f.0 != "shown" {
+      out.push(f)
+    }
+  }
+  out.push(("shown", shown))
+  base_codec::json_obj(out)
+}
+
+fn uv_most_in(m : Map[String, Double], keys : Array[String]) -> Option[String] {
+  let mut best_k : Option[String] = None
+  let mut best_v = 0.0
+  for k in keys {
+    match m.get(k) {
+      Some(v) => match best_k {
+        None => {
+          best_k = Some(k)
+          best_v = v
+        }
+        Some(bk) => {
+          if v > best_v || (v == best_v && protocol::compare_utf16(k, bk) < 0) {
+            best_k = Some(k)
+            best_v = v
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  best_k
+}
+
+struct UsageWeightMap {
+  vals : Map[String, Double]
+  keys : Array[String]
+}
+
+fn uv_bump(outer : Map[String, UsageWeightMap], key : String, name : String, by : Double) -> Unit {
+  let wm = match outer.get(key) {
+    Some(w) => w
+    None => {
+      let nw = UsageWeightMap::{ vals: Map::new(), keys: [] }
+      outer.set(key, nw)
+      nw
+    }
+  }
+  match wm.vals.get(name) {
+    Some(cur) => wm.vals.set(name, cur + by)
+    None => {
+      wm.keys.push(name)
+      wm.vals.set(name, by)
+    }
+  }
 }

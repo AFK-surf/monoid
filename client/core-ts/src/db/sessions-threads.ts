@@ -8,15 +8,16 @@ import { type SchemaSnapshot, asBuilt, ensureSessionDetail } from "./schema.ts";
 /// threads, one with something unread, or one pinned to the top of the list (its chat's `pinned_at`). Every other is
 /// brought while its station's lane is idle (station/sync.ts `#history`).
 const FIRST = "(COALESCE(unread, 0) > 0 OR id IN (SELECT id FROM thread WHERE station = ? AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?) OR EXISTS (SELECT 1 FROM chat c WHERE c.station = thread.station AND c.thread = thread.id AND c.archived = 0 AND c.pinned_at IS NOT NULL))";
-/// The same threads found from the three small sets FIRST names, each by an index of its own (`?1`: the station, `?2`:
-/// how many), never by every listed thread of the station walked to test each (a reconnect's `threadsBehind` walked
-/// them all, some 32 VM steps a thread): those with something unread (`thread_unread`), its `?2` latest
-/// (`thread_listed`, as FIRST), those pinned (from `chat` by `chat_recent`, named: without it SQLite 3.53 walks
-/// `chat_thread`, every chat of the station), each looked up by the thread's key (named: without it SQLite walks
+/// The three small indexed sets FIRST names (`?1`: the station, `?2`: how many): those with something unread
+/// (`thread_unread`), its `?2` latest (`thread_listed`, as FIRST), and those pinned (from `chat` by `chat_recent`,
+/// named: without it SQLite 3.53 walks `chat_thread`, every chat of the station). Every branch produces a non-NULL
+/// thread id (`thread.id` is NOT NULL, `chat.thread IS NOT NULL`), so `IN` and `NOT IN` have no SQL NULL trap.
+const FIRST_FOUND_IDS = "SELECT id FROM thread INDEXED BY thread_unread WHERE station = ?1 AND listed = 1 AND unread > 0 UNION ALL SELECT id FROM (SELECT id FROM thread WHERE station = ?1 AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?2) UNION ALL SELECT thread FROM chat INDEXED BY chat_recent WHERE archived = 0 AND pinned_at IS NOT NULL AND station = ?1 AND thread IS NOT NULL";
+/// The same threads found from `FIRST_FOUND_IDS`, each looked up by the thread's key (named: without it SQLite walks
 /// `thread_listed`, every listed thread, testing each against them). `IN` makes them one set, so nothing is sorted to
-/// put them together. Read so by `threadsBehind` alone (a reconnect's tally), only once `thread_unread` was seen made
-/// (`firstFound`, schema.ts `THREAD_UNREAD`) and `chat_recent` is (not left to later); FIRST till then, its answer the same.
-const FIRST_FOUND = "SELECT t.id FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (SELECT id FROM thread INDEXED BY thread_unread WHERE station = ?1 AND listed = 1 AND unread > 0 UNION ALL SELECT id FROM (SELECT id FROM thread WHERE station = ?1 AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?2) UNION ALL SELECT thread FROM chat INDEXED BY chat_recent WHERE archived = 0 AND pinned_at IS NOT NULL AND station = ?1 AND thread IS NOT NULL)";
+/// put them together. Used once `thread_unread` was seen made (`firstFound`, schema.ts `THREAD_UNREAD`) and
+/// `chat_recent` is (not left to later); FIRST till then, its answer the same.
+const FIRST_FOUND = `SELECT t.id FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (${FIRST_FOUND_IDS})`;
 
 export type SessionsThreadsHooks = {
   summaryCame(station: string, key: string, summary: J): void;
@@ -413,8 +414,32 @@ export class SessionsThreadsStore {
   }
 
   /// A station's listed threads the sync brings first (FIRST: its `first` latest, and those with something unread;
-  /// `older`: every other), the latest first.
+  /// `older`: every other), the latest first. When `thread_unread` and `chat_recent` are built, uses `FIRST_FOUND_IDS`
+  /// so `older=false` touches only O(first) rows (sorted in memory to avoid a SQL temp B-tree) and `older=true` scans
+  /// `thread_listed` with a bloom-filtered `NOT IN` instead of per-row correlated `EXISTS`.
   threadIds(station: string, first: number, older = false): number[] {
+    if (this.#firstFoundReady && !this.#env.unbuilt?.has("chat_recent")) {
+      if (older) {
+        return this.#env.sql
+          .all(
+            asBuilt(
+              `SELECT t.id FROM thread AS t INDEXED BY thread_listed WHERE t.station = ?1 AND t.listed = 1 AND t.id NOT IN (${FIRST_FOUND_IDS}) ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC`,
+              this.#env.unbuilt,
+            ),
+            [station, first],
+          )
+          .map((r) => r[0] as number);
+      }
+      const rows = this.#env.sql.all(
+        asBuilt(
+          `SELECT t.id, t.sort_at, t.created_at FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (${FIRST_FOUND_IDS})`,
+          this.#env.unbuilt,
+        ),
+        [station, first],
+      );
+      rows.sort((a, b) => (b[1] as number) - (a[1] as number) || (b[2] as number) - (a[2] as number) || (b[0] as number) - (a[0] as number));
+      return rows.map((r) => r[0] as number);
+    }
     return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${older ? "NOT " : ""}${FIRST} ORDER BY sort_at DESC, created_at DESC, id DESC`, [station, station, first]).map((r) => r[0] as number);
   }
 
@@ -433,8 +458,27 @@ export class SessionsThreadsStore {
   }
 
   /// Whether a listed thread is one the sync brings first (`threadIds`).
+  /// Keep the single-row PK lookup with `FIRST` so checking one thread never materializes every unread thread of the station.
   threadFirst(station: string, id: number, first: number): boolean {
     return this.#env.sql.all(`SELECT 1 FROM thread WHERE station = ? AND id = ? AND listed = 1 AND ${FIRST}`, [station, id, station, first]).length > 0;
+  }
+
+  /// Batch summary of `ids`'s `thread.last` and held `entry` span (`count`, `min`, `max`), preserving input order
+  /// (1:1 with Pion `history_reads.pion` `history_entries_batch`).
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] {
+    if (ids.length === 0) return [];
+    return this.#env.sql
+      .all(
+        "SELECT k.value, COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value LEFT JOIN entry AS e ON e.station = ?2 AND e.thread = k.value GROUP BY k.rowid ORDER BY k.rowid",
+        [JSON.stringify(ids), station],
+      )
+      .map((r) => ({
+        id: r[0] as number,
+        last: r[1] as number,
+        count: r[2] as number,
+        min: r[3] as number,
+        max: r[4] as number,
+      }));
   }
 
   /// How far a thread goes as its summary says (0 when none is held).

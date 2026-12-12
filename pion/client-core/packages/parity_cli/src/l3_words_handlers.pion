@@ -12,13 +12,13 @@ fn handle_l3_words_op(op : String, args : base_codec::Json) -> Option[String] {
       base_codec::Json::Num(n, _) => n.to_int()
       _ => 0
     }
-    return Some(ok_resp(words::words_answer(get_str(args, "what"), get_str(args, "text"), caret, get_str(args, "here"), get_str(args, "lang"))))
+    return Some(ok_resp(words::words_answer(get_str(args, "what"), get_str(args, "text"), caret, get_str(args, "here"), get_str(args, "lang"), origin=get_str(args, "origin"))))
   }
   if op == "words.chatTitle" {
     return Some(ok_resp(base_codec::json_str(views::chat_title_of(get_json(args, "view"), get_str(args, "lang")))))
   }
   if op == "words.chatLinkId" {
-    let res = match words::chat_link_id(get_str(args, "href")) {
+    let res = match words::chat_link_id(get_str(args, "href"), origin=get_str(args, "origin")) {
       Some(c) => base_codec::json_obj([
         ("station", base_codec::json_str(c.station)),
         ("workspace", base_codec::json_str(c.workspace)),
@@ -31,7 +31,7 @@ fn handle_l3_words_op(op : String, args : base_codec::Json) -> Option[String] {
     return Some(ok_resp(res))
   }
   if op == "words.parseMentions" {
-    let shown = words::parse_mentions(get_str(args, "text"))
+    let shown = words::parse_mentions(get_str(args, "text"), origin=get_str(args, "origin"))
     let ms : Array[base_codec::Json] = []
     for sp in shown.mentions {
       ms.push(base_codec::json_obj([
@@ -47,7 +47,7 @@ fn handle_l3_words_op(op : String, args : base_codec::Json) -> Option[String] {
   }
   if op == "words.mentionLinksIn" {
     let out : Array[base_codec::Json] = []
-    for pair in words::mention_links_in(get_str(args, "text")) {
+    for pair in words::mention_links_in(get_str(args, "text"), origin=get_str(args, "origin")) {
       let c = pair.1
       out.push(base_codec::json_obj([
         ("link", base_codec::json_str(pair.0)),

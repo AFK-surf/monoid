@@ -45,7 +45,23 @@ test("a client receives compressed usage from the station at once, its rows and 
           catch: (cause) => CoreError.host(String(cause)),
         });
         assert.equal(answer.headers["content-encoding"], "zstd");
-        assert.ok(!Buffer.isBuffer(answer.body));
+        if (Buffer.isBuffer(answer.body)) {
+          assert.equal(typeof answer.headers["etag"], "string");
+          let sent = false;
+          const buf = answer.body;
+          return {
+            status: answer.status,
+            headers: Object.entries(answer.headers),
+            via: null,
+            body: {
+              take: Effect.sync(() => {
+                if (sent) return null;
+                sent = true;
+                return buf;
+              }),
+            },
+          };
+        }
         const body = (answer.body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
         yield* Effect.addFinalizer(() => Effect.promise(async () => { await body.return?.(); }));
         return { status: answer.status, headers: Object.entries(answer.headers), via: null,
@@ -62,9 +78,14 @@ test("a client receives compressed usage from the station at once, its rows and 
   const sawComplete = new Promise<any>((resolve) => { complete = resolve; });
   const data = core.inner.data;
   const set = data.set.bind(data);
+  const putUsageWithTag = data.putUsageWithTag.bind(data);
   data.set = (topic, value, confirmed) => {
     set(topic, value, confirmed);
     if (topic.topic === "stationUsage" && value != null) complete(value);
+  };
+  data.putUsageWithTag = (station, doc, confirmed, tag) => {
+    putUsageWithTag(station, doc, confirmed, tag);
+    if (doc != null) complete(doc);
   };
   try {
     const now = host.nowMs();
@@ -81,8 +102,24 @@ test("a client receives compressed usage from the station at once, its rows and 
     assert.notEqual(ready.detailsPreparing, true);
     assert.equal(ready.rows.reduce((n: number, row: { calls: number }) => n + row.calls, 0), 1);
     assert.deepEqual(ready.history.days.map((day: { calls: number; tokens: number }) => [day.calls, day.tokens]), [[1, 5]]);
+    // Also exercise legacy SSE streaming compression path (`accept: text/event-stream`).
+    const sseHeaders = { accept: "text/event-stream", "accept-encoding": "zstd" };
+    const sseReq = {
+      method: "GET",
+      path: "/usage",
+      query: [["from", String(now - 86_400_000)], ["tz", "0"]],
+      headers: sseHeaders,
+      body: Buffer.alloc(0),
+      viewer: { workspace: "ws", home: false },
+      lang: "en",
+    } as unknown as Request;
+    const sseAnswer = await compressed(await route.handle(sseReq, []), sseHeaders, "/usage");
+    assert.equal(sseAnswer.headers["content-encoding"], "zstd");
+    assert.ok(!Buffer.isBuffer(sseAnswer.body), "SSE /usage path must remain a streaming AsyncIterable");
+    for await (const _chunk of sseAnswer.body as AsyncIterable<Buffer>) { /* drain */ }
   } finally {
     data.set = set;
+    data.putUsageWithTag = putUsageWithTag;
     await core.close();
     readers.close();
     store.close();

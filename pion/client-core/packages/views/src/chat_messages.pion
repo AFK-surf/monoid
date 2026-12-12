@@ -162,7 +162,7 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
     ),
   ]
   if words != "" {
-    ob_fields.push(("words", drawn_words(words_units(words), false)))
+    ob_fields.push(("words", drawn_words(words_units(words), false, origin~)))
   }
   // (a failure kept as its station's code, `errorCode`, is said in the language now in place of the words it was kept with,
   // and the code is not part of what is shown: `notice-code.ts` `errorSaid`)

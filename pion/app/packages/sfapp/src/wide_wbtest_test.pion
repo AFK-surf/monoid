@@ -1694,30 +1694,34 @@ test "wide: files going up are rows of the folder (Drive.tsx UploadRow): how far
 }
 
 ///|
-test "wide: a place of the rail pressed with ⌘ held and dragged up a place is kept there (prefs.set rails), ⌘ let go of on the way or not; pressed without it, not moved (Rail.tsx drag)" {
-  let calls : Array[Made] = []
-  let t = wide_tester(calls)
-  let (rx, ry, rw, rh) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
-  let (x, y) = (rx + rw / 2.0, ry + rh / 2.0)
-  t.drag(x, y, x, y - sfdesk::rail_pitch)
-  t.frame()
-  if collections::arr_iter(named(calls, "prefs.set")).any(fn(m) { settings::field(Some(m.params), "rails") is Some(_) }) { panic("assertion failed at wide_wbtest.mbt:1709: moved without ⌘") }
-  t.hold_mods(ui::mod_cmd)
-  t.press_at(x, y)
-  t.hold_mods(0)
-  for k in 1..=10 {
-    t.move_to(x, y - sfdesk::rail_pitch * k.to_double() / 10.0)
+test "wide: dragging a rail place with or without Command swaps its slot, saves only this workspace and never opens it" {
+  for cmd in [false, true] {
+    let calls : Array[Made] = []
+    let t = rr_tester(calls, 1280.0, 800.0, 0, false)
+    let before = (sfbase::app.nav.depth(), sfbase::app.nav.top())
+    let (x, y) = rr_mid(t, "文件")
+    let target = rr_mid(t, "对话")
+    if cmd { t.hold_mods(ui::mod_cmd) }
+    t.press_at(x, y)
+    t.hold_mods(0)
+    for k in 1..=10 {
+      t.move_to(x, y - sfdesk::rail_pitch * k.to_double() / 10.0)
+    }
+    t.release(x, target.1)
+    t.run_for(ui::move_most_ms)
+    if rr_mid(t, "文件") != target || rr_mid(t, "对话") != (x, y) { panic("rail places did not swap slots") }
+    let kept = collections::arr_filter(named(calls, "prefs.set"), fn(m) { settings::field(Some(m.params), "rails") is Some(_) })
+    if kept.length() != 1 { panic("expected one rail change") }
+    let rails = settings::field(Some(kept[0].params), "rails")
+    let expected = ["attention", "files", "chats", "remote", "stations", "profiles", "connects", "usage"]
+    let items = codec::Json::Array(collections::arr_map(expected, fn(s) { codec::Json::String(s) }))
+    if rails != Some(codec::Json::Object(collections::ordered_map_from_array([("ws1", items)]))) {
+      panic("incorrect workspace or rail order")
+    }
+    if (sfbase::app.nav.depth(), sfbase::app.nav.top()) != before || sfdesk::wide.rail_menu.get() is Some(_) { panic("drag activated a place") }
+    t.tap(target.0, target.1)
+    if sfbase::app.nav.top() != .Files { panic("click did not open the moved place") }
   }
-  t.release(x, y - sfdesk::rail_pitch)
-  t.frame()
-  let kept = named(calls, "prefs.set")
-  if !(kept.length() > 0) { panic("assertion failed at wide_wbtest.mbt:1722: kept") }
-  match settings::field(settings::field(Some(kept[kept.length() - 1].params), "rails"), "ws1") {
-    Some(codec::Json::Array(a)) => { if !(a[1] == codec::Json::String("files")) { panic("assert_eq failed at wide_wbtest.mbt:1724") } }
-    _ => { panic("abort: fail at wide_wbtest.mbt:1725: no rails kept") }
-  }
-  // not opened by the drag
-  if (sfbase::app.nav.top() == .Files) { panic("assertion failed at wide_wbtest.mbt:1728: expected false") }
 }
 
 ///|

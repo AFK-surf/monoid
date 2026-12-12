@@ -52,6 +52,7 @@ pub fn CopiesHandle::put_settings(self : CopiesHandle, w : World, data : String,
   match body { Obj(_) => (); _ => return Err((400,"invalid JSON",0)) }
   let generated : Array[(String,base_codec::Json)] = []
   let stranded : Array[Int] = []
+  let pending_deletes : Array[Int] = []
   match update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     // Compute backup update under the config lock against the latest config.json to avoid concurrent overwrite.
     let updated = match station_replica::apply_backup_update(base_codec::json_obj(fields),body,random_hex_of) { Ok(u) => u; Err(e) => return Err(e) }
@@ -59,11 +60,14 @@ pub fn CopiesHandle::put_settings(self : CopiesHandle, w : World, data : String,
     // from there alone, copies.ts `cloudStranded`)
     let gone = station_replica::targets_moved(station_replica::read_backup_config(base_codec::json_obj(fields)),updated.backup)
     if gone.length() > 0 {
-      let n = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+      let (n, pending_del) = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
         Ok(db) => {
           let c = station_store::cloud_stranded(db,gone)
+          let d = station_store::cloud_delete_pending(db,gone)
           db.close()
-          match c { Ok(n) => n; Err(e) => return Err(e.message) }
+          let cn = match c { Ok(v) => v; Err(e) => return Err(e.message) }
+          let dn = match d { Ok(v) => v; Err(e) => return Err(e.message) }
+          (cn, dn)
         }
         Err(e) => return Err(e.message)
       }
@@ -71,13 +75,17 @@ pub fn CopiesHandle::put_settings(self : CopiesHandle, w : World, data : String,
         stranded.push(n)
         return Err(n.to_string() + " archived conversation(s) are kept only in the cloud archive of a target this would remove or change: show them again first, or keep that target as it is")
       }
+      if pending_del > 0 {
+        pending_deletes.push(pending_del)
+        return Err(pending_del.to_string() + " deleted conversation(s) still have pending cloud archive deletions on a target this would remove or change: wait for remote cleanup to finish first")
+      }
     }
     base_codec::json_obj_set(fields,"backup",backup_raw(updated.backup))
     for id in updated.generated_keys.keys() { generated.push((id,base_codec::json_str(updated.generated_keys[id]))) }
     Ok(true)
   }) {
     Ok(_) => ()
-    Err(e) => return Err(if stranded.length() > 0 { (409,e,stranded[0]) } else { (400,e,0) })
+    Err(e) => return Err(if stranded.length() > 0 { (409,e,stranded[0]) } else if pending_deletes.length() > 0 { (409,e,0) } else { (400,e,0) })
   }
   self.config_changed()
   let view = self.s3_settings(w,data,ws)

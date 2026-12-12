@@ -372,5 +372,5 @@ fn ClientCore::call_words(self : ClientCore, id : Int64, name : String, params :
     }
     _ => len
   }
-  Some(protocol::CoreEvent::Ok(id, words::words_answer(name, text, caret, param_str(p, "here"), self.lang), None))
+  Some(protocol::CoreEvent::Ok(id, words::words_answer(name, text, caret, param_str(p, "here"), self.lang, origin=self.cloud_origin), None))
 }

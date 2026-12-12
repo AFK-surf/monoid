@@ -403,15 +403,20 @@ fn ClientCore::call_station_read(
     let ev = match station_http_outcome(ex) {
       effect::Exit::Interrupted => protocol::CoreEvent::Err(id, host_failure(lang, "interrupted"))
       effect::Exit::Failed(e) => {
-        let text = effect_error_text(e)
-        if text == "offline" {
-          protocol::CoreEvent::Err(id, offline)
-        } else if text == IDLE_TIMEOUT {
-          protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "timeout", message: i18n::tr(lang, "core-logic.mesh.timed_out") })
-        } else if text == "bad_station_response" {
-          protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
-        } else {
-          protocol::CoreEvent::Err(id, host_failure(lang, text))
+        match handshake_refusal_core_error(e, lang, self.cloud_origin) {
+          Some(ce) => protocol::CoreEvent::Err(id, ce)
+          None => {
+            let text = effect_error_text(e)
+            if text == "offline" {
+              protocol::CoreEvent::Err(id, offline)
+            } else if text == IDLE_TIMEOUT {
+              protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "timeout", message: i18n::tr(lang, "core-logic.mesh.timed_out") })
+            } else if text == "bad_station_response" {
+              protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
+            } else {
+              protocol::CoreEvent::Err(id, host_failure(lang, text))
+            }
+          }
         }
       }
       effect::Exit::Succeeded(reply) =>

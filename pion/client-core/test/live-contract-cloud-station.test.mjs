@@ -939,6 +939,18 @@ async function settle(core, server) {
   }
 }
 
+/// A freshly booted core starts its own /v1/me reconcile asynchronously; if that
+/// races with an explicit cloud.sync and marks it stale, settle and retry once
+/// the startup reconcile has landed.
+async function syncFresh(core, server, params) {
+  for (let i = 0; i < 4; i++) {
+    const res = await core.call(settleIds++, "cloud.sync", params);
+    if (!res.ok?.stale) return res;
+    await settle(core, server);
+  }
+  return core.call(settleIds++, "cloud.sync", params);
+}
+
 /// Once the file at `file` says what `pred` takes, read again after each round trip to the core (the core writes it on
 /// its own thread, so each answer of a call is a turn of it past). Never a watch: macOS's file events start only some
 /// time after `fs.watch` returns, so a write just then is never told (it hung here 2 runs in 48 under load).
@@ -2147,7 +2159,7 @@ test("a new directory owner signs the same account in again after a refused seco
   assert.ok((await restarted.waitFor(m => m.auth || m.fatal)).auth);
   // (its own start reads /v1/me too: one answered after this call's makes this one's stale, so wait it out first)
   await settle(restarted, cloud);
-  const result = await restarted.call(3, "cloud.sync");
+  const result = await syncFresh(restarted, cloud);
   assert.equal(result.ok?.email, account.email, JSON.stringify(result));
   assert.equal(saved().session, later.session);
 });
@@ -2255,7 +2267,7 @@ for (const refused of [false, true]) {
     external.exec("BEGIN EXCLUSIVE");
     const temporary = await boot(cloud.origin);
     await settle(temporary, cloud);
-    const synced = await temporary.call(1, "cloud.sync");
+    const synced = await syncFresh(temporary, cloud);
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
     assert.equal(choice().pendingMe["u-live"].workspaces[0].id, WS);
     if (refused) {

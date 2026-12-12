@@ -192,7 +192,7 @@ pub fn refs_apply_serialized(key : String, input : ui::Field, serialized : Strin
       }
     }
   }
-  let shown = words::parse_mentions(serialized)
+  let shown = words::parse_mentions(serialized, origin=cloud_origin())
   let atomic_spans = collections::arr_map(shown.mentions, fn(m) {
     refs_alloc_span(f, m.start, m.end, m.link)
   })
@@ -213,7 +213,7 @@ pub fn refs_put(key : String, input : ui::Field, words : String, caret? : Int, c
 ///|
 /// UTF-16 length of serialized `words` once parsed into editor display form (e.g. for `/btw` caret placement).
 pub fn refs_editor_len(serialized : String) -> Int {
-  utf16::len(words::parse_mentions(serialized).text)
+  utf16::len(words::parse_mentions(serialized, origin=cloud_origin()).text)
 }
 
 ///|
@@ -222,7 +222,7 @@ pub fn refs_editor_len(serialized : String) -> Int {
 pub fn refs_recall_put(key : String, input : ui::Field, serialized : String, orig_serialized : String, first_line_end : Bool) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
-  let shown = words::parse_mentions(serialized)
+  let shown = words::parse_mentions(serialized, origin=cloud_origin())
   let atomic_spans = collections::arr_map(shown.mentions, fn(m) {
     refs_alloc_span(f, m.start, m.end, m.link)
   })
@@ -234,7 +234,7 @@ pub fn refs_recall_put(key : String, input : ui::Field, serialized : String, ori
   f.at.set(Option::None)
   f.closed.set(-1)
   if serialized != orig_serialized {
-    let orig_shown = words::parse_mentions(orig_serialized)
+    let orig_shown = words::parse_mentions(orig_serialized, origin=cloud_origin())
     let orig_spans = collections::arr_map(orig_shown.mentions, fn(m) {
       refs_alloc_span(f, m.start, m.end, m.link)
     })
@@ -447,7 +447,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   // 2) Bare chat URLs -> look up title via indexed `chatRow` topic and replace with atomic span preserving full href.
   if put - start > 1 && !locked {
     let pasted = utf16::clamped_view(now, start=start, end=put)
-    let parsed = words::parse_mentions(pasted)
+    let parsed = words::parse_mentions(pasted, origin=cloud_origin())
     if !parsed.mentions.is_empty() {
       let atomic_spans = collections::arr_map(parsed.mentions, fn(m) {
         refs_alloc_span(f, m.start, m.end, m.link)
@@ -473,7 +473,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
 /// Looks up bare pasted chat URLs via `chatRow` (O(1) indexed lookup) and replaces each found URL with `@title` +
 /// atomic span preserving the full original href (including `?history=` / `?message=` suffixes).
 fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::Field, pasted_now : String, at : Int, chunk : String) -> Unit {
-  let bare = words::bare_chat_links_in(chunk)
+  let bare = words::bare_chat_links_in(chunk, origin=cloud_origin())
   if bare.is_empty() {
     return
   }

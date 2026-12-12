@@ -517,7 +517,13 @@ fn weixin_download_inbound_files(
       }
     }
   }
-  let uploads_dir = sess_ws_dir + "/uploads"
+  let uploads_dir = match uploads_of_session(data, session, sess_ws_dir) {
+    Some(u) => u
+    None => {
+      wdb.close()
+      return Err("could not create uploads directory")
+    }
+  }
   if !station_sys::mkdir_p(uploads_dir) {
     wdb.close()
     return Err("could not create uploads directory")
@@ -526,12 +532,11 @@ fn weixin_download_inbound_files(
   let now = clock_now_ms(w)
   for spec in specs {
     let (fid, fname, url, upload_name) = spec
-    let rel_upload = "uploads/" + upload_name
-    let (saved, fsize) = match station_sys::file_open_ro_under_nofollow(sess_ws_dir, rel_upload) {
+    let (saved, fsize) = match station_sys::file_open_ro_under_nofollow(uploads_dir, upload_name) {
       Ok(rf) => {
         let sz = rf.size
         let _ = rf.close()
-        (sess_ws_dir + "/" + rel_upload, sz)
+        (uploads_dir + "/" + upload_name, sz)
       }
       Err(_) => {
         let plain = match host_connects::weixin_download_media(cfg, url) {

@@ -656,7 +656,7 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
     Ok(station_replica::S3HttpResponse::{ status: 200, body: Bytes::new(0), headers: Map::new() })
   })
   let s3_level = S3Level::{ client: client, key: key_bytes, base: station_replica::s3_known_base(target.prefix, key_bytes, ws, origin), stop: host_runtime::CancelToken::new() }
-  let known = S3Holding::{ files: Map::new(), batches: Map::new(), head: None }
+  let known = S3Holding::{ files: Map::new(), batches: Map::new(), heads: Map::new(), capped: false, head: None }
   let mut pub_to = 0L
   let srcs : Map[String, String] = Map::new()
   srcs.set(h_c1, chunk_path)

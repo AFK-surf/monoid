@@ -22,6 +22,8 @@
 // Calls (lockPrompt.<name> {device}), on a new device showing this one's code (views/pair.ts):
 //   deny                    turned away
 //   hide                    its prompt closed: no longer shown, the code still good
+//   approvePending {id}     an approval proved here that did not finish, asked again on the person's press
+//   dismissPending {id}     that one no longer offered
 //
 // A station that refuses this device for the lock (`lock_unconfirmed`) is not asked again until the lock moves on
 // (someone confirmed something): what waits for it then is tried at once.
@@ -33,12 +35,14 @@ import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
+import { codeWords, validCode } from "../notice-code.ts";
 import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, parseLockResetReceipt, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
 import * as brand from "../brand.ts";
 import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
 import type { Topic } from "../protocol.ts";
 import { StationAddr } from "../station/addr.ts";
+import { LockStation } from "../station/mesh-wire.ts";
 import { LIMITED_MS } from "../sync/limited.ts";
 import { Priority } from "../sync/scheduler.ts";
 import type { SpanContext } from "../trace.ts";
@@ -217,6 +221,8 @@ type Part = {
   shownUntil: number;
   /// Stations that refused this device for the lock, and the lock's head then.
   refused: Map<string, string | null>;
+  /// Concrete coded refusal (`station.refused.lock.broken` / `needsPersonLock` / `atOdds`) last heard from a refused station.
+  refusedCoded: Map<string, { coded: NonNullable<CoreError["coded"]>; cause?: string }>;
   /// Where the chain moved: the stations whose refusal said this device is left out of the state in force there
   /// (station/src/mesh/serve.ts `leftOf`), each with the devices it said to ask (a hint: whom it dials lets nobody in).
   left: Map<string, string[]>;
@@ -397,7 +403,7 @@ export function live<D extends { exp?: unknown }>(d: D | undefined, at: number):
 }
 
 const part = (inner: Inner, ws: string): Part =>
-  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), waitingAt: new Set(), leftFirst: new Set(), leftSeq: new Map(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), unreachable: new Set(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), deviceKeysSaid: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
+  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), refusedCoded: new Map(), left: new Map(), leftApps: new Map(), waitingAt: new Set(), leftFirst: new Set(), leftSeq: new Map(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), unreachable: new Set(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), deviceKeysSaid: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
 
 /// Whether `station` in `ws` advertised `"device-keys"` in `GET /lock` `serves`.
 export const servesDeviceKeys = (inner: Inner, ws: string, station: string): boolean => part(inner, ws).deviceKeys.has(station);
@@ -2091,13 +2097,14 @@ export function refusedAgain(inner: Inner, ws: string): void {
   if (!p) return;
   for (const station of [...p.refused.keys()]) {
     p.refused.delete(station);
+    p.refusedCoded.delete(station);
     inner.stations?.cameOnline(`${ws}/${station}`);
   }
 }
 
 /// A station refused this device for the lock: noted, not asked again until the lock moves on. What the refusal says
 /// then: which workspace, and where to approve it.
-function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }): CoreError | null {
+function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown; coded?: CoreError["coded"]; cause?: string }): CoreError | null {
   if (inner.provider.kind !== "stillfail") return null;
   const p = part(inner, ws);
   // (a `lock_station` refusal, which says `why`: waiting for the workspace's settings is noted; it tells nothing of the
@@ -2129,19 +2136,11 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
   }
   if (said !== null && !sameLock(h, said)) {
     p.refused.set(station, h?.head?.hash ?? null);
+    p.refusedCoded.delete(station);
     touch(inner, ws);
     return otherLock(inner, ws, station, said);
   }
-  // In the lock as this device holds it: the station has not heard of it yet (from the cloud, or the device that
-  // signed it), and is tried again shortly rather than once the lock moves on, which it may not again for long.
-  // A few times, each a little later (each try asks the station anew); after that, as any station not reached.
-  // Refused for its person's own lock too (off it, as far as it knows): the station may hold an entry that changes
-  // what the workspace's lock says of it which came just after it refused, and each try's refusal tells it
-  // (`heardTail`); else, nobody telling a device it refuses, it never heard (2026-11-12: the entry taking it out landed
-  // 5 ms after the refusal, the cloud frozen). Tried as long as the lock held names it, then held as before.
-  // Where the chain moved and this device was approved here, though the state it holds names nobody (given no logs
-  // yet): so too (2026-11-14, real stations: the trusted device answered before a station took its `member`, and
-  // the device, its chain's head never moving, never asked again).
+  const hasCoded = told?.coded !== undefined && validCode(told.coded) && codeWords(told.coded) !== null;
   const approved = p.approved && movedHere(inner, ws) && told?.left !== undefined;
   if (base !== null && h?.head != null && (!f.disabled || approved) && (approved || live(f.devices.get(base), now(inner)) !== undefined)) {
     const tries = p.behind.get(station) ?? 0;
@@ -2151,17 +2150,22 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
       inner.runner.fork(Effect.andThen(Effect.sleep(BEHIND_MS * (tries + 1)), Effect.sync(() => inner.stations?.cameOnline(`${ws}/${station}`)))); // timer: a retry after a failure (a refusal), BEHIND_TRIES at most
       if (off) {
         touch(inner, ws);
+        if (hasCoded) return codedUnconfirmed(told!.coded!, told!.cause, said);
         return unconfirmed(inner, ws, said);
       }
     }
     if (!off) {
+      if (hasCoded) return codedUnconfirmed(told!.coded!, told!.cause, said);
       const err = new CoreError("lock_unconfirmed", t("core-misc.lock.behind"));
       if (said !== null) err.data = { head: said };
       return err;
     }
   }
   p.refused.set(station, h?.head?.hash ?? null);
+  if (hasCoded) p.refusedCoded.set(station, { coded: told!.coded!, cause: told!.cause });
+  else p.refusedCoded.delete(station);
   touch(inner, ws);
+  if (hasCoded) return codedUnconfirmed(told!.coded!, told!.cause, said);
   return unconfirmed(inner, ws, said);
 }
 
@@ -2315,9 +2319,23 @@ function waiting(inner: Inner, ws: string, station: string): CoreError | null {
   if (movedHere(inner, ws) && keeps(inner, ws, station)) return null;
   if (p.refused.get(station) !== (held(inner, ws)?.head?.hash ?? null)) {
     p.refused.delete(station);
+    p.refusedCoded.delete(station);
     return null;
   }
-  return keeps(inner, ws, station) ? unconfirmed(inner, ws) : otherLock(inner, ws, station);
+  if (!keeps(inner, ws, station)) return otherLock(inner, ws, station);
+  const saved = p.refusedCoded.get(station);
+  if (saved !== undefined && codeWords(saved.coded) !== null) return codedUnconfirmed(saved.coded, saved.cause);
+  return unconfirmed(inner, ws);
+}
+
+/// A coded `lock_unconfirmed` refusal (`broken`, `needsPersonLock`, `atOdds`): localized in the active language,
+/// carrying `coded`/`cause`, and preserving `data.head` when `said` is freshly observed from the refusal.
+function codedUnconfirmed(coded: NonNullable<CoreError["coded"]>, cause: string | undefined, said?: Head | null): CoreError {
+  const err = new CoreError("lock_unconfirmed", t("core-logic.mesh.lock_unconfirmed", { reason: codeWords(coded)! }));
+  err.coded = coded;
+  if (cause !== undefined) err.cause = cause;
+  if (said != null) err.data = { head: said };
+  return err;
 }
 
 /// A station of the workspace refused this device for its lock: which workspace, and where it is approved (another
@@ -4491,14 +4509,17 @@ function ownPendingRows(inner: Inner, ws: string, mine: readonly Pending[]): Pen
 /// The `lockPrompts` topic: the new devices showing a code of this one's to type (views/pair.ts), and the members'
 /// devices waiting on this one for a vault's key (views/vault.ts `vaultAsks`), wherever the person is.
 export function promptsView(inner: Inner): J {
-  return { pairing: pairs.shown(inner), asks: vaultAsks(inner) };
+  return { pairing: pairs.shown(inner), asks: vaultAsks(inner), pendingApprovals: pairs.pending(inner) };
 }
 
 /// A `lockPrompt.*` call: `deny {device}`, a new device showing this one's code turned away (views/pair.ts); `hide
-/// {device}`, its prompt closed; `state`, the topic's value (tests, scripts).
+/// {device}`, its prompt closed; `approvePending {id}`, an approval proved here that did not finish, asked again on the
+/// person's press; `dismissPending {id}`, that one no longer offered; `state`, the topic's value (tests, scripts).
 export function runPrompt(inner: Inner, name: string, params: Record<string, unknown>, _ctx: SpanContext | null): Effect.Effect<unknown, CoreError> {
   if (name === "state") return Effect.succeed(promptsView(inner));
-  if (name === "deny") pairs.deny(inner, str(params.device) ?? "");
+  if (name === "approvePending") return pairs.approvePending(inner, str(params.id) ?? "");
+  if (name === "dismissPending") return pairs.dismissPending(inner, str(params.id) ?? "");
+  if (name === "deny") return pairs.deny(inner, str(params.device) ?? "");
   else if (name === "hide") pairs.hide(inner, str(params.device) ?? "");
   else return Effect.fail(CoreError.invalid(`no lockPrompt call ${name}`));
   return Effect.succeed(null);
@@ -4508,8 +4529,12 @@ export function runPrompt(inner: Inner, name: string, params: Record<string, unk
 /// device's own try to be approved, and the calls of that try.
 export const pairs: {
   shown(inner: Inner): J[];
+  /// The approvals proved here that did not finish, offered again (views/pair.ts `pendingShown`), and their calls.
+  pending(inner: Inner): J[];
+  approvePending(inner: Inner, id: string): Effect.Effect<unknown, CoreError>;
+  dismissPending(inner: Inner, id: string): Effect.Effect<null, CoreError>;
   mine(inner: Inner, ws: string): J | null;
-  deny(inner: Inner, device: string): void;
+  deny(inner: Inner, device: string): Effect.Effect<null, CoreError>;
   hide(inner: Inner, device: string): void;
   moved(inner: Inner, ws: string): void;
   reading(inner: Inner, ws: string): void;
@@ -4529,7 +4554,7 @@ export const pairs: {
   /// (views/pair.ts `personalDialled`, `personalUnverified`).
   dialled(inner: Inner, sub: string): readonly PersonDevice[];
   unverified(inner: Inner, sub: string): boolean;
-} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, adoptingGenesis: () => null, waiting: () => false, active: () => false };
+} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], pending: () => [], approvePending: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), dismissPending: () => Effect.succeed(null), mine: () => null, deny: () => Effect.succeed(null), hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, adoptingGenesis: () => null, waiting: () => false, active: () => false };
 
 /// The draft of turning it on: the devices that came to the stations (that asked the cloud for credentials, where no
 /// station says), the stations asked whether they understand a lock (GET /lock: one from before answers 404).
@@ -5383,6 +5408,7 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
       (id) =>
         Effect.gen(function* () {
           p.refused.delete(id);
+          p.refusedCoded.delete(id);
           const res = yield* Effect.timeoutOption(
             Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock", null, { quiet: true, dial: true })),
             ASKED_MS,
@@ -7445,7 +7471,13 @@ export class Lock {
         // It takes none of this workspace's members, the lock turned on after it joined (and it not in it then): it
         // pins the lock itself once the lock names it, from the cloud (station/src/cloud/presence.ts takeFromPlane), as
         // no device of this workspace may reach it to bring it.
-        if (asked.failure.code === "lock_station" && asked.failure.message === t("core-logic.mesh.lock_station.unpinned")) {
+        const unpinned = asked.failure.code === "lock_station" && (
+          (asked.failure instanceof LockStation && asked.failure.why === "unpinned")
+          || (asked.failure.coded !== undefined
+            ? asked.failure.coded.key === "station.refused.lock.leftOutUnpinned"
+            : asked.failure.message === t("core-logic.mesh.lock_station.unpinned"))
+        );
+        if (unpinned) {
           // (the cloud is that station's only way to it: pending until it shows it took it, and sent to the cloud too)
           const f = fold(held(self.#inner, self.ws)?.entries ?? []);
           if (f.stations.has(station)) return { head: null, stations: {} };

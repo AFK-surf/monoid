@@ -121,7 +121,7 @@ const PLATFORMS = new Map([
   ["browser", "web"], ["win32", "windows"], ["windows", "windows"], ["darwin", "macos"], ["macos", "macos"],
   ["ios", "ios"], ["android", "android"], ["linux", "linux"],
 ]);
-const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed"]);
+const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed", "core_pion_fallback"]);
 const KINDS = new Set([
   "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.interaction", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",

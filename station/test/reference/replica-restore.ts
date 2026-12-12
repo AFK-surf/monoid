@@ -113,7 +113,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
           return x;
         };
         d.exec("CREATE TEMP TABLE restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID");
-        d.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID");
+        d.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
         // Folded first, on disk (what was said again, deleted after, or a pass said twice: each key's last row, nothing
         // of what went), then each row put in once, table by table in RESTORE_ORDER, in the order it was last said: the
         // store's triggers see what a station that made them saw, whichever batches the copy is.
@@ -179,11 +179,12 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
             } else if ("file" in rec) {
               st("INSERT OR REPLACE INTO restore_files (path, hash) VALUES (?, ?)").run(moved(rec.path, head.dataDir, dataDir), rec.file);
             } else if ("tr" in rec) {
-              st("INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json) VALUES (?, ?, ?, ?)").run(
+              st("INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json, raw) VALUES (?, ?, ?, ?, ?)").run(
                 rec.tr,
                 rec.room ?? null,
                 rec.mode ?? 0o644,
                 JSON.stringify(rec.chunks ?? []),
+                rec.raw === true ? 1 : 0,
               );
             }
           }
@@ -198,7 +199,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
         d.prepare("INSERT INTO replica_restored (origin, gen, at, rows) VALUES (?, ?, ?, ?)").run(head.origin, head.gen, now, JSON.stringify(rows));
         // (where the files go stays beside the rows until they are placed)
         d.exec("CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_files SELECT path, hash FROM temp.restore_files;");
-        d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts SELECT path, room, mode, chunks_json FROM temp.restore_transcripts;");
+        d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts (path, room, mode, chunks_json, raw) SELECT path, room, mode, chunks_json, raw FROM temp.restore_transcripts;");
         d.exec("CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_meta (k, v) VALUES ('auth_v', '2');");
         d.exec("COMMIT");
       } catch (e) {
@@ -209,7 +210,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
     // The files the rows still name, where they say, a page of rows at a time (placed already: left as they are). One
     // that cannot be placed (the disk full, a folder that cannot be made) leaves what was brought, and where the files
     // go, for the next start to place the rest (`FilesPending`).
-    d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID");
+    d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
     let placed = 0;
     let missing = 0;
     const named =
@@ -253,7 +254,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
         }
       }
       for (let afterPath = ""; ; ) {
-        const trRows = d.prepare("SELECT path, room, mode, chunks_json FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500").all(afterPath) as { path: string; room: string | null; mode: number; chunks_json: string }[];
+        const trRows = d.prepare("SELECT path, room, mode, chunks_json, raw FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500").all(afterPath) as { path: string; room: string | null; mode: number; chunks_json: string; raw?: number }[];
         for (const row of trRows) {
           afterPath = row.path;
           const roomHere = row.room !== null && row.room !== "" ? moved(row.room, head.dataDir, dataDir) : null;
@@ -273,7 +274,8 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
           const fd = openSync(tmp, "w"); // sync: the tests' reference only
           try {
             for (const ch of chunks) {
-              const plain = zstdDecompressSync(readFileSync(join(files, ch))); // sync: the tests' reference only
+              const rawBytes = readFileSync(join(files, ch)); // sync: the tests' reference only
+              const plain = row.raw === 1 ? rawBytes : zstdDecompressSync(rawBytes); // sync: the tests' reference only
               if (plain.length > 0) writeSync(fd, plain); // sync: the tests' reference only
             }
             fsyncSync(fd); // sync: the tests' reference only

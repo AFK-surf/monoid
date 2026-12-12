@@ -282,6 +282,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       if in_ime { 0.0 } else { kb }
     }
     let win_h = fn() { layer.window_h() + ime_under() }
+    // (how much of the system's bar at the foot is under the sheet's room: the window's foot where the sheet ends over
+    // the keyboard, holding its field, the keyboard measured from that foot (bars_foot); all of it where the sheet goes
+    // on behind the keyboard to the screen's foot)
+    let bars_under = fn() { bars_foot(keyboard=layer.keyboard_inset() - ime_under()) }
     // (keyboard-invariant full window height for resting floating-vs-docked share, so IME open/close never flips it;
     // while the sheet itself holds an active IME, its max_height is compressed above the keyboard, so freeze floating
     // vs docked transitions until the keyboard closes)
@@ -1028,7 +1032,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           if ft <= 0.001 {
             0.0
           } else {
-            dmax(sheet_float_inset, ui::system_bars().bottom) * ft
+            // (the bar the keyboard covers taken off, as the window ends on the keyboard over it: bars_under)
+            (dmax(sheet_float_inset, ui::system_bars().bottom) - (ui::system_bars().bottom - bars_under())) * ft
           }
         }
         let sheet_float_drawn = fn(v : view::View, h : Double, is_ground : Bool) -> view::GroundShape {
@@ -1401,7 +1406,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       Some(h) => Some(h)
                       Option::None =>
                       if !hugs_of(pg) {
-                        Some(dmax(0.0, x.tall * win_h() - (sheet_grab_h - sheet_stack_over) - ui::system_bars().bottom))
+                        Some(dmax(0.0, x.tall * win_h() - (sheet_grab_h - sheet_stack_over) - bars_under()))
                       } else {
                         Option::None
                       }
@@ -1417,7 +1422,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     let wh = win_h()
                     let most = wh * (if x.grows { 1.0 } else { sheet_most })
                     let lim = if capped && hugs_of(pg) && x.tall > 0.0 { dmin(most, x.tall * wh) } else { most }
-                    Some(dmax(0.0, lim - (sheet_grab_h - sheet_stack_over) - (if capped { ui::system_bars().bottom } else { 0.0 })))
+                    Some(dmax(0.0, lim - (sheet_grab_h - sheet_stack_over) - (if capped { bars_under() } else { 0.0 })))
                   } else {
                     Option::None
                   }
@@ -1713,7 +1718,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             }, loc="src/controls/sheet_node.pion@ui")
             |> ignore
             // (under it, the navigation bar's room: sheet_foot)
-            col.box(fn(nav) { nav.height(.By(fn() { Some(ui::system_bars().bottom * (1.0 - sheet_float_t(nav))) }), loc="src/controls/sheet_node.pion@ui") |> ignore }, loc="src/controls/sheet_node.pion@ui") |> ignore
+            col.box(fn(nav) { nav.height(.By(fn() { Some(bars_under() * (1.0 - sheet_float_t(nav))) }), loc="src/controls/sheet_node.pion@ui") |> ignore }, loc="src/controls/sheet_node.pion@ui") |> ignore
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }, loc="src/controls/sheet_node.pion@ui")

@@ -179,8 +179,8 @@ pub fn ref_link(base : String, station : String, id : String) -> String {
 /// - uses `link_to` / `is_chat_link` so `?service=` web service links are never treated as chat mentions;
 /// - parses both `/w/<ws>/s/<st>/chats/<id>` and `/o/<ws>/<st>/<id>` via `chat_of_link`;
 /// - separates `?history=` and `?message=` suffixes while keeping the full href intact for clicks.
-pub fn chat_link_id(href : String) -> Option[ChatLinkId] {
-  let is_chat = match link_to(href) {
+pub fn chat_link_id(href : String, origin~ : String = "") -> Option[ChatLinkId] {
+  let is_chat = match link_to(href, origin~) {
     Some(to) =>
     match base_codec::json_get(to, "chat") {
       Some(base_codec::Json::Bool(true)) => true
@@ -216,7 +216,7 @@ fn mn_escaped(u : Array[Int], lo : Int, pos : Int) -> Bool {
 }
 
 /// Parse non-code slice `u[lo..hi)` for unescaped `[title](chat_link)` mentions, appending to `sb` and `mentions`.
-fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_len : Array[Int], mentions : Array[MentionSpan]) -> Unit {
+fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_len : Array[Int], mentions : Array[MentionSpan], origin~ : String = "") -> Unit {
   let mut s = lo
   let mut plain_start = lo
   while s < hi {
@@ -224,7 +224,7 @@ fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_
       match wr_ref_link_at(u, s, hi) {
         Some(m) => {
           let href = words_str(u, m.g2s, m.g2e)
-          if chat_link_id(href).is_some() {
+          if chat_link_id(href, origin~).is_some() {
             if s > plain_start {
               sb.write_string(words_str(u, plain_start, s))
               shown_len[0] = shown_len[0] + (s - plain_start)
@@ -256,7 +256,7 @@ fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_
 /// Parse serialized Markdown text into editor-form `ShownDraft`.
 /// Follows `words_runs` lexical hierarchy: fenced code blocks (`FENCE`) and inline code (`CODE`) are never parsed
 /// as mentions, nor are backslash-escaped `\[title](link)` or bare URLs without display text.
-pub fn parse_mentions(serialized : String) -> ShownDraft {
+pub fn parse_mentions(serialized : String, origin~ : String = "") -> ShownDraft {
   let u = words_units(serialized)
   let n = u.length()
   let sb = StringBuilder::new()
@@ -275,7 +275,7 @@ pub fn parse_mentions(serialized : String) -> ShownDraft {
               sb.write_string(words_str(u, part.at, part.end))
               shown_len[0] = shown_len[0] + (part.end - part.at)
             }
-            None => mn_parse_plain(u, part.at, part.end, sb, shown_len, mentions)
+            None => mn_parse_plain(u, part.at, part.end, sb, shown_len, mentions, origin~)
           }
         }
       }
@@ -320,12 +320,12 @@ pub fn serialize_mentions(shown : ShownDraft) -> String {
 
 /// Extract deduplicated chat mentions from serialized text using the single link-identity rule (`chat_link_id`).
 /// Deduplicates by canonical `(station, id)` while preserving the first full `href`.
-pub fn mention_links_in(serialized : String) -> Array[(String, ChatLinkId)] {
-  let shown = parse_mentions(serialized)
+pub fn mention_links_in(serialized : String, origin~ : String = "") -> Array[(String, ChatLinkId)] {
+  let shown = parse_mentions(serialized, origin~)
   let out : Array[(String, ChatLinkId)] = []
   let seen : Map[String, Bool] = Map::new()
   for sp in shown.mentions {
-    match chat_link_id(sp.link) {
+    match chat_link_id(sp.link, origin~) {
       Some(cid) => {
         let key = cid.station + "\u{1}" + cid.id
         if !seen.contains(key) {
@@ -380,7 +380,7 @@ pub fn item_after_pos(text : String, caret : Int) -> Option[(String, Int)] {
 }
 
 /// Bare chat URLs in `text` (not inside `[title](url)` or code spans), with UTF-16 `(start, end, href, ChatLinkId)`.
-pub fn bare_chat_links_in(text : String) -> Array[(Int, Int, String, ChatLinkId)] {
+pub fn bare_chat_links_in(text : String, origin~ : String = "") -> Array[(Int, Int, String, ChatLinkId)] {
   let u = words_units(text)
   let n = u.length()
   let out : Array[(Int, Int, String, ChatLinkId)] = []
@@ -400,7 +400,7 @@ pub fn bare_chat_links_in(text : String) -> Array[(Int, Int, String, ChatLinkId)
                       let (a, b, is_url) = bit
                       if is_url {
                         let href = words_str(u, a, b)
-                        match chat_link_id(href) {
+                        match chat_link_id(href, origin~) {
                           Some(cid) => out.push((a, b, href, cid))
                           None => ()
                         }

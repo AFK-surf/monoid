@@ -24,9 +24,9 @@ fn rl_part() -> String {
 
 let g_rl_chats : regex::Regex = rl_re("/chats/" + rl_part() + "+/?(?:[?#]|$)")
 
-let g_rl_o_chat : regex::Regex = rl_re("^https?://[^/]+/o/[^/]+/[^/]+/[^/?#]+/?(?:[?#]|$)")
+let g_rl_o_chat : regex::Regex = rl_re("^[Hh][Tt][Tt][Pp][Ss]?://(" + rl_part() + "+)/o/" + rl_part() + "+/" + rl_part() + "+/" + rl_part() + "+/?(?:[?#]|$)")
 
-let g_rl_service : regex::Regex = rl_re("^(?:https?://[^/]+)?/o/(" + rl_part() + "+)/(" + rl_part() + "+)/" + rl_part() + "+/?\\?([^#]*)")
+let g_rl_service : regex::Regex = rl_re("^(?:[Hh][Tt][Tt][Pp][Ss]?://[^/?#" + RL_S + "]+)?/o/(" + rl_part() + "+)/(" + rl_part() + "+)/" + rl_part() + "+/?\\?([^#]*)")
 
 let g_rl_screen : regex::Regex = rl_re("^(?:https?://[^/]+)?/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)/screen/(" + rl_part() + "+)/?$")
 
@@ -154,13 +154,119 @@ pub fn service_of_link(href : String) -> Option[(String, String)] {
   }
 }
 
+pub fn is_cloud_host(h : String) -> Bool {
+  h == "app.still.fail" ||
+  h == "app.youdid.wtf" ||
+  h == "ember.3720.org" ||
+  h == "app.monoid.build" ||
+  h == "app.monoid.zone"
+}
+
+fn rl_is_digits(s : String) -> Bool {
+  if s == "" {
+    return false
+  }
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
+}
+
+fn rl_last_byte(s : String, ch : Byte) -> Int {
+  let bs = s.to_bytes()
+  let mut i = bs.length() - 1
+  while i >= 0 {
+    if bs[i] == ch {
+      return i
+    }
+    i -= 1
+  }
+  -1
+}
+
+fn rl_split_origin(url : String) -> Option[(String, String, Option[String])] {
+  let at = url.index_of("://")
+  if at <= 0 {
+    return None
+  }
+  let scheme = rl_lower_ascii(url.slice(0, at))
+  if scheme != "http" && scheme != "https" {
+    return None
+  }
+  let rest0 = url.slice(at + 3, url.length())
+  let mut auth_end = rest0.length()
+  for sep in ["/", "?", "#"] {
+    match rest0.index_of(sep) {
+      idx if idx >= 0 && idx < auth_end => auth_end = idx
+      _ => ()
+    }
+  }
+  let auth_all = rest0.slice(0, auth_end)
+  let at_sign = rl_last_byte(auth_all, 64 as Byte)
+  let authority = if at_sign >= 0 { auth_all.slice(at_sign + 1, auth_all.length()) } else { auth_all }
+  let colon = rl_last_byte(authority, 58 as Byte)
+  let mut host = authority
+  let mut port : Option[String] = None
+  if colon >= 0 && !authority.slice(colon, authority.length()).contains("]") {
+    let p = authority.slice(colon + 1, authority.length())
+    if rl_is_digits(p) {
+      host = authority.slice(0, colon)
+      port = Some(p)
+    }
+  }
+  Some((scheme, rl_lower_ascii(host), port))
+}
+
+pub fn is_cloud_origin_url(origin : String) -> Bool {
+  if origin == "" {
+    return false
+  }
+  match rl_split_origin(origin) {
+    Some((scheme, host, port)) => scheme == "https" && port.is_none() && is_cloud_host(host)
+    None => false
+  }
+}
+
+pub fn is_same_or_cloud_origin(href : String, origin~ : String = "") -> Bool {
+  let (u_scheme, u_host, u_port) = match rl_split_origin(href) {
+    Some(u) => u
+    None => return false
+  }
+  let u_is_cloud = u_scheme == "https" && u_port.is_none() && is_cloud_host(u_host)
+  if origin == "" {
+    return u_is_cloud
+  }
+  let (o_scheme, o_host, o_port) = match rl_split_origin(origin) {
+    Some(o) => o
+    None => return u_is_cloud
+  }
+  let same_port = match (u_port, o_port) {
+    (None, None) => true
+    (Some(a), Some(b)) => a == b
+    _ => false
+  }
+  let same = u_scheme == o_scheme && u_host == o_host && same_port
+  let same_cloud = u_is_cloud && is_cloud_host(o_host)
+  same || same_cloud
+}
+
 /// A link to a chat's page (`…/chats/<key>`, or still.fail cloud's `/o/<workspace>/<station>/<key>`), never a web
 /// service's (`isChatLink`).
-pub fn is_chat_link(href : String) -> Bool {
+pub fn is_chat_link(href : String, origin~ : String = "") -> Bool {
   if href == "" || service_of_link(href).is_some() {
     return false
   }
-  g_rl_chats.is_match(href) || g_rl_o_chat.is_match(href)
+  if g_rl_chats.is_match(href) {
+    return true
+  }
+  if !g_rl_o_chat.is_match(href) {
+    return false
+  }
+  is_same_or_cloud_origin(href, origin~)
 }
 
 /// The screen a link names (`…/w/<workspace>/s/<station>/screen/<id>`): its station and its id (`screenOfLink`).
@@ -224,7 +330,7 @@ pub fn github_of(url : String) -> Option[(String, String, Int64)] {
 
 /// What a link is to, as the clients draw it (`linkTo`): `{chat?, card?, station?, screen?, terminal?, job?, peek?}`,
 /// or `None` for any other link.
-pub fn link_to(href : String) -> Option[base_codec::Json] {
+pub fn link_to(href : String, origin~ : String = "") -> Option[base_codec::Json] {
   match service_of_link(href) {
     Some((st, job)) =>
     return Some(base_codec::json_obj([
@@ -235,7 +341,7 @@ pub fn link_to(href : String) -> Option[base_codec::Json] {
     None => ()
   }
   let out : Array[(String, base_codec::Json)] = []
-  if is_chat_link(href) {
+  if is_chat_link(href, origin~) {
     out.push(("chat", base_codec::json_bool(true)))
   }
   match screen_of_link(href) {

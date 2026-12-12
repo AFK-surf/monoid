@@ -215,6 +215,12 @@ struct ProfileStationInfo {
 }
 
 ///|
+/// The workspace keeps "closed" for automatic folding. With no preference, all accounts show.
+fn profiles_spent_key(ws : String) -> String {
+  ws + "\nprofilesSpent"
+}
+
+///|
 /// The profiles' sidebar (ProfilesNav) in node `s` as wide as the sidebar, where `at` says the block has it:
 /// three-tier layout — 1. Collection (概览 + 批量管理), 2. 新建动作 (＋ 添加 Profile), 3. Individual accounts grouped by
 /// kind and machine logins offered.
@@ -325,13 +331,54 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       collections::ordered_map_get_mapkey(quota_groups.get(), kind).unwrap_or(sfbase::QuotaCompactGroup::empty())
     }
     let quota_room_w = profiles_side_quota_room_w(fn() { at().laid_w }, list_at)
-    // (those spent whole shown, or folded away: the switch over the accounts)
-    let show_spent : signals::Signal[Bool] = signals::signal(true)
+    // (those spent whole shown, or folded away: the switch over the accounts, kept for the workspace on this device
+    // (profiles_spent_key); a press shows at once and holds until the prefs say it too, then the prefs again: prefs
+    // come late, another window's switch)
+    let spent_kept = signals::computed(fn(_) {
+      settings::text(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "sidebars"), profiles_spent_key(w.id)) == "closed"
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    // (the press held, and which press it was: an answer lets go of its own press alone)
+    let spent_pressed : signals::Signal[Option[(Bool, Int)]] = signals::signal(Option::None)
+    let spent_presses : signals::Ref[Int] = signals::ref_new(0)
+    let fold_spent = signals::computed(fn(_) {
+      match spent_pressed.get() {
+        Some((on, _)) => on
+        Option::None => spent_kept.get()
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    // (prefs said what was pressed: theirs from now on)
+    q.reacts(fn() { spent_kept.get() }, fn(kept) {
+      if spent_pressed.untracked() is Some((on, _)) && on == kept {
+        spent_pressed.set(Option::None)
+      }
+    })
+    let set_fold_spent = fn(on : Bool) {
+      spent_presses.v += 1
+      let press = spent_presses.v
+      spent_pressed.set(Some((on, press)))
+      let said = if on { codec::Json::String("closed") } else { codec::Json::Null }
+      (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sidebars", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(profiles_spent_key(w.id), said)]; collections::ordered_map_from_array(pairs) })))]; collections::ordered_map_from_array(pairs) })), fn(res) {
+        guard spent_pressed.untracked() is Some((_, at)) && at == press else { return }
+        match res {
+          // (written: let go where the prefs say it already, else held until they do)
+          Ok(_) =>
+          if signals::untracked(fn() { spent_kept.get() }) == on {
+            spent_pressed.set(Option::None)
+          }
+          // (refused: back to what the prefs say, and why)
+          Err(e) => {
+            spent_pressed.set(Option::None)
+            sfbase::toast_later(settings::error_text(e))
+          }
+        }
+      })
+    }
     // (each account's place in its group, worked out once as the list changes: sfbase's pool_order; a group of keys
     // keeps the order its owner gave it)
     let pooled = signals::computed(fn(_) {
       let all = list()
       let out : Array[(codec::Json, sfbase::PoolStand)] = []
+      let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
       let mut at = 0
       while at < all.length() {
         let g = settings::text(Some(all[at]), "group")
@@ -341,14 +388,28 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
         let run = collections::arr_map(collections::array_slice_clamp(all, at, end), fn(e) { (e, profile_pool_stand(Some(e))) })
         let ordered = if g == "key" { run } else { sfbase::pool_order(run, fn(x) { x.1 }) }
+        let mut spent = 0
         for x in ordered {
+          if x.1 is sfbase::PoolStand::Spent(_) {
+            spent += 1
+          }
           out.push(x)
+        }
+        if spent > 0 {
+          counts.set("h/" + g, spent)
         }
         at = end
       }
-      out
+      (out, counts)
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    let spent_count = fn() { collections::arr_filter(pooled.get(), fn(x) { x.1 is sfbase::PoolStand::Spent(_) }).length() }
+    // Manual expansion belongs to this sidebar and lasts only while the group has spent accounts.
+    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+    q.reacts(fn() { if fold_spent.get() { Some(pooled.get().1) } else { Option::None } }, fn(counts) {
+      match counts {
+        Some(by_group) => opened.retain(fn(key, _) { by_group.contains(key) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        Option::None => opened.clear(loc="src/sfdesk/places_side_node.pion@stillfail")
+      }
+    })
     // Three-tier order: 1. Collection (ov, sh), 2. Add action (add), 3. Individual accounts + machine logins.
     let lines = fn() -> Array[PlaceLine] {
       let out = []
@@ -363,20 +424,24 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if action() is Some(_) {
         out.push(PlaceLine::{ key: "add", data: Some((if (all.length() > 0) { codec::Json::True } else { codec::Json::False })) })
       }
-      if spent_count() > 0 {
+      let (ordered, counts) = pooled.get()
+      if !counts.is_empty() {
         out.push(PlaceLine::{ key: "sp", data: Option::None })
       }
       let mut group = ""
-      let hide_spent = !show_spent.get()
-      for x in pooled.get() {
+      let fold = fold_spent.get()
+      let mut folded = false
+      for x in ordered {
         let e = x.0
-        if hide_spent && x.1 is sfbase::PoolStand::Spent(_) {
-          continue
-        }
         let g = settings::text(Some(e), "group")
         if g != group {
           group = g
-          out.push(PlaceLine::{ key: "h/" + g, data: Some(codec::Json::String(settings::text(Some(e), "groupTitle"))) })
+          let heading = "h/" + g
+          folded = fold && !opened.contains(heading)
+          out.push(PlaceLine::{ key: heading, data: Some(codec::Json::String(settings::text(Some(e), "groupTitle"))) })
+        }
+        if folded && x.1 is sfbase::PoolStand::Spent(_) {
+          continue
         }
         let prefix = if g == "key" { "pk/" } else { "p/" }
         out.push(PlaceLine::{ key: prefix + settings::text(Some(e), "key"), data: Some(e) })
@@ -447,48 +512,58 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           }
         }, fn(m) { sf::icon_node(m, "plus", sf::nav_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.settings.profiles.add") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 9 {
-        // (the switch folding away those spent whole, at the list's end over the accounts, how many it folds in its words)
-        let words = fn() { sf::t("web-pages.profiles.pool.showSpent", args=[("n", spent_count().to_string())]) }
-        // (its words at the start, as far in as the groups' headings under it, and a small switch at the end; its words
-        // cut short where the sidebar is narrow)
-        line.box(fn(h) {
-          sf::style_node(h, fn() { sf::theme().chat_list.heading.then(sf::list_heading_in(list_at)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          h.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/places_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          sf::words_node(h, words, fn() { ui::text_style(size=.Meta, weight=.Normal, color=.Muted, w=.Cut, wrap=false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
-          |> ignore
-          sf::switch_node(h, fn() { show_spent.get() }, fn(on) { show_spent.set(on) }, words, size=sf::small_switch, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        |> ignore
-      } else if made_as == 7 {
-        sf::list_heading_with_ends_node(line, fn() { heading_words(data()) }, list_at, fn(e) {
-          e.show(at_once=true, can_sort_keys, fn(b) {
-            sf::words_button_node(b, fn() {
-              if sorting_keys.get() {
-                sf::t("web-pages.profiles.priority.done")
+        let words = fn() { sf::t("web-pages.profiles.pool.autoFold") }
+        profile_heading_node(line, list_at, words, fn() { ui::text_style(size=.Meta, weight=.Normal, color=.Muted, wrap=true) }, fn(h) {
+          sf::switch_node(h, fn() { fold_spent.get() }, set_fold_spent, words, size=sf::small_switch, loc="src/sfdesk/places_side_node.pion@stillfail")
+        })
+      } else if made_as == 7 || made_as == 1 {
+        let title = fn() { heading_words(data()) }
+        profile_heading_node(line, list_at, title, fn() { sf::theme().chat_list.heading_words.then(sf::in_lines) }, fn(e) {
+          if made_as == 7 {
+            e.show(at_once=true, can_sort_keys, fn(b) {
+              sf::words_button_node(b, fn() {
+                if sorting_keys.get() {
+                  sf::t("web-pages.profiles.priority.done")
+                } else {
+                  sf::t("web-pages.profiles.priority.sort")
+                }
+              }, fn() {
+                if sorting_keys.get() {
+                  ui::text_style(size=.Caption, weight=.Medium, color=.AccentText, wrap=false)
+                } else {
+                  sf::theme().chat_list.heading_words
+                }
+              }, fn() {
+                let next = !signals::untracked(fn() { sorting_keys.get() })
+                sorting_keys.set(next)
+                if !next {
+                  key_order.set(Option::None)
+                }
+              }, loc="src/sfdesk/places_side_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }
+          // The list can reuse this heading for a different group.
+          let count = fn() { pooled.get().1.get(key()).unwrap_or(0) }
+          e.show(at_once=true, fn() { fold_spent.get() && count() > 0 }, fn(slot) {
+            let open = fn() { opened.contains(key()) }
+            let label = fn() { sf::t("web-pages.profiles.pool.spentInGroup", args=[("group", title()), ("n", count().to_string())]) }
+            sf::action_box_node(slot, label, expanded=open, fn(_) {
+              let heading = signals::untracked(key)
+              if opened.contains(heading) {
+                opened.remove(heading, loc="src/sfdesk/places_side_node.pion@stillfail")
               } else {
-                sf::t("web-pages.profiles.priority.sort")
+                opened.put(heading, true)
               }
-            }, fn() {
-              if sorting_keys.get() {
-                ui::text_style(size=.Caption, weight=.Medium, color=.AccentText, wrap=false)
-              } else {
-                sf::theme().chat_list.heading_words
-              }
-            }, fn() {
-              let next = !signals::untracked(fn() { sorting_keys.get() })
-              sorting_keys.set(next)
-              if !next {
-                key_order.set(Option::None)
-              }
+            }, fn(b) {
+              sf::style_node(b, fn() { ui::style(row=true, px=.S1, gap=.S1, align=.ACenter, radius=.Full) }, in_row=true, loc="src/sfdesk/places_side_node.pion@stillfail")
+              sf::hover_ground_node(b)
+              sf::words_node(b, fn() { count().to_string() }, fn() { sf::theme().chat_list.heading_words }, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+              sf::icon_node(b, "", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if open() { "chevron-down" } else { "chevron-right" } }, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
             }, loc="src/sfdesk/places_side_node.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else if made_as == 1 {
-        // (its words alone: a change of the account under it tells it nothing)
-        sf::list_heading_node(line, fn() { heading_words(data()) }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
+        })
       } else if made_as == 2 {
         sf::list_heading_node(line, fn() {
           sf::t("web-pages.profiles.machineSignedIn", args=[("station", heading_words(data()))])
@@ -500,6 +575,22 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     })
   })
+}
+
+///|
+/// Give the controls a line of their own when they would squeeze the title, as in sf::heading_node.
+fn profile_heading_node(line : view::View, at : sf::ListAt, title : () -> String, look : () -> ui::TextStyle, ends : (view::View) -> Unit) -> Unit {
+  line.box(fn(h) {
+    sf::style_node(h, fn() { sf::theme().chat_list.heading.then(sf::list_heading_in(at)).then(ui::style(row=true, gap=.S2, align=.AFirstLine)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    h.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfdesk/places_side_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+    sf::words_node(h, title, look, loc="src/sfdesk/places_side_node.pion@stillfail")
+    .grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
+    |> ignore
+    ends(h)
+  }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  |> ignore
 }
 
 ///|
@@ -717,6 +808,9 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       trouble()
     } else if settings::text(quota(), "creditsText") != "" {
       settings::text(quota(), "creditsText")
+    } else if usable() && settings::text(p(), "reauthText") != "" && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      // (said short in the row, its account's name kept whole; said whole on its card)
+      if settings::text(p(), "reauthShort") != "" { settings::text(p(), "reauthShort") } else { settings::text(p(), "reauthText") }
     } else if no_api() {
       sf::t("web-pages.profiles.pool.noApi")
     } else if usable() && (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
@@ -788,6 +882,8 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let note = held(fn() {
     if trouble() != "" {
       trouble()
+    } else if usable() && settings::text(p(), "reauthText") != "" && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      settings::text(p(), "reauthText")
     } else if no_api() {
       let d = settings::text(quota(), "detail")
       if d != "" { d } else { sf::t("web-pages.profiles.pool.noApiNote") }

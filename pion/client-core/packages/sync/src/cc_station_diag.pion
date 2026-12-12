@@ -238,7 +238,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
         state: link.state,
         last: link.last,
         cause,
-        message: link.message(self.lang),
+        message: link.message(self.lang, origin=self.cloud_origin),
         old: match link.old {
           Some(o) => Some(o)
           None => link.too_old()

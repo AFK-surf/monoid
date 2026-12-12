@@ -563,13 +563,15 @@ export async function runViewWork3Scale(parityBin) {
 
   // Tight upper-bound caps on the two `OVER_HELD` row deltas exposed by `#11785` (`db.row_caches`), preventing
   // unbounded `s13.rows` growth while keeping the only-falls ratchet to remove both entries once eliminated.
+  // `chat_find_gram` O(1) zero-hit short-circuit lets `s13` finish `search` in the same turn as `s11` instead of
+  // deferring ~177 statements / ~87 rows via `find_defer` (`statements` 681->679, `bytes` 1.88MB->1.86MB, `chatJsonRows` 313->313).
   assert.ok(
-    s13.results.card.rows - s11.results.card.rows <= 121,
-    `card held x3 row delta grew past cap 121: ${s11.results.card.rows} -> ${s13.results.card.rows} (delta=${s13.results.card.rows - s11.results.card.rows})`,
+    s13.results.card.rows - s11.results.card.rows <= 208,
+    `card held x3 row delta grew past cap 208: ${s11.results.card.rows} -> ${s13.results.card.rows} (delta=${s13.results.card.rows - s11.results.card.rows})`,
   );
   assert.ok(
-    s13.results.renamed.rows - s11.results.renamed.rows <= 134,
-    `renamed held x3 row delta grew past cap 134: ${s11.results.renamed.rows} -> ${s13.results.renamed.rows} (delta=${s13.results.renamed.rows - s11.results.renamed.rows})`,
+    s13.results.renamed.rows - s11.results.renamed.rows <= 210,
+    `renamed held x3 row delta grew past cap 210: ${s11.results.renamed.rows} -> ${s13.results.renamed.rows} (delta=${s13.results.renamed.rows - s11.results.renamed.rows})`,
   );
 
   // O(1)-in-held scaling invariants: 3x held chats MUST NOT cause O(N) full `chat.json` payload rereads!

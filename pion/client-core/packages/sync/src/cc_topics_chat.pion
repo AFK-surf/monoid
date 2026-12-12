@@ -925,7 +925,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   }
   let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
   let exclude = topic_text(topic, "exclude")
-  let _ = self.search_chat_state(topic, ws_scope, messages > 0 && words.length() > 0)
+  let _ = self.search_chat_state(topic, ws_scope)
   let cached_hits = match self.search_picker_chat_matches(briefs, words, exclude, lim + 1, opened) {
     sql::SqlResult::Ok(rows) => {
       if self.station_searches.find_partial && self.station_searches.find_defer {
@@ -980,7 +980,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
         said = present::cj_at(j, "words")
       }
       // (chats not ready to be found yet: what it lists may lack some, `cc_chat_find.pion`; always emitted as `ChatSearchView`'s default)
-      let reading = words.length() > 0 && self.chat_find_reading()
+      let reading = words.length() > 0 && (self.chat_find_reading() || (messages > 0 && self.search_said_reading(topic)))
       let fields = [("items", base_codec::json_arr(items)), ("words", said), ("messages", found), ("reading", base_codec::json_bool(reading))]
       let value = base_codec::json_obj(fields)
       return Some(protocol::CoreEvent::Value(id, self.search_out(id, value, active), None))
@@ -1244,6 +1244,7 @@ fn ClientCore::chat_whole_row_shown(
         Some(at) if present::cj_is_obj(shown) => shown = present::cj_with(shown, "lastActiveAt", at)
         _ => ()
       }
+      shown = self.chat_row_opener(shown)
       sql::SqlResult::Ok(present::as_shaped("ChatItem", present::present_times(shown, self.station_clock()), tolerant=true))
     }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -1361,7 +1362,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
                 self.rt.now(),
                 lang=self.lang,
               )
-              return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", row_j, tolerant=true), None))
+              return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(row_j), tolerant=true), None))
             }
           }
           ChatPeekState::Loaded(None, ag) => {
@@ -1386,8 +1387,19 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
     }
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", j, tolerant=true), None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(j), tolerant=true), None))
   }
+}
+
+/// `row` (a chat's whole row or its peek) with its opener as the list's row says it (`views.ts` `#chatRow`'s
+/// `#opener`, `chat_list_openers`): where it is, its title and what it is to the chat in words, as its station's record
+/// writes it raw (no words; its station none where it is the same one) before the shape keeps only a whole one. A row
+/// no agent opened is as it is, nothing read.
+fn ClientCore::chat_row_opener(self : ClientCore, row : base_codec::Json) -> base_codec::Json {
+  if !present::cj_is_obj(present::cj_at(row, "opener")) {
+    return row
+  }
+  self.chat_list_openers([row], self.lang)[0]
 }
 
 fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {

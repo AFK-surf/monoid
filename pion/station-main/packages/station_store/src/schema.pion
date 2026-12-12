@@ -588,10 +588,31 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
     "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
   )?;
+  add_thread_sessions_joined_index(db)?
   add_effort_index(db)?
   install_decision_check_indexes(db)?
   install_archive_policy_index(db)?
   install_latest_thread_index(db)
+}
+
+/// Bounded `thread_sessions_thread_joined` installation (`station/src/store/schema.ts` `addThreadSessionsJoinedIndex`):
+/// installs on new or small stores (<= 64 rows) inside a write transaction; skips large older stores so opening stays fast.
+pub fn add_thread_sessions_joined_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "thread_sessions_thread_joined")? {
+    return Ok(())
+  }
+  if db.first("SELECT 1 FROM thread_sessions LIMIT 1 OFFSET 64", [])?.is_some() {
+    return Ok(())
+  }
+  with_write_tx(db, "st_add_ts_joined_index", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.has_schema("index", "thread_sessions_thread_joined")? {
+      return Ok(())
+    }
+    if t.first("SELECT 1 FROM thread_sessions LIMIT 1 OFFSET 64", [])?.is_some() {
+      return Ok(())
+    }
+    t.exec("CREATE INDEX IF NOT EXISTS thread_sessions_thread_joined ON thread_sessions (thread, joined_at) WHERE connect != 'chat'")
+  })
 }
 
 /// Bounded effort index installation (`station/src/store/schema.ts` `addEffortIndex`):

@@ -52,9 +52,9 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
-import { DocsStore, type SyncTagRecord } from "./docs.ts";
+import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
-import { KEPT_ALL, KeptValues } from "./kept.ts";
+import { KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
 import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
@@ -101,6 +101,8 @@ export class AccountDb {
   readonly kept: KeptValues;
   /// Incremental `chat_find` state: derivation log, bounded search cache, and settle/walk helpers.
   readonly chatFind = new ChatFindState();
+  /// Whether `chat_find` and `chat_find_gram` were verified/created at open (false when read-only or disk-full rollback).
+  readonly chatFindVerified: boolean = false;
   readonly #runner: Runner;
   #inTx = false;
   /// The stations whose events wrote in this transaction. A write outside an event has no known station.
@@ -193,11 +195,11 @@ export class AccountDb {
       write: (fn) => this.#write(fn),
       run: (q, params) => void this.#run(q, params),
       cache: this.#cache,
-      held: (source, owner) => {
-        const v = this.#cache.get(source === "chat" ? K("chat", owner[0], 0, owner[1]) : source === "station" ? K("st", owner[0], "overview") : K("profiled", owner[0]));
+      held: (d, owner) => {
+        const v = this.#cache.get(d.source.table === "chat" ? K("chat", owner[0], 0, owner[1]) : d.source.table === "station" ? K("st", owner[0], d.source.kind ?? "overview") : K("profiled", owner[0]));
         return v === null ? undefined : v;
       },
-      record: (source, owner) => (source === "chat" ? this.chat(owner[0], owner[1]) : source === "station" ? this.stationDoc(owner[0], "overview") : this.overviewProfiled(owner[0])),
+      record: (d, owner) => (d.source.table === "chat" ? this.chat(owner[0], owner[1]) : d.source.table === "station" ? this.stationDoc(owner[0], d.source.kind ?? "overview") : this.overviewProfiled(owner[0])),
     });
     this.readOnly = !timed("migrate", () => migrate(sql));
 
@@ -303,8 +305,9 @@ export class AccountDb {
       try {
         // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
         timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
+        this.chatFindVerified = true;
       } catch {
-        // No room to make it: the Pion core makes it at its next open.
+        // No room to make it: fall back cleanly without touching `chat_find` / `chat_find_gram`.
       }
       try {
         const later: string[] = [];
@@ -733,7 +736,7 @@ export class AccountDb {
     if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
     if (this.#pendingSlackIdentity) out.push({ name: "slack.identity", step: (ctx) => this.#slackIdentityStep(ctx) });
     if (this.#pendingSlackBotBackfill) out.push({ name: "slack.bot", step: (ctx) => this.#slackBotStep(ctx) });
-    if (chatFindFillAt(this.sql) !== null) out.push({ name: "chat.find", step: (ctx) => this.#chatFindStep(ctx) });
+    if (this.chatFindVerified && chatFindFillAt(this.sql) !== null) out.push({ name: "chat.find", step: (ctx) => this.#chatFindStep(ctx) });
     this.#pendingChat = [];
     this.#pendingLogNumbers = [];
     this.#pendingSaidFill = false;
@@ -747,7 +750,7 @@ export class AccountDb {
   /// Settle up to `CHAT_FIND_INLINE` dirty `chat_find` rows inline in the burst's transaction; returns whether rows
   /// are still left to derive via `chat.find` maintenance.
   chatFindSettle(key: string, maker: ChatFindMaker): boolean {
-    if (this.readOnly || this.#closed) return false;
+    if (!this.chatFindVerified || this.readOnly || this.#closed) return false;
     return this.chatFind.settle(this.sql, key, false, maker, (fn) => this.#write(fn));
   }
 
@@ -758,7 +761,7 @@ export class AccountDb {
     return {
       name: "chat.find",
       step: (ctx) => {
-        if (this.readOnly || this.#closed) return { more: false };
+        if (!this.chatFindVerified || this.readOnly || this.#closed) return { more: false };
         const at = chatFindFillAt(this.sql);
         if (at !== null) {
           const w = ctx.within(() => chatFindFillPart(this.sql, at, ctx.n));
@@ -1000,6 +1003,42 @@ export class AccountDb {
     };
   }
 
+  /// Lightweight existence check for `station(kind = 'usage')` rows without reading any `json` bytes.
+  stationsWithUsage(addresses: readonly string[]): Set<string> {
+    const out = new Set<string>();
+    if (addresses.length === 0) return out;
+    const rows = this.sql.all(
+      "SELECT address FROM station WHERE kind = 'usage' AND address IN (SELECT value FROM json_each(?))",
+      [JSON.stringify(addresses)],
+    );
+    for (const r of rows) out.add(String(r[0]));
+    return out;
+  }
+
+  /// Background backfill of missing `usage_rollup` rows on upgraded or timezone-changed DBs, 1 station per step.
+  usageRollupTask(
+    onStationDone?: (address: string, fallback: boolean) => void,
+    validate?: (built: J) => boolean,
+  ): Task | null {
+    if (this.readOnly || this.#closed) return null;
+    let after = "";
+    let lastKey = "";
+    return {
+      name: "usage.rollup",
+      step: () => {
+        const curKey = this.kept.makerKeyOf(KEPT.usageRollup) ?? "";
+        if (curKey !== lastKey) {
+          lastKey = curKey;
+          after = "";
+        }
+        const res = this.kept.backfillOne(KEPT.usageRollup, ([addr]) => this.stationDoc(addr, "usage"), after, validate);
+        after = res.nextAfter;
+        if (res.addr !== undefined) onStationDone?.(res.addr, res.fallback === true);
+        return { more: res.more };
+      },
+    };
+  }
+
   /// The jobs over past what is kept let go of, `n` a step from the `rowid` the last reached (jobs.ts `pruneClosed`),
   /// those `spared` kept; counted again from its first step on (`closedJobsWritten`).
   pruneTask(spared: (station: string, id: string) => boolean): Task | null {
@@ -1097,8 +1136,22 @@ export class AccountDb {
   dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
-  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache, tag); }
+  stationConfirmed(station: string, kind: string): number | null { return this.#docs.stationConfirmed(station, kind); }
+  allStationsWithUsage(): string[] {
+    const rows = this.sql.all("SELECT address FROM station WHERE kind = 'usage'", []);
+    const out: string[] = [];
+    for (let i = 0; i < rows.length; i++) out.push(String(rows[i]![0]));
+    return out;
+  }
+  stationUsageMeta(station: string): UsageDocMeta | null { return this.#docs.stationUsageMeta(station); }
+  usageDocRev(station: string): number { return this.#docs.usageDocRev(station); }
+  touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void { this.#docs.touchStationConfirmed(station, kind, confirmed, tag); }
+  touchStationConfirmedIfTagMatches(station: string, kind: "overview" | "usage", confirmed: number, sentEtag: string, sentScope: string) {
+    return this.#docs.touchStationConfirmedIfTagMatches(station, kind, confirmed, sentEtag, sentScope, this.readOnly);
+  }
+  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null, reuseFrozen = false): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache, tag, reuseFrozen); }
   syncTag(station: string, kind: string): SyncTagRecord | null { return this.#docs.syncTag(station, kind); }
+  clearSyncTag(station: string, kind: string): void { this.#docs.clearSyncTag(station, kind); }
   dropStationDoc(station: string, kind: string, topic: Topic | null): void { this.#docs.dropStationDoc(station, kind, topic); }
   overviewPart(station: string): J { return this.#docs.overviewPart(station); }
   overviewRow(station: string): J { return this.#docs.overviewRow(station); }
@@ -1342,6 +1395,7 @@ export class AccountDb {
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
   threadsBehind(station: string, first: number): number[] { return this.#sessions.threadsBehind(station, first); }
   threadFirst(station: string, id: number, first: number): boolean { return this.#sessions.threadFirst(station, id, first); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
@@ -1394,6 +1448,7 @@ export class AccountDb {
   peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo); }
   peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntriesOf(station, thread, upTo, seqs); }
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null { return this.#logs.logSpan(table, station, id); }
+  primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void { this.#logs.primeLogSpan(table, station, id, span); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
   putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).

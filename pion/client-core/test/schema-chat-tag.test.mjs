@@ -18,10 +18,11 @@ import { fileURLToPath } from "node:url";
 import { registerCoreTests } from "./b6d1b2a-core-tests.mjs";
 import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
+import { buildUsageRollup, usageRollupKey } from "../../../client/core-ts/src/views/usage-rollup.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
 import { CHAT_FIND_FILL, ensureChatFind } from "../../../client/core-ts/src/db/chat-find.ts";
-import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
+import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, ensureSyncTag, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
@@ -373,7 +374,7 @@ test("a populated database of an older schema: both cores leave the same to afte
 // `logs.ts`): `log_bytes`, `log_bytes_done` and their eight triggers the same whichever core made them (neither makes
 // the other's again, so neither lets the other's counts go), each station's logs counted once, the triggers keeping the
 // counts as rows come, change and go, the least recently used first, and one let go of alone.
-const FIND = ["chat_find", "chat_find_recent", "chat_find_put", "chat_find_set", "chat_find_drop"];
+const FIND = ["chat_find", "chat_find_recent", "chat_find_gram", "chat_find_put", "chat_find_set", "chat_find_drop"];
 const findOf = (sql) =>
   Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${FIND.map(() => "?").join(", ")})`, FIND).map(([n, s]) => [n, spaced(String(s))]));
 const marked = (sql) => sql.all("SELECT station, id, key FROM chat_find ORDER BY station, id").map((r) => r.map(num));
@@ -1530,18 +1531,28 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
     return rows;
   } };
   const read = (topic, lang = "en") => pion.call(traced, "l5real.kept", { topic, lang });
-  const topics = { chat_row: "chats", station_fit: "stations", profile_row: "profiles" };
+  const topics = { chat_row: "chats", station_fit: "stations", profile_row: "profiles", usage_rollup: "usage" };
   const count = d => Number(db.all("SELECT count(*) FROM " + d.table)[0][0]);
   try {
     assert.deepEqual(Object.keys(topics).sort(), KEPT_ALL.map(d => d.table).sort());
     putChat(db, "7", { id: "7", thread: 7, title: "Kept chat", unused: "raw chat only" });
     const doc = { id: "st", name: "Station", online: true, profiles: [{ id: "p", name: "Kept profile", email: "lin@example.com" }], extra: "raw overview only" };
     db.run("INSERT INTO station(address,kind,json) VALUES ('ws/st','overview',?)", [JSON.stringify(doc)]);
+    const usageDoc = { from: 1791806400000, since: 1791806400000, reading: false, prices: { note: "", rows: [] }, rows: [{ day: "2026-12-11", session: "s1", thread: 7, person: "lin@example.com", profile: "p", runtime: "claude", model: "claude-sonnet-4-6", calls: 3, input: 1000, cacheRead: 0, cacheWrite: 0, output: 500, cost: 1.5 }], threads: { "7": { id: 7, title: "Kept usage chat", surface: "chat", archived: false } }, people: { "lin@example.com": { id: "lin@example.com", name: "Kept usage person", email: "lin@example.com" } }, profiles: { p: { id: "p", name: "Kept profile", runtime: "claude", access: "api" } }, extra: "raw usage only" };
+    db.run("INSERT INTO station(address,kind,json) VALUES ('ws/st','usage',?)", [JSON.stringify(usageDoc)]);
+    // P1-3: On an upgraded DB (0 rows in usage_rollup), cold read("usage") emits T0 pending without synchronously reading 60d station.json.
+    cells.clear();
+    const pendingUsage = await read("usage");
+    assert.ok(pendingUsage?.wait?.reading === true, "P1-3 upgraded DB emits pending T0");
+    assert.ok(!cells.has(JSON.stringify(usageDoc)), "P1-3 T0 must not synchronously read 60d station.json");
+    // Once usage.rollup maintenance (or policy:written write-through) persists usage_rollup, cold read reuses it with 0 station.json reads.
+    const builtRollup = buildUsageRollup(usageDoc, 0);
+    db.run("INSERT OR REPLACE INTO usage_rollup(address,key,json) VALUES ('ws/st',?,?)", [usageRollupKey(0), JSON.stringify(builtRollup)]);
     for (const d of KEPT_ALL) {
       const first = await read(topics[d.table]);
-      assert.ok(JSON.stringify(first).includes({chat_row: "Kept chat", station_fit: "Station", profile_row: "Kept profile"}[d.table]), JSON.stringify(first));
+      assert.ok(JSON.stringify(first).includes({chat_row: "Kept chat", station_fit: "Station", profile_row: "Kept profile", usage_rollup: "Kept usage chat"}[d.table]), JSON.stringify(first));
       assert.equal(count(d), 1, d.table);
-      const source = db.all("SELECT " + (d.source.by ?? "json") + " FROM " + d.source.table)[0][0];
+      const source = db.all("SELECT " + (d.source.by ?? "json") + " FROM " + d.source.table + (d.source.kind ? " WHERE kind = '" + d.source.kind + "'" : ""))[0][0];
       cells.clear();
       assert.deepEqual(await read(topics[d.table]), first, d.table);
       assert.ok(!cells.has(source), d.name + " returned its original record from SQLite");
@@ -1889,5 +1900,38 @@ test("listed message search breaks equal-(at, seq) ties identically across ASCII
     assert.equal(p.messagesMore, false);
   } finally {
     sql64.close();
+  }
+});
+
+test("P2-7: sync_tag table and usage invalidation triggers are byte-identical between TS and Pion and drop stale tag on legacy writes", async () => {
+  const SYNC_TAG_NAMES = ["sync_tag", "sync_tag_usage_put", "sync_tag_usage_set", "sync_tag_usage_drop"];
+  const readSyncTagDdl = (sql) =>
+    Object.fromEntries(
+      sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${SYNC_TAG_NAMES.map(() => "?").join(", ")})`, SYNC_TAG_NAMES).map(([n, s]) => [n, spaced(String(s))]),
+    );
+  const ts = nodeSql(path.join(dir, "sync-tag-ts.db"));
+  const pn = nodeSql(path.join(dir, "sync-tag-pn.db"));
+  try {
+    migrate(ts);
+    ensureSyncTag(ts);
+    await pion.open(pn);
+    const tsDdl = readSyncTagDdl(ts);
+    const pnDdl = readSyncTagDdl(pn);
+    assert.deepEqual(Object.keys(tsDdl).sort(), [...SYNC_TAG_NAMES].sort());
+    assert.deepEqual(pnDdl, tsDdl, "Pion sync_tag DDL and triggers match TS byte-for-byte");
+
+    // Verify triggers fire on real SQLite for legacy INSERT OR REPLACE, UPDATE OF json, and DELETE, but NOT confirmed-only UPDATE.
+    pn.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws/s1', 'usage', '{\"rows\":[]}', 100)");
+    pn.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES ('ws/s1', 'usage', '\"e1\"', '/usage?1')");
+    pn.run("UPDATE station SET confirmed = 200 WHERE address = 'ws/s1' AND kind = 'usage'");
+    assert.equal(pn.all("SELECT etag FROM sync_tag WHERE station = 'ws/s1' AND kind = 'usage'").length, 1, "confirmed-only UPDATE keeps sync_tag");
+    pn.run("UPDATE station SET json = '{\"rows\":[1]}' WHERE address = 'ws/s1' AND kind = 'usage'");
+    assert.equal(pn.all("SELECT etag FROM sync_tag WHERE station = 'ws/s1' AND kind = 'usage'").length, 0, "legacy UPDATE of json drops sync_tag");
+    pn.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES ('ws/s1', 'usage', '\"e2\"', '/usage?1')");
+    pn.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws/s1', 'usage', '{\"rows\":[2]}', 300)");
+    assert.equal(pn.all("SELECT etag FROM sync_tag WHERE station = 'ws/s1' AND kind = 'usage'").length, 0, "legacy INSERT OR REPLACE drops sync_tag");
+  } finally {
+    ts.close();
+    pn.close();
   }
 });

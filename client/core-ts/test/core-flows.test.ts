@@ -2083,6 +2083,18 @@ test("a_chat_referred_to_goes_out_as_a_link_to_it", async () => {
   core.close();
 });
 
+test("self-hosted /o/ links kept via chat.refs expand on matching origin and drop wrong origin", async () => {
+  const { host, core } = await started();
+  const ui = core.connect();
+  const ok = "https://stillfail.test/o/ws/st/chat%3Ac-self";
+  const bad = "https://app.stillfail/o/ws/st/chat%3Ac-bad";
+  await ask(host, core, ui, 1, "chat.refs", { links: [["同源", ok], ["错域", bad]] });
+  call(core, ui, 2, "chat.send", { station: "ws/st", thread: 7, text: "看 @[同源] 和 @[错域]" });
+  await host.settle();
+  assert.equal(posted(host).at(-1).text, `看 [同源](${ok}) 和 @[错域]`);
+  core.close();
+});
+
 test("an_address_of_a_stations_own_page_kept_from_before_is_said_gone", async () => {
   const { host, core } = await started();
   const ui = core.connect();

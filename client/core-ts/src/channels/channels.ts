@@ -219,9 +219,9 @@ export class Channels {
   /// The read that brings a channel's next items onto the device; null when it has all it is to have, or is left as it
   /// is. One brought whole: what came after what is held, then the highest hole, down to its first item. Else its
   /// latest page, while none is held.
-  next(c: Channel): fill.Read | null {
+  next(c: Channel, headHint?: number): fill.Read | null {
     if (this.#held.letGo(c)) return null;
-    if (c.kind.whole) return this.#fillNext(c);
+    if (c.kind.whole) return this.#fillNext(c, headHint);
     // Not brought whole: its latest page, then a hole in it; what is before that, while something reads it whole
     // (`Held.whole`), the page before the stretch held unbroken down from its latest page, one a bring.
     const held = this.#held.numbers(c);
@@ -240,9 +240,9 @@ export class Channels {
   /// fill.next of what is held of a channel, from its span where what is held has no hole (what it mostly is): its every
   /// number read only where it has one. A station's history swept in the background read every number of every chat's
   /// entries to say what to read of each next (`batched`).
-  #fillNext(c: Channel): fill.Read | null {
+  #fillNext(c: Channel, headHint?: number): fill.Read | null {
     const span = this.#held.span(c);
-    const head = this.#held.head(c);
+    const head = headHint !== undefined ? headHint : this.#held.head(c);
     if (span === null) return { latest: true };
     if (head > span.max) return { after: span.max };
     if (span.count !== span.max - span.min + 1) return fill.next(this.#held.numbers(c), head, c.kind.page);
@@ -308,8 +308,8 @@ export class Channels {
 
   /// A channel's next read as one of a batch of reads (a station's history swept in the background): its path, and what
   /// its answer does (how many items came). Null when there is nothing to read of it.
-  batched(c: Channel): { path: string; took(answer: Answered): number } | null {
-    const read = this.next(c);
+  batched(c: Channel, headHint?: number): { path: string; took(answer: Answered): number } | null {
+    const read = this.next(c, headHint);
     if (read === null) return null;
     const revision = this.#held.revision?.(c);
     return { path: c.kind.path(c.id, read), took: (answer) => this.#tookResult(c, read, answer, revision).count };

@@ -184,6 +184,19 @@ export function loopbackPage(url: string): boolean {
   return page !== null && (page.protocol === "http:" || page.protocol === "https:") && LOOPBACK.has(page.hostname) && Number.isInteger(port) && port > 0 && port <= 65535;
 }
 
+/// Why a sign-in's page came back to its command refused: the `error` and `error_description` of an address on this
+/// machine's loopback, on one line of at most 300 characters; null where it says neither. Nothing else of the address is
+/// read: its `code` and `state` are secrets.
+export function callbackError(url: string | null): string | null {
+  if (url === null || !loopbackPage(url)) return null;
+  const query = new URL(url).searchParams;
+  const said = ["error", "error_description"]
+    .map((name) => (query.get(name) ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim())
+    .filter((part) => part !== "")
+    .join(": ");
+  return said === "" ? null : [...said].slice(0, 300).join("");
+}
+
 /// Where a provider's page `url` comes back to, when that is the command's own start page `start` (`loopbackPage`):
 /// its port, and its state where the start page names one (an earlier login's page, or another port's, is not). Only a
 /// page a person's device opens (`devicePage`): one it cannot (http, or on a loopback host) is no step of theirs, and

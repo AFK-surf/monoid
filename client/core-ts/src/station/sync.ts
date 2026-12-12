@@ -44,6 +44,8 @@ import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
+import { KEPT } from "../db/kept.ts";
+import type { UsageDocMeta } from "../db/docs.ts";
 import { threadAfter, threadAfterLetters } from "./thread-after.ts";
 import { reprojectChatRow, sidecarOf, type SharedSidecar } from "../chat-row.ts";
 import type { SharedMeta } from "../db/chats.ts";
@@ -285,20 +287,24 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const idText = (v: unknown): string | null => (typeof v === "string" ? v : typeof v === "number" ? String(v) : null);
 
 /// One `step` event, as useLiveSession applies it. `held`: how far the transcript held here goes (its last item's number
-/// and one), kept with a step as it ends.
+/// and one), kept with a step as it ends. A phase event or the next main step replaces finished thinking and
+/// writing placeholders even when the transcript has not caught up. Tools and subagents can run in parallel.
 export function applyStep(view: LiveView, event: unknown, now: number, held = 0): void {
   const kind = str(get(event, "kind")) ?? "";
   const id = get(event, "id") ?? null;
-  if (kind === "phase") view.phase = { phase: get(event, "phase") ?? null, since: Math.round(now) };
-  else if (kind === "start") {
+  if (kind === "phase") {
+    view.steps = view.steps.filter((step) => !endedModelStep(step));
+    view.phase = { phase: get(event, "phase") ?? null, since: Math.round(now) };
+  } else if (kind === "start") {
     const before = view.steps.find((s) => equal(get(s, "id"), id));
     const startedAt = get(before, "startedAt");
-    view.steps = view.steps.filter((s) => !equal(get(s, "id"), id));
+    const subagent = get(event, "subagent") === true;
+    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || !endedModelStep(step)));
     const input = get(event, "input");
     const step: Record<string, unknown> = { id, step: get(event, "step") ?? null, input: typeof input === "string" ? input : "", startedAt: typeof startedAt === "number" ? startedAt : Math.round(now) };
     const tool = get(event, "tool");
     if (typeof tool === "string" && tool !== "") step.tool = tool;
-    if (get(event, "subagent") === true) step.subagent = true;
+    if (subagent) step.subagent = true;
     const parent = get(event, "parent");
     if (typeof parent === "string" && parent !== "") step.parent = parent;
     view.steps.push(step);
@@ -308,9 +314,11 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
   }
 }
 
-/// Whether a step is still to be shown, the transcript held here going as far as `held`: one in flight is; one that
-/// ended, until what is held goes past where it went as the step ended (the entry that records it is in by then, however
-/// it came: told on the stream or read).
+function endedModelStep(step: unknown): boolean {
+  return get(step, "ended") === true && get(step, "subagent") !== true && get(step, "step") !== "tool";
+}
+
+/// Of the steps that `applyStep` kept, show each until the transcript advances past its end.
 export function stepShown(step: unknown, held: number): boolean {
   if (get(step, "ended") !== true) return true;
   const at = get(step, "held");
@@ -928,7 +936,7 @@ export class StationsSync {
     // The chats a UI has open, first: what was said in them after what is held, in the room kept for what is open. The
     // lists and the history behind them take a slow link a minute, and what an agent said while the stream was away
     // waited on them.
-    this.#catchUpShown(address);
+    this.#catchUpShown(address, true);
     // What the sidebar shows first (the station, the viewer's own marks, the shared chat list — via POST /changed/shared
     // when a matching baseline is held, with stream events replayed over its answer — and open jobs), then every session
     // and thread, whose reads are the largest and start the history sweep once both arrive.
@@ -1094,7 +1102,7 @@ export class StationsSync {
 
   /// The station's stream was away: the threads a UI shows are asked what was said in them after what is held, and the
   /// drive's folders shown are read again (one never read while the station was down is read now).
-  #catchUpShown(address: string): void {
+  #catchUpShown(address: string, forSnapshot = false): void {
     for (const topic of this.#core.store.liveTopics()) {
       if (topic.station !== address) continue;
       if (topic.topic === "thread" && typeof topic.thread === "number") {
@@ -1117,8 +1125,9 @@ export class StationsSync {
       else if (topic.topic === "profilePace" && this.#core.store.inUse(topic)) this.paceShown(address);
       else if (topic.topic === "presets" && this.#core.store.inUse(topic)) this.presetsShown(address);
       else if (topic.topic === "stationWorkload" && this.#core.store.inUse(topic)) this.workloadShown(topic);
-      // (the usage page reads every station's held usage, away or not: one asked for while away is read now)
-      else if (topic.topic === "stationUsage" && this.#core.store.inUse(topic)) this.usageShown(address);
+      // (the usage page reads every station's held usage, away or not: one asked for while away is read now;
+      // snapshot handles stationUsage via #usageChanged right below so we never trigger two overlapping reads)
+      else if (!forSnapshot && topic.topic === "stationUsage" && this.#core.store.inUse(topic)) this.usageShown(address);
       else if (topic.topic === "jobLog" && this.#core.store.inUse(topic) && typeof topic.job === "string" && typeof topic.lines === "number") {
         this.readLog(address, topic.job, topic.lines);
       } else if (topic.topic === "chatPeek" && this.#core.store.inUse(topic) && typeof topic.session === "string") {
@@ -2138,14 +2147,17 @@ export class StationsSync {
   /// one does. It is some 200 KB and changes with every model call an agent makes: read on each whatever was shown, it
   /// was most of what a slow link carried. `from`: when the earliest call recorded since was made, as the station said
   /// (only the days from then on are read again); null: all of it. The read asked for, if any.
-  #usageChanged(address: string, ctx: SpanContext | null = null, from: number | null = null): Deferred.Deferred<void, CoreError>[] {
+  #usageChanged(address: string, ctx: SpanContext | null = null, from: number | null = null, forceWhole = false): Deferred.Deferred<void, CoreError>[] {
     const link = this.#links.get(address);
     if (link) {
       link.usageCurrent = false;
+      if (forceWhole) link.usageForceWhole = true;
       link.usageFrom = from === null || link.usageFrom === null ? null : Math.min(link.usageFrom ?? Infinity, from);
     }
     if (!this.#core.store.inUse({ topic: "stationUsage", station: address })) return [];
     if (this.#usageReading.get(address)?.link === link) return [];
+    if (link?.usageQueued) return [];
+    if (link) link.usageQueued = true;
     return [this.#enqueue(address, "usage", Priority.background, this.#usage(address, ctx))];
   }
 
@@ -2472,9 +2484,59 @@ export class StationsSync {
     return this.ask(address, `drive/${root}/${path}`, this.#drive(address, root, path));
   }
 
-  usageShown(address: string): void {
+  /// Lightweight scalar usage metadata for incremental eligibility and `fleet` `remoteRuns` checks,
+  /// reading cached `usageRollup` + `station.confirmed` (or SQL `json_extract`) without parsing 60-day JSON.
+  #usageMeta(address: string, offset?: number): UsageDocMeta | null {
+    if (offset !== undefined) {
+      const rollup = this.#core.data.of(address)?.kept.one(KEPT.usageRollup, [address], `7:${offset}`);
+      if (rollup !== undefined && isObject(rollup)) {
+        const confirmed = this.#core.data.stationConfirmed(address, "usage");
+        return {
+          from: typeof get(rollup, "from") === "number" ? (rollup.from as number) : null,
+          detailsPreparing: get(rollup, "detailsPreparing") === true,
+          historyPending: get(rollup, "historyPending") === true,
+          hasHistory: get(rollup, "hasHistory") === true,
+          historyUnavailable: get(rollup, "historyUnavailable") === true,
+          hasRemoteRuns: get(rollup, "hasRemoteRuns") === true,
+          confirmed,
+        };
+      }
+    }
+    return this.#core.data.stationUsageMeta(address);
+  }
+
+  usageShown(address: string, needRemoteRuns = false): void {
     const link = this.#links.get(address);
-    if (link && !link.usageCurrent) this.#enqueue(address, "usage", Priority.shown, this.#usage(address));
+    if (!link) return;
+    if (needRemoteRuns) link.usageWantRemoteRuns = true;
+    const inFlight = this.#usageReading.get(address)?.link === link;
+    if (!link.usageCurrent) {
+      if (!inFlight && !link.usageQueued) {
+        link.usageQueued = true;
+        this.#enqueue(address, "usage", Priority.shown, this.#usage(address));
+      }
+      return;
+    }
+    const wantRemoteRuns = needRemoteRuns || this.#core.store.inUse({ topic: "fleet", scope: ofAddress(address) });
+    if (wantRemoteRuns) {
+      if (inFlight) {
+        if (!link.usageInFlightRemoteRuns) {
+          link.usageCurrent = false;
+          link.usageWantRemoteRuns = true;
+        }
+        return;
+      }
+      if (link.usageQueued) return;
+      const now = this.#core.host.nowMs();
+      const offset = this.#core.host.utcOffsetMin(now);
+      const meta = this.#usageMeta(address, offset);
+      if (meta === null || !meta.hasRemoteRuns) {
+        link.usageCurrent = false;
+        link.usageFrom = null;
+        link.usageQueued = true;
+        this.#enqueue(address, "usage", Priority.shown, this.#usage(address));
+      }
+    }
   }
 
   /// A topic kept after its last viewer is eventually stopped. A preparation which is still open goes with it.
@@ -2487,11 +2549,22 @@ export class StationsSync {
     if (active.fiber) this.#core.runner.interrupt(active.fiber);
   }
 
-  /// A stream tells the independent history while preparing recent details, then the complete read. Events received
-  /// in between only mark the earliest changed day; after the complete answer that part is read once more. The wait
-  /// does not hold a sync lane or retain unrelated station events, and leaving it closes its request scope.
-  #usageRead(address: string, topic: Topic, path: string, shape?: (answer: unknown) => unknown,
-    ctx: SpanContext | null = null, attempt = 0): Effect.Effect<void, CoreError> {
+  /// Conditional JSON GET for `/usage` (supports `If-None-Match` -> `304`, response `ETag`, and legacy SSE streams).
+  /// Events received in between only mark the earliest changed day; after the complete answer that part is read once more.
+  #usageRead(
+    address: string,
+    topic: Topic,
+    path: string,
+    options: {
+      shape?: (answer: unknown) => { value: unknown; saveTag?: boolean } | null;
+      onNotModified?: () => "matched" | "mismatch" | "error";
+      ifNoneMatch?: string | null;
+      tagScope?: string | null;
+      ctx?: SpanContext | null;
+      attempt?: number;
+    } = {},
+  ): Effect.Effect<void, CoreError> {
+    const { shape, onNotModified, ifNoneMatch = null, tagScope = null, ctx = null, attempt = 0 } = options;
     return Effect.sync(() => {
       const link = this.#links.get(address);
       if (!link) return;
@@ -2518,27 +2591,63 @@ export class StationsSync {
       };
       const timeout = () => new CoreError("timeout", t("core-logic.mesh.timed_out"));
       const read = Effect.scoped(Effect.gen({ self: this }, function* () {
-        const reply = yield* Effect.timeoutOrElse(this.requests.stream(link.addr, path, ctx), {
-          duration: JSON_IDLE_MS, orElse: () => Effect.fail(timeout()),
-        });
+        const reply = yield* Effect.timeoutOrElse(
+          this.requests.stream(link.addr, path, ctx, { accept: "application/json", ifNoneMatch }),
+          { duration: JSON_IDLE_MS, orElse: () => Effect.fail(timeout()) },
+        );
+        if (reply.status === 304) {
+          if (ifNoneMatch === null || !onNotModified) {
+            return yield* Effect.fail(new CoreError("bad_response", "unexpected 304 without If-None-Match"));
+          }
+          if (!stillHere() || !this.#core.store.inUse(topic)) return false;
+          const status304 = onNotModified();
+          if (status304 === "error") {
+            return yield* Effect.fail(new CoreError("db_error", "304 confirm write failed"));
+          }
+          if (status304 === "mismatch") {
+            // Local baseline/sync_tag changed while 304 was in-flight: do not confirm or restore old tag; refetch once.
+            link.usageCurrent = false;
+            link.usageFrom = null;
+            return true;
+          }
+          link.errors.delete(topicKey(topic));
+          this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
+          return true;
+        }
+        const responseTag = replyHeader(reply, "etag") ?? null;
         const take = () => Effect.timeoutOrElse(Effect.mapError(reply.body.take, asCoreError), {
           duration: JSON_IDLE_MS, orElse: () => Effect.fail(timeout()),
         });
-        const told = (value: unknown) => {
-          if (!stillHere() || !this.#core.store.inUse(topic)) return false;
+        const told = (value: unknown): "ok" | "stop" | "invalid" => {
+          if (!stillHere() || !this.#core.store.inUse(topic)) return "stop";
+          if (!isObject(value)) return "invalid";
+          if (shape) {
+            if (!Array.isArray(get(value, "rows"))) {
+              return "invalid";
+            }
+          } else if (!Array.isArray(get(value, "rows")) && get(value, "detailsPreparing") !== true) {
+            return "invalid";
+          }
           link.errors.delete(topicKey(topic));
           // A station still preparing its recent totals says them as unknown: what was read whole before stands until
           // it says them, so a read again after a link came back never takes a station out of the totals meanwhile.
           if (get(value, "detailsPreparing") === true) {
-            const held = this.#core.data.shared(topic);
-            if (held !== undefined && held !== null && get(held, "detailsPreparing") !== true) return true;
+            const meta = this.#usageMeta(address);
+            if (meta !== null && !meta.detailsPreparing) return "ok";
           }
-          this.#core.data.set(topic, shape ? shape(value) : value);
+          if (shape) {
+            const shaped = shape(value);
+            if (shaped === null) return "ok";
+            const tag: SyncTagRecord | null = shaped.saveTag && responseTag !== null && tagScope !== null ? { etag: responseTag, scope: tagScope } : null;
+            this.#core.data.putUsageWithTag(address, shaped.value, true, tag, true);
+          } else {
+            const tag: SyncTagRecord | null = get(value, "detailsPreparing") !== true && responseTag !== null && tagScope !== null ? { etag: responseTag, scope: tagScope } : null;
+            this.#core.data.putUsageWithTag(address, value, true, tag, true);
+          }
           this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
-          return true;
+          return "ok";
         };
         if (!(replyHeader(reply, "content-type") ?? "").startsWith("text/event-stream")) {
-          // A station from before streams answers with its ordinary complete JSON.
           const chunks: Uint8Array[] = [];
           for (;;) {
             const chunk = yield* take();
@@ -2547,7 +2656,9 @@ export class StationsSync {
           }
           const value = parseJson(concat(chunks));
           if (value === undefined) return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
-          return told(value);
+          const res = told(value);
+          if (res === "invalid") return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
+          return res === "ok";
         }
         const parser = new SseParser();
         for (;;) {
@@ -2563,7 +2674,9 @@ export class StationsSync {
             if (name !== "usage") continue;
             const value = parseJson(data);
             if (value === undefined) return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
-            if (!told(value)) return false;
+            const res = told(value);
+            if (res === "invalid") return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
+            if (res === "stop") return false;
             if (get(value, "detailsPreparing") !== true) return true;
           }
         }
@@ -2572,10 +2685,23 @@ export class StationsSync {
         const answer = yield* Effect.result(read);
         if (!stillHere()) return;
         if (answer._tag === "Success" && answer.success) {
+          const hadRemoteRuns = link.usageInFlightRemoteRuns;
+          link.usageInFlightRemoteRuns = false;
           this.#usageReading.delete(address);
-          if (!link.usageCurrent && this.#core.store.inUse(topic)) this.#enqueue(address, "usage", Priority.background, this.#usage(address));
+          const needRrFollowUp =
+            !hadRemoteRuns &&
+            (link.usageWantRemoteRuns || this.#core.store.inUse({ topic: "fleet", scope: ofAddress(address) }));
+          if (needRrFollowUp) {
+            link.usageCurrent = false;
+            link.usageFrom = null;
+          }
+          if (!link.usageCurrent && this.#core.store.inUse(topic) && !link.usageQueued) {
+            link.usageQueued = true;
+            this.#enqueue(address, "usage", Priority.background, this.#usage(address));
+          }
           return;
         }
+        link.usageInFlightRemoteRuns = false;
         link.usageCurrent = false;
         link.usageFrom = null;
         if (answer._tag === "Success") { this.#usageReading.delete(address); return; }
@@ -2603,43 +2729,100 @@ export class StationsSync {
 
   /// What the station's agents spent over the last 60 days, days as this device's clock has them: the usage page's 30 at
   /// most and as many before, to say its totals against (views/usage.ts); and everything since it began counting by
-  /// day (`history`: the page's summary, views/usage-summary.ts). Current from when it is asked: a change said
-  /// meanwhile has it read again. Held whole for these same days, only the days a change since touched are read again
-  /// (usage-part.ts), from the earliest call the station said it recorded.
+  /// day (`history`: the page's summary, views/usage-summary.ts). Uses conditional `If-None-Match` `304` across
+  /// restarts/reconnects and live SSE incremental refreshes without parsing 60-day blobs on cold open.
   #usage(address: string, ctx: SpanContext | null = null, attempt = 0): Effect.Effect<void, CoreError> {
     return Effect.suspend(() => {
       const link = this.#links.get(address);
+      if (link) link.usageQueued = false;
       if (link && this.#usageReading.get(address)?.link === link) return Effect.void;
       const changed = link?.usageFrom;
+      const forceWhole = link?.usageForceWhole === true;
       if (link) {
         link.usageCurrent = true;
         link.usageFrom = undefined;
+        link.usageForceWhole = false;
       }
+      const DAY_MS = 86_400_000;
       const now = this.#core.host.nowMs();
       const offset = this.#core.host.utcOffsetMin(now);
-      const from = dayOf(now, offset).from - 59 * 86_400_000;
+      const today = dayOf(now, offset);
+      const from = today.from - 59 * DAY_MS;
+      const remoteFrom = Math.max(from, today.from - 8 * DAY_MS);
       const topic: Topic = { topic: "stationUsage", station: address };
-      if (typeof changed === "number" && changed >= from && holdsWhole(this.#core.data.shared(topic), from)) {
-        const part = dayOf(changed, offset);
-        const put = (answer: unknown) => {
-          const held = this.#core.data.shared(topic);
-          if (holdsWhole(held, from) && sameDetailCoverage(held, answer) && sameOwnersCoverage(held, answer, part.day)) return withPart(held, answer, part.day, part.from);
-          // What is held was let go meanwhile: read whole as it is shown next.
-          if (link) {
-            link.usageCurrent = false;
-            link.usageFrom = null;
-            this.#enqueue(address, "usage/coverage", Priority.shown, this.#usage(address));
-          }
-          return held;
-        };
-        return this.#usageRead(address, topic, `/usage?from=${part.from}&tz=${offset}`, put, ctx, attempt);
+      const wantRemoteRuns =
+        this.#core.store.inUse({ topic: "fleet", scope: ofAddress(address) }) ||
+        link?.usageWantRemoteRuns === true;
+      if (link) {
+        link.usageWantRemoteRuns = false;
+        link.usageInFlightRemoteRuns = wantRemoteRuns;
       }
+      const isMetaComplete = (m: { detailsPreparing: boolean; historyPending: boolean; hasHistory: boolean; historyUnavailable: boolean } | null) =>
+        m !== null && !m.detailsPreparing && !m.historyPending && (m.hasHistory || m.historyUnavailable);
+      let metaRead = false;
+      let metaVal: { from: number | null; detailsPreparing: boolean; historyPending: boolean; hasHistory: boolean; historyUnavailable: boolean } | null = null;
+      const getMeta = () => {
+        if (!metaRead) {
+          metaRead = true;
+          metaVal = this.#usageMeta(address, offset);
+        }
+        return metaVal;
+      };
+      // P2-3: Always pass `remoteFrom` even with `remoteRuns=0` so older stations ignoring `remoteRuns=0` keep an 8-day bound.
+      const rrQuery = wantRemoteRuns ? `&remoteFrom=${remoteFrom}` : `&remoteRuns=0&remoteFrom=${remoteFrom}`;
+
+      // 1. Live SSE `usage` event incremental refresh (changed >= from, same day window, !forceWhole).
+      if (!forceWhole && typeof changed === "number" && changed >= from) {
+        const meta = getMeta();
+        if (isMetaComplete(meta) && meta!.from === from) {
+          const part = dayOf(changed, offset);
+          const path = `/usage?from=${part.from}&tz=${offset}${rrQuery}`;
+          const beforeRev = this.#core.data.usageDocRev(address);
+          const beforeRef = this.#core.data.shared(topic);
+          const beforeTag = this.#core.data.syncTag(address, "usage");
+          const beforeTagKey = beforeTag ? `${beforeTag.etag}\0${beforeTag.scope}` : "";
+          const put = (answer: unknown) => {
+            const curTag = this.#core.data.syncTag(address, "usage");
+            const curTagKey = curTag ? `${curTag.etag}\0${curTag.scope}` : "";
+            const held = this.#core.data.shared(topic);
+            const sameBaseline =
+              this.#core.data.usageDocRev(address) === beforeRev &&
+              held === beforeRef &&
+              curTagKey === beforeTagKey;
+            if (sameBaseline && holdsWhole(held, from) && sameDetailCoverage(held, answer) && sameOwnersCoverage(held, answer, part.day)) {
+              return { value: withPart(held, answer, part.day, part.from, remoteFrom, remoteFrom), saveTag: false };
+            }
+            // P1-3: Baseline changed in-flight or coverage mismatch -> force full 60d refetch instead of stitching.
+            if (link) {
+              link.usageCurrent = false;
+              link.usageFrom = null;
+              link.usageForceWhole = true;
+            }
+            return null;
+          };
+          return this.#usageRead(address, topic, path, { shape: put, ctx, attempt });
+        }
+      }
+
+      // 2. Full 60-day read with conditional `If-None-Match` (`sync_tag`) -> 304 for idle stations (0 B, atomic CAS).
+      // P2-5: Check small `sync_tag` PK lookup before touching `station.json` via `json_extract` so upgraded DBs do 0 json_extract.
       const range = usageHistoryRange(now, offset);
-      // (the tasks other stations' chats ran here only of the days the card counts them over, 7, and one more for the
-      // clock's day; a station that gathers them says each day's in one: `remoteFrom`, which one from before ignores)
-      const remoteFrom = Math.max(from, now - 8 * 86_400_000);
-      const path = `/usage?from=${from}&tz=${offset}&history=1&historyFrom=${range.from}&historyTo=${range.to}&remoteFrom=${remoteFrom}`;
-      return this.#usageRead(address, topic, `${path}&allowPartial=1`, undefined, ctx, attempt);
+      const path = `/usage?from=${from}&tz=${offset}&history=1&historyFrom=${range.from}&historyTo=${range.to}${rrQuery}&allowPartial=1`;
+      const heldTag = !forceWhole ? this.#core.data.syncTag(address, "usage") : null;
+      const useTag =
+        heldTag !== null && heldTag.scope === path && (() => { const m = getMeta(); return isMetaComplete(m) && m!.from === from; })()
+          ? heldTag
+          : null;
+      return this.#usageRead(address, topic, path, {
+        onNotModified: () => {
+          if (useTag === null) return "mismatch";
+          return this.#core.data.touchStationConfirmedIfTagMatches(address, "usage", this.#core.host.nowMs(), useTag.etag, useTag.scope);
+        },
+        ifNoneMatch: useTag?.etag ?? null,
+        tagScope: path,
+        ctx,
+        attempt,
+      });
     });
   }
 
@@ -2655,12 +2838,14 @@ export class StationsSync {
     if (!link) return;
     const sweep = ++link.historySweep;
     this.#enqueue(address, `history/prepare/${sweep}`, Priority.background, Effect.gen({ self: this }, function* () {
-      const reads = yield* this.#historyReads(address, link, sweep);
+      const reads = yield* this.#historyReads(address, link, sweep, false);
       if (reads === null || this.#links.get(address) !== link || link.historySweep !== sweep) return;
       link.historyAsked.clear();
       link.history = reads.first;
-      link.idleHistory = reads.rest ?? [];
-      link.idleHistoryOwed = reads.rest === null;
+      // Defer preparing `rest` until `first` finishes and `#historyRest` triggers `#idleOn` while in view,
+      // avoiding eager scans of 1,000+ older threads during reconnect storms.
+      link.idleHistory = [];
+      link.idleHistoryOwed = true;
       this.#enqueue(address, "history", Priority.background, this.#history(address, sweep, 0));
     }));
   }
@@ -2825,24 +3010,45 @@ export class StationsSync {
           sliced = 0;
         }
       });
-      // (which layer each is in, taken at once: taken one after the other, a chat moving between them meanwhile would be
-      // in neither)
-      const threads = [data.threadIds(address, PRIORITY_THREADS), data.threadIds(address, PRIORITY_THREADS, true)];
-      const sessionKeys = [data.sessionKeys(address, PRIORITY_SESSIONS), data.sessionKeys(address, PRIORITY_SESSIONS, true)];
+      // When `restOnly` is false (`#historyStart`), prepare only `first` and leave `rest` owed so reconnect bursts
+      // never scan 1,000+ older threads eagerly. When `restOnly` is true (`#idleOn`), capture both layers' ids at once
+      // so a chat moving between them meanwhile is never missed.
+      const threads = restOnly
+        ? [data.threadIds(address, PRIORITY_THREADS), data.threadIds(address, PRIORITY_THREADS, true)]
+        : [data.threadIds(address, PRIORITY_THREADS), []];
+      const sessionKeys = restOnly
+        ? [data.sessionKeys(address, PRIORITY_SESSIONS), data.sessionKeys(address, PRIORITY_SESSIONS, true)]
+        : [data.sessionKeys(address, PRIORITY_SESSIONS), []];
+      const stopped = () => gone() || (restOnly && !this.#workspaceInView(ofAddress(address)));
       const layer = (older: boolean) => Effect.gen({ self: this }, function* () {
         const reads: HistoryRead[] = [];
-        let visited = 0;
-        for (const id of threads[older ? 1 : 0]!) {
-          if (gone()) return null;
-          const read = this.#channelRead(entriesOf(address, id));
-          if (read !== null) reads.push(read);
-          // Finding the next page can read a chat's index from the database. Do not make a page being opened wait for
-          // every other chat's index to be read first.
-          yield* slice(visited++ === 0);
+        const ids = threads[older ? 1 : 0]!;
+        for (let at = 0; at < ids.length; at += 64) {
+          if (stopped()) return null;
+          const batchIds = ids.slice(at, at + 64);
+          const sums = data.entriesFillBatch(address, batchIds);
+          // Prime all spans in this slice synchronously before any `yield` so later cache invalidation
+          // (e.g. `cacheClear` / `putLog`) during a mid-batch yield cannot be overwritten by stale snapshots.
+          for (const sum of sums) {
+            data.primeLogSpan("entry", address, String(sum.id), sum.count > 0 ? { min: sum.min, max: sum.max, count: sum.count } : null);
+          }
+          let batchYielded = false;
+          for (const sum of sums) {
+            if (stopped()) return null;
+            const read = this.#channelRead(entriesOf(address, sum.id), batchYielded ? undefined : sum.last);
+            if (read !== null) reads.push(read);
+            sliced++;
+            if (this.#core.store.firstValuesPending() || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
+              yield* slice(true);
+              batchYielded = true;
+            }
+          }
+          // Always yield between 64-thread batches so foreground opens and view changes are never held up.
+          yield* slice(true);
         }
         const keys = sessionKeys[older ? 1 : 0]!;
         for (let at = 0; at < keys.length; at += HISTORY_SESSION_GROUP) {
-          if (gone()) return null;
+          if (stopped()) return null;
           for (const [key, again] of data.sessionsToRead(address, keys.slice(at, at + HISTORY_SESSION_GROUP))) {
             if (!again) continue;
             const topic = { topic: "session", station: address, key };
@@ -2858,17 +3064,17 @@ export class StationsSync {
       // whole have no read left (`#channelRead`), nor sessions read as they are (`sessionsToRead`).
       const latest = yield* layer(false);
       if (latest === null) return null;
-      const first = restOnly ? [] : latest;
-      if (!this.#workspaceInView(ofAddress(address))) return { first, rest: null };
+      if (!restOnly) return { first: latest, rest: null };
+      if (!this.#workspaceInView(ofAddress(address))) return { first: [], rest: null };
       const rest = yield* layer(true);
-      return rest === null ? null : { first, rest: restOnly ? [...latest, ...rest] : rest };
+      return rest === null ? null : { first: [], rest: [...latest, ...rest] };
     });
   }
 
   /// A channel's next read (channels/channels.ts `next`) as a read of its station's history, the read after it while
   /// items come.
-  #channelRead(channel: Channel): HistoryRead | null {
-    const read = this.channels.batched(channel);
+  #channelRead(channel: Channel, headHint?: number): HistoryRead | null {
+    const read = this.channels.batched(channel, headHint);
     if (read === null) return null;
     const apply = (a: { status: number; body: unknown }) => {
       const came = read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
@@ -3239,7 +3445,8 @@ export class StationsSync {
       }
       case "usage": {
         const from = get(data, "from");
-        this.#usageChanged(address, null, typeof from === "number" && Number.isFinite(from) ? from : null);
+        const validFrom = typeof from === "number" && Number.isFinite(from) ? from : null;
+        this.#usageChanged(address, null, validFrom, validFrom === null);
         return;
       }
       // Its screens came or went, or who is on them changed.
@@ -4719,6 +4926,9 @@ export class StationsSync {
             break;
           case "stationUsage":
             link.usageCurrent = false;
+            link.usageFrom = null;
+            link.usageForceWhole = true;
+            this.#core.data.of(address)?.clearSyncTag(address, "usage");
             this.usageShown(address);
             break;
           case "session":

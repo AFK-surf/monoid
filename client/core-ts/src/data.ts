@@ -10,7 +10,13 @@ import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } 
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
-import type { ChatFindHit, ChatFindMaker } from "./db/chat-find.ts";
+import {
+  chatFindOutsideFallback,
+  chatFindRankedFallback,
+  chatFindRecentFallback,
+  type ChatFindHit,
+  type ChatFindMaker,
+} from "./db/chat-find.ts";
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
 import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
@@ -118,6 +124,10 @@ export function dbName(sub: string): string {
 /// (`verified`: signatures checked on this device, vault/verified.ts; `keys`: this device's own keys' public halves as last read,
 /// shown while they are read again at start, views/lock.ts `KEYS_SHOWN`)
 export const DEVICE_TABLES = ["prefs", "changelog", "choice", "chat_ref", "drive_place", "verified", "keys", "auth"] as const;
+/// The record (by the approving account's sub) and the account document it is kept as: the new devices approved face to
+/// face whose approval did not finish (views/pair.ts).
+export const PAIR_PENDING_TABLE = "pairPending";
+export const PAIR_PENDING_DOC = "pair-pending-joins";
 export type DeviceTable = (typeof DEVICE_TABLES)[number];
 
 /// Compact immutable snapshot of the recovery-relevant fields read from disk `device/choice` before in-memory
@@ -1832,6 +1842,18 @@ export class Data {
     });
   }
 
+  /// Resolves ONLY once the account database for `sub` commits pending writes to SQLite; fails with `SqlError` on
+  /// rollback / disk full (or if no persistent database is open for `sub`).
+  writtenDurableForAccount(sub: string): Effect.Effect<void, SqlError> {
+    return Effect.suspend(() => {
+      const db = this.#dbs.get(sub);
+      if (db === undefined) return Effect.fail(new SqlError("account database unavailable", "other"));
+      // (one kept in memory alone, its file not opened, or read-only: nothing written to it outlives the app)
+      if (!this.isPersistentDb(db)) return Effect.fail(new SqlError("account database is not on disk", "other"));
+      return db.writtenDurable;
+    });
+  }
+
   // ── held topics ──
 
   /// A held topic's value, kept as it is (frozen: shared, the same object while it does not change); undefined while
@@ -2207,6 +2229,7 @@ export class Data {
         this.#readings.delete(station);
         return db.putStationDoc(station, "overview", value, at, topic);
       case "stationUsage":
+        this.#clearUsageRollupFallback(station);
         return db.putStationDoc(station, "usage", value, at, topic);
       case "drive":
         return db.putStationDoc(station, driveDoc(s("root"), s("path")), value, at, topic);
@@ -2366,6 +2389,7 @@ export class Data {
     if (db === "device") return this.device.get(table, key);
     if (db === null) return undefined;
     if (table === "me") return db.accountDoc("me");
+    if (table === PAIR_PENDING_TABLE) return db.accountDoc(PAIR_PENDING_DOC);
     return db.workspacePref(k[0], k[1]);
   }
 
@@ -2375,6 +2399,7 @@ export class Data {
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
     if (table === "me") return void db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
+    if (table === PAIR_PENDING_TABLE) return void db.putAccountDoc(PAIR_PENDING_DOC, value, null, topic);
     // (where the device is in a station's events: in the write of what they changed, never one of its own)
     if (table === "heard" && value !== undefined) return db.putCursor(HEARD_FLUSH_MS, key, k[0], k[1], value, topic);
     db.putWorkspacePref(k[0], k[1], value, topic);
@@ -2386,17 +2411,22 @@ export class Data {
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
     if (table === "me") return db.dropAccountDoc("me", topic);
+    if (table === PAIR_PENDING_TABLE) return db.dropAccountDoc(PAIR_PENDING_DOC, topic);
     db.putWorkspacePref(k[0], k[1], undefined, topic);
   }
 
   #recordTopic(table: string, key: string, db: AccountDb | "device" | null, k: [string, string]): Topic {
     if (table === "me") return { topic: "$account-record", account: key, name: "me" };
+    if (table === PAIR_PENDING_TABLE) return { topic: "$account-record", account: key, name: PAIR_PENDING_DOC };
     if (db === "device") return { topic: "$device-record", table, key };
     return { topic: "$workspace-pref", workspace: k[0], key: k[1] };
   }
 
   #recordAt(table: string, key: string): [AccountDb | "device" | null, [string, string]] {
     if (table === "me") return [this.#dbs.get(key) ?? null, ["", ""]];
+    // The new devices a person here approved face to face whose approval did not finish (views/pair.ts `pending`): in
+    // the approving account's own, by its sub.
+    if (table === PAIR_PENDING_TABLE) return [this.#dbs.get(key) ?? null, ["", ""]];
     if (table === "choice" && key.startsWith("ws:")) {
       const at = key.indexOf(":", 3);
       const ws = at < 0 ? key.slice(3) : key.slice(3, at);
@@ -2555,8 +2585,127 @@ export class Data {
     this.of(station)?.dropChat(station, id);
   }
 
-  syncTag(station: string, kind: "overview" | "marks" | "shared"): SyncTagRecord | null {
+  syncTag(station: string, kind: "overview" | "marks" | "shared" | "usage"): SyncTagRecord | null {
     return this.of(station)?.syncTag(station, kind) ?? null;
+  }
+
+  stationConfirmed(station: string, kind: string): number | null {
+    return this.of(station)?.stationConfirmed(station, kind) ?? null;
+  }
+
+  stationUsageMeta(station: string): import("./db/docs.ts").UsageDocMeta | null {
+    return this.of(station)?.stationUsageMeta(station) ?? null;
+  }
+
+  usageDocRev(station: string): number {
+    return this.of(station)?.usageDocRev(station) ?? 0;
+  }
+
+  touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void {
+    this.of(station)?.touchStationConfirmed(station, kind, confirmed, tag);
+  }
+
+  touchStationConfirmedIfTagMatches(station: string, kind: "overview" | "usage", confirmed: number, sentEtag: string, sentScope: string): "matched" | "mismatch" | "error" {
+    return this.of(station)?.touchStationConfirmedIfTagMatches(station, kind, confirmed, sentEtag, sentScope) ?? "mismatch";
+  }
+
+  /// Stations whose local 60d usage doc could not produce a rollup covering `today` (keyed by `${station}\0${offset}\0${today}`).
+  readonly #usageRollupFallback = new Set<string>();
+
+  isUsageRollupFallback(station: string, offset: number, today: string): boolean {
+    return this.#usageRollupFallback.has(`${station}\0${offset}\0${today}`);
+  }
+
+  #clearUsageRollupFallback(station: string): void {
+    const prefix = `${station}\0`;
+    for (const k of this.#usageRollupFallback) {
+      if (k.startsWith(prefix)) this.#usageRollupFallback.delete(k);
+    }
+  }
+
+  /// Lightweight existence check for `station(kind = 'usage')` rows across `addresses` (reads 0 bytes of `json`).
+  stationsWithUsage(addresses: readonly string[]): Set<string> {
+    const out = new Set<string>();
+    const byDb = new Map<AccountDb, string[]>();
+    for (const addr of addresses) {
+      const db = this.of(addr);
+      if (!db) continue;
+      let list = byDb.get(db);
+      if (list === undefined) {
+        list = [];
+        byDb.set(db, list);
+      }
+      list.push(addr);
+    }
+    for (const [db, list] of byDb) {
+      for (const hit of db.stationsWithUsage(list)) out.add(hit);
+    }
+    return out;
+  }
+
+  #usageRollupTaskFor(db: AccountDb): Task | null {
+    return db.usageRollupTask(
+      (addr, fallback) => {
+        if (fallback) {
+          const now = this.#host.nowMs();
+          const off = this.#host.utcOffsetMin(now);
+          const local = Math.trunc(now) + off * 60_000;
+          const start = local - (((local % 86_400_000) + 86_400_000) % 86_400_000);
+          const today = new Date(start).toISOString().slice(0, 10);
+          this.#usageRollupFallback.add(`${addr}\0${off}\0${today}`);
+        } else {
+          this.#clearUsageRollupFallback(addr);
+        }
+        this.#tell({ topic: "stationUsage", station: addr });
+      },
+      (built) => {
+        const md = (built as { maxDay?: unknown } | null)?.maxDay;
+        if (typeof md !== "string" || md === "") return true;
+        const now = this.#host.nowMs();
+        const off = this.#host.utcOffsetMin(now);
+        const local = Math.trunc(now) + off * 60_000;
+        const start = local - (((local % 86_400_000) + 86_400_000) % 86_400_000);
+        const today = new Date(start).toISOString().slice(0, 10);
+        return today >= md;
+      },
+    );
+  }
+
+  /// Whether `station`'s account DB is writable and has an active maintainer that can backfill `usage.rollup`.
+  canBackfillUsageRollup(station: string): boolean {
+    const db = this.of(station);
+    return (
+      db !== undefined &&
+      !db.readOnly &&
+      !db.full &&
+      !db.failedWrite() &&
+      db.kept.keeps(BESIDE.usageRollup) &&
+      this.#maints.has(db) &&
+      !this.#usageRollupFailed.has(db)
+    );
+  }
+
+  /// Re-enqueue `usage.rollup` maintenance for the account(s) owning `addresses` (e.g. upgraded DB or timezone change).
+  kickUsageRollup(addresses: readonly string[]): void {
+    const seen = new Set<AccountDb>();
+    for (const addr of addresses) {
+      const db = this.of(addr);
+      if (!db || seen.has(db) || this.#usageRollupFailed.has(db)) continue;
+      seen.add(db);
+      const maint = this.#maints.get(db);
+      if (!maint) continue;
+      const task = this.#usageRollupTaskFor(db);
+      if (task !== null) maint.add(task);
+    }
+  }
+
+  putUsageWithTag(station: string, value: unknown, confirmed = true, tag?: SyncTagRecord | null, reuseFrozen = false): void {
+    const db = this.of(station);
+    if (!db) return;
+    this.#clearUsageRollupFallback(station);
+    const at = confirmed ? this.#host.nowMs() : null;
+    db.putStationDoc(station, "usage", value, at, { topic: "stationUsage", station }, true, tag, reuseFrozen);
+    this.#usageRollupFailed.delete(db);
   }
 
   hasOverviewDoc(station: string): boolean {
@@ -3178,7 +3327,7 @@ export class Data {
     this.#chatFind = { key, maker, onSettled };
     const k = key();
     for (const db of this.#dbs.values()) {
-      if (!db.readOnly && db.chatFind.hasLeft(db.sql, k)) {
+      if (!db.readOnly && db.chatFindVerified && db.chatFind.hasLeft(db.sql, k)) {
         this.maintain(db, db.chatFindTask(key, maker, onSettled));
       }
     }
@@ -3186,7 +3335,7 @@ export class Data {
 
   #settleChatFind(db: AccountDb): { key: string; reading: boolean } | null {
     const cf = this.#chatFind;
-    if (cf === null) return null;
+    if (cf === null || !db.chatFindVerified) return null;
     const key = cf.key();
     const left = db.chatFindSettle(key, cf.maker);
     if (left) this.maintain(db, db.chatFindTask(cf.key, cf.maker, cf.onSettled));
@@ -3216,27 +3365,44 @@ export class Data {
       }
       xs.push(b);
     }
+    const cf = this.#chatFind;
+    if (cf === null) return { hits: [], reading: false };
     let reading = false;
     const hits: ChatFindHit[] = [];
     for (const [db, dbBriefs] of byDb) {
       const settled = this.#settleChatFind(db);
-      if (settled === null) continue;
-      if (settled.reading) reading = true;
-      for (const h of db.chatFind.ranked(
-        db.sql,
-        settled.key,
-        dbBriefs,
-        words,
-        exclude,
-        limit,
-        picker,
-        opened,
-        extraLeaveOut,
-        (st, id) => db.chatCached(st, id),
-        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
-      )) {
-        hits.push(h);
-      }
+      const found =
+        settled === null
+          ? chatFindRankedFallback(
+              db.sql,
+              cf.maker,
+              dbBriefs,
+              words,
+              exclude,
+              limit,
+              picker,
+              opened,
+              extraLeaveOut,
+              (st, id) => db.chatCached(st, id),
+              (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+            )
+          : (() => {
+              if (settled.reading) reading = true;
+              return db.chatFind.ranked(
+                db.sql,
+                settled.key,
+                dbBriefs,
+                words,
+                exclude,
+                limit,
+                picker,
+                opened,
+                extraLeaveOut,
+                (st, id) => db.chatCached(st, id),
+                (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+              );
+            })();
+      for (const h of found) hits.push(h);
     }
     return { hits, reading };
   }
@@ -3262,24 +3428,40 @@ export class Data {
       }
       xs.push(b);
     }
+    const cf = this.#chatFind;
+    if (cf === null) return { shared: [], rest: [], reading: false };
     let reading = false;
     const shared: ChatFindHit[] = [];
     const rest: ChatFindHit[] = [];
     for (const [db, dbBriefs] of byDb) {
       const settled = this.#settleChatFind(db);
-      if (settled === null) continue;
-      if (settled.reading) reading = true;
-      const r = db.chatFind.outside(
-        db.sql,
-        settled.key,
-        dbBriefs,
-        words,
-        limit,
-        wsScope,
-        opened,
-        (st, id) => db.chatCached(st, id),
-        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
-      );
+      const r =
+        settled === null
+          ? chatFindOutsideFallback(
+              db.sql,
+              cf.maker,
+              dbBriefs,
+              words,
+              limit,
+              wsScope,
+              opened,
+              (st, id) => db.chatCached(st, id),
+              (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+            )
+          : (() => {
+              if (settled.reading) reading = true;
+              return db.chatFind.outside(
+                db.sql,
+                settled.key,
+                dbBriefs,
+                words,
+                limit,
+                wsScope,
+                opened,
+                (st, id) => db.chatCached(st, id),
+                (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+              );
+            })();
       for (const h of r.shared) shared.push(h);
       for (const h of r.rest) rest.push(h);
     }
@@ -3307,25 +3489,40 @@ export class Data {
       }
       xs.push(st);
     }
+    const cf = this.#chatFind;
+    if (cf === null) return { hits: [], reading: false };
     let reading = false;
     const hits: ChatFindHit[] = [];
     for (const [db, dbStations] of byDb) {
       const settled = this.#settleChatFind(db);
-      if (settled === null) continue;
-      if (settled.reading) reading = true;
-      for (const h of db.chatFind.recent(
-        db.sql,
-        settled.key,
-        dbStations,
-        exclude,
-        leaveOut,
-        limit,
-        opened,
-        (st, id) => db.chatCached(st, id),
-        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
-      )) {
-        hits.push(h);
-      }
+      const found =
+        settled === null
+          ? chatFindRecentFallback(
+              db.sql,
+              cf.maker,
+              dbStations,
+              exclude,
+              leaveOut,
+              limit,
+              opened,
+              (st, id) => db.chatCached(st, id),
+              (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+            )
+          : (() => {
+              if (settled.reading) reading = true;
+              return db.chatFind.recent(
+                db.sql,
+                settled.key,
+                dbStations,
+                exclude,
+                leaveOut,
+                limit,
+                opened,
+                (st, id) => db.chatCached(st, id),
+                (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+              );
+            })();
+      for (const h of found) hits.push(h);
     }
     return { hits, reading };
   }
@@ -3618,6 +3815,9 @@ export class Data {
 
   /// The values of `owners` kept under their keys (`keys`), across their databases (db/kept.ts `many`).
   keptMany<V>(d: Kept<V>, owners: readonly Owner[], keys: readonly string[]): (V | undefined)[] {
+    if (d.told !== undefined) {
+      for (const owner of owners) this.#readQuery({ topic: d.told, station: owner[0] });
+    }
     const out: (V | undefined)[] = owners.map(() => undefined);
     const by = new Map<AccountDb, number[]>();
     for (let i = 0; i < owners.length; i++) {
@@ -3840,6 +4040,7 @@ export class Data {
 
   /// Each open database's executor of what it keeps up.
   readonly #maints = new Map<AccountDb, Maint>();
+  readonly #usageRollupFailed = new Set<AccountDb>();
   /// Whether the device is idle for a task of one statement (`Quiet`): none told, as for a database alone, nothing asks.
   maintQuiet: () => Quiet = () => null;
   /// The first views out (core.ts: store.ts `firstViews`); with no core, a background step's turn.
@@ -3872,7 +4073,15 @@ export class Data {
         quiet: () => this.maintQuiet(),
         now: () => this.#host.monotonicMs(),
         yields: this.#host.sqlYields === true,
-        told: (event) => this.maintTold(event),
+        told: (event) => {
+          if (event.task === "usage.rollup" && (event.outcome === "failed" || event.outcome === "refused")) {
+            this.#usageRollupFailed.add(db);
+            for (const addr of db.allStationsWithUsage()) {
+              this.#tell({ topic: "stationUsage", station: addr });
+            }
+          }
+          this.maintTold(event);
+        },
         // (its kind alone: an error's words may name what it was about)
         failed: (task, error) => this.#host.report?.(new Error(`a database's upkeep failed: ${task} (${errorKind(error)})`)),
       },
@@ -3882,10 +4091,12 @@ export class Data {
       if (task.name === "chat.find" && this.#chatFind !== null) continue;
       maint.add(task);
     }
-    if (this.#chatFind !== null && !db.readOnly && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
+    if (this.#chatFind !== null && !db.readOnly && db.chatFindVerified && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
       maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));
     }
     this.#prune(db, maint);
+    const rollupTask = this.#usageRollupTaskFor(db);
+    if (rollupTask !== null) maint.add(rollupTask);
     maint.add(db.vacuumTask());
     maint.add(db.trimTask(1));
     this.#runner.fork(Effect.ensuring(maint.run(), Effect.sync(() => this.#maints.get(db) === maint && this.#maints.delete(db))));
@@ -3902,6 +4113,7 @@ export class Data {
   #stopMaint(db: AccountDb): void {
     this.#maints.get(db)?.stop();
     this.#maints.delete(db);
+    this.#usageRollupFailed.delete(db);
   }
 
   /// Something an executor waits on may have changed (a page shown or not: `Quiet`).
@@ -4138,6 +4350,11 @@ export class Data {
     return this.of(station)?.threadIds(station, first, older) ?? [];
   }
 
+  /// Batch summary of `ids`'s `thread.last` and held `entry` span, preserving input order (`sessions-threads.ts` `entriesFillBatch`).
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] {
+    return this.of(station)?.entriesFillBatch(station, ids) ?? [];
+  }
+
   /// Of those, the ones the device has yet to bring the latest of (db/sessions-threads.ts `threadsBehind`).
   threadsBehind(station: string, first: number): number[] {
     return this.of(station)?.threadsBehind(station, first) ?? [];
@@ -4270,6 +4487,11 @@ export class Data {
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null {
     this.#readQuery({ topic: "$log", table, station, id });
     return this.of(station)?.logSpan(table, station, id) ?? null;
+  }
+
+  /// Seed the cached log span from a batched read when uncached (`logs.ts` `primeLogSpan`).
+  primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void {
+    this.of(station)?.primeLogSpan(table, station, id, span);
   }
 
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {

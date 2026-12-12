@@ -7,6 +7,7 @@ import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // Verification for the profiles' and stations' sidebars (`places_side_node.pion`):
 // - an account's card in `profiles_side_node`: one line, its tightest window's bar (a Google account's one a pool), a
@@ -40,21 +41,57 @@ fn test_side_at(laid_w : Double, tape : Bool) -> SideAt {
 }
 
 ///|
-fn open_profiles_side_tester(items : Array[codec::Json], laid_w~ : Double, platform? : Int, words_scale? : Double) -> ui::Tester {
+/// What `prefs.set` says of the prefs' `sidebars` written into `kept` as the core keeps them (null taken out): told on
+/// as a new value, as the core's prefs topic is.
+fn prefs_sidebars_write(kept : signals::Signal[Option[codec::Json]], said : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  match signals::untracked(fn() { kept.get() }) {
+    Some(codec::Json::Object(m)) =>
+    { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => out.set(k, v), None => break } } }
+    _ => ()
+  }
+  { let it = collections::ordered_map_iter_lazy(said); while true { match (it.next)() { Some((k, codec::Json::Null)) => out.remove(k) |> ignore, Some((k, v)) => out.set(k, v), None => break } } }
+  kept.set(Some(codec::Json::Object(out)))
+}
+
+///|
+/// The profiles' sidebar of workspace `ws` (two workspaces listed), the prefs' `sidebars` the device's `kept` (None: not
+/// come yet). `prefs.set` goes to `call` where given, else what it says of them is written into `kept` (null taken out)
+/// as the core keeps them, and answered.
+fn open_profiles_side_tester(items : Array[codec::Json], laid_w~ : Double, rows? : signals::Signal[Array[codec::Json]], platform? : Int, words_scale? : Double, ws? : String, kept? : signals::Signal[Option[codec::Json]], call? : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> ui::Tester {
   let platform = match platform { Some(x) => x, None => 0 }
   let words_scale = match words_scale { Some(x) => x, None => 1.0 }
+  let ws = match ws { Some(x) => x, None => "ws-side-align" }
+  let kept : signals::Signal[Option[codec::Json]] = match kept { Some(x) => x, None => signals::signal(Some(codec::Json::Object(collections::ordered_map_new()))) }
+  let call = match call { Some(x) => x, None => fn(name, params, done) {
+    match (name, settings::field(Some(params), "sidebars")) {
+      ("prefs.set", Some(codec::Json::Object(said))) => {
+        prefs_sidebars_write(kept, said)
+        done(Ok(codec::Json::Null))
+      }
+      _ => done(Err(codec::Json::String("no " + name + " made up")))
+    }
+  } }
 
   sfbase::reset()
   sf::set_words(sfbase::fill)
+  let workspace = fn(id : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(id))])) }
   let src = sfbase::made_source(topic=fn(name, _) {
     match name {
       "workspaces" =>
-      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-side-align")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
-      "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws-side-align"))]; collections::ordered_map_from_array(pairs) })))
-      "profiles" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("items", codec::Json::Array(items)), ("manages", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
+      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([workspace("ws-side-align"), workspace("ws-other")]))]; collections::ordered_map_from_array(pairs) }))]),)
+      "prefs" => {
+        let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]
+        match kept.get() {
+          Some(said) => pairs.push(("sidebars", said))
+          Option::None => ()
+        }
+        Some(codec::Json::Object(collections::ordered_map_from_array(pairs)))
+      }
+      "profiles" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("items", codec::Json::Array(match rows { Some(r) => r.get(), None => items })), ("manages", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
       _ => Option::None
     }
-  })
+  }, call=call)
   let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=laid_w, h=900.0, platform=platform, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:209:11-209:94@stillfail")
   t.set_font_scale(words_scale)
   ui::set_view_app(fn(root) {
@@ -90,7 +127,7 @@ test "profiles_side_node: an account's card is one line, its tightest window's b
     for gone in ["Max", "Ultra", "Pro", "Willow", "Fable"] {
       if collections::arr_filter(t.words(), fn(w) { w.0 == gone }).length() > 0 { panic("\{gone} shown on a card at \{at}") }
     }
-    for shown in ["去登录", "无额度接口", "显示 9 个已耗尽的", "1h33m", "3d7h", "30m", "78%"] {
+    for shown in ["去登录", "无额度接口", "自动折叠已耗尽的账号", "1h33m", "3d7h", "30m", "78%"] {
       if !(t.find(shown) is Some(_)) { panic("\{shown} not shown at \{at}") }
     }
     // (the tightest window alone: lin's 5h at 48%, its week's 85% only over it; one bar of each pool where it is Google's)
@@ -115,22 +152,278 @@ test "profiles_side_node: an account's card is one line, its tightest window's b
   order(["kai@example.com", "ann@example.com", "mia@example.com", "ben@example.com", "ray@example.com"])
   order(["leo@example.com", "dev001@example.com", "Google AI Ultra（Pi）", "ivy@example.com", "joy@example.com"])
   // (the switch's words as far in as the groups' headings under them, the switch a small one)
-  match (t.rect_of("显示 9 个已耗尽的"), t.rect_of("Google")) {
+  match (t.rect_of("自动折叠已耗尽的账号"), t.rect_of("Google")) {
     (Some(said), Some(heading)) => if !(said.0 == heading.0) { panic("the switch's words at \{said.0}, the headings at \{heading.0}") }
     _ => panic("the switch's words or a group's heading not shown")
   }
-  let (_, _, sw, sh) = t.get(.Switch, label="显示 9 个已耗尽的").rect
+  let (_, _, sw, sh) = t.get(.Switch, label="自动折叠已耗尽的账号").rect
   if !(sw == sf::small_switch.0 && sh == sf::small_switch.1) { panic("the switch \{sw} by \{sh}, not a small one") }
   // (the switch folds the spent away, and back)
-  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.click(.Switch, label="自动折叠已耗尽的账号")
   t.run_for(ui::move_most_ms)
   for gone in ["zoe@example.com", "ben@example.com", "ivy@example.com", "1h33m"] {
     if t.find(gone) is Some(_) { panic("\{gone} shown with the spent folded away") }
   }
   if !(t.find("lin@example.com") is Some(_)) { panic("an account with allowance left folded away with the spent") }
-  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.click(.Switch, label="自动折叠已耗尽的账号")
   t.run_for(ui::move_most_ms)
   if !(t.find("zoe@example.com") is Some(_)) { panic("the spent not shown again") }
+}
+
+///|
+/// Whether the spent accounts of fx_cards_profiles show in `t` (all of them, or none: never some), and the switch says so.
+fn spent_rows_shown(t : ui::Tester, at : String) -> Bool {
+  let shown = collections::arr_filter(["zoe@example.com", "ben@example.com", "ivy@example.com", "1h33m"], fn(w) { t.find(w) is Some(_) })
+  if !(t.find("lin@example.com") is Some(_)) { panic("an account with allowance left not shown \{at}") }
+  let on = t.get(.Switch, label="自动折叠已耗尽的账号").check == Some(view::Check::On)
+  if shown.length() == 4 && !on { true } else if shown.length() == 0 && on { false } else { panic("the spent shown in part, or not as the switch says \{at}: " + shown.join(", ")) }
+}
+
+///|
+fn spent_fx_items() -> Array[codec::Json] {
+  match settings::fx_cards_profiles() {
+    codec::Json::Object(m) =>
+    match m.get("items") {
+      Some(codec::Json::Array(xs)) => xs
+      _ => []
+    }
+    _ => []
+  }
+}
+
+///|
+test "profiles_side_node: a wholly spent provider keeps its heading and can open independently" {
+  let items = collections::arr_filter(spent_fx_items(), fn(e) {
+    settings::text(Some(e), "group") != "google" && settings::text(Some(e), "title") != "lin@example.com"
+  })
+  let kept = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("ws-side-align\nprofilesSpent", codec::Json::String("closed"))]))))
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  if t.find("Claude 订阅") is None { panic("the wholly spent provider has lost its heading") }
+  if t.find("zoe@example.com") is Some(_) { panic("a spent account shown before opening its provider") }
+  if t.audit() != [] { panic(t.audit().join("; ")) }
+  t.click(.Button, label="Claude 订阅，2 个已耗尽的账号")
+  t.run_for(ui::move_most_ms)
+  if t.audit() != [] { panic(t.audit().join("; ")) }
+  if t.find("zoe@example.com") is None || t.find("ben@example.com") is Some(_) { panic("only Claude should be open") }
+}
+
+///|
+test "profiles_side_node: manual expansion lasts only in this workspace's sidebar" {
+  let items = collections::arr_filter(spent_fx_items(), fn(e) { settings::text(Some(e), "group") == "claude" })
+  let closed = codec::Json::String("closed")
+  let kept = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("ws-side-align\nprofilesSpent", closed), ("ws-other\nprofilesSpent", closed)]))))
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  let label = "Claude 订阅，2 个已耗尽的账号"
+  let check = fn(open : Bool) {
+    if t.all(.Button, label=label, expanded=open).length() != 1 || (t.find("zoe@example.com") is Some(_)) != open { panic("wrong workspace disclosure") }
+    if t.audit() != [] { panic(t.audit().join("; ")) }
+  }
+  check(false)
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  check(true)
+  for workspace in ["ws-other", "ws-side-align"] {
+    sfbase::app.picked.set(workspace)
+    t.run_for(ui::move_most_ms)
+    check(false)
+  }
+}
+
+///|
+test "profiles_side_node: provider disclosures follow refreshed rows and reset with the switch" {
+  let items = spent_fx_items()
+  let rows = signals::signal(items)
+  let t = open_profiles_side_tester(items, laid_w=320.0, rows=rows)
+  let toggle = fn() {
+    t.click(.Switch, label="自动折叠已耗尽的账号")
+    t.run_for(ui::move_most_ms)
+  }
+  let claude = "Claude 订阅，2 个已耗尽的账号"
+  let gpt = "ChatGPT 订阅，2 个已耗尽的账号"
+  let google = "Google，5 个已耗尽的账号"
+  let check = fn(c : Bool, g : Bool) {
+    for pair in [(claude, c), (gpt, g), (google, false)] {
+      let (label, expanded) = pair
+      if t.all(.Button, label=label, expanded=expanded).length() != 1 { panic("wrong disclosure for \{label}") }
+    }
+    for pair in [("zoe@example.com", c), ("sam@example.com", c), ("ben@example.com", g), ("ray@example.com", g), ("ivy@example.com", false), ("lin@example.com", true), ("dev001@example.com", true), ("去登录", true), ("无额度接口", true)] {
+      let (word, visible) = pair
+      if (t.find(word) is Some(_)) != visible { panic("wrong visibility for \{word}") }
+    }
+    // The two meters are one tall trailing control. Center the title on the pair.
+    let name = collections::opt_unwrap(t.rect_of("dev001@example.com"))
+    let first = collections::opt_unwrap(t.rect_of("Gemini"))
+    let last = collections::opt_unwrap(t.rect_of("C/G"))
+    let offset = name.1 + name.3 / 2.0 - (first.1 + last.1 + last.3) / 2.0
+    if first.1 >= last.1 || offset < -1.0 || offset > 1.0 { panic("dual-meter title off center by \{offset}") }
+  }
+  toggle()
+  check(false, false)
+  // Hit the count and the chevron at opposite ends of the same button.
+  let (x, y, w, h) = t.get(.Button, label=claude).rect
+  t.tap(x + 7.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  check(true, false)
+  t.click(.Button, label=gpt)
+  t.run_for(ui::move_most_ms)
+  check(true, true)
+  // Keep quota refresh separate from hovering a preview as the rows move under the pointer.
+  t.move_to(0.0, 0.0)
+  rows.set(collections::arr_filter(items, fn(e) { settings::text(Some(e), "title") != "ann@example.com" }))
+  t.run_for(ui::move_most_ms)
+  check(true, true)
+  // When Claude refills and runs out again only its manual expansion expires.
+  rows.set(collections::arr_filter(items, fn(e) {
+    let name = settings::text(Some(e), "title")
+    name != "sam@example.com" && name != "zoe@example.com"
+  }))
+  t.run_for(ui::move_most_ms)
+  if !t.all(.Button, has="Claude 订阅，").is_empty() || t.find("ben@example.com") is None { panic("wrong controls after one group refilled") }
+  rows.set(items)
+  t.run_for(ui::move_most_ms)
+  check(false, true)
+  t.click(.Button, label=claude)
+  t.run_for(ui::move_most_ms)
+  check(true, true)
+  t.tap(x + w - 7.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  check(false, true)
+  toggle()
+  if !spent_rows_shown(t, "auto-collapse off") || !t.all(.Button, has="已耗尽的账号").is_empty() { panic("a disclosure still active with the switch off") }
+  toggle()
+  check(false, false)
+  // A quota refresh can change the count, or remove the last spent row.
+  t.click(.Button, label=claude)
+  t.run_for(ui::move_most_ms)
+  rows.set(collections::arr_filter(items, fn(e) { settings::text(Some(e), "title") != "sam@example.com" }))
+  t.run_for(ui::move_most_ms)
+  if t.all(.Button, label="Claude 订阅，1 个已耗尽的账号", expanded=true).length() != 1 || t.find("sam@example.com") is Some(_) || t.find("zoe@example.com") is None { panic("the open group did not follow its new count") }
+  rows.set(collections::arr_filter(items, fn(e) { !(profile_pool_stand(Some(e)) is sfbase::PoolStand::Spent(_)) }))
+  t.run_for(ui::move_most_ms)
+  if !t.all(.Button, has="已耗尽的账号").is_empty() || !t.all(.Switch, label="自动折叠已耗尽的账号").is_empty() || t.find("lin@example.com") is None { panic("stale controls after the last spent account went away") }
+}
+
+///|
+test "profiles_side_node: a group with no spent accounts has no disclosure" {
+  let items = collections::arr_filter(spent_fx_items(), fn(e) {
+    settings::text(Some(e), "group") != "claude" || settings::text(Some(e), "title") == "lin@example.com"
+  })
+  let t = open_profiles_side_tester(items, laid_w=320.0)
+  t.click(.Switch, label="自动折叠已耗尽的账号")
+  t.run_for(ui::move_most_ms)
+  if t.find("Claude 订阅") is None || t.find("lin@example.com") is None { panic("the unspent group disappeared") }
+  if !t.all(.Button, has="Claude 订阅，").is_empty() || t.all(.Button, has="已耗尽的账号", expanded=false).length() != 2 { panic("the wrong groups fold") }
+}
+
+///|
+test "profiles_side_node: long names and three-digit counts fit narrow sidebars in both languages" {
+  let items : Array[codec::Json] = []
+  guard spent_fx_items()[0] is codec::Json::Object(row) else { panic("missing spent account") }
+  for i in 0..<120 {
+    let m = row.copy()
+    m.set("key", codec::Json::String("ac/\{i}"))
+    m.set("group", codec::Json::String("opencode"))
+    m.set("groupTitle", codec::Json::String("OpenCode Go subscriptions"))
+    items.push(codec::Json::Object(m))
+  }
+  for lang in ["zh", "en"] {
+    for width in [side_min, 240.0, 320.0, 390.0] {
+      let t = open_profiles_side_tester(items, laid_w=width, words_scale=1.3)
+      sf::set_language(Some(lang))
+      t.run_for(ui::move_most_ms)
+      let words = if lang == "en" { "Auto-collapse accounts out of quota" } else { "自动折叠已耗尽的账号" }
+      t.click(.Switch, label=words)
+      t.run_for(ui::move_most_ms)
+      if t.audit() != [] { panic("\{lang} sidebar at \{width}: " + t.audit().join("; ")) }
+      let runs = t.text_runs()
+      let drawn = collections::arr_map(runs, fn(r) { r.text }).join("").replace(" ", "")
+      if !drawn.contains("OpenCodeGosubscriptions") || !drawn.contains(words.replace(" ", "")) || !collections::arr_iter(runs).any(fn(r) { r.text == "120" }) { panic("clipped text in \{lang} at \{width}: " + drawn) }
+      let label = if lang == "en" { "OpenCode Go subscriptions, accounts out of quota (120)" } else { "OpenCode Go subscriptions，120 个已耗尽的账号" }
+      for open in [true, false] {
+        t.click(.Button, label=label)
+        t.run_for(ui::move_most_ms)
+        if t.all(.Button, label=label, expanded=open).length() != 1 { panic("wrong disclosure in \{lang}") }
+        if t.audit() != [] { panic("\{lang} sidebar at \{width}: " + t.audit().join("; ")) }
+      }
+      sf::set_language(Option::None)
+    }
+  }
+}
+
+///|
+test "profiles_side_node: the switch folding the spent away is kept for the workspace, as the sidebar is made again" {
+  let items = spent_fx_items()
+  let kept : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_new())))
+  let key = "ws-side-align\nprofilesSpent"
+  let said = fn() { settings::text(signals::untracked(fn() { kept.get() }), key) }
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  if !spent_rows_shown(t, "where nothing is kept") { panic("the spent folded away where nothing is kept") }
+  // (folded away: at once, kept as "closed", and still folded once the sidebar is made again)
+  t.click(.Switch, label="自动折叠已耗尽的账号")
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "just folded") { panic("the spent shown just after the switch folded them away") }
+  if !(said() == "closed") { panic("the fold not kept: \{said()}") }
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  if spent_rows_shown(t, "made again folded") { panic("the spent shown again as the sidebar is made again") }
+  // (another workspace keeps its own: shown there)
+  let o = open_profiles_side_tester(items, laid_w=320.0, ws="ws-other", kept=kept)
+  if !spent_rows_shown(o, "in another workspace") { panic("another workspace's spent folded away with this one's") }
+  // (shown again: the kept fold taken out, and shown once the sidebar is made again)
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  t.click(.Switch, label="自动折叠已耗尽的账号")
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "just shown") { panic("the spent not shown just after the switch showed them") }
+  if !(said() == "") { panic("the fold still kept once shown again: \{said()}") }
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  if !spent_rows_shown(t, "made again shown") { panic("the spent folded away again as the sidebar is made again") }
+}
+
+///|
+test "profiles_side_node: the spent switch follows prefs that come late, holds a press until the prefs say it, then follows another window" {
+  let items = spent_fx_items()
+  let key = "ws-side-align\nprofilesSpent"
+  let folded = fn(v : codec::Json) { Some(codec::Json::Object(collections::ordered_map_from_array([(key, v)]))) }
+  // (the prefs' sidebars not come yet: shown; come folded: folded)
+  let kept : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept, call=fn(_, _, done) { answers.push(done) })
+  if !spent_rows_shown(t, "before the prefs") { panic("the spent folded away before the prefs came") }
+  kept.set(folded(codec::Json::String("closed")))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "prefs came folded") { panic("the spent shown though the prefs came folded") }
+  // (pressed, answered Ok before the prefs say it: held, shown)
+  t.click(.Switch, label="自动折叠已耗尽的账号")
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "pressed") { panic("the spent not shown at the press") }
+  answers[0](Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "answered before the prefs") { panic("the press let go of before the prefs said it") }
+  // (the prefs say it: theirs from now on; another window folds them again: folded here too)
+  kept.set(folded(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "prefs said it") { panic("the spent folded away as the prefs said what was pressed") }
+  kept.set(folded(codec::Json::String("closed")))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "another window folded") { panic("another window's fold held off by a press already written") }
+  // (pressed, the prefs say it before the answer: let go of; another window shows them: shown, the late Ok changes nothing)
+  t.click(.Switch, label="自动折叠已耗尽的账号")
+  t.run_for(ui::move_most_ms)
+  kept.set(folded(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  kept.set(folded(codec::Json::String("closed")))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "another window folded before the answer") { panic("another window's fold held off by a press the prefs said") }
+  answers[1](Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "late Ok") { panic("a late Ok took the press back over the prefs") }
+  // (pressed and refused: back to what the prefs say)
+  t.click(.Switch, label="自动折叠已耗尽的账号")
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "pressed again") { panic("the spent not shown at the press") }
+  answers[2](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("refused")), ("message", codec::Json::String("no"))]))))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "refused") { panic("a refused press still shown as kept") }
+  if !(answers.length() == 3) { panic("prefs.set said \{answers.length()} times, not 3") }
 }
 
 ///|

@@ -11,8 +11,8 @@
 // A search makes at most `CHAT_FIND_INLINE` rows first (those a station's last writes marked); the rest are a task of
 // the database's register (`chat.find`, cc_maint.pion: registered as the database is mounted and as a search finds rows
 // left), a step of at most its size a turn under its budget, the records already there marked first
-// (`store::chat_find_fill_part`). A row not made yet is not found: a search answered while rows were left is said again
-// once all are made.
+// (`store::chat_find_fill_part`). This index finds only completed rows. Global search can also check the titles
+// shown in the chat list. A search answered while rows were left is said again once all are made.
 //
 // A walk passes every row under the key where few or none take its words (`zzz`): a page's search walks in parts of
 // `CHAT_FIND_PART_ROWS` rows (`chat_find_parts`), at most `CHAT_FIND_WALK_PARTS` asked and each turn after, its page
@@ -78,6 +78,7 @@ struct ChatFindWalk {
   names : Array[(String, String)]
   shared_with : String
   parts : Array[store::ChatFindWhich]
+  drives : Array[Option[store::ChatFindDrive]]
   most : Array[Int]
   found : Array[Array[store::ChatFound]]
   hits_by : Map[String, store::SearchChatHit]
@@ -154,7 +155,7 @@ fn ClientCore::chat_find_noted(self : ClientCore, station : String, id : String,
 fn ClientCore::chat_find_make(
   self : ClientCore,
   most : Int,
-  put : (String, Array[store::ChatFindMade], Array[(String, String)]) -> sql::SqlResult[Unit],
+  put : (String, Array[store::ChatFindMade], Array[(String, String)], Map[String, store::ChatFindPrev]) -> sql::SqlResult[Unit],
 ) -> sql::SqlResult[Bool] {
   let key = self.chat_find_key()
   let records = match store::chat_find_unmade(self.db, key, most) {
@@ -163,7 +164,9 @@ fn ClientCore::chat_find_make(
   }
   let made : Array[store::ChatFindMade] = []
   let gone : Array[(String, String)] = []
+  let prev : Map[String, store::ChatFindPrev] = Map::new()
   for r in records {
+    prev.set(r.station + "\u{1}" + r.id, r.prev)
     match r.json {
       Some(json) => {
         let doc = match base_codec::json_parse(json) {
@@ -176,7 +179,7 @@ fn ClientCore::chat_find_make(
     }
   }
   if records.length() > 0 {
-    match put(key, made, gone) {
+    match put(key, made, gone, prev) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -205,8 +208,8 @@ fn ClientCore::chat_find_step(self : ClientCore, most : Int) -> Bool {
   let db = self.db
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
-  let res = self.chat_find_make(most, fn(key : String, made : Array[store::ChatFindMade], gone : Array[(String, String)]) -> sql::SqlResult[Unit] {
-    match store::chat_find_put(db, key, made, gone) {
+  let res = self.chat_find_make(most, fn(key : String, made : Array[store::ChatFindMade], gone : Array[(String, String)], prev : Map[String, store::ChatFindPrev]) -> sql::SqlResult[Unit] {
+    match store::chat_find_put(db, key, made, gone, prev=prev) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         for m in made { made_all.push(m) }
@@ -257,10 +260,10 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
     made_all.clear()
     gone_all.clear()
-    self.chat_find_make(n, fn(key : String, made : Array[store::ChatFindMade], gone : Array[(String, String)]) -> sql::SqlResult[Unit] {
+    self.chat_find_make(n, fn(key : String, made : Array[store::ChatFindMade], gone : Array[(String, String)], prev : Map[String, store::ChatFindPrev]) -> sql::SqlResult[Unit] {
       for m in made { made_all.push(m) }
       for g in gone { gone_all.push(g) }
-      store::chat_find_put_part(d, key, made, gone)
+      store::chat_find_put_part(d, key, made, gone, prev=prev)
     })
   })
   match w {
@@ -296,7 +299,13 @@ fn ClientCore::chat_find_answering(self : ClientCore, id : Int64, topic : protoc
   s.find_asker = Some(ChatFindAsker::{
     topic: key,
     held: fn() -> Bool { self.topic_held_now(key) },
-    again: fn() -> Unit { self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key }) },
+    again: fn() -> Unit {
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+      match s.local.get(key) {
+        Some(held) if held.walk.is_some() && held.hits.is_some() => held.told = true
+        _ => ()
+      }
+    },
   })
   s.find_partial = false
   s.find_defer = self.router.active_sub_value(id).is_some()
@@ -336,6 +345,24 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
       w.from = ChatFindFrom::Top
       continue
     }
+    let drive = match w.drives[w.part] {
+      Some(d) => d
+      None => match store::chat_find_drive(self.db, w.parts[w.part], w.key, w.words, names=w.names) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(d) => {
+          w.drives[w.part] = Some(d)
+          d
+        }
+      }
+    }
+    match drive {
+      store::ChatFindDrive::Empty => {
+        w.part += 1
+        w.from = ChatFindFrom::Top
+        continue
+      }
+      _ => ()
+    }
     let take = fn(span : store::ChatFindSpan) -> sql::SqlResult[Unit] {
       let need = most - w.found[w.part].length()
       if need <= 0 {
@@ -343,7 +370,7 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
       }
       match store::chat_find_walk(
         self.db, w.parts[w.part], w.key, w.stations, w.words, w.exclude, w.leave_out, need, names=w.names,
-        shared_with=w.shared_with, span=span,
+        shared_with=w.shared_with, span=span, drive=Some(drive),
       ) {
         sql::SqlResult::Ok(rows) => {
           for r in rows { w.found[w.part].push(r) }
@@ -354,7 +381,8 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
     }
     let all = store::CHAT_FIND_ALL
     let mut ended = false
-    if whole {
+    if whole || drive is store::ChatFindDrive::Gram(_, _) {
+      // (`Gram` is bounded to <= `CHAT_FIND_GRAM_CAP` (40) rows globally by `chat_find_drive`: one O(1) query finishes the part)
       match take(all) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       ended = true
     } else {
@@ -635,9 +663,13 @@ fn chat_find_walk_of(
   most : Array[Int],
 ) -> ChatFindWalk {
   let found : Array[Array[store::ChatFound]] = []
-  for _ in parts { found.push([]) }
+  let drives : Array[Option[store::ChatFindDrive]] = []
+  for _ in parts {
+    found.push([])
+    drives.push(None)
+  }
   ChatFindWalk::{
-    asked, askers: [], gen, key, stations, words, exclude, leave_out, names, shared_with, parts, most, found,
+    asked, askers: [], gen, key, stations, words, exclude, leave_out, names, shared_with, parts, drives, most, found,
     hits_by: Map::new(), part: 0, from: ChatFindFrom::Top,
   }
 }
@@ -1027,7 +1059,7 @@ pub fn ClientCore::chat_find_by_links(
   let parsed : Array[(String, String, String)] = []
   let targets : Array[(String, String)] = []
   for link in links {
-    match chat_link_target(link, here) {
+    match chat_link_target(link, here, cloud_origin=self.cloud_origin) {
       Some((st0, id)) => {
         let st = views::resolve_station_now(self.db, st0)
         parsed.push((link, st, id))

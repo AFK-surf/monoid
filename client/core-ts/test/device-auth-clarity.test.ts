@@ -537,22 +537,20 @@ test("pairing flow: LockPair.thisDeviceCode === LockPairing.deviceCode, build, w
     return out[0] ?? { err: "no answer" };
   };
 
-  const helloRes = await run(Effect.andThen(
-    phone.send({
-      t: "hello",
-      v: 1,
-      workspaces: [],
-      kind: "app",
-      label: "Pixel 9 Pro",
-      sign_key: aliceKey2.id,
-      build: "0.1.10600",
-      personal: { subs: ["alice"], key: alicePk2.id },
-      box: phoneBoxPub,
-      boxCerts: { ws: phoneBoxCert },
-    }),
-    phone.next(),
-  ));
-  assert.deepEqual(helloRes, { ok: { t: "code", workspaces: ["person:alice"] } });
+  const hello = {
+    t: "hello",
+    v: 1,
+    workspaces: [],
+    kind: "app",
+    label: "Pixel 9 Pro",
+    sign_key: aliceKey2.id,
+    build: "0.1.10600",
+    personal: { subs: ["alice"], key: alicePk2.id },
+    box: phoneBoxPub,
+    boxCerts: { ws: phoneBoxCert },
+  };
+  const helloRes = await run(Effect.andThen(phone.send(hello), phone.next()));
+  assert.deepEqual(helloRes, { ok: { t: "code", workspaces: ["person:alice"], v: 2 } });
 
   const shown = pairs.shown(alice1.core.inner);
   assert.equal(shown.length, 1);
@@ -586,7 +584,7 @@ test("pairing flow: LockPair.thisDeviceCode === LockPairing.deviceCode, build, w
   assert.deepEqual(directPreview, shown[0].handoverVaults);
 
   // Complete pairing approval and verify handed-over vault IDs match handoverVaults 100%
-  const approved = await run(tryOne(alice1.core.inner, { id: aliceDev1, d: phone, workspaces: ["person:alice"] }, aliceDev2, shown[0].code));
+  const approved = await run(tryOne(alice1.core.inner, { id: aliceDev1, d: phone, workspaces: ["person:alice"], hello }, aliceDev2, shown[0].code));
   assert.ok("ok" in approved && "approved" in approved.ok, JSON.stringify(approved));
   const handedIds = (approved.ok.approved.vaults ?? []).map((h: any) => h.vault?.id).filter(Boolean).sort();
   const previewIds = shown[0].handoverVaults.map((v: any) => v.id).sort();
@@ -618,7 +616,7 @@ test("pairing flow: LockPair.thisDeviceCode === LockPairing.deviceCode, build, w
     }),
     web.next(),
   ));
-  assert.deepEqual(webHello, { ok: { t: "code", workspaces: ["ws"] } });
+  assert.deepEqual(webHello, { ok: { t: "code", workspaces: ["ws"], v: 2 } });
   const webShown = (await prompts()).pairing;
   assert.equal(webShown.length, 1);
   assert.equal(webShown[0].deviceCode, deviceVerifyCode(webId));

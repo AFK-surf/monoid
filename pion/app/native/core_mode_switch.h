@@ -90,6 +90,12 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
  * takes away before the app ever comes up and which is no crash. */
 core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
                                 int defer_pending);
+/* The same, with `allow_pion` (0 when `pre_init` already skipped `pion_enter_mt()`, so `init_consts()` ran
+ * single-threaded and this process must never start Pion late): all Hermes transitions (corrupt-file repair, stale
+ * `pending` cleanup, crash fallback recording) still run, and only choosing Pion is refused without mutating disk or
+ * setting `*forced`. */
+core_engine core_mode_decide_opts(const char *dir, const char *build, int is_beta, const char *env_override,
+                                  int *forced, int defer_pending, int allow_pion);
 /* Read-only preview of what `core_mode_decide` would choose: reads `<dir>/core_mode` without writing it or changing
  * process state. Used before `main()` to enter Pion MT mode before `init_consts()` without racing early-exit handoffs
  * (single-instance handoff, move-to-Applications). */
@@ -106,6 +112,9 @@ core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta,
 /* The same, with `core_mode_decide_ex`'s `defer_pending` (Pion's `pending` written as its core first starts). */
 core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
                                    int defer_pending);
+/* The same, with `core_mode_decide_opts`'s `allow_pion`. */
+core_engine core_mode_rt_choose_opts(const char *dir, const char *build, int is_beta, const char *env_override,
+                                     int defer_pending, int allow_pion);
 /* -1 until chosen, else the engine. */
 int core_mode_rt_engine(void);
 /* Where the switch is kept and this build's name, for a process the environment chose for (chosen with neither, so

@@ -228,13 +228,16 @@ fn core_blocks(nodes : Array[codec::Json], text : String) -> Array[MdBlock] {
 /// nodes), none of their words read, so how many rows a message is in costs its blocks' count and no reading of it.
 fn core_pieces(nodes : Array[codec::Json], at : signals::Ref[Int], out : Array[MdPiece]) -> Unit {
   for j in nodes {
-    let (name, kids, _) = md_parts(j)
+    let (name, kids, a) = md_parts(j)
     match name {
-      "p" | "h" | "pre" | "quote" | "hr" => md_pieces_put(out, at, 1, 1)
+      "p" => md_pieces_put(out, at, 1, 1, kind=0)
+      "h" => md_pieces_put(out, at, 1, 1, kind=1)
+      "quote" => md_pieces_put(out, at, 1, 1, kind=2)
+      "list" => md_pieces_put(out, at, kids.length(), md_list_piece_items, kind=3)
+      "pre" => md_pieces_put(out, at, 1, 1, kind=if math_field(a, "math") == codec::Json::True { 5 } else { 4 })
+      "hr" => md_pieces_put(out, at, 1, 1, kind=6)
       // (core_blocks' Table: its head the first row, the rest its rows; one row where it has none)
-      // (core_blocks' Table: its head the first row, the rest its rows; one row where it has none)
-      "table" => md_pieces_put(out, at, if kids.length() > 0 { kids.length() } else { 1 }, md_table_piece_rows, table=true)
-      "list" => md_pieces_put(out, at, kids.length(), md_list_piece_items)
+      "table" => md_pieces_put(out, at, if kids.length() > 0 { kids.length() } else { 1 }, md_table_piece_rows, table=true, kind=7)
       _ => if kids.length() > 0 { core_pieces(kids, at, out) }
     }
   }
@@ -243,18 +246,19 @@ fn core_pieces(nodes : Array[codec::Json], at : signals::Ref[Int], out : Array[M
 ///|
 /// Block `at`'s pieces put in `out` (markdown_pieces'): one where its `all` rows are `most` or fewer, else `most` of
 /// them a piece (`table`: a table's rows, else a list's items); `at` the next block's.
-fn md_pieces_put(out : Array[MdPiece], at : signals::Ref[Int], all : Int, most : Int, table? : Bool) -> Unit {
+fn md_pieces_put(out : Array[MdPiece], at : signals::Ref[Int], all : Int, most : Int, table? : Bool, kind? : Int) -> Unit {
   let table = table.unwrap_or(false)
+  let kind = kind.unwrap_or(0)
   let i = at.v
   if all > most {
     let mut r = 0
     while r < all {
       let upto = if r + most < all { r + most } else { all }
-      out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: table, last: false })
+      out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: table, last: false, kind: kind })
       r = upto
     }
   } else {
-    out.push(MdPiece::{ from: i, upto: i + 1, rows: Option::None, table: false, last: false })
+    out.push(MdPiece::{ from: i, upto: i + 1, rows: Option::None, table: false, last: false, kind: kind })
   }
   at.v = i + 1
 }

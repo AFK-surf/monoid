@@ -29,13 +29,14 @@ import { walkBounded, yieldLoop } from "../ops/walk.ts";
 import { homesFirst, sessionPlaces } from "../read/transcript.ts";
 import { transcriptPathsSoon } from "../read/transcript-soon.ts";
 import { packed } from "../sessions/archive.ts";
-import type { CloudConversation, CloudReceipt, CloudRow } from "../store/cloud-archive.ts";
+import { sessionUploadsDir } from "../sessions/uploads-dir.ts";
+import type { CloudConversation, CloudDeleteItem, CloudReceipt, CloudRow } from "../store/cloud-archive.ts";
 import { CLOUD_ROWS_PAGE, cloudRows, receiptFresh, RESTORED_TABLES } from "../store/cloud-archive.ts";
 import type { Store } from "../store/store.ts";
 import type { NormalizedBackupConfig, NormalizedS3Target } from "./backup-config.ts";
 import { DEFAULT_EVICT_ARCHIVED_AFTER_DAYS } from "./backup-config.ts";
 import { type Sfb1Context, parseEncryptionKey, sfb1Open, sfb1OpenStream, sfb1Seal, sfb1SealStream } from "./crypto.ts";
-import { S3Client, type S3ClientOptions } from "./s3.ts";
+import { S3Client, S3HttpError, type S3ClientOptions } from "./s3.ts";
 
 const zstd = promisify(zstdCompress);
 const unzstd = promisify(zstdDecompress);
@@ -63,7 +64,7 @@ const RECOVER_MOST = 20_000;
 const RECOVER_AGAIN_MS = 10 * 60_000;
 
 /// The calls of an S3/R2 client the archive makes (s3.ts `S3Client`; a fake in tests).
-export type ArchiveClient = Pick<S3Client, "headObject" | "putObject" | "putStream" | "getObject" | "getObjectStream" | "listPrefix">;
+export type ArchiveClient = Pick<S3Client, "headObject" | "putObject" | "putStream" | "getObject" | "getObjectStream" | "listPrefix" | "deleteObject" | "deleteObjects">;
 
 export type TranscriptFile = {
   /// Relative to the station's data directory (real path), `/`-separated.
@@ -71,7 +72,7 @@ export type TranscriptFile = {
   session: string;
   size: number;
   sha256: string;
-  chunks: { sha256: string; rawSize: number; compSize: number; key: string }[];
+  chunks: { sha256: string; rawSize: number; compSize: number; key: string; raw?: boolean }[];
 };
 
 export type Attachment = { session: string; name: string; size: number; sha256: string; key: string };
@@ -114,6 +115,8 @@ export type CloudArchiveDeps = {
   s3?: S3ClientOptions;
   /// A round's bounds where a test sets them (CHECK_MOST, SEAL_MOST, EVICT_MOST).
   most?: { check?: number; seal?: number; evict?: number };
+  /// Optional provider of live replica `head.files` SHA-256 hashes for a workspace, used to protect live blobs in `RootSet`.
+  liveHeadFiles?: (ws: string) => Promise<Iterable<string>> | Iterable<string>;
 };
 
 /// The archive cannot be read now: what to do next is said.
@@ -134,6 +137,10 @@ export class CloudArchive {
   /// One piece of work a conversation at a time (seal, evict, bring back), each after the one before.
   readonly #locks = new Map<string, Promise<unknown>>();
   readonly #manifests = new Map<string, Manifest>();
+  /// Conversations currently being deleted: any in-flight `#seal`/`#evict` aborts immediately.
+  readonly #deleting = new Set<string>();
+  /// Refcounted CAS object keys (`chunks/` and `blobs/`) currently pinned by an in-flight `seal()`.
+  readonly #inFlightCasPins = new Map<string, number>();
   /// Where the round of upkeep goes on from (an archived session, by `(archivedAt, key)`).
   #cursor: { archivedAt: number; key: string } | null = null;
   /// Where the last round of `#derivedOnly` stopped.
@@ -202,17 +209,46 @@ export class CloudArchive {
       .finally(() => (this.#running = null));
   }
 
+  /// Marks `anchor` as being deleted so any in-flight `#seal`/`#evict` aborts, and waits for its lock to drain.
+  async cancelConversation(anchor: string): Promise<void> {
+    this.#deleting.add(anchor);
+    const pending = this.#locks.get(anchor);
+    if (pending !== undefined) await pending.catch(() => undefined);
+  }
+
+  /// Releases the deleting mark on `anchor` once `deleteSession` has committed.
+  releaseConversation(anchor: string): void {
+    this.#deleting.delete(anchor);
+  }
+
+  #pinCas(key: string): void {
+    this.#inFlightCasPins.set(key, (this.#inFlightCasPins.get(key) ?? 0) + 1);
+  }
+
+  #unpinCas(key: string): void {
+    const n = (this.#inFlightCasPins.get(key) ?? 0) - 1;
+    if (n <= 0) this.#inFlightCasPins.delete(key);
+    else this.#inFlightCasPins.set(key, n);
+  }
+
   /// No round starts from now; the one under way stops at its next conversation, waited for.
   async stop(): Promise<void> {
     this.#stopping = true;
     await this.#running;
   }
 
-  /// A round of archive upkeep: archived conversations sealed into each transcript-carrying target, and those archived
-  /// past `evictArchivedAfterDays` whose archive checks out let go of the disk. Bounded (CHECK_MOST, SEAL_MOST,
-  /// EVICT_MOST), going on next round from the first conversation it did not look at.
+  /// A round of archive upkeep: drains pending remote deletions, seals archived conversations into each
+  /// transcript-carrying target, and evicts those archived past `evictArchivedAfterDays` whose archive checks out.
   async upkeep(now: number): Promise<{ sealed: number; evicted: number }> {
     const done = { sealed: 0, evicted: 0 };
+    // Recover restored stations' receipts BEFORE draining delete queue so shared CAS is never deleted during recovery.
+    if (this.#targets(false).some((t) => this.#hasUnverifiedRecovery(t))) {
+      await this.#recover().catch((error) => log.warn("copies", "receipts of a restored station's cloud archives not found", { error: (error as Error).message }));
+    }
+    await this.drainDeleteQueue().catch((error) => {
+      log.warn("copies", "draining cloud archive delete queue failed", { error: (error as Error).message });
+      return 0;
+    });
     // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same)
     if (this.#targets(true).length === 0) {
       await this.#derivedOnly(now);
@@ -342,6 +378,7 @@ export class CloudArchive {
   /// Seals conversation `anchor` into target `targetId` and writes its receipt (throws: nothing written, any piece
   /// uploaded before is an unnamed object the next seal uses again).
   async seal(anchor: string, targetId: string): Promise<CloudReceipt> {
+    if (this.#deleting.has(anchor)) throw new Error(`conversation ${anchor} is being deleted`);
     const target = this.#targets(true).find((t) => t.t.id === targetId);
     if (target === undefined) throw new Error(`no S3/R2 target ${targetId} that keeps transcripts`);
     const store = this.#d.store;
@@ -353,80 +390,131 @@ export class CloudArchive {
     const base = this.#base(target, ws);
     const archiveId = randomBytes(16).toString("hex");
     const { realData, files } = await this.#exclusive(conv);
-    const transcripts: TranscriptFile[] = [];
-    let bytesTranscripts = 0;
-    for (const f of files) {
-      if (this.#stopping) throw new Error("the station is stopping");
-      const t = await this.#putFile(target, ws, base, realData, f);
-      transcripts.push(t);
-      bytesTranscripts += t.size;
-    }
-    const attachments: Attachment[] = [];
-    let bytesUploads = 0;
-    for (const m of conv.members) {
-      for (const file of await uploadsOf(m.workspace, realData)) {
-        if (this.#stopping) throw new Error("the station is stopping");
-        const a = await this.#putBlob(target, ws, base, m.key, file);
-        attachments.push(a);
-        bytesUploads += a.size;
-      }
-    }
+    const pinned: string[] = [];
+    const pin = (k: string) => {
+      this.#pinCas(k);
+      pinned.push(k);
+    };
     const chatKey = `${base}/conv/${archiveId}/chat.jsonl.zst.enc`;
-    const chat = await this.#putChat(target, ws, chatKey, archiveId, conv);
-    // Changed while it was sent (a message, shown again): it is sealed again next round.
-    const after = store.cloudConversation(anchor);
-    if (after.blocked !== null || !sameState(conv, after)) throw new Error(`conversation ${anchor} changed while it was sealed`);
-    const manifest: Manifest = {
-      v: 1,
-      ws,
-      origin: this.#d.origin(),
-      archiveId,
-      conversationKey: anchor,
-      sealedAt: this.#d.now(),
-      maxArchivedAt: conv.maxArchivedAt,
-      maxEntryNByThread: conv.maxN,
-      members: conv.members.map((m) => m.key),
-      threads: conv.threads,
-      chatBlob: chat,
-      attachments,
-      transcripts,
-      transcriptsComplete: true,
-    };
     const manifestKey = `${base}/conv/${archiveId}/manifest.json.enc`;
-    const plain = Buffer.from(JSON.stringify(manifest), "utf8");
-    const sealed = sfb1Seal(target.key, this.#ctx(ws, `archive/conv/${archiveId}/manifest`), plain);
-    await target.client.putObject(manifestKey, sealed);
-    const head = await target.client.headObject(manifestKey);
-    if (head === null || head.size === 0) throw new Error(`the manifest of ${anchor}'s archive is not there after it was written`);
-    const receipt: CloudReceipt = {
-      conversationKey: anchor,
-      targetId: target.t.id,
-      ws,
-      archiveId,
-      manifestKey,
-      manifestSha256: sha256(plain),
-      maxArchivedAt: conv.maxArchivedAt,
-      maxN: conv.maxN,
-      hasChat: true,
-      hasTranscripts: true,
-      uploadedAt: this.#d.now(),
-      evictedAt: null,
-      touchedAt: null,
-      bytesChat: chat.rawSize,
-      bytesTranscripts,
-      bytesUploads,
-      origin: this.#d.origin(),
+    let chatAttempted = false;
+    let manifestAttempted = false;
+    let manifestSha256 = "";
+    const cleanupOrphan = async () => {
+      const orphanKeys: string[] = [];
+      if (manifestAttempted) orphanKeys.push(manifestKey);
+      if (chatAttempted) orphanKeys.push(chatKey);
+      let directDeleted = false;
+      if (orphanKeys.length > 0) {
+        try {
+          await this.#deleteObjectsStrict(target, orphanKeys);
+          directDeleted = true;
+        } catch {
+          directDeleted = false;
+        }
+      }
+      const needQueue = pinned.length > 0 || (orphanKeys.length > 0 && !directDeleted);
+      if (needQueue) {
+        store.cloudDeleteQueueEnqueueOne({
+          targetId: target.t.id,
+          ws,
+          origin: this.#d.origin(),
+          conversationKey: anchor,
+          archiveId,
+          manifestKey: !directDeleted && manifestAttempted ? manifestKey : "",
+          manifestSha256,
+          chatKey: !directDeleted && chatAttempted ? chatKey : "",
+          candidates: [...new Set(pinned)],
+        });
+      }
     };
-    if (!store.putCloudReceiptIf(receipt, (now) => now.blocked === null && !now.evicted && sameState(conv, now))) {
-      throw new Error(`conversation ${anchor} changed before its archive's receipt was written`);
+    try {
+      const transcripts: TranscriptFile[] = [];
+      let bytesTranscripts = 0;
+      for (const f of files) {
+        if (this.#stopping || this.#deleting.has(anchor)) throw new Error("the station is stopping or conversation is being deleted");
+        const t = await this.#putFile(target, ws, base, realData, f, anchor, pin);
+        transcripts.push(t);
+        bytesTranscripts += t.size;
+      }
+      const attachments: Attachment[] = [];
+      let bytesUploads = 0;
+      const dataDir = this.#d.config().dataDir;
+      for (const m of conv.members) {
+        for (const file of await uploadsOf(dataDir, m.key, m.workspace, realData)) {
+          if (this.#stopping || this.#deleting.has(anchor)) throw new Error("the station is stopping or conversation is being deleted");
+          const a = await this.#putBlob(target, ws, base, m.key, file, pin);
+          attachments.push(a);
+          bytesUploads += a.size;
+        }
+      }
+      // Mark attempted BEFORE S3 PUT so a timeout/error after server-side write still cleans up the object.
+      chatAttempted = true;
+      const chat = await this.#putChat(target, ws, chatKey, archiveId, conv, anchor);
+      // Changed while it was sent (a message, shown again): clean up chat blob and seal again next round.
+      if (this.#deleting.has(anchor)) throw new Error(`conversation ${anchor} is being deleted`);
+      const after = store.cloudConversation(anchor);
+      if (after.blocked !== null || !sameState(conv, after)) throw new Error(`conversation ${anchor} changed while it was sealed`);
+      const manifest: Manifest = {
+        v: 1,
+        ws,
+        origin: this.#d.origin(),
+        archiveId,
+        conversationKey: anchor,
+        sealedAt: this.#d.now(),
+        maxArchivedAt: conv.maxArchivedAt,
+        maxEntryNByThread: conv.maxN,
+        members: conv.members.map((m) => m.key),
+        threads: conv.threads,
+        chatBlob: chat,
+        attachments,
+        transcripts,
+        transcriptsComplete: true,
+      };
+      const plain = Buffer.from(JSON.stringify(manifest), "utf8");
+      manifestSha256 = sha256(plain);
+      const sealed = sfb1Seal(target.key, this.#ctx(ws, `archive/conv/${archiveId}/manifest`), plain);
+      manifestAttempted = true;
+      await target.client.putObject(manifestKey, sealed);
+      const head = await target.client.headObject(manifestKey);
+      if (head === null || head.size === 0) throw new Error(`the manifest of ${anchor}'s archive is not there after it was written`);
+      const receipt: CloudReceipt = {
+        conversationKey: anchor,
+        targetId: target.t.id,
+        ws,
+        archiveId,
+        manifestKey,
+        manifestSha256,
+        maxArchivedAt: conv.maxArchivedAt,
+        maxN: conv.maxN,
+        hasChat: true,
+        hasTranscripts: true,
+        uploadedAt: this.#d.now(),
+        evictedAt: null,
+        touchedAt: null,
+        bytesChat: chat.rawSize,
+        bytesTranscripts,
+        bytesUploads,
+        origin: this.#d.origin(),
+      };
+      if (this.#deleting.has(anchor) || !store.putCloudReceiptIf(receipt, (now) => now.blocked === null && !now.evicted && sameState(conv, now))) {
+        throw new Error(`conversation ${anchor} changed before its archive's receipt was written`);
+      }
+      this.#manifests.set(manifestKey, manifest);
+      log.info("copies", "conversation sealed into its cloud archive", { conversation: anchor, target: target.t.id, transcripts: transcripts.length, attachments: attachments.length });
+      return receipt;
+    } catch (err) {
+      await cleanupOrphan();
+      throw err;
+    } finally {
+      for (const k of pinned) this.#unpinCas(k);
     }
-    this.#manifests.set(manifestKey, manifest);
-    log.info("copies", "conversation sealed into its cloud archive", { conversation: anchor, target: target.t.id, transcripts: transcripts.length, attachments: attachments.length });
-    return receipt;
   }
 
   /// A file's pieces put where they are not yet (checked against what the target was given before).
-  async #putFile(target: Target, ws: string, base: string, realData: string, f: Exclusive): Promise<TranscriptFile> {
+  /// Cold-stored `.jsonl.zst` files are already zstd-compressed and stored with `raw: true` without re-compressing.
+  async #putFile(target: Target, ws: string, base: string, realData: string, f: Exclusive, anchor: string, pin: (k: string) => void): Promise<TranscriptFile> {
+    const alreadyZst = f.real.endsWith(".zst");
     const handle = await open(f.real, "r");
     const whole = createHash("sha256");
     const chunks: TranscriptFile["chunks"] = [];
@@ -434,7 +522,7 @@ export class CloudArchive {
     try {
       const buf = Buffer.allocUnsafe(CHUNK_BYTES);
       for (;;) {
-        if (this.#stopping) throw new Error("the station is stopping");
+        if (this.#stopping || this.#deleting.has(anchor)) throw new Error("the station is stopping or conversation is being deleted");
         let got = 0;
         while (got < CHUNK_BYTES) {
           const { bytesRead } = await handle.read(buf, got, CHUNK_BYTES - got, null);
@@ -446,15 +534,19 @@ export class CloudArchive {
         whole.update(piece);
         size += got;
         const h = sha256(piece);
-        const key = `${base}/chunks/${hmac(target.key, `archive-chunk:${h}`)}.enc`;
+        const key = alreadyZst
+          ? `${base}/chunks/${hmac(target.key, `archive-chunk-raw:${h}`)}.enc`
+          : `${base}/chunks/${hmac(target.key, `archive-chunk:${h}`)}.enc`;
+        pin(key);
         let compSize = this.#d.store.cloudObjectHeld(this.#scope(target), key);
         if (compSize === null) {
-          const comp = await zstd(piece);
-          compSize = comp.length;
-          await target.client.putObject(key, sfb1Seal(target.key, this.#ctx(ws, `archive/chunks/${h}`), comp));
+          const payload = alreadyZst ? piece : await zstd(piece);
+          compSize = payload.length;
+          const logical = alreadyZst ? `archive/chunks-raw/${h}` : `archive/chunks/${h}`;
+          await target.client.putObject(key, sfb1Seal(target.key, this.#ctx(ws, logical), payload));
           this.#d.store.cloudObjectPut(this.#scope(target), key, h, compSize);
         }
-        chunks.push({ sha256: h, rawSize: got, compSize, key });
+        chunks.push(alreadyZst ? { sha256: h, rawSize: got, compSize, key, raw: true } : { sha256: h, rawSize: got, compSize, key });
         if (got < CHUNK_BYTES) break;
       }
     } finally {
@@ -463,10 +555,11 @@ export class CloudArchive {
     return { path: posix(relative(realData, f.real)), session: f.session, size, sha256: whole.digest("hex"), chunks };
   }
 
-  async #putBlob(target: Target, ws: string, base: string, session: string, file: string): Promise<Attachment> {
+  async #putBlob(target: Target, ws: string, base: string, session: string, file: string, pin: (k: string) => void): Promise<Attachment> {
     const h = await fileSha256(file);
     const size = (await stat(file)).size;
     const key = `${base}/blobs/${hmac(target.key, `archive-blob:${h}`)}.enc`;
+    pin(key);
     if (this.#d.store.cloudObjectHeld(this.#scope(target), key) === null) {
       const handle = await open(file, "r");
       try {
@@ -479,13 +572,13 @@ export class CloudArchive {
     return { session, name: basename(file), size, sha256: h, key };
   }
 
-  async #putChat(target: Target, ws: string, key: string, archiveId: string, conv: CloudConversation): Promise<Manifest["chatBlob"]> {
+  async #putChat(target: Target, ws: string, key: string, archiveId: string, conv: CloudConversation, anchor: string): Promise<Manifest["chatBlob"]> {
     const plain = createHash("sha256");
     let rawSize = 0;
     let compSize = 0;
     let rows = 0;
     const store = this.#d.store;
-    const stopping = () => this.#stopping;
+    const stopping = () => this.#stopping || this.#deleting.has(anchor);
     async function* lines(): AsyncIterable<Buffer> {
       for (const page of cloudRows(store.db, conv)) {
         if (stopping()) throw new Error("the station is stopping");
@@ -625,6 +718,7 @@ export class CloudArchive {
   }
 
   async #evict(anchor: string, conv: CloudConversation, { receipt, target }: { receipt: CloudReceipt; target: Target }): Promise<boolean> {
+    if (this.#deleting.has(anchor)) return false;
     // Its target answers for its manifest now; anything else (gone, refused, unreachable) leaves it as it is.
     let head: { size: number } | null;
     try {
@@ -676,8 +770,9 @@ export class CloudArchive {
     }
     const uploads: string[] = [];
     const sent = new Set(manifest.attachments.map((a) => `${a.session}\n${a.name}\n${a.sha256}`));
+    const dataDir = this.#d.config().dataDir;
     for (const m of conv.members) {
-      for (const file of await uploadsOf(m.workspace, realData)) {
+      for (const file of await uploadsOf(dataDir, m.key, m.workspace, realData)) {
         if (!sent.has(`${m.key}\n${basename(file)}\n${await fileSha256(file)}`)) {
           log.warn("copies", "a file sent in a conversation is not in its cloud archive: it stays on the disk, sealed again", { conversation: anchor, file });
           this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
@@ -689,6 +784,7 @@ export class CloudArchive {
     const targets = this.#d.store.cloudReceipts(anchor).filter((r) => r.targetId === receipt.targetId || receiptFresh(r, conv)).map((r) => r.targetId);
     const plan = { anchor, members: conv.members.map((m) => m.key), threads: conv.threads, maxArchivedAt: conv.maxArchivedAt, maxN: conv.maxN, targets };
     // (its target as it was checked: one pointed elsewhere meanwhile holds none of it)
+    if (this.#deleting.has(anchor)) return false;
     const now = this.#targets(true).find((t) => t.t.id === target.t.id);
     if (now === undefined || this.#scope(now) !== this.#scope(target) || now.t.encryptionKey !== target.t.encryptionKey) return false;
     if (!this.#d.store.cloudEvict(plan)) return false;
@@ -703,14 +799,16 @@ export class CloudArchive {
 
   // ── Bringing back ──
 
-  async #manifest(target: Target, receipt: CloudReceipt): Promise<Manifest> {
-    const kept = this.#manifests.get(receipt.manifestKey);
-    if (kept !== undefined) return kept;
+  async #manifest(target: Target, receipt: CloudReceipt, fresh = false): Promise<Manifest> {
+    if (!fresh) {
+      const kept = this.#manifests.get(receipt.manifestKey);
+      if (kept !== undefined) return kept;
+    }
     const enc = await target.client.getObject(receipt.manifestKey, MANIFEST_MOST + 1024 * 1024);
     const plain = sfb1Open(target.key, this.#ctx(receipt.ws, `archive/conv/${receipt.archiveId}/manifest`, this.#originOf(receipt)), enc);
     if (sha256(plain) !== receipt.manifestSha256) throw new Error("the cloud archive's manifest is not the one sealed");
     const m = JSON.parse(plain.toString("utf8")) as Manifest;
-    if (m.v !== 1 || m.conversationKey !== receipt.conversationKey || m.archiveId !== receipt.archiveId || m.transcriptsComplete !== true) {
+    if (m.v !== 1 || (m.conversationKey !== receipt.conversationKey && !m.members.includes(receipt.conversationKey)) || m.archiveId !== receipt.archiveId || m.transcriptsComplete !== true) {
       throw new Error("the cloud archive's manifest is not of this conversation");
     }
     this.#manifests.set(receipt.manifestKey, m);
@@ -745,26 +843,54 @@ export class CloudArchive {
   /// When each `(target, workspace, origin)` was last searched: not searched again within RECOVER_AGAIN_MS (a
   /// conversation whose archive is nowhere would have every read list the bucket again).
   readonly #searched = new Map<string, number>();
+  /// `(scope(target)\nws\norigin)` tuples that completed a full `listPrefix` + manifest verification pass with
+  /// zero I/O errors and without hitting `RECOVER_MOST` truncation, unblocking CAS GC on that target.
+  readonly #verifiedRecoveryScopes = new Set<string>();
+
+  #hasUnverifiedRecovery(target: Target): boolean {
+    const wss = this.#d.store.cloudUnreceiptedWs(target.t.id).map((w) => (w === "" ? this.#d.home() : w)).filter((w): w is string => w !== null);
+    if (wss.length === 0) return false;
+    const origins = [...new Set([this.#d.origin(), ...(this.#d.formerly?.() ?? [])])];
+    const scope = this.#scope(target);
+    for (const ws of new Set(wss)) {
+      for (const origin of origins) {
+        if (!this.#verifiedRecoveryScopes.has(`${scope}\n${ws}\n${origin}`)) return true;
+      }
+    }
+    return false;
+  }
 
   async #recoverNow(): Promise<void> {
-    const wss = this.#d.store.cloudUnreceiptedWs().map((w) => (w === "" ? this.#d.home() : w)).filter((w): w is string => w !== null);
-    if (wss.length === 0) return;
     const origins = [...new Set([this.#d.origin(), ...(this.#d.formerly?.() ?? [])])];
     const now = this.#d.now();
     for (const target of this.#targets(false)) {
+      const wss = this.#d.store.cloudUnreceiptedWs(target.t.id).map((w) => (w === "" ? this.#d.home() : w)).filter((w): w is string => w !== null);
+      if (wss.length === 0) continue;
       for (const ws of new Set(wss)) {
         for (const origin of origins) {
           const at = `${this.#scope(target)}\n${ws}\n${origin}`;
           const last = this.#searched.get(at);
           if (last !== undefined && now - last < RECOVER_AGAIN_MS) continue;
-          this.#searched.set(at, now);
           const base = this.#base(target, ws, origin);
+          let keys: string[];
+          try {
+            keys = await target.client.listPrefix(`${base}/conv/`);
+          } catch (error) {
+            log.warn("copies", "a target's cloud archive listing failed during recovery", { target: target.t.id, ws, origin, error: (error as Error).message });
+            continue;
+          }
           // Every archive of a conversation away here with no receipt from this target is taken, the newest of each.
-          const found = new Map<string, { receipt: CloudReceipt; sealedAt: number }>();
+          const found = new Map<string, { receipt: CloudReceipt; sealedAt: number; members: string[] }>();
           let read = 0;
-          for (const key of await target.client.listPrefix(`${base}/conv/`)) {
+          let hadError = false;
+          let truncated = false;
+          for (const key of keys) {
             if (this.#stopping) return;
-            if (!key.endsWith("/manifest.json.enc") || ++read > RECOVER_MOST) continue;
+            if (!key.endsWith("/manifest.json.enc")) continue;
+            if (++read > RECOVER_MOST) {
+              truncated = true;
+              break;
+            }
             const archiveId = key.slice(`${base}/conv/`.length, -"/manifest.json.enc".length);
             try {
               const plain = sfb1Open(target.key, this.#ctx(ws, `archive/conv/${archiveId}/manifest`, origin), await target.client.getObject(key, MANIFEST_MOST + 1024 * 1024));
@@ -774,6 +900,7 @@ export class CloudArchive {
               if (was !== undefined && was.sealedAt >= m.sealedAt) continue;
               found.set(m.conversationKey, {
                 sealedAt: m.sealedAt,
+                members: Array.isArray(m.members) ? m.members : [],
                 receipt: {
                   conversationKey: m.conversationKey, targetId: target.t.id, ws, archiveId, manifestKey: key, manifestSha256: sha256(plain),
                   maxArchivedAt: m.maxArchivedAt, maxN: m.maxEntryNByThread, hasChat: true, hasTranscripts: true, uploadedAt: m.sealedAt,
@@ -781,14 +908,40 @@ export class CloudArchive {
                 },
               });
             } catch (error) {
+              hadError = true;
               log.warn("copies", "a cloud archive's manifest not read", { key, error: (error as Error).message });
             }
           }
-          for (const { receipt } of found.values()) {
-            if (!this.#d.store.cloudConversation(receipt.conversationKey).evicted) continue;
-            if (this.#d.store.cloudReceipts(receipt.conversationKey).some((r) => r.targetId === target.t.id)) continue;
-            this.#d.store.putCloudReceiptIf(receipt, (c) => c.evicted);
-            log.info("copies", "a restored conversation's cloud archive found again", { conversation: receipt.conversationKey, target: target.t.id });
+          for (const { receipt, members } of found.values()) {
+            try {
+              let resolvedAnchor: string | null = null;
+              const directConv = this.#d.store.cloudConversation(receipt.conversationKey);
+              if (directConv.evicted) {
+                resolvedAnchor = receipt.conversationKey;
+              } else if (directConv.members.length === 0) {
+                // Multi-member conversation re-anchored after original anchor deletion: resolve surviving member's current anchor.
+                for (const mk of members) {
+                  if (mk === "" || mk === receipt.conversationKey) continue;
+                  const candidateAnchor = this.#d.store.conversationOf(mk);
+                  if (candidateAnchor !== "" && this.#d.store.cloudConversation(candidateAnchor).evicted) {
+                    resolvedAnchor = candidateAnchor;
+                    break;
+                  }
+                }
+              }
+              if (resolvedAnchor === null) continue;
+              const resolvedReceipt: CloudReceipt = resolvedAnchor === receipt.conversationKey ? receipt : { ...receipt, conversationKey: resolvedAnchor };
+              if (this.#d.store.cloudReceipts(resolvedAnchor).some((r) => r.targetId === target.t.id)) continue;
+              this.#d.store.putCloudReceiptIf(resolvedReceipt, (c) => c.evicted);
+              log.info("copies", "a restored conversation's cloud archive found again", { conversation: resolvedAnchor, target: target.t.id });
+            } catch (error) {
+              hadError = true;
+              log.warn("copies", "a cloud archive receipt recovery DB write failed", { conversation: receipt.conversationKey, target: target.t.id, error: (error as Error).message });
+            }
+          }
+          this.#searched.set(at, now);
+          if (!hadError && !truncated) {
+            this.#verifiedRecoveryScopes.add(at);
           }
         }
       }
@@ -939,16 +1092,18 @@ export class CloudArchive {
       if (logical !== null && (await there(logical))) continue;
       await this.#fileBack(target, receipt.ws, origin, t, path);
     }
+    const dataDir = this.#d.config().dataDir;
     for (const a of m.attachments) {
       if (!keys.includes(a.session)) continue;
       const row = this.#d.store.getSession(a.session);
       if (row === null || a.name.includes("/") || a.name.includes("\\") || a.name === "" || a.name === "." || a.name === "..") continue;
       // (only into a session's own directory under the station's data, never a person's own repository)
-      const realWs = await realpath(row.workspace).catch(() => null);
-      if (realWs === null || !within(realWs, realData)) continue;
-      const path = join(realWs, "uploads", a.name);
+      const upDir = sessionUploadsDir(dataDir, a.session, row.workspace);
+      await mkdir(upDir, { recursive: true });
+      const realUp = await realpath(upDir).catch(() => null);
+      if (realUp === null || !within(realUp, realData)) continue;
+      const path = join(realUp, a.name);
       if (await there(path)) continue;
-      await mkdir(dirname(path), { recursive: true });
       await this.#blobBack(target, receipt.ws, origin, a, path);
     }
     this.#d.store.cloudTranscriptsBack(keys);
@@ -964,7 +1119,9 @@ export class CloudArchive {
     try {
       for (const c of t.chunks) {
         const enc = await target.client.getObject(c.key, c.rawSize + 2 * 1024 * 1024);
-        const piece = await unzstd(sfb1Open(target.key, this.#ctx(ws, `archive/chunks/${c.sha256}`, origin), enc));
+        const logical = c.raw === true ? `archive/chunks-raw/${c.sha256}` : `archive/chunks/${c.sha256}`;
+        const opened = sfb1Open(target.key, this.#ctx(ws, logical, origin), enc);
+        const piece = c.raw === true ? opened : await unzstd(opened);
         if (piece.length !== c.rawSize || sha256(piece) !== c.sha256) throw new Error("a transcript piece in the cloud archive is not the one sealed");
         whole.update(piece);
         await handle.write(piece);
@@ -1020,6 +1177,172 @@ export class CloudArchive {
     const a = m.attachments.find((x) => x.session === key && x.name === name);
     if (a === undefined) return null;
     return { size: a.size, body: this.#blobStream(target, receipt.ws, this.#originOf(receipt), a) };
+  }
+
+  // ── Remote Deletion (`cloud_delete_queue`) ──
+
+  /// Drains pending rows in `cloud_delete_queue`:
+  ///   1. Fetch & decrypt remote `manifest.json.enc` (even after local `cloudEvict`), extract `chatBlob`,
+  ///      `transcripts[].chunks`, and `attachments[]` into `candidateSet`, persist candidates, then immediately
+  ///      `DeleteObjects` `manifest.json.enc` + `chat.jsonl.zst.enc`.
+  ///   2. Compute `RootSet = inFlightCasPins ∪ Live head.files ∪ undeleted cloud_archives manifests` (strictly
+  ///      fail-closed: any unreadable manifest aborts CAS deletion so shared objects are never destroyed).
+  ///   3. `DeleteObjects` `Dead = candidateSet \ RootSet` and clear deleted keys from `cloud_archive_objects`.
+  #draining: Promise<number> | null = null;
+
+  async drainDeleteQueue(limit = 64): Promise<number> {
+    if (this.#draining !== null) return this.#draining;
+    const p = this.#drainDeleteQueueOnce(limit);
+    this.#draining = p;
+    try {
+      return await p;
+    } finally {
+      if (this.#draining === p) this.#draining = null;
+    }
+  }
+
+  async #drainDeleteQueueOnce(limit: number): Promise<number> {
+    const items = this.#d.store.cloudDeleteQueueList(limit);
+    if (items.length === 0) return 0;
+    const targets = this.#targets(false);
+    let done = 0;
+    for (const item of items) {
+      if (this.#stopping) break;
+      const target = targets.find((t) => t.t.id === item.targetId);
+      if (target === undefined) {
+        this.#d.store.cloudDeleteQueueFail(item.id, `S3 target ${item.targetId} is not configured`);
+        continue;
+      }
+      try {
+        await this.#processDeleteItem(target, item);
+        done++;
+      } catch (error) {
+        const msg = (error as Error).message || String(error);
+        this.#d.store.cloudDeleteQueueFail(item.id, msg);
+        log.warn("copies", "cloud archive remote deletion deferred", { id: item.id, target: item.targetId, conversation: item.conversationKey, error: msg });
+      }
+    }
+    return done;
+  }
+
+  async #deleteObjectsStrict(target: Target, keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    const { errors } = await target.client.deleteObjects(keys);
+    const real = errors.filter((e) => e.code !== "NoSuchKey");
+    if (real.length > 0) {
+      const first = real[0]!;
+      throw new Error(`S3 DeleteObjects failed for ${real.length} key(s): ${first.key} (${first.code}: ${first.message})`);
+    }
+  }
+
+  async #processDeleteItem(target: Target, item: CloudDeleteItem): Promise<void> {
+    let candidates: string[];
+    let chatKey = item.chatKey;
+    if (item.candidates !== null) {
+      candidates = item.candidates;
+      // Idempotently ensure manifest & chat keys are deleted on every retry before CAS GC.
+      const immediate: string[] = [];
+      if (item.manifestKey !== "") immediate.push(item.manifestKey);
+      if (chatKey !== "") immediate.push(chatKey);
+      else if (item.manifestKey.endsWith("/manifest.json.enc")) {
+        immediate.push(`${item.manifestKey.slice(0, -"/manifest.json.enc".length)}/chat.jsonl.zst.enc`);
+      }
+      if (item.manifestKey !== "") this.#manifests.delete(item.manifestKey);
+      if (immediate.length > 0) await this.#deleteObjectsStrict(target, immediate);
+    } else {
+      const origin = item.origin !== "" ? item.origin : this.#d.origin();
+      let enc: Buffer;
+      try {
+        enc = await target.client.getObject(item.manifestKey, MANIFEST_MOST + 1024 * 1024);
+      } catch (e) {
+        if (e instanceof S3HttpError && e.status === 404) {
+          // Manifest already gone on S3: best-effort delete chat blob if derived path matches, then finish item.
+          const fallbackChat = chatKey !== ""
+            ? chatKey
+            : item.manifestKey.endsWith("/manifest.json.enc")
+              ? `${item.manifestKey.slice(0, -"/manifest.json.enc".length)}/chat.jsonl.zst.enc`
+              : "";
+          if (fallbackChat !== "") await this.#deleteObjectsStrict(target, [fallbackChat]);
+          this.#manifests.delete(item.manifestKey);
+          this.#d.store.cloudDeleteQueueDone(item.id);
+          return;
+        }
+        throw e;
+      }
+      const plain = sfb1Open(target.key, this.#ctx(item.ws, `archive/conv/${item.archiveId}/manifest`, origin), enc);
+      if (item.manifestSha256 !== "" && sha256(plain) !== item.manifestSha256) {
+        throw new Error("cloud archive manifest sha256 mismatch during deletion");
+      }
+      const m = JSON.parse(plain.toString("utf8")) as Manifest;
+      if (m.v !== 1 || m.archiveId !== item.archiveId) {
+        throw new Error("cloud archive manifest archiveId mismatch during deletion");
+      }
+      const candSet = new Set<string>();
+      for (const tr of m.transcripts) {
+        for (const c of tr.chunks) candSet.add(c.key);
+      }
+      for (const a of m.attachments) candSet.add(a.key);
+      candidates = [...candSet];
+      chatKey = m.chatBlob?.key ?? chatKey;
+      // Persist candidates + chatKey BEFORE deleting manifest so retries stay idempotent and never leak blobs/chunks.
+      this.#d.store.cloudDeleteQueueSetCandidates(item.id, candidates, chatKey);
+      this.#manifests.delete(item.manifestKey);
+      const immediate = [item.manifestKey];
+      if (chatKey !== "") immediate.push(chatKey);
+      await this.#deleteObjectsStrict(target, immediate);
+    }
+
+    if (candidates.length > 0) {
+      const { permanentRoots, transientRoots } = await this.#buildCasRootSet(target, item.ws, item.origin !== "" ? item.origin : this.#d.origin());
+      const dead = candidates.filter((k) => !permanentRoots.has(k) && !transientRoots.has(k));
+      const deferred = candidates.filter((k) => !permanentRoots.has(k) && transientRoots.has(k));
+      if (dead.length > 0) {
+        await this.#deleteObjectsStrict(target, dead);
+        this.#d.store.cloudObjectsGone(this.#scope(target), dead);
+      }
+      if (deferred.length > 0) {
+        // Keep candidates transiently protected by liveHeadFiles or in-flight pins queued and bump attempts so newer items rotate ahead.
+        this.#d.store.cloudDeleteQueueSetCandidates(item.id, deferred, "", true);
+        return;
+      }
+    }
+    this.#d.store.cloudDeleteQueueDone(item.id);
+  }
+
+  /// Strictly fail-closed CAS root set for `target`:
+  /// `permanentRoots = all undeleted cloud_archives manifests on target`,
+  /// `transientRoots = inFlightCasPins ∪ Live head.files`.
+  async #buildCasRootSet(target: Target, ws: string, origin: string): Promise<{ permanentRoots: Set<string>; transientRoots: Set<string> }> {
+    // Fail closed while any evicted conversation is missing its receipt on an unverified recovery scope for this target.
+    if (this.#hasUnverifiedRecovery(target)) {
+      throw new Error("cloud archive CAS GC deferred while unreceipted evicted conversations are pending recovery");
+    }
+    const transientRoots = new Set<string>();
+    for (const k of this.#inFlightCasPins.keys()) transientRoots.add(k);
+    // Live head.files (mapped into archive blob namespace for this workspace/origin).
+    if (this.#d.liveHeadFiles !== undefined) {
+      const base = this.#base(target, ws, origin);
+      for (const h of await this.#d.liveHeadFiles(ws)) {
+        transientRoots.add(`${base}/blobs/${hmac(target.key, `archive-blob:${h}`)}.enc`);
+      }
+    }
+    // Every undeleted cloud_archives manifest on this target (strictly fail-closed on any read/decrypt error).
+    const permanentRoots = new Set<string>();
+    let afterRowid = 0;
+    for (;;) {
+      const { receipts, lastRowid } = this.#d.store.cloudArchivesForTarget(target.t.id, afterRowid, 500);
+      if (receipts.length === 0) break;
+      for (const r of receipts) {
+        const m = await this.#manifest(target, r, true);
+        for (const tr of m.transcripts) {
+          for (const c of tr.chunks) permanentRoots.add(c.key);
+        }
+        for (const a of m.attachments) permanentRoots.add(a.key);
+      }
+      afterRowid = lastRowid;
+      if (receipts.length < 500) break;
+    }
+    return { permanentRoots, transientRoots };
   }
 }
 
@@ -1084,12 +1407,12 @@ async function agyFiles(home: string, id: string, realData: string): Promise<str
   return out;
 }
 
-/// The files sent in a session's chat that are on the disk (its workspace's `uploads/`, top level only), of a workspace
-/// under the station's data only (never a person's own repository's `uploads/`).
-async function uploadsOf(workspace: string, realData: string): Promise<string[]> {
-  const realWs = await realpath(workspace).catch(() => null);
-  if (realWs === null || !within(realWs, realData)) return [];
-  const dir = join(realWs, "uploads");
-  const names = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  return names.filter((e) => e.isFile() && !e.name.endsWith(".part") && !e.name.startsWith(".part-")).map((e) => join(dir, e.name));
+/// The files sent in a session's chat that are on the disk (`<workspace>/uploads/` for managed rooms or
+/// `<data>/session-uploads/<tag>/` for external workspaces), under the station's data only.
+async function uploadsOf(dataDir: string, sessionKey: string, workspace: string, realData: string): Promise<string[]> {
+  const dir = sessionUploadsDir(dataDir, sessionKey, workspace);
+  const realDir = await realpath(dir).catch(() => null);
+  if (realDir === null || !within(realDir, realData)) return [];
+  const names = await readdir(realDir, { withFileTypes: true }).catch(() => []);
+  return names.filter((e) => e.isFile() && !e.name.endsWith(".part") && !e.name.startsWith(".part-")).map((e) => join(realDir, e.name));
 }

@@ -39,9 +39,16 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   }
   // (its files moved into the chat's uploads before its message goes in, as hub.ts `attachments` does)
   let given = base_codec::json_get(parsed,"attachments").unwrap_or(base_codec::json_null())
-  let files = match message_attachments(db,data,thread,given) { Ok(f) => f; Err(e) => return reply(400,e) }
+  let files = match message_attachments(db,data,thread,given) {
+    Ok(f) => f
+    Err(e) if e == "station.files.tooManyAttachments" => return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.files.tooManyAttachments")
+    Err(e) => return reply(400,e)
+  }
   let raw_quotes = base_codec::json_get(parsed,"quotes").unwrap_or(base_codec::json_null())
-  let (quotes_json, quotes_count) = parse_message_quotes(w, data, raw_quotes)
+  let (quotes_json, quotes_count) = match parse_message_quotes(w, data, raw_quotes) {
+    Ok(q) => q
+    Err(_) => return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.admin.tooManyQuotes")
+  }
   if text == "" && files.is_none() && quotes_count == 0 { return reply(400,"a message needs text") }
   let answered_card : Option[Int64] = match check_quoted_card_option(w, data, lang, db, thread, text, files.is_some(), raw_quotes) {
     Ok(QuotedCardCheck::Allow(ans)) => ans

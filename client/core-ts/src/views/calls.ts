@@ -56,7 +56,7 @@ function outgoing(inner: Inner, station: string, text: string, attachments: unkn
   uploads = uploads.map((u) => u.width && u.height ? u : { ...u, ...inner.composers.sizeOf(u.id) });
   // And how far it has gone already: its card goes on from there.
   uploads = uploads.map((u) => ({ ...u, ...inner.composers.sentOf(u.id) }));
-  const message: J = { text: serialized ? text : refs.expand(inner.data, station, text), attachments, quotes, queued: true, ...(uploads.length ? { uploads } : {}), idem: hex(key) };
+  const message: J = { text: serialized ? text : refs.expand(inner.data, station, text, inner.host.cloudOrigin()), attachments, quotes, queued: true, ...(uploads.length ? { uploads } : {}), idem: hex(key) };
   const from = client ?? prefs.sentFrom(inner.data);
   if (from !== null && from !== "") message.client = from;
   return message;
@@ -815,7 +815,7 @@ export class ViewCalls {
     handlers.chatRefsKeep = (_inner, call) => {
       const c = call as Of<"chatRefsKeep">;
       return Effect.sync(() => {
-        refs.keep(inner.data, c.links);
+        refs.keep(inner.data, c.links, undefined, inner.host.cloudOrigin());
         return null;
       });
     };
