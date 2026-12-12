@@ -2465,14 +2465,20 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
   }
   let words = fn(said : () -> String, look : ui::TextStyle) { sf::words_node(e, said, fn() { look }, loc="src/sfpages/station_node.pion@stillfail") |> ignore }
   match end {
+    // (how far, where its station says it; else that it goes on, a sweep: an install or update whose download is not
+    // measured, Homebrew's or an installer's of its own)
     "updating" => {
-      e.show(fn() { settings::field(v(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
+      e.box(fn(bar) {
         bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
-        sf::progress_node(bar, fn() { Some(settings::number(v(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
-          sf::theme().p.accent
-        }, loc="src/sfpages/station_node.pion@stillfail")
+        sf::progress_node(bar, fn() {
+          match settings::field(v(), "percent") {
+            Some(codec::Json::Number(_, _)) => Some(settings::number(v(), "percent") / 100.0)
+            _ => Option::None
+          }
+        }, fn() { ui::tree_theme().line }, fn() { sf::theme().p.accent }, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
+      |> ignore
     }
     "failed" => {
       words(fn() { settings::text(v(), "failedText") }, sw_failed)

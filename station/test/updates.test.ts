@@ -123,9 +123,12 @@ async function codexWorld(version: string | null): Promise<[string, Server, stri
   const tarball = Buffer.alloc(300_000, 1);
   let base = "";
   const [registry, server] = await serve((path) => {
-    if (path === "/@openai/codex/latest") return { body: JSON.stringify({ version: "0.47.0" }) };
+    // (as npm's registry says Codex: its builds the package's own versions, named for each platform)
+    const builds = Object.fromEntries(["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"].map((p) => [`@openai/codex-${p}`, `npm:@openai/codex@0.47.0-${p}`]));
+    if (path === "/@openai/codex/latest") return { body: JSON.stringify({ version: "0.47.0", dist: { tarball: `${base}/codex-main.tgz` }, optionalDependencies: builds }) };
     if (path.startsWith("/@openai/codex/0.47.0-")) return { body: JSON.stringify({ dist: { tarball: `${base}/codex.tgz` } }) };
     if (path === "/codex.tgz") return { type: "application/octet-stream", body: tarball };
+    if (path === "/codex-main.tgz") return { type: "application/octet-stream", body: Buffer.alloc(10_000, 2) };
     if (path === "/@anthropic-ai/claude-code/latest") return { body: JSON.stringify({ version: "2.1.300" }) };
     return null;
   });
@@ -809,7 +812,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     await assert.rejects(unjoined.update("nope", "zh"), (e: Error) => e.message === "不存在 nope");
   });
 
-  describe("Codex installed by npm (one build file in the temp directory: one at a time)", () => {
+  describe("Codex installed by npm", () => {
     test("a runtime the machine has not is installed with npm, its download measured, its version pinned", async (t) => {
       const [registry, server, bin, said] = await codexWorld("0.47.0");
       t.after(() => server.close());
@@ -834,6 +837,8 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
       assert.equal(percents.at(-1), 100);
       const asked = readFileSync(said, "utf8").trim().split("\n");
       assert.ok(asked[0]!.startsWith("cache add "), asked.join("|"));
+      // (the package and its build for this machine, both measured)
+      assert.equal(asked[0]!.split(" ").length, 4, asked[0]);
       assert.equal(asked[1], "install -g @openai/codex@0.47.0 --prefer-online");
     });
 

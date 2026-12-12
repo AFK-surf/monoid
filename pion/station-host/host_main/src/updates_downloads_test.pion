@@ -1,0 +1,75 @@
+import "base_codec"
+import "host_upkeep"
+
+// What a runtime's install measures as it downloads (updates_downloads.pion), as npm-builds.test.ts and
+// kiro-download.test.ts hold the Node station to.
+
+fn parsed(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+}
+
+test "a package's build for this machine, as its optional dependencies name it" {
+  let grok = Some(parsed("{\"@xai-official/grok-linux-x64\":\"1.0.106\",\"@xai-official/grok-darwin-arm64\":\"1.0.106\"}"))
+  debug_assert(npm_build_spec("@xai-official/grok", grok, "linux-x64", false) == Some(("@xai-official/grok-linux-x64", "1.0.106")), "named for the platform")
+  debug_assert(npm_build_spec("@xai-official/grok", grok, "win32-arm64", false) is None, "none for this one")
+  let codex = Some(parsed("{\"@openai/codex-linux-x64\":\"npm:@openai/codex@0.177.3-linux-x64\"}"))
+  debug_assert(npm_build_spec("@openai/codex", codex, "linux-x64", false) == Some(("@openai/codex", "0.177.3-linux-x64")), "Codex's: its own package")
+  let claude = Some(parsed("{\"@anthropic-ai/claude-code-linux-x64\":\"2.1.0\",\"@anthropic-ai/claude-code-linux-x64-musl\":\"2.1.0\"}"))
+  debug_assert(npm_build_spec("@anthropic-ai/claude-code", claude, "linux-x64", true) == Some(("@anthropic-ai/claude-code-linux-x64-musl", "2.1.0")), "musl")
+  let copilot = Some(parsed("{\"@microsoft/copilot-sdk-linuxmusl-x64\":\"2.0.12\"}"))
+  debug_assert(npm_build_spec("@microsoft/copilot-sdk", copilot, "linux-x64", true) == Some(("@microsoft/copilot-sdk-linuxmusl-x64", "2.0.12")), "musl named the other way")
+  debug_assert(npm_build_spec("@xai-official/grok", grok, "linux-x64", true) is None, "no musl build: npm picks")
+  debug_assert(npm_build_spec("x", Some(parsed("{\"x-linux-x64\":\"^1.0.0\"}")), "linux-x64", false) is None, "a range is not asked")
+  debug_assert(npm_build_spec("x", None, "linux-x64", false) is None, "none")
+}
+
+test "the package's tarball and its build's, read from the registry" {
+  let docs : Map[String, String] = Map::new()
+  docs.set("r/@cursor/sdk/latest", "{\"version\":\"1.6.0\",\"dist\":{\"tarball\":\"t/sdk.tgz\"},\"optionalDependencies\":{\"@cursor/sdk-linux-x64\":\"1.6.0\"}}")
+  docs.set("r/@cursor/sdk-linux-x64/1.6.0", "{\"dist\":{\"tarball\":\"t/sdk-linux-x64.tgz\"}}")
+  docs.set("r/pi/latest", "{\"version\":\"1.10.0\",\"dist\":{\"tarball\":\"t/pi.tgz\"}}")
+  docs.set("r/gone/latest", "{\"name\":\"gone\"}")
+  let get = fn(url : String) -> Option[base_codec::Json] { match docs.get(url) { Some(t) => Some(parsed(t)); None => None } }
+  match npm_builds_of(get, "r", "@cursor/sdk", "linux-x64", false) {
+    Some((v, ts)) => debug_assert(v == "1.6.0" && ts.length() == 2 && ts[0] == "t/sdk.tgz" && ts[1] == "t/sdk-linux-x64.tgz", "package and build")
+    None => debug_assert(false, "builds")
+  }
+  match npm_builds_of(get, "r", "@cursor/sdk", "win32-arm64", false) {
+    Some((_, ts)) => debug_assert(ts.length() == 1, "no build here: the package alone")
+    None => debug_assert(false, "the package")
+  }
+  match npm_builds_of(get, "r", "pi", "linux-x64", false) {
+    Some((_, ts)) => debug_assert(ts.length() == 1 && ts[0] == "t/pi.tgz", "pi")
+    None => debug_assert(false, "pi")
+  }
+  debug_assert(npm_builds_of(get, "r", "gone", "linux-x64", false) is None, "no version")
+}
+
+test "an npm install pinned to the version fetched" {
+  let plan = How::{ program: "/usr/bin/npm", args: ["install", "-g", "--ignore-scripts", "pi@latest"].to_imm(), node: None, no_update: None }
+  debug_assert(is_npm_install(plan), "npm installing")
+  debug_assert(is_npm_install(How::{ program: "C:\\n\\npm.cmd", args: ["install", "x"].to_imm(), node: None, no_update: None }), "npm.cmd")
+  debug_assert(!is_npm_install(How::{ program: "/bin/sh", args: ["-c", "x"].to_imm(), node: None, no_update: None }), "an installer")
+  let pinned = pin_npm_version(plan, "pi", "1.10.0")
+  debug_assert(pinned.args.length() == 5 && pinned.args[3] == "pi@1.10.0" && pinned.args[4] == "--prefer-online", "pinned")
+}
+
+test "how much is in, as versions.ts downloading says it" {
+  let (sized, pct) = downloading_said("1.6.0", 12500000L, 25000000L)
+  debug_assert(sized.same(host_upkeep::Said::Key("station.updates.downloadingSized", [("version", "1.6.0"), ("got", "13"), ("mb", "25")].to_imm())) && pct == Some(50), "sized")
+  let (so_far, none) = downloading_said("1.6.0", 3000000L, 0L)
+  debug_assert(so_far.same(host_upkeep::Said::Key("station.updates.downloadingSoFar", [("version", "1.6.0"), ("mb", "3")].to_imm())) && none is None, "size unknown")
+}
+
+test "the Kiro CLI's packages, as its manifest says them, and where its installer downloads" {
+  let m = parsed("{\"version\":\"3.10.2\",\"packages\":[{\"download\":\"3.10.2/kirocli-x86_64-linux.zip\",\"size\":1000},{\"download\":\"3.10.2/kirocli-x86_64-linux-musl.zip\",\"size\":2000},{\"download\":\"3.10.2/x.rpm\"}]}")
+  match kiro_sizes(m) {
+    Some((v, sizes)) => debug_assert(v == "3.10.2" && sizes.get("kirocli-x86_64-linux.zip") == Some(1000L) && sizes.get("kirocli-x86_64-linux-musl.zip") == Some(2000L) && sizes.get("x.rpm") is None, "sizes")
+    None => debug_assert(false, "manifest")
+  }
+  debug_assert(kiro_sizes(parsed("{\"packages\":[]}")) is None, "no version")
+  let t = kiro_places(Some("/t"), "/h")
+  debug_assert(t.length() == 1 && t[0] == "/t", "TMPDIR alone")
+  let h = kiro_places(None, "/h")
+  debug_assert(h.length() == 2 && h[0] == "/tmp" && h[1] == "/h", "/tmp, then home")
+}

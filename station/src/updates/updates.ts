@@ -42,7 +42,7 @@
 
 import { CANONICAL_CLOUD_ORIGINS, CloudTransport, cloudEntry } from "../cloud/transport.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { access, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { type FSWatcher, createReadStream, createWriteStream, realpathSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
@@ -57,6 +57,8 @@ import type { RuntimeKind } from "../agents/runtime.ts";
 import { platform as machine } from "../platform/index.ts";
 import { holding, onLetGo } from "./holds.ts";
 import { AGY_MANIFESTS, watchAgyDownload } from "./agy-download.ts";
+import { KIRO_MANIFEST, kiroPlaces, kiroStagingNow, watchKiroDownload } from "./kiro-download.ts";
+import { muslSoon, npmBuildsOf } from "./npm-builds.ts";
 import { type Back, applyApart, backTo, earlierIn, planBack, planUpdate, readFeed, readIncluded, takeArchive, takeDelta, verifiedOrNull, type Plan } from "./release.ts";
 import { allowed, type Release } from "../../../shared/release-signed.ts";
 import {
@@ -157,6 +159,8 @@ export type UpdatesOptions = {
   claudeReleases?: string;
   /// Where the Antigravity CLI's installer reads its builds (agy-download.ts AGY_MANIFESTS), for its latest version and how much of one is in.
   agyManifests?: string;
+  /// Where the Kiro CLI's installer reads its latest release (kiro-download.ts KIRO_MANIFEST), for how much of one is in.
+  kiroManifest?: string;
   /// Where fx's installer reads its latest version (runtimes.ts FX_LATEST).
   fxLatest?: string;
   /// Where Node's builds are (nodejs.org's), for npm where the machine has none (runtimes.ts OwnNode).
@@ -317,6 +321,7 @@ export class Updates {
   private devinManifest: string;
   private claudeReleases: string;
   private agyManifests: string;
+  private kiroManifest: string;
   private fxLatest: string;
   private nodeDist: string;
   /// Node being put in place for npm (installNode), while it is.
@@ -395,6 +400,7 @@ export class Updates {
     this.devinManifest = o.devinManifest ?? DEVIN_MANIFEST;
     this.claudeReleases = o.claudeReleases ?? "https://downloads.claude.ai/claude-code-releases";
     this.agyManifests = o.agyManifests ?? AGY_MANIFESTS;
+    this.kiroManifest = o.kiroManifest ?? KIRO_MANIFEST;
     this.fxLatest = o.fxLatest ?? FX_LATEST;
     this.nodeDist = o.nodeDist ?? "https://nodejs.org/dist";
     this.timing = { ...TIMING, ...o.timing };
@@ -1409,25 +1415,26 @@ export class Updates {
     this.autoUpdate("a newer release out, waited for a runtime");
   }
 
-  /// Runs `how`, saying where it is as it goes: a download that can be measured, by how much of it is in (Codex's
-  /// build for this machine, fetched here first; Claude Code's and the Antigravity CLI's, as their installers write
-  /// them), else the step the command says it is at (Homebrew's, Claude Code's installer's).
+  /// Runs `how`, saying where it is as it goes: a download that can be measured, by how much of it is in (an npm
+  /// package's build for this machine, fetched here first; Claude Code's, the Antigravity CLI's and the Kiro CLI's, as
+  /// their installers write them), else the step the command says it is at (Homebrew's, Claude Code's installer's).
   private async install(kind: Kind, how: How, givenEnv?: Env): Promise<[boolean, string, number | null]> {
     if (how.node) await this.installNode(kind, how.node);
     const runtimeEnv = givenEnv ?? await withShellCommand(kindCommand(kind), this.env);
-    const npm = isNpmInstall(how);
-    if (kind === "codex" && npm) {
-      const version = await this.fetchCodex(how.program, runtimeEnv);
-      // That version, as npm's cache has its build (`latest` from a cached list could be an older one).
-      if (version !== null) how = pinNpmVersion(how, kindPackage(kind), version);
-    }
     // npm of the station's own Node runs on it (its #! takes the node PATH finds first).
     const env = how.node ? machine.prependPath(runtimeEnv, how.node.bin) : runtimeEnv;
+    if (isNpmInstall(how) && kindPackage(kind) !== "") {
+      const version = await this.fetchNpmBuilds(kind, how.program, env);
+      // That version, as npm's cache has its builds (`latest` from a cached list could be an older one).
+      if (version !== null) how = pinNpmVersion(how, kindPackage(kind), version);
+    }
     const installing = { now: false };
     // Claude Code's own installer (not `claude update`, nor Homebrew).
     const own = how.program === "/bin/sh" || how === machine.claudeInstall;
+    const kiroBefore = kind === "kiro" && how === machine.kiroInstall ? await kiroStagingNow(kiroPlaces(env)) : null;
     const stop = kind === "claude" && own ? this.watchClaudeDownload(installing)
       : kind === "agy" && how === machine.agyInstall ? this.watchAgyDownload(env)
+      : kiroBefore !== null ? this.watchKiroDownload(env, kiroBefore)
       : () => {};
     try {
       return await runLines(how.program, how.args, env, this.timing.runtimeLimit, (line) => {
@@ -1469,7 +1476,7 @@ export class Updates {
       const sums = await fetchText(`${base}/SHASUMS256.txt`);
       const want = sums.split("\n").map((l) => l.trim().split(/\s+/)).find(([, f]) => f === archive)?.[0];
       if (want === undefined) throw new Failed({ key: "station.updates.nodeUnverified" });
-      await this.download(kind, `Node ${node.version}`, `${base}/${archive}`, file);
+      await this.download(kind, `Node ${node.version}`, [`${base}/${archive}`], [file]);
       if ((await sha256(file)) !== want) throw new Failed({ key: "station.updates.nodeUnverified" });
       this.say(kind, INSTALLING, null);
       // (a Node's tree is thousands of files: removed off the station's thread)
@@ -1502,70 +1509,86 @@ export class Updates {
     this.say(kind, words, percent);
   }
 
-  /// Codex's build for this machine (nearly all its install downloads), fetched here so how much is in can be said,
-  /// and put in npm's cache for the install to take: the version fetched; null when it was not (npm then downloads it
-  /// itself, unmeasured).
-  private async fetchCodex(npm: string, env: Env): Promise<string | null> {
-    const p = platform();
-    if (p === null) return null;
-    const pkg = kindPackage("codex");
-    let version: string;
-    let url: string;
+  /// What an npm install of `kind` downloads that can be measured (npm-builds.ts: the package and its build for this
+  /// machine), fetched here so how much is in can be said, and put in npm's cache for the install to take: the version
+  /// fetched; null when it was not (npm then downloads it itself, unmeasured).
+  private async fetchNpmBuilds(kind: Kind, npm: string, env: Env): Promise<string | null> {
+    let builds;
     try {
-      version = (await fetchJson(`${this.registry}/${pkg}/latest`))?.version;
-      url = (await fetchJson(`${this.registry}/${pkg}/${version}-${p}`))?.dist?.tarball;
-      if (typeof version !== "string" || typeof url !== "string") return null;
+      builds = await npmBuildsOf(this.registry, kindPackage(kind), platform(), await muslSoon(), (url) => fetchJson(url));
     } catch {
       return null;
     }
-    const file = join(tmpdir(), `stillfail-codex-${version}-${p}.tgz`);
+    if (builds === null) return null;
+    let dir: string | null = null;
     try {
-      await this.download("codex", version, url, file);
-      this.say("codex", INSTALLING, null);
-      const [ok, said] = await run(npm, ["cache", "add", file], env, 120_000);
-      if (ok) return version;
-      log.warn("updates", "Codex's build not put in npm's cache; npm downloads it", { said: tail(said, "en") });
+      dir = await mkdtemp(join(tmpdir(), "stillfail-npm-"));
+      const files = builds.tarballs.map((_, i) => join(dir!, `${i}.tgz`));
+      await this.download(kind, builds.version, builds.tarballs, files);
+      this.say(kind, INSTALLING, null);
+      const [ok, said] = await run(npm, ["cache", "add", ...files], env, 120_000);
+      if (ok) return builds.version;
+      log.warn("updates", "a runtime's build not put in npm's cache; npm downloads it", { runtime: kind, said: tail(said, "en") });
       return null;
     } catch (e) {
-      log.warn("updates", "Codex's build not fetched; npm downloads it", { error: (e as Error).message });
+      log.warn("updates", "a runtime's build not fetched; npm downloads it", { runtime: kind, error: (e as Error).message });
       return null;
     } finally {
-      await rm(file, { force: true }).catch(() => {});
+      if (dir !== null) await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
-  /// Downloads `url` to `to`, saying how much of it is in; a minute without anything coming in ends it.
-  private async download(kind: Kind, version: string, url: string, to: string) {
+  /// Downloads each of `urls` to its `to` at once, saying how much of them all is in (of their sizes together, where
+  /// each says its own); a minute without anything coming in ends it.
+  private async download(kind: Kind, version: string, urls: string[], to: string[]) {
     const stalled = new AbortController();
     const over = new AbortController();
     let stall = this.fibers.after(60_000, () => stalled.abort());
     const limit = this.fibers.after(this.timing.runtimeLimit, () => over.abort(new DOMException("timed out", "TimeoutError")));
+    const signal = AbortSignal.any([stalled.signal, over.signal]);
     try {
-      const response = await fetch(url, { headers: UA, signal: AbortSignal.any([stalled.signal, over.signal]) });
-      if (!response.ok || !response.body) throw new Error(`${url}: ${response.status}`);
-      const length = Number(response.headers.get("content-length"));
-      const total = Number.isFinite(length) && length > 0 ? length : null;
-      const out = createWriteStream(to);
+      const responses = await Promise.all(urls.map(async (url) => {
+        const response = await fetch(url, { headers: UA, signal });
+        if (!response.ok || !response.body) throw new Error(`${url}: ${response.status}`);
+        return response;
+      }));
+      const lengths = responses.map((r) => Number(r.headers.get("content-length")));
+      const total = lengths.every((l) => Number.isFinite(l) && l > 0) ? lengths.reduce((a, b) => a + b, 0) : null;
       let got = 0;
       this.sayDownloading(kind, version, got, total);
-      try {
-        for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-          stall();
-          stall = this.fibers.after(60_000, () => stalled.abort());
-          if (!out.write(chunk)) await new Promise<void>((r) => out.once("drain", () => r()));
-          got += chunk.length;
-          this.sayDownloading(kind, version, got, total);
+      await Promise.all(responses.map(async (response, i) => {
+        const out = createWriteStream(to[i]!);
+        try {
+          for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+            stall();
+            stall = this.fibers.after(60_000, () => stalled.abort());
+            if (!out.write(chunk)) await new Promise<void>((r) => out.once("drain", () => r()));
+            got += chunk.length;
+            this.sayDownloading(kind, version, got, total);
+          }
+        } catch (e) {
+          if (stalled.signal.aborted) throw refused(stationLang(), "station.updates.downloadStalled");
+          throw e;
+        } finally {
+          await new Promise<void>((r) => out.end(() => r()));
         }
-      } catch (e) {
-        if (stalled.signal.aborted) throw refused(stationLang(), "station.updates.downloadStalled");
-        throw e;
-      } finally {
-        await new Promise<void>((r) => out.end(() => r()));
-      }
+      }));
     } finally {
       stall();
       limit();
     }
+  }
+
+  /// Says how much of the Kiro CLI's package its own installer has downloaded (kiro-download.ts), then that it
+  /// installs it.
+  private watchKiroDownload(env: Env, before: Set<string>): () => void {
+    return watchKiroDownload({
+      manifest: this.kiroManifest,
+      places: kiroPlaces(env),
+      before,
+      after: (ms, f) => this.fibers.after(ms, f),
+      said: (version, got, total) => (got >= total ? this.say("kiro", INSTALLING, null) : this.sayDownloading("kiro", version, got, total)),
+    });
   }
 
   /// Says how much of the Antigravity CLI's build its own installer has downloaded (agy-download.ts), then that it

@@ -152,6 +152,46 @@
     "notes": "Promoted to ported_new: curl_percent, agy_staging_path (POSIX/Windows + missing HOME), agy_host_build, and AgyDownloadWatcher progressive growth/whole-stop/early-stop parity verified in updates_test.pion and domain_updates_runtimes_uninstall_test.pion."
   },
   {
+    "ts_file": "station/test/kiro-download.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
+        "test": "the Kiro CLI's packages, as its manifest says them, and where its installer downloads"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "watch_kiro_download's look at the installer's new directory, growth until whole and stop: a loop on sleep_ms over the real file system, not driven by a test clock"
+    ],
+    "notes": "kiro_places and kiro_sizes (the manifest's files and sizes) verified in updates_downloads_test.pion."
+  },
+  {
+    "ts_file": "station/test/npm-builds.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
+        "test": "a package's build for this machine, as its optional dependencies name it"
+      },
+      {
+        "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
+        "test": "the package's tarball and its build's, read from the registry"
+      },
+      {
+        "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
+        "test": "an npm install pinned to the version fetched"
+      },
+      {
+        "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
+        "test": "how much is in, as versions.ts downloading says it"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "npm_build_spec, npm_builds_of, pin_npm_version and downloading_said verified in updates_downloads_test.pion."
+  },
+  {
     "ts_file": "station/test/agy-machine.test.ts",
     "status": "ported_new",
     "pion_tests": [
