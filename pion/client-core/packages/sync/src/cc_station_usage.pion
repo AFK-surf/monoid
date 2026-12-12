@@ -23,6 +23,7 @@ struct StationUsageSyncSlot {
   mut inflight_remote_runs : Bool
   mut inflight_req_id : Int64
   mut inflight_gen : Int
+  mut inflight_link_id : (Int64, Int64)
   mut retry_attempt : Int
 }
 
@@ -186,6 +187,7 @@ fn ClientCore::usage_slot(self : ClientCore, st : String) -> StationUsageSyncSlo
         inflight_remote_runs: false,
         inflight_req_id: 0L,
         inflight_gen: 0,
+        inflight_link_id: (0L, 0L),
         retry_attempt: 0,
       }
       self.station_usage.slots.set(st, slot)
@@ -194,28 +196,45 @@ fn ClientCore::usage_slot(self : ClientCore, st : String) -> StationUsageSyncSlo
   }
 }
 
+fn StationUsageSyncSlot::revoke(self : StationUsageSyncSlot) -> Unit {
+  self.inflight_req_id = 0L
+  self.inflight_link_id = (0L, 0L)
+  self.inflight_remote_runs = false
+  self.current = false
+  self.from_state = -1L
+  self.retry_attempt = 0
+}
+
+fn ClientCore::revoke_station_usage_on_detach(self : ClientCore, st : String) -> Unit {
+  match self.station_usage.slots.get(st) {
+    Some(slot) => slot.revoke()
+    None => ()
+  }
+}
+
+fn ClientCore::usage_inflight_stale(self : ClientCore, st : String, slot : StationUsageSyncSlot) -> Bool {
+  slot.inflight_req_id != 0L &&
+  (slot.inflight_gen != self.station_gen(st) || self.station_link_id(st) != Some(slot.inflight_link_id))
+}
+
 fn ClientCore::claim_usage_slot_for_reply(
   self : ClientCore,
   st : String,
   req_id : Int64,
   epoch : Int64,
   gen : Int,
+  link_id : (Int64, Int64),
 ) -> Option[StationUsageSyncSlot] {
   let s = match self.station_usage.slots.get(st) {
     Some(slot) => if slot.inflight_req_id == req_id { slot } else { return None }
     None => return None
   }
   if self.account_epoch != epoch {
-    s.inflight_req_id = 0L
-    s.current = false
-    s.from_state = -1L
+    s.revoke()
     return None
   }
-  if self.station_gen(st) != gen {
-    s.inflight_req_id = 0L
-    s.current = false
-    s.from_state = -1L
-    s.retry_attempt = 0
+  if self.station_gen(st) != gen || self.station_link_id(st) != Some(link_id) {
+    s.revoke()
     if self.usage_in_use_for_station(st) {
       self.fetch_station_usage(st)
     }
@@ -754,9 +773,10 @@ fn ClientCore::handle_station_usage_failure(
   req_id : Int64,
   epoch : Int64,
   gen : Int,
+  link_id : (Int64, Int64),
   status_opt : Option[(Int, base_codec::Json)],
 ) -> Unit {
-  let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
+  let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id) {
     Some(s) => s
     None => return
   }
@@ -788,6 +808,7 @@ fn ClientCore::handle_station_usage_failure(
   let rgen = self.station_usage.retry_gen
   // timer: transient `/usage` failure exponential backoff (`sync.ts:2224`)
   self.rt.after_with(delay, fn() -> Unit {
+    if self.station_link_id(st) != Some(link_id) { return }
     let s = match self.station_usage.slots.get(st) {
       Some(slot) => if slot.inflight_req_id == req_id { slot } else { return }
       None => return
@@ -829,9 +850,9 @@ pub fn ClientCore::usage_topic_shown(self : ClientCore, topic : protocol::Topic)
       continue
     }
     let slot = self.usage_slot(st)
-    let inflight_same = slot.inflight_req_id != 0L && slot.inflight_gen == self.station_gen(st)
-    let stale_gen = slot.inflight_req_id != 0L && slot.inflight_gen != self.station_gen(st)
-    let may_fetch = (!slot.current || stale_gen) || (need_rr && !inflight_same)
+    let stale_inflight = self.usage_inflight_stale(st, slot)
+    let inflight_same = slot.inflight_req_id != 0L && !stale_inflight
+    let may_fetch = (!slot.current || stale_inflight) || (need_rr && !inflight_same)
     if may_fetch && !(can_trust_tags && self.usage_memo.usage_tags.contains(st)) {
       fetch_addrs.push(st)
     }
@@ -854,8 +875,8 @@ pub fn ClientCore::usage_topic_shown(self : ClientCore, topic : protocol::Topic)
   for i in 0..<briefs.length() {
     let st = briefs[i].address
     let slot = self.usage_slot(st)
-    let inflight_same = slot.inflight_req_id != 0L && slot.inflight_gen == self.station_gen(st)
-    let stale_gen = slot.inflight_req_id != 0L && slot.inflight_gen != self.station_gen(st)
+    let stale_inflight = self.usage_inflight_stale(st, slot)
+    let inflight_same = slot.inflight_req_id != 0L && !stale_inflight
     let ptag : Option[Option[(String, String)]] = if can_trust_tags {
       match self.usage_memo.usage_tags.get(st) {
         Some(t) => Some(t)
@@ -864,7 +885,7 @@ pub fn ClientCore::usage_topic_shown(self : ClientCore, topic : protocol::Topic)
     } else {
       match prefetched_tags { Some(m) => Some(m.get(st)); None => None }
     }
-    if (!slot.current || stale_gen) && self.station_transport_of(st).is_some() {
+    if (!slot.current || stale_inflight) && self.station_transport_of(st).is_some() {
       if need_rr {
         slot.want_remote_runs = true
       }
@@ -899,7 +920,7 @@ pub fn ClientCore::usage_auth_refreshed(self : ClientCore, st : String) -> Unit 
   slot.from_state = -1L
   let _ = store::clear_sync_tag(self.db, st, "usage")
   self.usage_memo.usage_tags.set(st, None)
-  if self.usage_in_use_for_station(st) && (slot.inflight_req_id == 0L || slot.inflight_gen != self.station_gen(st)) {
+  if self.usage_in_use_for_station(st) {
     self.fetch_station_usage(st)
   }
 }
@@ -911,7 +932,7 @@ pub fn ClientCore::usage_stream_opened(self : ClientCore, st : String, resumed :
     slot.current = false
     slot.from_state = -1L
   }
-  if (!slot.current || (slot.inflight_req_id != 0L && slot.inflight_gen != self.station_gen(st))) && self.usage_in_use_for_station(st) {
+  if (!slot.current || self.usage_inflight_stale(st, slot)) && self.usage_in_use_for_station(st) {
     self.fetch_station_usage(st)
   }
 }
@@ -936,7 +957,7 @@ pub fn ClientCore::usage_event_told(self : ClientCore, st : String, data : base_
       slot.from_state = f
     }
   }
-  if self.usage_in_use_for_station(st) && (slot.inflight_req_id == 0L || slot.inflight_gen != self.station_gen(st)) {
+  if self.usage_in_use_for_station(st) {
     self.fetch_station_usage(st)
   }
 }
@@ -946,12 +967,16 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   if !self.can_read_station(st) || !self.station_read_open(st) || self.station_transport_of(st).is_none() {
     return
   }
+  let link_id = match self.station_link_id(st) {
+    Some(id) => id
+    None => return
+  }
   let gen = self.station_gen(st)
   let slot = self.usage_slot(st)
-  if slot.inflight_req_id != 0L && slot.inflight_gen == gen {
-    return
-  }
-  if slot.inflight_req_id != 0L && slot.inflight_gen != gen {
+  if slot.inflight_req_id != 0L {
+    if slot.inflight_gen == gen && slot.inflight_link_id == link_id {
+      return
+    }
     slot.retry_attempt = 0
     if slot.from_state == 0L {
       slot.from_state = -1L
@@ -969,22 +994,22 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   let req_id = self.station_usage.next_req_id
   slot.inflight_req_id = req_id
   slot.inflight_gen = gen
+  slot.inflight_link_id = link_id
   let epoch = self.account_epoch
 
+  let may_send = fn() -> Bool {
+    slot.inflight_req_id == req_id && self.account_epoch == epoch && self.station_gen(st) == gen && self.station_link_id(st) == Some(link_id)
+  }
   let on_drop_cb = fn() -> Unit {
     self.usage_http_settled(st, req_id)
     match self.station_usage.slots.get(st) {
       Some(s) =>
       if s.inflight_req_id == req_id {
-        s.inflight_req_id = 0L
-        s.inflight_remote_runs = false
-        s.current = false
-        s.from_state = -1L
+        s.revoke()
         if force_whole {
           s.force_whole = true
         }
-        if self.account_epoch == epoch && self.station_gen(st) != gen && self.usage_in_use_for_station(st) {
-          s.retry_attempt = 0
+        if self.account_epoch == epoch && (self.station_gen(st) != gen || self.station_link_id(st) != Some(link_id)) && self.usage_in_use_for_station(st) {
           self.fetch_station_usage(st)
         }
       }
@@ -1058,7 +1083,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
           self.mark_usage_http_inflight(st, req_id)
           let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
             self.usage_http_settled(st, req_id)
-            let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
+            let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id) {
               Some(s) => s
               None => return
             }
@@ -1067,7 +1092,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
               if status >= 200 && status < 300 {
                 let valid_part = present::cj_is_obj(answer) && (base_codec::json_get(answer, "rows") is Some(base_codec::Json::Arr(_)))
                 if !valid_part {
-                  self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+                  self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, None)
                   return
                 }
                 cur_slot.inflight_req_id = 0L
@@ -1112,11 +1137,11 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
                   }
                 }
               } else {
-                self.handle_station_usage_failure(st, req_id, epoch, gen, Some((status, answer)))
+                self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, Some((status, answer)))
               }
-              StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+              StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, None)
             }
-          }, on_drop=on_drop_cb, require_json=true)
+          }, on_drop=on_drop_cb, may=may_send, require_json=true)
           if !sent { on_drop_cb() }
           return
         }
@@ -1159,7 +1184,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   self.mark_usage_http_inflight(st, req_id)
   let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
     self.usage_http_settled(st, req_id)
-    let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
+    let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id) {
       Some(s) => s
       None => return
     }
@@ -1168,7 +1193,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
         let (sent_etag, sent_scope) = match use_tag {
           Some(p) => p
           None => {
-            self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+            self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, None)
             return
           }
         }
@@ -1189,7 +1214,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
               self.fetch_station_usage(st)
             }
           }
-          store::TagConfirmResult::Failed(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+          store::TagConfirmResult::Failed(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, None)
         }
       }
       StationGot::Answered(status, answer) =>
@@ -1197,7 +1222,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
         let valid_whole = present::cj_is_obj(answer) &&
         ((base_codec::json_get(answer, "rows") is Some(base_codec::Json::Arr(_))) || present::cj_true(answer, "detailsPreparing"))
         if !valid_whole {
-          self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+          self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, None)
           return
         }
         cur_slot.inflight_req_id = 0L
@@ -1226,11 +1251,11 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
         self.write_held_station_usage_json(st, stamped, tag=save_tag)
         maybe_followup(cur_slot)
       } else {
-        self.handle_station_usage_failure(st, req_id, epoch, gen, Some((status, answer)))
+        self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, Some((status, answer)))
       }
-      StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+      StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, link_id, None)
     }
-  }, on_drop=on_drop_cb, require_json=true, if_none_match=inm, on_etag=Some(fn(et) { resp_etag[0] = et }))
+  }, on_drop=on_drop_cb, may=may_send, require_json=true, if_none_match=inm, on_etag=Some(fn(et) { resp_etag[0] = et }))
   if !sent {
     on_drop_cb()
   }
