@@ -926,10 +926,10 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   setCurrent("zh");
   assert.deepEqual(apiCredits(sub("agy", "Ultra 20x")), {
     title: "Gemini API 赠金",
-    claim: "在 AI Studio 领取",
+    claim: "在 Google Developer Program 领取",
     amount: "$100/月",
-    text: "在 AI Studio 左侧菜单点「Claim monthly credits」领取，开启自动领取后每月到账。",
-    url: "https://aistudio.google.com/",
+    text: "在 Google Developer Program 权益页选择 Billing 账号领取，勾选「Always use this billing account」后每月自动到账。",
+    url: "https://me.developers.google.com/benefits",
   });
   assert.equal(apiCredits(sub("agy", "Ultra 5x"))?.amount, "$40/月");
   // (Google AI Pro: the station's `agyPlan` names g1-pro-tier Pro)
@@ -947,7 +947,7 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   setCurrent("en");
   try {
     assert.deepEqual([apiCredits(sub("agy", "Ultra 5x"))?.amount, apiCredits(sub("claude", "max"))?.claim, apiCredits(sub("codex", "pro"))?.title], ["$40/mo", "Claim on claude.ai", "OpenAI API credits"]);
-    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Claim it under “Claim monthly credits” in AI Studio's left menu; with auto-apply on, it arrives every month.");
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Select a billing account on the Google Developer Program Benefits page to claim it. Check “Always use this billing account” so it arrives every month.");
   } finally {
     setCurrent("zh");
   }
