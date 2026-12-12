@@ -349,11 +349,11 @@ pub fn fm_served(id : String) -> Bool {
 /// `usesNames(uses(e, source))`: what an endpoint set runs, by id, in `uses`' order (`claude`, `codex`, `dsh`, `grok`,
 /// `agy`, `pi`, `decision`).
 fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
-  // (a server the station starts itself runs Claude Code alone where only Anthropic is declared; Splash speaks all three)
+  // (a server the station starts itself runs Claude Code and MAR where only Anthropic is declared; Splash speaks all three)
   match fm_find(source) {
     Some(found) if found.served => {
       if found.protocols.length() == 1 && ch_has(found.protocols, "anthropic") {
-        return if e.anthropic.is_some() { ["claude"] } else { [] }
+        return if e.anthropic.is_some() { ["claude", "mar"] } else { [] }
       }
       let out : Array[String] = []
       if e.anthropic.is_some() { out.push("claude") }
@@ -361,6 +361,7 @@ fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
       if e.chat.is_some() || e.responses.is_some() || e.anthropic.is_some() {
         out.push("dsh")
         out.push("pi")
+        out.push("mar")
       }
       return out
     }
@@ -387,6 +388,7 @@ fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
   }
   if dsh {
     out.push("pi")
+    out.push("mar")
   }
   if e.chat.is_some() || e.decision.is_some() {
     out.push("decision")

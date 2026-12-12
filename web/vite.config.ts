@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { adminPlugins } from "./admin-build.ts";
 import { appPackage } from "./build-assets.ts";
 import { uiAlias } from "./ui/alias.ts";
 import { defineConfig } from "vite";
@@ -46,6 +47,8 @@ export default defineConfig(({ command, mode }) => {
     plugins: [
       preact({ prefreshEnabled: false }),
       vanillaExtractPlugin(),
+      // The console runs no core: its stand-ins for what would start one, and only the words it says (admin-build.ts).
+      ...(consoleBuild ? adminPlugins() : []),
       // The web app's build.json: which build it is, for deploy.py to say what app.still.fail (or the test channel's)
       // has out (the releases bucket's web.json, cloud/src/changelog.ts).
       {
@@ -95,6 +98,7 @@ export default defineConfig(({ command, mode }) => {
       alias: [
         uiAlias,
         { find: "@stillfail/core-ts/web", replacement: here("../client/core-ts/src/hosts/web.ts") },
+        { find: "@stillfail/core-ts/admin", replacement: here("../client/core-ts/src/views/admin.ts") },
       ],
     },
     build: {

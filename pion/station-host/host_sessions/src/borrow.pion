@@ -18,6 +18,7 @@ struct Borrowing {
   // What came of each: a Claude token ("" for a Codex login, written into its home) or why it was not lent.
   lent : Map[String,Result[String,String]]
   // When each came: one not taken within LENT_KEPT_MS is asked again (its chat went another way meanwhile).
+  lent_expiry : Map[String,Int64]
   lent_at : Map[String,Int64]
   // Codex logins of this station's the share actor asked to have renewed by the Codex running on each.
   renewals : Channel[String]
@@ -52,7 +53,7 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
@@ -88,9 +89,11 @@ fn Borrowing::asking(self : Borrowing, key : String) -> Bool {
 fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String, local~ : Bool = true) -> Bool {
   if runtime == "codex" && owner.accounts.contains(profile) { return false }
   let key = lend_key(profile,ws)
-  match self.lent_at.get(key) { Some(at) if clock_now_ms(w) - at > LENT_KEPT_MS => { let _ = self.lent.remove(key); let _ = self.lent_at.remove(key) }; _ => () }
+  match self.lent_at.get(key) { Some(at) if clock_now_ms(w) - at > LENT_KEPT_MS => { let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key) }; _ => () }
   if self.lent.contains(key) { return false }
-  if !borrowed_profile(w,owner.data,profile) {
+  let local_mar = runtime == "mar" && !borrowed_profile(w,owner.data,profile) &&
+  host_upkeep::mar_codex_needs_renewal(w,owner.data,profile_entry_json(w,owner.data,profile))
+  if !local_mar && !borrowed_profile(w,owner.data,profile) {
     if runtime != "claude" || !local { return false }
     return match local_claude_login(w,owner.data,profile) { Some((dir,machine)) => self.claude_login(w,owner,profile,dir,machine) is LoginWaiting; None => false }
   }
@@ -110,7 +113,8 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
   let share = match self.share { Some(sh) => sh; None => { self.lent.set(key,Err("this station borrows no logins")); return false } }
   self.next += 1L
   self.asked.set(self.next,key)
-  if !share.send(host_upkeep::ShareMsg::Lend(profile,ws,"",host_mesh::Reply::{queue:self.replies,token:self.next,wake:MESH_WAKE})) {
+  let reply = host_mesh::Reply::{queue:self.replies,token:self.next,wake:MESH_WAKE}
+  if !share.send(if local_mar { host_upkeep::ShareMsg::MarCodex(profile,reply) } else { host_upkeep::ShareMsg::Lend(profile,ws,"",reply) }) {
     let _ = self.asked.remove(self.next)
     self.lent.set(key,Err("station stopping"))
     return false
@@ -248,7 +252,15 @@ fn Borrowing::take_login(self : Borrowing, w : World, owner : TurnOwner, profile
       None => ()
     }
   }
-  match self.take(w,owner,profile,runtime,ws) { Ok(t) => Ok((t,true)); Err(e) => Err(e) }
+  let grant = self.take(w,owner,profile,runtime,ws)?
+  if runtime == "mar" {
+    let entry = profile_entry_json(w,owner.data,profile)
+    if field(prop(entry,"access"),"kind") == "subscription" {
+      if field(entry,"runtime") == "codex" { return Ok((Some(host_upkeep::codex_execution_grant(w,owner.data,entry)?),true)) }
+      return Err("MAR requires a Codex subscription")
+    }
+  }
+  Ok((grant,true))
 }
 
 fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String) -> Result[Option[String],String] {
@@ -257,7 +269,7 @@ fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : Str
   match self.lent.get(key) {
     Some(said) => {
       let _ = self.lent.remove(key)
-      let _ = self.lent_at.remove(key)
+      let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
       match said { Ok(token) => Ok(if token == "" { None } else { Some(token) }); Err(e) => Err(e) }
     }
     None => if borrowed_profile(w,owner.data,profile) { Err("borrowed session needs an account lease") } else { Ok(None) }
@@ -273,7 +285,10 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
       Ok(Some(r)) => match self.asked.get(r.token) {
         Some(key) => {
           let _ = self.asked.remove(r.token)
-          self.lent.set(key,match r.result { Ok(a) => Ok(field(a.json(),"token")); Err(e) => Err(e) })
+          self.lent.set(key,match r.result {
+            Ok(a) => { self.lent_expiry.set(key,json_int64_field(a.json(),"expiresAt")); Ok(field(a.json(),"token")) }
+            Err(e) => Err(e)
+          })
           self.lent_at.set(key,now)
           any = true
         }
@@ -406,8 +421,23 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
         match claude_lend_profile_dir(w, data, profile) {
           Some((cred_dir, is_machine)) => spawn_claude_lend_renewal(w, s, data, owner.stop, url, profile, rejected, cred_dir, is_machine, Some(share), None)
           None => {
-            let why = match owner.accounts.get(profile) { Some(a) => if a.renew.send(1) { "" } else { "Codex is stopping" }; None => "no Codex runs on it here" }
-            if why != "" { let _ = share.send(host_upkeep::ShareMsg::Renewed(profile, why)) }
+            let mut serving = false
+            for key in owner.accounts.keys() {
+              if key != profile && !key.starts_with(profile+"\u{0}") { continue }
+              let a = owner.accounts[key]
+              serving = true
+              if a.renew_asked.fetch_add(1) == 0 && !a.renew.send(1) {
+                let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,"Codex is stopping"))
+              }
+              break
+            }
+            if !serving {
+              let stop = owner.stop
+              spawn(s,fn() -> Unit {
+                let why = renew_unhosted_codex(w,stop,data,profile)
+                let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,why))
+              })
+            }
           }
         }
       }
@@ -454,4 +484,19 @@ fn copy_serves(p : base_codec::Json, ws : Option[String], home : Option[String])
     Arr(_) => at == "" || has_name(string_items(prop(share,"workspaces")),at)
     _ => true
   }
+}
+
+// Sharing serializes this with the other lends of the same profile. As
+// for a quota read, only start an app-server when none owns the login.
+fn renew_unhosted_codex(w : World, stop : host_runtime::CancelToken, data : String, id : String) -> String {
+  let profile = profile_entry_json(w,data,id)
+  if field(profile,"runtime") != "codex" || field(prop(profile,"access"),"kind") != "subscription" ||
+  is_borrowed(profile) || codex_serving(data,id) { return "Codex login unavailable" }
+  let (argv,env_set,home) = match codex_reset_launch(w,data,profile,station_environment()) {
+    Ok(v) => v
+    Err(_) => return "Codex login unavailable"
+  }
+  let renewed = codex_app_server_call(w,stop,argv,env_set,home,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]))
+  if prop(profile,"machine") is Bool(true) { let _ = codex_machine_login_kept(w,home) }
+  if renewed.is_ok() { "" } else { "Codex login renewal failed" }
 }

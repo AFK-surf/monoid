@@ -292,7 +292,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
                 // `{type:"step",event}` with its `key` beside, which the core's sync.ts reads it by)
                 let step = "{\"type\":\"step\",\"event\":"+event+",\"key\":"+key_json+"}"
                 let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
-                if !input.events.send(host_http::Publication::{name:"live",data:payload}) { return Err("station stopped") }
+                // The agents HTTP door may be full or already closed while sessions still owns this turn.
+                let _ = input.events.try_send(host_http::Publication::{name:"live",data:payload})
               }
             }
             _ => ()

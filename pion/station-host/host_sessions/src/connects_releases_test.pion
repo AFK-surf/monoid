@@ -762,12 +762,12 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   }
   debug_assert(kept_owner == "orig-owner@example.com", "P1-7: conflict update preserved original DB owner")
 
-  // Seed vault_asks and vault_joins for v1 to verify P1-6 `VaultStore::forget_vault` clears all 4 tables!
-  debug_assert(db1.run("INSERT INTO vault_asks(ws,vault,device,box,at,body) VALUES('w1','v1','dev-1','box-1',1000,'{}')", []).is_ok(), "seed vault_asks")
+  // Seed vault_ask_signers and vault_joins for v1 to verify P1-6 `VaultStore::forget_vault` clears all 4 tables!
+  debug_assert(db1.run("INSERT INTO vault_ask_signers(ws,vault,device,signer,box,at,body) VALUES('w1','v1','dev-1','','box-1',1000,'{}')", []).is_ok(), "seed vault_ask_signers")
   debug_assert(db1.run("INSERT INTO vault_joins(ws,vault,sub,at,state,body) VALUES('w1','v1','sub-1',1000,'pending','{}')", []).is_ok(), "seed vault_joins")
   db1.close()
 
-  // (2) P1-6: move_vault_back calls VaultStore::forget_vault -> all 4 tables (vaults, vault_items, vault_asks, vault_joins) == 0
+  // (2) P1-6: move_vault_back calls VaultStore::forget_vault -> all 4 tables (vaults, vault_items, vault_ask_signers, vault_joins) == 0
   let back_req = base_codec::json_obj([("ws", base_codec::json_str("w1")), ("owner", base_codec::json_str("alice@example.com"))])
   debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "move_vault_back ok")
   let db2 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -776,7 +776,7 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   }
   let c_v = cnt("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v1'")
   let c_i = cnt("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND vault='v1'")
-  debug_assert(cnt("SELECT COUNT(*) AS c FROM vault_asks WHERE ws='w1' AND vault='v1'") == 0 && cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'") == 0 && c_v == 0 && c_i == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
+  debug_assert(cnt("SELECT COUNT(*) AS c FROM vault_ask_signers WHERE ws='w1' AND vault='v1'") == 0 && cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'") == 0 && c_v == 0 && c_i == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
   // (3) Single-source-of-truth `move/vaults.json` (1:1 Node contract):
   // (3a) Pion `put` -> Node `back` (clears JSON) -> write v2 -> Pion `back`: missing key is no-op, v2 100% preserved!
   debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-new','alice@example.com',2,'{\"name\":\"v2-keep\"}')", []).is_ok(), "write v2 after Node back")

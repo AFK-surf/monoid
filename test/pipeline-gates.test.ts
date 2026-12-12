@@ -196,23 +196,77 @@ const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[];
   "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], deltas: ["deltas-desktop-win-arm64"], planned: "win_beta" },
 };
 const PART_JOBS = Object.values(PUTS).flatMap((p) => [...p.chain, ...p.deltas]);
-const needsOf = (block: string) => block.match(/^    needs: \[([^\]]*)\]/m)![1]!.split(",").map((s) => s.trim());
+const needsOf = (block: string) =>
+  block.match(/^    needs: (.+)$/m)?.[1]?.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()) ?? [];
 
-function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; outputs?: Record<string, string> } = {}) {
+function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; outputs?: Record<string, string> } = {}) {
   const block = jobBlock(pipeline, name);
   const needs = needsOf(block);
   const all: Record<string, string> = Object.fromEntries(needs.map((n) => [n, "success"]));
   Object.assign(all, results);
   const lookup = (path: string) => {
     if (path === "github.ref") return opts.ref ?? "refs/heads/main";
-    if (path === "vars.MINI1") return "";
+    if (path === "github.event_name") return opts.event ?? "push";
+    if (path === "github.repository_owner") return "AFK-surf";
+    if (path === "github.repository") return "AFK-surf/monoid";
+    if (path === "github.event.pull_request.head.repo.full_name") return opts.fork ? "fork/monoid" : "AFK-surf/monoid";
+    if (path === "github.event.pull_request.draft") return !!opts.draft;
+    if (path === "vars.MINI1" || path === "vars.MONOID_CI") return "";
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(needs.includes(m[1]!), `${name} reads needs.${m[1]}, which it must list`);
-    return m[3] ? (m[1] === "plan" ? opts.outputs?.[m[3]] ?? "false" : "") : all[m[1]!];
+    return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? "false" : "") : all[m[1]!];
   };
   return runs(jobIf(block), { lookup, cancelled: !!opts.cancelled, needs: needs.map((n) => all[n]!) });
 }
+
+const pr = { ref: "refs/pull/42/merge", event: "pull_request" };
+const queue = { ref: "refs/heads/gh-readonly-queue/main/pr-42", event: "merge_group" };
+
+test("forks and drafts skip every pipeline job, including checks with status functions", () => {
+  const jobs = [...pipeline.split("\njobs:\n")[1]!.matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]!);
+  assert.ok(jobs.includes("plan") && jobs.includes("gate"));
+  const skipped = Object.fromEntries(jobs.map((name) => [name, "skipped"]));
+  for (const opts of [{ ...pr, fork: true }, { ...pr, draft: true }]) {
+    for (const job of jobs) assert.equal(evalJob(job, skipped, opts), false, job);
+  }
+  for (const opts of [pr, queue]) {
+    for (const job of ["plan", "check-base", "gate"]) assert.equal(evalJob(job, {}, opts), true, job);
+    assert.equal(evalJob("gate", { "check-base": "failure" }, opts), true);
+  }
+});
+
+test("the queue runs affected Linux suites and platform checks on the combined tree", () => {
+  const outputs = { station: "true", api: "true", station_tests: "true", core_tests: "true", check_rust: "true",
+    station_host_sessions: "true", pion_scale: "true", cold_start: "true", side_core: "true" };
+  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
+    assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
+    assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
+  }
+  for (const job of ["check-linux", "bundle", "check-station", "check-core", "check-rust", "station-host-sessions",
+    "pion-scale-gate", "check-cold-start", "check-side-core"]) {
+    for (const opts of [pr, queue]) assert.equal(evalJob(job, {}, { ...opts, outputs }), true, job);
+  }
+  assert.match(jobBlock(pipeline, "desktop-build"), /timeout-minutes: \$\{\{ github\.event_name != 'workflow_dispatch' && 5 \|\| 10 \}\}/);
+});
+
+test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
+  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station", "check-core"];
+  const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
+  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", core_tests: "true", station: "true",
+    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true" };
+  for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows", "station-host-sessions",
+    "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
+    assert.equal(evalJob(job, {}, { outputs }), false, job);
+    assert.equal(evalJob(job, {}, { event: "workflow_dispatch", outputs }), true, job);
+  }
+  assert.equal(evalJob("done", skipped, { outputs }), true);
+  assert.equal(evalJob("done", { ...skipped, "put-station": "skipped" }, { outputs }), false);
+  for (const job of checks) for (const result of ["failure", "cancelled"]) {
+    assert.equal(evalJob("done", { [job]: result }, { event: "workflow_dispatch", outputs }), false, job);
+    assert.equal(planned({ results: { [job]: result } }), "success");
+  }
+});
 
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
   assert.doesNotMatch(pipeline, /^  put:\n/m, "no one put for every part");
@@ -308,7 +362,7 @@ test("put-*: a `--failed` rerun after monoid-api failed finds every handover its
 });
 
 test("put-*: a feed never goes backward between rounds while no superseded main run is run again: every put-* is inside main's one serialized concurrency group", () => {
-  assert.match(pipeline, /^concurrency:\n  group: pipeline-\$\{\{ github\.ref \}\}\n  cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}\n/m,
+  assert.match(pipeline, /^concurrency:\n  group: \$\{\{ github\.event_name == 'pull_request' && format\('pipeline-pr-\{0\}', github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'merge_group' && format\('pipeline-mq-\{0\}', github\.ref\) \|\| format\('pipeline-\{0\}', github\.ref\)\) \}\}\n  cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}\n/m,
     "main's runs wait for the one going on, never cancel it");
   for (const name of Object.keys(PUTS)) assert.doesNotMatch(jobBlock(pipeline, name), /^    concurrency:/m, `${name} takes no group of its own`);
   assert.doesNotMatch(after, /release-put\.sh|^  put/m, "no put after the run, outside its group");

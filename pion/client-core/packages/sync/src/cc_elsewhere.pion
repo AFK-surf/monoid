@@ -55,7 +55,7 @@ fn ClientCore::outline_elsewhere(
   if heard_keys.length() == 0 {
     return []
   }
-  let overview = self.choose_overview_or_null(st)
+  let overview = self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null)
   self.page_overview_read(st, overview, ["connects"])
   let bot_ids : Map[String, Bool] = Map::new()
   for c in present::cj_arr(overview, "connects") {

@@ -4,6 +4,7 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -557,5 +558,166 @@ test "Hub pending handoff shows recovery offline for admins and a note for membe
     || visible_note == admin {
       panic("pending handoff controls must follow the workspace role: " + mode + " (" + lines.join(" | ") + ")")
     }
+  }
+}
+
+test "hub model opens on press, changes effort and saves only the binding at its revision" {
+  for screen in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = screen
+    let writes : Array[codec::Json] = []
+    let t = setting_tester(.Connect("hub", "k1"), w, platform=platform, mode="settings-connect-hub-hosted", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "connect.put" || name == "pick.save" { panic("Hub sent a station write") }
+        if name == "connect.hubUpsert" { writes.push(params) }
+        (s.call)(name, params, done)
+      } }
+    })
+    let press = fn(title : String) {
+      guard t.find_last(title) is Some((x, y)) else { panic("missing " + title + " in " + collections::arr_map(t.words(), fn(word) { word.0 }).join(" | ")) }
+      t.tap(x, y)
+      t.draw()
+      t.run_for(ui::move_most_ms)
+    }
+    let title = sf::t("web-main.model.models")
+    press(title)
+    press(sf::t("common.cancel"))
+    if writes.length() != 0 { panic("cancel wrote a binding") }
+    press(title)
+    press("Opus 5.5")
+    press("Sonnet 4.6")
+    press(sf::t("web-main.model.defaultEffort"))
+    press(effort_text("medium"))
+    let faults = t.words_over_faults()
+    faults.extend(t.corner_faults())
+    faults.extend(t.gap_faults())
+    if faults != [] { panic("hub model dialog geometry " + faults.join(" | ")) }
+    press(sf::t("common.save"))
+    if writes.length() != 1 { panic("expected one write") }
+    let params = Some(writes[0])
+    let config = settings::field(params, "config")
+    let bind = settings::field(config, "bind")
+    if settings::text(params, "id") != "k1" || settings::text(params, "workspace") != "ws1" ||
+    settings::field(params, "revision") != Some(codec::Json::Number(3.0, None)) ||
+    settings::text(bind, "runtime") != "claude" || settings::text(bind, "model") != "claude-sonnet-4-6" ||
+    settings::text(bind, "effort") != "medium" || settings::has(config, "allowlist") || settings::has(config, "settings") {
+      panic("wrong hub model write")
+    }
+    if sf::presenting() || t.find("Claude Code · Sonnet 4.6 · medium").is_none() { panic("model not read back") }
+  }
+}
+
+test "hub model preserves account restrictions when resetting the whole binding" {
+  let old = hub_test_json("{\"runtime\":\"codex\",\"profile\":\"first\",\"profiles\":[\"first\",\"second\"],\"model\":\"old\",\"effort\":\"medium\"}")
+  let next = Some(hub_model_bind(old, "", ""))
+  if settings::text(next, "profile") != "first" || settings::strings(next, "profiles") != ["first", "second"] ||
+  settings::text(next, "runtime") != "codex" || settings::has(next, "model") || settings::has(next, "effort") {
+    panic("default binding lost the allowed accounts")
+  }
+}
+
+test "hub model guards masked, stale, failed and empty choices and warns about partial coverage" {
+  for scenario in ["member", "masked", "stale", "revoked", "failure", "empty", "partial", "missing"] {
+    let invalidated = signals::signal(false)
+    let writes : Array[codec::Json] = []
+    let reads : Array[String] = []
+    let t = setting_tester(.Connect("hub", "k1"), 390.0, platform=2, mode="settings-connect-hub-codex", over_pages=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        if name == "connect" && r.value is Some(codec::Json::Object(page)) {
+          let out = page.copy()
+          if scenario == "member" || scenario == "masked" || (invalidated.get() && scenario == "revoked") {
+            out.set("hubCanManage", codec::Json::False)
+          }
+          if scenario == "masked" && page.get("connect") is Some(codec::Json::Object(bot)) {
+            let safe = bot.copy()
+            safe.set("bind", settings::obj([("runtime", settings::str("claude"))]))
+            safe.set("runText", settings::str(""))
+            out.set("connect", codec::Json::Object(safe))
+          }
+          if invalidated.get() && scenario == "stale" { out.set("revision", codec::Json::Number(9.0, None)) }
+          return sfbase::Topic::{ ..r, value: Some(codec::Json::Object(out)), version: r.version + if invalidated.get() { 1 } else { 0 } }
+        }
+        if name == "connectCandidates" {
+          reads.push(name)
+          if scenario == "empty" || scenario == "missing" {
+            let models = collections::arr_filter(settings::items(r.value, "hubModels"), fn(m) {
+              scenario == "missing" && settings::text(Some(m), "id") == "gpt-6.3-astra"
+            })
+            return sfbase::Topic::{ ..r, value: Some(settings::obj([("hubModels", codec::Json::Array(models))])) }
+          }
+        }
+        r
+      }, call: fn(name, params, done) {
+        if name == "connect.hubUpsert" {
+          writes.push(params)
+          if scenario == "failure" {
+            done(Err(settings::obj([("message", settings::str("Revision conflict"))])))
+            return
+          }
+        }
+        (s.call)(name, params, done)
+      } }
+    })
+    let press = fn(title : String) {
+      guard t.find_last(title) is Some((x, y)) else { panic(scenario + " missing " + title + " in " + collections::arr_map(t.words(), fn(word) { word.0 }).join(" | ")) }
+      t.tap(x, y)
+      t.draw()
+      t.run_for(ui::move_most_ms)
+    }
+    let title = sf::t("web-main.model.models")
+    let save = sf::t("common.save")
+    if reads.length() != 0 { panic("page read candidates before opening") }
+    if scenario == "masked" {
+      if t.find(title).is_some() || t.find("Claude").is_some() { panic("masked binding shown") }
+      continue
+    }
+    press(title)
+    if scenario == "member" {
+      if reads.length() != 0 || sf::presenting() { panic("member edited a binding") }
+      continue
+    }
+    if scenario == "empty" || scenario == "missing" {
+      let unavailable = sf::t("web-pages.automaticDecisions.unavailable", args=[("model", "GPT-6.2 Astra")])
+      if t.find(unavailable).is_none() || writes.length() != 0 { panic(scenario + " lost the old binding") }
+      press(unavailable)
+      if scenario == "missing" {
+        press("GPT-6.3 Astra")
+        press(sf::t("common.cancel"))
+      } else {
+        press(sf::t("web-pages.profiles.defaultModel"))
+        press(save)
+        if writes.length() != 1 { panic("no explicit reset") }
+        let bind = settings::field(settings::field(Some(writes[0]), "config"), "bind")
+        if settings::text(bind, "runtime") != "codex" || settings::has(bind, "model") || settings::has(bind, "effort") || settings::has(bind, "profiles") {
+          panic("reset did not omit empty fields")
+        }
+        continue
+      }
+    } else {
+      press("GPT-6.2 Astra")
+      if scenario == "partial" {
+        press("GPT-6.1 Terra")
+        if t.find(sf::t("web-pages.connect.hub.modelPartial")).is_none() { panic("missing partial Station warning") }
+        let faults = t.words_over_faults()
+        faults.extend(t.corner_faults())
+        faults.extend(t.gap_faults())
+        if faults != [] { panic(faults.join(" | ")) }
+        press(sf::t("common.cancel"))
+      } else {
+        press("GPT-6.3 Astra")
+        if scenario == "failure" {
+          press(save)
+          if writes.length() != 1 || t.find("Revision conflict").is_none() || !sf::presenting() { panic("failure dismissed the dialog") }
+          press(sf::t("common.cancel"))
+          if t.find("Codex · GPT-6.2 Astra · medium").is_none() { panic("failed save replaced the original binding") }
+          continue
+        }
+        invalidated.set(true)
+        t.draw()
+        if t.find(sf::t("core-logic.hubConnect.changed")).is_none() { panic(scenario + " not detected") }
+        press(save)
+      }
+    }
+    if writes.length() != 0 { panic(scenario + " wrote a binding") }
   }
 }

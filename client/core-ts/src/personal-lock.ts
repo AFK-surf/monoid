@@ -125,13 +125,14 @@ const notMineAs = (sub: string) => `personal-elsewhere-not-mine-${hex(utf8(sub))
 /// the device that signs this one on may do it minutes later (its person found, their phone unlocked), long after the
 /// new device stopped waiting on the line. A chain of that root with this device's key on it under this device's id, and
 /// with one of the devices that said it on it, is taken as it lands, from the stations or the cloud (`#joinable`): it is
-/// what `recoverJoined` takes within the try, for as long as JOIN_ROOT_SECS. Let go of once anything is pinned
-/// (`#pin`), and by `forget`.
+/// what `recoverJoined` takes within the try, for as long as JOIN_ROOT_SECS. Only an explicit join elsewhere can replace
+/// a pin. Bind that approval to the old genesis so it cannot apply to another pin.
 const joinRootsAs = (sub: string) => `personal-join-roots-${hex(utf8(sub))}`;
 const JOIN_ROOT_SECS = 7 * 86400;
 /// How many roots said are kept (one a device that took the code, a try at a time): the newest past it.
 const JOIN_ROOTS_MOST = 8;
-type JoinRoot = { root: string; by: string; at: number };
+type JoinRoot = { root: string; by: string; at: number; from?: string };
+type EvidencedRoot = { kind: "prereg" | "pake" | "voucher"; chain: Entry[] };
 type JoinRoots = { v: 1; key: string; device: string; roots: JoinRoot[] };
 /// How many of those are kept, the oldest let go past it: many times what one read tells (CANDIDATE_ROOTS_MAX), so
 /// that a station saying ever new geneses of its own wears out none dismissed within a thousand.
@@ -602,8 +603,16 @@ const HASH_HEX = /^[0-9a-f]{64}$/;
 function joinRootsOf(kept: Uint8Array | null): JoinRoots | null {
   const j = parseJson(kept) as J;
   if (!isObject(j) || j.v !== 1 || typeof j.key !== "string" || typeof j.device !== "string" || !Array.isArray(j.roots)) return null;
-  const roots = (j.roots as unknown[]).filter((r): r is JoinRoot => isObject(r) && typeof r.root === "string" && HASH_HEX.test(r.root) && typeof r.by === "string" && typeof r.at === "number" && Number.isFinite(r.at));
-  return roots.length === 0 ? null : { v: 1, key: j.key, device: j.device, roots: roots.slice(-JOIN_ROOTS_MOST) };
+  const roots: JoinRoot[] = [];
+  for (const r of j.roots as unknown[]) {
+    if (!isObject(r) || typeof r.root !== "string" || !HASH_HEX.test(r.root) || typeof r.by !== "string" || typeof r.at !== "number" || !Number.isFinite(r.at)) continue;
+    if ("from" in r && (typeof r.from !== "string" || !HASH_HEX.test(r.from) || r.from === r.root)) continue;
+    const prior = roots.findIndex((a) => a.root === r.root && a.by === r.by && a.from === r.from);
+    if (prior >= 0) roots.splice(prior, 1);
+    roots.push({ root: r.root, by: r.by, at: r.at, ...(typeof r.from === "string" ? { from: r.from } : {}) });
+    if (roots.length > JOIN_ROOTS_MOST) roots.shift();
+  }
+  return roots.length === 0 ? null : { v: 1, key: j.key, device: j.device, roots };
 }
 
 export class PersonalLock {
@@ -630,6 +639,8 @@ export class PersonalLock {
   /// This device's turn to sign each person's lock (`#append`): one entry at a time, each after the chain pinned as it
   /// begins.
   readonly #turns = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
+  // A read can already hold the signing turn (beginBatch). Never wait for it again to check a pairing.
+  readonly #joinTurns = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
   /// This device's entries that lost their place and were signed again or let be, by hash: once each (`#lost`,
   /// `#signAgain`).
   readonly #handled = new Set<string>();
@@ -1079,10 +1090,11 @@ export class PersonalLock {
           } else if (genesisKept !== null && pinnedRoot !== null) {
             this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
           }
-          // (roots said on a proved connection: kept only while nothing is pinned, `#pin` letting them go)
           const joinSaid = joinRootsOf(joinRootsKept);
-          if (joinSaid !== null && (this.#pinned.get(sub)?.length ?? 0) === 0) this.#joinRoots.set(sub, joinSaid);
-          else if (joinRootsKept !== null) this.#env.runner.fork(Effect.ignore(this.#write(joinRootsAs(sub), null)));
+          if (joinSaid !== null) {
+            const roots = joinSaid.roots.filter((r) => (r.from ?? null) === pinnedRoot && r.root !== pinnedRoot);
+            if (roots.length > 0) this.#joinRoots.set(sub, { ...joinSaid, roots });
+          }
           const rwal = parseJson(recWalKept) as J;
           if (
             isObject(rwal)
@@ -1101,6 +1113,9 @@ export class PersonalLock {
             }
           }
           this.#loaded.add(sub);
+          if (joinRootsKept !== null && JSON.stringify(parseJson(joinRootsKept)) !== JSON.stringify(this.#joinRoots.get(sub))) {
+            yield* this.#writeJoinRoots(sub);
+          }
           const waiting = this.#loads.get(sub);
           if (waiting !== undefined) {
             this.#loads.delete(sub);
@@ -1353,14 +1368,18 @@ export class PersonalLock {
         let entries: Entry[] = Array.isArray(said?.entries) ? said.entries : [];
         const pinned = this.#pinned.get(sub) ?? [];
         if (pinned.length > 0 && entries.length > 0 && rootOf(entries) !== rootOf(pinned)) {
-          // Active Cloud root differs from our pinned root: also read our retired root's linear history so Cloud-coordinated
-          // `device.remove` revocations on `oldRoot` reach other `oldRoot` devices during normal reconnect/refresh.
-          const oldGot = (yield* Effect.orElseSucceed(
-            env.cloud(sub, "GET", `${PATH}?root=${encodeURIComponent(rootOf(pinned))}`, null),
-            () => null,
-          )) as { entries?: Entry[] } | null;
-          const oldEntries = Array.isArray(oldGot?.entries) ? oldGot.entries : [];
-          if (oldEntries.length > 0 && rootOf(oldEntries) === rootOf(pinned)) entries = oldEntries;
+          if (this.#joinRoots.has(sub) && (yield* this.#replaceJoined(sub, [entries], rootOf(pinned)))) {
+            this.#env.changed();
+          } else if (this.root(sub) === rootOf(pinned)) {
+            // Active Cloud root differs from our pinned root: also read our retired root's linear history so Cloud-coordinated
+            // `device.remove` revocations on `oldRoot` reach other `oldRoot` devices during normal reconnect/refresh.
+            const oldGot = (yield* Effect.orElseSucceed(
+              env.cloud(sub, "GET", `${PATH}?root=${encodeURIComponent(rootOf(pinned))}`, null),
+              () => null,
+            )) as { entries?: Entry[] } | null;
+            const oldEntries = Array.isArray(oldGot?.entries) ? oldGot.entries : [];
+            if (oldEntries.length > 0 && rootOf(oldEntries) === rootOf(pinned)) entries = oldEntries;
+          }
         }
         if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
         yield* this.#heard(sub, entries, [], { chains: null, n, no });
@@ -1536,7 +1555,7 @@ export class PersonalLock {
   /// The person says the devices told of are not theirs (这不是我的), of the geneses the card they pressed it on showed
   /// (`roots`, the vaults' `elsewhereRoots`): those of them told now (`elsewhere`) are kept apart as not theirs on this
   /// device (`notMineAs`) and never told again; one told since, not on that card, is not. Only a device on its person's
-  /// own lock says so. Nothing else changes, and nobody is asked: it only stops a notice.
+  /// own lock says so. This also cancels any pending approval for those roots.
   rejectElsewhere(sub: string, roots: readonly string[]): Effect.Effect<void, CoreError> {
     return this.#notMineTurn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(CoreError.invalid("this device is not on its person's own lock"));
@@ -1557,6 +1576,8 @@ export class PersonalLock {
       }
       // (what this press added, its undo's: each told now, so none was on the list before)
       const batch: NotMineBatch = { n: Math.max(this.#notMineSeq.get(sub) ?? 0, this.#notMineLast.get(sub)?.n ?? 0) + 1, added: take, evicted };
+      // Persist cancellation first. If the disk refuses it, leave the card available for another attempt.
+      yield* this.#joinTurn(sub).withPermits(1)(this.#pruneRejectedRoots(sub, take));
       yield* this.#putNotMine(sub, kept, batch);
       this.#env.changed();
     }));
@@ -1836,6 +1857,73 @@ export class PersonalLock {
     return { chain: best ?? [], more: [] };
   }
 
+  #preregClaimed(sub: string): boolean {
+    const slot = this.#prereg.get(sub);
+    return slot?.claimed === true && typeof slot.claimedRoot === "string" && typeof slot.claimedCodeDigest === "string";
+  }
+
+  /// Only an explicit PAKE approval can supersede an incomplete claim. A workspace voucher cannot.
+  #evidencedRoot(sub: string, entries: Entry[], stationChains: readonly Entry[][], stations: boolean, holdsActive: boolean): Effect.Effect<EvidencedRoot | null> {
+    return Effect.gen({ self: this }, function* () {
+      const activeStation = holdsActive && stations && entries.length > 0;
+      if (activeStation && this.#preregClaimed(sub)) {
+        // Crash recovery between `claimed: true` (bound to exact confirmed `claimedRoot`, `claimedHead`,
+        // `claimedCodeDigest`, and `claimedChain`) and `#pin` during `acceptTofu`: ONLY accept a station-sourced chain
+        // matching the exact confirmed genesis, merged with `claimedChain` via `personRules` so a stale station serving
+        // an older pre-revocation prefix can NEVER roll back `claimedHead` or resurrect a revoked device.
+        const slot = this.#prereg.get(sub)!;
+        const pool = [...(this.#candidates.get(sub) ?? []), entries];
+        let matchedChain: Entry[] | null = null;
+        for (const c of pool) {
+          if (c.length === 0 || this.#isLeft(sub, c)) continue;
+          const g = entryHash(c[0]!);
+          if (g !== slot.claimedRoot) continue;
+          matchedChain = matchedChain === null ? c : this.#mergeSameRoot(sub, g, matchedChain, c);
+        }
+        if (matchedChain !== null && Array.isArray(slot.claimedChain) && slot.claimedChain.length >= 2) {
+          matchedChain = this.#mergeSameRoot(sub, slot.claimedRoot!, slot.claimedChain, matchedChain);
+        }
+        const coversHead =
+          slot.claimedHead === undefined
+          || (Array.isArray(slot.claimedChain) && slot.claimedChain.length >= 2)
+          || (matchedChain !== null && matchedChain.some((e) => entryHash(e) === slot.claimedHead));
+        const verified = matchedChain !== null && coversHead ? this.#validTofuCandidateFrom(sub, matchedChain, slot) : null;
+        if (
+          verified !== null
+          && verified.genesis === slot.claimedRoot
+          && verified.lockCodeDigest === slot.claimedCodeDigest
+        ) {
+          return { kind: "prereg" as const, chain: verified.chain };
+        }
+      }
+      if (this.#joinRoots.has(sub)) {
+        const chain = yield* this.#joinCandidate(sub, [entries, ...stationChains], null);
+        if (chain !== null) return { kind: "pake" as const, chain };
+      }
+      if (activeStation && !this.#preregClaimed(sub) && (yield* this.#putOnBy(sub, entries)) && !this.#preregClaimed(sub)) {
+        return { kind: "voucher" as const, chain: entries };
+      }
+      return null;
+    });
+  }
+
+  #joinTurn(sub: string): ReturnType<typeof Semaphore.makeUnsafe> {
+    let turn = this.#joinTurns.get(sub);
+    if (turn === undefined) this.#joinTurns.set(sub, (turn = Semaphore.makeUnsafe(1)));
+    return turn;
+  }
+
+  /// Recheck the source pin and the authorization in the same turn as the switch.
+  #replaceJoined(sub: string, chains: readonly Entry[][], from: string): Effect.Effect<boolean, CoreError> {
+    return this.#joinTurn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      if (this.#beginning.has(sub) || this.root(sub) !== from) return false;
+      const target = yield* this.#joinCandidate(sub, chains, from);
+      if (target === null || this.#beginning.has(sub) || this.root(sub) !== from) return false;
+      yield* this.#takeJoined(sub, target, [from]);
+      return true;
+    }));
+  }
+
   /// A chain heard (of the stations, `from.chains` all they kept or told, or the cloud, `from.chains` null) and, of the
   /// stations, the entries of the others of the lock pinned (`more`, `#best`). Of the lock pinned: one that goes on from
   /// it is pinned; one behind on it is brought it; one that parts from it (another entry at a place pinned) is kept with
@@ -1850,9 +1938,17 @@ export class PersonalLock {
       if (this.#beginning.has(sub)) return;
       const stations = from.chains !== null;
       const stationChains = from.chains ?? [];
-      // (a chain this device left behind as it began anew: none heard, so the one pinned is brought where it is not)
-      const entries = this.#isLeft(sub, heard) ? [] : heard;
       const was = this.#stands(sub);
+      const before = this.root(sub);
+      if (before !== null && this.#joinRoots.has(sub)) {
+        if (yield* this.#replaceJoined(sub, [heard, ...stationChains], before)) {
+          this.#env.changed();
+          return;
+        }
+        if (this.#beginning.has(sub)) return;
+      }
+      // A signing turn may have advanced the same root while we checked a replacement.
+      const entries = this.#isLeft(sub, heard) ? [] : heard;
       const pinned = this.#pinned.get(sub) ?? [];
       const checkedEntries = checkChain(entries, sub);
       const holds = checkedEntries !== null;
@@ -1863,9 +1959,6 @@ export class PersonalLock {
       // elsewhere: taken for one, the person was warned their devices had been set anew, by one station's being late.
       const behind = entries.length > 0 && entries.length < pinned.length && entries.every((e, i) => entryHash(e) === entryHash(pinned[i]!));
       const ofPinned = pinned.length > 0 && entries.length > 0 && entryHash(entries[0]!) === entryHash(pinned[0]!);
-      // (nothing pinned, a root said on a proved connection waited for: looked for among every chain heard, each root's
-      // put together, not the one `#best` picked alone, so a retirement told or a root read beside another counts)
-      const joinChain = pinned.length === 0 && this.#joinRoots.has(sub) ? yield* this.#joinCandidate(sub, [entries, ...stationChains]) : null;
       if ((ofPinned && !grows && !behind) || (pinned.length > 0 && more.length > 0)) {
         const t = this.#chosen(sub, [...(ofPinned ? entries : []), ...more]);
         if (t !== null && t.changed) yield* this.#pin(sub, t.kept.entries, t.kept.aside);
@@ -1933,47 +2026,7 @@ export class PersonalLock {
       } else if (
         holdsActive
         && entries.length > 0
-        && stations
-        && this.#prereg.get(sub)?.claimed === true
-        && typeof this.#prereg.get(sub)?.claimedRoot === "string"
-        && typeof this.#prereg.get(sub)?.claimedCodeDigest === "string"
-      ) {
-        // Crash recovery between `claimed: true` (bound to exact confirmed `claimedRoot`, `claimedHead`,
-        // `claimedCodeDigest`, and `claimedChain`) and `#pin` during `acceptTofu`: ONLY accept a station-sourced chain
-        // matching the exact confirmed genesis, merged with `claimedChain` via `personRules` so a stale station serving
-        // an older pre-revocation prefix can NEVER roll back `claimedHead` or resurrect a revoked device.
-        const slot = this.#prereg.get(sub)!;
-        const pool = [...(this.#candidates.get(sub) ?? []), entries];
-        let matchedChain: Entry[] | null = null;
-        for (const c of pool) {
-          if (c.length === 0 || this.#isLeft(sub, c)) continue;
-          const g = entryHash(c[0]!);
-          if (g !== slot.claimedRoot) continue;
-          matchedChain = matchedChain === null ? c : this.#mergeSameRoot(sub, g, matchedChain, c);
-        }
-        if (matchedChain !== null && Array.isArray(slot.claimedChain) && slot.claimedChain.length >= 2) {
-          matchedChain = this.#mergeSameRoot(sub, slot.claimedRoot!, slot.claimedChain, matchedChain);
-        }
-        const coversHead =
-          slot.claimedHead === undefined
-          || (Array.isArray(slot.claimedChain) && slot.claimedChain.length >= 2)
-          || (matchedChain !== null && matchedChain.some((e) => entryHash(e) === slot.claimedHead));
-        const verified = matchedChain !== null && coversHead ? this.#validTofuCandidateFrom(sub, matchedChain, slot) : null;
-        if (
-          verified !== null
-          && verified.genesis === slot.claimedRoot
-          && verified.lockCodeDigest === slot.claimedCodeDigest
-        ) {
-          yield* this.#pin(sub, verified.chain);
-          this.#putSeen(sub, null);
-          this.#candidates.delete(sub);
-          this.#clearCandidateCache(sub);
-        } else {
-          this.#putSeen(sub, entries, from.n);
-        }
-      } else if (
-        holdsActive
-        && entries.length > 0
+        && !(stations && this.#preregClaimed(sub))
         && this.#cloudGenesis.get(sub) !== undefined
         && this.#myKey !== null
         && this.#cloudGenesis.get(sub)!.entry.sig?.key === this.#myKey
@@ -1999,30 +2052,21 @@ export class PersonalLock {
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
         }
-      } else if (joinChain !== null) {
-        // (a device whose code was typed here said this root, and put this device on it after the try had ended: the
-        // stations' word or the cloud's alike, as `recoverJoined` takes it, neither forging the signatures that decide)
-        if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
-          yield* this.#pin(sub, joinChain);
+      } else {
+        const evidenced = yield* this.#evidencedRoot(sub, entries, stationChains, stations, holdsActive);
+        if (this.root(sub) !== null || this.#beginning.has(sub)) return;
+        if (evidenced !== null) {
+          yield* this.#pin(sub, evidenced.chain);
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
+          if (evidenced.kind === "prereg") this.#clearCandidateCache(sub);
+        } else if (holdsActive && entries.length > 0) {
+          if (!(stations && this.#preregClaimed(sub))) this.#cloudSeen.delete(sub);
+          this.#putSeen(sub, entries, from.n);
+        } else if (stations && from.no !== null) {
+          // Keep a verified chain from a 409 while the stations still have no copy.
+          this.#putSeen(sub, this.#cloudSeen.get(sub) ?? null, from.n);
         }
-      } else if (holdsActive && entries.length > 0 && stations && (yield* this.#putOnBy(sub, entries))) {
-        // (pinned meanwhile, by a read or an act while the device's id was read, or begun anew here: that decides)
-        if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
-          yield* this.#pin(sub, entries);
-          this.#putSeen(sub, null);
-          this.#candidates.delete(sub);
-        }
-      } else if (holdsActive && entries.length > 0) {
-        this.#cloudSeen.delete(sub);
-        this.#putSeen(sub, entries, from.n);
-      // (none kept by them all: a read of one station, or a refusal, says only that one keeps none of it;
-      // preserve a verified Cloud chain surfaced from `409 lock_exists` so `adb.personalJoin` refresh does not wipe it)
-      } else if (stations && from.no !== null) {
-        const cloudSeen = this.#cloudSeen.get(sub);
-        if (cloudSeen !== undefined) this.#putSeen(sub, cloudSeen, from.n);
-        else this.#putSeen(sub, null, from.n);
       }
       // Told only when it changed: what is told retries the stations that refused this device, and each refusal brings
       // this same chain again (views/lock.ts heardRefused), so telling it unchanged would ask them again at once, endlessly.
@@ -2235,8 +2279,6 @@ export class PersonalLock {
   /// read less what is on the chain).
   #pin(sub: string, entries: Entry[], aside?: Entry[]): Effect.Effect<void, CoreError> {
     this.#unheldOf.delete(sub);
-    // (pinned: what a root said waited for is done with, whichever way the lock came)
-    if (entries.length > 0 && this.#joinRoots.delete(sub)) this.#env.runner.fork(Effect.ignore(this.#write(joinRootsAs(sub), null)));
     const was = this.#pinned.get(sub) ?? [];
     const same = was[0] !== undefined && entries[0] !== undefined && entryHash(was[0]) === entryHash(entries[0]);
     const on = new Set(entries.map(hashOf));
@@ -2293,7 +2335,19 @@ export class PersonalLock {
       }))
       : writePin;
     return Effect.andThen(
-      pinnedWrite,
+      Effect.andThen(pinnedWrite, Effect.gen({ self: this }, function* () {
+        if (pinnedRoot === null || this.root(sub) !== pinnedRoot) return;
+        yield* this.#updateJoinRoots(sub, (r) => r.from === pinnedRoot && r.root !== pinnedRoot ? r : null);
+        const claim = this.#prereg.get(sub);
+        if (claim?.claimed && claim.claimedRoot && claim.claimedRoot !== pinnedRoot && this.root(sub) === pinnedRoot
+          && checkChain(this.#pinned.get(sub) ?? [], sub)?.devices.has(claim.key) === false) {
+          yield* Effect.mapError(this.#write(preregMetaAs(sub), null), asCoreError);
+          if (this.#prereg.get(sub) === claim) {
+            this.#prereg.delete(sub);
+            this.#clearCandidateCache(sub);
+          }
+        }
+      })),
       Effect.suspend(() => {
         const pendingGen = this.#cloudGenesis.get(sub);
         if (pendingGen === undefined) return Effect.void;
@@ -3369,6 +3423,13 @@ export class PersonalLock {
       if (pinned.length > 0 && cloudEntries.length > 0 && rootOf(cloudEntries) !== rootOf(pinned)) {
         cloudHeadDiffers = true;
         cloudVerified = checkChain(cloudEntries, sub);
+        if (cloudVerified !== null && !this.#isLeft(sub, cloudEntries) && this.#joinRoots.has(sub)) {
+          if (yield* this.#replaceJoined(sub, [cloudEntries], rootOf(pinned))) {
+            this.#env.changed();
+            return;
+          }
+          if (this.root(sub) !== rootOf(pinned) || this.#beginning.has(sub)) return;
+        }
         // Active Cloud root differs from our pinned root: pull our pinned root's archived linear history (`?root=`)
         // so `device.remove` revocations and `chain.retire { by: "recovery" }` committed on `oldRoot` reach other
         // `oldRoot` devices via `/v1/events` push.
@@ -3384,6 +3445,7 @@ export class PersonalLock {
       // Re-read the live local pin AFTER all async Cloud GET awaits so a delayed response (e.g. N+1 arriving after
       // another path already pinned N+2) can NEVER roll back a newer local pin or overwrite a confirmed revocation.
       const latest = this.#pinned.get(sub) ?? [];
+      if (cloudHeadDiffers && this.root(sub) !== rootOf(pinned)) return;
       if (cloudHeadDiffers && latest.length > 0 && cloudVerified !== null && !this.#isLeft(sub, cloudEntries)) {
         const pinnedRoot = rootOf(latest);
         const cloudRoot = rootOf(cloudEntries);
@@ -3394,6 +3456,7 @@ export class PersonalLock {
           }
         }
         const livePinned = this.#pinned.get(sub) ?? [];
+        if (this.root(sub) !== pinnedRoot || this.#beginning.has(sub)) return;
         const livePinnedChain = livePinned.length > 0 ? checkChain(livePinned, sub) : null;
         if (this.#hasVerifiedSuccession(livePinnedChain, pinnedRoot, cloudVerified, cloudRoot, archivedVerified ?? livePinnedChain)) {
           // Verified `recovery_succeeds` or `chain.retire { by: "recovery", successor: cloudRoot }`:
@@ -3401,8 +3464,10 @@ export class PersonalLock {
           this.#clearNonCasHead(sub);
           this.#pinned.delete(sub);
           this.#aside.delete(sub);
-          yield* Effect.ignore(this.#write(keptAs(sub), null));
-          yield* Effect.ignore(this.#write(asideAs(sub), null));
+          yield* Effect.mapError(this.#write(keptAs(sub), null), asCoreError);
+          yield* Effect.mapError(this.#write(asideAs(sub), null), asCoreError);
+          if (this.root(sub) !== null || this.#beginning.has(sub)) return;
+          yield* this.#updateJoinRoots(sub, (r) => r.from === pinnedRoot && r.root === cloudRoot ? { root: r.root, by: r.by, at: r.at } : null);
           this.#recordCandidates(sub, [cloudEntries], false);
           this.#cloudSeen.set(sub, cloudEntries);
           this.#putSeen(sub, cloudEntries);
@@ -3438,7 +3503,7 @@ export class PersonalLock {
         return;
       }
       // (put on the lock whose root a device whose code was typed here said, after the try ended: taken as it is told)
-      if (yield* this.#joinable(sub, entries)) {
+      if (yield* this.#joinable(sub, entries, null)) {
         if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.#beginning.has(sub)) return;
         yield* this.#pin(sub, entries);
         this.#putSeen(sub, null);
@@ -4433,65 +4498,108 @@ export class PersonalLock {
         // pinned, where the stations keep several geneses and none is chosen by itself, views/pair.ts `approvedNow`)
         if (![...chain.devices.values()].some((d) => by.has(d.id))) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       } else if (other && this.standing(sub) === "member") return;
-      yield* this.#pin(sub, entries);
-      this.#putSeen(sub, null);
-      this.#candidates.delete(sub);
-      // (`#leave` never keeps the root pinned now as left: the one joined is taken out where it was)
-      yield* this.#leave(sub, by !== undefined && other ? [before!] : []);
+      yield* this.#takeJoined(sub, entries, by !== undefined && other ? [before!] : []);
       this.#env.changed();
     });
   }
 
+  #takeJoined(sub: string, entries: Entry[], leaving: string[]): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.#pin(sub, entries);
+      this.#putSeen(sub, null);
+      this.#candidates.delete(sub);
+      yield* this.#leave(sub, leaving);
+    });
+  }
+
+  #pruneRejectedRoots(sub: string, take: readonly string[]): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const had = this.#joinRoots.get(sub);
+      if (had === undefined) return;
+      const roots = had.roots.filter((r) => !take.includes(r.root));
+      if (roots.length === had.roots.length) return;
+      const next = roots.length > 0 ? { ...had, roots } : undefined;
+      yield* Effect.mapError(this.#write(joinRootsAs(sub), next ? utf8(JSON.stringify(next)) : null), (e) => new CoreError("storage", e.message));
+      if (this.#joinRoots.get(sub) !== had) {
+        yield* this.#pruneRejectedRoots(sub, take);
+        return;
+      }
+      if (next) this.#joinRoots.set(sub, next);
+      else this.#joinRoots.delete(sub);
+    });
+  }
+
+  #writeJoinRoots(sub: string): Effect.Effect<void> {
+    return Effect.ignore(Effect.suspend(() => {
+      const now = this.#joinRoots.get(sub);
+      return this.#write(joinRootsAs(sub), now === undefined ? null : utf8(JSON.stringify(now)));
+    }));
+  }
+
+  #updateJoinRoots(sub: string, update: (r: JoinRoot) => JoinRoot | null): Effect.Effect<void> {
+    const had = this.#joinRoots.get(sub);
+    if (had === undefined) return Effect.void;
+    const roots = had.roots.map(update).filter((r): r is JoinRoot => r !== null);
+    if (roots.length === had.roots.length && roots.every((r, i) => r === had.roots[i])) return Effect.void;
+    if (roots.length === 0) this.#joinRoots.delete(sub);
+    else this.#joinRoots.set(sub, { ...had, roots });
+    return this.#writeJoinRoots(sub);
+  }
+
   /// `root`, said of `sub`'s own lock by device `by` on a connection where it proved it knows the code it showed (views/
   /// pair.ts `tryOne`), kept before this device's confirmation goes: that device may sign this one on after the try ends,
-  /// and the lock is then taken as it is told (`#joinable`). Kept only where nothing is pinned here and this device has
-  /// its key; a write that fails fails, so the confirmation is not sent on what is not kept. Whether it was kept: only
+  /// and the lock is then taken as it is told (`#joinable`). A replacement requires an explicit join elsewhere
+  /// and the current pin; a write that fails fails, so the confirmation is not sent on what is not kept. Whether it was kept: only
   /// then is the person told the device joins by itself (views/pair.ts `signLater`).
-  noteJoinRoot(sub: string, root: string, by: string): Effect.Effect<boolean, CoreError> {
-    return Effect.gen({ self: this }, function* () {
+  noteJoinRoot(sub: string, root: string, by: string, allowReplace = false): Effect.Effect<boolean, CoreError> {
+    return this.#joinTurn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
       // (what is kept beside the lock not read yet: whether one is pinned is not known, so nothing is kept)
-      if (!this.#loaded.has(sub)) return false;
-      if (!HASH_HEX.test(root) || (this.#pinned.get(sub)?.length ?? 0) > 0) return false;
+      if (!this.#loaded.has(sub) || this.#beginning.has(sub)) return false;
+      const from = this.root(sub);
+      if (!HASH_HEX.test(root) || (from !== null && (!allowReplace || root === from))) return false;
       const slot = this.#prereg.get(sub);
       const key = this.#myKey ?? (slot?.claimed === true ? slot.key : null);
       if (key === null) return false;
       const device = yield* this.#env.device();
+      if (this.#beginning.has(sub) || this.root(sub) !== from) return false;
       const now = Math.floor(this.#env.host.nowMs() / 1000);
       const had = this.#joinRoots.get(sub);
-      const kept = had !== undefined && had.key === key && had.device === device ? had.roots.filter((r) => now - r.at < JOIN_ROOT_SECS && !(r.root === root && r.by === by)) : [];
-      const next: JoinRoots = { v: 1, key, device, roots: [...kept, { root, by, at: now }].slice(-JOIN_ROOTS_MOST) };
+      const kept = had !== undefined && had.key === key && had.device === device ? had.roots.filter((r) => (r.from ?? null) === from && now - r.at < JOIN_ROOT_SECS && !(r.root === root && r.by === by)) : [];
+      const next: JoinRoots = { v: 1, key, device, roots: [...kept, { root, by, at: now, ...(from === null ? {} : { from }) }].slice(-JOIN_ROOTS_MOST) };
       yield* Effect.mapError(this.#write(joinRootsAs(sub), utf8(JSON.stringify(next))), asCoreError);
+      if (this.#beginning.has(sub) || this.root(sub) !== from || this.#joinRoots.get(sub) !== had) {
+        yield* this.#writeJoinRoots(sub);
+        return false;
+      }
       this.#joinRoots.set(sub, next);
       return true;
-    });
+    }));
   }
 
   /// Whether `entries` is the lock a root said on a proved connection waits for (`noteJoinRoot`): of that root, holding by
   /// its signatures and not retired (a retired one lets that root go, its successor never followed), this device's key
   /// on it under this device's id, and one of the devices that said that root on it, within JOIN_ROOT_SECS of its saying
   /// it. What `recoverJoined` takes.
-  #joinable(sub: string, entries: readonly Entry[]): Effect.Effect<boolean> {
+  #joinable(sub: string, entries: readonly Entry[], expectedFrom: string | null): Effect.Effect<boolean> {
     return Effect.gen({ self: this }, function* () {
       const said = this.#joinRoots.get(sub);
       if (said === undefined || entries.length === 0 || this.#isLeft(sub, entries)) return false;
       const now = Math.floor(this.#env.host.nowMs() / 1000);
       const root = entryHash(entries[0]!);
-      const by = new Set(said.roots.filter((r) => r.root === root && now - r.at < JOIN_ROOT_SECS).map((r) => r.by));
+      const by = new Set(said.roots.filter((r) => (r.from ?? null) === expectedFrom && r.root !== expectedFrom && r.root === root && now - r.at < JOIN_ROOT_SECS).map((r) => r.by));
       if (by.size === 0) return false;
       const c = checkChain(entries, sub);
       if (c === null) return false;
       if (c.retired === true) {
         // (that root retired by its own signatures: what was said of it is done with, a copy from before its retirement
         // never taken after, its successor never followed)
-        const rest = said.roots.filter((r) => r.root !== root);
-        if (rest.length === 0) this.#joinRoots.delete(sub);
-        else this.#joinRoots.set(sub, { ...said, roots: rest });
-        yield* Effect.ignore(this.#write(joinRootsAs(sub), rest.length === 0 ? null : utf8(JSON.stringify({ ...said, roots: rest }))));
+        yield* this.#updateJoinRoots(sub, (r) => r.root === root ? null : r);
         return false;
       }
       const slot = this.#prereg.get(sub);
       const keys = [this.#myKey, slot?.claimed === true ? slot.key : null].filter((k): k is string => k !== null && k === said.key);
       const id = yield* Effect.orElseSucceed(this.#env.device(), () => null);
+      if (this.#joinRoots.get(sub) !== said || this.root(sub) !== expectedFrom) return false;
       if (id === null || id !== said.device || !keys.some((k) => c.devices.get(k)?.id === id)) return false;
       return [...c.devices.values()].some((d) => by.has(d.id));
     });
@@ -4500,11 +4608,11 @@ export class PersonalLock {
   /// Of `chains` (a read's, each a station's or the cloud's), the one a root said on a proved connection waits for
   /// (`#joinable`): each such root's chains put together by the rules' fork choice (`#mergeSameRoot`), so a retirement
   /// one of them tells lets that root go whatever another serves; null where none is.
-  #joinCandidate(sub: string, chains: readonly Entry[][]): Effect.Effect<Entry[] | null> {
+  #joinCandidate(sub: string, chains: readonly Entry[][], expectedFrom: string | null): Effect.Effect<Entry[] | null> {
     return Effect.gen({ self: this }, function* () {
       const said = this.#joinRoots.get(sub);
       if (said === undefined) return null;
-      const roots = new Set(said.roots.map((r) => r.root));
+      const roots = new Set(said.roots.filter((r) => (r.from ?? null) === expectedFrom && r.root !== expectedFrom).map((r) => r.root));
       const byRoot = new Map<string, Entry[]>();
       for (const c of chains) {
         if (c.length === 0 || this.#isLeft(sub, c) || checkChain(c, sub) === null) continue;
@@ -4513,7 +4621,7 @@ export class PersonalLock {
         const had = byRoot.get(r);
         byRoot.set(r, had === undefined ? [...c] : this.#mergeSameRoot(sub, r, had, c));
       }
-      for (const c of byRoot.values()) if (yield* this.#joinable(sub, c)) return c;
+      for (const c of byRoot.values()) if (yield* this.#joinable(sub, c, expectedFrom)) return c;
       return null;
     });
   }

@@ -119,6 +119,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.run_epoch += 1L
   self.restore_check_seqs.clear()
   // (the update notices a page held open, and a chat's wait for its agent's cache to run out, are the account's)
+  self.device_pages.moves_asked.clear()
+  self.device_pages.move_starts.clear()
   self.device_pages.notices_open.clear()
   self.device_pages.focus_chats.clear()
   self.device_pages.cold_at = None

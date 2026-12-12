@@ -54,8 +54,8 @@ fn hi_cap(c : regex::Captures, i : Int) -> Option[String] {
   }
 }
 
-fn agents_of_threads(threads : Array[base_codec::Json]) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+fn agents_of_threads(threads : Array[base_codec::Json]) -> HistNames {
+  let out = HistNames::new()
   for th in threads {
     let title = match hw_str(th, "title") {
       Some(t) => js_first_line(t)
@@ -68,8 +68,8 @@ fn agents_of_threads(threads : Array[base_codec::Json]) -> Array[(String, String
       match hw_str(th, k) {
         Some(v) =>
         if js_trim(v).length() > 0 {
-          hw_map_set(out, js_trim(v), title)
-          hw_map_set(out, g_hi_chat_prefix.replace(js_trim(v), ""), title)
+          out.set(js_trim(v), title)
+          out.set(g_hi_chat_prefix.replace(js_trim(v), ""), title)
         }
         None => ()
       }
@@ -80,9 +80,9 @@ fn agents_of_threads(threads : Array[base_codec::Json]) -> Array[(String, String
 
 fn agents_of_entry(
   e : base_codec::Json,
-  by_call : Array[(String, String)],
+  by_call : Map[String, String],
   last_label : String,
-  out : Array[(String, String)],
+  out : HistNames,
 ) -> String {
   let mut next_label = last_label
   let kind = hw_s(e, "kind")
@@ -116,12 +116,12 @@ fn agents_of_entry(
         let label = js_first_line(c)
         next_label = label
         match hw_str(e, "callId") {
-          Some(cid) => if cid.length() > 0 { hw_map_set(by_call, cid, label) }
+          Some(cid) => if cid.length() > 0 { by_call.set(cid, label) }
           None => ()
         }
         for k in ["agent_id", "id", "chat"] {
           match hs_arg(a, k) {
-            Some(base_codec::Json::Str(v)) => if js_trim(v).length() > 0 { hw_map_set(out, js_trim(v), label) }
+            Some(base_codec::Json::Str(v)) => if js_trim(v).length() > 0 { out.set(js_trim(v), label) }
             _ => ()
           }
         }
@@ -130,7 +130,7 @@ fn agents_of_entry(
     }
   } else if kind == "tool_result" && hw_str(e, "text").is_some() {
     let label = match hw_str(e, "callId") {
-      Some(cid) => match hw_lookup(by_call, cid) { Some(l) => l; None => next_label }
+      Some(cid) => by_call.get(cid).unwrap_or(next_label)
       None => next_label
     }
     if label.length() == 0 {
@@ -138,11 +138,11 @@ fn agents_of_entry(
     }
     let text = hw_s(e, "text")
     match g_hi_aid.captures(text) {
-      Some(c) => match hi_cap(c, 1) { Some(aid) => hw_map_set(out, aid, label); None => () }
+      Some(c) => match hi_cap(c, 1) { Some(aid) => out.set(aid, label); None => () }
       None => ()
     }
     match g_hi_chat_key.captures(text) {
-      Some(c) => match hi_cap(c, 1) { Some(k) => hw_map_set(out, k, label); None => () }
+      Some(c) => match hi_cap(c, 1) { Some(k) => out.set(k, label); None => () }
       None => ()
     }
   } else if kind == "user" && hw_s(e, "text").contains("<task-notification>") {
@@ -152,7 +152,7 @@ fn agents_of_entry(
       let sum = match g_hi_summary.captures(block) { Some(c) => js_trim(hi_cap(c, 1).unwrap_or("")); None => "" }
       let said = match g_hi_agent_said.captures(sum) { Some(c) => match hi_cap(c, 1) { Some(s) => Some(js_trim(s)); None => None }; None => None }
       match (tid, said) {
-        (Some(t), Some(s)) => if t.length() > 0 && s.length() > 0 && !is_opaque_id(s) { hw_map_set(out, t, js_first_line(s)) }
+        (Some(t), Some(s)) => if t.length() > 0 && s.length() > 0 && !is_opaque_id(s) { out.set(t, js_first_line(s)) }
         _ => ()
       }
     }
@@ -162,8 +162,12 @@ fn agents_of_entry(
 
 /// `activity.ts` `agentsOf`: the sub-agents and chats a transcript or workspace knows by id, by their names.
 pub fn agents_of(timeline : Array[base_codec::Json], threads : Array[base_codec::Json]) -> Array[(String, String)] {
+  agent_names(timeline, threads).rows
+}
+
+fn agent_names(timeline : Array[base_codec::Json], threads : Array[base_codec::Json]) -> HistNames {
   let out = agents_of_threads(threads)
-  let by_call : Array[(String, String)] = []
+  let by_call : Map[String, String] = Map::new()
   let mut last_label = ""
   for e in timeline {
     last_label = agents_of_entry(e, by_call, last_label, out)
@@ -379,30 +383,17 @@ pub struct HistoryPage {
 
 /// `itemsOf`: a page's items.
 pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo] = None) -> HistoryPage {
+  project_history(held, from, cx, memo, None)
+}
+
+fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog]) -> HistoryPage {
   let lang = cx.lang
-  match memo { Some(m) => match m.take_page(held, from, cx) { Some(page) => return page; None => () }; None => () }
-  let carried = if from > 0 { carried_over(held) } else { 0 }
-  let timeline : Array[base_codec::Json] = []
-  for i in carried..<held.length() {
-    timeline.push(hi_worded(held[i], lang))
-  }
+  match memo { Some(m) => match m.take_page(held, from, cx, log) { Some(page) => return page; None => () }; None => () }
+  let (carried, timeline, known) = history_projection(held, from, cx, memo, log)
   let base = from + carried
   let items : Array[ItemAt] = []
   let (steps, step_at) = hist_pair(timeline)
-  let (tasks, agents) = match memo {
-    Some(m) => {
-      m.scan.advance(timeline)
-      (m.scan.tasks(), m.scan.agents(cx.threads))
-    }
-    None => (tasks_of(timeline), agents_of(timeline, cx.threads))
-  }
-  let known = ActKnown::{
-    stations: cx.stations,
-    tasks,
-    agents,
-    agents_known: true, name_reads: None,
-    chat_title: cx.chat_title,
-  }
+  let station_name = fn(id : String) -> Option[String] { known.stations.get(id) }
   let mut grouping = false
   let mut group_steps = 0
   let mut group_phase : Option[String] = None
@@ -665,7 +656,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
         let (tasks, note) = parse_tasks(said0)
         let notices : Array[Option[HistNotice]] = []
         for m in messages {
-          notices.push(if m.station { read_notice(m.text, cx.stations, lang) } else { None })
+          notices.push(if m.station { hw_notice(m.text, station_name, lang) } else { None })
         }
         let task_rows : Array[base_codec::Json] = []
         for task in tasks {
@@ -1160,11 +1151,14 @@ fn hi_is_open_wait(item : base_codec::Json) -> Bool {
 }
 
 /// `presentHistoryUncached`: an agent's history as the clients show it, of its `live` topic's value.
-pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None) -> base_codec::Json {
+pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None, log : Option[TimelineLog] = None) -> base_codec::Json {
   let lang = cx.lang
-  let held = hw_arr(live, "timeline")
-  let from = match hw_num(live, "first") { Some(f) => f.to_int(); None => 0 }
-  let page = history_items(held, from, cx, memo=memo)
+  let held = match log { Some(source) => source.entries; None => hw_arr(live, "timeline") }
+  let from = match log {
+    Some(source) => source.segment.from
+    None => match hw_num(live, "first") { Some(f) => f.to_int(); None => 0 }
+  }
+  let page = project_history(held, from, cx, memo, log)
   let base = page.base
   let mut shown = page.shown
   if cx.turn_open && shown.length() > 0 && hi_is_open_wait(shown[shown.length() - 1]) {
@@ -1266,11 +1260,24 @@ pub fn history_activity_timeline(
     }
     i = i - 1
   }
-  let mut call : Option[(String, String, Bool, Option[Double])] = None
-  let mut replying = false
+  let selected = select_activity(timeline, turn, has_turn_call)
   let last_at = if timeline.length() > 0 { hw_epoch(timeline[timeline.length() - 1]) } else { None }
+  let call = match selected.chosen {
+    Some(_) => selected.describe(history_known(timeline, stations, [], None, scan), lang)
+    None => None
+  }
+  ActivityTimeline::{ call, replying: selected.replying, last_at }
+}
+
+struct ActivitySelection {
+  chosen : Option[(String, base_codec::Json, Bool)]
+  replying : Bool
+}
+
+fn select_activity(timeline : Array[base_codec::Json], turn : Int, has_turn_call : Bool) -> ActivitySelection {
+  let mut replying = false
+  let mut chosen : Option[(String, base_codec::Json, Bool)] = None
   if has_turn_call {
-    let mut chosen : Option[(String, base_codec::Json, Bool)] = None
     let mut loading = false
     let (steps, _) = hist_pair(timeline)
     for st in steps {
@@ -1295,22 +1302,19 @@ pub fn history_activity_timeline(
         }
       }
     }
-    match chosen {
-      Some((key, e, important)) if !replying || important => {
-        let (tasks, agents) = match scan {
-          Some(s) => {
-            s.advance(timeline)
-            (s.tasks(), s.agents([]))
-          }
-          None => (tasks_of(timeline), agents_of(timeline, []))
-        }
-        let known = ActKnown::{ stations, tasks, agents, agents_known: true, name_reads: None, chat_title: None }
-        call = Some((key, doing(hw_s(e, "tool"), hw_s(e, "text"), known, lang), important, hw_epoch(e)))
-      }
-      _ => ()
-    }
   }
-  ActivityTimeline::{ call, replying, last_at }
+  match chosen {
+    Some((_, _, important)) if replying && !important => chosen = None
+    _ => ()
+  }
+  ActivitySelection::{ chosen, replying }
+}
+
+fn ActivitySelection::describe(self : ActivitySelection, known : ActKnown, lang : String) -> Option[(String, String, Bool, Option[Double])] {
+  match self.chosen {
+    Some((key, e, important)) => Some((key, doing(hw_s(e, "tool"), hw_s(e, "text"), known, lang), important, hw_epoch(e)))
+    None => None
+  }
 }
 
 pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
@@ -1444,6 +1448,7 @@ pub fn history_topic_value(
   md_of : (String) -> (base_codec::Json, String),
   slack_names : Array[(String, String)] = [],
   memo : Option[HistoryMemo] = None,
+  log : Option[TimelineLog] = None,
 ) -> base_codec::Json {
   let session = hw_at(detail, "session")
   let threads = hw_arr(detail, "threads")
@@ -1486,5 +1491,5 @@ pub fn history_topic_value(
     lang,
     brand,
   }
-  present_history(cj_with(live, "usage", usage_now(session, live)), cx, memo=memo)
+  present_history(cj_with(live, "usage", usage_now(session, live)), cx, memo=memo, log=log)
 }

@@ -2146,34 +2146,34 @@
       "status": "ported_new",
       "test_names": [
         "blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of active devices, past revoked, stale and rotated-signer rows, with no cliff above 256 devices",
-        "blackbox HTTP: GET /vault/asks: 128 legacy rows of rotated-out signers never take the scan budget from the 257th device's ask",
-        "blackbox HTTP: a device's signer rotated (the old one retired) brings the legacy vault_boxes and vault_asks rows to the new one, for a station from before",
-        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: bob's box certificate and key ask keep K1 in the legacy rows and are kept by his signer"
+        "blackbox HTTP: GET /vault/asks: 128 rows of rotated-out signers never take the scan budget from the 257th device's ask",
+        "blackbox HTTP: after signer rotation only the current ask is visible and both signer slots survive",
+        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: both box certificates and asks survive"
       ],
       "node_cases": {
         "blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of active devices, past revoked, stale and rotated-signer rows, with no cliff above 256 devices": [
-          "GET /vault/asks scans only the viewer's vaults via vault_asks_vault_at index (at DESC, no temp sort) and ignores revoked devices"
+          "GET /vault/asks scans only the viewer's vaults via vault_ask_signers_vault_at index (at DESC, no temp sort) and ignores revoked devices"
         ],
-        "blackbox HTTP: GET /vault/asks: 128 legacy rows of rotated-out signers never take the scan budget from the 257th device's ask": [
-          "R6 P2-2 & P2-3: legacy vault_asks rotated signers do not consume scan budget, and retired signer updates legacy compat rows"
+        "blackbox HTTP: GET /vault/asks: 128 rows of rotated-out signers never take the scan budget from the 257th device's ask": [
+          "Rotated signers do not consume the scan budget and colliding signers retain separate certificates and asks"
         ],
-        "blackbox HTTP: a device's signer rotated (the old one retired) brings the legacy vault_boxes and vault_asks rows to the new one, for a station from before": [
-          "R6 P2-2 & P2-3: legacy vault_asks rotated signers do not consume scan budget, and retired signer updates legacy compat rows"
+        "blackbox HTTP: after signer rotation only the current ask is visible and both signer slots survive": [
+          "Rotated signers do not consume the scan budget and colliding signers retain separate certificates and asks"
         ],
-        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: bob's box certificate and key ask keep K1 in the legacy rows and are kept by his signer": [
-          "R6 P2-2 & P2-3: legacy vault_asks rotated signers do not consume scan budget, and retired signer updates legacy compat rows"
+        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: both box certificates and asks survive": [
+          "Rotated signers do not consume the scan budget and colliding signers retain separate certificates and asks"
         ]
       },
       "node_internal": [
         {
-          "assertion": "EXPLAIN QUERY PLAN of the per-vault ask reads (by device list, same-at and older-at keyset pages) seeks vault_asks_vault_at with no TEMP B-TREE; a counting SQL function over vault_asks sees 1 row inspected for the viewer's ask past 700 unrelated and revoked rows and under 100 across every vault with 300 active devices; VaultStore.asksForVaults called directly with 200 and 300 active devices gives the one ask",
+          "assertion": "EXPLAIN QUERY PLAN of the per-vault ask reads (by device list, same-at and older-at keyset pages) seeks vault_ask_signers_vault_at with no TEMP B-TREE; a counting SQL function over vault_ask_signers sees 1 row inspected for the viewer's ask past 700 unrelated and revoked rows and under 100 across every vault with 300 active devices; VaultStore.asksForVaults called directly with 200 and 300 active devices gives the one ask",
           "why": "the plan, the rows SQLite inspects (counted by an in-process ask_seen function spliced into the store's prepared statement) and a store method's return value exist only inside the Node process; the binary answers only GET /vault/asks, whose asks (the viewer's alone, past revoked, stale and rotated-signer rows, with 300 active devices) the black-box case asserts",
           "node_tests": [
-            "GET /vault/asks scans only the viewer's vaults via vault_asks_vault_at index (at DESC, no temp sort) and ignores revoked devices"
+            "GET /vault/asks scans only the viewer's vaults via vault_ask_signers_vault_at index (at DESC, no temp sort) and ignores revoked devices"
           ],
           "pion_refs": [
-            "pion/station-host/host_vault/src/vault_p3_store_test.pion::p3(vault-asks-bounded): same-timestamp keyset pagination plans, inspected row upper bound, and 257-device rotated legacy budget",
-            "pion/station-host/host_vault/src/vault_parity_store_test.pion::parity(vault-asks-bounded): GET /vault/asks uses vault_asks_vault_at index, skips revoked/other-vault asks, advances past stale rotated signers, R6 P2-3 compat"
+            "pion/station-host/host_vault/src/vault_p3_store_test.pion::p3(vault-asks-bounded): same-timestamp keyset pagination plans, inspected row upper bound, and 257-device rotated signer budget",
+            "pion/station-host/host_vault/src/vault_parity_store_test.pion::parity(vault-asks-bounded): GET /vault/asks uses vault_ask_signers_vault_at index, skips revoked/other-vault asks, advances past stale rotated signers, signer isolation"
           ]
         }
       ]

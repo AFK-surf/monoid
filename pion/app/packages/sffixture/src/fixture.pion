@@ -414,6 +414,23 @@ fn fix_row_move(r : codec::Json) -> codec::Json {
 }
 
 ///|
+/// 整理发布清单 going to another station (chat-moving): its row says where, as the core's list says it (no step nor measure).
+fn fix_row_moving(r : codec::Json, f : Fixture) -> codec::Json {
+  guard r is codec::Json::Object(m) && settings::text(Some(r), "id") == "c1" else { return r }
+  let o = m.copy()
+  match fixture_moving(f, true) {
+    Some(moving) => o.set("moving", moving)
+    None => {
+      o.set("station", codec::Json::String("ws1/st3"))
+      o.set("stationName", codec::Json::String("Cedar"))
+      o.set("stationEmoji", codec::Json::String("🌲"))
+      o.set("stationIcon", codec::Json::String(""))
+    }
+  }
+  codec::Json::Object(o)
+}
+
+///|
 /// A row as a station that knows pins says it (home-pins): 给设置页加一个深色模式开关 pinned, 盯着 CI，绿了告诉我 kept
 /// (保留), the rest neither.
 fn fix_pins(r : codec::Json) -> codec::Json {
@@ -841,7 +858,8 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
   let today = if f.mode == "home-pins" || f.mode == "chat-actions" { collections::arr_map(today, fix_pins) } else { today }
   let today = if f.mode == "home-share" { collections::arr_map(today, fix_row_share) } else { today }
   // home-move: 整理发布清单's menu offers 迁移到另一台 station (its viewer an owner: the core's mayMove)
-  let today = if f.mode == "home-move" { collections::arr_map(today, fix_row_move) } else { today }
+  let today = if f.mode == "home-move" || f.mode == "home-move-held" { collections::arr_map(today, fix_row_move) } else { today }
+  let today = if f.mode.starts_with("chat-moving") || (f.mode == "home-move-held" && f.step == 5) { collections::arr_map(today, fn(r) { fix_row_moving(r, f) }) } else { today }
   // chat-opener: the first row's chat and 夜里的构建 opened by 和 Ana 一起看新版的引导页's agent (chat_create)
   let today = if f.mode.starts_with("chat-opener") {
     collections::arr_mapi(today, fn(i, r) { if i == 0 || i == 2 { with_opener(Some(r)).unwrap_or(r) } else { r } })
@@ -999,7 +1017,9 @@ fn fixture_chat_row(f : Fixture, params : collections::OrderedMap[String, codec:
   }
   let asked = fn(r : codec::Json) {
     let r = Some(r)
-    settings::text(r, "station") == station && (settings::text(r, "session") == session || settings::text(r, "id") == session)
+    // The original chatRow key follows the chat after the handover.
+    let moved = (f.mode == "chat-moving-film" || f.mode == "home-move-held") && f.step >= 5 && station == "ws1/st1" && settings::text(r, "id") == "c1"
+    (moved || settings::text(r, "station") == station) && (settings::text(r, "session") == session || settings::text(r, "id") == session)
   }
   // a long account's rows, made once (long_paged_days), as the app has them (paged_row)
   if f.mode == "long-paged" {
@@ -2618,6 +2638,15 @@ pub fn fixture(mode : String) -> sfbase::Source {
     fix_later(2000.0, fn() { settings::fixture_motion(1) })
     fix_later(3600.0, fn() { settings::fixture_motion(2) })
   }
+  // A move from the row can land before a single progress update reaches the phone.
+  if f.mode == "home-move-held" {
+    fix_later(9000.0, fn() { f.step = 5 })
+  }
+  if f.mode == "chat-moving-film" {
+    for k in 1..=5 {
+      fix_later(k.to_double() * 1500.0, fn() { f.step = k })
+    }
+  }
   if f.mode == "share-card-motion" {
     // the card's figures changing on their own, a step every 1.6 s from 2 s (fixture_fleet)
     for k in 1..=3 {
@@ -2735,6 +2764,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
     call: fn(name, params, done) {
+      if name == "move.start" && f.mode == "home-move-held" { return }
       // (answered at once, as a core's answer comes from outside: what it changes of what is no signal taken so; but one
       // whose answer changes only signals, as the core's is taken as it comes, sfbase's calls_said. One asked as a read
       // works its value out (the client's chats.window before a chat's topic) once that read is over, as a core's

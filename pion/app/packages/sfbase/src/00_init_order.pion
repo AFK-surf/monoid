@@ -25,7 +25,7 @@ pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json
 })
 
 // origin: act.mbt:15:5:27:27
-pub let acting : Acting = Acting::{ doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
+pub let acting : Acting = Acting::{ moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
 
 // origin: act.mbt:134:1:26:26
 let failed_ms : Double = 6000.0
@@ -475,7 +475,7 @@ let opening_looks : signals::Ref[Int] = signals::ref_new(0)
 let opening_indexed : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: chat_move_watch.mbt:6:1:52:71
-let chat_move_watchers : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
+let chat_move_watchers : collections::OrderedMap[String, ChatMoveWatcher] = collections::ordered_map_new()
 
 // origin: chat_screens.mbt:9:5:50:62
 pub let terminals_capable_fn : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
@@ -633,7 +633,7 @@ let doc_note_w : Double = 320.0
 pub let doc_notes_foot_room : Double = 56.0
 
 // origin: downloads.mbt:20:1:29:29
-let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), unread: 0 }
+let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0 }
 
 // origin: downloads.mbt:25:1:49:49
 let saved_paths : sf::LiveMap[String, String] = sf::LiveMap::new()
@@ -3877,6 +3877,9 @@ let held_read_now : signals::Ref[Array[HeldTopic]] = signals::ref_new([])
 // origin: held.mbt:32:1:33:45
 let held_building : signals::Ref[Bool] = signals::ref_new(false)
 
+// kept across runs: only a change matters to readers that still wait for a page to hold its row.
+let chat_row_opened : signals::Signal[Int] = signals::signal(0)
+
 // origin: held.mbt:170:5:32:32
 pub let drive_scope : String = "drive"
 
@@ -6320,6 +6323,7 @@ let words_keys : String =
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
+"core-logic.hubConnect.changed\u{1e}" +
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
 "core-logic.jobs.every.watches\u{1e}" +
@@ -6548,8 +6552,10 @@ let words_keys : String =
 "web-main.chat.moveFailedDismiss\u{1e}" +
 "web-main.chat.moveFailedTitle\u{1e}" +
 "web-main.chat.moveFailedToast\u{1e}" +
+"web-main.chat.moveRequesting\u{1e}" +
 "web-main.chat.moveRetry\u{1e}" +
 "web-main.chat.moveStarted\u{1e}" +
+"web-main.chat.movingReadOnly\u{1e}" +
 "web-main.chat.movingTo\u{1e}" +
 "web-main.chat.mute\u{1e}" +
 "web-main.chat.mutedMark\u{1e}" +
@@ -6635,6 +6641,7 @@ let words_keys : String =
 "web-main.composer.pastedText\u{1e}" +
 "web-main.composer.placeholder\u{1e}" +
 "web-main.composer.placeholderArchived\u{1e}" +
+"web-main.composer.placeholderMoving\u{1e}" +
 "web-main.composer.placeholderOffline\u{1e}" +
 "web-main.composer.placeholderUpdating\u{1e}" +
 "web-main.composer.pressToTypeCjk\u{1e}" +
@@ -7038,6 +7045,9 @@ let words_keys : String =
 "web-main.preview.closeKey\u{1e}" +
 "web-main.preview.comments\u{1e}" +
 "web-main.preview.copyPath\u{1e}" +
+"web-main.preview.copyVideo\u{1e}" +
+"web-main.preview.copyVideoAgain\u{1e}" +
+"web-main.preview.copyVideoWait\u{1e}" +
 "web-main.preview.dimensions\u{1e}" +
 "web-main.preview.download\u{1e}" +
 "web-main.preview.files\u{1e}" +
@@ -8236,6 +8246,8 @@ let words_keys : String =
 "web-pages.connect.hub.hosted\u{1e}" +
 "web-pages.connect.hub.installSlack\u{1e}" +
 "web-pages.connect.hub.manual\u{1e}" +
+"web-pages.connect.hub.modelPartial\u{1e}" +
+"web-pages.connect.hub.modelsUnavailable\u{1e}" +
 "web-pages.connect.hub.moveIn\u{1e}" +
 "web-pages.connect.hub.moveInLead\u{1e}" +
 "web-pages.connect.hub.moveOut\u{1e}" +
@@ -11257,6 +11269,7 @@ let en_packed : String =
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
+"The connection changed. Reopen its details and try again.\u{1e}" +
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
 "Scheduled watches\u{1e}" +
@@ -11485,8 +11498,10 @@ let en_packed : String =
 "Dismiss migration failure\u{1e}" +
 "Failed to move to “{station}”\u{1e}" +
 "Failed to move to “{station}”: {error}\u{1e}" +
+"Requesting a move\u{1e}" +
 "Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
+"Read-only while moving\u{1e}" +
 "Moving to {station}\u{1e}" +
 "Mute\u{1e}" +
 "Muted\u{1e}" +
@@ -11572,6 +11587,7 @@ let en_packed : String =
 "Pasted text\u{1e}" +
 "Message\u{1e}" +
 "Archived · Send to restore\u{1e}" +
+"Read-only until the move is done\u{1e}" +
 "Offline · Sends when back\u{1e}" +
 "Updating · Sends when back\u{1e}" +
 "Press {key} to type\u{1e}" +
@@ -11975,6 +11991,9 @@ let en_packed : String =
 "Close (Esc)\u{1e}" +
 "{count} comments\u{1f}{count} comment\u{1e}" +
 "Copy path\u{1e}" +
+"Copy video\u{1e}" +
+"Video not copied. Click “Copy video” again.\u{1e}" +
+"Downloading the video. It will be copied when ready.\u{1e}" +
 "Dimensions\u{1e}" +
 "Download\u{1e}" +
 "{count} files\u{1f}{count} file\u{1e}" +
@@ -13173,6 +13192,8 @@ let en_packed : String =
 "Host on Monoid Hub\u{1e}" +
 "Install Slack app\u{1e}" +
 "Enter credentials\u{1e}" +
+"Some online Stations do not support this model. New conversations may fail. Adjust the selection in “New conversations run on”.\u{1e}" +
+"No models available. Check which Stations receive new conversations and which accounts are bound.\u{1e}" +
 "Move to Monoid Hub\u{1e}" +
 "The Station disconnects first. Monoid Hub then takes over message delivery.\u{1e}" +
 "Move to a Station\u{1e}" +
@@ -16182,6 +16203,7 @@ let ja_packed : String =
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
+"接続が変更されました。詳細を開き直して再試行してください。\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
 "定期監視\u{1e}" +
@@ -16410,8 +16432,10 @@ let ja_packed : String =
 "移行失敗の通知を閉じる\u{1e}" +
 "「{station}」へ移行できませんでした\u{1e}" +
 "「{station}」へ移行できませんでした：{error}\u{1e}" +
+"移行をリクエストしています\u{1e}" +
 "再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
+"移行中は閲覧のみ\u{1e}" +
 "{station} へ移行中\u{1e}" +
 "ミュート\u{1e}" +
 "ミュート中\u{1e}" +
@@ -16497,6 +16521,7 @@ let ja_packed : String =
 "貼り付けたテキスト\u{1e}" +
 "メッセージを入力\u{1e}" +
 "アーカイブ済み · 送信すると復元します\u{1e}" +
+"移行が完了するまで閲覧のみ\u{1e}" +
 "オフライン · 再接続後に送信されます\u{1e}" +
 "アップデート中 · 復帰後に送信されます\u{1e}" +
 "{key} を押して入力\u{1e}" +
@@ -16900,6 +16925,9 @@ let ja_packed : String =
 "閉じる（Esc）\u{1e}" +
 "{count} 件のコメント\u{1e}" +
 "パスをコピー\u{1e}" +
+"動画をコピー\u{1e}" +
+"動画はコピーされていません。もう一度「動画をコピー」をクリックしてください\u{1e}" +
+"ダウンロードが完了すると動画がコピーされます\u{1e}" +
 "寸法\u{1e}" +
 "ダウンロード\u{1e}" +
 "{count} 個のファイル\u{1e}" +
@@ -18098,6 +18126,8 @@ let ja_packed : String =
 "Monoid Hub でホスト\u{1e}" +
 "Slack アプリをインストール\u{1e}" +
 "認証情報を入力\u{1e}" +
+"一部のオンラインの Station はこのモデルに対応していないため、新しいチャットが失敗することがあります。「新しいチャットの実行先」で対象を変更できます。\u{1e}" +
+"利用できるモデルがありません。新しいチャットを受け取る Station の範囲と連携アカウントを確認してください。\u{1e}" +
 "Monoid Hub に移行\u{1e}" +
 "最初に Station が切断され、その後 Monoid Hub がメッセージの配信を引き継ぎます。\u{1e}" +
 "Station に戻す\u{1e}" +
@@ -21107,6 +21137,7 @@ let ko_packed : String =
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +
+"연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
 "예약 모니터링\u{1e}" +
@@ -21335,8 +21366,10 @@ let ko_packed : String =
 "이전 실패 알림 닫기\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다: {error}\u{1e}" +
+"이전 요청 중\u{1e}" +
 "다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
+"이전 중 읽기 전용\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
 "음소거\u{1e}" +
 "알림 꺼짐\u{1e}" +
@@ -21422,6 +21455,7 @@ let ko_packed : String =
 "붙여넣은 텍스트\u{1e}" +
 "메시지 입력\u{1e}" +
 "보관됨 · 메시지를 보내면 복원됩니다\u{1e}" +
+"이전이 끝날 때까지 읽기만 가능\u{1e}" +
 "오프라인 · 연결되면 전송됩니다\u{1e}" +
 "업데이트 중 · 복구되면 전송됩니다\u{1e}" +
 "{key} 키를 눌러 입력\u{1e}" +
@@ -21825,6 +21859,9 @@ let ko_packed : String =
 "닫기 (Esc)\u{1e}" +
 "댓글 {count}개\u{1e}" +
 "경로 복사\u{1e}" +
+"동영상 복사\u{1e}" +
+"동영상이 복사되지 않았습니다. ‘동영상 복사’를 다시 클릭해 주세요\u{1e}" +
+"다운로드가 끝나면 동영상이 자동으로 복사됩니다\u{1e}" +
 "해상도\u{1e}" +
 "다운로드\u{1e}" +
 "파일 {count}개\u{1e}" +
@@ -23023,6 +23060,8 @@ let ko_packed : String =
 "Monoid Hub에서 호스팅\u{1e}" +
 "Slack 앱 설치\u{1e}" +
 "인증 정보 입력\u{1e}" +
+"일부 온라인 Station에서 이 모델을 지원하지 않아 새 대화가 실패할 수 있습니다. ‘새 대화 실행 위치’에서 범위를 조정하세요.\u{1e}" +
+"사용 가능한 모델이 없습니다. 새 대화를 받을 Station 범위와 연결된 계정을 확인하세요.\u{1e}" +
 "Monoid Hub로 이전\u{1e}" +
 "먼저 Station 연결을 끊고 Monoid Hub에서 메시지 전송을 이어갑니다.\u{1e}" +
 "Station으로 이전\u{1e}" +
@@ -26032,6 +26071,7 @@ let zh_packed : String =
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
+"连接已变更。重新打开详情后再试。\u{1e}" +
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
 "定时监控\u{1e}" +
@@ -26260,8 +26300,10 @@ let zh_packed : String =
 "关闭迁移失败提示\u{1e}" +
 "未能迁移到「{station}」\u{1e}" +
 "未能迁移到「{station}」：{error}\u{1e}" +
+"正在请求迁移\u{1e}" +
 "重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
+"迁移期间只读\u{1e}" +
 "迁移到 {station}\u{1e}" +
 "静音\u{1e}" +
 "已静音\u{1e}" +
@@ -26347,6 +26389,7 @@ let zh_packed : String =
 "粘贴的文字\u{1e}" +
 "发消息\u{1e}" +
 "已归档，发消息自动还原\u{1e}" +
+"迁移完成前只能浏览\u{1e}" +
 "离线，消息连上后送达\u{1e}" +
 "更新中，恢复后送达\u{1e}" +
 "按{key}输入\u{1e}" +
@@ -26750,6 +26793,9 @@ let zh_packed : String =
 "关闭（Esc）\u{1e}" +
 "{count} 条评论\u{1e}" +
 "复制路径\u{1e}" +
+"复制视频\u{1e}" +
+"视频未复制，请再点「复制视频」\u{1e}" +
+"正在下载，完成后会自动复制视频\u{1e}" +
 "尺寸\u{1e}" +
 "下载\u{1e}" +
 "{count} 个文件\u{1e}" +
@@ -27948,6 +27994,8 @@ let zh_packed : String =
 "由 Monoid Hub 托管\u{1e}" +
 "安装 Slack 应用\u{1e}" +
 "手动输入凭据\u{1e}" +
+"部分在线 Station 不支持这个模型，新对话可能失败。可在「新对话开在」中调整范围。\u{1e}" +
+"没有可用的模型。请检查接收新对话的 Station 范围及绑定账号。\u{1e}" +
 "迁入 Monoid Hub\u{1e}" +
 "Station 将断开。Monoid Hub 接管后会继续接收消息。\u{1e}" +
 "迁回 Station\u{1e}" +
@@ -30957,6 +31005,7 @@ let zh_tw_packed : String =
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
+"連線已變更。重新開啟詳細資料後再試。\u{1e}" +
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
 "定時監控\u{1e}" +
@@ -31185,8 +31234,10 @@ let zh_tw_packed : String =
 "關閉遷移失敗提示\u{1e}" +
 "未能遷移到「{station}」\u{1e}" +
 "未能遷移到「{station}」：{error}\u{1e}" +
+"正在請求遷移\u{1e}" +
 "重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
+"遷移期間唯讀\u{1e}" +
 "遷移到 {station}\u{1e}" +
 "靜音\u{1e}" +
 "已靜音\u{1e}" +
@@ -31272,6 +31323,7 @@ let zh_tw_packed : String =
 "貼上的文字\u{1e}" +
 "傳送訊息\u{1e}" +
 "已封存，傳送訊息自動還原\u{1e}" +
+"遷移完成前只能瀏覽\u{1e}" +
 "離線，訊息連上後送達\u{1e}" +
 "更新中，恢復後送達\u{1e}" +
 "按{key}輸入\u{1e}" +
@@ -31675,6 +31727,9 @@ let zh_tw_packed : String =
 "關閉（Esc）\u{1e}" +
 "{count} 則留言\u{1e}" +
 "複製路徑\u{1e}" +
+"複製影片\u{1e}" +
+"影片尚未複製，請再按一次「複製影片」\u{1e}" +
+"正在下載，完成後會自動複製影片\u{1e}" +
 "尺寸\u{1e}" +
 "下載\u{1e}" +
 "{count} 個檔案\u{1e}" +
@@ -32873,6 +32928,8 @@ let zh_tw_packed : String =
 "由 Monoid Hub 託管\u{1e}" +
 "安裝 Slack 應用程式\u{1e}" +
 "手動輸入憑證\u{1e}" +
+"部分線上 Station 不支援這個模型，新對話可能失敗。可在「新對話開在」中調整範圍。\u{1e}" +
+"沒有可用的模型。請檢查接收新對話的 Station 範圍及綁定帳號。\u{1e}" +
 "遷入 Monoid Hub\u{1e}" +
 "Station 將中斷連線。Monoid Hub 接手後會繼續接收訊息。\u{1e}" +
 "遷回 Station\u{1e}" +
@@ -35661,6 +35718,14 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
 
+// A request and its watch belong to the account that picked the destination.
+let init_chat_moves : Unit = {
+  on_account_revoked(fn(owner) { chat_moves_revoke(fn(account, _) { account == owner }) })
+  on_workspace_owner_change(fn(ws, old, _) {
+    chat_moves_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
+  })
+}
+
 // origin: viewer_tab.mbt:250:1:9:42
 let init_viewer_tab : Unit = {
   on_account_revoked(fn(old_account) {
@@ -37898,6 +37963,12 @@ let notice_cancelled_by : collections::OrderedMap[Int, String] = collections::or
 // so tapping a shown notification routes synchronously without duplicating core's URL parser.
 let notice_targets : collections::OrderedMap[String, LinkTarget] = collections::ordered_map_new()
 let notice_target_order : Array[String] = []
+
+// A parsed tap has no account to bind it to until the workspace is known. Never carry it past sign-out.
+let notice_waiting : Array[(LinkTarget, Option[Double], Bool)] = []
+let init_notice_waiting : Unit = on_account_revoked(fn(old) {
+  if old != "" { notice_waiting.clear() }
+})
 
 // (the library's copy keys say a copy the system refused in the toast, as the app's own do: act.pion's copy_then)
 let init_copy_failed : Unit = sf::set_copy_failed(copy_failed_said)

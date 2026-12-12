@@ -524,6 +524,12 @@ export function whyNotShared(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   return null;
 }
 
+export async function writeMarCodexAccess(home: string, access: string) {
+  if (!access || /[\r\n\0]/.test(access)) throw new Error("Invalid Codex execution grant");
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await writePrivateSoon(join(home, "mar-codex.token"), access);
+}
+
 export class Sharing {
   private deps: SharingDeps;
   private time: Fibers;
@@ -1832,6 +1838,7 @@ export class Sharing {
     if (!p) return;
     this.lentClaude.delete(String(p.id));
     const home = this.home(p);
+    await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
     await rm(join(home, "auth.json"), { force: true }).catch(() => {});
     await rm(agyToken(home), { force: true }).catch(() => {});
   }
@@ -2324,6 +2331,11 @@ export class Sharing {
       // refused till then), or here where none runs.
       const renewed = this.renewOnce(p, "Codex", expiresAt, async () => {
         if (!(await this.deps.codexRenewRunning(p.id))) await this.renewCodex(file, auth);
+        const home = this.home(p);
+        if (await stat(join(home, "mar-codex.token")).catch(() => null)) {
+          const fresh = JSON.parse(await readFile(file, "utf8"));
+          await writeMarCodexAccess(home, fresh.tokens?.access_token);
+        }
       });
       // One that still lasts CODEX_MIN_MS waits for its renewal LEND_BOUND_MS at most, then is lent as it is, the renewal
       // going on behind: the station that asked waits 30 s for the answer (mesh/peer.ts ANSWER_MS), as long as the
@@ -3081,6 +3093,24 @@ export class Sharing {
     }
   }
 
+  /// A single short-lived Codex execution grant for an admitted session.
+  /// Use the same renewal owner as a lend, even without an app-server.
+  async codexExecution(profile: Json): Promise<{ account?: string; expiresAt: number }> {
+    if (profile.runtime !== "codex" || profile.access?.kind !== "subscription") throw new Error("Codex subscription required");
+    const gen = this.poolGenOf(profile);
+    const home = this.home(profile);
+    const grant = this.borrowedSubscription(profile)
+      ? { expiresAt: await this.lendCodex(profile), tokens: JSON.parse(await readFile(join(home, "auth.json"), "utf8")).tokens }
+      : await this.lendOf(profile);
+    if (!this.poolStands(profile, gen) || typeof grant.tokens?.access_token !== "string" || !(grant.expiresAt > this.time.now())) throw this.notLent(profile);
+    await writeMarCodexAccess(home, grant.tokens.access_token);
+    if (!this.poolStands(profile, gen)) {
+      await rm(join(home, "mar-codex.token"), { force: true });
+      throw this.notLent(profile);
+    }
+    return { account: grant.tokens.account_id, expiresAt: grant.expiresAt };
+  }
+
   /// A borrowed Codex subscription: its home's auth.json written with the host's current tokens (no refresh token, so
   /// Codex never renews it here); when they run out.
   async lendCodex(profile: Json, rejected = false): Promise<number> {
@@ -3100,6 +3130,7 @@ export class Sharing {
       if (ours) {
         this.answeredOrNot(host, e);
       } else {
+        await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
         await rm(join(home, "auth.json"), { force: true }).catch(() => {});
         this.askAgain(profile.share.id);
       }
@@ -3121,7 +3152,9 @@ export class Sharing {
     // (a pool's lease taken back while it was asked or written: nothing of it stays)
     if (!this.poolStands(profile, gen)) throw this.notLent(profile);
     await writePrivateSoon(join(home, "auth.json"), JSON.stringify(auth, null, 2));
+    if (await stat(join(home, "mar-codex.token")).catch(() => null)) await writeMarCodexAccess(home, got.tokens.access_token);
     if (!this.poolStands(profile, gen)) {
+      await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
       await rm(join(home, "auth.json"), { force: true }).catch(() => {});
       throw this.notLent(profile);
     }

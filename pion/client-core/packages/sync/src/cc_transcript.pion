@@ -53,20 +53,6 @@ pub struct TOlder {
   misses : Int
 }
 
-/// Cached live transcript timeline and timeline-derived activity for one `(station, key)`.
-pub struct LiveTimeline {
-  db_id : Int
-  mut tr_gen : Int64
-  mut from : Int
-  mut end : Int
-  mut used : Int64
-  mut timeline : Array[base_codec::Json]
-  scan : present::TimelineScan
-  mut act_base : Option[present::ActivityTimeline]
-  mut act_lang : String
-  mut act_stations : Array[(String, String)]
-}
-
 /// Cached window read of `slack_said` for one `(station, session)` (`cc_elsewhere.pion`).
 pub struct SlackSaidCacheEntry {
   own : Option[String]
@@ -409,76 +395,6 @@ fn ClientCore::transcript_raise(self : ClientCore, st : String, key : String, n 
   match self.transcripts.heads.get(k) {
     Some(h) => if n > h { self.transcripts.heads.set(k, n) }
     None => if n > 0 { self.transcripts.heads.set(k, n) }
-  }
-}
-
-// ── fill.ts ──
-
-fn lower_bound(xs : Array[Int], n : Int) -> Int {
-  let mut lo = 0
-  let mut hi = xs.length()
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if xs[mid] < n {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  lo
-}
-
-/// `fill.ts` `missing`: the highest item not held, up to how far it goes; none where every one is.
-pub fn fill_missing(held : Array[Int], last : Int) -> Option[Int] {
-  if held.length() == 0 {
-    return if last >= 1 { Some(last) } else { None }
-  }
-  let top = held[held.length() - 1]
-  if last > top {
-    return Some(last)
-  }
-  let offset = top - held.length() + 1
-  let mut lo = 0
-  let mut hi = held.length() - 1
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if held[mid] - mid < offset {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  if held[lo] > 1 { Some(held[lo] - 1) } else { None }
-}
-
-/// `fill.ts` `next`: the read that brings the next of a channel's items.
-pub fn fill_next(held : Array[Int], last : Int, page : Int) -> Option[TRead] {
-  if held.length() == 0 {
-    return Some(TRead::Latest)
-  }
-  let top = held[held.length() - 1]
-  if last > top {
-    return Some(TRead::After(top))
-  }
-  let hole = match fill_missing(held, last) {
-    Some(h) => h
-    None => return None
-  }
-  let at = lower_bound(held, hole)
-  let below = if at > 0 { held[at - 1] } else { 0 }
-  let a = below + 1
-  let b = hole - page + 1
-  Some(TRead::Range(if a > b { a } else { b }, hole, false))
-}
-
-/// `fill.ts` `behind`.
-pub fn fill_behind(held : Array[Int], last : Int) -> Bool {
-  if held.length() == 0 {
-    return false
-  }
-  match fill_missing(held, last) {
-    Some(h) => h > held[0]
-    None => false
   }
 }
 
@@ -1089,7 +1005,7 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
 /// station's sessions listed where they were not this run.
 pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
-  if st.length() == 0 {
+  if st.length() == 0 || st == "hub" {
     return
   }
   let key = topic_text(topic, "key")

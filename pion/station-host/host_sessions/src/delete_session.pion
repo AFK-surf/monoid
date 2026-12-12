@@ -56,6 +56,7 @@ fn transcript_used_elsewhere(db : sql_db::Db, runtime : String, id : String, exc
     [base_codec::json_str(except_key), base_codec::json_str(id), base_codec::json_str(runtime)],
   ) {
     Ok(Some(_)) => return true
+    Err(_) if runtime == "mar" => return true
     _ => ()
   }
   match db.first(
@@ -63,6 +64,7 @@ fn transcript_used_elsewhere(db : sql_db::Db, runtime : String, id : String, exc
     [base_codec::json_str(except_key), base_codec::json_str(id), base_codec::json_str(runtime)],
   ) {
     Ok(Some(_)) => true
+    Err(_) if runtime == "mar" => true
     _ => false
   }
 }
@@ -482,6 +484,8 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
         remove_if_inside_data(None, base + ".jsonl.zst", real_data, false)
         remove_if_inside_data(None, base, real_data, true)
       }
+    } else if srt == "mar" && db_opt.is_some() && locate::mar_session(sid) {
+      if db_opt is Some(db) { delete_mar_files(db,real_data,sid,self.key) }
     } else if srt == "codex" {
       for f in collect_codex_exclusive_files(real_data, sid) {
         remove_if_inside_data(None, f, real_data, false)
@@ -1060,4 +1064,24 @@ fn clean_attachment_derivative_caches(real_data : String, attachment_paths : Arr
       _ => ()
     }
   }
+}
+
+fn delete_mar_files(db : sql_db::Db, data : String, sid : String, key : String) -> Unit {
+  let root = data+"/transcripts/mar/"+sid
+  if !locate::mar_session(sid) || station_sys::realpath(root) != Some(root) { return }
+  for part in ["segments","artifacts"] {
+    let dir = root+"/"+part
+    if station_sys::realpath(dir) != Some(dir) { continue }
+    for name in station_sys::read_dir(dir).unwrap_or([]) {
+      let tmp = part == "segments" && name.ends_with(".zst.tmp") && locate::mar_file(sid,part,name.slice(0,name.length()-4))
+      if !tmp && !locate::mar_file(sid,part,name) { continue }
+      if transcript_used_elsewhere(db,"mar",sid,key) { return }
+      let _ = station_sys::unlink_under_nofollow(root,part+"/"+name)
+    }
+    if transcript_used_elsewhere(db,"mar",sid,key) { return }
+    let _ = station_sys::rmdir_under_nofollow(root,part)
+  }
+  if transcript_used_elsewhere(db,"mar",sid,key) { return }
+  for name in [".session.lock","session.lock"] { let _ = station_sys::unlink_under_nofollow(root,name) }
+  let _ = station_sys::rmdir_under_nofollow(data+"/transcripts/mar",sid)
 }

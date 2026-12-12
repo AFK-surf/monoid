@@ -354,6 +354,7 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
     "kiro" => "Kiro"
     "fx" => "fx"
     "acp" => "ACP"
+    "mar" => "Monoid Agent Runtime"
     _ => prog
   }
   "⚠️ 无法启动 agent：此 station 尚未安装 " + label
@@ -542,15 +543,18 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
       None => "profile \"" + name + "\" has all models disabled; enable a model first"
     })
   }
-  let profile = resolve_served_profile(live_profile, served_endpoint)
+  let resolved = resolve_served_profile(live_profile, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
+  let profile = if runtime == "mar" {
+    station_drivers::Profile::{ ..resolved, runtime: station_drivers::runtime_kind_from_str(field(raw_profile,"runtime")) }
+  } else { resolved }
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
   if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) {
     let why = workspace_profile_refusal_text(Some(w),data,"",runtime,[profile.id],optional(text_column(row,"ws")),home).unwrap_or("profile unavailable in this workspace")
     return Err(why)
   }
-  let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
+  let kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k; None => return Err("unknown agent runtime") }
   // (codex.ts `prompt`: Ultrafast is a ChatGPT subscription's alone)
   if runtime == "codex" && text_column(row, "speed") == "ultrafast" && !station_drivers::access_kind_eq(profile.access_kind, station_drivers::AccessKind::Subscription) {
     return Err(host_upkeep::config_lang(w, data).tr("station.speed.ultrafast_unavailable", []))
@@ -562,7 +566,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let skey = text_column(row,"key")
   // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is
   // given no skills: plugin_external.pion)
-  let no_local = is_external_plugin_session(db, skey) || (runtime == "acp" && cmft_host_isolated(db,skey))
+  let plugin_external = is_external_plugin_session(db, skey)
+  if runtime == "mar" && plugin_external { return Err(station_drivers::NO_LOCAL_TOOLS_REFUSAL) }
+  let isolated = (runtime == "acp" || runtime == "mar") && cmft_host_isolated(db,skey)
+  let no_local = plugin_external || isolated
   if runtime == "acp" && no_local { return Err(host_upkeep::config_lang(w,data).tr("station.profile.acpRestrictedRefused",[])) }
   // (actor.ts `openOptions`: launch_open.pion)
   let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), sep=path_sep(station_sys::os_name()))
@@ -633,6 +640,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     resume_opt,
     external,
     session_git_identity(data, db, row, home),
+    isolated=isolated,
   )?
   // Pure-Pion station host handles `claude-tui` natively (`hooks_tui.pion` -> `claude_tui_run.pion`) with zero Node
   // dependency when `assets/claude-tui.mjs` is absent (or `STILLFAIL_NODE` is not set).
@@ -653,7 +661,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let base_path = env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
-  if !in_process_runner && runtime != "acp" {
+  if !in_process_runner && runtime != "acp" && runtime != "mar" {
     apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
   }
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
@@ -692,6 +700,7 @@ fn build_planned_launch_spec(
   external : Option[String],
   git_identity : Option[station_drivers::SessionGitIdentity],
   station_env : Array[(String, String)] = station_environment(),
+  isolated~ : Bool = false,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   if kind is station_drivers::RuntimeKind::Agy {
     install_agy_hook_with(assets, profile.home, node_exec, station_sys::os_name())?
@@ -712,36 +721,37 @@ fn build_planned_launch_spec(
   }
   // (its context as `plan` worked it out, on the runtimes that take one: launch_open.pion `context_of_run`)
   let context_cap = opts.context
-  let spec = station_drivers::build_driver_launch(
-    kind,
-    station_drivers::OpenOptions::{
-      ..opts,
-      instructions: instructions,
-      skills: skills,
-      os_name: station_sys::os_name(),
-      assets_dir: assets,
-      data_dir: data,
-      station_env: station_env,
-      agent_env: agent_env,
-      node_exec: node_exec,
-      sdk_dir: sdk_dir,
-      cursor_key: ckey,
-      copilot_token: ctok,
-      model: row_model,
-      effort: optional(text_column(row, "effort")),
-      fast: fast,
-      speed: optional(text_column(row, "speed")),
-      context: context_cap,
-      tui: (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L,
-      resume: resume_opt,
-      hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
-      external_token: external,
-      model_sees_images: launch_sees_images,
-      model_context: launch_context,
-      model_output: launch_output,
-      git_identity: git_identity,
-    },
-  )?
+  let launch = station_drivers::OpenOptions::{
+    ..opts,
+    instructions: instructions,
+    skills: skills,
+    os_name: station_sys::os_name(),
+    assets_dir: assets,
+    data_dir: data,
+    station_env: station_env,
+    agent_env: agent_env,
+    node_exec: node_exec,
+    sdk_dir: sdk_dir,
+    cursor_key: ckey,
+    copilot_token: ctok,
+    model: row_model,
+    effort: optional(text_column(row, "effort")),
+    fast: fast,
+    speed: optional(text_column(row, "speed")),
+    context: context_cap,
+    tui: (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L,
+    resume: resume_opt,
+    hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
+    external_token: external,
+    model_sees_images: launch_sees_images,
+    model_context: launch_context,
+    model_output: launch_output,
+    git_identity: git_identity,
+  }
+  let spec = station_drivers::build_driver_launch(kind, launch)?
+  if kind is Mar {
+    return Ok(station_drivers::DriverLaunchSpec::{ ..spec, setup_json: if profile.access_kind is Subscription && external.is_none() { None } else { Some(mar_setup(launch,isolated=isolated)?) } })
+  }
   // (fx's home absolute, as fx.ts `fxHome` resolves it: fx refuses a relative one)
   Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env) } } else { spec })
 }

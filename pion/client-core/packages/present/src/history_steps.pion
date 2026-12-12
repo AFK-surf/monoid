@@ -443,7 +443,7 @@ let g_hs_loop : regex::Regex = ts_re("(?-u:\\b)(?:for|while)" + TS_S + "*\\(|\\.
 pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[Int]) {
   let steps : Array[HistStep] = []
   let step_at : Array[Int] = []
-  let by_call : Array[(String, Int)] = []
+  let by_call : Map[String, Int] = Map::new()
   for i in 0..<timeline.length() {
     let e = timeline[i]
     if hw_s(e, "kind") != "tool_call" || hw_str(e, "kind").is_none() {
@@ -454,15 +454,7 @@ pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[
     steps.push(HistStep::{ call: i, result: None, unwrapped: false, first_entry: None, script_count: None, script_tools: None })
     step_at.push(step)
     match hw_str(e, "callId") {
-      Some(cid) => {
-        let mut at = -1
-        for j in 0..<by_call.length() {
-          if by_call[j].0 == cid {
-            at = j
-          }
-        }
-        if at >= 0 { by_call[at] = (cid, step) } else { by_call.push((cid, step)) }
-      }
+      Some(cid) => by_call.set(cid, step)
       None => ()
     }
   }
@@ -474,15 +466,7 @@ pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[
       last = Some(step_at[i])
     } else if kind == "tool_result" {
       let step = match hw_str(e, "callId") {
-        Some(cid) => {
-          let mut found : Option[Int] = None
-          for p in by_call {
-            if p.0 == cid {
-              found = Some(p.1)
-            }
-          }
-          found
-        }
+        Some(cid) => by_call.get(cid)
         None =>
         match last {
           Some(l) => if steps[l].result.is_none() { Some(l) } else { None }

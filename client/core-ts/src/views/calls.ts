@@ -299,8 +299,7 @@ export class ViewCalls {
         this.#local.outboxDelivering(station, thread, id);
         return yield* this.#inner.stations.post(station, thread, sentAs(entry), ctx, typeof entry.idem === "string" ? entry.idem : undefined);
       }));
-      // Aimed meanwhile at the chat's copy on the station it went to (views/moved.ts): what came of it said there; one
-      // its station answered so sent there, never shown failed.
+      // If the chat moved while its POST was out, the answer belongs to the copy there (views/moved.ts).
       const now = this.#local.outboxGet(station, thread, id) === undefined ? this.#inner.data.chatNow(station, { thread }) : null;
       const there = now !== null && now.thread !== null && this.#local.outboxGet(now.station, now.thread, id) !== undefined ? now : null;
       if (result._tag === "Success") {
@@ -322,8 +321,19 @@ export class ViewCalls {
       if (there !== null) {
         trace?.bindStation(there.station);
         trace?.bindThread(there.thread!);
-        return yield* this.deliver(there.station, there.thread!, id, ctx, retry, trace);
       }
+      // The source refused this write during the move. Only the person may send it again.
+      if (result.failure.status === 409 && result.failure.coded?.key === "station.refused.chat.moving") {
+        const at = there?.station ?? station;
+        const lane = there?.thread ?? thread;
+        const current = this.#local.outboxGet(at, lane, id);
+        if (current?.state === "sending" && current.seq == null && current.idem === entry.idem) {
+          this.#local.outboxState(at, lane, id, result.failure.message, false, false, keptCode(result.failure));
+        }
+        trace?.failed();
+        return yield* Effect.fail(result.failure);
+      }
+      if (there !== null) return yield* this.deliver(there.station, there.thread!, id, ctx, retry, trace);
       if (result.failure.code === MOVED) {
         const moved = this.#inner.data.chatNow(station, { thread });
         if (moved !== null && moved.thread !== null) {

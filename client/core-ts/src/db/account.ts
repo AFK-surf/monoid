@@ -1,3 +1,4 @@
+import { ENTRY_THING_FILL_KEY, entryThingStep, openEntryThings } from "./entry-things.ts";
 // One signed-in account's database: the tables of db/schema.ts, read by indexed queries, written by
 // one writer. Everything here is synchronous (the host's SQLite is), on the core's one thread.
 //
@@ -174,6 +175,8 @@ export class AccountDb {
   #pendingSlackIdentity = false;
   /// Whether a resumable background `said.fill` backfill is pending (`meta`).
   #pendingSaidFill = false;
+  #pendingEntryThings = false;
+  #legacyEntryThings = false;
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive, now?: () => number) {
     const timed = <T>(step: string, f: () => T): T => {
@@ -243,18 +246,20 @@ export class AccountDb {
     });
 
     const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
+    this.#legacyEntryThings = snapshot.indexes.has("entry_things");
     if (!this.readOnly) {
       try {
         this.sql.exec("PRAGMA journal_size_limit = 8388608");
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
-      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?, ?, ?, ?, ?, ?, ?)", [
+      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
         SLACK_SAID_BOT_BACKFILL_KEY,
         CHAT_REMAKE,
         CHAT_COUNTS_REMAKE,
         CHAT_MADE_KEY,
         SAID_FILL_KEY,
+        ENTRY_THING_FILL_KEY,
         SLACK_FILL_KEY,
         SLACK_WHO_FILL_KEY,
         SLACK_IDENTITY_FILL_KEY,
@@ -292,6 +297,13 @@ export class AccountDb {
           this.#pendingLogNumbers.push(name);
           if (name === "entry_edit") this.#unbuilt.add(name);
         }
+      }
+      try {
+        const ready = openEntryThings(sql, snapshot, false, metaRows.some(r => r[0] === ENTRY_THING_FILL_KEY));
+        if (ready) this.#logs.markEntryThingsReady();
+        this.#pendingEntryThings = !ready || this.#legacyEntryThings;
+      } catch {
+        // The install rolled back or could not begin. Read through entry until the next open.
       }
       this.#pendingSaidFill = saidFillPending;
       timed("openParts", () => this.#docs.openParts(false, snapshot));
@@ -344,10 +356,21 @@ export class AccountDb {
       timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
       timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
     } else {
-      this.#chats.chatCountsReady = chatCountsMatch(snapshot) &&
-        sql.all("SELECT 1 FROM meta WHERE key = ?", [CHAT_COUNTS_REMAKE]).length === 0 &&
-        snapshot.indexes.get("chat_unmade")?.endsWith("WHERE made IS NULL") === true &&
-        sql.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1").length === 0;
+      if (snapshot.tables.has("meta")) {
+        const counts = chatCountsMatch(snapshot) && snapshot.indexes.get("chat_unmade")?.endsWith("WHERE made IS NULL") === true;
+        const things = snapshot.tables.has("entry") && openEntryThings(sql, snapshot, true, false);
+        if (counts || things) {
+          try {
+            const markers = sql.all("SELECT key, value FROM meta WHERE key IN (?, ?)", [CHAT_COUNTS_REMAKE, ENTRY_THING_FILL_KEY]);
+            if (things && !markers.some(([key]) => key === ENTRY_THING_FILL_KEY)) this.#logs.markEntryThingsReady();
+            this.#chats.chatCountsReady = counts && !markers.some(([key]) => key === CHAT_COUNTS_REMAKE) &&
+              sql.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1").length === 0;
+          } catch {
+            // A newer schema may have changed its metadata or chat columns. Read the original rows.
+          }
+        }
+      }
+      if (!snapshot.indexes.has("chat_recent")) this.#unbuilt.add("chat_recent");
       this.#logs.openSaid(true, snapshot);
       this.#docs.openParts(true, snapshot);
       this.#sessions.openDetail(true, snapshot);
@@ -743,6 +766,13 @@ export class AccountDb {
       else out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureChatLater(this.sql, name)) });
     }
     for (const name of this.#pendingLogNumbers) out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureLogNumberIndex(this.sql, name, true)) });
+    if (this.#pendingEntryThings) out.push({ name: "entry.things", step: (ctx) => {
+      const w = ctx.within(() => entryThingStep(this.sql, ctx.n, this.#legacyEntryThings));
+      if (!("done" in w)) return w;
+      if (!w.done) this.#logs.markEntryThingsReady();
+      return { more: w.done };
+    } });
+    this.#pendingEntryThings = false;
     if (this.#pendingSaidFill) out.push({ name: "said.fill", step: (ctx) => this.#saidFillStep(ctx) });
     if (this.#pendingSlackFill) out.push({ name: "slack.fill", step: (ctx) => this.#slackFillStep(ctx) });
     if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
@@ -898,7 +928,6 @@ export class AccountDb {
     if (!("done" in w)) return w;
     this.#unbuilt.delete(name);
     if (name === "entry_person") this.#logs.markEntryPersonReady();
-    if (name === "entry_things") this.#logs.markEntryThingsReady();
     if (name === THREAD_UNREAD_NAME) this.#sessions.firstFound();
     return { more: false };
   }
@@ -1420,6 +1449,7 @@ export class AccountDb {
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] { return this.#sessions.sessionsToRead(station, keys); }
   thread(station: string, id: number): J { return this.#sessions.thread(station, id); }
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
+  listedThreadForSession(station: string, session: string): number | null { return this.#sessions.listedThreadForSession(station, session); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
   entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
@@ -1428,6 +1458,7 @@ export class AccountDb {
   unreadPage(station: string, before: number, most: number): number[] { return this.#sessions.unreadPage(station, before, most); }
   threadPage(station: string, before: number | null, most: number): [number, number][] { return this.#sessions.threadPage(station, before, most); }
   sessionPage(station: string, after: string | null, most: number): [string, number][] { return this.#sessions.sessionPage(station, after, most); }
+  threadsBehindBatch(station: string, ids: readonly number[]): number[] { return this.#sessions.threadsBehindBatch(station, ids); }
   threadsBehind(station: string, first: number): number[] { return this.#sessions.threadsBehind(station, first); }
   threadFirst(station: string, id: number, first: number): boolean { return this.#sessions.threadFirst(station, id, first); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
@@ -1441,6 +1472,7 @@ export class AccountDb {
 
   // ── jobs ──
 
+  jobForMove(station: string, id: string): J { return this.#jobs.jobForMove(station, id); }
   job(station: string, id: string): J { return this.#jobs.job(station, id); }
   setJobs(station: string, list: J[], confirmed: number | null): void { this.#jobs.setJobs(station, list, confirmed); }
   putJob(station: string, job: J, open: boolean, keepClosed = true): boolean { return this.#jobs.putJob(station, job, open, keepClosed); }

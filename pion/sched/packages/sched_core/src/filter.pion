@@ -12,6 +12,7 @@ pub let max_filtered : Int = 200
 pub struct Ctx {
   policy : Policy
   req : Request
+  mut station_ranks : Option[Map[String, Int]]
   now : Double
   seed : String
   targets : Array[Target]

@@ -170,6 +170,13 @@ test "b6e3 move-topic: move.start, move.back, move.stop, 409 refusal, member can
   let v_after = bt_told(core, 1)
   b6e3_am_must(v_after.contains("\"line\":\"聊天 · 草稿\""), "re-read after move.start: " + v_after)
 
+  ch_must(core.any_move_asked(s_addr), "the accepted chat stays read-only before the overview")
+  b6b_event(core, "overview-patch", "{\"set\":{\"running\":1}}")
+  ch_must(core.any_move_asked(s_addr), "an unrelated patch cannot confirm a move")
+  st1.answer("GET", "/overview", 200, "{\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  ch_must(!core.any_move_asked(s_addr), "a station with only offered cannot keep a chat locked")
+
   // move.back -> POST /move/back; move.stop -> POST /move/stop
   let _ = core.handle_wire("{\"id\":11,\"call\":\"move.back\",\"params\":{\"station\":\"" + s_addr + "\",\"from\":\"st2\",\"module\":\"accounts\"}}")
   let _ = rt.run_ready()

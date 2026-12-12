@@ -115,7 +115,7 @@ jobs:
             [ "$GITHUB_EVENT_NAME" = schedule ] && max_attempts=1
             attempt=1
             while [ "$attempt" -le "$max_attempts" ]; do
-              run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
+              run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
                 --jq '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
               read -r run_id run_status run_conclusion <<< "$run_info"
               if [ -n "${run_id:-}" ]; then

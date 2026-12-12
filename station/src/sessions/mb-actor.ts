@@ -1398,6 +1398,9 @@ export class MbActor {
 
   /// actor.ts `pendingAndFormat`, what each message is said to the program as it needs it.
   async #pendingAndFormat(allowEmpty: boolean): Promise<Json> {
+    // A turn can finish or recover (allowEmpty) as its files move. Its next input waits.
+    const defer = () => !allowEmpty && this.#deps.moving?.(this.key);
+    if (defer()) return null;
     const abort = new AbortController();
     this.#formatAbort = abort;
     try {
@@ -1406,6 +1409,7 @@ export class MbActor {
       if (!allowEmpty && pending.length === 0) return null;
       const [text, widgets] = await formatDelivery(this.#deps, this.key, pending, abort.signal);
       if (abort.signal.aborted) throw new Error("delivery cancelled");
+      if (defer()) return null;
       const light = pending.map((m: Json) => ({
         connect: m.connect, channel: m.channel, threadTs: m.threadTs, surface: m.surface,
         ts: m.message.ts, thread: m.message.thread, n: m.message.n, apart: m.message.apart === true,

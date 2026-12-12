@@ -675,30 +675,65 @@ fn ClientCore::bring_stands(self : ClientCore, st : String, epoch : Int64, ws : 
 
 /// One page of `bring` read onto the device, then the next, till none is left or its station is down; then `done` says
 /// what the call answers (`bring`'s `held`, or what `chat.find` finds in what is held then).
-fn ClientCore::bring_step(self : ClientCore, id : Int64, st : String, th : Int, epoch : Int64, ws : String, gen : Int, done : () -> Option[protocol::CoreEvent]) -> Option[protocol::CoreEvent] {
-  self.bring_page(id, st, th, epoch, ws, gen, done, self.entry_walk(st))
+/// `call`: the call held open whose steps these are (`chat.around`'s): each page's read let go of with it, and its answer
+/// said through it.
+fn ClientCore::bring_step(self : ClientCore, id : Int64, st : String, th : Int, epoch : Int64, ws : String, gen : Int, done : () -> Option[protocol::CoreEvent], call : Option[OpenCall] = None) -> Option[protocol::CoreEvent] {
+  self.bring_page(id, st, th, epoch, ws, gen, done, self.entry_walk(st), call=call)
 }
 
-fn ClientCore::bring_page(self : ClientCore, id : Int64, st : String, th : Int, epoch : Int64, ws : String, gen : Int, done : () -> Option[protocol::CoreEvent], walk : EntryWalk) -> Option[protocol::CoreEvent] {
+fn ClientCore::bring_page(
+  self : ClientCore,
+  id : Int64,
+  st : String,
+  th : Int,
+  epoch : Int64,
+  ws : String,
+  gen : Int,
+  done : () -> Option[protocol::CoreEvent],
+  walk : EntryWalk,
+  call : Option[OpenCall] = None,
+) -> Option[protocol::CoreEvent] {
   let valid = fn() -> Bool { self.bring_stands(st, epoch, ws, gen) && self.entry_current(st, walk) }
   let stale = fn() -> protocol::CoreEvent {
     protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
+  }
+  let say = fn(e : protocol::CoreEvent) -> Unit {
+    match call {
+      Some(c) => self.open_call_answer(c, e)
+      None => self.reply_later(e)
+    }
+  }
+  // (its call let go of meanwhile: nothing said, no page further)
+  let over = fn() -> Bool {
+    match call {
+      Some(c) => c.over
+      None => false
+    }
   }
   if !valid() { return Some(stale()) }
   if self.station_down(st) { return done() }
   let last = match self.entry_last(st, th, walk) { Some(n) => n; None => return done() }
   let read = match self.entry_next(st, th, last, SAID_PAGE, walk) {
     EntryGap::Page(r) => r
-    EntryGap::More => return self.entry_resume(fn() -> Option[protocol::CoreEvent] {
-      self.bring_page(id, st, th, epoch, ws, gen, done, walk)
-    })
+    EntryGap::More => {
+      self.entry_later(fn() -> Unit {
+        if over() { return }
+        match self.bring_page(id, st, th, epoch, ws, gen, done, walk, call=call) { Some(e) => say(e); None => () }
+      })
+      return None
+    }
     _ => return done()
   }
-  self.read_entries_page_k(st, th, entries_path(th, read), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+  let handle = self.read_entries_page_k(st, th, entries_path(th, read), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    if over() { return }
     let ev = if !valid() { Some(stale()) } else if r is Ok(_) && self.entry_progress(st, th, read) {
-      self.bring_page(id, st, th, epoch, ws, gen, done, walk)
+      self.bring_page(id, st, th, epoch, ws, gen, done, walk, call=call)
     } else { done() }
-    match ev { Some(e) => self.reply_later(e); None => () }
+    match ev { Some(e) => say(e); None => () }
   })
+  match (call, handle) {
+    (Some(c), Some(h)) if !c.over && !h.is_over() => c.stop = fn() -> Unit { h.cancel() }
+    _ => ()
+  }
   None
 }

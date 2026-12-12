@@ -483,7 +483,7 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
         t = j["timeout"]
         base_limit = PION_LIMIT if wf in PION_WORKFLOWS else LIMIT
         most = LONGER.get((wf, j["name"]), base_limit)
-        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'schedule') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
+        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'(?:schedule|workflow_dispatch)') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
         if t is None:
             bad.append(f"{name}: {j['name']}: no timeout-minutes")
         elif m:

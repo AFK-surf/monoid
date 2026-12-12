@@ -536,7 +536,8 @@ export type Made = { key: string; thread: number };
 
 /// A message to the session: its agent's turn runs `do` (a script of the fake's), and the answers of its
 /// MCP calls are read back once that turn has ended.
-export async function turn(twins: Twins, made: Made[], name: string, calls: [string, string][], ended: (s: Station, m: Made) => boolean | Promise<boolean> = () => true, idempotencyKey?: string) {
+export async function turn(twins: Twins, made: Made[], name: string, calls: [string, string][], ended: (s: Station, m: Made) => boolean | Promise<boolean> = () => true,
+  send?: string | ((s: Station, thread: number) => Promise<Answer>)) {
   writeFileSync(join(twins.scripts, `${name}.sh`), script(calls));
   const answers: Record<string, any>[] = [];
   for (const [i, s] of twins.stations.entries()) {
@@ -551,7 +552,8 @@ export async function turn(twins: Twins, made: Made[], name: string, calls: [str
     };
     const times = () => done().filter((x) => x === name).length;
     const before = times();
-    const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: `do: ${name}` }, idempotencyKey ? { "idempotency-key": idempotencyKey } : {});
+    const sent = typeof send === "function" ? await send(s, m.thread)
+      : await s.ask("POST", `/threads/${m.thread}/messages`, { text: `do: ${name}` }, send ? { "idempotency-key": send } : {});
     assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}; ${s.tail()}`);
     await until(`${s.kind}: the turn of ${name} ran its script`, () => times() > before, s.tail);
     await until(`${s.kind}: the turn of ${name} ended with a state`, () => settled(s, m.key) && ended(s, m), s.tail);

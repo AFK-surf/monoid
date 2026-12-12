@@ -1,5 +1,5 @@
-// Unit tests verifying POST /threads/:id/messages helpers accept <=20 attachments/quotes
-// and explicitly reject >20 with the canonical errorCode (matching hub.ts).
+// Unit tests verifying POST /threads/:id/messages helpers take any number of attachments (only the request body's size
+// bounds them), accept <=20 quotes and explicitly reject >20 quotes with the canonical errorCode (matching hub.ts).
 
 import "base_codec"
 import "js_json"
@@ -9,7 +9,7 @@ import "station_ops"
 import "station_store"
 import "station_sys"
 
-test "message_attachments, quotes_of, and card-prep guard accept 20 and reject >20 with canonical keys" {
+test "message_attachments takes more than 20; quotes_of and card-prep guard accept 20 quotes and reject >20" {
   let dir = rl_temp_dir("route-attachments-quotes-cap")
   let data = dir + "/data"
   let ws = data + "/ws"
@@ -34,31 +34,24 @@ test "message_attachments, quotes_of, and card-prep guard accept 20 and reject >
     "insert thread_session",
   )
 
-  let att20 : Array[base_codec::Json] = []
   let att21 : Array[base_codec::Json] = []
   for i in 0..<21 {
     let name = "f-" + i.to_string() + ".txt"
     let p = ws + "/uploads/" + name
     debug_assert(station_sys::write_file_atomic(p, "hello".to_bytes()), "write attachment")
     let obj = base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(p)), ("size", base_codec::json_int(5))])
-    if i < 20 { att20.push(obj) }
     att21.push(obj)
   }
 
-  // Attachments: 20 passes, 21 fails with station.files.tooManyAttachments.
-  match message_attachments(db, data, tid, base_codec::json_arr(att20)) {
+  // Attachments have no count cap: 21 all pass.
+  match message_attachments(db, data, tid, base_codec::json_arr(att21)) {
     Ok(Some(s)) => match base_codec::json_parse(s) {
-      Ok(Arr(xs)) => debug_assert(xs.length() == 20, "expected 20 attachments")
+      Ok(Arr(xs)) => debug_assert(xs.length() == 21, "expected 21 attachments")
       _ => panic("expected json array")
     }
-    _ => panic("expected 20 attachments to succeed")
+    Ok(None) => panic("expected 21 attachments, got none")
+    Err(e) => panic("expected 21 attachments to succeed: " + e)
   }
-  match message_attachments(db, data, tid, base_codec::json_arr(att21)) {
-    Err(e) => debug_assert(e == "station.files.tooManyAttachments", "expected tooManyAttachments, got: " + e)
-    Ok(_) => panic("expected 21 attachments to fail")
-  }
-  let body21a = base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str("hi")), ("attachments", base_codec::json_arr(att21))]))
-  debug_assert(find_archived_message_attachments(db, data, tid.to_string(), body21a).length() == 0, "oversized attachments skip archive restore")
 
   // Quotes: 20 passes, 21 fails with station.admin.tooManyQuotes.
   let q20 : Array[base_codec::Json] = []
@@ -77,7 +70,7 @@ test "message_attachments, quotes_of, and card-prep guard accept 20 and reject >
     Ok(_) => panic("expected 21 quotes to fail")
   }
 
-  // Unprepared thread with pending card skips async card_posts prep when attachments or quotes > 20.
+  // Unprepared thread with pending card skips async card_posts prep when quotes > 20, never for many attachments.
   let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"no\",\"action\":\"close\"}]}"
   debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(?1,1,'message','1.1','agent','s1','choose',?2,1)", [sql_db::int64_to_json(tid), base_codec::json_str(card_json)]).is_ok(), "insert card")
   debug_assert(db.run("DELETE FROM card_post_scopes WHERE thread=?1", [sql_db::int64_to_json(tid)]).is_ok(), "del scope")
@@ -87,16 +80,12 @@ test "message_attachments, quotes_of, and card-prep guard accept 20 and reject >
   let body21a_q = base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str("no")), ("attachments", base_codec::json_arr(att21)), ("quotes", base_codec::json_arr([q20[0]]))]))
   debug_assert(message_needs_card_posts_prep(db, tid.to_string(), body20q) == Some(tid), "20 quotes still triggers card prep")
   debug_assert(message_needs_card_posts_prep(db, tid.to_string(), body21q).is_none(), "21 quotes skips card prep")
-  debug_assert(message_needs_card_posts_prep(db, tid.to_string(), body21a_q).is_none(), "21 attachments skips card prep")
+  debug_assert(message_needs_card_posts_prep(db, tid.to_string(), body21a_q) == Some(tid), "21 attachments still triggers card prep")
 
-  // Catalog & coded 400 refusal payloads match Node's keys.
-  let att_en = station_ops::tr(station_ops::Lang::En, "station.files.tooManyAttachments", [])
+  // Catalog & coded 400 refusal payload match Node's keys.
   let q_en = station_ops::tr(station_ops::Lang::En, "station.admin.tooManyQuotes", [])
-  debug_assert(att_en == "Too many attachments (at most 20)", "en att word: " + att_en)
   debug_assert(q_en == "Too many quotes (at most 20)", "en quote word: " + q_en)
-  let rep_a = coded(400, att_en, "station.files.tooManyAttachments")
   let rep_q = coded(400, q_en, "station.admin.tooManyQuotes")
-  debug_assert(rep_a.status == 400 && rep_a.body.contains("\"station.files.tooManyAttachments\""), "coded att refusal: " + rep_a.body)
   debug_assert(rep_q.status == 400 && rep_q.body.contains("\"station.admin.tooManyQuotes\""), "coded quote refusal: " + rep_q.body)
 
   st.close()

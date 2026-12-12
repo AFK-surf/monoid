@@ -97,7 +97,10 @@ pub struct PcState {
   /// Last committed `(db_id, overview_slice_sha256, online)` per station address, so overview writes that only touch
   /// unrelated fields short-circuit `pc_materialize` with zero JSON parsing, per-profile hashing, or `pc_*` table reads.
   station_slices : Map[String, (Int, String, Bool)]
-  /// How many dirty stations were short-circuited via `station_slices` in this run.
+  /// Warm station rows and their per-profile digests, published together after commit.
+  station_gens : Map[String, (Int, Int64, Bool)]
+  profile_sums : Map[String, Map[String, (base_codec::Json, String)]]
+  /// How many dirty stations were short-circuited in this run.
   mut slice_skips : Int
 }
 
@@ -126,13 +129,14 @@ pub fn PcState::new() -> PcState {
     parsed: Map::new(),
     parses: 0,
     station_slices: Map::new(),
+    station_gens: Map::new(),
+    profile_sums: Map::new(),
     slice_skips: 0,
   }
 }
 
 fn PcState::clear(self : PcState) -> Unit {
-  self.parsed.clear()
-  self.station_slices.clear()
+  self.forget_parsed_all()
   self.whole.clear()
   self.unkept.clear()
   self.made = self.made + 1L
@@ -151,6 +155,12 @@ fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
 fn PcState::forget_parsed(self : PcState, ws : String) -> Unit {
   self.parsed.remove(ws)
   let prefix = ws + "/"
+  for k in self.station_gens.keys() {
+    if k.starts_with(prefix) { self.station_gens.remove(k) }
+  }
+  for k in self.profile_sums.keys() {
+    if k.starts_with(prefix) { self.profile_sums.remove(k) }
+  }
   for k in self.station_slices.keys() {
     if k.starts_with(prefix) {
       self.station_slices.remove(k)
@@ -162,6 +172,8 @@ fn PcState::forget_parsed(self : PcState, ws : String) -> Unit {
 fn PcState::forget_parsed_all(self : PcState) -> Unit {
   self.parsed.clear()
   self.station_slices.clear()
+  self.station_gens.clear()
+  self.profile_sums.clear()
 }
 
 /// Profile `pid` of station `address` as parsed here, none where it is not.
@@ -389,6 +401,30 @@ fn pc_push_new(xs : Array[String], x : String) -> Unit {
   }
 }
 
+/// One settle uses either the row generation or the cold slice digest. Retire the other
+/// on commit so a later write back to an older value cannot skip a change.
+struct PcSettled {
+  address : String
+  slice : Option[(Int, String, Bool)]
+  generation : Option[(Int, Int64, Bool)]
+  sums : Map[String, (base_codec::Json, String)]
+}
+
+fn pc_overview_slice(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for pair in fields {
+    let key = pair.0
+    if key == "autoChats" || key == "mesh" {
+      let field = if key == "autoChats" { "enabled" } else { "reached" }
+      let kept = match present::cj_get(pair.1, field) { Some(value) => [(field, value)]; None => [] }
+      out.push((key, base_codec::json_obj(kept)))
+    } else if store::PC_OVERVIEW_FIELDS.contains(key) {
+      out.push(pair)
+    }
+  }
+  base_codec::json_obj(out)
+}
+
 /// Station `address` read again into what is kept, in `b`: its profiles, head and connects as its overview has them now
 /// (none where it is not read, or not this device's to read, or not of the roster), what changed alone written, and
 /// what changed alone said touched (`t`): an overview written with its profiles and head as kept (its processes, its
@@ -401,39 +437,50 @@ fn ClientCore::pc_materialize(
   address : String,
   whole_again : Bool,
   t : PcTouched,
-  settled_slices : Array[(String, Option[(Int, String, Bool)])],
+  settled : Array[PcSettled],
 ) -> sql::SqlResult[Unit] {
   let rs = match roster.by_address.get(address) {
     Some(i) => Some(roster.list[i])
     None => None
   }
   let online = self.pc_online(address)
-  let slice_opt : Option[String] = match rs {
-    Some(_) if self.can_read_station_key(address, "chats:" + address) =>
-    match store::pc_station_overview_slice(self.db, address) {
-      sql::SqlResult::Ok(s) => s
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  let readable = rs.is_some() && self.can_read_station_key(address, "chats:" + address)
+  let warm = if readable {
+    match self.station_events(address) {
+      Some(ev) if !ev.rd.pc_reloaded => self.warm_overview_fields(address)
+      _ => None
     }
-    _ => None
-  }
-  match slice_opt {
-    Some(slice_json) => {
-      let slice_sum = crypto::sha256_hex(slice_json.to_bytes())
-      if !whole_again && self.pc.station_slices.get(address) == Some((self.db.id, slice_sum, online)) {
-        self.pc.slice_skips = self.pc.slice_skips + 1
+  } else { None }
+  let mut generation = None
+  let mut slice = None
+  let ov = match warm {
+    Some((at, fs)) => {
+      generation = Some((self.db.id, at, online))
+      if !whole_again && self.pc.station_gens.get(address) == generation {
+        self.pc.slice_skips += 1
         return sql::SqlResult::Ok(())
       }
-      settled_slices.push((address, Some((self.db.id, slice_sum, online))))
+      pc_overview_slice(fs)
     }
-    None => settled_slices.push((address, None))
+    None if readable => match store::pc_station_overview_slice(self.db, address) {
+      sql::SqlResult::Ok(Some(raw)) => {
+        slice = Some((self.db.id, crypto::sha256_hex(raw.to_bytes()), online))
+        if !whole_again && self.pc.station_slices.get(address) == slice {
+          self.pc.slice_skips += 1
+          return sql::SqlResult::Ok(())
+        }
+        pc_parse(raw)
+      }
+      sql::SqlResult::Ok(None) => base_codec::Json::Null
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    None => base_codec::Json::Null
   }
+  let next_sums : Map[String, (base_codec::Json, String)] = Map::new()
+  settled.push(PcSettled::{ address, slice, generation, sums: next_sums })
   let before = match store::pc_profiles_of_station(self.db, address) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
-  let ov = match slice_opt {
-    Some(slice_json) => pc_parse(slice_json)
-    None => base_codec::Json::Null
   }
   if !present::cj_is_obj(ov) {
     // (read no more: all it had is let go of, and all that named it placed again)
@@ -475,6 +522,7 @@ fn ClientCore::pc_materialize(
     was.set(r.pid, r)
   }
   let now : Map[String, Bool] = Map::new()
+  let previous = self.pc.profile_sums.get(address)
   let ps = present::cj_arr(ov, "profiles")
   for i in 0..<ps.length() {
     let p = ps[i]
@@ -484,7 +532,12 @@ fn ClientCore::pc_materialize(
     }
     now.set(pid, true)
     let share = present::cj_at(p, "share")
-    let sum = crypto::sha256_hex(base_codec::json_stringify(p).to_bytes())
+    let prior = match previous { Some(m) => m.get(pid); None => None }
+    let sum = match prior {
+      Some((old, digest)) if physical_equal(old, p) => digest
+      _ => crypto::sha256_hex(base_codec::json_stringify(p).to_bytes())
+    }
+    next_sums.set(pid, (p, sum))
     let same = match was.get(pid) {
       Some(w) => w.sum == sum && w.at == i
       None => false
@@ -1311,6 +1364,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => {
       b.rollback()
+      self.pc.forget_parsed(ws)
       return
     }
   }
@@ -1318,9 +1372,9 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   let t = PcTouched::{ allowed: Map::new(), heads: Map::new(), addresses: [], shares: [], hosts: [], gone: [], rows: [], changed: whole_again }
   // (its view kept whole of this roster already: written again only where a making changed what is kept)
   let view_whole = !whole_again && (match view { Some((_, sig)) => sig == roster.sig; None => false })
-  let settled_slices : Array[(String, Option[(Int, String, Bool)])] = []
+  let settled : Array[PcSettled] = []
   for a in dirty {
-    let done = match self.pc_materialize(b, ws, roster, a, whole_again, t, settled_slices) {
+    let done = match self.pc_materialize(b, ws, roster, a, whole_again, t, settled) {
       sql::SqlResult::Ok(_) => store::pc_clear_dirty(b, a)
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     }
@@ -1374,10 +1428,19 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     }
     _ => ()
   }
-  for item in settled_slices {
-    match item.1 {
-      Some(entry) => self.pc.station_slices.set(item.0, entry)
-      None => self.pc.station_slices.remove(item.0)
+  for item in settled {
+    match item.slice {
+      Some(entry) => self.pc.station_slices.set(item.address, entry)
+      None => self.pc.station_slices.remove(item.address)
+    }
+    match item.generation {
+      Some(entry) => self.pc.station_gens.set(item.address, entry)
+      None => self.pc.station_gens.remove(item.address)
+    }
+    if item.sums.length() > 0 {
+      self.pc.profile_sums.set(item.address, item.sums)
+    } else {
+      self.pc.profile_sums.remove(item.address)
     }
   }
   // (what is being made, and of which roster, said only once committed: a making rolled back leaves it as it stood,

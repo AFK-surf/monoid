@@ -14,6 +14,7 @@ import {
   type RemoteMcpServerConfig,
   type StdioMcpServerConfig,
   isRemoteConfig,
+  normalizeToolSchema,
   truncateContent,
 } from "./managed-mcp-config.ts";
 
@@ -48,14 +49,6 @@ export type McpClient = {
 
 export type FetchLike = typeof profileFetch;
 
-function normalizeSchema(schema: unknown): Record<string, unknown> {
-  if (schema !== null && typeof schema === "object" && !Array.isArray(schema)) {
-    const obj = schema as Record<string, unknown>;
-    return "type" in obj ? obj : { type: "object", ...obj };
-  }
-  return { type: "object", properties: {} };
-}
-
 function parseToolsResult(result: unknown): { tools: UpstreamTool[]; nextCursor?: string } {
   const r = result as { tools?: unknown; nextCursor?: unknown } | null;
   const raw = Array.isArray(r?.tools) ? r!.tools : [];
@@ -67,7 +60,7 @@ function parseToolsResult(result: unknown): { tools: UpstreamTool[]; nextCursor?
     tools.push({
       name: t.name,
       description: typeof t.description === "string" ? t.description : "",
-      inputSchema: normalizeSchema(t.inputSchema),
+      inputSchema: normalizeToolSchema(t.inputSchema),
     });
   }
   const nextCursor = typeof r?.nextCursor === "string" && r.nextCursor !== "" ? r.nextCursor : undefined;

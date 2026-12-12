@@ -21,6 +21,8 @@ import "view"
 /// `offline`), its thread is known and its workspace has another station; else none.
 fn chat_handoff_item(src : sfbase::Source, r : sfbase::ChatRef, from~ : () -> sf::Beside) -> Option[sf::MenuItem] {
   guard sfbase::chat_view_now(src, r) is Some(cv) && cv.offline else { return Option::None }
+  // (not while it goes to another station, or that is asked: the move is what becomes of it, not a copy elsewhere)
+  guard !sfbase::chat_moving(src, r) else { return Option::None }
   guard cv.thread is Some(thread) else { return Option::None }
   let others = handoff_stations(src, r)
   guard !others.is_empty() else { return Option::None }
@@ -39,6 +41,7 @@ fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::
 /// Chat `r`'s (thread `thread`) station to go on with it on picked (`from` where its menu opened): one that answers,
 /// the others faint with why; the one picked asked about in handoff_confirm.
 fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   let others = handoff_stations(src, r)
   let choices = collections::arr_map(others, fn(s) {
     // (one gone for its update is away too, said so: it comes back by itself)
@@ -51,7 +54,7 @@ fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double,
   })
   sf::pick(sf::t("web-pages.chat.handoff.pick"), choices, "", fn(address) {
     match collections::arr_iter(others).find_first(fn(s) { s.address == address }) {
-      Some(to) => handoff_confirm(src, r, thread, to)
+      Some(to) => if !sfbase::chat_moving_refused(src, r) { handoff_confirm(src, r, thread, to) }
       None => ()
     }
   }, from=from, search=false)
@@ -81,6 +84,12 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
   let go = fn() {
     if src.read_only {
       sfbase::toast_later(sfbase::read_only_words)
+      return
+    }
+    // (gone to another station since it opened: shut, nothing asked of `to`)
+    if sfbase::chat_moving_refused(src, r) {
+      shown.v = false
+      (shut_by.v)()
       return
     }
     running.set(true)
@@ -182,7 +191,7 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   // (another station of its workspace to go on with it on: the way on offered here, where the wait is said, not only
   // in its "…")
-  let others = fn() { !src.read_only && (here.view)().thread is Some(_) && !handoff_stations(src, r).is_empty() }
+  let others = fn() { !src.read_only && !here_moving(here) && (here.view)().thread is Some(_) && !handoff_stations(src, r).is_empty() }
   let pressed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }

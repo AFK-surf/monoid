@@ -38,6 +38,16 @@ function asked(res, dir) {
   }
 }
 
+// The host can reuse an idle HTTP connection just as Node closes it. WebSocket upgrades use a separate event.
+function createControlPlane(handle) {
+  return createHttpServer((req, res) => {
+    res.setHeader("connection", "close");
+    if (handle) return handle(req, res);
+    res.statusCode = 404;
+    res.end();
+  });
+}
+
 // How many requests station_use's `done` says it handed back (rigs/module.ts `done`: "Handed back: a (id), b (id).").
 function handedBack(res) {
   const text = res.content?.[0]?.text ?? "";
@@ -430,7 +440,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     const st = makeState();
     return { type: "state", ...st, workspaces: st.joined };
   };
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   let liveWs = null;
   wss.on("connection", (ws) => {
@@ -826,7 +836,7 @@ while True:
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
@@ -1248,7 +1258,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
     joined: [{ workspace: "ws-joined", workspace_name: "Joined", peers: peersList, rig: rigSelf }],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({
@@ -1457,7 +1467,7 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
     grant_keys: null,
     joined: [{ workspace: "ws-rig", workspace_name: "Joined Rig", peers: peersList, rig: rigSelf }],
   };
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({
@@ -1591,7 +1601,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
@@ -1867,7 +1877,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -2165,7 +2175,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
 
   let enrollRequests = [];
   const rigJoinedWorkspaces = [];
-  const httpServer = createHttpServer((req, res) => {
+  const httpServer = createControlPlane((req, res) => {
     if (req.method === "POST" && req.url === "/v1/stations/join") {
       const chunks = [];
       req.on("data", (c) => chunks.push(c));
@@ -2514,7 +2524,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     const wholeState = { workspace: "ws-r12a", workspace_name: "R12A", name: "pion-whole", peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, joined: [] };
     const rigState = { workspace: "ws-r12a", workspace_name: "R12A", name: "pion-rig", peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, rig: rigSelfB, joined: [] };
 
-    const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const httpServer = createControlPlane();
     const wss = new WebSocketServer({ server: httpServer });
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
@@ -2697,7 +2707,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     const wholeState = { workspace: "ws-r12b", workspace_name: "R12B Locked", name: "pion-whole", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, joined: [] };
     const rigState = { workspace: "ws-r12b", workspace_name: "R12B Locked", name: "vouched-rig", locked: true, peers: [{ id: rigId, name: "vouched-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, rig: rigSelfB, joined: [] };
 
-    const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const httpServer = createControlPlane();
     const wss = new WebSocketServer({ server: httpServer });
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
@@ -2864,7 +2874,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   const wholeState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3074,7 +3084,7 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
   const wholeState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3396,7 +3406,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   const wholeState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "pion-whole", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "fresh-rig", locked: true, peers: [{ id: rigId, name: "fresh-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3567,7 +3577,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
   const whole2State = { ...baseWs, name: "whole-2" };
   const rigState = { ...baseWs, name: "rig-1", peers: [{ id: rigId, name: "rig-1", ips: [rigAddr] }, ...peersList], rig: rigSelf };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");

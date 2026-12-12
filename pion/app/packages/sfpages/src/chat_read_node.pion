@@ -306,9 +306,24 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     (rows.rest_unwatched)()
     rest()
   }
+  let park = v.lent(sfbase::covered_park_lent)
+  let covered_at = signals::ref_new(-1)
+  let covered = fn() {
+    let cv = signals::untracked(view)
+    if sfbase::in_front_of(here_wid) {
+      chat_read_focus(src, r, cv, a, false, quiet)
+    }
+    chat_read_place(src, r, cv, a, exact=true)
+  }
   v.on_rest(fn() {
     if collections::ordered_map_get_mapkey(chat_reads, k) is Some(now) && physical_equal(now, a) {
+      // Rest hooks run in reverse order. Read the live position before the body stops a glide.
       (a.refresh)()
+      // The outer each can park the page before the shows reaction runs.
+      if drawn_once.v && v.alive() && park is Some(p) && signals::untracked(p.on_active_stack) {
+        covered_at.v = p.left_gen.v
+        covered()
+      }
     }
     resting.v = true
     // (put by never drawn (an entry over another of its chat, kept left before a frame drew it): nothing told of it
@@ -340,6 +355,11 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         chat_reads.set(k, a)
         a.told_focus = ""
       }
+      // On return from a cover, sight_now still holds the old frame. place.wake forces a fresh sight after layout.
+      if park is Some(p) && p.left_gen.v == covered_at.v {
+        covered_at.v = -1
+        return
+      }
       if place.sight_now() is Some(s) {
         seen(s)
       }
@@ -358,11 +378,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         // (and where it was left as it was covered, to the pixel, a glide still going or not: the page under another
         // may be let go before it is drawn again)
         (a.refresh)()
-        let cv = signals::untracked(view)
-        if sfbase::in_front_of(here_wid) {
-          chat_read_focus(src, r, cv, a, false, quiet)
-        }
-        chat_read_place(src, r, cv, a, exact=true)
+        covered()
       }
       return
     }

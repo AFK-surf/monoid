@@ -1203,15 +1203,19 @@ export class Hub {
     return this.actors.get(key)?.processState() === "running";
   }
 
-  /// Once session `key`'s turn ended, as the store says it (at once where none runs).
-  turnEnded(key: string): Promise<void> {
-    if (!this.busy(key)) return Promise.resolve();
+  /// Wait until the store reports the turn ended, or the caller stops waiting. Never stop the turn itself.
+  turnEnded(key: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || !this.busy(key)) return Promise.resolve();
     return new Promise((resolve) => {
-      const off = this.store.subscribe((change) => {
-        if (change.type !== "session" || change.key !== key || this.busy(key)) return;
+      const done = () => {
         off();
+        signal?.removeEventListener("abort", done);
         resolve();
+      };
+      const off = this.store.subscribe((change) => {
+        if (change.type === "session" && change.key === key && !this.busy(key)) done();
       });
+      signal?.addEventListener("abort", done, { once: true });
     });
   }
 
@@ -1786,7 +1790,7 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const resume = (snap.runtime === "mar" || (snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp"))) && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
         const rawListener = actor.listener(generation);
         const listener = (event: RuntimeEvent) => {
           if (event.type === "turnEnded") queuedTurnEnd = true;
@@ -2438,6 +2442,8 @@ export class Hub {
       this.store.touch(key);
       const row = this.store.getSession(key);
       if (!row) return;
+      // Keep external input in deliveries for the destination (or for wakeChat if it stays).
+      if (this.store.chatWrites.moving(key)) return;
       const actor = this.actor(row);
       if (command === null) {
         void actor.kick();
@@ -2522,6 +2528,11 @@ export class Hub {
     return rows;
   }
 
+  /// Check the whole selection before either batch operation changes its first session.
+  interruptedTargets(viewer: InWorkspace, keys?: string[]): string[] {
+    return (keys ?? [...this.interruptedByRestart]).filter((key) => this.interruptedByRestart.has(key) && sees(viewer, this.store.sessionWs(key) ?? null));
+  }
+
   /// Resumes sessions interrupted by a non-update restart visible to `viewer` (optionally narrowed to `keys`),
   /// gently staggered on the hub clock so a batch click does not spike the machine all at once.
   resumeInterrupted(viewer: InWorkspace, keys?: string[]): number {
@@ -2592,7 +2603,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
+      if (row.runtime === "mar" || (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key)))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;
@@ -3878,6 +3889,7 @@ export class Hub {
         return this.skillsLinker ? this.skillsLinker(row, person) : linkSkills(row, this.deps, person);
       },
       sessionSkills: async (key) => (await skillsForSession(this, key)).resolved,
+      moving: (key) => this.store.chatWrites.moving(key),
       pendingDeliveries: async (key, signal) => this.pendingDeliveries
         ? this.pendingDeliveries(key, signal) : this.store.pendingMessages(key),
       deliveryCardState: async (thread, n, signal) => {

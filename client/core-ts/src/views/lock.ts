@@ -35,6 +35,7 @@ import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
+import { canUpdateStation } from "./station-updates.ts";
 import { codeWords, validCode } from "../notice-code.ts";
 import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, parseLockResetReceipt, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
 import * as brand from "../brand.ts";
@@ -6156,7 +6157,7 @@ function stationLine(inner: Inner, at: StationAddr, text: string): UpgradeLine {
   const v = view(inner, at.workspace);
   const manages = get(v, "role") === "owner" || get(v, "role") === "admin";
   const online = arr(get(v, "stations")).find((s) => s?.id === at.station)?.online !== false;
-  const can = manages && online && get(u, "updatable") === true && (get(u, "newer") === true || get(u, "state") === "failed");
+  const can = manages && online && canUpdateStation(u) && (get(u, "newer") === true || get(u, "state") === "failed");
   return { text, of: "station", station, ...(can ? { canUpdate: true as const } : {}) };
 }
 

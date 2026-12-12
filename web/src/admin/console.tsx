@@ -1,18 +1,22 @@
 // The admin's console, on its own host: every user and workspace in still.fail cloud, the invite codes that let
 // a new person create a workspace, the bug reports people's agents sent about still.fail, the relays and what the
-// operators changed. Only the admin's account reaches it (still.fail cloud answers 404 to everyone else). The core puts
-// each page together (views/admin.ts: found, filtered, sorted, counted); this draws it. Where the page is (a list's
+// operators changed. Only the admin's account reaches it (still.fail cloud answers 404 to everyone else). The core's
+// views put each page together (views/admin.ts: found, filtered, sorted, counted, run here: store.ts); this draws it. Where the page is (a list's
 // words, filter and sort, the item open) is in its URL, so a link shows the same. A page's own parts are beside it:
 // feedback.tsx, workspace.tsx, relays.tsx; what they share, shared.tsx; what the core gives, types.ts.
 import { Boxes, Chart, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monitor, Plus, Said, Server, Signal, Ticket, Users } from "@stillfail/ui/icons.tsx";
-import { useEffect, useState, type ReactNode } from "preact/compat";
-import { Link, Redirect, Route, Switch as Routes, useLocation, useParams, useRoute, useSearchParams } from "wouter-preact";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "preact/compat";
+import { Link, Redirect, Route, Switch as Routes, useLocation, useRoute, useSearchParams } from "wouter-preact";
+import { detailId, useDetailId } from "./route.ts";
+import { ConsoleActive } from "./action-core.ts";
 import { Wordmark } from "../brand.tsx";
-import { stamp } from "../api.ts";
+import { stamp } from "./time.ts";
 import { failure, useToast } from "@stillfail/ui/toast.tsx";
-import { Button, Confirm, CopyCommand, Dialog, Field, FilterPills, IconButton, Menu, MobileBack, ResizeHandle, SearchInput, Select, StatusDot, SwitchRow, Time, ICON, type Presence, Waiting, ErrorLine, TextInput } from "../ui.tsx";
-import { useSignOut, type Account } from "../cloud/accounts.ts";
-import { admin, useAction, type AdminKeyScope } from "../cloud/api.ts";
+import { Button, Confirm, CopyCommand, Dialog, Field, FilterPills, IconButton, Menu, MobileBack, ResizeHandle, SearchInput, Select, StatusDot, SwitchRow, Time, ICON, type Presence, Waiting, WaitLine, ErrorLine, TextInput } from "../ui.tsx";
+import type { Account } from "./auth.ts";
+import { useSignOut } from "./sign-out.ts";
+import { admin, type AdminKeyScope } from "./api.ts";
+import { useAction } from "./action.ts";
 import { Avatar } from "../cloud/gate.tsx";
 import * as nav from "../Sidebar.css.ts";
 import * as shellCss from "../styles/shell.css.ts";
@@ -22,19 +26,61 @@ import { t } from "../i18n.ts";
 import { NAME } from "../channel.ts";
 import { Detail, Failed, Marks, narrow, PATH, PENDING, SAMPLE_OVERVIEW, SAMPLE_USER, sampleRows, useKept } from "./shared.tsx";
 import { FeedbackDetail } from "./feedback.tsx";
-import { HubPage } from "./hub.tsx";
 import { createScopedAdminKey } from "./key-scopes.ts";
-import { MetricsPage } from "./metrics.tsx";
+import { failedAt, type Failed as FailedState } from "./page-failed.ts";
 import { NewWorkspaceDialog, WorkspaceDetail } from "./workspace.tsx";
-import { RelaysPage } from "./relays.tsx";
 import type { List, ListView, Overview, Row, UserPage } from "./types.ts";
 
-export { useAdminAccount } from "./account.ts";
+// (fetched as the console is up, or as one of them is opened first: more-pages.ts)
+let fetched: ReturnType<typeof fetchPages> | null = null;
+const fetchPages = () => import("./more-pages.ts");
+/** (one fetch at a time; one that failed fetched again next time) */
+const morePages = () => (fetched ??= fetchPages().catch((e: unknown) => { fetched = null; throw e; }));
+/** The pages, made anew for each try (a page that failed to come is tried again only as asked: `round`). */
+const pagesOf = (_round: number) => ({
+  RelaysPage: lazy(() => morePages().then((m) => ({ default: m.RelaysPage }))),
+  HubPage: lazy(() => morePages().then((m) => ({ default: m.HubPage }))),
+  MetricsPage: lazy(() => morePages().then((m) => ({ default: m.MetricsPage }))),
+});
+
+/** A page whose file did not come: said, with a way to try again (never tried again by itself). */
+class PageFailed extends Component<{ path: string; retry(): void; children: ReactNode }, { error: Error | null; at: string }> {
+  override state = { error: null as Error | null, at: "" };
+  static getDerivedStateFromError(error: unknown) {
+    return { error: error instanceof Error ? error : new Error(String(error)) };
+  }
+  // (another page opened: it is drawn, whatever failed on the one before)
+  static getDerivedStateFromProps(props: { path: string }, state: FailedState) {
+    return failedAt(props.path, state);
+  }
+  override render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className={shellCss.gate}>
+        <ErrorLine>{t("web-pages.admin.readFailed", { error: this.state.error.message })}</ErrorLine>
+        <Button variant="primary" onClick={() => { this.setState({ error: null }); this.props.retry(); }}>{t("web-pages.admin.retry")}</Button>
+        {/* (a build since replaced, whose files are gone: the page as it is now) */}
+        <Button variant="ghost" onClick={() => location.reload()}>{t("web-login.reload")}</Button>
+      </div>
+    );
+  }
+}
 
 export function Console({ account }: { account: Account }) {
-  const atIndex = useLocation()[0] === "/";
+  const [location] = useLocation();
+  const atIndex = location === "/";
+  useEffect(() => { void morePages().catch(() => undefined); }, []);
+  const [round, setRound] = useState(0);
+  const { RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round), [round]);
   const signOut = useSignOut();
+  // (this console, one sign-in's: what was asked of it and outlives its page is done only while it is the one shown)
+  const active = useMemo(() => ({ current: true }), []);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   return (
+    <ConsoleActive.Provider value={active}>
     <div className={shellCss.shell} data-detail={!atIndex}>
       <nav className={nav.sidebar} aria-label={t("web-pages.admin.title")}>
         <ResizeHandle variable="--sidebar-w" edge="right" min={180} max={480} label={t("web-pages.workspace.resizeSidebar")} />
@@ -58,7 +104,7 @@ export function Console({ account }: { account: Account }) {
         </div>
       </nav>
       <main className={shellCss.main}>
-        <Routes>
+        <PageFailed path={location} retry={() => setRound((n) => n + 1)}><Suspense fallback={<div className={shellCss.gate}><WaitLine /></div>}><Routes>
           <Route path="/">{narrow() ? null : <Redirect to="/overview" replace />}</Route>
           <Route path="/overview"><OverviewPage account={account} /></Route>
           <Route path="/users/:id?"><ListPage account={account} list="users" /></Route>
@@ -71,9 +117,10 @@ export function Console({ account }: { account: Account }) {
           <Route path="/keys"><ListPage account={account} list="keys" /></Route>
           <Route path="/audit"><ListPage account={account} list="audit" /></Route>
           <Route><Redirect to="/" replace /></Route>
-        </Routes>
+        </Routes></Suspense></PageFailed>
       </main>
     </div>
+    </ConsoleActive.Provider>
   );
 }
 
@@ -156,7 +203,7 @@ const PLACEHOLDER: Record<List, string> = {
 const STEP = 50;
 
 function ListPage({ account, list }: { account: Account; list: List }) {
-  const { id } = useParams<{ id?: string }>();
+  const id = useDetailId(PATH[list]);
   const [params, setParams] = useSearchParams();
   const query = params.get("q") ?? "";
   const filter = params.get("filter") ?? undefined;
@@ -378,7 +425,11 @@ function UserShown({ account, id, close, search, u, bones = false }: { account: 
     (_, on) => toast(on ? t("web-pages.admin.user.mayCreateOn") : t("web-pages.admin.user.mayCreateOff")));
   const beta = useAction<boolean, unknown>((on) => email !== null ? admin.setPending(account.sub, email, { beta: on }) : admin.setBeta(account.sub, id, on),
     (_, on) => toast(on ? t("web-pages.admin.user.betaOn") : t("web-pages.admin.user.betaOff")));
-  const remove = useAction(() => admin.removePending(account.sub, email ?? ""), () => { toast(t("web-pages.admin.pending.removed")); navigate(close); });
+  // (its page gone with it as its list is read again: back to the list, unless another page was opened meanwhile)
+  const remove = useAction(() => admin.removePending(account.sub, email ?? ""), () => {
+    toast(t("web-pages.admin.pending.removed"));
+    if (detailId(window.location.pathname, PATH.users) === id) navigate(close);
+  }, { outlive: true });
   const [blocking, setBlocking] = useState(false);
   const block = useAction((on: boolean) => admin.block(account.sub, id, on), (_, on) => toast(on ? t("web-pages.admin.user.blocked") : t("web-pages.admin.user.unblocked")));
   return (
@@ -540,11 +591,11 @@ function NewKeyDialog({ account, onClose }: { account: Account; onClose(): void 
             <span>{t("web-pages.admin.key.vaultHint")}</span>
             <ul>
               <li>{t("web-pages.admin.key.vaultKind")}</li>
-              <li>{t("web-pages.admin.key.vaultHost", { host: made.host })}</li>
+              {made.host && <li>{t("web-pages.admin.key.vaultHost", { host: made.host })}</li>}
               <li>{t("web-pages.admin.key.vaultEnv")}</li>
             </ul>
           </div>
-          <Field label={t("web-pages.admin.key.cliExample")}><div className={css.command}><CopyCommand text={`STILLFAIL_ADMIN_ORIGIN=${made.origin} stillfail admin whoami`} /></div></Field>
+          {made.origin && <Field label={t("web-pages.admin.key.cliExample")}><div className={css.command}><CopyCommand text={`STILLFAIL_ADMIN_ORIGIN=${made.origin} stillfail admin whoami`} /></div></Field>}
         </>
       ) : (
         <>

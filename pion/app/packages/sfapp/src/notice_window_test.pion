@@ -1,0 +1,775 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+
+fn tap_chat_notice(t : ui::Tester, opens : String) -> Unit {
+  ui::notice_show(channel="消息", tag="reply", title="通知", body="有新回复", opens=opens)
+  if !t.tap_notice("有新回复") { panic("the system did not deliver the notification") }
+}
+
+fn check_chat_spec(t : ui::Tester, role : String, w : Double, h : Double) -> Int {
+  guard t.windows_beside().length() == 1 else { panic("expected one chat window") }
+  let (wid, what) = t.windows_beside()[0]
+  guard codec::parse_json(what) is Ok(spec) else { panic(what) }
+  if t.window_role(wid) != role || settings::number(Some(spec), "w") != w || settings::number(Some(spec), "h") != h ||
+  settings::number(Some(spec), "minW") != 420.0 || settings::number(Some(spec), "minH") != 360.0 {
+    panic("unexpected window spec: " + what)
+  }
+  wid
+}
+
+test "desktop notice window leaves the current stack, panel, scroll position and draft intact" {
+  let calls : Array[Made] = []
+  let (t, src) = cw_desk(calls, 60.0)
+  sfdesk::side_change(src, cw_chat, "open", Some("files"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  t.type_text("草稿保留在主窗口")
+  t.wheel(550.0, 400.0, -320.0)
+  t.run_for(ui::move_most_ms)
+  let pages = sfbase::app.nav.pages().copy()
+  let side = sfdesk::side_now(src, cw_chat)
+  let draft = fn() { sfbase::writing(src, "ws1/st1:s-c1").field.text() }
+  let reading = fn() { collections::opt_unwrap(sfbase::readings.get("ws1/st1\u{1}s-c1")) }
+  let before = (reading().top_seq, reading().top_off)
+  if side.1 != "files" || reading().at_end || draft() != "草稿保留在主窗口" { panic("setup: panel, scroll or draft missing") }
+  let unchanged = fn() {
+    if sfbase::app.nav.pages() != pages || sfdesk::side_now(src, cw_chat) != side { panic("stack or side panel changed") }
+    if draft() != "草稿保留在主窗口" { panic("main draft changed") }
+    if (reading().top_seq, reading().top_off) != before { panic("main list moved") }
+  }
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  if t.window_ids_fronted() != [wid] || !cw_finds(t, wid, "好的，我来处理。") { panic("wrong window or chat") }
+  unchanged()
+  t.in_window(wid, fn() {
+    t.tap_text("发消息")
+    t.type_text("独立窗口里的回复")
+  })
+  t.run_for(ui::move_most_ms)
+  if sfbase::writing(src, "ws1/st1:s-c2").field.text() != "独立窗口里的回复" { panic("could not reply") }
+  t.in_window(wid, fn() { tap_send(t) })
+  t.run_for(ui::move_most_ms)
+  let sent = named(calls, "chat.send")
+  if sent.length() != 1 { panic("expected one reply") }
+  let params = Some(sent[0].params)
+  if settings::text(params, "text") != "独立窗口里的回复" || settings::text(params, "station") != "ws1/st1" ||
+  settings::number(params, "thread") != 8.0 { panic("reply went to the wrong chat: " + sent[0].params.stringify()) }
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  unchanged()
+  if t.windows_beside() != [] || cw_composers(t, 0) != 1 { panic("main composer lost on close") }
+}
+
+test "desktop notice window opens at the explicit sequence on cold start and reuses the window from the background" {
+  let src = sffixture::fixture("home")
+  // The fixture seeds the owner cache. Clear it to exercise the first workspaces snapshot.
+  new_run()
+  let sys = fake_system()
+  use_system(sys)
+  sys.opened.set("/o/ws1/st1/s-c1?message=8\n3")
+  let t = wsw_tester(src, 60.0)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  if !cw_finds(t, wid, "帮我把聊天页的列表做成虚拟列表") { panic("wrong message after cold start: " + cw_listed(cw_words(t, wid))) }
+  t.set_window_state(0, false, false)
+  t.set_window_state(wid, false, false)
+  t.run_for(ui::move_most_ms)
+  sys.opened.set("/w/ws1/s/st1/chats/s-c1?message=8")
+  if t.window_ids_fronted() != [wid, wid] || t.windows_beside().length() != 1 { panic("did not reuse the hidden window") }
+  if ui::window_visible_of(0) { panic("the hidden main window came back") }
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, "要不要把旧的截图也一起换掉") { panic("did not follow the second message: " + cw_listed(cw_words(t, wid))) }
+}
+
+test "desktop notice window uses the regular route if the host refuses the window or ownership is unknown" {
+  for known in [true, false] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = wsw_tester(src, 60.0)
+    let host = hostapi::host()
+    let attempts = signals::ref_new(0)
+    hostapi::set_host(hostapi::Host::{ ..host, window_open_id: fn(_) { attempts.v += 1; 0 } })
+    if !known { sfbase::workspace_owner_invalidate("ws1") }
+    tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+    hostapi::set_host(host)
+    if attempts.v != (if known { 1 } else { 0 }) { panic("unexpected attempt to open a window") }
+    if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c2")) { panic("lost the notification") }
+  }
+}
+
+fn web_notice_in_tab(src : sfbase::Source, tap : () -> Unit) -> Unit {
+  let t = wsw_tester(src, 60.0, platform=4)
+  if !ui::windows_here() || !ui::window_opens() { panic("expected a browser that can open windows") }
+  let host = hostapi::host()
+  let claims = signals::ref_new(0)
+  let attempts = signals::ref_new(0)
+  hostapi::set_host(hostapi::Host::{ ..host,
+    nt_state: fn(what) {
+      if what != 5 { return (host.nt_state)(what) }
+      claims.v += 1
+      1
+    },
+    window_open_id: fn(spec) {
+      attempts.v += 1
+      (host.window_open_id)(spec)
+    },
+  })
+  tap()
+  if claims.v != 0 { panic("a browser tab claimed the notification") }
+  if attempts.v != 0 { panic("the notification tried to open a browser window") }
+  if sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic("wrong chat in the tab") }
+  t.run_for(ui::move_most_ms)
+  hostapi::set_host(host)
+  if claims.v != 0 || attempts.v != 0 || t.windows_beside() != [] || t.opened() != [] { panic("the notification left the tab") }
+  if !cw_finds(t, 0, "帮我把聊天页的列表做成虚拟列表") { panic("did not jump to the notified message") }
+}
+
+test "web notice in a tab: a cached tap goes straight to the message" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let shown = nj_notice_json("ws1", "st1", "s-c1", 3.0, "通知", "待处理回复")
+  let src = sfbase::Source::{ ..base,
+    topic_read: fn(name, params) {
+      if name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
+        let value = codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array([shown]))]))
+        return sfbase::Topic::{ value: Some(value), error: None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      if name == "notice.claim" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::True)]))))
+      } else if name == "link.parse" {
+        panic("the browser parsed a cached notice")
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  web_notice_in_tab(src, fn() {
+    if !hostapi::drive(6, "待处理回复") { panic("missing live notification") }
+    ui::view_outside_event(24, 0, 0)
+  })
+}
+
+test "desktop notice window on macOS, Windows and Linux: a second notice keeps the resized window until docked" {
+  for platform in [0, 3, 5] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = wsw_tester(src, 60.0, platform=platform)
+    tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+    let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    t.set_window_inset_of(wid, true)
+    let dock = sf::t("web-pages.window.backToMain")
+    for size in [(560.0, 640.0), (420.0, 640.0), (1040.0, 820.0)] {
+      let (w, h) = size
+      t.set_window_beside_size(wid, w, h)
+      t.run_for(ui::move_most_ms)
+      t.in_window(wid, fn() {
+        for label in [sf::t("android-misc.screen.full"), sf::t("android-misc.screen.unfull")] {
+          if t.query(.Button, label=label) is Some(_) { panic("unexpected full screen button") }
+        }
+        for label in [sf::t("web-pages.chat.info"), sf::t("common.more"), dock] {
+          guard t.query(.Button, label=label) is Some(b) else { panic("\{platform}, \{w}: missing \{label}") }
+          if b.rect.0 < 0.0 || b.rect.0 + b.rect.2 > w { panic("\{platform}, \{w}: clipped \{label}") }
+        }
+        if t.window_keys_faults() != [] { panic(cw_listed(t.window_keys_faults())) }
+      })
+    }
+    tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+    t.run_for(ui::move_most_ms)
+    if t.window_ids_fronted() != [wid, wid] || t.windows_beside().length() != 1 || t.windows_beside()[0].0 != wid {
+      panic("second notice replaced the window")
+    }
+    t.in_window(wid, fn() {
+      if t.size() != (1040.0, 820.0) { panic("second notice reset the window size") }
+    })
+    if !cw_press(t, wid, dock) { panic("missing dock") }
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic("dock did not move the chat") }
+  }
+}
+
+test "desktop notice window: archive the notified chat without opening a neighbor of the main chat" {
+  let calls : Array[Made] = []
+  let first = sfbase::chat_ref("ws1/st1", "s-c2")
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let t = wide_tester(calls, windows_beside=true, before=fn(src) {
+    made.v = Some(src)
+    sfbase::open_chat(first)
+  })
+  t.run_for(ui::move_most_ms)
+  let pages = sfbase::app.nav.pages().copy()
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  if !cw_press(t, wid, sf::t("web-pages.chat.archive")) { panic("missing archive button") }
+  t.run_for(ui::move_most_ms)
+  let archived = named(calls, "chat.archive")
+  if archived.length() != 1 || settings::text(Some(archived[0].params), "session") != "s-c1" { panic("wrong archive target") }
+  if sfbase::app.nav.pages() != pages { panic("archive switched the main chat") }
+  let src = collections::opt_unwrap(made.v)
+  sfdesk::neighbour(src, collections::opt_unwrap(sfbase::workspace_in_view(src).0), 1)
+  if sfbase::app.nav.pages() == pages { panic("setup: no next chat") }
+}
+
+fn notice_archive_without_workspace(shortcut : Bool) -> Unit {
+  new_run()
+  let base = sffixture::fixture("home")
+  let ready = signals::signal(true)
+  let archived : Array[codec::Json] = []
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = (base.topic_read)(name, params)
+      // Keep prefs so the window still has the person's shortcut bindings.
+      if name == "workspaces" && !ready.get() {
+        sfbase::Topic::{ ..got, value: Option::None, error: Option::None }
+      } else {
+        got
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "chat.archive" { archived.push(params) }
+      (base.call)(name, params, done)
+    },
+  }
+  let first = sfbase::chat_ref("ws1/st1", "s-c2")
+  sfbase::open_chat(first)
+  let t = wsw_tester(src, 60.0)
+  let pages = sfbase::app.nav.pages().copy()
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  ready.set(false)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if sfbase::workspace_in_view(src).0 is Some(_) { panic("setup: workspace still in view") }
+    if sfbase::chat_workspace(src, sfbase::chat_ref("st1", "s-c1")).id != "" { panic("used the station name as a workspace") }
+    if sfbase::chat_workspace(src, sfbase::chat_ref("ws1/st1", "s-c1")).id != "ws1" { panic("lost the workspace in the address") }
+    if shortcut { t.key(ui::key_of_char('e'), mods=ui::mod_cmd | ui::mod_shift_key) }
+  })
+  if !shortcut && !cw_press(t, wid, sf::t("web-pages.chat.archive")) { panic("missing archive button") }
+  t.run_for(ui::move_most_ms)
+  if archived.length() != 1 { panic("expected one archive request") }
+  let p = Some(archived[0])
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" ||
+  settings::number(p, "thread") != 7.0 || !settings::flag(p, "archived") { panic("wrong archive target") }
+  if sfbase::app.nav.top() != .Chat(first) || sfbase::app.nav.pages() != pages { panic("archive switched the main chat") }
+}
+
+test "desktop notice window archive button works while the main workspace is unknown" {
+  notice_archive_without_workspace(false)
+}
+
+test "desktop notice window archive shortcut works while the main workspace is unknown" {
+  notice_archive_without_workspace(true)
+}
+
+test "desktop notice window: the selected board card gives its reader to the window and takes it back" {
+  let (t, _, r, wid) = notice_board_window([])
+  if sfbase::board_pick.get() != Some(r) || !cw_held_here(t) || cw_composers(t, 0) != 0 || cw_composers(t, wid) != 1 { panic("board and chat window must share one reader") }
+  if !cw_finds(t, wid, "帮我把聊天页的列表做成虚拟列表") { panic("window lost the requested message") }
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  if sfbase::board_pick.get() != Some(r) || !cw_finds(t, 0, "帮我把聊天页的列表做成虚拟列表") || cw_composers(t, 0) != 1 { panic("board reader did not resume") }
+  t.click(.Button, label=sf::t("web-main.board.close"))
+  if sfbase::board_pick.get() is Some(_) { panic("cannot close the card") }
+}
+
+test "desktop notice window answers the notified card and leaves the first chat open" {
+  let calls : Array[Made] = []
+  let first = sfbase::chat_ref("ws1/st1", "s-c2")
+  let t = wide_tester(calls, windows_beside=true, before=fn(_) { sfbase::open_chat(first) })
+  t.run_for(ui::move_most_ms)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.in_window(wid, fn() { t.tap_text("把首页和聊天页的截图都更新") })
+  let answers = named(calls, "decision.answer")
+  if answers.length() != 1 { panic("expected one answer") }
+  let answer = Some(answers[0].params)
+  if settings::text(answer, "station") != "ws1/st1" || settings::number(answer, "thread") != 7.0 ||
+  settings::number(answer, "seq") != 8.0 || settings::text(answer, "option") != "一起换" { panic("wrong card") }
+  if sfbase::app.nav.top() != .Chat(first) { panic("answer changed the first chat") }
+}
+
+test "desktop notice window reuses a manual window and reopens a stale one before it records the jump" {
+  let calls : Array[Made] = []
+  let (t, src) = cw_desk(calls, 60.0)
+  if !sfbase::chat_window_open(src, cw_chat) { panic("manual open failed") }
+  let wid = check_chat_spec(t, "chat", 960.0, 780.0)
+  t.run_for(ui::move_most_ms)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  if t.window_ids_fronted() != [wid] || t.windows_beside().length() != 1 { panic("duplicate chat") }
+  t.run_for(ui::move_most_ms)
+  let host = hostapi::host()
+  let jumps = sfbase::go_tos_said.untracked()
+  hostapi::set_host(hostapi::Host::{ ..host, window_front_id: fn(id) {
+    if sfbase::go_tos_said.untracked() != jumps { panic("jumped before the window came forward") }
+    id != wid && (host.window_front_id)(id)
+  } })
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+  hostapi::set_host(host)
+  guard sfbase::window_showing(.Chat(cw_chat)) is Some(replacement) && replacement != wid else { panic("stale window swallowed the notice") }
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  if t.window_ids_fronted() != [wid, replacement] || !cw_finds(t, replacement, "要不要把旧的截图也一起换掉") { panic("lost the replacement") }
+}
+
+test "desktop notice window leaves ordinary links, in-app items, services and history in the current window" {
+  let r = sfbase::chat_ref("ws1/st1", "s-c1")
+  let item = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "item", workspace: "ws1", station: "st1", session: r.session }
+  let cases = [
+    (item, true, false, ""),
+    (item, false, true, ""),
+    (sfbase::LinkTarget::{ ..item, service: "preview" }, true, true, "service:preview"),
+    (sfbase::LinkTarget::{ ..item, history: "run" }, true, true, "run"),
+  ]
+  for scenario in cases {
+    let (target, outside, notice, tab) = scenario
+    new_run()
+    let base = sffixture::fixture("home")
+    let opened : Array[String] = []
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "chat.tabs.open" {
+        opened.push(settings::text(Some(params), "tab"))
+        done(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+    let t = wsw_tester(src, 60.0)
+    if !sfbase::open_target(src, target, outside, None, notice=notice) { panic("target declined") }
+    if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(r) { panic("wrong destination for " + tab) }
+    if opened != (if tab == "" { [] } else { [tab] }) { panic("unexpected tabs: " + cw_listed(opened)) }
+  }
+}
+
+fn notice_return_to_workspace(ws : String, here : Bool) -> Unit {
+  new_run()
+  let src = sffixture::fixture("home-workspaces")
+  let t = wsw_tester(src, 60.0)
+  if ws_seen(t, src, 0).0 != "ws1" || sfbase::workspace_explicit_owner_of(ws) is None { panic("setup: missing workspace") }
+  sfbase::open_chat(cw_chat)
+  sfbase::workspace_window_open("ws2") |> ignore
+  t.run_for(ui::move_most_ms)
+  let pinned = collections::opt_unwrap(sfbase::workspace_window_of("ws2"))
+  let r = sfbase::chat_ref(ws + "/st2", "s-w2")
+  t.in_window(pinned, fn() {
+    if here { sfbase::open_chat(r) } else { sfbase::open_setting("about") }
+  })
+  t.run_for(ui::move_most_ms)
+  if !t.close_first_window() { panic("cannot hide first window") }
+  t.run_for(ui::move_most_ms)
+  let main = ws_seen(t, src, 0)
+  let other = ws_seen(t, src, pinned)
+  if !sfbase::process_host_is(pinned) || ui::window_visible_of(0) { panic("expected only the workspace window") }
+  let target = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "item", workspace: ws, station: "st2", session: r.session }
+  t.in_window(pinned, fn() { sfbase::open_target(src, target, true, None, notice=true) |> ignore })
+  t.run_for(ui::move_most_ms)
+  guard sfbase::window_showing(.Chat(r)) is Some(chat) else { panic("missing notice window") }
+  let fronts : Array[Int] = []
+  let host = hostapi::host()
+  hostapi::set_host(hostapi::Host::{ ..host, window_front_id: fn(id) {
+    fronts.push(id)
+    (host.window_front_id)(id)
+  } })
+  let pressed = if here {
+    cw_press(t, pinned, sf::t("web-pages.window.takeBack"))
+  } else {
+    cw_press(t, chat, sf::t("web-pages.window.backToMain"))
+  }
+  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+  hostapi::set_host(host)
+  if !pressed || sfbase::window_shows(.Chat(r)) { panic("could not return the chat") }
+  let to = if ws == "ws2" { pinned } else { 0 }
+  if fronts != [to] { panic("expected \{to} for " + ws + ", got " + collections::arr_map(fronts, fn(id) { id.to_string() }).join(",")) }
+  let after = ws_seen(t, src, to)
+  if after.0 != ws || collections::arr_last(after.1) != Some(.Chat(r)) { panic("wrong destination for " + ws) }
+  if sfbase::workspace_window_of("ws2") != Some(pinned) || sfbase::workspace_windows_now() != ["ws2"] { panic("changed the workspace pin") }
+  if to == pinned {
+    if ui::window_visible_of(0) || !sfbase::process_host_is(pinned) || ws_seen(t, src, 0) != main { panic("disturbed the hidden first window") }
+  } else if !ui::window_visible_of(0) || !sfbase::process_host_is(0) || ws_seen(t, src, pinned) != other {
+    panic("changed the workspace window instead of restoring the first")
+  }
+}
+
+test "desktop notice window return: take back here keeps the first window hidden" {
+  notice_return_to_workspace("ws2", true)
+}
+
+test "desktop notice window return: dock into the chat's existing workspace window" {
+  notice_return_to_workspace("ws2", false)
+}
+
+test "desktop notice window return: dock into the first window for a third workspace" {
+  notice_return_to_workspace("ws3", false)
+}
+
+fn notice_board_window(left : Array[String]) -> (ui::Tester, sfbase::Source, sfbase::ChatRef, Int) {
+  new_run()
+  let base = sffixture::fixture("board")
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "client.focus" && settings::field(Some(params), "left") is Some(chat) {
+      left.push(settings::text(Some(chat), "session"))
+    }
+    (base.call)(name, params, done)
+  } }
+  open_fixture_over("board", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, windows_beside=true, loc="src/sfapp/notice_window_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="整理发布清单")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::board_pick.get() is Some(r) && cw_composers(t, 0) == 1 else { panic("setup: no board chat") }
+  left.clear()
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  if left != [r.session] { panic("board must report leaving the chat once") }
+  (t, src, r, wid)
+}
+
+fn notice_board_close(t : ui::Tester, wid : Int, r : sfbase::ChatRef, mounted : Bool, place? : String) -> Unit {
+  let events : Array[String] = []
+  let release = sfbase::chat_window_closed_left.v
+  let transfer = sfbase::chat_window_moved.v
+  sfbase::chat_window_closed_left.v = fn(chat) { events.push("release " + chat.session); release(chat) }
+  sfbase::chat_window_moved.v = fn(chat) { events.push("transfer " + chat.session); transfer(chat) }
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  sfbase::chat_window_closed_left.v = release
+  sfbase::chat_window_moved.v = transfer
+  if events != [(if mounted { "transfer " } else { "release " }) + r.session] {
+    panic(place.unwrap_or("board") + ": unexpected reader handoff: " + events.join(","))
+  }
+}
+
+test "desktop notice window return: closing after the board narrows releases its reader once" {
+  let (t, _, r, wid) = notice_board_window([])
+  t.resize(1000.0, 900.0)
+  t.run_for(ui::move_most_ms)
+  if sfbase::board_pick.get() != Some(r) || cw_held_here(t) { panic("expected a selected card without a mounted chat") }
+  notice_board_close(t, wid, r, false)
+}
+
+test "desktop notice window return: closing after leaving the board releases its reader once" {
+  let (t, src, r, wid) = notice_board_window([])
+  sfbase::board_set(src, false)
+  t.run_for(ui::move_most_ms)
+  if sfbase::board_pick.get() is Some(_) || cw_held_here(t) { panic("the board did not close") }
+  notice_board_close(t, wid, r, false)
+}
+
+test "desktop notice window return: another workspace's Home cannot claim a chat from a board no longer in view" {
+  for place in ["files", "kept", "settings"] {
+    let (t, src, r, wid) = notice_board_window([])
+    // Keep Home as the root. A list would immediately land on NewChat.
+    sfbase::set_board_on(src, "ws2", true)
+    sfbase::workspace_window_open("ws2") |> ignore
+    let other = collections::opt_unwrap(sfbase::workspace_window_of("ws2"))
+    t.set_window_beside_size(other, 760.0, 800.0)
+    t.run_for(ui::move_most_ms)
+    if place == "settings" {
+      sfbase::open_setting("about")
+    } else {
+      sfbase::go_place("files", kept=place == "kept") |> ignore
+    }
+    t.run_for(ui::move_most_ms)
+    let home = ws_seen(t, src, other)
+    if home.0 != "ws2" || home.1 != [.Home] { panic(place + ": setup: expected Home in ws2") }
+    if sfbase::board_pick.get() != Some(r) { panic(place + ": setup: the board lost its selection") }
+    if place == "settings" {
+      if sfbase::app.nav.depth() < 2 { panic("setup: expected settings over the board") }
+    } else if sfbase::app.nav.top() != .Files { panic(place + ": setup: expected Files") }
+    notice_board_close(t, wid, r, false, place=place)
+  }
+}
+
+test "desktop notice window return: the board remounts a placeholder without leaving the chat twice" {
+  let left : Array[String] = []
+  let (t, _, r, wid) = notice_board_window(left)
+  t.resize(1000.0, 900.0)
+  t.run_for(ui::move_most_ms)
+  t.resize(1440.0, 900.0)
+  t.run_for(ui::move_most_ms)
+  if !cw_held_here(t) || left != [r.session] { panic("the placeholder reported leaving the chat again") }
+  notice_board_close(t, wid, r, true)
+  if cw_composers(t, 0) != 1 || sfbase::board_pick.get() != Some(r) { panic("the mounted board did not take back its reader") }
+}
+
+test "desktop notice window return: docking the selected board card opens it as a page" {
+  let (t, src, r, wid) = notice_board_window([])
+  t.resize(760.0, 900.0)
+  t.run_for(ui::move_most_ms)
+  if sfbase::board_pick.get() != Some(r) || !sfdesk::wide.tape.get() { panic("setup: no card selected after narrowing") }
+  if !cw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("missing dock") }
+  t.run_for(ui::move_most_ms)
+  if sfbase::board_pick.get() is Some(_) || sfbase::board_on_now(src) { panic("the board still holds the docked chat") }
+  if sfbase::app.nav.top() != .Chat(sfbase::chat_ref(r.station, r.session)) || cw_composers(t, 0) != 1 {
+    panic("the docked chat needs one reader")
+  }
+}
+
+test "desktop notice window isolation: a cross-workspace chat holds the rows of its own stations" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let rows : Array[String] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "stations" { rows.push(settings::text(Some(codec::Json::Object(params)), "scope")) }
+    (base.topic_read)(name, params)
+  } }
+  let t = wsw_tester(src, 60.0)
+  rows.clear()
+  tap_chat_notice(t, "/o/ws2/st2/s-w2\n1")
+  t.run_for(ui::move_most_ms)
+  check_chat_spec(t, "chat-notice", 560.0, 640.0) |> ignore
+  if ws_seen(t, src, 0).0 != "ws1" || !rows.contains("ws2") { panic("missing ws2 station rows: " + rows.join(",")) }
+}
+
+test "desktop notice window isolation: chat settings use the station workspace even before its metadata arrives" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = wsw_tester(src, 60.0)
+  if ws_seen(t, src, 0).0 != "ws1" { panic("expected ws1 in view") }
+  let workspace = fn(station : String) { sfbase::chat_workspace(src, sfbase::chat_ref(station, "s-w2")) }
+  if workspace("ws2/st2").id != "ws2" || workspace("ws2/st2").name != "个人" { panic("wrong workspace for chat settings") }
+  if workspace("ws3/st3").id != "ws3" || workspace("ws3/st3").name != "" { panic("borrowed another workspace's metadata") }
+  if workspace("st1").id != "ws1" { panic("legacy station lost the current workspace") }
+}
+
+test "desktop notice window isolation: each window keeps its own find until it switches chats" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let pending : Array[() -> Unit] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.find" && settings::text(Some(params), "query") == "处理" {
+      pending.push(fn() { (base.call)(name, params, done) })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0)
+  find_typed(t, "截图")
+  t.run_for(sfpages::find_typing_ms + ui::move_most_ms)
+  let pos = sfpages::find_position()
+  if pos.1 == 0 { panic("setup: the first window found no matches") }
+  let check_main = fn() {
+    if sfpages::find_chat() != sfpages::chat_key(cw_chat) || sfpages::find_query() != "截图" || sfpages::find_position() != pos {
+      panic("the first window lost its search")
+    }
+  }
+  check_main()
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  check_main()
+  t.in_window(wid, fn() {
+    if sfpages::find_chat() != "" { panic("the new window inherited an open find") }
+    t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.type_text("处理") })
+  t.run_for(ui::move_most_ms)
+  let other = sfbase::chat_ref("ws1/st1", "s-c2")
+  if pending.length() != 1 { panic("expected one search in the second window") }
+  // The result comes back with the first window in place.
+  (pending[0])()
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if sfpages::find_chat() != sfpages::chat_key(other) || sfpages::find_query() != "处理" ||
+    sfpages::find_words_in(sfpages::chat_key(other)) != ["处理"] { panic("the second window lost its search results") }
+  })
+  check_main()
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  check_main()
+  sfbase::open_chat(other)
+  t.run_for(ui::move_most_ms)
+  if sfpages::find_chat() != "" || sfpages::find_query() != "" { panic("changing chats kept the previous search") }
+}
+
+test "desktop notice window cancels only its own notifications on focus and refocus, never from the placeholder" {
+  new_run()
+  let sys = fake_system()
+  use_system(sys)
+  let src = sffixture::fixture("home")
+  let t = wsw_tester(src, 60.0)
+  sfbase::open_chat(cw_chat)
+  t.run_for(ui::move_most_ms)
+  let tag = "ws1/st1/s-c1"
+  if !sys.cancelled.contains(tag) { panic("setup: no notification cancelled by the main chat") }
+  sys.opened.set("/o/ws1/st1/s-c1\n3")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_state(wid, true, false)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if !cw_held_here(t) { panic("setup: expected the placeholder in the first window") }
+  sys.cancelled.clear()
+  t.app_state(false, false)
+  t.app_state(true, true)
+  t.run_for(ui::move_most_ms)
+  if sys.cancelled != [] { panic("the placeholder cleared the chat's notification") }
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  if sys.cancelled != [tag] { panic("the focused chat must cancel just its own notification once") }
+  t.set_window_state(wid, false, false)
+  t.set_window_state(wid, true, false)
+  t.run_for(ui::move_most_ms)
+  if sys.cancelled != [tag] { panic("an unfocused chat cleared a notification") }
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  if sys.cancelled != [tag, tag] { panic("the chat did not clear its next notification on refocus") }
+  sfbase::open_setting("about")
+  t.run_for(ui::move_most_ms)
+  t.close_window_beside(wid)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if sys.cancelled != [tag, tag] { panic("closing the chat cleared a notification") }
+}
+
+fn notice_while_accounts_load(outcome : String) -> Unit {
+  // The stock fixture seeds its owners. Start with just the accounts below.
+  let base = sffixture::fixture("home")
+  new_run()
+  let accounts = fn(second : String, third : Bool) {
+    let first = "{\"account\":{\"sub\":\"account1\"},\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\"}]}"
+    let state = match second {
+      "ready" => "\"loaded\":true,\"workspaces\":[{\"id\":\"ws2\"}]"
+      "absent" => "\"loaded\":true,\"workspaces\":[]"
+      "error" => "\"loaded\":false,\"error\":\"offline\",\"workspaces\":[]"
+      _ => "\"loaded\":false,\"workspaces\":[]"
+    }
+    let last = if third { ",{\"account\":{\"sub\":\"account3\"},\"loaded\":false,\"workspaces\":[]}" } else { "" }
+    let json = "[" + first + ",{\"account\":{\"sub\":\"account2\"}," + state + "}" + last + "]"
+    match codec::parse_json(json) { Ok(v) => v; Err(_) => panic("bad workspaces") }
+  }
+  let early = outcome == "ready"
+  let cached = outcome == "cached" || outcome == "cached-missing" || outcome == "declined"
+  if outcome == "signout" { sfbase::accounts_subs_sync(["account1", "account2"]) }
+  let third = early || outcome == "cached" || outcome == "later"
+  let initial = accounts(if early { "ready" } else { "loading" }, third)
+  let data = signals::signal(sfbase::Topic::{ value: Some(initial), error: None, version: 1 })
+  let parses = signals::ref_new(0)
+  let shown = nj_notice_json("ws2", "st2", "s-w2", 1.0, "通知", "待处理回复")
+  let src = sfbase::shell_answers(sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "workspaces" { return data.get() }
+      if cached && name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
+        let value = codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array([shown]))]))
+        return sfbase::Topic::{ value: Some(value), error: None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      if cached && name == "notice.claim" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::True)]))))
+      } else if name == "link.parse" {
+        parses.v += 1
+        done(Ok(sffixture::fixture_link_parse(settings::text(Some(params), "url"))))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  })
+  sfbase::app.picked.set("ws1")
+  let t = wsw_tester(src, 60.0)
+  sfbase::open_chat(cw_chat)
+  t.run_for(ui::move_most_ms)
+  let main = ws_seen(t, src, 0)
+  if main.0 != "ws1" || sfbase::app.nav.top() != .Chat(cw_chat) || sfbase::workspace_in_view(src).2 ||
+  (sfbase::workspace_explicit_owner_of("ws2") is Some(_)) != early { panic("setup: wrong workspace state") }
+  let fronts : Array[Int] = []
+  let host = hostapi::host()
+  let claims = signals::ref_new(0)
+  hostapi::set_host(hostapi::Host::{ ..host, nt_state: fn(what) {
+    if what != 5 { return (host.nt_state)(what) }
+    claims.v += 1
+    if outcome == "declined" { 0 } else { 1 }
+  }, window_front_id: fn(id) {
+    fronts.push(id)
+    (host.window_front_id)(id)
+  } })
+  if cached {
+    if !hostapi::drive(6, "待处理回复") { panic("missing live notification") }
+    ui::view_outside_event(24, 0, 0)
+  } else {
+    notice_between_frames("/o/ws2/st2/s-w2\n1")
+  }
+  if claims.v != 1 { panic("expected one claim before the host callback returned") }
+  t.run_for(ui::move_most_ms)
+  let expected = if cached { 0 } else { 1 }
+  if parses.v != expected { panic("unexpected parse count") }
+  if !early {
+    if ws_seen(t, src, 0) != main || fronts != [] || t.windows_beside() != [] { panic("disturbed the first window before the owner was known") }
+    if cached {
+      data.set(sfbase::Topic::{ value: Some(accounts("loading", !third)), error: None, version: 2 })
+      t.run_for(ui::move_most_ms)
+      if claims.v != 1 || !fronts.is_empty() || ws_seen(t, src, 0) != main { panic("an unrelated update consumed the tap") }
+    }
+    if outcome == "signout" { sfbase::accounts_subs_sync(["account1"]) }
+    let value = if third { accounts("ready", true) } else { accounts(if cached { "absent" } else { outcome }, false) }
+    let error = if outcome == "topic-error" { Some(codec::Json::String("offline")) } else { None }
+    data.set(sfbase::Topic::{ value: Some(value), error: error, version: 3 })
+    t.run_for(ui::move_most_ms)
+  }
+  let r = sfbase::chat_ref("ws2/st2", "s-w2")
+  if third {
+    guard sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("waited for an unrelated account") }
+    if sfbase::workspace_in_view(src).2 || sfbase::workspace_explicit_owner_of("ws2") != Some("account2") { panic("setup: expected just the third account pending") }
+    data.set(sfbase::Topic::{ value: Some(accounts("ready", false)), error: None, version: 4 })
+    t.run_for(ui::move_most_ms)
+    if ws_seen(t, src, 0) != main || fronts != [wid] || check_chat_spec(t, "chat-notice", 560.0, 640.0) != wid { panic("expected only the chat to come forward once") }
+  } else if outcome == "signout" {
+    sfbase::accounts_subs_sync(["account1", "account2"])
+    data.set(sfbase::Topic::{ value: Some(accounts("ready", false)), error: None, version: 4 })
+    t.run_for(ui::move_most_ms)
+    if ws_seen(t, src, 0) != main || !fronts.is_empty() || !t.windows_beside().is_empty() { panic("replayed a notice across sign-out") }
+  } else {
+    let brought = if outcome == "declined" { [] } else { [0] }
+    if fronts != brought || t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(r) {
+      panic("lost the regular route after " + outcome)
+    }
+  }
+  hostapi::set_host(host)
+  if parses.v != expected || claims.v != 1 { panic("parsed or claimed the same notice twice") }
+}
+
+test "desktop notice window owner: waiting for a cached target claims it without parsing" {
+  notice_while_accounts_load("cached")
+}
+
+test "desktop notice window owner: a cached target that never arrives restores the first window only if claimed" {
+  notice_while_accounts_load("cached-missing")
+  notice_while_accounts_load("declined")
+}
+
+test "desktop notice window owner: a known workspace opens while another account is loading" {
+  notice_while_accounts_load("ready")
+}
+
+test "desktop notice window owner: a parsed notice waits for its own workspace only" {
+  notice_while_accounts_load("later")
+}
+
+test "desktop notice window owner: signing out discards a pending target" {
+  notice_while_accounts_load("signout")
+}
+
+test "desktop notice window owner: a missing workspace or failed read takes the regular route" {
+  for outcome in ["absent", "error", "topic-error"] {
+    notice_while_accounts_load(outcome)
+  }
+}

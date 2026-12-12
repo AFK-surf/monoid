@@ -306,3 +306,14 @@ pub fn compact_chat_json(value : base_codec::Json) -> base_codec::Json {
     _ => value
   }
 }
+
+/// Only the chat page asks, for a name placed beside quotes. Read the merged entry already kept for this
+/// message (including on a memo hit), so no source passes through a shared attachment or a message's JSON.
+pub fn ChatMessages::preview_file(self : ChatMessages, seq : Int, name : String) -> Option[(Int, base_codec::Json)] {
+  let raw = match self.times.get(seq) { Some(m) => m.source; None => return None }
+  let files = j_arr(raw, "attachments")
+  for i in 0..<files.length() {
+    if j_str(files[i], "name") == name { return Some((i, files[i])) }
+  }
+  None
+}

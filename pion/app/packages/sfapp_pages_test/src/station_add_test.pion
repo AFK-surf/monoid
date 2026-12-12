@@ -451,3 +451,36 @@ test "添加 station (FB-143): Windows shows Git reminder on Step 0 (full & rig)
   if !(pick_faults.is_empty()) { panic("assertion failed: macOS Windows-tab Step 1 audit: " + pick_faults.join(" | ")) }
   settings::fixture_motion(0)
 }
+
+///|
+test "添加 station: the phone sheet grows smoothly when it shows the install command" {
+  let calls : Array[sfapptest::Made] = []
+  let t = sa_open(calls, platform=2, wide=false)
+  t.run_for(ui::move_most_ms)
+  // Measure the drawn top edge. The contents already have their new layout during the transition.
+  let height = fn() {
+    let glasses = collections::arr_filter(t.drawn_glass(), fn(g) { g.2 > 200.0 && g.3 > 80.0 })
+    if glasses.is_empty() { panic("no sheet glass at \{t.time()} ms") }
+    844.0 - glasses[glasses.length() - 1].1
+  }
+  let h0 = height()
+  t.tap_text("例如机器名：willow、cedar")
+  t.type_text("box-1")
+  t.frame()
+  let start = height()
+  let began = t.time()
+  t.click(.Button, label="生成命令")
+  let samples : Array[Double] = []
+  while t.time() < began + ui::move_most_ms {
+    t.frame()
+    samples.push(height())
+  }
+  let end = height()
+  if !sa_drawn(t, "在该机器的终端中执行：") { panic("missing command") }
+  if end <= h0 + 80.0 { panic("expected the command to raise the sheet from \{h0}, got \{end}") }
+  if !collections::arr_iter(samples).any(fn(h) { start < h && h < end }) {
+    panic("no intermediate sheet height from \{start} to \{end}")
+  }
+  let faults = t.audit()
+  if !faults.is_empty() { panic("install command: " + faults.join(" | ")) }
+}

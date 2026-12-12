@@ -209,7 +209,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let mut activity = ""
   if preview {
     for key in keys {
-      let live = self.live_value(dest, key)
+      let live = self.live_fields(dest, key, self.live_timeline_of(dest, key))
       activity = present::cj_string(present::cj_at(present::cj_at(live, "activity"), "now"), "text").unwrap_or("").trim()
       if activity.length() > 0 { break }
     }

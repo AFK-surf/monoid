@@ -988,6 +988,7 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.stream_epoch += 1L
   self.woke.reads_confirmed.clear()
   self.woke.reads_asked.clear()
+  self.move_read_after = None
   self.overview_refused = None
   self.clear_overview_baselines(clear_disk=clear_disk)
   self.clear_handover()

@@ -62,6 +62,7 @@ pub enum ClaudeLogin {
 // A local login as the wait pool last read it: what it gave, until when it stands (`HANDED_MARGIN_MS` before its
 // token runs out; a minute for one handed as kept or refused), under which logical login generation.
 struct HandedLogin {
+  expires : Int64
   token : Option[String]
   renews : Bool
   refused : String
@@ -219,9 +220,9 @@ fn Borrowing::claude_read(self : Borrowing, profile : String, generation : Int64
       } else {
         now + HANDED_FALLBACK_MS
       }
-      HandedLogin::{ token: h.token, renews: h.renews, refused: "", until, generation }
+      HandedLogin::{ expires: h.expires_at, token: h.token, renews: h.renews, refused: "", until, generation }
     }
-    Err(e) => HandedLogin::{ token: None, renews: false, refused: e, until: now + HANDED_FALLBACK_MS, generation }
+    Err(e) => HandedLogin::{ expires: 0L, token: None, renews: false, refused: e, until: now + HANDED_FALLBACK_MS, generation }
   }
   self.logins.set(profile, l)
   true

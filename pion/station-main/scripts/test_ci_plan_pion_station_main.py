@@ -474,6 +474,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             )
 
     def test_host_sessions_unit_test_triggers_host_unit_and_pipeline_gate_shard(self) -> None:
+        import os
         import subprocess
 
         # Editing only a host_sessions unit test must enable host_unit (not host_engines).
@@ -495,23 +496,22 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 cwd=REPO_ROOT,
                 input=f"{path}\n",
                 text=True,
+                env={**os.environ, "GITHUB_REF": "refs/pull/1/merge", "GITHUB_EVENT_NAME": "pull_request"},
             )
             self.assertIn("station_host_sessions=true", out.splitlines(), f"plan.sh missed {path}")
 
-        # On push to refs/heads/main, --main enables host_unit=true for any path; plan.sh must match.
-        import os
-
-        main_env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}
+        # The standalone planner enables host_unit on main. Pipeline only repeats the tests on dispatch.
         for path in ("station/native/launcher/src/main.rs", "scripts/check.sh"):
             self.assertTrue(planner.plan_paths([path], main_mode=True)["host_unit"], f"expected main host_unit for {path}")
-            out = subprocess.check_output(
-                ["bash", "scripts/plan.sh"],
-                cwd=REPO_ROOT,
-                input=f"{path}\n",
-                text=True,
-                env=main_env,
-            )
-            self.assertIn("station_host_sessions=true", out.splitlines(), f"main push plan.sh missed {path}")
+            for event, expected in (("push", "false"), ("workflow_dispatch", "true")):
+                out = subprocess.check_output(
+                    ["bash", "scripts/plan.sh"],
+                    cwd=REPO_ROOT,
+                    input=f"{path}\n",
+                    text=True,
+                    env={**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event},
+                )
+                self.assertIn(f"station_host_sessions={expected}", out.splitlines(), f"main {event}: {path}")
 
         # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
         # and pion-station-main.yml's station-host-sessions runs hub_rig and host_mesh/host_connects only: Linux

@@ -51,7 +51,7 @@ pub fn bot_of(connect : base_codec::Json) -> Option[(String, String)] {
 /// `slackPictures`: the pictures of the people a Slack message may be by, by Slack id: each connect's bot, then the
 /// session's participants and its threads' people and creators (the first of each).
 pub fn slack_pictures(session : base_codec::Json, threads : Array[base_codec::Json], connects : Array[base_codec::Json]) -> Array[(String, String)] {
-  let pictures : Array[(String, String)] = []
+  let pictures = HistNames::new()
   for c in connects {
     let conn = hw_at(c, "connection")
     let bot = match hw_str(conn, "botUserId") {
@@ -61,7 +61,7 @@ pub fn slack_pictures(session : base_codec::Json, threads : Array[base_codec::Js
     let own = hw_str(c, "botImage").unwrap_or("")
     let picture = if own != "" { own } else { hw_str(hw_at(conn, "workspace"), "botImage").unwrap_or("") }
     match bot {
-      Some(b) => if picture != "" { hw_map_set(pictures, b, picture) }
+      Some(b) => if picture != "" { pictures.set(b, picture) }
       None => ()
     }
   }
@@ -82,11 +82,11 @@ pub fn slack_pictures(session : base_codec::Json, threads : Array[base_codec::Js
       continue
     }
     let user = id.slice(hw_last_index(id, ":") + 1, id.length())
-    if hw_lookup(pictures, user).is_none() {
-      pictures.push((user, picture))
+    if pictures.get(user).is_none() {
+      pictures.set(user, picture)
     }
   }
-  pictures
+  pictures.rows
 }
 
 /// `u64`: a whole number from 0 to 2^53 - 1.

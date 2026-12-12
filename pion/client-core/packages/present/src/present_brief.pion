@@ -180,6 +180,38 @@ fn br_line(key : String, text : String, now : Bool) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
+fn br_recent_text(e : base_codec::Json, known : ActKnown, lang : String) -> String {
+  match base_codec::json_get(e, "subagent") {
+    Some(base_codec::Json::Bool(true)) => return ""
+    _ => ()
+  }
+  let kind = br_str(e, "kind")
+  let text = match br_str(e, "text") { Some(t) => t; None => "" }
+  let mut line = ""
+  if kind == Some("tool_call") {
+    let tool = match br_str(e, "tool") { Some(t) => t; None => "" }
+    let (name, a) = call_args(tool, text)
+    if name == "chat_state" {
+      return ""
+    }
+    let posted : Option[String] = if name == "chat_post" {
+      match a {
+        Some(x) => br_str(x, "text")
+        None => None
+      }
+    } else {
+      None
+    }
+    line = match posted {
+      Some(p) => js_first_line(p)
+      None => doing(tool, text, known, lang)
+    }
+  } else if kind == Some("assistant") || kind == Some("thinking") {
+    line = js_first_line(text)
+  }
+  line
+}
+
 /// `recentOf`: the latest things it did (its own, not its subagents'), oldest first, three at most, each in a line as
 /// its execution history would name it, keyed by its entry's place in the transcript. `stations`: the workspace's
 /// stations' names by id.
@@ -187,40 +219,13 @@ pub fn recent_of(live : base_codec::Json, stations : Array[(String, String)], la
   // (newest first as they are found, then turned)
   let found : Array[base_codec::Json] = []
   let timeline = br_arr(br_get(live, "timeline"))
-  let known = act_known(stations, tasks_of(timeline))
+  let known = brief_known(stations, task_names(timeline))
   let base = match br_num(live, "first") { Some(f) => f; None => 0.0 }
   let mut i = timeline.length() - 1
   while i >= 0 && found.length() < BR_RECENT {
     let e = timeline[i]
     i -= 1
-    match base_codec::json_get(e, "subagent") {
-      Some(base_codec::Json::Bool(true)) => continue
-      _ => ()
-    }
-    let kind = br_str(e, "kind")
-    let text = match br_str(e, "text") { Some(t) => t; None => "" }
-    let mut line = ""
-    if kind == Some("tool_call") {
-      let tool = match br_str(e, "tool") { Some(t) => t; None => "" }
-      let (name, a) = call_args(tool, text)
-      if name == "chat_state" {
-        continue
-      }
-      let posted : Option[String] = if name == "chat_post" {
-        match a {
-          Some(x) => br_str(x, "text")
-          None => None
-        }
-      } else {
-        None
-      }
-      line = match posted {
-        Some(p) => js_first_line(p)
-        None => doing(tool, text, known, lang)
-      }
-    } else if kind == Some("assistant") || kind == Some("thinking") {
-      line = js_first_line(text)
-    }
+    let line = br_recent_text(e, known, lang)
     if line.length() > 0 {
       found.push(br_line(ch_num_text(base + (i + 1).to_double()), line, false))
     }
@@ -237,7 +242,10 @@ pub fn recent_of(live : base_codec::Json, stations : Array[(String, String)], la
 /// `latestOf`: its latest lines, three at most, oldest first: what it did, then while its turn runs what it does now
 /// (unless that is the last of them already), marked `now`.
 pub fn latest_of(agent : base_codec::Json, live : base_codec::Json, stations : Array[(String, String)], lang : String) -> Array[base_codec::Json] {
-  let recent = recent_of(live, stations, lang)
+  br_latest(agent, live, recent_of(live, stations, lang))
+}
+
+fn br_latest(agent : base_codec::Json, live : base_codec::Json, recent : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let status = br_str(agent, "status")
   let now = br_str(br_get(br_get(live, "activity"), "now"), "text")
   match now {
@@ -606,11 +614,15 @@ fn br_meter(percent : Double, text : String, level : String) -> Array[(String, b
 /// `card`: the card of `agent` (a chat's agent as the core holds it), with its live view (null before it is read):
 /// each part only where it has one.
 pub fn agent_card(agent : base_codec::Json, live : base_codec::Json, stations : Array[(String, String)], lang : String) -> base_codec::Json {
+  br_card(agent, live, latest_of(agent, live, stations, lang), lang)
+}
+
+fn br_card(agent : base_codec::Json, live : base_codec::Json, latest : Array[base_codec::Json], lang : String) -> base_codec::Json {
   let session = br_get(agent, "session")
   let out : Array[(String, base_codec::Json)] = [
     ("work", work_text(br_get(agent, "turns"), session, lang)),
     ("jobs", jobs_text(br_get(agent, "jobs"), lang)),
-    ("latest", base_codec::json_arr(latest_of(agent, live, stations, lang))),
+    ("latest", base_codec::json_arr(latest)),
     ("attention", base_codec::json_arr([])),
   ]
   let work = work_of(live, lang)

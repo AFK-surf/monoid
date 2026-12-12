@@ -108,7 +108,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const base = job("check-base");
   assert.match(base, /STILLFAIL_CHECK_PART: station core/);
   assert.match(base, /uses: \.\/\.github\/actions\/natives\n/);
-  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) \}\}/);
+  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) && \(github\.ref != 'refs\/heads\/main' \|\| github\.event_name == 'workflow_dispatch'\) \}\}/);
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
@@ -494,7 +494,7 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
       cwd: root,
       encoding: "utf8",
       input: `${path}\n`,
-      env: { ...process.env, ...extraEnv },
+      env: { ...process.env, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "workflow_dispatch", ...extraEnv },
     });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
@@ -509,12 +509,12 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
   ]) {
     assert.match(runPlan(p), /^station_host_sessions=true$/m, `${p} must enable station_host_sessions`);
   }
-  // Push to refs/heads/main must always enable station_host_sessions (matching pion-station-main.yml --main host_unit=true).
+  // The PR already tested Linux host sessions before the beta push.
   for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh"]) {
     assert.match(
       runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }),
-      /^station_host_sessions=true$/m,
-      `main push touching ${p} must enable station_host_sessions`,
+      /^station_host_sessions=false$/m,
+      `main push touching ${p} must skip station_host_sessions`,
     );
   }
   assert.match(

@@ -9,6 +9,7 @@ import type { Data } from "./data.ts";
 import { CoreError } from "./error.ts";
 import * as format from "./format.ts";
 import { t } from "./i18n.ts";
+import { canUpdateStation } from "./views/station-updates.ts";
 import * as ops from "./ops.ts";
 import * as present from "./present.ts";
 import type { Owner } from "./core/routing.ts";
@@ -1352,7 +1353,7 @@ export class Choose implements Owner {
         isTooOld &&
         this.#env.store.select({ topic: "link", station: stationAddr }, linkUp) &&
         arr(get(this.#modelOverview(stationAddr), "updates")).some(
-          (u) => get(u, "id") === "station" && get(u, "updatable") === true,
+          (u) => get(u, "id") === "station" && canUpdateStation(u),
         );
       return safeModeBlockFor(guard, id, version, linkOld, canUpdate);
     }

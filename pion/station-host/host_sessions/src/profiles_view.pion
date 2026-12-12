@@ -38,8 +38,8 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
-fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None) -> Array[base_codec::Json] {
-  let key = profile_projection_key(viewer)
+fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
+  let key = profile_projection_key(viewer) + if mar_available { "/mar" } else { "" }
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()
@@ -60,6 +60,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   let exists = fn(path : String) -> Bool { fs_exists(w, path) }
   // (runtimes turned off on this station run on no profile: sessions/config.ts keeps them out of its `runtimes`)
   let off = string_items(prop(cfg,"disabledRuntimes"))
+  if !mar_available { off.push("mar") }
   // (the station's workspaces, its home one first, and whether the viewer may see each one withheld: a manager, or the
   // station's own door, every one; a member their own alone)
   let all_ws = station_workspaces_of(data)

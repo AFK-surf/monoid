@@ -95,7 +95,7 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         let cv = fn() { settings::field(item(), "connect") }
         if station == "hub" {
           sf::page_node(p, back, fn() { ["hub"] }, fn(b, _) {
-            hub_connect_node(b, core, here, item, on_back)
+            hub_connect_node(b, src, core, here, item, on_back)
           }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) {
             hub_connect_head(h, core, cv, stint)
           })

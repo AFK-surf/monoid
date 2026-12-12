@@ -235,7 +235,10 @@ fn ClientCore::silent_older_step(self : ClientCore, st : String, th : Int, slot 
     }
   }
   let release = fn() -> Unit {
-    if slot.backfill_req == req { slot.backfill_req = 0L }
+    if slot.backfill_req == req {
+      slot.backfill_req = 0L
+      slot.backfill_cancel = None
+    }
   }
   if !current() || self.station_down(st) { release(); return }
   let last = match self.entry_last(st, th, walk) {
@@ -257,7 +260,11 @@ fn ClientCore::silent_older_step(self : ClientCore, st : String, th : Int, slot 
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
         Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
           sql::SqlResult::Ok(n) if current() => {
-            if n > 0 { self.page_thread_changed(st, th) }
+            if n > 0 {
+              self.page_thread_changed(st, th)
+              // (what it wrote at or past the window's first: read on from what it shows, `cc_chat_gap.pion`)
+              self.backfill_reached_window(st, th, body)
+            }
             more = self.entry_progress(st, th, read)
           }
           _ => ()
@@ -269,6 +276,9 @@ fn ClientCore::silent_older_step(self : ClientCore, st : String, th : Int, slot 
     let again = more && current()
     release()
     if again { self.start_silent_older_backfill(st, th) }
-  }, on_drop=release, may=current)
+  }, on_drop=release, may=current, bounded=true, on_request=Some(fn(h : RequestHandle) -> Unit {
+    // (held by its slot: let go of with its chat's last subscription, `backfill_cancel`)
+    if current() && !h.is_over() { slot.backfill_cancel = Some(fn() -> Unit { h.cancel() }) } else { h.cancel() }
+  }))
   if !sent { release() }
 }

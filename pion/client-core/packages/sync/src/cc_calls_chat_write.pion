@@ -260,7 +260,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
           self.start_send_trace(station, idem, None, Some(session))
           let failed = match self.local_outbox.pending_of(session) { Some(op) => op.failed.is_some(); None => false }
           if failed || !self.local_outbox.online || self.station_down(station) || self.local_outbox.transport_for(station).is_none() {
-            self.local_outbox.send_failed(station, idem)
+            self.local_outbox.send_failed(station, None, Some(session), idem)
           }
           return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
         }

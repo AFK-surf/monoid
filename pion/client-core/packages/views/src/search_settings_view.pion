@@ -1212,6 +1212,11 @@ fn round_percent_ssv(sw : base_codec::Json) -> Option[Int] {
   }
 }
 
+/// Shortcuts can install a release. Only Settings can confirm replacing a local build.
+pub fn can_update_station(sw : base_codec::Json) -> Bool {
+  j_bool(sw, "updatable") && !j_bool(sw, "overridden")
+}
+
 /// Earliest future `builtAt + STALE_BUILD_MS` (`> now_ms`) among `updatable` stations in `ws_scope`.
 pub fn next_station_updates_stale_at(
   db : sql::Sql,
@@ -1234,7 +1239,7 @@ pub fn next_station_updates_stale_at(
     }
     let doc = parse_json_or_null(r.json)
     let sw = extract_station_software_ssv(doc)
-    if !j_bool(sw, "updatable") {
+    if !can_update_station(sw) {
       continue
     }
     match j_opt_int64(sw, "builtAt") {
@@ -1258,6 +1263,7 @@ pub fn next_station_updates_stale_at(
 /// lists stations waiting for a person to update them (omitting auto-updated unless stale >7d,
 /// omitting offline unless currently updating, omitting dismissed non-stale releases), each saying whether its
 /// auto-update can be turned on from here (`canAuto`: up, `auto` false, not overridden).
+/// For a local build, show only restore progress here. Retry a failed restore in Settings.
 pub fn project_station_updates(
   db : sql::Sql,
   ws_scope : String,
@@ -1304,14 +1310,18 @@ pub fn project_station_updates(
     if !j_bool(sw, "updatable") {
       continue
     }
-    let stale = match j_opt_int64(sw, "builtAt") {
-      Some(bt) => is_build_stale(bt, now_ms)
-      None => false
-    }
-    if j_bool(sw, "auto") && !stale {
+    let overridden = j_bool(sw, "overridden")
+    let raw_state = j_str(sw, "state")
+    if overridden && raw_state != "updating" {
       continue
     }
-    let raw_state = j_str(sw, "state")
+    let stale = match j_opt_int64(sw, "builtAt") {
+      Some(bt) => !overridden && is_build_stale(bt, now_ms)
+      None => false
+    }
+    if !overridden && j_bool(sw, "auto") && !stale {
+      continue
+    }
     let state = if raw_state == "updating" {
       "updating"
     } else if raw_state == "failed" {
@@ -1389,13 +1399,13 @@ pub fn project_station_updates(
       Some(base_codec::Json::Bool(false)) => true
       _ => false
     }
-    let can_auto = online && auto_off && !j_bool(sw, "overridden")
+    let can_auto = online && !overridden && auto_off
     let row : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(r.address)),
       ("name", base_codec::json_str(sname)),
       ("state", base_codec::json_str(state)),
       ("versionText", base_codec::json_str(version_text)),
-      ("canUpdate", base_codec::json_bool(online && state != "updating")),
+      ("canUpdate", base_codec::json_bool(online && !overridden && state != "updating")),
       ("canAuto", base_codec::json_bool(can_auto)),
     ]
     push_opt_str(row, "detail", detail)

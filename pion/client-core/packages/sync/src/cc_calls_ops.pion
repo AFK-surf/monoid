@@ -392,7 +392,12 @@ fn ClientCore::call_station_read(
   let fence_err = fn() -> protocol::CoreError { self.station_op_fence_err(st, ws, is_write) }
   // (waited on until it is answered: what is brought after everything else yields to it)
   let waiting = self.status_begin(st, req.method, req.path)
-  let on_wire_bytes = fn(n : Int) -> Unit { self.status_receive(waiting, n.to_int64()) }
+  // (what the read on its way may hold on the wire: `ReadCap`, one a request, its fallback's its own)
+  let caps : Array[ReadCap] = [ReadCap::json()]
+  let on_wire_bytes = fn(n : Int) -> Unit {
+    caps[0].wire(n)
+    self.status_receive(waiting, n.to_int64())
+  }
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.status_end(waiting, 0L)
     if !still_readable() {
@@ -490,12 +495,14 @@ fn ClientCore::call_station_read(
     let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
     read_json_reply_k(streams, req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
-        (effect::Exit::Succeeded(reply), Some(fb)) if reply.status == 404 && still_readable() =>
-        read_json_reply_k(streams, fb.method, fb.path, headers, if fb.method == "GET" { Bytes::new(0) } else { body },
-          fn(ex2 : effect::Exit[HttpReply]) -> Unit { finish(ex2, fk) }, still_readable)
+        (effect::Exit::Succeeded(reply), Some(fb)) if reply.status == 404 && still_readable() => {
+          caps[0] = ReadCap::json()
+          read_json_reply_k(streams, fb.method, fb.path, headers, if fb.method == "GET" { Bytes::new(0) } else { body },
+            fn(ex2 : effect::Exit[HttpReply]) -> Unit { finish(ex2, fk) }, still_readable, cap=caps[0])
+        }
         _ => finish(ex, fk)
       }
-    }, still_readable)
+    }, still_readable, cap=caps[0])
   })
   None
 }

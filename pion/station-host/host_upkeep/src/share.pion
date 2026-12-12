@@ -21,6 +21,7 @@ pub enum ShareMsg {
   // A profile shared or not (`POST /profiles/:id/share`): its id, the request's body, who asked.
   Profile(String,String,String,host_http::Pending)
   // A borrowed profile's login lent for a process here: its id, the session's workspace, rejected token ("" if none).
+  MarCodex(String,host_mesh::Reply)
   Lend(String,String,String,host_mesh::Reply)
   // A login renewed here, a Codex one by the Codex running on it, an Antigravity CLI one by `agy` ("": done; else why
   // not).
@@ -277,6 +278,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Heard(r))) if r.token == 0L => self.pass(w)
       Ok(Some(Heard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(w,a,r.result,r.unreached) }; None => () }
       Ok(Some(Profile(id,body,by,done))) => { let _ = done.send(self.share_profile(w,id,body,by)) }
+      Ok(Some(MarCodex(id,to))) => self.mar_codex(w,id,to)
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
       Ok(Some(Sessions(queue,homes,wake))) => self.sessions = Some((queue,homes,wake))
@@ -314,7 +316,11 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
         }
         let _ = reply.send(res)
       }
-      Ok(Some(LocalActiveChanged)) => self.local_active_changed(sh_now(w))
+      Ok(Some(LocalActiveChanged)) => {
+        let now = sh_now(w)
+        self.local_active_changed(now)
+        if self.lending.mar_due < 0L || self.lending.mar_due > now+60000L { self.lending.mar_due = now+60000L }
+      }
       Ok(Some(CopilotExchanged(tok,res))) => self.copilot_exchanged(w,tok,res)
       Ok(Some(Skill(name,body,done))) => { let _ = done.send(self.share_skill(w,name,body)) }
       Ok(Some(SkillChanged(key))) => self.skill_changed(w,key)
@@ -327,6 +333,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     self.slots_due(now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
+  for pending in self.lending.mar { pending.reply.tell(Err("station stopping")) }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
   for tok in self.copilot_leases.pending.keys() { self.copilot_leases.pending[tok].req.answer(Err("station stopping")) }
   for peer in self.auto_describing.keys() {

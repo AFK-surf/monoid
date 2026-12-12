@@ -232,7 +232,14 @@ test "大屏: the chat's window opened under one account shows nothing of it onc
   t.run_for(ui::move_most_ms)
   if cw_finds(t, wid, "做完了：") { panic("the old account's chat still shown") }
   if !cw_finds(t, wid, sf::t("web-pages.chatWindow.denied")) { panic("not said: \{cw_listed(cw_words(t, wid))}") }
+  if sfbase::chat_window_of(cw_chat.station, cw_chat.session) is Some(_) { panic("found the previous account's window") }
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  guard sfbase::window_showing(.Chat(cw_chat)) is Some(now) && now != wid else { panic("notification reused the previous account's window") }
+  if t.window_ids_fronted() != [now] { panic("wrong account fronted") }
   cw_press(t, wid, sf::t("common.close")) |> ignore
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 || !cw_finds(t, now, "帮我把聊天页的列表做成虚拟列表") { panic("closing the old window disturbed the new one") }
+  t.close_window_beside(now)
   t.run_for(ui::move_most_ms)
   if t.windows_beside() != [] { panic("its close kept it open") }
 }

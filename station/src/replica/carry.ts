@@ -361,6 +361,8 @@ export async function deriveAllowedTranscripts(
           }
         }
       }
+    } else if (e.runtime === "mar") {
+      if (/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(e.id)) out.add(`mar-id:${e.id}`);
     } else if (e.runtime === "agy") {
       out.add(join(dataDir, "transcripts", "agy", `${e.id}.jsonl`));
       out.add(join(dataDir, "transcripts", "agy", `${e.id}.jsonl.zst`));

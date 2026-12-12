@@ -353,7 +353,7 @@ fn ClientCore::notice_entry_step(self : ClientCore, reply : Option[Int64], st : 
     })
     _ => return answer(false)
   }
-  self.read_entries_page_k(st, th, entries_path(th, read), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+  let _ = self.read_entries_page_k(st, th, entries_path(th, read), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     let valid = self.notice_stands(st, fence) && self.entry_current(st, walk)
     match answer(!valid) { Some(e) => self.reply_later(e); None => () }
     if valid && !far && r is Ok(_) {
