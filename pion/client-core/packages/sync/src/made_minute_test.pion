@@ -161,7 +161,7 @@ test "made: chat, its agents' attention of now as the page is made of something 
     base_codec::json_obj_get(present::chat_agent_overview_parts(ov, raw, None, c, attention_now=Some(now)), "attention").unwrap_or(base_codec::json_null())
   }
   let asked : Map[String, AttentionAsked] = Map::new()
-  asked.set("k", AttentionAsked::{ station: ch_st("st1"), raw, overview: ov, connect: None, part: ov })
+  asked.set("k", AttentionAsked::{ station: ch_st("st1"), raw, overview: ov, connect: None })
   let page = fn(title : String, made : Int64) -> base_codec::Json {
     let agent = base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("k"))])), ("attention", attention(made))])
     base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr([agent]))])

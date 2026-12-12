@@ -177,7 +177,7 @@ fn LocalOutbox::load_first_send(self : LocalOutbox, station : String, session : 
   }
 }
 
-fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Array[FirstChatSends] {
+fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread : Option[Int], session : Option[String], listed : Option[views::ListedChatRead] = None) -> Array[FirstChatSends] {
   let local = self.local_outbox
   let keys : Array[String] = []
   let mut starter : Option[String] = None
@@ -206,7 +206,7 @@ fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread 
         }
         _ => ()
       }
-      match self.lookup_session_for_thread(station, th) {
+      match self.lookup_session_for_thread(station, th, listed~) {
         Some(sk) if !keys.contains(sk) => keys.push(sk)
         _ => ()
       }
