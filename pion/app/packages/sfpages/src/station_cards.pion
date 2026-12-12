@@ -94,12 +94,13 @@ fn station_dials_of(meters : Array[codec::Json], gpus : Array[codec::Json], busy
 fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[codec::Json]) -> Unit {
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_cards.pion@stillfail")
   let press = fn(_i : Int) { cpu_dial_turn(src) }
-  p.pick(fn() { settings::items(host(), "gpus").length() > 0 }, fn(d, gpus) {
+  p.pick(fn() { (settings::items(host(), "gpus").length() > 0, p.words_scale() > 1.3) }, fn(d, layout) {
+    let (gpus, large_words) = layout
     if gpus {
       let both = fn() { station_dials_of(settings::items(host(), "meters"), settings::items(host(), "gpus"), busy.get()) }
-      sf::dials_node(d, fn() { both().0 }, details=fn() { both().1 }, columns=3, press=press, loc="src/sfpages/station_cards.pion@stillfail")
+      sf::dials_node(d, fn() { both().0 }, details=fn() { both().1 }, columns=if large_words { 2 } else { 3 }, press=press, loc="src/sfpages/station_cards.pion@stillfail")
     } else {
-      sf::dials_node(d, fn() { collections::arr_map(settings::items(host(), "meters"), fn(m) { meter_dial(m, busy.get()) }) }, press=press, loc="src/sfpages/station_cards.pion@stillfail")
+      sf::dials_node(d, fn() { collections::arr_map(settings::items(host(), "meters"), fn(m) { meter_dial(m, busy.get()) }) }, lines=if large_words { 2 } else { 0 }, press=press, loc="src/sfpages/station_cards.pion@stillfail")
     }
   }, loc="src/sfpages/station_cards.pion@stillfail")
 }
