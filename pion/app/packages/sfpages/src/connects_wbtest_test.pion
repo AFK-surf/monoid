@@ -710,6 +710,14 @@ test "A connect page's pairing dialog has New code beside Done, which takes the 
   if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("the new code is not expired") }
 }
 
+test "Behind the Telegram pairing step the list has the Telegram connect, which that step is of" {
+  for mode in ["settings-new-connect-telegram-pair", "settings-new-connect-telegram-pair-expired", "settings-new-connect-telegram-pair-paired"] {
+    let t = tg_pair_tester(mode, 1280.0)
+    if t.find("Token Muncher").is_none() { panic("the list behind the dialog has the connect being paired: " + mode) }
+    if t.find("星火助手").is_some() { panic("the list behind the dialog has no Slack connect the step is not of: " + mode) }
+  }
+}
+
 test "Telegram's wizard steps show the token check and the pairing code" {
   let token = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-telegram")
   token.tap_text(sf::t("web-pages.connects.add"))

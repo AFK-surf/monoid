@@ -3716,11 +3716,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       "settings-connect-comma" => fx_connect_as("comma")
       "settings-connect-feishu" => fx_connect_as("feishu")
       "settings-connect-group" => fx_connect_as("group")
-      "settings-connect-telegram" => fx_connect_as("telegram")
+      "settings-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => fx_connect_as("telegram")
       _ if fx_group_made.v => fx_connect_as("group")
       _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
     }), // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
-    ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { codec::Json::True } else { codec::Json::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || mode == "settings-connect-telegram" || fx_group_made.v {
+    ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { codec::Json::True } else { codec::Json::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || mode == "settings-connect-telegram" || mode == "settings-new-connect-telegram-pair" || mode == "settings-new-connect-telegram-pair-expired" || mode == "settings-new-connect-telegram-pair-paired" || fx_group_made.v {
       codec::Json::Array([])
     } else {
       codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天"))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前"))])])
