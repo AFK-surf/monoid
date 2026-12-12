@@ -2530,6 +2530,20 @@
           ]
         },
         {
+          "assertion": "the connect's status as the station keeps its place in the bot's updates: a state file it cannot read is never written over and says so while offsets are held in memory, a write that fails is said until one is kept, and three failed batches in a row say the station cannot take the messages until one is taken",
+          "why": "Node's in-process surface and state file against a fake Bot API; the Pion worker decides the same by `telegram_batch_status` and `telegram_not_kept`",
+          "node_tests": [
+            "never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so",
+            "says the station cannot keep messages after three failed batches, and clears it once one is taken"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status comes back to open once the state file can be written again",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status says the station cannot keep messages after three failed batches in a row, once"
+          ]
+        },
+        {
           "assertion": "a person with no username named to the agent by their numeric id",
           "why": "the agent's prompt is made by Node's formatInbound; the binary's prompt for a person with a username is the black-box case's",
           "node_tests": [

@@ -4,7 +4,7 @@
 // fixtures/telegram-vectors.json are the Pion station's too.
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duration } from "effect";
@@ -463,6 +463,35 @@ describe("telegram polling", () => {
     // (said once, as the third failure came: two sleeps were asked before it, the third after)
     assert.deepEqual(errors, [["Telegram getUpdates: 0 socket hang up", 2]]);
     await surface.stop();
+  });
+
+  it("says the station cannot keep messages after three failed batches, and clears it once one is taken", async () => {
+    let fail = true;
+    await withWorld({ receive: async () => { if (fail) throw new Error("busy"); } }, async (w) => {
+      const same = update(41, message(10, "one"));
+      w.fake.push([same]);
+      await settle();
+      assert.deepEqual(w.surface().socket(), { connected: true, lastError: null });
+      for (const wait of [1000, 2000]) {
+        w.fake.push([same]);
+        await w.time.adjust(wait);
+        await settle();
+        if (wait === 1000) assert.deepEqual(w.surface().socket(), { connected: true, lastError: null });
+      }
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: tr("zh", "station.telegram.notKept") });
+      assert.equal(w.parts.telegramState.offset(w.key), null);
+      // (it stays said while the batch keeps failing, and is cleared by the first one taken)
+      w.fake.push([same]);
+      await w.time.adjust(4000);
+      await settle();
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: tr("zh", "station.telegram.notKept") });
+      fail = false;
+      w.fake.push([same]);
+      await w.time.adjust(8000);
+      await settle();
+      assert.deepEqual(w.surface().socket(), { connected: true, lastError: null });
+      assert.equal(w.parts.telegramState.offset(w.key), 42);
+    });
   });
 
   it("ends a long poll that is out when it stops, asks nothing after, and takes no 409 after", async () => {
@@ -944,6 +973,52 @@ describe("telegram state and addresses", () => {
     await state.written();
     assert.equal(readFileSync(path, "utf8"), vectors.state.bytes);
     assert.equal(new TelegramState(path).offset("ws|123456|mybot"), 731000042);
+  });
+
+  it("never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so", async () => {
+    for (const bad of ["{garbage", '{"v":2}']) {
+      const dir = makeTemp();
+      const path = join(dir, "telegram-state.json");
+      writeFileSync(path, bad);
+      const time = testClock();
+      const fake = makeFake();
+      const state = new TelegramState(path);
+      const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+      fake.push([update(100, message(1, "hi"))]);
+      await surface.start(async () => {});
+      await settle();
+      await state.written();
+      assert.equal(readFileSync(path, "utf8"), bad, bad);
+      assert.equal(state.offset("k"), 101);
+      assert.deepEqual(fake.offsets(), [null, 101]);
+      assert.throws(() => state.addPairing({ connect: "mybot", workspace: null, code: "ABCD2345", by: "u", byName: "U", expiresAt: 10 }, 0), /could not be kept/);
+      state.prune(new Set(), new Set());
+      assert.equal(state.removePairings("mybot"), false);
+      await state.written();
+      assert.equal(readFileSync(path, "utf8"), bad, bad);
+      assert.equal(state.unwritable(), true);
+      assert.deepEqual(surface.socket(), { connected: false, lastError: tr("zh", "station.telegram.stateUnwritable") });
+      await surface.stop();
+    }
+    // a file that is not there is empty and writable, and a write that fails is said until one is kept
+    const dir = makeTemp();
+    const path = join(dir, "telegram-state.json");
+    mkdirSync(path);
+    const state = new TelegramState(path);
+    assert.equal(state.unwritable(), true, "a directory where the file should be cannot be read");
+    rmSync(path, { recursive: true });
+    const fresh = new TelegramState(path);
+    assert.equal(fresh.unwritable(), false);
+    mkdirSync(path);
+    fresh.setOffset("k", 5);
+    await fresh.written();
+    assert.equal(fresh.unwritable(), true);
+    assert.equal(fresh.offset("k"), 5);
+    rmSync(path, { recursive: true });
+    fresh.setOffset("k", 6);
+    await fresh.written();
+    assert.equal(fresh.unwritable(), false);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).bots.k.offset, 6);
   });
 
   it("names threads: chats, supergroups, forum topics, and not what is no address", () => {
