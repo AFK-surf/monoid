@@ -1553,13 +1553,17 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let asked_from_ = asked_from; let here_ = here; let older_fails_ = older_fails; let src_ = src; let to_ = to; let v3 = v; let wants_older_ = wants_older; ()
   // the page after asked as the list nears its foot while the window is short of the chat's end (list_after's: once
   // for each last entry it has; asked again where the read failed)
+  // (an answer that moved nothing, or a failure, waits out a backoff for the last entry it asked after: wanted again
+  // as it ends, or at once as the window moves on, asked then only where the list is still near its foot)
+  let newer_wait : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   let wants_newer = fn() {
     let now = (here.view)()
-    now.newer && now.thread is Some(_)
+    now.newer && now.thread is Some(_) && newer_wait.get() != Some(chat_body_node_shown_last(here, now, src, to))
   }
   let asked_after : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let newer_fails = signals::ref_new(0)
-  let asked_after_ = asked_after; let here2 = here; let newer_fails_ = newer_fails; let src2 = src; let to2 = to; let v4 = v; let wants_newer_ = wants_newer; let ask_newer = fn() -> Unit { chat_body_node_ask_newer(asked_after_, here2, newer_fails_, src2, to2, v4, wants_newer_) }
+  let newer_gen = signals::ref_new(0)
+  let asked_after_ = asked_after; let here2 = here; let newer_fails_ = newer_fails; let src2 = src; let to2 = to; let v4 = v; let newer_gen_ = newer_gen; let newer_wait_ = newer_wait; let ask_newer = fn() -> Unit { chat_body_node_ask_newer(asked_after_, here2, newer_fails_, src2, to2, v4, newer_gen_, newer_wait_) }
   // (the key of the row under each, as the list's keys are: what a message's band reaches down to, read only while one
   // is lit; worked out again only as the keys change)
   let under_keys = signals::computed_by(fn(_) {
@@ -2541,10 +2545,9 @@ fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : Me
   })
 }
 
-fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : MessageNodeHere, newer_fails : signals::Ref[Int], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, wants_newer : () -> Bool) -> Unit {
-  let now = signals::untracked(here.view)
-  guard now.thread is Some(thread) else { return }
-  let last = match now.last_entry {
+/// The last entry chat view `now` shows (what `chat.newer` reads after).
+fn chat_body_node_shown_last(here : MessageNodeHere, now : sfbase::ChatView, src : sfbase::Source, to : Option[sfbase::ChatRef]) -> Double {
+  match now.last_entry {
     Some(l) => l
     Option::None =>
     match collections::arr_last(collections::opt_map(to, fn(r) { chat_said_all(src, r, here.view) }).unwrap_or(now.messages)) {
@@ -2552,20 +2555,54 @@ fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : M
       Option::None => -1.0
     }
   }
+}
+
+fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : MessageNodeHere, newer_fails : signals::Ref[Int], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, newer_gen : signals::Ref[Int], newer_wait : signals::Signal[Option[Double]]) -> Unit {
+  let now = signals::untracked(here.view)
+  guard now.thread is Some(thread) else { return }
+  let last = chat_body_node_shown_last(here, now, src, to)
   guard asked_after.v != Some(last) else { return }
   asked_after.v = Some(last)
-  (src.call)("chat.newer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None))])), fn(res) {
-    if res is Err(_) {
-      asked_after.v = Option::None
-      v_.at_moment(v_.cause_at() + ask_again_ms(newer_fails.v), fn() {
-        if signals::untracked(wants_newer) {
-          chat_body_node_ask_newer(asked_after, here, newer_fails, src, to, v_, wants_newer)
-        }
-      }, loc="src/sfpages/chat_body_node.pion@stillfail")
-      |> ignore
-      newer_fails.v += 1
-    } else {
+  // (asked after another end than the one waited out: that wait no longer holds, its backoff begun anew)
+  match signals::untracked(fn() { newer_wait.get() }) {
+    Some(w) if w != last => {
+      newer_wait.set(Option::None)
       newer_fails.v = 0
+    }
+    _ => ()
+  }
+  // (this ask's own: one asked after it, or its chat gone, makes what this one says, and its backoff, nothing)
+  newer_gen.v += 1
+  let gen = newer_gen.v
+  let wait_out = fn() {
+    newer_wait.set(Some(last))
+    v_.at_moment(v_.cause_at() + ask_again_ms(newer_fails.v), fn() {
+      if newer_gen.v == gen {
+        asked_after.v = Option::None
+        newer_wait.set(Option::None)
+      }
+    }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    |> ignore
+    newer_fails.v += 1
+  }
+  (src.call)("chat.newer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None))])), fn(res) {
+    if newer_gen.v != gen {
+      return
+    }
+    let after_now = signals::untracked(here.view)
+    match res {
+      // (failed, or the station had not all of it: asked again after a backoff; one it answered without any of it the
+      // core says so again at once, asking the station nothing, till its stream opens again)
+      Err(_) => wait_out()
+      Ok(_) =>
+      if !after_now.newer || chat_body_node_shown_last(here, after_now, src, to) != last {
+        asked_after.v = Option::None
+        newer_fails.v = 0
+      } else {
+        // (answered, yet its window not on past `last`: asked again after the same backoff as a failure, never held
+        // for good on the one it asked)
+        wait_out()
+      }
     }
   })
 }

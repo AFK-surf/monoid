@@ -257,7 +257,7 @@ fn ClientCore::said_bring_page(self : ClientCore, id : Int64, st : String, th : 
     })
     _ => return Some(waiting)
   }
-  self.read_entries_page_k(st, th, entries_path(th, read), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+  let _ = self.read_entries_page_k(st, th, entries_path(th, read), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     let ev = match refused() {
       Some(e) => Some(e)
       None => if r is Ok(_) && self.entry_progress(st, th, read) {

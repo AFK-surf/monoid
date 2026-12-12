@@ -321,7 +321,7 @@ fn ClientCore::read_returned_chat(self : ClientCore, st : String, thread : Int) 
         })
         let latest = store::history_thread_last(self.db, st, thread)
         let read = if latest > ENTRIES_PAGE { TRead::Range(latest - ENTRIES_PAGE + 1, latest, false) } else { TRead::Latest }
-        self.read_entries_page_k(st, thread, entries_path(thread, read), fn(_ : Result[Unit, protocol::CoreError]) -> Unit {})
+        let _ = self.read_entries_page_k(st, thread, entries_path(thread, read), fn(_ : Result[Unit, protocol::CoreError]) -> Unit {})
       }
       _ => ()
     }
