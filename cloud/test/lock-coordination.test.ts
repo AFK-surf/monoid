@@ -334,7 +334,7 @@ test("workspace lock returns 409 conflict chain and refuses single-batch disable
   }
 });
 
-test("workspace cas: true latches lock_strict, rejects keep: true forks, and persists across moveExport/moveImport", async () => {
+test("workspace rejects keep forks without cas and preserves the chain across migrations and moves", async () => {
   const h = await harness({ allowMoved: true });
   try {
     const aliceTok = await h.login("alice");
@@ -346,11 +346,8 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     const e1 = await owner.entry(ws1, g, "member", { sub: "bob", email: "bob@example.test", role: "member" });
     const competing = await owner.entry(ws1, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
 
-    // Commit genesis + e1 with `cas: true`, latching strict linear mode on the workspace.
-    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g], cas: true })).status, 200);
-    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e1], cas: true })).status, 200);
-
-    // Even a legacy `keep: true` conflicting fork is rejected with 409 + current chain once strict is latched.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g] })).status, 200);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e1] })).status, 200);
     const forkKeep = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], keep: true });
     assert.equal(forkKeep.status, 409);
     const forkBody = (await forkKeep.json()) as any;
@@ -389,7 +386,7 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     assert.equal(afterDelete.head, null);
     assert.deepEqual(afterDelete.entries, []);
 
-    // Re-open with cas: true so moveExport/moveImport test below still verifies strict latch persistence.
+    // Reopen the chain before moving it.
     assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g, e1], cas: true })).status, 200);
 
     // Idempotent replay and linear extension still succeed.
@@ -397,9 +394,15 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     const e2 = await owner.entry(ws1, e1, "member", { sub: "dave", email: "dave@example.test", role: "member" });
     assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e2], cas: true })).status, 200);
 
-    // `lock_strict` persists through `moveExport` / `moveImport`.
     const dir = await h.object("DIRECTORY", "primary");
+    const snapshot = await dir.moveExport();
+    assert.ok(!("lock_aside" in snapshot));
+    assert.ok(!("lock_strict" in snapshot.workspaces[0]));
+    await dir.moveImport({ ...snapshot, lock_aside: [], workspaces: snapshot.workspaces.map((row: object) => ({ ...row, lock_strict: 1 })) });
+    assert.deepEqual(await dir.migrateOldLock(), []);
     const exported = await dir.moveExport();
+    assert.ok(!("lock_aside" in exported));
+    assert.ok(!("lock_strict" in exported.workspaces[0]));
     await dir.moveImport(exported);
     const forkAfterMove = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], keep: true });
     assert.equal(forkAfterMove.status, 409);
@@ -754,7 +757,7 @@ test("workspace lock orders no station past the plan's cap, keeps what a lock he
     // As the stations fold it: the roster the cloud counts is the rules' own.
     const rosterOf = async () => [...fold((await kept()).entries, null).stations.keys()].sort();
 
-    // Free (3): a genesis with 4 stations is refused and nothing is kept (nor is the lock latched strict).
+    // Free (3): a genesis with 4 stations is refused and nothing is kept.
     const keys = Array.from({ length: 12 }, key);
     await refusedCap(await post([await owner.genesis(ws, { stations: keys.slice(0, 4).map((k) => st(k)) })]));
     assert.equal((await kept()).head, null);
@@ -973,7 +976,6 @@ test("no new handover: a `moved` the cloud does not keep is refused 403 handover
     const after = await lockOf(linear);
     assert.equal(after.head?.hash, gHash, "the chain as it was");
     assert.equal(after.entries.length, 1);
-    assert.equal((await (await h.object("DIRECTORY", "primary")).lockRowsFor(linear)).aside, 0, "nothing kept aside");
     // (and it goes on as a linear chain)
     const carol = await s.entry(linear, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
     assert.equal((await asOwner("POST", `/v1/workspaces/${linear}/lock`, { entries: [carol], cas: true })).status, 200);

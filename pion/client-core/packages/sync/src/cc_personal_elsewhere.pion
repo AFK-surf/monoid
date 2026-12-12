@@ -973,11 +973,3 @@ fn ClientCore::personal_undo_elsewhere_k(self : ClientCore, fence : PersonalFenc
     })
   })
 }
-
-/// The stations of the person's workspaces changed (`stationsChanged`): what is pending brought as they stand now.
-pub fn ClientCore::personal_stations_changed(self : ClientCore) -> Unit {
-  if self.membership.effective_sub().length() == 0 {
-    return
-  }
-  self.personal_deliver(self.personal_fence())
-}

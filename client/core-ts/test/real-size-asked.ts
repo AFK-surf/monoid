@@ -220,7 +220,7 @@ function innerOf(parts: { host: FakeHost; store: Store; data: Data; views?: View
     pinnedOf: () => OWN_LOCK,
     nonCasHead: () => null,
     signerUnsaid: () => false,
-    pendingShown: () => ownPendingOf(parts.host.nowMs()).map((item) => ({ item, row: pendingRow(item, STATIONS.map((s) => s.name)) })),
+    pendingShown: () => ownPendingOf(parts.host.nowMs()).map((item) => ({ item, row: pendingRow(item) })),
   };
   const inner = {
     host: parts.host, store: parts.store, runner: parts.store.runner, data: parts.data, views: parts.views, workspaces,

@@ -366,7 +366,6 @@ fn ClientCore::personal_heard_now_k(
       }
       // (a station of theirs answered: what is pending here is brought to them now)
       if stations {
-        self.personal_deliver(fence)
         self.moved_by_self_soon("")
       }
     }

@@ -470,7 +470,7 @@ test "lock write: renew signs through the host, commits to the cloud's CAS first
   lw_must(cloud.asked.length() == 1, "one cloud request")
   let (sub, m, p, body) = cloud.asked[0]
   lw_must(sub == "u-alice" && m == "POST" && p == "/v1/workspaces/" + LW_WS + "/lock", "POST the workspace's lock as alice: " + p)
-  lw_must(body.contains("\"cas\":true"), "a CAS write: " + body)
+  lw_must(!body.contains("\"cas\""), "a CAS write: " + body)
   let posted = lw_posted_entries(body)
   lw_must(posted.length() == 1, "only the new entry")
   lw_must(lw_seq(core) == 0, "nothing held before the cloud took it")

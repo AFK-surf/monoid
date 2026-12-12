@@ -445,9 +445,6 @@ function queueAndFlushPersonRecovery(
       }
     }
     if (pushed) {
-      if (typeof personal.deliverNow === "function") {
-        yield* Effect.ignore(personal.deliverNow(sub), { log: "Unhandled", message: "personal lock recovery_pub deliver" });
-      }
       if (typeof personal.pushPinnedNow === "function") {
         yield* Effect.ignore(personal.pushPinnedNow(sub), { log: "Unhandled", message: "personal lock recovery_pub push" });
       }
@@ -10092,9 +10089,6 @@ export class Vaults {
                   }
                   return yield* Effect.fail(recRes.failure);
                 }
-              }
-              if (typeof personal.deliverNow === "function") {
-                yield* Effect.ignore(personal.deliverNow(who.sub), { log: "Unhandled", message: "personal lock delivered before replace recovery" });
               }
               if (typeof personal.pushPinnedNow === "function") {
                 yield* Effect.ignore(personal.pushPinnedNow(who.sub), { log: "Unhandled", message: "personal lock pushed before replace recovery" });

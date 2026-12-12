@@ -532,14 +532,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const lock = env.ACCOUNTS.getByName(sub);
       const replace = typeof input.replace === "string" ? input.replace : undefined;
       const root = typeof input.root === "string" ? input.root : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root, reconcile: input.reconcile === true });
+      const said = await lock.appendPersonalLock(sub, input.entries, { replace, root, reconcile: input.reconcile === true });
       if ("refused" in said) {
         return said.current
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
           : reply({ error: said.refused }, said.status);
       }
-      // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
-      // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
+      // Both locks always enforce linear CAS. Only foreground personal writes set cas: true to heal a
+      // missed station wakeup on an idempotent retry. Routine mirrors wake stations only on change.
       if (said.head !== null && (said.changed || input.cas === true)) {
         await dir.personalLockChanged(sub, said.head, said.changed);
       }
@@ -698,7 +698,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.lock(sub, ws, Number.isSafeInteger(after) ? after : -1)));
     if (method === "POST") {
       return directory(async () => {
-        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true, input.cas === true);
+        const said = await dir.appendLock(sub, ws, input.entries);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }
