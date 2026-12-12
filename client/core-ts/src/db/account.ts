@@ -407,6 +407,8 @@ export class AccountDb {
       } catch {
         // Ended already.
       }
+      this.#cache.clear();
+      this.#docs.clearPreloaded();
       try {
         this.sql.exec("BEGIN IMMEDIATE");
         this.#noTx = false;
@@ -562,6 +564,7 @@ export class AccountDb {
       changes.rolledBack = true;
       // What was read is not what is kept any more.
       this.#cache.clear();
+      this.#docs.clearPreloaded();
       this.kept.forget();
       this.#logs.onRollback();
       this.#keptCache.invalidate();
@@ -1114,6 +1117,7 @@ export class AccountDb {
     this.#closed = true;
     if (this.#recovery) this.#runner.interrupt(this.#recovery);
     this.#runner.interrupt(this.#writer as Fiber.Fiber<unknown, unknown>);
+    this.#docs.clearPreloaded();
     this.sql.close();
   }
 
@@ -1513,6 +1517,7 @@ export class AccountDb {
       this.#keptCache.forgetStation(station);
       this.#logs.forgetStation(station);
       this.kept.forgetStation(station);
+      this.#docs.forgetStation(station);
       this.#cache.clear();
       for (const key of [...this.#lists.keys()]) if (key.endsWith(`\u0001${station}`)) this.#lists.delete(key);
       this.#chats.forgetStation(station);
