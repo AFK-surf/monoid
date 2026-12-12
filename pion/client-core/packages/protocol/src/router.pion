@@ -5,6 +5,7 @@ import "sql"
 import "store"
 
 pub struct ActiveSub {
+  mut position : Int
   pub id : Int64
   pub topic : Topic
   pub topic_key : String
@@ -226,19 +227,6 @@ pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Top
       }
       None => ()
     }
-  }
-}
-
-fn Slice1Router::remove_sub_id(self : Slice1Router, id : Int64) -> Unit {
-  let next : Array[Int64] = []
-  for i in 0..<self.sub_ids.length() {
-    if self.sub_ids[i] != id {
-      next.push(self.sub_ids[i])
-    }
-  }
-  self.sub_ids.clear()
-  for i in 0..<next.length() {
-    self.sub_ids.push(next[i])
   }
 }
 
@@ -1352,11 +1340,10 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
     CoreRequest::Subscribe(id, topic, keyed, from_id, have, _) => {
       let tk = topic_key(topic)
       let (ev, reads_chats, stamp, retained) = self.first_read(id, topic, tk)
-      if self.subs.get(id).is_none() {
-        self.sub_ids.push(id)
-      }
+      let position = self.sub_position(id)
       let (ag, vg) = self.gens(topic)
       let sub = ActiveSub::{
+        position,
         reads_chats,
         projected_at: self.db.write_generation(),
         id: id,
@@ -1404,7 +1391,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
     CoreRequest::Unsubscribe(id, _unsub, keep) => {
       let prev = self.subs.get(id)
       self.subs.remove(id)
-      self.remove_sub_id(id)
+      match prev { Some(sub) => self.remove_sub_position(sub.position); None => () }
       match prev {
         Some(sub) => self.retain_sub(sub)
         None => ()

@@ -349,6 +349,10 @@ fn ClientCore::wire_station_hooks(
     }
     let rid = j_str(doc, "id")
     if rid.length() > 0 { staged_row_sessions.set(rid, true) }
+    let client_key = j_str(doc, "clientKey")
+    if client_key != "" {
+      staged_row_sessions.set(if client_key.starts_with("new:") { client_key } else { "new:" + client_key }, true)
+    }
     let rsess = j_str(doc, "session")
     if rsess.length() > 0 { staged_row_sessions.set(rsess, true) }
     match base_codec::json_get(doc, "thread") {
@@ -411,12 +415,18 @@ fn ClientCore::wire_station_hooks(
     }
   })
   events.woke.on_burst_committed = Some(fn() -> Unit {
+    // The same transaction may transfer a pending alias and list its row.
+    // Finish both notifications before answering the session's image page.
+    let deps = self.chat_page_reads.deps
+    let prior = deps.committing_rows
+    deps.committing_rows = events.rows_told.length() > 0
     local_outbox.commit_staged_pending(rt=Some(rt))
+    deps.committing_rows = prior
   })
   events.woke.on_burst_rolled_back = Some(fn() -> Unit {
     local_outbox.rollback_staged_pending()
   })
-  events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String]) -> Unit {
+  events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String], commit : RowCommit) -> Unit {
     let drawn_pages = self.forget_drawn_chats_pages(st, ids)
     self.workspace_marks_changed(st, ids)
     self.classify_rows_changed(st)
@@ -438,17 +448,9 @@ fn ClientCore::wire_station_hooks(
       preset_sessions=Some(batch_sessions),
       preset_drawn=Some(drawn_pages),
     )
-    if self.pending_chats_changed_scopes.length() >= 64 {
-      let trimmed : Array[(String, ChatsChangedScope)] = []
-      for i in 1..<self.pending_chats_changed_scopes.length() {
-        trimmed.push(self.pending_chats_changed_scopes[i])
-      }
-      self.pending_chats_changed_scopes.clear()
-      for pair in trimmed {
-        self.pending_chats_changed_scopes.push(pair)
-      }
-    }
-    self.pending_chats_changed_scopes.push((chats_changed_scope_sig(st, ids), sc))
+    commit.changed = Some(sc)
+    self.page_rows_changed(sc)
+    self.push_dirty_pages(true)
     self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed)
     self.refresh_chats_after_station_rows(st, changed)
     let ep = self.account_epoch
@@ -575,10 +577,6 @@ pub struct ChatsChangedScope {
   pub drawn_pages : Map[String, Bool]
 }
 
-fn chats_changed_scope_sig(st : String, ids : Array[String]) -> String {
-  st + "\u{1}" + ids.join("\u{1}")
-}
-
 pub fn ClientCore::prepare_chats_changed_scope(
   self : ClientCore,
   st : String,
@@ -666,36 +664,27 @@ pub fn ClientCore::prepare_chats_changed_scope(
   }
 }
 
-pub fn ClientCore::take_chats_changed_scope(self : ClientCore, st : String, ids : Array[String]) -> ChatsChangedScope {
-  let sig = chats_changed_scope_sig(st, ids)
-  let mut matched : Option[ChatsChangedScope] = None
-  let rest : Array[(String, ChatsChangedScope)] = []
-  for pair in self.pending_chats_changed_scopes {
-    if matched.is_none() && pair.0 == sig {
-      matched = Some(pair.1)
-    } else {
-      rest.push(pair)
-    }
-  }
-  if matched.is_some() {
-    self.pending_chats_changed_scopes.clear()
-    for pair in rest {
-      self.pending_chats_changed_scopes.push(pair)
-    }
-  }
-  match matched {
-    Some(sc) => {
-      let late_drawn = self.forget_drawn_chats_pages(st, ids)
-      for pk in late_drawn.keys() {
-        sc.drawn_pages.set(pk, true)
+fn ClientCore::event_chat_scope(self : ClientCore, ev : CoreEvent, st : String, ids : Array[String]) -> ChatsChangedScope {
+  match ev {
+    CoreEvent::RowsCommitted(_, _, commit) => match commit.changed {
+      Some(sc) => {
+        // Late references affect the parent chat's linked titles, opened
+        // list and lineage. Its four subpages consume none of these fields.
+        let late = self.forget_drawn_chats_pages(st, ids)
+        for pk in self.take_pending_drawn_pages(st).keys() { late.set(pk, true) }
+        for pk in late.keys() {
+          sc.drawn_pages.set(pk, true)
+        }
+        return sc
       }
-      for pk in self.take_pending_drawn_pages(st).keys() {
-        sc.drawn_pages.set(pk, true)
-      }
-      sc
+      None if commit.moved => return self.prepare_chats_changed_scope(st, ids)
+      None => ()
     }
-    None => self.prepare_chats_changed_scope(st, ids)
+    _ => ()
   }
+  let sc = self.prepare_chats_changed_scope(st, ids)
+  self.page_rows_changed(sc)
+  sc
 }
 
 pub fn ClientCore::chat_sub_matches_changed_scope(

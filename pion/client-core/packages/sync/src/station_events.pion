@@ -21,6 +21,7 @@ pub enum ConnectionState {
 /// Strongly typed core-to-UI events pushed directly into `outbox::FrameOutbox[CoreEvent]`
 /// without JSON serialization.
 pub enum CoreEvent {
+  RowsCommitted(String, Array[String], RowCommit)
   OverviewChanged(String, Array[String])
   ChatsChanged(String, Array[String])
   EntryAdded(String, Int, store::Entry, Option[String])
@@ -44,7 +45,7 @@ pub fn core_event_scope(ev : CoreEvent) -> (String, String) {
   match ev {
     CoreEvent::LockUpdated(ws, _, _, _) => (ws, "")
     CoreEvent::LockRejected(ws, _) => (ws, "")
-    CoreEvent::OverviewChanged(st, _) | CoreEvent::ChatsChanged(st, _) => ("", st)
+    CoreEvent::OverviewChanged(st, _) | CoreEvent::ChatsChanged(st, _) | CoreEvent::RowsCommitted(st, _, _) => ("", st)
     CoreEvent::EntryAdded(st, _, _, _) => ("", st)
     CoreEvent::ThreadReadChanged(st, _, _, _) => ("", st)
     CoreEvent::SessionChanged(st, _, _) => ("", st)

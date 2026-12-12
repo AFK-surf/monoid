@@ -254,7 +254,6 @@ pub struct ClientCore {
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
   pending_dirty_rows : Array[(String, String)]
-  pending_chats_changed_scopes : Array[(String, ChatsChangedScope)]
   pending_drawn_pages_by_station : Map[String, Map[String, Bool]]
   subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
@@ -661,7 +660,6 @@ pub fn ClientCore::new(
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),
     pending_dirty_rows: [],
-    pending_chats_changed_scopes: [],
     pending_drawn_pages_by_station: Map::new(),
     subchats_deps: Map::new(),
     wire_sink: None,
@@ -829,7 +827,10 @@ pub fn ClientCore::new(
   }
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
     core.minute_clock_made(topic.name)
-    core.evaluate_view_topic(id, topic)
+    match topic.name {
+      "chatOutline" | "chatLetters" | "chatThings" | "imageNear" => core.evaluate_page_subscription(id, topic)
+      _ => core.evaluate_view_topic(id, topic)
+    }
   })
   // (what a subscription's value went under, so a `from` held under another is not taken: `store.ts` `#firstFrom`)
   router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
@@ -885,6 +886,7 @@ pub fn ClientCore::new(
 }
 
 fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
+  self.local_outbox.on_thread_outbox = fn(st : String, th : Int) -> Unit { self.page_outbox_changed(st, th) }
   self.local_outbox.on_archive_changed = fn(st : String) -> Unit { self.archive_changed(st) }
   self.composers.resolve_alias = fn(st : String, sess : String) -> Option[(String, String)] {
     self.resolve_composer_alias(st, sess)
@@ -921,10 +923,13 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
       }
     }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
+      (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats") &&
       topic_text(t, "station") == st &&
       topic_text(t, "session") == want_sess
     })
+    let key = page_session(self.page_station(st), want_sess)
+    self.chat_page_reads.deps.changed(key, whole=true)
+    if !self.chat_page_reads.deps.committing_rows { self.push_dirty_pages(true, source=Some(key)) }
   }
   // (an archive held for its station, refused as it was reached: told as a failed call is, `#archiveAgain`'s doing)
   self.local_outbox.on_held_refused = fn(st : String, session : String, why : String) -> Unit {

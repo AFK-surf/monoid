@@ -29,6 +29,13 @@ fn parse_station_error(body : Bytes, status : Int, lang : String, origin : Strin
   (code, recovery)
 }
 
+// Keep the client key on the original event for delivery and doing. A
+// page follows the outbox the message belonged to, even after discard.
+fn LocalOutbox::tell_send_rollback(self : LocalOutbox, msg : OutboxMessage, code : String, reason : String) -> Unit {
+  (self.on_thread_outbox)(msg.station, msg.thread)
+  self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason))
+}
+
 /// A send its station answered with a refusal (`views/calls.ts` `deliver`'s `outboxState`): the entry stays in the
 /// outbox, failed with what the station said and its code (`errorCode`), never taken out of it here: confirmed sent or
 /// dropped by the person alone. Refused as it is (400: a file the station does not have) it is refused for good
@@ -44,7 +51,7 @@ fn LocalOutbox::keep_refused_send(self : LocalOutbox, rt : effect::Runtime, msg 
   let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
   })
-  self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, recovery))
+  self.tell_send_rollback(msg, code, recovery)
   self.pump_thread(rt, msg.station, msg.thread)
 }
 
@@ -68,7 +75,7 @@ fn LocalOutbox::keep_delivering(self : LocalOutbox, msg : OutboxMessage) -> Bool
       msg.state = "failed"
       msg.unreached = false
       msg.error = Some(OUTBOX_STORAGE + e.message)
-      self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", "sql_error", OUTBOX_STORAGE + e.message))
+      self.tell_send_rollback(msg, "sql_error", OUTBOX_STORAGE + e.message)
       false
     }
   }

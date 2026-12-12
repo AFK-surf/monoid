@@ -849,6 +849,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.made.clear()
   self.chat_rows_moved.clear()
   self.frame_touched.let_go()
+  self.chat_page_reads.clear()
   self.search_stamps.clear()
   self.station_searches.clear()
   self.link_cards.clear_shown()
@@ -871,6 +872,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
   self.jobs_kept.count.on_full = fn() -> Unit { () }
   self.local_outbox.on_archive_changed = fn(_st : String) -> Unit { () }
+  self.local_outbox.on_thread_outbox = fn(_st : String, _th : Int) -> Unit {}
   self.local_outbox.on_pending_made = fn(_st : String, _ckey : String) -> Unit { () }
   self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit { () }
   self.local_outbox.on_held_refused = fn(_st : String, _session : String, _why : String) -> Unit { () }

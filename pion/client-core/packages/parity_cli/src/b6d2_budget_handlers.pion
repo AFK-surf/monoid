@@ -521,7 +521,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     let keys : Array[(String, String)] = []
     for event in sess.core.outbox.take() {
       match event {
-        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st,id)) } }
+        sync::CoreEvent::ChatsChanged(st, ids) | sync::CoreEvent::RowsCommitted(st, ids, _) => { for id in ids { keys.push((st,id)) } }
         _ => ()
       }
     }
@@ -901,7 +901,7 @@ fn budget_view_work(args : base_codec::Json, sess : ParityCoreSession) -> String
     let keys : Array[(String, String)] = []
     for ev in core.outbox.take() {
       match ev {
-        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st, id)) } }
+        sync::CoreEvent::ChatsChanged(st, ids) | sync::CoreEvent::RowsCommitted(st, ids, _) => { for id in ids { keys.push((st, id)) } }
         _ => ()
       }
     }

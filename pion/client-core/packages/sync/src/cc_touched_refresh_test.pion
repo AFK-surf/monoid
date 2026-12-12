@@ -21,15 +21,6 @@ fn tch_names(told : Array[(String, (protocol::Topic) -> Bool)]) -> Array[String]
   out
 }
 
-fn tch_of(told : Array[(String, (protocol::Topic) -> Bool)], name : String) -> (protocol::Topic) -> Bool {
-  for t in told {
-    if t.0 == name {
-      return t.1
-    }
-  }
-  panic("not read again: " + name)
-}
-
 test "touched refresh: a thread's entries told read its pages again, a station's jobs theirs, each once" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
@@ -37,23 +28,23 @@ test "touched refresh: a thread's entries told read its pages again, a station's
   let core = ops_core(rt, sim_db, st)
   let station = OPS_WS + "/st1"
   tch_must(core.touched_refresh().length() == 0, "nothing told, nothing read again")
+  for i in 0..<4 { page_test_sub(core, 10 + i, chat_page_topic_names()[i], station, 7) }
+  page_test_sub(core, 14, "chatOutline", station, 8)
   let entry = store::Entry::of_json(5, base_codec::json_obj([("n", base_codec::json_int(5)), ("kind", base_codec::json_str("message"))]))
   core.outbox.tell(CoreEvent::EntryAdded(station, 7, entry, None))
   core.outbox.tell(CoreEvent::JobChanged(station, "j1", false))
   let told = core.touched_refresh()
   let names = tch_names(told)
   for name in chat_page_topic_names() {
-    tch_must(names.contains(name), "a chat's page read again: " + name)
+    tch_must(core.dirty_page_names().contains(name), "a chat's page read again: " + name)
   }
   for name in job_topic_names() {
     tch_must(names.contains(name), "a job's topic read again: " + name)
   }
-  let outline = tch_of(told, "chatOutline")
-  let page = fn(th : Int) -> protocol::Topic {
-    protocol::Topic::{ name: "chatOutline", params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int(th))] }
-  }
-  tch_must(outline(page(7)), "the page of the thread told")
-  tch_must(!outline(page(8)), "not another thread's")
+  let dirty = core.chat_page_reads.deps.dirty
+  tch_must(dirty.contains(10L) && !dirty.contains(14L), "only the page of the thread told")
+  for name in core.dirty_page_names() { let _ = core.refresh_dirty_pages(name) }
+  tch_must(core.dirty_page_names().length() == 0, "each page once")
   tch_must(core.touched_refresh().length() == 0, "what was told is let go of as it is said")
 }
 
@@ -63,6 +54,8 @@ test "chat tally: a thread's entries told read its chat, its pages, the chats' l
   let st = HeldStation::new()
   let core = ops_core(rt, sim_db, st)
   let station = OPS_WS + "/st1"
+  for i in 0..<4 { page_test_sub(core, 10 + i, chat_page_topic_names()[i], station, 7) }
+  page_test_sub(core, 14, "chatOutline", station, 8)
   let entry = store::Entry::of_json(5, base_codec::json_obj([("n", base_codec::json_int(5)), ("kind", base_codec::json_str("message"))]))
   let t = ChatTally::new()
   tch_must(core.tally_chat_event(t, CoreEvent::EntryAdded(station, 7, entry, None)), "an entry is a chat's")
@@ -83,7 +76,8 @@ test "chat tally: a thread's entries told read its chat, its pages, the chats' l
     None => tch_must(false, "a chat's page read again of its thread")
   }
   tch_must(whole_list, "a thread no chat of the list holds: the list read whole")
-  for name in ["chatOutline", "chatSubchats", "workspaceMarks", "agentCard", "pick"] {
+  tch_must(core.dirty_page_names().contains("chatOutline"), "the outline queued by id")
+  for name in ["chatSubchats", "workspaceMarks", "agentCard", "pick"] {
     tch_must(names.contains(name), "read again: " + name)
   }
   // (a new chat's page reads no chat: a chat made under its key is told it by `choose_used`)
@@ -149,6 +143,8 @@ test "touched refresh: a thread's entries and a station's jobs a tally said are 
   let held = HeldStation::new()
   let core = ops_core(rt, sim_db, held)
   let station = OPS_WS + "/st1"
+  for i in 0..<4 { page_test_sub(core, 10 + i, chat_page_topic_names()[i], station, 7) }
+  page_test_sub(core, 14, "chatOutline", station, 8)
   let entry = store::Entry::of_json(5, base_codec::json_obj([("n", base_codec::json_int(5)), ("kind", base_codec::json_str("message"))]))
   core.outbox.tell(CoreEvent::EntryAdded(station, 7, entry, None))
   core.outbox.tell(CoreEvent::EntryAdded(station, 8, entry, None))
@@ -163,15 +159,13 @@ test "touched refresh: a thread's entries and a station's jobs a tally said are 
     }
   }
   let _ = core.station_tally_refresh(s, t, [])
+  let _ = core.refresh_dirty_pages("")
   let told = core.touched_refresh()
   let names = tch_names(told)
   for name in job_topic_names() {
     tch_must(!names.contains(name), "a station's jobs the tally said not read again: " + name)
   }
-  let outline = tch_of(told, "chatOutline")
-  let page = fn(th : Int) -> protocol::Topic {
-    protocol::Topic::{ name: "chatOutline", params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int(th))] }
-  }
-  tch_must(!outline(page(7)), "the thread the tally said not read again")
-  tch_must(outline(page(8)), "the thread it did not still read again")
+  let dirty = core.chat_page_reads.deps.dirty
+  tch_must(!dirty.contains(10L), "the thread the tally said not read again")
+  tch_must(dirty.contains(14L), "the thread it did not still read again")
 }

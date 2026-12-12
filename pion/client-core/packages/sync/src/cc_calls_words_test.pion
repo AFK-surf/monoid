@@ -417,14 +417,16 @@ test "4H-18 cache.clear: what the pages showing all of the chat read is let go, 
     core.chat_page_reads.wholes.set(tk, 40)
     core.chat_page_reads.wholes.set(tk + "\u{1}letters", 3)
     core.chat_page_reads.wholes.set(station + "\u{1}8", 9)
-    core.chat_page_reads.touched = false
+    page_test_sub(core, 99, "chatOutline", station, 7)
+    let work : Map[String, Int] = Map::new()
+    core.chat_page_reads.work = Some(work)
     let _ = core.outbox.take()
     ww_plant(kept, chat_kept_id(station, "s1", "a.png"), "chat", "p-" + round.to_string())
     let id = 20 + round
     ww_later(core, "{\"id\":" + id.to_string() + ",\"call\":\"cache.clear\",\"params\":{\"station\":\"" + station + "\",\"thread\":7}}")
     ww_must(core.chat_page_reads.wholes.get(tk).is_none() && core.chat_page_reads.wholes.get(tk + "\u{1}letters").is_none(), "its whole reads let go")
     ww_must(core.chat_page_reads.wholes.get(station + "\u{1}8") == Some(9), "another chat's kept")
-    ww_must(core.chat_page_reads.touched, "the pages showing all of it told")
+    ww_must(work.get("sub/99") == Some(1), "the page showing all of it told once")
     let mut told = false
     for ev in core.outbox.take() {
       match ev {

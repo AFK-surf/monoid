@@ -249,14 +249,26 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   }
 }
 
+/// This commit travels with its frame (including through purge, partial drains and
+/// identical ids). Its scope is filled synchronously after the row observers run.
+pub struct RowCommit {
+  mut changed : Option[ChatsChangedScope]
+  // A move names its own session and both threads at commit time. Its
+  // broader chat-list invalidation is still resolved as before at drain.
+  moved : Bool
+}
+
 fn StationEvents::publish_changed_rows(self : StationEvents, ids : Array[String], first : Bool) -> Unit {
-  if ids.length() > 0 { self.outbox.tell(CoreEvent::ChatsChanged(self.station, ids)) }
+  if ids.length() == 0 {
+    self.take_rows_told(first)
+    return
+  }
+  let commit = RowCommit::{ changed: None, moved: false }
+  self.outbox.tell(CoreEvent::RowsCommitted(self.station, ids, commit))
   self.take_rows_told(first)
-  if ids.length() > 0 {
-    match self.woke.on_chats_changed {
-      Some(cb) => cb(self.station, ids)
-      None => ()
-    }
+  match self.woke.on_chats_changed {
+    Some(cb) => cb(self.station, ids, commit)
+    None => ()
   }
 }
 
