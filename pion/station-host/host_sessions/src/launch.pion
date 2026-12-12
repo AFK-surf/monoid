@@ -221,7 +221,17 @@ fn profile_config(w : World, data : String, id : String, runtime : String) -> Re
   parse_profile_config(cfg,data,id,runtime)
 }
 
-fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+// A batch walks the original entries, but a lookup by id always parses the first one.
+fn first_profile_positions(raw : Array[base_codec::Json]) -> Map[String, Int] {
+  let first : Map[String, Int] = Map::new()
+  for i in 0..<raw.length() {
+    let id = field(raw[i], "id")
+    if !first.contains(id) { first.set(id, i) }
+  }
+  first
+}
+
+fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String, positions~ : Option[Map[String, Int]] = None) -> Result[station_drivers::Profile,String] {
   let entries = match prop(cfg,"profiles") {
     Arr(a) => a
     _ => {
@@ -231,33 +241,42 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
       return Err("missing station profiles")
     }
   }
+  if let Some(first) = positions {
+    return match first.get(id) {
+      Some(i) => parse_profile_entry(entries[i],data,id,runtime)
+      None => Err("unknown session profile")
+    }
+  }
   for j in entries {
-    if field(j,"id") != id { continue }
-    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
-    match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
-    // (a borrowed copy runs on the login its host lends each process: borrow.pion)
-    let access = prop(j,"access")
-    let home = field(j,"home")
-    if home == "" { return Err("session profile has no home") }
-    let dir = if home.starts_with("/") { home } else { data + "/" + home }
-    let base = station_drivers::Profile::default(id,station_drivers::runtime_kind_from_str(runtime),dir)
-    let env : Array[(String,String)] = []
-    match prop(j,"env") {
-      Obj(entries) => { for pair in entries { let (key,value) = pair; match value { Str(s) => env.push((key,s)); _ => return Err("invalid profile environment") } } }
-      _ => ()
-    }
-    let withheld : Array[String] = []
-    match prop(j,"withheld") {
-      Arr(ws) => { for value in ws { match value { Str(name) => withheld.push(name); _ => return Err("invalid withheld workspace") } } }
-      Null => ()
-      _ => return Err("invalid withheld workspaces")
-    }
-    let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
-    let share = prop(j,"share")
-    if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
-    return Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
+    if field(j,"id") == id { return parse_profile_entry(j,data,id,runtime) }
   }
   Err("unknown session profile")
+}
+
+fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+  if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
+  match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
+  // (a borrowed copy runs on the login its host lends each process: borrow.pion)
+  let access = prop(j,"access")
+  let home = field(j,"home")
+  if home == "" { return Err("session profile has no home") }
+  let dir = if home.starts_with("/") { home } else { data + "/" + home }
+  let base = station_drivers::Profile::default(id,station_drivers::runtime_kind_from_str(runtime),dir)
+  let env : Array[(String,String)] = []
+  match prop(j,"env") {
+    Obj(entries) => { for pair in entries { let (key,value) = pair; match value { Str(s) => env.push((key,s)); _ => return Err("invalid profile environment") } } }
+    _ => ()
+  }
+  let withheld : Array[String] = []
+  match prop(j,"withheld") {
+    Arr(ws) => { for value in ws { match value { Str(name) => withheld.push(name); _ => return Err("invalid withheld workspace") } } }
+    Null => ()
+    _ => return Err("invalid withheld workspaces")
+  }
+  let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
+  let share = prop(j,"share")
+  if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
+  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
 }
 
 fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
