@@ -442,7 +442,13 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     None => None
   }
   match mcp_card {
-    Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) { Some(why) => return reply(403,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))]))); None => () }
+    Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) {
+      Some((why, key)) => return match key {
+        "station.refused.mcp.askGone" => coded(403, why, "station.refused.mcp.askGone")
+        _ => coded(403, why, "station.refused.mcp.approveManagersOnly")
+      }
+      None => ()
+    }
     None => ()
   }
   let move_card : Option[(base_codec::Json, String)] = match owner {

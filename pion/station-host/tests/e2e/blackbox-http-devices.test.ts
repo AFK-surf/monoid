@@ -129,14 +129,17 @@ test("blackbox HTTP: /devices CRUD, scan & pair routes enforce RBAC, validation,
       const dup = await ask(homeOwner, "POST", "/devices", { name: "CAM", kind: "tcp", target: "10.0.0.1:80" });
       assert.ok(dup.status >= 400 && dup.status < 500, dup.text);
       assert.match(dup.text, /named CAM is attached here already/);
+      assert.deepEqual(dup.json?.errorCode, { key: "station.refused.device.nameTaken", args: { name: "CAM" } }, dup.text);
       for (const bad of [
-        { name: "bad1", kind: "tcp", target: "nohost" },
-        { name: "bad2", kind: "usb", target: "a" },
-        { name: "bad3", kind: "serial", target: "ttyUSB0" },
-        { name: "bad4", kind: "serial", target: "/dev/ttyUSB0", baud: 7 },
-      ]) {
-        const rb = await ask(homeOwner, "POST", "/devices", bad);
+        { name: "bad1", kind: "tcp", target: "nohost", key: "station.refused.device.tcpTarget" },
+        { name: "bad2", kind: "usb", target: "a", key: "station.refused.device.badDetails" },
+        { name: "bad3", kind: "serial", target: "ttyUSB0", key: "station.refused.device.serialTarget" },
+        { name: "bad4", kind: "serial", target: "/dev/ttyUSB0", baud: 7, key: "station.refused.device.badDetails" },
+      ] as { name: string; kind: string; target: string; baud?: number; key?: string }[]) {
+        const { key, ...spec } = bad;
+        const rb = await ask(homeOwner, "POST", "/devices", spec);
         assert.ok(rb.status === 400 || rb.status === 422, `${bad.name}: ${rb.status} ${rb.text}`);
+        assert.equal(rb.json?.errorCode?.key, key, `${bad.name}: ${rb.text}`);
       }
 
       const addBoard = await ask(homeOwner, "POST", "/devices", { name: "board", kind: "serial", target: "/dev/ttyUSB0", baud: 9600 });

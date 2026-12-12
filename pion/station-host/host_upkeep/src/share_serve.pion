@@ -345,9 +345,20 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
 fn reply_json(status : Int, v : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(v)} }
 
 fn refused(status : Int, words : String) -> host_http::Reply { reply_json(status,base_codec::json_obj([("error",base_codec::json_str(words))])) }
-// `refused` with `errorCode` right after `error`; apart from `refused`, which a profile's share (not this domain's) uses too.
-fn refused_coded(status : Int, words : String, key : String) -> host_http::Reply {
-  reply_json(status,station_ops::refusal_json(words,Some(station_ops::notice_code(key))))
+// `refused` with `errorCode` right after `error`; apart from `refused`, which a profile's other refusals use too.
+fn refused_coded(status : Int, words : String, key : String, args~ : Array[(String, base_codec::Json)] = []) -> host_http::Reply {
+  reply_json(status,station_ops::refusal_json(words,Some(station_ops::notice_code(key,args=args))))
+}
+
+// A profile's share refused as its login cannot be shared (the key stands as a literal at each call).
+fn share_refused_reply(p : base_codec::Json) -> Option[host_http::Reply] {
+  match share_why(p) {
+    None => None
+    Some((why, NoKey)) => Some(refused(409,why))
+    Some((why, NotYet(name))) => Some(refused_coded(409,why,"station.refused.share.notYet",args=[("name",base_codec::json_str(name))]))
+    Some((why, ServedStays)) => Some(refused_coded(409,why,"station.refused.share.servedStays"))
+    Some((why, ServiceStays)) => Some(refused_coded(409,why,"station.refused.share.serviceStays"))
+  }
 }
 
 fn station_list(j : base_codec::Json) -> Option[Array[String]] {
@@ -362,7 +373,7 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
   let auto = on && jtrue(input,"allowAuto")
   let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => return refused(409,"unknown profile " + profile) }
   if borrowed_profile(p) { return refused(409,"this profile is another station's") }
-  if on { match share_refusal(p) { Some(why) => return refused(409,why); None => () } }
+  if on { match share_refused_reply(p) { Some(r) => return r; None => () } }
   let allow = match station_list(jget(input,"allow")) { Some(a) => station_common::json_str_arr(a); None => base_codec::json_null() }
   let stored = match station_list(jget(input,"among")) {
     _ if auto => match allow { Arr(a) if a.length() > 0 => allow; _ => base_codec::json_null() }

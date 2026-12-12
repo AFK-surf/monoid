@@ -8,10 +8,11 @@
 // (the admin API refuses their writes). A refusal is `{error, code}` with the code's status (CODES).
 import { homedir } from "node:os";
 import { basename } from "node:path";
-import { type Answer, type Request, json, param } from "../request.ts";
+import { type Answer, type Request, json, param, refusalFields } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { ConfigFile } from "../../ops/config.ts";
 import { type Lang, tr } from "../../ops/i18n.ts";
+import { code } from "../../ops/notice-code.ts";
 import { readOnly } from "../../mesh/credential.ts";
 import { CODES, Drive, DriveError, MAX_READ, MOST_ROOTS, TOO_BIG, rootsOf } from "../../drive/drive.ts";
 import { FolderWatches } from "../../drive/watch.ts";
@@ -37,7 +38,7 @@ export const refused = (e: unknown, lang: Lang): Answer => {
   const words = d.need
     ? tr(lang, d.need.window === "up" ? "station.drive.helperAsking" : d.need.window === "closed" ? "station.drive.helperClosed" : "station.drive.helperNeeded", { folder: folderWords(d.need.grant, d.need.top, lang) })
     : tr(lang, d.code === "permission" && d.message === MANAGE ? "station.drive.manage" : d.code === "too_large" && d.message === TOO_BIG ? "station.drive.tooBigToSend" : `station.drive.${d.code}`);
-  return json(CODES[d.code], JSON.stringify({ error: d.about ? `${d.about}: ${words}` : words, code: d.code, ...(d.have !== undefined ? { have: d.have } : {}) }));
+  return json(CODES[d.code], JSON.stringify(refusalFields(d.about ? `${d.about}: ${words}` : words, d.errorCode, { code: d.code, ...(d.have !== undefined ? { have: d.have } : {}) })));
 };
 
 const MANAGE = "a read-only member does not pin folders";
@@ -101,7 +102,9 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
       handle: answer(async (r) => {
         if (!anywhere(r)) throw new DriveError("permission", MANAGE);
         const asked = body(r).roots;
-        if (!Array.isArray(asked) || asked.length > MOST_ROOTS || asked.some((p) => typeof p !== "string")) throw new DriveError("invalid_request", `roots: at most ${MOST_ROOTS} paths`);
+        if (!Array.isArray(asked) || asked.length > MOST_ROOTS || asked.some((p) => typeof p !== "string")) {
+          throw new DriveError("invalid_request", `roots: at most ${MOST_ROOTS} paths`, undefined, Array.isArray(asked) && asked.length > MOST_ROOTS ? code("station.refused.drive.tooManyRoots", { limit: MOST_ROOTS }) : undefined);
+        }
         // The asker's workspace's own list: one the station joined keeps its own (`drive.workspaces`).
         const ws = r.viewer.home === false ? r.viewer.workspace : null;
         const drive = whole;

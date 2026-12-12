@@ -51,6 +51,50 @@ fn copies_archive_held(words : String, n : Int) -> host_http::Reply {
   if n > 0 { coded(409,words,"station.refused.copies.archiveHeld",args=[("n",base_codec::json_int(n))]) } else { said(409,words) }
 }
 
+// The catalog key of a backup-settings refusal by what it says (routes/copies.ts: the same sentences as Node's
+// `backupRefusalCode`, `restoreRefusalCode`; `backup_config.pion` and `copies_restore.pion` word them). Only these exact
+// sentences are coded: config checks and other refusals share the same answers and stay text only. `backup.s3[N].…`
+// is matched by its field with the index left out.
+fn copies_refusal_key(text : String) -> Option[String] {
+  match text {
+    "s3.endpoint is required" => return Some("station.refused.copies.endpointRequired")
+    "s3.endpoint must be a valid URL" => return Some("station.refused.copies.endpointInvalid")
+    "s3.endpoint must use https:// (http:// is allowed only for loopback)" => return Some("station.refused.copies.endpointHttps")
+    "s3.endpoint must not contain query or fragment" => return Some("station.refused.copies.endpointQuery")
+    "s3.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens)" => return Some("station.refused.copies.bucketInvalid")
+    "uploadMbps must be a non-negative number (0: no limit)" => return Some("station.refused.copies.uploadSpeedInvalid")
+    "this station has chats of its own: a copy is taken back only into a new one" => return Some("station.refused.copies.notEmpty")
+    "a restore is under way" => return Some("station.refused.copies.restoreRunning")
+    _ => ()
+  }
+  // (`backup.s3[N].<field> …` with N the digits of a target's place)
+  if !text.starts_with("backup.s3[") { return None }
+  let parts = text.split("].")
+  if parts.length() != 2 { return None }
+  let index = parts[0].slice(10, parts[0].length())
+  if index.length() == 0 { return None }
+  for i in 0..<index.length() {
+    let c = index.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+  }
+  match parts[1] {
+    "name is required" => Some("station.refused.copies.targetNameRequired")
+    "accessKeyId is required" => Some("station.refused.copies.accessKeyRequired")
+    "secretAccessKey is required" => Some("station.refused.copies.secretKeyRequired")
+    "encryptionKey must be a 64-character lowercase hex string" => Some("station.refused.copies.encryptionKeyInvalid")
+    _ => None
+  }
+}
+
+// The answer of a refusal with `status`: coded where `copies_refusal_key` knows its words and the status is Node's
+// (400 for a setting, 409 for a restore), else the words alone.
+fn copies_said(status : Int, text : String) -> host_http::Reply {
+  if status == 400 || status == 409 {
+    match copies_refusal_key(text) { Some(key) => return coded(status, text, key); None => () }
+  }
+  said(status, text)
+}
+
 // Backup settings in config.json are station-wide (all workspaces), so only the home workspace's owners/admins may mutate or test them.
 fn manages_backup(viewer : host_mesh::Viewer) -> Bool { viewer.home && viewer.manages() }
 
@@ -65,7 +109,7 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
       reply(200,base_codec::json_stringify(base_codec::json_obj([("records",self.copies.history_json(w,self.data,ws,limit))])))
     }
     ("PUT","/copies/settings") => {
-      if !manages_backup(viewer) { said(403,"only the workspace's owners and admins manage backup settings") }
+      if !manages_backup(viewer) { coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
       else {
         match self.copies.put_settings(w,self.data,ws,self.ask_json()) {
           Ok(v) => {
@@ -73,16 +117,16 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
             reply(200,base_codec::json_stringify(v))
           }
           Err((409,why,held)) => copies_archive_held(why,held)
-          Err((status,why,_)) => said(status,why)
+          Err((status,why,_)) => copies_said(status,why)
         }
       }
     }
     ("POST","/copies/s3/test") => {
-      if !manages_backup(viewer) { said(403,"only the workspace's owners and admins test backup targets") }
+      if !manages_backup(viewer) { coded(403,"only the workspace's owners and admins test backup targets","station.refused.copies.testManagersOnly") }
       else {
         match host_upkeep::copies_s3_test(w,self.data,self.ask_json(),self.stop) {
           Ok(v) => reply(200,base_codec::json_stringify(v))
-          Err((status,why)) => said(status,why)
+          Err((status,why)) => copies_said(status,why)
         }
       }
     }
@@ -111,7 +155,7 @@ fn http_query_value(q : String, k : String) -> Option[String] { http::query_para
 // it cannot begin (409), else answered 202 and the copy brought on this pool thread (`copies_restore.pion`).
 fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   let answer = fn(r : host_http::Reply) -> Unit { self.ask.answer(r.status,"application/json",r.body) }
-  if !self.ask.viewer.manages() { answer(said(403,"only the workspace's owners and admins restore a lost station's chats")); return }
+  if !self.ask.viewer.manages() { answer(coded(403,"only the workspace's owners and admins restore a lost station's chats","station.refused.copies.restoreManagersOnly")); return }
   let b = self.ask_json()
   let from = prop(b,"from")
   let from_station = match base_codec::json_get(from,"station") { Some(Str(s)) if s != "" => s; _ => "" }
@@ -125,7 +169,7 @@ fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   let from = if from_station != "" { from_station } else { "s3:" + from_s3 }
   let plane = match self.plane { Some(p) => p; None => { answer(said(409,"this station is not connected to the other stations of the workspace")); return } }
   match self.copies.restore_begins(self.data,ws,origin,g) {
-    Err(e) => { answer(said(409,e)); return }
+    Err(e) => { answer(copies_said(409,e)); return }
     Ok(_) => ()
   }
   answer(reply(202,"{\"restoring\":true}"))

@@ -141,7 +141,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
-    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins retire a station")) }
+    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
     if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
@@ -150,7 +150,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   // maintenance: connects/workspace.ts)
   if ask.method == "POST" && (path == "/connects/takeover" || path == "/connects/drain") {
     let m = match moves { Some(m) => m; None => return Some(said(404,"taking connects over is not available on this station")) }
-    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins do that")) }
+    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins do that","station.refused.workspace.managersOnly")) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
@@ -289,7 +289,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     None => ()
   }
   if ask.method == "GET" && path == "/copies/settings" {
-    if !viewer.manages() { return said(403,"only the workspace's owners and admins manage backup settings") }
+    if !viewer.manages() { return coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
     return match owner.copies {
       Some(copies) => reply(200,base_codec::json_stringify(copies.s3_settings(w,owner.data,viewer.workspace)))
       None => said(404,"backup settings are not available on this station")
@@ -467,7 +467,7 @@ pub fn terminal_member_dispatch(connects : Option[host_connects::ConnectsHandle]
       let id = http::url_decode(parts[1].replace("+", "%2B"))
       Some(match connects {
         Some(c) if c.end_terminal(id, viewer.workspace) => reply(200, "{}")
-        _ => said(404, "no such terminal")
+        _ => coded(404, "no such terminal", "station.refused.terminal.gone")
       })
     }
     _ => Some(no_route(method, path, "this station does not serve " + method + " /admin/api" + path + " yet"))

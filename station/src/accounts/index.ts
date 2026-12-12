@@ -72,7 +72,8 @@ import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUs
 import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
 import { claudeResetWith } from "./claude-reset.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
-import { Refused as Refusal, saidRefusal } from "../api/request.ts";
+import { Refused as Refusal, codedRefusal, saidRefusal } from "../api/request.ts";
+import { type NoticeCode, code, quote } from "../ops/notice-code.ts";
 
 /// How long GET /profiles/pace goes on the last two hours' spending read again each minute before it reads all
 /// PACE_HOURS of the spending and the allowances again: what lands in an older hour (the calls from before taken in,
@@ -877,9 +878,9 @@ export class Accounts {
   }
 
   /// Refused for a copy of another station's profile: it is changed there.
-  private own(id: string, lang: Lang) {
+  private own(id: string, lang: Lang, errorCode?: NoticeCode) {
     const p = this.rawProfile(id);
-    if (p && borrowed(p)) throw new Refusal(409, tr(lang, "station.share.borrowedEdit"));
+    if (p && borrowed(p)) throw new Refusal(409, tr(lang, "station.share.borrowedEdit"), errorCode !== undefined ? { errorCode } : undefined);
   }
 
   /// Profile `id` as config.json has it (undefined: none).
@@ -920,7 +921,7 @@ export class Accounts {
     if ((givenWorkspaces !== undefined || givenWithheld !== undefined) && !manages(viewer)) throw new Refusal(403, tr(lang, "station.share.managersOnly"));
     // Whether it is used at all is the managers' to say too, as where is (turning it off and on again clears
     // `withheld`), as on the Pion station (whole_api_admin_ops.pion accounts.profiles.put).
-    if (given.enabled !== undefined && !manages(viewer)) throw new Refusal(403, tr(lang, "station.context.managersOnly"));
+    if (given.enabled !== undefined && !manages(viewer)) throw codedRefusal(403, tr(lang, "station.context.managersOnly"), "station.refused.profile.managersOnly");
     if (givenWorkspaces !== undefined && givenWorkspaces !== null && (!Array.isArray(givenWorkspaces) || !givenWorkspaces.every(wsIdOk))) {
       throw new Refusal(400, "workspaces must be workspace ids");
     }
@@ -932,7 +933,7 @@ export class Accounts {
     const pausing = Object.keys(given).every((k) => k === "enabled") && given.enabled !== undefined;
     if (!pausing) this.own(id, lang);
     const before = this.profile(id);
-    if (given.enabled !== undefined && before?.machine === true) throw new Refusal(400, "a machine login cannot be paused here");
+    if (given.enabled !== undefined && before?.machine === true) throw codedRefusal(400, "a machine login cannot be paused here", "station.refused.account.machineNoPause");
     if (pausing && before !== undefined && borrowed(this.rawProfile(id))) {
       await this.save(viewer, `profile ${id}`, (raw) => {
         const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
@@ -981,7 +982,7 @@ export class Accounts {
       if (futureRuntime === "acp" && !acpEnvValid(givenEnv, true)) throw saidRefusal(lang, 400, "station.profile.acpInvalidEnv");
       if (isObject(givenEnv)) {
         for (const [key, value] of Object.entries(givenEnv)) {
-          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`invalid environment variable name ${key}`);
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw codedRefusal(400, `invalid environment variable name ${key}`, "station.refused.env.badName", { name: quote(key) });
           if (value === null) delete env[key];
           else if (typeof value === "string") env[key] = value;
         }
@@ -1298,7 +1299,7 @@ export class Accounts {
       }
     };
     checkAcpDelete(this.rawProfile(id));
-    this.own(id, lang);
+    this.own(id, lang, code("station.refused.profile.borrowedDelete"));
     const gone = this.profile(id);
     await this.save(viewer, `delete profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];

@@ -116,7 +116,7 @@ fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh
     return Some(said_json(403, "only the workspace's owners and admins can change profile workspaces"))
   }
   if has_enabled && !viewer.manages() {
-    return Some(said_json(403, "only the workspace's owners and admins can enable or disable a profile"))
+    return Some(coded(403, "only the workspace's owners and admins can enable or disable a profile", "station.refused.profile.managersOnly"))
   }
   if has_workspaces && !valid_ws_list_or_null(prop(body_j, "workspaces")) {
     return Some(said_json(400, "workspaces must be workspace ids"))
@@ -206,7 +206,7 @@ fn ProfileDoor::edit_profile_with(
   match validate_profile_manager_fields(body_j, ask.viewer) { Some(r) => return Some(r); None => () }
   let has_enabled = base_codec::json_get(body_j, "enabled").is_some()
   if has_enabled && prop(existing, "machine") is Bool(true) {
-    return Some(said_json(400, "a machine login cannot be paused here"))
+    return Some(coded(400, "a machine login cannot be paused here", "station.refused.account.machineNoPause"))
   }
   // P1-2: Borrowed copies can only be paused/unpaused locally (`enabled` only), never edited.
   let pausing_only = has_enabled && body.length() == 1
@@ -297,7 +297,7 @@ fn ProfileDoor::edit_profile_with(
     None => None
     Some(Obj(evs)) => {
       for ekv in evs {
-        if !env_name_ok(ekv.0) { return Some(said_json(400, "invalid environment variable name " + ekv.0)) }
+        if !env_name_ok(ekv.0) { return Some(coded(400, "invalid environment variable name " + ekv.0, "station.refused.env.badName", args=[("name", base_codec::json_str(station_ops::notice_quote(ekv.0)))])) }
         match ekv.1 {
           Str(_) | Null => ()
           _ => return Some(said_json(400, "env." + ekv.0 + ": must be a string or null"))
@@ -554,7 +554,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
   }
   if is_borrowed(existing) {
-    return Some(said_json(409, "a shared copy cannot be deleted here"))
+    return Some(coded(409, "a shared copy cannot be deleted here", "station.refused.profile.borrowedDelete"))
   }
   let mut launch_denied = false
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
@@ -663,7 +663,7 @@ fn ProfileDoor::crud_route(
           match validate_profile_manager_fields(bj, ask.viewer) { Some(r) => return Some(Some(r)); None => () }
           // P2 R5: Machine profile creation enforces the exact same `enabled` rule as PUT /profiles/:id.
           if base_codec::json_get(bj, "enabled").is_some() {
-            return Some(Some(said_json(400, "a machine login cannot be paused here")))
+            return Some(Some(coded(400, "a machine login cannot be paused here", "station.refused.account.machineNoPause")))
           }
         }
         _ => ()

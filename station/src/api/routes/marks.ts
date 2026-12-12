@@ -176,7 +176,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
               const own = card === undefined || card === null ? undefined : cardChoice?.(card);
               const at = { thread: t.id, n, ts: asked?.ts ?? null };
               const why = own?.may(r.viewer, card, at) ?? null;
-              if (why !== null) throw new Refused(403, why);
+              if (why !== null) throw typeof why === "string" ? new Refused(403, why) : new Refused(403, why.message, { errorCode: why.errorCode });
               if (!s.closeCard(viewer, t.id, n, option, r.lang, optionId || undefined)) throw saidRefusal(r.lang, 409, "station.admin.waitChanged");
               // (the part is told the card's own label and only an id the card gives that option, never the words a
               // device showed it in: an id asked for on a card from before ids decides nothing)

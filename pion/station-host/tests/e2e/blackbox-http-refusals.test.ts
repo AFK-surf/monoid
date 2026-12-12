@@ -200,7 +200,7 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     same(await s.ask(s.member, "PUT", "/git-identities", { gitEmail: "nope" }), row("git.badEmail"));
     same(await s.ask(s.member, "PUT", "/git-identities", { email: "ivy@example.com", gitName: "x" }), row("git.managersOnly"));
     same(await s.ask(s.member, "PUT", "/workspace-settings", {}), row("workspace.managersOnly"));
-    // P-9: a refusal of the profile routes (PR 3) still has no code.
+    // A config check no key names stays words alone.
     const profile = await s.ask(s.member, "PUT", "/profiles/nope", {});
     seen.push(profile.text);
     // (accounts/index.ts `putProfile`: an id config.json lacks is made, and one with no runtime refused as config.json's check says)
@@ -218,7 +218,7 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     );
     coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x".repeat(524_289) }), 413, "a file of the memory is at most 524288 bytes", "station.refused.memory.tooLarge", { most: 524288 });
     coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x", baseHash: "a".repeat(64) }), 409, "the file changed since it was read", "station.refused.memory.changed");
-    // a profile's refusals stay words alone: PR 3's.
+    // a member's share of a profile is refused first as `station.share.managersOnly` words, which no key names.
     const noProfile = await s.ask(s.member, "POST", "/profiles/nope/share", {});
     seen.push(noProfile.text);
     assert.equal(noProfile.json?.errorCode, undefined, noProfile.text);
@@ -249,6 +249,35 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     same(await s.ask(s.member, "POST", "/sessions", { runtime: "claude" }), row("saidPassthrough"));
     const turnOn = await s.ask(s.owner, "PUT", "/runtimes", { runtime: "claude", enabled: true });
     assert.equal(turnOn.status, 200, turnOn.text);
+
+    // B13: the device group's refusals (Refusals PR 3): copies, retire, devices, rigs, terminals and the drive's roots.
+    // (the Node answers are station/test/refusal-routes.test.ts for copies and drive, and the domain tests for the rest)
+    same(await s.ask(s.member, "PUT", "/copies/settings", {}), row("copies.settingsManagersOnly"));
+    same(await s.ask(s.owner, "PUT", "/copies/settings", { s3: [{ id: "a", name: "a", bucket: "bkt", accessKeyId: "k", secretAccessKey: "s", encryptionKey: "ab".repeat(32) }] }), row("copies.endpointRequired"));
+    same(await s.ask(s.member, "POST", "/copies/restore", {}), row("copies.restoreManagersOnly"));
+    const lostStation = "0123456789abcdef".repeat(4);
+    same(await s.ask(s.owner, "POST", "/copies/restore", { station: lostStation, gen: "g1-01234567", from: { station: lostStation } }), row("copies.notEmpty"));
+    same(await s.ask(s.member, "POST", "/retire/again", {}), row("retire.managersOnly"));
+    same(await s.ask(s.owner, "POST", "/retire/again", {}), row("retire.notUnderway"));
+    same(await s.ask(s.owner, "POST", "/devices", { kind: "tcp", name: "x", target: "nohost" }), row("device.tcpTarget"));
+    const firstDevice = await s.ask(s.owner, "POST", "/devices", { kind: "tcp", name: "x", target: "127.0.0.1:9" });
+    assert.equal(firstDevice.status, 200, firstDevice.text);
+    same(await s.ask(s.owner, "POST", "/devices", { kind: "tcp", name: "x", target: "127.0.0.1:9" }), row("device.nameTaken"));
+    same(await s.ask(s.owner, "POST", "/devices/pair/finish", { pairId: "nope" }), row("device.pairSessionLost"));
+    same(await s.ask(s.owner, "POST", "/rigs/requests/nope/decide", {}), row("request.gone"));
+    same(await s.ask(s.owner, "GET", `/rigs/${"0123456789abcdef".repeat(4)}/log`), row("rig.gone"));
+    same(await s.ask(s.member, "PUT", "/drive/roots", { roots: ["relative"] }), row("drive.rootNotAbsolute"));
+    same(await s.ask(s.member, "POST", "/terminals/nope/end", {}), row("terminal.gone"));
+
+    // B14: the project, environment, MCP, tool and profile refusals (Refusals PR 3): the fixture's S49 to S54.
+    same(await s.ask(s.member, "POST", "/projects/rename", { from: "a", to: "a" }), row("project.sameName"));
+    same(await s.ask(s.member, "PUT", `/threads/${thread}/classification`, { project: "x".repeat(81) }), row("project.nameTooLong"));
+    same(await s.ask(s.member, "PUT", `/threads/${thread}/classification`, { tags: ["a", "b", "c", "d"] }), row("project.tooManyTags"));
+    same(await s.ask(s.owner, "PUT", "/agent-env", { env: { "A-B": "x" } }), row("env.badName"));
+    same(await s.ask(s.member, "PUT", "/mcp-servers", { servers: {} }), row("mcp.managersOnly"));
+    same(await s.ask(s.member, "PUT", "/tools/access", { access: "off" }), row("tool.managersOnly"));
+    // (Pion's own words: the Node answer is `tr(station.context.managersOnly)`)
+    coded(await s.ask(s.member, "PUT", "/profiles/cc", { enabled: false }), 403, "only the workspace's owners and admins can enable or disable a profile", "station.refused.profile.managersOnly");
 
     // B8: no body of any answer says `"errorCode":null`.
     assert.ok(seen.length >= 30, `${seen.length} bodies seen`);
