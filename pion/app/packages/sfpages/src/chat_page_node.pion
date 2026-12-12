@@ -23,7 +23,7 @@ import "view"
 /// `lead` the unread line under its top, its tips `tips`, its time on top `stint`;
 /// what is read told the core while `shows` (chat_read_node). `cover_to`: how tall what covers it comes to be, as
 /// chat_body_node takes it.
-pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool) -> Unit {
+pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool, retained_on_stack? : () -> Bool) -> Unit {
   let cover = match cover { Some(v3) => v3, None => fn() { bar_foot } }
   let room = match room { Some(v3) => v3, None => list_room }
   let foot = match foot { Some(v3) => v3, None => fn() { list_foot } }
@@ -371,7 +371,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }
       }, sending=sending, core=core, cover=cover, cover_to?=cover_to, room=room, foot=fn() { foot() + (if sfbase::ask_clears((here.view)()) { float_ask_clear } else { 0.0 }) }, foot_clear_extra=foot_clear_extra, feedback_held=feedback_held, composer?=composer, lead=lead, read=fn(place, scroll, rows, reopening, on_reopened) {
         chat_read_node(o, src, r, view, place, scroll, rows, shows, cover, fn() { cover() + room }, rest=read_rest, reopening=reopening, on_reopened=on_reopened, on_stack=on_stack)
-      }, to=r, shows=shows, msgs=fn() {
+      }, to=r, shows=shows, retained_on_stack?=retained_on_stack, msgs=fn() {
         // (its topic's version followed too: a subscription made anew gives its list once its first answer comes, the
         // same head read or not)
         src.topic("chat", sfbase::chat_params(r)).get().version |> ignore

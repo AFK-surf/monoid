@@ -806,7 +806,7 @@ fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view:
 /// what covers the list's top comes to be (the bar's second row measured as the bar is laid out, after the list was
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
-fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]]) -> view::View {
+fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]], retained_on_stack? : () -> Bool) -> view::View {
   let sending = match sending { Some(v2) => v2, None => fn() { [] } }
   let core = match core { Some(v2) => v2, None => Option::None }
   let cover = match cover { Some(v2) => v2, None => fn() { bar_foot } }
@@ -820,6 +820,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let made = match made { Some(v2) => v2, None => fn(_, _) { } }
   let read = match read { Some(v2) => v2, None => fn(_, _, _, _, _) { } }
   let shows = match shows { Some(v2) => v2, None => fn() { true } }
+  let retained_on_stack = retained_on_stack.unwrap_or(fn() { false })
   let msgs = match msgs { Some(v2) => v2, None => fn() { Option::None } }
 
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
@@ -835,6 +836,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // (taken back from the stack's kept left (its on_rest's wake), till the chat's first answer since is placed: what
   // came meanwhile simply there, nothing of it held or made its way in, the list put where it was left)
   let reopening = signals::ref_new(false)
+  let covered = signals::ref_new(false)
   let on_reopened : signals::Ref[(Bool) -> Unit] = signals::ref_new(fn(_) { })
   let reopen_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
   // (an agent's message come by data while its agent's line shows and the list is at its foot: how it comes out of
@@ -1445,6 +1447,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       drop_sent_from("o:" + l.row.id)
     }
     if v.alive() {
+      covered.v = signals::untracked(retained_on_stack)
       reopening.v = true
       place.rest()
     } else {
@@ -1930,7 +1933,13 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     newest_was.v = collections::opt_map(signals::untracked(newest), fn(n) { n.0 })
     let mut moved = false
     if !collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
-      match opens() {
+      // A covered page already at the end keeps following it when shown again.
+      // An unread marker still gets the first visible position.
+      let at_end = signals::untracked(fn() {
+        covered.v && !(here.view)().newer && !list.has("line") &&
+        (collections::ordered_map_get_mapkey(sfbase::kept_places, chat) is Some(p) && p.bottom >= 0.0)
+      })
+      match if at_end { Option::None } else { opens() } {
         Some((k, slice, at)) => {
           jump.put.set(1)
           chat_stand(jump, place, k, at, signals::untracked(cover), slice=slice)
@@ -1939,7 +1948,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         Option::None => {
           chat_stand_left(jump, chat)
           late.v = signals::untracked(here.view).at is Option::None
-          if !signals::untracked(fn() { scroll.at_foot_now() }) {
+          if at_end || !signals::untracked(fn() { scroll.at_foot_now() }) {
             place.to_end(glide=false)
             moved = true
           }
