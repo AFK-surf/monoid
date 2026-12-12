@@ -910,7 +910,8 @@ fn ClientCore::choose_presets_held(self : ClientCore, ws : String) -> (Array[(St
 /// `heldOf` as `choose_presets_held` reads it, for the new chat's page, its stamp and what is picked there (writes and
 /// the other pages read it whole each time), parsed once a text: read again each time (the workspace readable, the
 /// text as the store has it now), the last parse taken only for the same database, workspace and text. `None` where
-/// nothing is read; nothing kept of a read refused, failed or empty.
+/// nothing is read; nothing kept of a read refused, failed, missing, not of the shape written or empty, and what was
+/// kept let go of as it is (and as the core stops: `ClientCore::stop`).
 fn ClientCore::choose_presets_kept(self : ClientCore, ws : String) -> Option[ChoosePresetsHeld] {
   if ws.length() == 0 || !self.can_read_workspace(ws) {
     match self.choose.presets_held {
@@ -919,14 +920,28 @@ fn ClientCore::choose_presets_kept(self : ClientCore, ws : String) -> Option[Cho
     }
     return None
   }
+  // (another database's parse let go of at once, never kept beside this one's)
+  match self.choose.presets_held {
+    Some(h) => if h.db_id != self.db.id { self.choose.presets_held = None }
+    None => ()
+  }
   let text = match store::get_workspace_pref(self.db, ws, "presetRecords") {
     sql::SqlResult::Ok(Some(s)) => s
-    _ => return None
+    _ => {
+      // (none kept, or not read: what was kept of it let go of)
+      match self.choose.presets_held {
+        Some(h) => if h.ws == ws { self.choose.presets_held = None }
+        None => ()
+      }
+      return None
+    }
   }
   match self.choose.presets_held {
     Some(h) => if h.db_id == self.db.id && h.ws == ws && (physical_equal(h.text, text) || h.text == text) { return Some(h) }
     None => ()
   }
+  // (a text not the one kept: the last parse let go of before this one is made, kept only if it is read whole)
+  self.choose.presets_held = None
   let raw = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return None

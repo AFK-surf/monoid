@@ -97,7 +97,7 @@ test "newChat preset scale: kept presets parsed once a text, made again as the t
   }
   let first_db = core.db
   core.db = other
-  ch_must(core.choose_presets_kept(CH_WS).is_none() && pk_same(pk_held(core), h4), "the other database keeps none: none read, none taken from the first")
+  ch_must(core.choose_presets_kept(CH_WS).is_none() && pk_held(core).is_none(), "the other database keeps none: none read, the first's let go of")
   pk_put(core, pk_records([("p002", pk_record("p002", "Dock")), ("p003", pk_record("p003", "Yard"))], 0))
   let on_other = core.choose_presets_kept(CH_WS)
   ch_must(!pk_same(on_other, h4) && (match on_other { Some(h) => h.db_id == other.id && h.records.length() == 2; None => false }), "its own parse")
@@ -143,16 +143,29 @@ test "newChat preset scale: kept presets never kept of a read that failed, nothi
   pk_put(core, text)
   let h = core.choose_presets_kept(CH_WS)
   ch_must(pk_same(h, pk_held(core)), "kept")
-  // a read that fails: nothing, and what was kept not taken for it
+  // a read that fails: nothing, and what was kept let go of, never taken for it
   sim.fail_sql_contains = "FROM workspace_pref"
-  ch_must(core.choose_presets_kept(CH_WS).is_none(), "a failed read: none")
+  ch_must(core.choose_presets_kept(CH_WS).is_none() && pk_held(core).is_none(), "a failed read: none, what was kept let go of")
   sim.fail_sql_contains = ""
-  ch_must(pk_same(core.choose_presets_kept(CH_WS), h), "read again: the same text, the same parse")
+  let h2 = core.choose_presets_kept(CH_WS)
+  ch_must(!pk_same(h2, h) && pk_same(h2, pk_held(core)), "read again: parsed again")
+  ch_must((match (h, h2) { (Some(a), Some(b)) => a.text == b.text && a.records.length() == b.records.length() && a.live.length() == b.live.length(); _ => false }), "the same text, the same records")
   // a write that fails, rolled back: the text kept is what is read, the parse of it taken
   sim.fail_pref_key = "presetRecords"
   ch_must(!(store::put_workspace_pref(core.db, CH_WS, "presetRecords", pk_records([], 0)) is sql::SqlResult::Ok(_)), "the write fails")
   sim.fail_pref_key = ""
-  ch_must(pk_same(core.choose_presets_kept(CH_WS), h) && ch_s(ch_new_chat(core, 1), "presets").contains("p001"), "as it was")
+  ch_must(pk_same(core.choose_presets_kept(CH_WS), h2) && ch_s(ch_new_chat(core, 1), "presets").contains("p001"), "as it was")
+  // none kept any more: what was kept let go of; then a text not of the shape written, then an empty one: none kept
+  ch_must(store::delete_workspace_pref(core.db, CH_WS, "presetRecords") is sql::SqlResult::Ok(_), "deleted")
+  ch_must(core.choose_presets_kept(CH_WS).is_none() && pk_held(core).is_none(), "none kept: let go of")
+  pk_put(core, text)
+  ch_must(core.choose_presets_kept(CH_WS).is_some() && pk_held(core).is_some(), "kept again")
+  pk_put(core, "{\"records\":")
+  ch_must(core.choose_presets_kept(CH_WS).is_none() && pk_held(core).is_none(), "not of the shape written: let go of")
+  pk_put(core, text)
+  let _ = core.choose_presets_kept(CH_WS)
+  pk_put(core, "{\"records\":{},\"before\":[]}")
+  ch_must(core.choose_presets_kept(CH_WS).is_some() && pk_held(core).is_none(), "empty: let go of")
 }
 
 test "newChat preset scale: kept presets read an id kept twice as the old read does, deletions too, and list those not deleted" {
@@ -208,4 +221,44 @@ test "newChat preset scale: kept presets find a record by its key, as the old re
     None => ch_must(false, "read")
   }
   ch_must(pk_ids(ch_new_chat(core, 1)) == "p001 p001", "both listed by the id they say: " + pk_ids(ch_new_chat(core, 2)))
+}
+
+test "newChat preset scale: kept presets let go of as the core stops, the account signs out or another is mounted, read again after" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let text = pk_records([("p001", pk_record("p001", "Ship"))], 5)
+  pk_put(core, text)
+  // the core stopped: let go of, nothing read since; read again as it is asked
+  ch_must(core.choose_presets_kept(CH_WS).is_some() && pk_held(core).is_some(), "kept")
+  core.stop()
+  ch_must(pk_held(core).is_none(), "the core stopped: let go of")
+  match core.choose_presets_kept(CH_WS) {
+    Some(h) => ch_must(h.get("p001").is_some() && pk_held(core).is_some(), "read again after")
+    None => ch_must(false, "read again after the stop")
+  }
+  // the account signed out (the unauthenticated database mounted): let go of with what was chosen
+  let mem_sim = SimAccountDb::new(rt)
+  let mem_db = match sql::Sql::open(mem_sim.sh, ":memory:") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("mem open")
+  }
+  core.switch_to_unauthenticated_db(mem_db)
+  ch_must(pk_held(core).is_none(), "signed out: let go of")
+  // another account mounted: nothing of the first kept; its own presets read as they are
+  let bob_sim = SimAccountDb::new(rt)
+  let bob_db = match sql::Sql::open(bob_sim.sh, "acct-bob") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("bob open")
+  }
+  match core.switch_account_db(bob_db, "u-bob", emit_auth_boundary=false) {
+    Ok(_) => ()
+    Err(e) => panic("switch to bob: " + e)
+  }
+  ch_must(pk_held(core).is_none(), "another mounted: none kept before it is read")
+  pk_put(core, pk_records([("p009", pk_record("p009", "Barn"))], 0))
+  match core.choose_presets_kept(CH_WS) {
+    Some(h) => ch_must(h.db_id == bob_db.id && h.get("p009").is_some() && h.get("p001").is_none(), "its own presets, none of the first's")
+    None => ch_must(false, "read under the other account")
+  }
 }

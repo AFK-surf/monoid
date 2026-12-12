@@ -22,12 +22,20 @@ fn prv_records(name : String) -> String {
   "{\"records\":{" + parts.join(",") + "},\"before\":[]}"
 }
 
-/// The frames the core sent since it was last asked, those of subscription `id` (`None`: all).
+/// The frames the core sent since it was last asked, those whose top-level `id` is `id` (`None`: all).
 fn prv_frames(core : ClientCore, id : Option[Int]) -> Array[String] {
   let out : Array[String] = []
   for e in core.drain_pending_wire_events() {
     match id {
-      Some(n) => if e.0.contains("\"id\":" + n.to_string() + ",") { out.push(e.0) }
+      Some(n) =>
+      match base_codec::json_parse(e.0) {
+        base_codec::JsonParseResult::Ok(j) =>
+        match base_codec::json_get(j, "id") {
+          Some(base_codec::Json::Num(v, _)) => if v.to_int() == n { out.push(e.0) }
+          _ => ()
+        }
+        base_codec::JsonParseResult::Err(_) => ch_must(false, "a frame not JSON: " + e.0)
+      }
       None => out.push(e.0)
     }
   }
@@ -53,13 +61,13 @@ fn prv_kept_bytes(db : sql::Sql) -> String {
   let ws = match store::get_workspace(db, CH_WS) {
     sql::SqlResult::Ok(Some(r)) => r.json
     sql::SqlResult::Ok(None) => "none"
-    sql::SqlResult::Err(e) => "error " + e.message
+    sql::SqlResult::Err(e) => panic("the workspace's row not read: " + e.message)
   }
   let pref = fn(name : String) -> String {
     match store::get_workspace_pref(db, CH_WS, name) {
       sql::SqlResult::Ok(Some(t)) => t
       sql::SqlResult::Ok(None) => "none"
-      sql::SqlResult::Err(e) => "error " + e.message
+      sql::SqlResult::Err(e) => panic(name + " not read: " + e.message)
     }
   }
   "workspace " + ws + "\npresetRecords " + pref("presetRecords") + "\nchoice:preset " + pref("choice:preset")
@@ -120,8 +128,13 @@ fn prv_run(kept_subscribed : Bool) -> Unit {
     // (the page in hand is told something at the boundary: refused, waiting or a value without it)
     let mut told = 0
     for f in at_boundary {
-      if f.contains("\"id\":2,") {
-        told += 1
+      match base_codec::json_parse(f) {
+        base_codec::JsonParseResult::Ok(j) =>
+        match base_codec::json_get(j, "id") {
+          Some(base_codec::Json::Num(v, _)) => if v.to_int() == 2 { told += 1 }
+          _ => ()
+        }
+        base_codec::JsonParseResult::Err(_) => ch_must(false, tag + "a frame not JSON: " + f)
       }
     }
     ch_must(told > 0, tag + "the page in hand told at the boundary: " + at_boundary.join(" | "))
