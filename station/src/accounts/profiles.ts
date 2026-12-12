@@ -18,7 +18,7 @@ import { CONSOLE, RenewRefused } from "./console.ts";
 import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./cursor.ts";
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
-import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
@@ -232,7 +232,7 @@ export const loginCommand = (runtime: Runtime | undefined, home: string, machine
   : runtime === "codex" ? `CODEX_HOME=${home} codex login`
   : runtime === "grok" ? `GROK_HOME=${join(home, "grok")} grok login --device-auth`
   : runtime === "devin" ? `XDG_DATA_HOME=${devinData(home)} devin auth login --force-manual-token-flow`
-  : runtime === "agy" ? `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=${agyHome(home)} agy`
+  : runtime === "agy" ? `AGY_UNIFIED_LOGIN=${AGY_LOGIN_ENV.AGY_UNIFIED_LOGIN} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_LOGIN_ENV.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_LOGIN_ENV.SSH_CLIENT}' HOME=${agyHome(home)} agy`
   : runtime === "kiro" ? (os === "macos" ? `HOME=${kiroMacAuthHome(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow` : `XDG_DATA_HOME=${kiroData(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow`)
   : runtime === "copilot" ? ""
   : "";

@@ -197,6 +197,29 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
+test "parity(accounts-login): only agy sign-ins select the Google OAuth menu in agy 1.5.30" {
+  let root = "/tmp/sf-login-agy-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  for scenario in [("agy", false), ("agy", true), ("codex", false)] {
+    let (runtime, enterprise) = scenario
+    for inherited in ["AGY_UNIFIED_LOGIN=1", ""] {
+      let env : Array[String] = []
+      if inherited != "" { env.push(inherited) }
+      match prepare_cli_login_spec(root, "profile", runtime, root + "/home", "", "", enterprise, 1L, env, words) {
+        Ok((_, _, _, kiro, agy)) => profile_login_finalize_pty_parts(kiro, agy, false)
+        Err((_, e)) => panic("prepare " + runtime + " sign-in: " + e)
+      }
+      let flags : Array[String] = []
+      for entry in env {
+        if entry.starts_with("AGY_UNIFIED_LOGIN=") { flags.push(entry) }
+      }
+      let expected = if runtime == "agy" { "AGY_UNIFIED_LOGIN=0" } else { inherited }
+      debug_assert(flags.join(",") == expected, runtime + " sign-in expected " + expected + ", got " + flags.join(","))
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
 test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI stripping, and Claude --claudeai --email" {
   let root = "/tmp/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
