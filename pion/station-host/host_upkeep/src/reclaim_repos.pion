@@ -233,11 +233,21 @@ pub fn prune_repo_branches_in(w : World, t : host_runtime::CancelToken, data : S
   })
 }
 
-pub fn prune_repo_branches_all(w : World, t : host_runtime::CancelToken, data : String, now : Int64) -> Result[Array[RepoBranchSummary], String] {
-  let root = match real(data) { Some(p) => p; None => return Ok([]) }
+pub fn prune_repo_branches_all(w : World, t : host_runtime::CancelToken, data : String, now : Int64, clones_active : () -> Bool = fn() -> Bool { false }) -> Result[Array[RepoBranchSummary], String] {
+  let (summaries, _) = prune_repo_branches_pass(w, t, data, now, clones_active)?
+  Ok(summaries)
+}
+
+// A partial scan must not claim today's slot. The next upkeep pass can retry it.
+fn prune_repo_branches_pass(
+  w : World, t : host_runtime::CancelToken, data : String, now : Int64, clones_active : () -> Bool,
+) -> Result[(Array[RepoBranchSummary], Bool), String] {
   let out : Array[RepoBranchSummary] = []
+  if clones_active() { return Ok((out, false)) }
+  let root = match real(data) { Some(p) => p; None => return Ok((out, false)) }
   for clone in discover(w, root) {
     if host_runtime::cancelled(t) { return Err("repo upkeep cancelled") }
+    if clones_active() { return Ok((out, false)) }
     match prune_repo_branches_in(w, t, root, clone, now) {
       Ok(s) => out.push(s)
       Err(e) => {
@@ -246,7 +256,7 @@ pub fn prune_repo_branches_all(w : World, t : host_runtime::CancelToken, data : 
       }
     }
   }
-  Ok(out)
+  Ok((out, true))
 }
 
 pub fn prune_expired_repo_bundles(w : World, data : String, now : Int64) -> Array[String] {
@@ -491,17 +501,18 @@ fn run_repo_git_captured(
   )
 }
 
-// Runs shared-clone repo branch pruning (daily, reading/writing `lastRepoBranchesAt` from the single
-// `upkeep-state.json` source of truth) and pack maintenance (`station_jobs::keep_all_shared_clone_packs`, the clones
-// whose maintenance keeps failing read from and kept in its `repoGcFailures`, so a restart does not run again what
-// failed), throttled to `REPO_UPKEEP_EVERY_MS` (10m) with a real monotonic `elapsed_ms` clock and zero locks held
-// while spawning git subprocesses.
+// Pack maintenance of the shared clones (`station_jobs::keep_all_shared_clone_packs`, storage.ts `repo packs`;
+// clones whose maintenance keeps failing are read from and kept in `upkeep-state.json`'s `repoGcFailures`, so a
+// restart does not run again what failed), throttled to `REPO_UPKEEP_EVERY_MS` (10m) with a real monotonic
+// `elapsed_ms` clock and zero locks held while spawning git subprocesses. `daily` is the round's (storage.ts
+// `daily`: `lastRepoBranchesAt` due as the round began), whose branches `run_upkeep_pass` prunes.
 pub fn run_repo_packs_upkeep(
   w : World,
   t : host_runtime::CancelToken,
   pack_state : RepoPackState,
   data : String,
   now : Int64,
+  daily : Bool,
   state_lock : Mutex[Int],
   on_warn : (String) -> Unit,
   repo_git : Option[(String, Array[String], Int64, Bool, String) -> (Bool, String)] = None,
@@ -509,28 +520,18 @@ pub fn run_repo_packs_upkeep(
   elapsed_ms : Option[() -> Int64] = None,
   force : Bool = false,
   on_error : Option[(String) -> Unit] = None,
+  clones_active : () -> Bool = fn() -> Bool { false },
 ) -> Bool {
-  if !force && pack_state.last_run_at[0] > 0L && now - pack_state.last_run_at[0] < REPO_UPKEEP_EVERY_MS {
+  let started = clock_monotonic_us() / 1000L
+  if !force && pack_state.last_run_at[0] > 0L && started - pack_state.last_run_at[0] < REPO_UPKEEP_EVERY_MS {
     return false
   }
   let _ = state_lock.lock()
   let fields_res = state_fields(w, data)
   state_lock.unlock()
   let state = match fields_res { Ok(fs) => base_codec::json_obj(fs); Err(_) => base_codec::json_obj([]) }
-  let last_branches = station_common::json_int64_field(state, "lastRepoBranchesAt").unwrap_or(-86400000L)
   let failures = station_jobs::repo_gc_failures_from_json(base_codec::json_get(state, "repoGcFailures"))
   let failures_before = base_codec::json_stringify(station_jobs::repo_gc_failures_to_json(failures))
-  let daily = now - last_branches >= 86400000L
-  if daily {
-    match prune_repositories(w, t, data, now) {
-      Ok(_) => {
-        let _ = state_lock.lock()
-        let _ = save_field(w, data, "lastRepoBranchesAt", base_codec::json_int64(now))
-        state_lock.unlock()
-      }
-      Err(e) => on_warn("repo upkeep: " + e)
-    }
-  }
   let git_fn = match repo_git {
     Some(f) => f
     None => fn(dir : String, args : Array[String], timeout_ms : Int64, bg : Bool, input : String) -> (Bool, String) {
@@ -547,7 +548,7 @@ pub fn run_repo_packs_upkeep(
     daily,
     now,
     failures,
-    fn() -> Bool { host_runtime::cancelled(t) },
+    fn() -> Bool { host_runtime::cancelled(t) || clones_active() },
     git_fn,
     on_warn=Some(on_warn),
     round_budget_ms=gc_round_budget_ms,
@@ -563,7 +564,7 @@ pub fn run_repo_packs_upkeep(
     match save_field(w, data, "repoGcFailures", failures_now) { Err(e) => on_warn("repo upkeep: " + e); Ok(_) => () }
     state_lock.unlock()
   }
-  pack_state.last_run_at[0] = now
+  pack_state.last_run_at[0] = started
   true
 }
 
@@ -575,7 +576,9 @@ pub fn relieve_repos_now(
   now : Int64,
   low_bytes : Int64,
   free_probe : Option[() -> Option[Int64]] = None,
+  clones_active : () -> Bool = fn() -> Bool { false },
 ) -> Result[Array[String], String] {
+  if clones_active() { return Ok([]) }
   let check_free = fn() -> Option[Int64] {
     match free_probe {
       Some(f) => f()
@@ -718,6 +721,7 @@ pub fn relieve_repos_now(
     let url = match git(w, t, cand.clone.path, ["remote", "get-url", primary]) { Ok(u) => u.trim(); Err(_) => continue }
     if !is_recoverable_remote_url(url) { continue }
 
+    if clones_active() { break }
     let _ = prune_repo_branches_in(w, t, root, cand.clone, now)
 
     match git(w, t, cand.clone.path, ["rev-list", "--count", "--all", "HEAD", "--not", "--remotes"]) {
@@ -752,6 +756,7 @@ pub fn relieve_repos_now(
       _ => break
     }
     if real(cand.clone.path) != Some(cand.clone.path) || !within(cand.clone.path, real_repos) { continue }
+    if clones_active() { break }
     match remove_tree_under_root_cancellable(w, t, root, cand.clone.path, 60000) {
       Ok(_) => {
         let mut cur = dirname_posix(cand.clone.path)

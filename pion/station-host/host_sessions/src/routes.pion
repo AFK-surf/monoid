@@ -85,6 +85,7 @@ pub enum Request {
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
+  RemoteUpkeep(host_upkeep::RemoteMaintenance)
   RemoteJobsEndsDone(Int64, Result[String, String])
   PlaceDrain
   PostFiled(PostFiled)
@@ -598,6 +599,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
 pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
   let done : Channel[host_http::Reply] = Channel::new(1)
   if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
+}
+
+// Only the disk worker waits for relief. A rejected ask must wake it too.
+pub fn ask_remote_upkeep(box : host_runtime::Mailbox[Request], task : host_upkeep::RemoteMaintenance) -> Unit {
+  if box.try_send(Request::RemoteUpkeep(task)) { wake() } else { task.finish(false) }
 }
 
 pub fn ask_stop_job(box : host_runtime::Mailbox[Request], id : String, done : host_http::Pending) -> Unit {

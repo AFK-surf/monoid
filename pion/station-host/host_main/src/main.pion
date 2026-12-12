@@ -676,6 +676,19 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let _ = upkeep.start_forewarn_patrol(w, owners, data, fn() -> Bool { plane.has_relay_conflict() }, fn(warn : host_upkeep::ForewarnWarning) -> Unit {
         host_upkeep::station_log_warn(w, warn.at, warn.message, host_upkeep::forewarn_warning_fields(warn))
       }, stop=Some(token), end_live_orphan=Some(fn(runners_dir : String, id : String, started_at : Int64, now_ms : Int64) -> Bool { status_procs.end_live_orphan(runners_dir, id, started_at, now_ms) }))
+      let patrol = fn() -> host_upkeep::Patrol { host_upkeep::Patrol::{
+        sessions: Some(host_upkeep::PatrolSessions::{
+          orphan_lease: host_sessions::orphan_room_lease(sessions),
+          maintenance: host_sessions::session_maintenance_for_box(w, data, sessions),
+        }),
+        jobs: fn() -> Unit { host_sessions::ask_job_upkeep(sessions) },
+        remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(sessions, task) },
+        error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
+      } }
+      match upkeep.start_patrol(w, owners, data, patrol, stop=Some(token)) {
+        Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
+        Ok(_) => ()
+      }
       spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd) })
       scope(w, fn(s : Scope) -> Unit {
         // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive
