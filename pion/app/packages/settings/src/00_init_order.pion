@@ -5497,7 +5497,7 @@ let en_packed : String =
 "Every message in the groups it is in goes to the session.\u{1e}" +
 "Every message the bot receives in Telegram goes into the session.\u{1e}" +
 "Once mentioned, later messages in the same group need no @.\u{1e}" +
-"Once the bot is @-mentioned or replied to, later messages in that group or topic need no @; every private chat message goes into the session.\u{1e}" +
+"Once the bot is @-mentioned or replied to, later messages in that group or topic need no @, if Group Privacy is off in @BotFather; every private chat message goes into the session.\u{1e}" +
 "A connect is how people reach {name}, such as a Slack app. Each lives on a station and is bound to a model.\u{1e}" +
 "Add connect\u{1e}" +
 "Add your first connect\u{1e}" +
@@ -8003,7 +8003,7 @@ let ja_packed : String =
 "参加しているグループ内のすべてのメッセージがセッションに入ります。\u{1e}" +
 "ボットが Telegram で受け取るすべてのメッセージがセッションに入ります。\u{1e}" +
 "一度 @メンションすると、同じグループ内の以降のメッセージには @メンション不要です。\u{1e}" +
-"ボットが @メンションまたは返信されると、同じグループまたはトピック内の以降のメッセージは @ なしで届きます。ダイレクトメッセージはすべてセッションに入ります。\u{1e}" +
+"ボットが @メンションまたは返信されると、同じグループまたはトピック内の以降のメッセージは @ なしで届きます（@BotFather で Group Privacy をオフにしている場合）。ダイレクトメッセージはすべてセッションに入ります。\u{1e}" +
 "接続は Slack アプリなど、ユーザーが {name} にアクセスするための入り口です。各接続はいずれかの station 上で動作し、1 つのモデルに紐づきます。\u{1e}" +
 "接続を追加\u{1e}" +
 "最初の接続を追加\u{1e}" +
@@ -10509,7 +10509,7 @@ let ko_packed : String =
 "참여 중인 그룹의 모든 메시지가 세션으로 전달됩니다.\u{1e}" +
 "봇이 Telegram에서 받는 모든 메시지가 세션으로 들어갑니다.\u{1e}" +
 "한 번 @멘션되면 같은 그룹의 후속 메시지에는 다시 @멘션할 필요가 없습니다.\u{1e}" +
-"봇이 @멘션되거나 답장을 받으면 같은 그룹 또는 토픽의 이후 메시지는 @ 없이도 전달되며, 개인 채팅의 모든 메시지는 세션으로 들어갑니다.\u{1e}" +
+"봇이 @멘션되거나 답장을 받으면 같은 그룹 또는 토픽의 이후 메시지는 @ 없이도 전달되며(@BotFather에서 Group Privacy를 꺼 둔 경우), 개인 채팅의 모든 메시지는 세션으로 들어갑니다.\u{1e}" +
 "연결은 Slack 앱처럼 사용자가 {name}에 접근하는 통로입니다. 각 연결은 하나의 station에 위치하며 모델에 연결됩니다.\u{1e}" +
 "연결 추가\u{1e}" +
 "첫 연결 추가\u{1e}" +
@@ -13015,7 +13015,7 @@ let zh_packed : String =
 "它所在的群里的每条消息都会进入会话。\u{1e}" +
 "机器人在 Telegram 里收到的每条消息都会进入会话。\u{1e}" +
 "被 @ 后，同一个群里的后续消息无需再 @。\u{1e}" +
-"被 @ 或被回复后，同一个群或话题里的后续消息无需再 @；私聊的每条消息都会进入会话。\u{1e}" +
+"被 @ 或被回复后，同一个群或话题里的后续消息无需再 @（需在 @BotFather 里关闭 Group Privacy）；私聊的每条消息都会进入会话。\u{1e}" +
 "连接是用户访问 {name} 的入口，例如 Slack app。每个连接位于一台 station 上，并绑定一个模型。\u{1e}" +
 "添加连接\u{1e}" +
 "添加第一个连接\u{1e}" +
@@ -15521,7 +15521,7 @@ let zh_tw_packed : String =
 "它所在的群組裡的每則訊息都會進入會話。\u{1e}" +
 "機器人在 Telegram 裡收到的每則訊息都會進入會話。\u{1e}" +
 "被 @ 後，同一個群組裡的後續訊息無需再 @。\u{1e}" +
-"被 @ 或被回覆後，同一個群組或主題裡的後續訊息無需再 @；私訊的每則訊息都會進入會話。\u{1e}" +
+"被 @ 或被回覆後，同一個群組或主題裡的後續訊息無需再 @（需在 @BotFather 中關閉 Group Privacy）；私訊的每則訊息都會進入會話。\u{1e}" +
 "連線是使用者存取 {name} 的入口，例如 Slack app。每個連線位於一台 station 上，並綁定一個模型。\u{1e}" +
 "新增連線\u{1e}" +
 "新增第一個連線\u{1e}" +

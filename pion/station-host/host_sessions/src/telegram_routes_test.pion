@@ -97,7 +97,7 @@ test "a bot another workspace of this station connected is refused, naming nothi
   debug_assert(tg_bot_in_use(other, cfg, "999") is Ok(_), "another bot")
   match tg_bot_in_use(other, cfg, "123456") {
     Err(r) => {
-      debug_assert(r.status == 409 && r.words == "This bot is already connected on this station. Use another bot, or remove the bot's other connect first.", "the words: " + r.words)
+      debug_assert(r.status == 409 && r.words == "This bot is already connected on this station. Use another bot, or ask whoever connected it.", "the words: " + r.words)
       debug_assert(!r.words.contains("wsA") && !r.words.contains("my-bot"), "nothing of the other connect")
     }
     Ok(_) => panic("another workspace's bot is refused")
