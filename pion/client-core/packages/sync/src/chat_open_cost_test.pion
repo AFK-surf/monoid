@@ -111,13 +111,14 @@ fn co_workspace() -> String {
 }
 
 /// A core on its own real SQLite over a workspace of two stations: chat 7 (`parent-0`) of 30 messages, each agent's
-/// with `files` files, which opened 20 chats, and chat 8 (`parent-1`) which opened 10 of them.
-fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int) -> ClientCore {
+/// with `files` files, which opened 20 chats, and chat 8 (`parent-1`) which opened 10 of them; its station `SimStation`
+/// unless the test answers it itself (`transport`).
+fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int, transport : Option[StationTransport] = None) -> ClientCore {
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("chat open cost: open: " + e.message)
   }
-  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, transport.unwrap_or(SimStation::new(rt).transport()), fn() -> Unit {})
   core.membership.set_unauthenticated(false)
   let _ = core.membership.bind_station(CO_WS, CO_ST)
   let _ = core.membership.bind_station(CO_WS, "ws/b")

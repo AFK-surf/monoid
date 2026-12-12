@@ -103,7 +103,11 @@ fn ClientCore::chat_outbox_kept(self : ClientCore, station : String, thread : Op
 
 /// A chat's agents as its row keeps them (`#rowAgent`'s session records, by thread else by session), none where it
 /// has no row.
-fn ClientCore::chat_row_agents(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Array[base_codec::Json] {
+fn ClientCore::chat_row_agents(self : ClientCore, station : String, thread : Option[Int], session : Option[String], listed : Option[views::ListedChatRead] = None) -> Array[base_codec::Json] {
+  match views::projected_listed_chat(listed, self.db, station, thread) {
+    Some((_, row)) => return present::cj_arr(row, "agents")
+    None => ()
+  }
   let rec = match thread {
     Some(th) => store::get_chat_by_thread(self.db, station, th)
     None => match session {

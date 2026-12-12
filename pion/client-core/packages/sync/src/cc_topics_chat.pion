@@ -449,6 +449,7 @@ fn ClientCore::answer_chat_view(
   let profile = self.chat_profile_reader(final_st, part)
   let settlements : Array[(String, Int, views::SettledOutbox)] = []
   let shown_row : Array[base_codec::Json] = []
+  let listed_rows : Array[views::ListedChatRead] = []
   let thread_read_cell : Array[Option[Int]] = []
   let project_from = self.spent_begin()
   let nested_from = self.md_in_parts_us
@@ -480,6 +481,7 @@ fn ClientCore::answer_chat_view(
     notices=Some(notices),
     reads=reads,
     out_chat_row=Some(shown_row),
+    out_listed=if st == final_st && th_opt == eff_th && sess_opt.is_none() { Some(listed_rows) } else { None },
     out_thread_read=Some(thread_read_cell),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
   )
@@ -491,8 +493,9 @@ fn ClientCore::answer_chat_view(
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
+      let listed = if listed_rows.length() == 1 { Some(listed_rows[0]) } else { None }
       let first_items : Array[base_codec::Json] = []
-      for f in self.first_sends_for_chat(final_st, eff_th, final_sess) {
+      for f in self.first_sends_for_chat(final_st, eff_th, final_sess, listed~) {
         for m in f.queue { first_items.push(m) }
       }
       let with_first = if first_items.length() == 0 { j0 } else {
@@ -519,7 +522,7 @@ fn ClientCore::answer_chat_view(
       }
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`; `chat.opened` its making anew, within)
       let opened_from = self.spent_begin()
-      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw))
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~)
       self.spent_end("chat.with_opened", opened_from)
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)
@@ -548,7 +551,7 @@ fn ClientCore::answer_chat_view(
       } }
       self.spent_end("chat.share", share_from)
       let agents_from = self.spent_begin()
-      let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
+      let row_agents = self.chat_row_agents(final_st, eff_th, final_sess, listed~)
       self.spent_end("chat.agents", agents_from)
       let station_from = self.spent_begin()
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
@@ -744,7 +747,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
         _ => part
       }
       let made = self.attention_made_at(station, raw, overview, c.now)
-      self.attention_asked.set(present::cj_text(raw, "key").unwrap_or(""), AttentionAsked::{ station, raw, overview, connect, part })
+      self.attention_asked.set(present::cj_text(raw, "key").unwrap_or(""), AttentionAsked::{ station, raw, overview, connect })
       let parts = present::chat_agent_overview_parts(overview, raw, connect, c, profile_by_id=Some(profile), attention_now=Some(made))
       self.spent_end("chat.project.agents", from)
       parts
