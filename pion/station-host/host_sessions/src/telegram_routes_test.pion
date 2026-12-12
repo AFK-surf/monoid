@@ -146,3 +146,20 @@ test "a create whose bot this workspace connected meanwhile reuses that connect 
   debug_assert(tg_create_guard(mine, cfg, "999", none) is Ok(_) && none.length() == 0, "another bot is written")
   debug_assert(tg_own_bot_connect(mine, cfg, "123456") == "my-bot" && tg_own_bot_connect(mine, cfg, "999") == "", "its own workspace's connect for the bot")
 }
+
+test "a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written" {
+  let dir = sched_scratch("telegram-pairing-write-fails")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}".to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{\"v\":1,\"bots\":{},\"pairings\":[]}".to_bytes(), 384), "a state file that reads")
+  let asker = asker_as("member", "wsA", "wsHome")
+  // (the directory takes no new file: the read works, the write does not. A process that may write anywhere, root, is not refused)
+  if station_sys::geteuid() == 0 { return }
+  sched_must(station_sys::chmod(dir, 320), "the directory is read-only")
+  match telegram_pairing_keep(dir, "mybot", asker, 1000L) {
+    Err(r) => sched_must(r.status == 503 && r.words == asker.tr("station.telegram.pairingNotKept", []), "refused 503 with the words: " + r.words)
+    Ok(_) => panic("a code is not given that was not kept")
+  }
+  sched_must(host_connects::telegram_pairings(dir, 1000L).length() == 0, "and none is left")
+  sched_must(station_sys::chmod(dir, 448), "the directory can be written again")
+  sched_must(telegram_pairing_keep(dir, "mybot", asker, 1000L) is Ok(_) && host_connects::telegram_pairings(dir, 1000L).length() == 1, "the next code is kept")
+}

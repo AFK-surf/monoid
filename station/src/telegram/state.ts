@@ -25,11 +25,14 @@ export class PairingNotKept extends Error {
   }
 }
 
+/// Where the file is written: `PrivateFile`, or a stand-in a test fails or holds.
+export type StateFile = { write(text: string): Promise<void>; written(): Promise<void> };
+
 type Kept = { v: 1; bots: Record<string, { offset: number }>; pairings: Pairing[] };
 
 export class TelegramState {
   readonly path: string;
-  private readonly file: PrivateFile;
+  private readonly file: StateFile;
   private kept: Kept = { v: 1, bots: {}, pairings: [] };
   /// The file is there but cannot be read, parsed or is not this version's: it is never written over, and what is kept
   /// (offsets) stays in memory (the Pion station's `tg_kept_read` / `TgOffsetMem`).
@@ -40,9 +43,9 @@ export class TelegramState {
   #looking: Promise<void> | null = null;
 
   /// `now`: the wall clock a write drops expired codes by.
-  constructor(path: string, now: () => number = wall.now) {
+  constructor(path: string, now: () => number = wall.now, file?: StateFile) {
     this.path = path;
-    this.file = new PrivateFile(path);
+    this.file = file ?? new PrivateFile(path);
     this.#now = now;
     this.#load();
   }
@@ -91,21 +94,24 @@ export class TelegramState {
       });
   }
 
-  private save(at?: number) {
+  private save(at?: number): Promise<boolean> {
     if (this.#blocked) {
       this.#look();
-      return;
+      return Promise.resolve(false);
     }
     // (a code past its time is not kept: no write leaves one in the file)
     const now = at ?? this.#now();
     this.kept.pairings = this.kept.pairings.filter((p) => typeof p.expiresAt === "number" && p.expiresAt > now);
-    this.file.write(JSON.stringify(this.kept)).then(
+    // (whether this write was kept: nothing below throws)
+    return this.file.write(JSON.stringify(this.kept)).then(
       () => {
         this.#writeFailed = false;
+        return true;
       },
       (error) => {
         this.#writeFailed = true;
         log.warn("telegram", "telegram state not kept", { error: (error as Error).message });
+        return false;
       },
     );
   }
@@ -145,14 +151,20 @@ export class TelegramState {
     return this.kept.pairings.filter((p) => p.expiresAt > now);
   }
 
-  /// Keeps `p` as the only code its member has for its connect; the expired ones go.
-  addPairing(p: Pairing, now: number) {
+  /// Keeps `p` as the only code its member has for its connect; the expired ones go. It resolves once the file has it: where
+  /// the write fails the code is taken out again (the one it replaced is back) and `PairingNotKept` is thrown, so no code
+  /// is given that a restart would lose.
+  async addPairing(p: Pairing, now: number): Promise<void> {
     if (this.#blocked) {
       this.#look();
       throw new PairingNotKept();
     }
-    this.kept.pairings = [...this.pairings(now).filter((q) => !(q.connect === p.connect && q.by === p.by)), p];
-    this.save(now);
+    const live = this.pairings(now);
+    const replaced = live.filter((q) => q.connect === p.connect && q.by === p.by);
+    this.kept.pairings = [...live.filter((q) => !replaced.includes(q)), p];
+    if (await this.save(now)) return;
+    this.kept.pairings = [...this.kept.pairings.filter((q) => q !== p), ...replaced.filter((q) => !this.kept.pairings.some((x) => x.code === q.code) && q.expiresAt > now)];
+    throw new PairingNotKept();
   }
 
   /// Takes `connect`'s codes away (those of `by` alone when given, the one `code` names when that is); whether any went.

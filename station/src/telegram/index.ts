@@ -14,7 +14,7 @@ import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { FetchLike } from "./client.ts";
 import { TelegramClient } from "./client.ts";
-import { type Pairing, TelegramState } from "./state.ts";
+import { type Pairing, type StateFile, TelegramState } from "./state.ts";
 import { MAX_USERS, TelegramSurface, type TelegramUser } from "./surface.ts";
 
 type Json = any;
@@ -76,6 +76,8 @@ export type TelegramOptions = ConnectsOptions & {
   /// The station's name, as a pairing tells it.
   station?: () => string;
   create?: (connect: TelegramConnect, book: NameBook, state: TelegramState) => Connection;
+  /// Where the state file is written (a test's stand-in for it).
+  stateFile?: StateFile;
 };
 
 export type TelegramParts = ReturnType<typeof makeTelegram>;
@@ -83,7 +85,7 @@ export type TelegramParts = ReturnType<typeof makeTelegram>;
 export function makeTelegram(options: TelegramOptions) {
   const clock = options.clock ?? liveClock;
   const now = () => clock.currentTimeMillisUnsafe();
-  const state = new TelegramState(join(options.data, "telegram-state.json"), now);
+  const state = new TelegramState(join(options.data, "telegram-state.json"), now, options.stateFile);
   const find = (id: string) => telegramConnects(options.config.raw()).find((c) => c.id === id);
   const live = (id: string) => state.pairings(now()).filter((p) => p.connect === id);
 
@@ -171,11 +173,12 @@ export function makeTelegram(options: TelegramOptions) {
     /// Pairing codes: a new one for `by` for connect `id` (the one it had goes), the ones `by` has (the overview's),
     /// and taking them away.
     pairings: {
-      start(id: string, workspace: string | null, by: string, byName: string) {
+      async start(id: string, workspace: string | null, by: string, byName: string) {
         const c = find(id);
         if (c === undefined) throw new Error(`unknown connect ${id}`);
         const p: Pairing = { connect: id, workspace, code: newCode(), by, byName, expiresAt: now() + PAIRING_MS };
-        state.addPairing(p, now());
+        // (given only once the file has it: a code a restart would lose is none)
+        await state.addPairing(p, now());
         connects.tell();
         return shown_(p, c);
       },

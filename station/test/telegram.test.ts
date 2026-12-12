@@ -16,6 +16,7 @@ import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/teleg
 import { telegramEntry, telegramRoutes } from "../src/api/routes/telegram.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { PrivateFile } from "../src/ops/files.ts";
 import { tr } from "../src/ops/i18n.ts";
 import type { ChatEvent, Handler } from "../src/sessions/chat.ts";
 import { Hub } from "../src/sessions/hub.ts";
@@ -151,7 +152,7 @@ const update = (id: number, msg: Json, kind = "message") => ({ update_id: id, [k
 
 /// A station's Telegram part over a config.json in a temp directory, the fake Bot API and a TestClock; `received` is
 /// what the hub is handed. Connect `mybot` is in the config, with Alice paired.
-async function world(opts: { receive?: (connect: string, event: ChatEvent) => Promise<void>; users?: Json[]; connects?: boolean; stateFile?: string } = {}) {
+async function world(opts: { receive?: (connect: string, event: ChatEvent) => Promise<void>; users?: Json[]; connects?: boolean; stateFile?: string; file?: (path: string) => { write(text: string): Promise<void>; written(): Promise<void> } } = {}) {
   const dir = makeTemp();
   if (opts.stateFile !== undefined) writeFileSync(join(dir, "telegram-state.json"), opts.stateFile);
   const time = testClock();
@@ -173,6 +174,7 @@ async function world(opts: { receive?: (connect: string, event: ChatEvent) => Pr
     fetch: fake.fetch,
     clock: time.clock,
     station: () => "Mac",
+    ...(opts.file !== undefined ? { stateFile: opts.file(join(dir, "telegram-state.json")) } : {}),
   });
   await parts.reconcile();
   await settle();
@@ -876,7 +878,7 @@ describe("telegram pairing", () => {
       w.fake.push([start(1, "/start ABCDEFGH")]);
       await settle();
       assert.equal(w.fake.of("sendMessage").length, 0);
-      const made = w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const made = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       assert.match(made.code, /^[23456789A-HJ-NP-Z]{8}$/);
       assert.equal(made.link, `https://t.me/my_bot?start=${made.code}`);
       assert.deepEqual(w.parts.pairings.of("alice@example.com", null).map((p) => p.code), [made.code]);
@@ -891,7 +893,7 @@ describe("telegram pairing", () => {
       assert.equal(w.fake.of("sendMessage")[0]!.params.text, tr("zh", "station.telegram.paired", { station: "Mac" }));
       assert.deepEqual(w.parts.pairings.of("alice@example.com", null), []);
       // used: the same code again is wrong (for a code made after), and Eve is heard now
-      const again = w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const again = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       w.fake.push([start(4, `/start ${made.code}`, { id: 6, is_bot: false, first_name: "Mallory" })]);
       await settle();
       assert.equal(w.fake.of("sendMessage")[1]!.params.text, tr("zh", "station.telegram.pairInvalid"));
@@ -905,14 +907,14 @@ describe("telegram pairing", () => {
 
   it("refuses a code after ten minutes, and goes quiet after five wrong ones", async () => {
     await withWorld({ users: [] }, async (w) => {
-      const made = w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const made = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       await w.time.adjust(10 * 60_000 + 1);
       w.fake.push([start(1, `/start ${made.code}`)]);
       await settle();
       // (expired: no code to guess, so no word either)
       assert.equal(w.fake.of("sendMessage").length, 0);
       assert.equal(w.parts.connects()[0]!.users.length, 0);
-      w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       for (let i = 0; i < 6; i++) {
         w.fake.push([start(10 + i, "/start WRONGCOD")]);
         await settle();
@@ -923,7 +925,7 @@ describe("telegram pairing", () => {
 
   it("answers a code with letters outside ASCII as wrong, moves on, and still pairs the next stranger", async () => {
     await withWorld({ users: [] }, async (w) => {
-      const made = w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const made = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       w.fake.push([start(1, "/start \u00c9BCDEFGH")]);
       await settle();
       assert.equal(w.fake.of("sendMessage")[0]!.params.text, tr("zh", "station.telegram.pairInvalid"));
@@ -938,7 +940,7 @@ describe("telegram pairing", () => {
 
   it("answers wrong, not paired, when the connect went between the check and the write", async () => {
     await withWorld({ users: [] }, async (w) => {
-      const made = w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const made = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       const write = w.config.updateDurable.bind(w.config);
       // (another writer removes the connect after redeem looked, before its write)
       w.config.updateDurable = (f: (raw: Json) => void) =>
@@ -956,7 +958,7 @@ describe("telegram pairing", () => {
   it("refuses a 21st user, and never gives a user the pairing of another connect", async () => {
     const full = Array.from({ length: 20 }, (_, i) => ({ id: String(1000 + i), name: `u${i}` }));
     await withWorld({ users: full }, async (w) => {
-      const made = w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const made = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       w.fake.push([start(1, `/start ${made.code}`)]);
       await settle();
       assert.equal(w.parts.connects()[0]!.users.length, 20);
@@ -997,6 +999,35 @@ describe("telegram routes", () => {
       assert.equal(fresh.status, 200);
       assert.match(fresh.body.code, /^[A-Z2-9]{8}$/);
     });
+  });
+
+  it("a pairing code whose write fails is answered 503 pairingNotKept, kept nowhere and not told; the next one is kept", async () => {
+    let failing = true;
+    const real = (path: string) => new PrivateFile(path);
+    await withWorld(
+      {
+        file: (path) => {
+          const file = real(path);
+          return { write: (text) => (failing ? Promise.reject(new Error("EIO: i/o error")) : file.write(text)), written: () => file.written() };
+        },
+      },
+      async (w) => {
+        const routes = route(w.parts, w);
+        let told = 0;
+        w.parts.onChange(() => told++);
+        const before = told;
+        const refused = await call(routes, "POST", "/telegram/connects/mybot/pairings");
+        assert.equal(refused.status, 503);
+        assert.equal(refused.body.error, tr("en", "station.telegram.pairingNotKept"));
+        assert.deepEqual(w.parts.pairings.of("alice@example.com", null), [], "the code is kept nowhere");
+        assert.equal(told, before, "no change is told for a code that was not kept");
+        failing = false;
+        const next = await call(routes, "POST", "/telegram/connects/mybot/pairings");
+        assert.equal(next.status, 200);
+        assert.equal(JSON.parse(readFileSync(join(w.dir, "telegram-state.json"), "utf8")).pairings[0].code, next.body.code, "the next one is on disk");
+        assert.ok(told > before, "and told");
+      },
+    );
   });
 
   it("verifies a token, makes a connect once per bot with a code for its maker, and refuses what is not right", async () => {
@@ -1226,7 +1257,7 @@ describe("telegram routes", () => {
   it("keeps no token in the overview and drops a deleted connect's state and codes", async () => {
     await withWorld({}, async (w) => {
       w.parts.telegramState.setOffset(w.key, 5);
-      w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
       assert.equal(JSON.stringify([w.parts.shown(w.config.raw().connects[0]), w.parts.pairings.of("alice@example.com", null)]).includes(TOKEN), false);
       w.config.update((doc) => {
         doc.connects = [];
@@ -1245,7 +1276,7 @@ describe("telegram state and addresses", () => {
     const state = new TelegramState(path);
     const v = vectors.state.value;
     state.setOffset("ws|123456|mybot", v.bots["ws|123456|mybot"].offset);
-    state.addPairing(v.pairings[0], 0);
+    await state.addPairing(v.pairings[0], 0);
     await state.written();
     assert.equal(readFileSync(path, "utf8"), vectors.state.bytes);
     assert.equal(new TelegramState(path).offset("ws|123456|mybot"), 731000042);
@@ -1267,7 +1298,7 @@ describe("telegram state and addresses", () => {
       assert.equal(readFileSync(path, "utf8"), bad, bad);
       assert.equal(state.offset("k"), 101);
       assert.deepEqual(fake.offsets(), [null, 101]);
-      assert.throws(() => state.addPairing({ connect: "mybot", workspace: null, code: "ABCD2345", by: "u", byName: "U", expiresAt: 10 }, 0), /could not be kept/);
+      await assert.rejects(() => state.addPairing({ connect: "mybot", workspace: null, code: "ABCD2345", by: "u", byName: "U", expiresAt: 10 }, 0), /could not be kept/);
       state.prune(new Set(), new Set());
       assert.equal(state.removePairings("mybot"), false);
       await state.written();
@@ -1313,7 +1344,7 @@ describe("telegram state and addresses", () => {
     assert.equal(state.unwritable(), false, "mended: no longer said unwritable");
     assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { v: 1, bots: { other: { offset: 9 }, k: { offset: 6 } }, pairings: [] });
     // and a pairing code is taken again, not refused for ever
-    state.addPairing({ connect: "mybot", workspace: null, code: "ABCD2345", by: "u", byName: "U", expiresAt: 10 }, 0);
+    await state.addPairing({ connect: "mybot", workspace: null, code: "ABCD2345", by: "u", byName: "U", expiresAt: 10 }, 0);
     await state.written();
     assert.equal(JSON.parse(readFileSync(path, "utf8")).pairings.length, 1);
   });

@@ -96,7 +96,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
   const start = async (r: Request, id: string) => {
     await telegram.telegramState.recheck();
     try {
-      return telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
+      return await telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
     } catch (e) {
       if (e instanceof PairingNotKept) throw new Refused(503, tr(r.lang, "station.telegram.pairingNotKept"));
       throw e;
