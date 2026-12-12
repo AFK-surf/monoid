@@ -488,7 +488,7 @@ fn ClientCore::wire_station_hooks(
     let delta = self.station_overview_delta(st)
     self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
     for p in events.burst_rows_writes {
-      self.rows_account_step(p.0, p.1)
+      self.rows_account_step(st, p.0, p.1)
     }
     events.burst_rows_writes.clear()
     self.forget_drawn_stations(ws)
