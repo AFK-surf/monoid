@@ -30,6 +30,10 @@
 - Read `cache.usage` from trigger-maintained `log_bytes` (`schema.ts` `ensureLogBytes`) and kept files from `part_bytes` (`client/core-ts/src/drive-kept.ts` `ensurePartBytes`), never summing raw rows. Let read-only calls yield to the page's first values (`store.ts` `turn`). Mutating calls never wait (rule 5).
 - Opening a chat first performs zero writes before its first values: buffer view notes, Markdown trees, and opened-log markers in `Data` and flush in one transaction afterward (`data.ts` `flushMd` at `store.ts` `turn` and on close). Preload reply trees in one query (`MdStore.preload`) with constant statements at 5x chats. Replies read ahead (`md-ahead.ts`) must not be re-read on open.
 
+## An empty account is made in one transaction (`client/core-ts/src/db/schema.ts` `CreatingAccount`)
+
+- Run every table, index or trigger install of an open through `schema.ts` `schemaStep`, never a `BEGIN IMMEDIATE` of its own: an empty database is made whole in `CreatingAccount`'s one outer transaction (each step a savepoint, so an optional one fails alone), where a bare `BEGIN` fails as a nested transaction (`client/core-ts/test/cold-start-db.test.ts`).
+
 ## Writes that may wait (`client/core-ts/src/db/account.ts` `soon`)
 
 - A write that need not be committed by itself (a station's event cursor, a transcript nothing reads) still runs in SQLite at once, in the burst's transaction, and only its commit waits. Never hold such a value in memory beside the database to write it later: every read, delete, account change and rollback would have to know of the copy, and the cursor must be in the transaction of what its events changed (`client/core-ts/test/data.test.ts`).

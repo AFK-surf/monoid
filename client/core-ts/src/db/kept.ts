@@ -9,7 +9,7 @@
 import type { Sql, SqlRow, SqlValue } from "../host.ts";
 import { isUsageRollup } from "../views/usage-rollup.ts";
 import { work } from "../work.ts";
-import type { SchemaSnapshot } from "./schema.ts";
+import { schemaStep, type SchemaSnapshot } from "./schema.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -229,8 +229,7 @@ export function openKept(sql: Sql, d: AnyKept, snapshot?: SchemaSnapshot, making
       if (making === String(d.making)) return;
     }
   }
-  sql.exec("BEGIN IMMEDIATE");
-  try {
+  schemaStep(sql, () => {
     const was = sql.all("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [d.table])[0]?.[0];
     const ours = was !== undefined && spaced(String(was)) === spaced(table);
     if (was !== undefined && !ours) sql.exec(`DROP TABLE ${d.table}`);
@@ -247,15 +246,7 @@ export function openKept(sql: Sql, d: AnyKept, snapshot?: SchemaSnapshot, making
     const making = sql.all("SELECT value FROM meta WHERE key = ?", [at])[0]?.[0];
     if (remade || (making !== undefined && making !== String(d.making))) sql.exec(`DELETE FROM ${d.table}`);
     if (making !== String(d.making)) sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [at, String(d.making)]);
-    sql.exec("COMMIT");
-  } catch (e) {
-    try {
-      sql.exec("ROLLBACK");
-    } catch {
-      // Rolled back already.
-    }
-    throw e;
-  }
+  });
 }
 
 /// What a database gives the kept values: its connection, its burst (`write`: runs in the burst's transaction, none in a
