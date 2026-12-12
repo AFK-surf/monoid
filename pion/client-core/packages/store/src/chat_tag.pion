@@ -449,12 +449,14 @@ pub fn chat_index_covers(stmt : Option[String], columns : Array[String]) -> Bool
   true
 }
 
-fn sql_chat_schema_had() -> String {
+fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
+  let trigger_names : Array[String] = []
+  for trigger in triggers { trigger_names.push(trigger.0) }
   let names = chat_indexes_checked().copy()
   for n in chat_indexes_legacy() {
     names.push(n)
   }
-  "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat') OR (type = 'index' AND name IN ('" +
+  "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
   names.join("','") + "')) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
 }
 
@@ -549,7 +551,8 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
     sql::SqlResult::Ok(rows) => column_names(rows)
   }
   let had : Map[String, String] = Map::new()
-  match db.all(sql_chat_schema_had()) {
+  let triggers = chat_tag_triggers()
+  match db.all(sql_chat_schema_had(triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
@@ -564,7 +567,6 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       missing.push(wanted[i])
     }
   }
-  let triggers = chat_tag_triggers()
   let remake : Array[(String, String)] = []
   for i in 0..<triggers.length() {
     match had.get(triggers[i].0) {

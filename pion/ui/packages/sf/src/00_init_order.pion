@@ -8107,6 +8107,9 @@ let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog
 // origin: tokens.mbt:252:1:43:43
 let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
 
+// Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
+
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61
 pub let menu_row_end : ui::Style = ui::style(mr=room(paint::capsule_in(menu_row_min / 2.0, panel_pill, room=menu_row_min / 2.0) - text_in - menu_row_reach(menu_row_min)), my=room((menu_row_min - 2.0 * menu_row_over - panel_pill) / 2.0))

@@ -161,7 +161,7 @@ pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, 
 /// chat's plain words) never leave SQLite nor are parsed. A superset: what is drawn is filtered again once merged.
 pub fn entry_things_rows(db : sql::Sql, station : String, thread : Int, to : Int, low : Int = 1) -> sql::SqlResult[Array[(Int, String)]] {
   let idx = if db.verified_tables.contains(ENTRY_THINGS_SEEN) { " INDEXED BY entry_things" } else { "" }
-  let q = "SELECT n, json FROM entry" + idx + " WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND (json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit') ORDER BY n"
+  let q = if db.verified_tables.contains(ENTRY_THING_READY) { ENTRY_THING_ROWS } else { "SELECT n, json FROM entry" + idx + " WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND (" + ENTRY_THING_PRED + ") ORDER BY n" }
   match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(low), base_codec::json_int(to)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {

@@ -25,6 +25,7 @@ import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput
 import type { Listed, Relays, relays } from "./relays";
 import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
 import { DirectoryAdmin } from "./directory/admin";
+import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
@@ -64,6 +65,7 @@ export class Directory extends DurableObject<Env> {
   #referrals: DirectoryReferrals;
   #compute!: DirectoryCompute;
   #admin: DirectoryAdmin;
+  #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
   #hub: DirectoryHub;
 
@@ -153,6 +155,7 @@ export class Directory extends DurableObject<Env> {
       unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
     });
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
+    this.#pages = new DirectoryAdminPages(this.#db, this.#admin);
     this.#feedback = new DirectoryFeedback(this.#db, host);
     this.#hub = new DirectoryHub(this.#db, host);
 
@@ -693,6 +696,33 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.adminWorkspaces();
   }
 
+  // ── the console a page at a time (directory/admin-pages.ts) ──
+
+  adminOverview(fixes?: { number: number; version: number; parts: string[] }[]): AdminOverview {
+    if (fixes) this.#feedback.markFixed(fixes);
+    return this.#pages.adminOverview();
+  }
+
+  adminUsersPage(ask: PageAsk): PageOf<"users", AdminUser> & { pending: AdminPending[] } {
+    return this.#pages.adminUsersPage(ask);
+  }
+
+  adminWorkspacesPage(ask: PageAsk): PageOf<"workspaces", AdminWorkspace> & { newest_version: string | null } {
+    return this.#pages.adminWorkspacesPage(ask);
+  }
+
+  adminInviteCodesPage(ask: PageAsk, redact: boolean): PageOf<"codes", InviteCodeView> & { next_expiry: number | null } {
+    return this.#pages.adminInviteCodesPage(ask, redact);
+  }
+
+  adminUser(id: string): { user: AdminUser; workspaces: AdminWorkspace[]; codes: InviteCodeView[] } | { pending: AdminPending } {
+    return this.#pages.adminUser(id);
+  }
+
+  adminWorkspace(id: string): { workspace: AdminWorkspace; users: { sub: string; last_seen: number | null }[]; newest_version: string | null } {
+    return this.#pages.adminWorkspace(id);
+  }
+
   adminLoad(): DirectoryLoad {
     return this.#admin.adminLoad();
   }
@@ -838,11 +868,14 @@ export class Directory extends DurableObject<Env> {
     return this.#feedback.addFeedback(input);
   }
 
-  adminFeedback(slim = false): AdminFeedback[] {
+  /** The console's reports; `fixes` (the changelog's) marked first, in this one call (api.ts feedbackList). */
+  adminFeedback(slim = false, fixes?: { number: number; version: number; parts: string[] }[]): AdminFeedback[] {
+    if (fixes) this.#feedback.markFixed(fixes);
     return this.#feedback.adminFeedback(slim);
   }
 
-  adminFeedbackItem(idOrRef: string): AdminFeedback {
+  adminFeedbackItem(idOrRef: string, fixes?: { number: number; version: number; parts: string[] }[]): AdminFeedback {
+    if (fixes) this.#feedback.markFixed(fixes);
     return this.#feedback.adminFeedbackItem(idOrRef);
   }
 

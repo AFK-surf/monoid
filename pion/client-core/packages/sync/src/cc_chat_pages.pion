@@ -873,16 +873,7 @@ pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic)
     _ => return
   }
   let st = self.page_station(topic_text(topic, "station"))
-  for t in self.all_active_topics() {
-    if chat_page_topic_names().contains(t.name) && self.page_station(topic_text(t, "station")) == st {
-      match t.param("thread") {
-        Some(base_codec::Json::Num(n, _)) => if n.to_int() == th {
-          return
-        }
-        _ => ()
-      }
-    }
-  }
+  if self.page_held(st, th) { return }
   let tk = st + "\u{1}" + th.to_string()
   self.chat_page_reads.things_probes.remove(tk)
   self.chat_page_reads.wholes.remove(tk)

@@ -174,6 +174,13 @@ export function loopbackOf(url: string, depth = 0): Loopback | null {
   return null;
 }
 
+/// The only local port accepted comes from the login command's own URL, before a remote browser opens.
+export function poolCallbackPort(raw: string): number | null {
+  const url = parsed(raw);
+  if (url?.protocol === "http:" && url.username === "" && url.password === "" && LOOPBACK.has(url.hostname) && url.port) return Number(url.port);
+  return loopbackOf(raw)?.port ?? null;
+}
+
 /// Whether a page is on this machine's own loopback (localhost, 127.0.0.1 or [::1], on a port of 1 to 65535): a login
 /// command's own page (rclone's start page, sending the browser on to its provider's), never one for a person's device
 /// to open. One with no port named (80, 443) is no command's own: they listen on ports of their own, as `loopbackOf`

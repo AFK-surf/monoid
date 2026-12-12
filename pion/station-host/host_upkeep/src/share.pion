@@ -98,6 +98,7 @@ struct Rosters {
   known : Bool
   station : String
   home : String
+  home_name : String
   removed : Bool
   // This station only runs tasks (a rig).
   rig : Bool
@@ -213,7 +214,7 @@ struct Sharing {
   mut pool_retry_at : Int64
 }
 
-fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null()} }
+fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null()} }
 
 fn said_lang(w : Option[World], data : String, zh : String, en : String) -> String {
   match sh_read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
@@ -388,7 +389,7 @@ fn Sharing::pass(self : Sharing, w : Option[World]) -> Unit {
 }
 
 fn parse_rosters(j : base_codec::Json) -> Rosters {
-  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys")}
+  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),home_name:jstr(j,"home_name"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys")}
   match jget(j,"workspaces") {
     Arr(items) => {
       for m in items {

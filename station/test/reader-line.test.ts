@@ -5,9 +5,13 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { catalog, learn } from "../src/accounts/catalog.ts";
+import { wall } from "../src/ops/fibers.ts";
+import { MbReader, type Ask } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
-import { Store } from "../src/store/store.ts";
+import { Store, newMessage } from "../src/store/store.ts";
+import { REFERENCE } from "./reference.ts";
 import { Worker } from "node:worker_threads";
 
 /// Readers answering by reader-line-worker.mjs, and its state: how many reads started, which kinds, and the gate.
@@ -105,6 +109,209 @@ for (const bulk of ["usage", "openJobs", "changed", "timeline", "aNewRead"]) tes
     assert.ok(settled.every((s) => s.status === "fulfilled"), "the waiting bulk read is taken once a reader is free");
   }
   assert.equal(Atomics.load(state, 0), 3);
+});
+
+// Use the production moved line. Only the reader's reply and the wall clock are under test control.
+function moved(t: TestContext, size = 2) {
+  const dir = mkdtempSync(join(tmpdir(), "reader-moved-"));
+  const readers = new Readers(dir, size);
+  t.after(() => {
+    readers.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let now = 0;
+  let work = 0;
+  const starts: { ask: Ask; at: number }[] = [];
+  const running: { end: number; reply: () => void }[] = [];
+  t.mock.method(wall, "now", () => now);
+  t.mock.method(wall, "after", () => () => {});
+  t.mock.method(MbReader.prototype, "postMessage", function(this: MbReader, ask: Ask) {
+    const cost = ask.op === "usageWorkload" ? 5000 : 1;
+    work += cost;
+    starts.push({ ask, at: now });
+    running.push({ end: now + cost, reply: () => this.emit("message", { id: ask.id, text: JSON.stringify([ask.op, ask.args.thread]) }) });
+  });
+  function drain() {
+    while (running.length) {
+      running.sort((a, b) => a.end - b.end);
+      const next = running.shift()!;
+      now = next.end;
+      next.reply();
+    }
+    return work;
+  }
+  return { readers, starts, drain };
+}
+
+test("bounded chat pages use the free reader during a slow aggregate", async (t) => {
+  const { readers, starts, drain } = moved(t);
+  const pages = [
+    [["after", "12"], ["limit", "50"]], { after: "0", limit: "500" },
+    { from: "70", to: "70" }, [["from", "0"], ["to", "499"]],
+    { before: "9" }, {},
+  ];
+  const slow = readers.read("usageWorkload", {}, "en");
+  const expected: string[] = [];
+  const answers = Array.from({ length: 100 }, (_, i) => {
+    const op = i % 2 ? "letters" : "entries";
+    expected.push(JSON.stringify([op, i]));
+    return readers.read(op, { thread: i, params: pages[Math.floor(i / 2) % pages.length] }, "en");
+  });
+  const work = drain();
+  assert.equal(await slow, '["usageWorkload",null]');
+  assert.deepEqual(await Promise.all(answers), expected);
+  assert.equal(starts.length, 101);
+  assert.equal(work, 5100);
+  // All 100 arrive at virtual time zero. Starts are in wait order, even if pages change places.
+  const short = starts.slice(1);
+  const waits = (group: typeof short) => {
+    const at = (p: number) => group[Math.ceil(group.length * p) - 1].at;
+    return { count: group.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+  };
+  const gap = (s: typeof short[number]) => {
+    const params = s.ask.args.params;
+    const fields = Array.isArray(params) ? Object.fromEntries(params) : params;
+    return "after" in fields || "from" in fields;
+  };
+  const quantiles = { all: waits(short), gapsAndRanges: waits(short.filter(gap)), latestAndBefore: waits(short.filter((s) => !gap(s))) };
+  t.diagnostic(JSON.stringify({ calls: starts.length, work, quantiles }));
+  assert.deepEqual(quantiles.all, { count: 100, p50: 49, p95: 94, max: 99 });
+  assert.deepEqual(quantiles.gapsAndRanges, { count: 68, p50: 65, p95: 96, max: 99 });
+  assert.deepEqual(quantiles.latestAndBefore, { count: 32, p50: 16, p95: 31, max: 32 });
+});
+
+test("unbounded or ambiguous pages and background pages leave room for the next chat", async (t) => {
+  const { readers, starts, drain } = moved(t);
+  const bulk = [
+    { after: "1" }, { after: "1", limit: 50 }, { after: 1, limit: "50" },
+    ...["", "0", "501", "5.0", "1e2", "+1", "-1", " 1", "NaN"].map((limit) => ({ after: "0", limit })),
+    { after: "9007199254740992", limit: "1" }, { after: "0", before: "1", limit: "1" },
+    { after: "1", from: "1", to: "2", limit: "1" }, { from: "1", to: "2", before: "3" },
+    { from: "0", to: "500", limit: "1" }, { from: "1" }, { to: "1" }, { from: "2", to: "1" },
+    { from: "-1", to: "1" }, { from: "1", to: 2 }, { from: "9007199254740991", to: "9007199254740992" },
+    [["after", "1"], ["limit", "1"], ["limit", "2"]], [["from", "0"], ["from", "1"], ["to", "1"]],
+    [["after", "1"], ["limit", "1", "2"]], [["after", "1"], ["limit", "1"], null],
+  ];
+  const asked = [readers.read("usageWorkload", {}, "en")];
+  for (const params of bulk) asked.push(readers.read("entries", { params }, "en"));
+  asked.push(readers.read("letters", { params: { from: "1", to: "1" } }, "en", { background: true }));
+  asked.push(readers.read("thread", {}, "en"));
+  drain();
+  await Promise.all(asked);
+  assert.deepEqual(starts.slice(0, 2).map((s) => s.ask.op), ["usageWorkload", "thread"]);
+  assert.equal(starts[2].at, 5000);
+  assert.equal(starts.at(-1)!.ask.op, "letters");
+  assert.equal(starts.length, asked.length);
+});
+
+for (const size of [1, 2]) test(`bounded pages leave earlier bulk reads in place with ${size} reader(s)`, async (t) => {
+  const { readers, starts, drain } = moved(t, size);
+  const asked = Array.from({ length: size }, () => readers.read("thread", {}, "en"));
+  asked.push(readers.read("usageWorkload", {}, "en"));
+  for (let i = 0; i < 10; i++) asked.push(readers.read("entries", { params: { after: "1", limit: "50" } }, "en"));
+  asked.push(readers.read("letters", { params: { before: "9" } }, "en"));
+  drain();
+  await Promise.all(asked);
+  assert.deepEqual(starts.slice(size, size + 3).map((s) => s.ask.op), ["letters", "usageWorkload", "entries"]);
+  assert.equal(starts[size + 2].at, size === 1 ? 5002 : 2);
+  assert.equal(starts.length, asked.length);
+});
+
+for (const first of ["entries", "usageWorkload"]) test(`a single gap and a bulk read start together with ${first} first`, async (t) => {
+  const { readers, starts, drain } = moved(t);
+  const gap = () => readers.read("entries", { params: { from: "4", to: "4" } }, "en");
+  const bulk = () => readers.read("usageWorkload", {}, "en");
+  const asked = first === "entries" ? [gap(), bulk()] : [bulk(), gap()];
+  drain();
+  await Promise.all(asked);
+  assert.deepEqual(starts.map((s) => s.at), [0, 0]);
+});
+
+test("with one reader a bounded page still waits and can be cancelled", async (t) => {
+  const { readers, starts, drain } = moved(t, 1);
+  const controller = new AbortController();
+  const slow = readers.read("usageWorkload", {}, "en");
+  const page = readers.read("entries", { params: { after: "1", limit: "50" } }, "en", { signal: controller.signal });
+  controller.abort();
+  drain();
+  await assert.rejects(page, /read cancelled/);
+  await slow;
+  assert.equal(starts.length, 1);
+});
+
+test("the Pion reader gets context only when it can use it, as of dispatch", async (t) => {
+  const { readers, starts, drain } = moved(t, 1);
+  readers.names.set("pat@example.com", "Pat");
+  const processes = t.mock.fn(() => new Map([["s", "running"]]));
+  const keys = t.mock.fn(() => new Map([["s", "key"]]));
+  readers.processes = processes;
+  readers.clientKeys = keys;
+  const previous = catalog().models;
+  t.after(() => { learn(previous); });
+  learn({ "example-model": { name: "Example" } });
+  const reads = [
+    "latestMessages", "usageWorkload", "usageTurns", "usageCalls", "policyChecks", "internalProfileHours", "threadList",
+    "memory", "machineSession", "machineSessions", "transcriptState", "tailRead",
+  ];
+  const answers = reads.map((op) => readers.read(op, {}, "en"));
+  drain();
+  await Promise.all(answers);
+  assert.deepEqual(starts[0].ask.catalog, catalog().models);
+  assert.equal(starts.find(({ ask }) => ask.op === "threadList")!.ask.catalog, undefined);
+  assert.equal(processes.mock.callCount(), 0);
+  assert.equal(keys.mock.callCount(), 0);
+  for (const { ask } of starts) {
+    assert.deepEqual([ask.names, ask.processes, ask.clientKeys], [[], [], []], ask.op);
+  }
+
+  const first = readers.read("threadList", {}, "en");
+  const changed = readers.read("changed", { op: "sharedChats", args: {} }, "en");
+  const entries = readers.read("entries", { params: {} }, "en");
+  const usage = readers.read("usage", {}, "en");
+  readers.names.set("pat@example.com", "New name");
+  processes.mock.mockImplementation(() => new Map([["s", "idle"]]));
+  keys.mock.mockImplementation(() => new Map([["s", "new key"]]));
+  drain();
+  await Promise.all([first, changed, entries, usage]);
+  for (const { ask } of starts.slice(-3)) {
+    assert.deepEqual(ask.names, [["pat@example.com", "New name"]], ask.op);
+    assert.deepEqual(ask.processes, [["s", "idle"]], ask.op);
+    assert.deepEqual(ask.clientKeys, [["s", "new key"]], ask.op);
+  }
+});
+
+test("Pion and the reference reader return the same messages with different request sizes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "reader-context-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const program = new Readers(dir, 1);
+  const reference = new Readers(dir, 1, REFERENCE);
+  try {
+    const thread = store.openThread("ember", "CHAT", "one", "One", null).id;
+    store.insertMessage(newMessage(thread, "1", "person", "pat@example.com", "one"));
+    const asks: Ask[] = [];
+    for (const pool of [program, reference]) {
+      pool.onGive = (ask) => asks.push(ask);
+      pool.names.set("pat@example.com", "Pat");
+      pool.processes = () => new Map([["s", "running"]]);
+      pool.clientKeys = () => new Map([["s", "key"]]);
+    }
+    const read = (pool: Readers) => pool.read("latestMessages", { thread, limit: 10 }, "en");
+    const result = await read(program);
+    assert.match(result, /"one"/);
+    assert.deepEqual(JSON.parse(result), JSON.parse(await read(reference)));
+    assert.equal(asks.length, 2);
+    const [pion, worker] = asks;
+    assert.deepEqual([worker.names, worker.processes, worker.clientKeys], [[["pat@example.com", "Pat"]], [["s", "running"]], [["s", "key"]]]);
+    const bytes = (ask: Ask) => Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+    t.diagnostic(JSON.stringify({ pionBytes: bytes(pion), referenceBytes: bytes(worker) }));
+    assert.equal(bytes(pion), bytes({ ...worker, names: [], processes: [], clientKeys: [] }));
+    assert.ok(bytes(pion) < bytes(worker));
+  } finally {
+    program.close();
+    reference.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // On a station (2026-11-03) a device's history sweep (POST /batch, four pages at once, 1 to 4 s each) held the sidebar, a

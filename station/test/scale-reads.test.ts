@@ -23,7 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { type Run, type Sums, dropOneFails, held, judge, pagesOver, said, wouldBe } from "../../scripts/scale-gate.ts";
 import { wall } from "../src/ops/fibers.ts";
-import { READ_OPS, Readers } from "../src/read/pool.ts";
+import { ARGS_ONLY, READ_OPS, Readers } from "../src/read/pool.ts";
 import { SERVED_ROUTES } from "../src/mesh/served.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
 import { DAYS, SCALE_WS, SIZES, T0, type ScaleSize } from "./scale-fixture.ts";
@@ -224,7 +224,7 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
   }
   holdWall();
   const readers = new Readers(data, 1);
-  // (what Node keeps of the station that each ask carries whole (pool.ts give): its people's names and its sessions at
+  // (what Node keeps of the station that full asks carry (pool.ts give): its people's names and its sessions at
   // work, a tenth of its chats each, so they grow with it as a station's do)
   for (let i = 0; i < size.chats / 10; i++) readers.names.set(`p${i}@example.com`, `Person ${i}`);
   const working = new Map(Array.from({ length: size.chats / 10 }, (_, i) => [`k-${i}`, "claude"] as [string, string]));
@@ -277,6 +277,33 @@ test("every route --serve answers a device is a read measured here, or said why 
       assert.ok(measuredOps.has(op) || NOT_MEASURED[op] !== undefined, `${route}: its read ${op} neither measured nor in NOT_MEASURED`);
       assert.ok(proto.includes(`"${op}"`), `${route}: reader_serve's route_read names no read ${op}`);
     }
+  }
+});
+
+test("Pion reads that get empty context maps never use the full ask", () => {
+  const source = readFileSync(new URL("../../pion/station/packages/reader_data/src/lib.pion", import.meta.url), "utf8");
+  function check(code: string) {
+    for (const name of ["answer_in_result", "answer_in"]) {
+      // Top-level arms start at four spaces. Include each arm's nested matches up to the next arm.
+      const method = code.split(`fn Reader::${name}(`)[1]?.split(/^}/m)[0];
+      const body = method?.split(/^  match op \{/m)[1];
+      assert.ok(body, `missing Reader::${name} match op`);
+      const seen = new Set<string>();
+      for (const [, op, arm] of body.matchAll(/^    "(\w+)" =>([\s\S]*?)(?=^    (?:"\w+"|_) =>|^  })/gm)) {
+        if (!ARGS_ONLY.has(op)) continue;
+        seen.add(op);
+        assert.doesNotMatch(arm, /\bask\b/, `${name} ${op} needs the full ask`);
+      }
+      // The two lossless reads also have arms in the outer dispatch.
+      for (const op of name === "answer_in" ? ARGS_ONLY : ["policyChecks", "internalProfileHours"]) {
+        assert.ok(seen.has(op), `missing ${name} arm for ${op}`);
+      }
+    }
+  }
+  check(source);
+  for (const call of ["profile_hours_json", "profile_hours"]) {
+    const changed = source.replace(`${call}(db, args)`, `${call}(db, ask)`);
+    assert.throws(() => check(changed), /internalProfileHours needs the full ask/);
   }
 });
 

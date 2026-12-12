@@ -268,6 +268,7 @@ fn ClientCore::wire_station_hooks(
       // A pending detail can answer after the deletion commits but before the frame drains.
       for key in sessions { self.transcripts.detail_reading.remove(tk(station, key)) }
       for th in threads {
+        self.history_caught_up(station, th, true)
         let key = chat_page_key(station, th)
         if self.chat_pages.get(key).is_some() {
           self.chat_pages.remove(key)

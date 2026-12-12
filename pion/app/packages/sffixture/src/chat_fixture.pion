@@ -1585,7 +1585,8 @@ pub fn seeded_outbox(mode : String) -> Array[codec::Json] {
 ///|
 /// chat-vault's last post: an agent asking to keep a password (`typed`: a token the person types in; `file`: a file
 /// they pick), or `use_secret` for an already answered request to use a token; its card as the core says it.
-pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool, describe? : Bool, remove? : Bool, oauth? : Bool, off? : Bool, no_key? : Bool, not_here? : Bool) -> codec::Json {
+pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool, describe? : Bool, remove? : Bool, oauth? : Bool, off? : Bool, no_key? : Bool, not_here? : Bool, mine? : Bool) -> codec::Json {
+  let mine = match mine { Some(x) => x, None => false }
   let file = match file { Some(x) => x, None => false }
   let not_here = match not_here { Some(x) => x, None => false }
   let use_secret = match use_secret { Some(x) => x, None => false }
@@ -1622,6 +1623,15 @@ pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool,
   // asks it of the viewer: its × and 忽略 under it the ways out)
   if not_here {
     ask.set("answer", codec::Json::String("notHere"))
+  }
+  // (chat-vault-mine: an item not shared yet that its station offers to share with the person's chats there, given as
+  // an environment variable for a command)
+  if mine {
+    ask.set("mode", codec::Json::String("env"))
+    ask.set("howText", codec::Json::String("环境变量"))
+    ask.set("command", codec::Json::String("git push origin fix/pool-exhausted-toggle:fix/pool-exhausted-toggle"))
+    ask.set("mine", codec::Json::True)
+    ask.set("mineAsk", codec::Json::True)
   }
   if timed {
     ask.set("timeoutKind", codec::Json::String("idle"))
@@ -1763,7 +1773,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   let notice_many = f.mode == "chat-notice-many"
   // (chat-file-alone: its last message a file of its agent's, no words with it)
   let file_alone = f.mode == "chat-file-alone"
-  let vault = f.mode == "chat-vault-outside" || f.mode == "chat-vault" || f.mode == "chat-vault-off" || f.mode == "chat-vault-typed" || f.mode == "chat-vault-oauth" || f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key" || f.mode == "chat-vault-describe" || f.mode == "chat-vault-remove"
+  let vault = f.mode == "chat-vault-outside" || f.mode == "chat-vault" || f.mode == "chat-vault-off" || f.mode == "chat-vault-typed" || f.mode == "chat-vault-oauth" || f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-mine" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key" || f.mode == "chat-vault-describe" || f.mode == "chat-vault-remove"
   let vault_browse = f.mode == "chat-vault-browse"
   let linked = f.mode.starts_with("chat-phone-linked-")
   let signin = f.mode.starts_with("chat-signin")
@@ -1863,7 +1873,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       // chat-vault's request to keep a password, last
       if vault {
-        all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere", not_here=f.mode == "chat-vault-file-nothere", use_secret=f.mode == "chat-vault-outside" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=(f.mode == "chat-vault-outside" && !f.device_approved) || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
+        all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere", not_here=f.mode == "chat-vault-file-nothere", use_secret=f.mode == "chat-vault-outside" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-mine" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout" || f.mode == "chat-vault-mine", mine=f.mode == "chat-vault-mine", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=(f.mode == "chat-vault-outside" && !f.device_approved) || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
       }
       // chat-vault-browse: settled browse outcome + cross-workspace secret_use card + pending browse card
       if vault_browse {

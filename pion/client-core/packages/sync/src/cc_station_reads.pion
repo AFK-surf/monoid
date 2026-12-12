@@ -196,32 +196,20 @@ fn ClientCore::station_refusal(self : ClientCore, status : Int, said : base_code
 }
 
 /// Each subscription whose topic `pick` takes, worked out again and sent where it changed.
-fn ClientCore::push_subs_where(self : ClientCore, pick : (protocol::Topic) -> Bool) -> Unit {
-  let subs = self.router.active_subs_snapshot()
-  for i in 0..<subs.length() {
-    let (sid, topic) = subs[i]
-    if !pick(topic) || !self.router.stage_refresh(sid) {
-      continue
-    }
-    self.router.invalidate_sub_cache_by_id(sid)
-    match self.router.refresh_sub_force(sid) {
-      Some((t, ev)) => {
-        let (j, b) = self.encode_sub_event(t, ev)
-        self.emit_wire_out(j, bytes=b)
-      }
-      None => ()
-    }
-  }
+fn ClientCore::push_subs_where(
+  self : ClientCore,
+  pick : (protocol::Topic) -> Bool,
+  names : Option[Array[String]] = None,
+) -> Unit {
+  self.router.force_matching(names, pick, fn(t, ev) {
+    let (j, b) = self.encode_sub_event(t, ev)
+    self.emit_wire_out(j, bytes=b)
+  })
 }
 
 /// Whether a subscription to `key` (`protocol::topic_key`) is held now: the topic is shown.
 fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
-  let subs = self.router.active_subs_snapshot()
-  for i in 0..<subs.length() {
-    if protocol::topic_key(subs[i].1) == key {
-      return true
-    }
-  }
+  if self.router.has_active_key(key) { return true }
   // (a search a chat's sub-chats shown read for their words: `views.ts` `sources`' `stationSearch`)
   self.station_searches.readers.get(key).is_some() || (key.contains("\"stationSearch\"") && self.scope_search_holds(key))
 }

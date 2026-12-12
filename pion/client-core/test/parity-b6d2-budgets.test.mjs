@@ -4888,6 +4888,7 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
   try {
     const firstOpen = await pion.call(upgraded, "l5real.initPionDb", {});
     const transcriptReads = Object.entries(firstOpen.count.by).filter(([sql]) => /\bFROM\s+transcript\b/i.test(sql));
+    if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ label: "pre-bot cold open", bytes: firstOpen.count.bytes, transcriptReads }));
     assert.deepEqual(transcriptReads, [], `cold open must not read transcript rows: ${JSON.stringify(transcriptReads)}`);
     assert.ok(firstOpen.count.bytes < 60_000, `cold open must not scan 64 KB transcript blobs, read ${firstOpen.count.bytes} B: ${JSON.stringify(firstOpen.count.by)}`);
     const missingIdx = upgraded.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('said_station_at', 'said_at', 'slack_said_at')");

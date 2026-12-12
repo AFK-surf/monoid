@@ -185,13 +185,10 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
 /// Whether one of this runtime's own subscriptions shows station `addr` in a way that keeps it active
 /// (`sync::ACTIVE_STATION_TOPICS`).
 fn runtime_station_topics_in_use(sess : RuntimeSession, addr : String) -> Bool {
-  for s in sess.runtime_subs {
-    if sync::ACTIVE_STATION_TOPICS.contains(s.topic.name) {
-      match s.topic.param("station") {
-        Some(base_codec::Json::Str(st)) => if st == addr { return true }
-        _ => ()
-      }
-    }
+  for name in sync::ACTIVE_STATION_TOPICS {
+    if sess.runtime_subs.any_named(name, fn(s : RuntimeSub) -> Bool {
+      s.topic.param("station") is Some(base_codec::Json::Str(st)) && st == addr
+    }) { return true }
   }
   false
 }

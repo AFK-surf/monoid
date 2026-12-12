@@ -513,6 +513,21 @@ fn search_reads_said(topic : protocol::Topic) -> Bool {
   }
 }
 
+let SEARCH_TOPICS : Array[String] = ["search", "chatSearch"]
+
+// Snapshot the router before calling the host. A legacy provider can
+// change subscriptions, so the push below takes a fresh snapshot.
+fn ClientCore::search_readers(self : ClientCore) -> Array[protocol::Topic] {
+  let topics : Array[protocol::Topic] = []
+  for id in self.router.ids_for_names(SEARCH_TOPICS) {
+    if self.router.active_sub_topic(id) is Some(t) { topics.push(t) }
+  }
+  if (!self.extra_indexed || self.holders.searches > topics.length()) && self.extra_subs_provider is Some(extra) {
+    for t in extra() { if SEARCH_TOPICS.contains(t.name) { topics.push(t) } }
+  }
+  topics
+}
+
 /// Each shown search listing messages, for the batch of station entries committed this frame: walked again, said again
 /// where what it shows moved.
 pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[String]) -> Unit {
@@ -522,7 +537,7 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
   let touched = fn(t : protocol::Topic) -> Bool { search_reads_said(t) && self.search_touches_stations(t, stations) }
   // (each walked again, what it shows read again: said again now only where that moved, `cc_search_local.pion`)
   let again : Map[String, Bool] = Map::new()
-  for topic in self.all_active_topics() {
+  for topic in self.search_readers() {
     if !touched(topic) { continue }
     let key = protocol::topic_key(topic)
     if again.get(key).is_none() {
@@ -531,8 +546,8 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
   }
   if again.length() > 0 {
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      (t.name == "search" || t.name == "chatSearch") && again.get(protocol::topic_key(t)).unwrap_or(false)
-    })
+      again.get(protocol::topic_key(t)).unwrap_or(false)
+    }, names=Some(SEARCH_TOPICS))
   }
 }
 
