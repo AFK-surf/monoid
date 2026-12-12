@@ -28,14 +28,6 @@ pub fn sql_pending_delete() -> String {
   "DELETE FROM pending WHERE key = ? AND station = ?"
 }
 
-pub fn sql_changing_put() -> String {
-  "INSERT OR REPLACE INTO changing (station, id, json) VALUES (?, ?, ?)"
-}
-
-pub fn sql_changing_delete() -> String {
-  "DELETE FROM changing WHERE station = ? AND id = ?"
-}
-
 pub struct OutboxMessage {
   pub station : String
   pub id : String
@@ -98,6 +90,8 @@ pub struct ChangingOverlay {
   pub mut restore_guard : Bool
   pub mut raw_json : String
   pub mut done_rev : Option[Int]
+  /// The card a `decision.dismiss` / `decision.close` names, read once as it is made or loaded.
+  pub decision_seq : Option[Int]
   /// An archive its station was not reached for (`local_outbox_held.pion`), kept as its record's `held`; and whether it
   /// goes now, its link up (`release_held`).
   pub mut held : Bool
@@ -167,6 +161,8 @@ pub struct LocalOutbox {
   pub mut on_restore_done : (String, Int) -> Unit
   /// An archive held for its station refused by it as it was reached (station, session, why): told as a failed call is.
   pub mut on_held_refused : (String, String, String) -> Unit
+  pub mut on_changing_db_changed : Option[(Int, Array[(String, Int, Option[store::ChangingRow])], Int64, Int64) -> Unit]
+  pub mut on_outbox_db_changed : Option[(String, Int, Int64, Int64) -> Unit]
 }
 
 fn thread_flight_key(station : String, thread : Int) -> String {
@@ -263,9 +259,18 @@ pub fn LocalOutbox::new(
     on_overlay_changed: fn(_st : String) -> Unit {},
     on_restore_done: fn(_st : String, _op_id : Int) -> Unit {},
     on_held_refused: fn(_st : String, _session : String, _why : String) -> Unit {},
+    on_outbox_db_changed: None,
+    on_changing_db_changed: None,
   }
   let _ = ob.load_from_db()
   ob
+}
+
+fn LocalOutbox::notify_outbox_db_changed(self : LocalOutbox, st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {
+  match self.on_outbox_db_changed {
+    Some(cb) => cb(st, th, before_gen, after_gen)
+    None => ()
+  }
 }
 
 /// Switch backing SQLite handle atomically, clearing queues from the prior DB and loading from `new_db`.
@@ -638,7 +643,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
           // (a classification a run before asked: its answer never came, the station's row stands; login/profile/credential
           // mutations never belong in SQLite `changing` and any legacy row is scrubbed on cold start)
           if kind_s == "classify" || is_legacy_credential_change(kind_s, path_s, body_raw) {
-            let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
+            let _ = self.write_changing(cr.station, cr.id, None)
             continue
           }
           if method_s.length() > 0 && path_s.length() > 0 {
@@ -653,7 +658,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               other => other
             }
             if done.is_some() && !restore {
-              let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
+              let _ = self.write_changing(cr.station, cr.id, None)
               continue
             }
             let cid = j_str(cj, "chat")
@@ -687,6 +692,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               restore_guard: j_bool(cj, "restoreGuard"),
               raw_json: raw,
               done_rev: match done { Some(j) => Some(proto_int(j, "rev").unwrap_or(0)); None => None },
+              decision_seq: decision_overlay_seq_of(kind_s, raw),
               held: j_bool(cj, "held"),
               releasing: false,
               on_done: None,

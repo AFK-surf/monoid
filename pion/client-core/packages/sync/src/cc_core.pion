@@ -515,6 +515,13 @@ pub fn ClientCore::new(
   events.kept_docs = station_searches
   events.woke.reports = Some(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
+  let workspace_marks = views::MarksMemo::new()
+  local_outbox.on_outbox_db_changed = Some(fn(st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {
+    workspace_marks.outbox_changed(st, th, before_gen, after_gen)
+  })
+  local_outbox.on_changing_db_changed = Some(fn(db_id, writes, before_gen, after_gen) {
+    workspace_marks.changing_changed(db_id, writes, before_gen, after_gen)
+  })
   local_outbox.send_reports = Some(reports)
   let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
   let composers = ComposerManager::new(db)
@@ -648,7 +655,7 @@ pub fn ClientCore::new(
     chat_rows_moved: Map::new(),
     search_stamps: SearchStamps::new(),
     minute_clock: MinuteClock::new(),
-    workspace_marks: views::MarksMemo::new(),
+    workspace_marks: workspace_marks,
     profile_pace_reads: Map::new(),
     link_cards: LinkCards::new(),
     station_resources: StationResources::new(),

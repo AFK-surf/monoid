@@ -133,7 +133,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "adbShare" ||
   name == "releases" ||
   name == "fonts" ||
-  name == "workspaceMarks" ||
   name == "lockPrompts" ||
   name == "downloads" {
     return Some([])
@@ -457,6 +456,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   // (`every`: the 后台任务 page's, each running job and watch whatever its age: `protocol.ts` `longJobs`)
   if name == "longJobs" {
     return Some([("scope", req_s.0, req_s.1), ("every", ParamKind::PBool, ParamHow::HSkipFalse)])
+  }
+  if name == "workspaceMarks" {
+    return Some([("summary", ParamKind::PBool, ParamHow::HSkipFalse)])
   }
   if name == "chatJobs" {
     return Some([

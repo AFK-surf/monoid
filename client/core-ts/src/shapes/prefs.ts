@@ -337,6 +337,8 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["workspaceEmoji", opt("String"), { doc: "Its mark as its managers gave it (as a station's), shown before its name; none when none." }],
     ["workspaceIcon", opt("String"), { doc: "As a station's icon: shown before the emoji." }],
     ["items", vec("MarkItem"), { default: true, doc: "The attention list, whatever the badge counts (`badgeKinds` says of its unread alone): the chats of theirs that went wrong\n(`alert`), read or not, until they run again, are archived or the failure is let go (`failsGone`); the cards and needs\nwaiting for them (`wait`), looked at or not, until answered or let go; their unread (`done`).\nThe failed first, then the waiting, the latest first within. `alert` counts the same failures." }],
+    ["itemCount", opt("u32"), { doc: "Number of items in the full attention list when requested with `summary: true`. Absent in full mode." }],
+    ["itemTone", opt("String"), { doc: "Most urgent kind (`alert` | `wait` | `done`) across `items` when requested with `summary: true` and `itemCount > 0`. Absent otherwise." }],
     ["elsewhere", opt("u32"), { doc: "Chats they take part in whose agent waits for someone else (not counted). Absent for 0." }],
     ["mineTone", opt("String"), { doc: "`tone` of only the chats they take part in (the 我参与的 list's; the whole list's is `tone`)." }],
     ["watchingTone", opt("String"), { doc: "`tone` of only the watching chats (the 监控中 list's)." }],
