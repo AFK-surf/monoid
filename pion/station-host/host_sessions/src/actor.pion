@@ -582,6 +582,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
+        let cap_delay = borrowed_cap_delay(owner, clock_now_ms(w))
+        if cap_delay == 0L {
+          settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
+          continue
+        }
+        if cap_delay > 0L && (wait_ms < 0L || cap_delay < wait_ms) { wait_ms = cap_delay }
         watch.at(STEP_WAITING)
         let ev = engine.wait(wait_ms)
         watch.at(match ev {
@@ -596,7 +602,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Sys(id, _)) if id == MESH_WAKE => {
             remoting.drain(w, s, engine, owner, waits, connect_pool)
             drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
-            if drain_borrow_wake(w, s, engine, db, owner, profiles, publish) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+            if drain_borrow_wake(w, s, engine, db, owner, profiles, publish) {
+              settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
+              match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+            }
             while true {
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
@@ -838,6 +847,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 fn() { drain_waiting_login_starts(w, owner, settle_ended) },
                 fn() {
                   resume_login_starts(w, s, engine, db, owner, profile, settle_ended)
+                  settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
                   replay_parked(w, s, engine, db, owner, profile)
                 },
                 fn() { match local_claude_login(w, owner.data, profile) { Some(l) => owner.borrow.unread.set(profile, l); None => () } },

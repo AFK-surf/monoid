@@ -149,6 +149,10 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       }
     }),
     on_updated=Some(fn(body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
+      if prop(next_prof, "enabled") is Bool(false) {
+        fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was disabled", owner.wall_ms(w))
+        if is_borrowed(next_prof) { return }
+      }
       // (accounts/index.ts `putProfile`: one turned on again is back from its login's cooldown, its allowance read anew)
       if !was_enabled && !(prop(next_prof, "enabled") is Bool(false)) {
         self.login_cooldown.clear(id)
@@ -236,7 +240,14 @@ fn ProfileDoor::edit_profile_with(
       base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next_ps))
       Ok(true)
     }) {
-      Ok(_) => { self.logins.dirty = true; if en { let _ = self.submit_ask_host(id, true, None) }; self.answer_overview(ask, Direct, overview()); None }
+      Ok(_) => {
+        self.logins.dirty = true
+        if en { let _ = self.submit_ask_host(id, true, None) } else {
+          match on_updated { Some(cb) => cb(["enabled"], apply_borrowed_pause(existing, false)); None => () }
+        }
+        self.answer_overview(ask, Direct, overview())
+        None
+      }
       Err(_) if denied => Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
