@@ -497,7 +497,7 @@ test("steps_ended_while_a_transcript_is_not_taken_are_let_go_and_its_history_sho
       push({ type: "timeline", start: 1 + 2 * i, entries: [{ kind: "step", text: `t${i}` }, { kind: "step", text: `c${i}` }], usage: {} });
     }
     push({ type: "step", event: { kind: "start", id: "said:10/thinking", step: "thinking" } });
-    push({ type: "step", event: { kind: "phase", phase: "requesting" } });
+    push({ type: "step", event: { kind: "phase", phase: "responding" } });
     await s.host.time.pass(500, 10);
     assert.ok((s.core.inner.data.logSpan("transcript", S, "k2")?.max ?? 0) < 1, "its entries are not taken while spared");
     assert.deepEqual(view()?.steps.map((st: any) => st.id), ["said:10/thinking"], "what ended is let go: its entries come with the read that shows them");

@@ -2074,6 +2074,34 @@ function hSlackWorkspaces(overview) {
   return out;
 }
 
+test("live steps: unfinished thinking in a legacy snapshot and across main steps", async () => {
+  const { applyStep, stepShown } = await import("../../../client/core-ts/src/station/sync.ts");
+  const { presentHistoryUncached, activity } = await import("../../../client/core-ts/src/history.ts");
+  const steps = Array.from({ length: 8 }, (_, i) => ({ id: "rs_" + i, step: "thinking", startedAt: H_AT0 + i }));
+  const live = { steps, timeline: [], loaded: true, phase: { phase: "requesting", since: H_AT0 } };
+  const cx = { threads: [], members: [], slackUsers: [], botUserId: null, botName: "", runtime: "codex", started: true, offsetMin: 0 };
+  setCurrent("zh");
+  const history = presentHistoryUncached(live, { ...cx, workspaces: new Map() });
+  const pion = await rpc.call("history.present", { live, cx, lang: "zh", md: {} });
+  assertExact(history.live, pion.history.live, "old station snapshot");
+  assert.deepEqual(history.live.map((row) => row.id), ["rs_7"]);
+  assertExact(activity(live).now, pion.activity.now, "old station activity");
+  assert.equal(pion.activity.now.since, H_AT0 + 7);
+
+  for (const advance of [{ kind: "phase", phase: "requesting" }, { kind: "phase", phase: "working" }, { kind: "start", step: "tool", id: "cmd" }]) {
+    const events = [advance, { kind: "start", id: "next", step: "thinking" }, { kind: "phase", phase: "responding" },
+      { kind: "start", id: "child", step: "text", subagent: true }, { kind: "start", id: "reply", step: "text" }];
+    const stream = events.map((event, index) => [event, H_AT0 + 10 + index, 0]);
+    const view = { steps, phase: null };
+    const frames = stream.map(([event, at, held]) => {
+      applyStep(view, event, at, held);
+      return { steps: view.steps, phase: view.phase, shown: view.steps.map((step) => stepShown(step, held)) };
+    });
+    assertExact(frames, await rpc.call("live.steps", { steps, events: stream }), "unfinished model steps");
+    assert.deepEqual(frames.map((f) => f.steps.filter((s) => !s.subagent && s.step !== "tool").map((s) => s.id)), [[], ["next"], ["next"], ["next"], ["reply"]]);
+  }
+});
+
 test("live steps: a tool takes over from thinking even while the transcript stands still", async () => {
   const { applyStep, stepShown } = await import("../../../client/core-ts/src/station/sync.ts");
   const { presentHistoryUncached, activity } = await import("../../../client/core-ts/src/history.ts");
