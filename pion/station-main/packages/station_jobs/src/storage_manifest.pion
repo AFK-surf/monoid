@@ -106,6 +106,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("remote", StorageClass::SessionBound, "other stations' tasks here and tasks started from here", reclaim=Some("remote sweep, relieve, budget, expire")),
     manifest_entry("thumbs", StorageClass::BoundedEphemeral, "thumbnails of images", max_bytes=Some(THUMBS_CAP), reclaim=Some("Upkeep capByAge")),
     manifest_entry("transcript-marks", StorageClass::BoundedEphemeral, "where transcripts' entries are", reclaim=Some("Upkeep orphanMarks")),
+    manifest_entry(".retiring", StorageClass::BoundedEphemeral, "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim=Some("host_sessions/delete_tree_exec.pion, host_upkeep/reclaim_rooms.pion clean_retiring_dir")),
     manifest_entry("git-identities.json", StorageClass::Authoritative, "per-workspace per-person git commit identities (host_sessions/git_identities.pion)"),
     manifest_entry("workspaces", StorageClass::Authoritative, "per-workspace plugin registry and KV store (host_plugins/disk.pion, kv.pion)"),
     manifest_entry("connects", StorageClass::Authoritative, "per-connect persistent state such as WeChat bindings (host_connects/weixin_live.pion)"),

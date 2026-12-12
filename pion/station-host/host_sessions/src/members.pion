@@ -62,7 +62,8 @@ fn reads_posted(path : String) -> Bool {
     1 => parts[0] == "batch"
     2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared") ||
     // (what the scheduler would decide, changing nothing: scheduling_door.pion, scheduling_place.pion)
-    (parts[0] == "scheduling" && (parts[1] == "explain" || parts[1] == "simulate" || parts[1] == "place"))
+    (parts[0] == "scheduling" && (parts[1] == "explain" || parts[1] == "simulate" || parts[1] == "place")) ||
+    (parts[0] == "sessions" && parts[1] == "subchats")
     _ => false
   }
 }
@@ -263,10 +264,16 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     }
     if prepare() { return None }
   }
+  if ask.method == "POST" && parts.length() == 3 && parts[1] == "sessions" && parts[2] == "subchats" {
+    return Some(subchats_route(db, owner, Some(ask.viewer), ask.body))
+  }
+  if ask.method == "POST" && parts.length() == 3 && parts[1] == "sessions" && parts[2] == "delete" {
+    return delete_cascade_start_at(Some(w), clock_now_ms(w), db, jobs, owner, connects, passwords, owner.copies, Some(ask.viewer), ask.body, CascadeWaiter::Member(ask), devices=devices, waits=Some(pool), remoting=Some(remoting))
+  }
   if ask.method == "DELETE" && parts.length() == 3 && parts[1] == "sessions" {
     let key = http::url_decode(parts[2].replace("+","%2B"))
     if key != "" {
-      return match delete_session_deferred_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, owner.copies, CloseWaiter::Member(ask), devices=devices, waits=Some(pool)) {
+      return match delete_session_deferred_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, owner.copies, CloseWaiter::Member(ask), devices=devices, waits=Some(pool), remoting=Some(remoting)) {
         Some(r) => {
           if r.status == 200 { remoting.close_session(key) }
           Some(if r.status == 200 { reply(200, "{\"ok\":true}") } else { r })

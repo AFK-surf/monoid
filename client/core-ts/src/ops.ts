@@ -70,6 +70,21 @@ const CLOUD_SERVICES = ["workspace", "invitation", "loginSession", "account", "a
 /// strings, json), station operations first: the contract the UIs' bindings are made from (scripts/operations.ts:
 /// web/src/core/operations.ts, the Android app's data/Operations.kt). It names exactly what `request` reads of the
 /// params, besides `station` and `account`.
+/// The keys `targets` (`session.delete`'s plan: `[{station, keys}]`) gives `station`, in its order.
+function ownSubchats(targets: unknown, station: string): unknown[] {
+  if (!Array.isArray(targets)) return [];
+  const out: unknown[] = [];
+  for (const g of targets) {
+    if (!isObject(g) || g.station !== station || !Array.isArray(g.keys)) continue;
+    if (typeof g.hop === "number" && g.hop > 0) continue;
+    for (const k of g.keys) {
+      if (typeof k === "string" && k !== "") out.push(k);
+      else if (isObject(k) && typeof k.key === "string" && k.key !== "") out.push(k);
+    }
+  }
+  return out;
+}
+
 export const PARAMS: Record<string, string> = {
   "session.stop": "key:string",
   "session.cancelRetry": "key:string thread:number seq:number",
@@ -108,7 +123,8 @@ export const PARAMS: Record<string, string> = {
   "session.evict": "key:string",
   "session.compact": "key:string",
   "session.clear": "key:string readBack?:boolean",
-  "session.delete": "key:string",
+  "session.delete": "key:string cascade?:boolean targets?:json keptByPreview?:boolean",
+  "session.deletePreview": "key:string",
   "session.settings": "key:string runtime?:string profile?:string profiles?:strings model?:string effort?:string fast?:boolean speed?:string tui?:boolean context?:number repick?:boolean afresh?:boolean",
   "chat.archive": "archived?:boolean session:string thread?:number",
   "chat.keep": "kept?:boolean thread:number",
@@ -630,8 +646,18 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("POST", () => `/sessions/${p.at("key")}/compact`, null, session("key"));
     case "session.clear":
       return op("POST", () => `/sessions/${p.at("key")}/clear`, p.has("readBack") ? p.pick(["readBack"]) : null, session("key"));
-    case "session.delete":
-      return op("DELETE", () => `/sessions/${p.at("key")}`, null, session("key"));
+    // `cascade`: the sub-chats it leads go too, as `session.deletePreview` planned them (`targets`), each station's by
+    // `POST /sessions/delete`: session-delete.ts makes those requests, the other stations' first. What goes here is
+    // its own station's part alone: the chat with what `targets` says of that station's sub-chats.
+    case "session.delete": {
+      if (!p.bool("cascade")) return op("DELETE", () => `/sessions/${p.at("key")}`, null, session("key"));
+      const subchats = p.has("targets") ? ownSubchats(p.value("targets"), p.str("station")) : [];
+      const body = p.bool("keptByPreview") ? { root: p.str("key"), keepRoot: true, subchats } : { root: p.str("key"), subchats };
+      return op("POST", () => "/sessions/delete", body, session("key"));
+    }
+    // What deleting it would take with it (session-delete.ts walks the stations from this first ask), nothing changed.
+    case "session.deletePreview":
+      return op("POST", () => "/sessions/subchats", { keys: [p.str("key")] }, NONE);
     case "session.settings":
       return op("POST", () => `/sessions/${p.at("key")}/settings`, p.pick(["runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "repick", "afresh"]), session("key"));
     case "chat.archive": {

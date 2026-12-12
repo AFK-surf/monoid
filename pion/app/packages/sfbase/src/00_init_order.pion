@@ -7958,6 +7958,24 @@ let words_keys : String =
 "web-pages.appearance.theme.title\u{1e}" +
 "web-pages.appearance.title\u{1e}" +
 "web-pages.archive.about\u{1e}" +
+"web-pages.archive.cascade.checking\u{1e}" +
+"web-pages.archive.cascade.kept\u{1e}" +
+"web-pages.archive.cascade.kept.one\u{1e}" +
+"web-pages.archive.cascade.keptAlone\u{1e}" +
+"web-pages.archive.cascade.keptAlone.one\u{1e}" +
+"web-pages.archive.cascade.noteSep\u{1e}" +
+"web-pages.archive.cascade.onlyMain\u{1e}" +
+"web-pages.archive.cascade.onlyMainNote\u{1e}" +
+"web-pages.archive.cascade.previewFailed\u{1e}" +
+"web-pages.archive.cascade.remote\u{1e}" +
+"web-pages.archive.cascade.remote.one\u{1e}" +
+"web-pages.archive.cascade.rootOutdated\u{1e}" +
+"web-pages.archive.cascade.running\u{1e}" +
+"web-pages.archive.cascade.running.one\u{1e}" +
+"web-pages.archive.cascade.unarchived\u{1e}" +
+"web-pages.archive.cascade.unarchived.one\u{1e}" +
+"web-pages.archive.cascade.withSubchats\u{1e}" +
+"web-pages.archive.cascade.withSubchats.one\u{1e}" +
 "web-pages.archive.deleteConfirm\u{1e}" +
 "web-pages.archive.deleteNamed\u{1e}" +
 "web-pages.archive.deleteText\u{1e}" +
@@ -12932,6 +12950,24 @@ let en_packed : String =
 "Theme\u{1e}" +
 "Appearance\u{1e}" +
 "Chats archived manually, plus finished chats idle for over a day (not running, not blocked, no unread messages). A chat returns to the list when it gets a new message.\u{1e}" +
+"Checking the sub-chats it opened…\u{1e}" +
+"{n} sub-chats can't be deleted with it (protected, over the limit, or their station is offline or out of date) and will stay as chats of their own. The main chat will be kept.\u{1f}1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own. The main chat will be kept.\u{1e}" +
+"1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own. The main chat will be kept.\u{1e}" +
+"{n} sub-chats can't be deleted with it (protected, over the limit, or their station is offline or out of date) and will stay as chats of their own.\u{1f}1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own.\u{1e}" +
+"1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own.\u{1e}" +
+", \u{1e}" +
+"Delete only the main chat\u{1e}" +
+"Its sub-chats stay, as chats of their own\u{1e}" +
+"Couldn't check its sub-chats: {error}. Only the main chat will be deleted; its sub-chats stay as chats of their own.\u{1e}" +
+"{n} on other stations\u{1f}1 on another station\u{1e}" +
+"1 on another station\u{1e}" +
+"This station is out of date and can't check or delete sub-chats with it. Only the main chat will be deleted; its sub-chats stay as chats of their own.\u{1e}" +
+"{n} running (stopped first)\u{1f}1 running (stopped first)\u{1e}" +
+"1 running (stopped first)\u{1e}" +
+"{n} not archived\u{1f}1 not archived\u{1e}" +
+"1 not archived\u{1e}" +
+"Delete it with its {n} sub-chats\u{1f}Delete it with its 1 sub-chat\u{1e}" +
+"Delete it with its 1 sub-chat\u{1e}" +
 "Delete archived chat\u{1e}" +
 "Delete “{title}”\u{1e}" +
 "Its session, chat history and workspace folder will be deleted. This can't be undone.\u{1e}" +
@@ -17894,6 +17930,24 @@ let ja_packed : String =
 "テーマ\u{1e}" +
 "外観\u{1e}" +
 "手動でアーカイブしたチャット、および完了後に 1 日以上アイドル状態のチャット（実行中でない・ブロックされていない・未読なし）が表示されます。新しいメッセージが届くと自動的に一覧へ戻ります。\u{1e}" +
+"開かれたサブチャットを確認しています…\u{1e}" +
+"{n} 件のサブチャットは一緒に削除できません（保護中、上限超過、Station のオフラインまたはバージョン不足）。独立したチャットとして残り、メインチャットも残ります。\u{1f}1 件のサブチャットは一緒に削除できません（保護中、上限超過、Station のオフラインまたはバージョン不足）。独立したチャットとして残り、メインチャットも残ります。\u{1e}" +
+"1 件のサブチャットは一緒に削除できません（保護中、上限超過、Station のオフラインまたはバージョン不足）。独立したチャットとして残り、メインチャットも残ります。\u{1e}" +
+"{n} 件のサブチャットは一緒に削除できないため（保護中、上限超過、Station のオフラインまたはバージョン不足）、独立したチャットとして残ります。\u{1f}1 件のサブチャットは一緒に削除できないため（保護中、上限超過、Station のオフラインまたはバージョン不足）、独立したチャットとして残ります。\u{1e}" +
+"1 件のサブチャットは一緒に削除できないため（保護中、上限超過、Station のオフラインまたはバージョン不足）、独立したチャットとして残ります。\u{1e}" +
+"、\u{1e}" +
+"メインチャットのみ削除\u{1e}" +
+"サブチャットは独立したチャットとして残ります\u{1e}" +
+"サブチャットを確認できませんでした：{error}。メインチャットのみ削除され、サブチャットは独立したチャットとして残ります。\u{1e}" +
+"{n} 件が他の Station\u{1f}1 件が別の Station\u{1e}" +
+"1 件が別の Station\u{1e}" +
+"この Station はバージョンが古いため、サブチャットの確認や一括削除ができません。メインチャットのみ削除され、サブチャットは独立したチャットとして残ります。\u{1e}" +
+"{n} 件が実行中（先に停止）\u{1f}1 件が実行中（先に停止）\u{1e}" +
+"1 件が実行中（先に停止）\u{1e}" +
+"{n} 件が未アーカイブ\u{1f}1 件が未アーカイブ\u{1e}" +
+"1 件が未アーカイブ\u{1e}" +
+"{n} 件のサブチャットも一緒に削除\u{1f}1 件のサブチャットも一緒に削除\u{1e}" +
+"1 件のサブチャットも一緒に削除\u{1e}" +
 "アーカイブ済みチャットを削除\u{1e}" +
 "「{title}」を削除\u{1e}" +
 "セッション、チャット履歴、ワークスペースフォルダが削除されます。この操作は元に戻せません。\u{1e}" +
@@ -22856,6 +22910,24 @@ let ko_packed : String =
 "테마\u{1e}" +
 "모양\u{1e}" +
 "직접 보관한 대화와, 완료된 후 하루 이상 유휴 상태인 대화(실행 중 아님, 대기 중 아님, 읽지 않은 메시지 없음)가 여기에 표시됩니다. 새 메시지가 오면 자동으로 목록으로 돌아옵니다.\u{1e}" +
+"열어 둔 하위 대화를 확인하는 중…\u{1e}" +
+"하위 대화 {n}개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남으며 메인 대화도 유지됩니다.\u{1f}하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남으며 메인 대화도 유지됩니다.\u{1e}" +
+"하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남으며 메인 대화도 유지됩니다.\u{1e}" +
+"하위 대화 {n}개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남습니다.\u{1f}하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남습니다.\u{1e}" +
+"하위 대화 1개는 함께 삭제할 수 없어(보호 중, 한도 초과, Station 오프라인 또는 구버전) 독립 대화로 남습니다.\u{1e}" +
+", \u{1e}" +
+"메인 대화만 삭제\u{1e}" +
+"하위 대화는 독립 대화로 남습니다\u{1e}" +
+"하위 대화를 확인하지 못했습니다: {error}. 메인 대화만 삭제되며 하위 대화는 독립 대화로 남습니다.\u{1e}" +
+"{n}개는 다른 Station\u{1f}1개는 다른 Station\u{1e}" +
+"1개는 다른 Station\u{1e}" +
+"이 Station의 버전이 오래되어 하위 대화를 확인하거나 함께 삭제할 수 없습니다. 메인 대화만 삭제되며 하위 대화는 독립 대화로 남습니다.\u{1e}" +
+"{n}개 실행 중(먼저 중지)\u{1f}1개 실행 중(먼저 중지)\u{1e}" +
+"1개 실행 중(먼저 중지)\u{1e}" +
+"{n}개 미보관\u{1f}1개 미보관\u{1e}" +
+"1개 미보관\u{1e}" +
+"하위 대화 {n}개와 함께 삭제\u{1f}하위 대화 1개와 함께 삭제\u{1e}" +
+"하위 대화 1개와 함께 삭제\u{1e}" +
 "보관된 대화 삭제\u{1e}" +
 "‘{title}’ 삭제\u{1e}" +
 "해당 세션, 대화 기록 및 워크스페이스 폴더가 삭제되며 복구할 수 없습니다.\u{1e}" +
@@ -27818,6 +27890,24 @@ let zh_packed : String =
 "主题\u{1e}" +
 "外观\u{1e}" +
 "手动归档的对话，以及空闲超过一天且已完成的对话（未在运行、未停在 block、无未读）。对话收到新消息时会自动回到列表。\u{1e}" +
+"正在查看它开出的子会话…\u{1e}" +
+"{n} 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话，主对话也将保留。\u{1f}1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话，主对话也将保留。\u{1e}" +
+"1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话，主对话也将保留。\u{1e}" +
+"{n} 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话。\u{1f}1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话。\u{1e}" +
+"1 个子会话无法一并删除（受保护、超出上限、Station 离线或版本过旧），会保留为独立对话。\u{1e}" +
+"，\u{1e}" +
+"仅删除主对话\u{1e}" +
+"子会话保留，成为独立对话\u{1e}" +
+"没能查到它的子会话：{error}。只会删除主对话，子会话保留为独立对话。\u{1e}" +
+"{n} 个在其他 Station\u{1f}1 个在其他 Station\u{1e}" +
+"1 个在其他 Station\u{1e}" +
+"当前 Station 版本过旧，无法查看或一并删除子会话。只会删除主对话，子会话保留为独立对话。\u{1e}" +
+"{n} 个正在运行（会先停止）\u{1f}1 个正在运行（会先停止）\u{1e}" +
+"1 个正在运行（会先停止）\u{1e}" +
+"{n} 个未归档\u{1f}1 个未归档\u{1e}" +
+"1 个未归档\u{1e}" +
+"连同 {n} 个子会话一起删除\u{1f}连同 1 个子会话一起删除\u{1e}" +
+"连同 1 个子会话一起删除\u{1e}" +
 "删除归档对话\u{1e}" +
 "删除「{title}」\u{1e}" +
 "其会话、对话记录和 workspace 目录将被删除，且无法恢复。\u{1e}" +
@@ -32780,6 +32870,24 @@ let zh_tw_packed : String =
 "主題\u{1e}" +
 "外觀\u{1e}" +
 "手動封存的對話，以及閒置超過一天且已完成的對話（未在執行、未停在 block、無未讀）。對話收到新訊息時會自動回到列表。\u{1e}" +
+"正在查看它開出的子對話…\u{1e}" +
+"{n} 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話，主對話也將保留。\u{1f}1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話，主對話也將保留。\u{1e}" +
+"1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話，主對話也將保留。\u{1e}" +
+"{n} 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話。\u{1f}1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話。\u{1e}" +
+"1 個子對話無法一併刪除（受保護、超出上限、Station 離線或版本過舊），會保留為獨立對話。\u{1e}" +
+"，\u{1e}" +
+"僅刪除主對話\u{1e}" +
+"子對話保留，成為獨立對話\u{1e}" +
+"沒能查到它的子對話：{error}。只會刪除主對話，子對話保留為獨立對話。\u{1e}" +
+"{n} 個在其他 Station\u{1f}1 個在其他 Station\u{1e}" +
+"1 個在其他 Station\u{1e}" +
+"目前 Station 版本過舊，無法查看或一併刪除子對話。只會刪除主對話，子對話保留為獨立對話。\u{1e}" +
+"{n} 個正在執行（會先停止）\u{1f}1 個正在執行（會先停止）\u{1e}" +
+"1 個正在執行（會先停止）\u{1e}" +
+"{n} 個未封存\u{1f}1 個未封存\u{1e}" +
+"1 個未封存\u{1e}" +
+"連同 {n} 個子對話一起刪除\u{1f}連同 1 個子對話一起刪除\u{1e}" +
+"連同 1 個子對話一起刪除\u{1e}" +
 "刪除封存對話\u{1e}" +
 "刪除「{title}」\u{1e}" +
 "其會話、對話紀錄和 workspace 目錄將被刪除，且無法復原。\u{1e}" +

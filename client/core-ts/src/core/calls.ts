@@ -9,6 +9,7 @@ import { parseScreen, type ScreenCall } from "../screens.ts";
 import { parseTerminal, type TerminalCall } from "../terminals.ts";
 import { parseFarview, type FarviewCall } from "../farview.ts";
 import { parseScheduling, type SchedulingCall } from "../scheduling.ts";
+import { parseSessionDelete, type SessionDeleteCall } from "../session-delete.ts";
 import type { FontsCall } from "../font-files.ts";
 import { parseComposer, type ComposerAct } from "../composer.ts";
 import { FileSource, isBlob } from "../file-source.ts";
@@ -211,6 +212,8 @@ export type Call =
   | { kind: "farview"; call: FarviewCall }
   /// The workspace's scheduling policy read, and what it would decide asked, of its stations up (scheduling.ts).
   | { kind: "scheduling"; call: SchedulingCall }
+  /// What deleting a chat would take with it, and it deleted with the sub-chats it leads (session-delete.ts).
+  | { kind: "sessionDelete"; call: SessionDeleteCall }
   /// The workspace lock (views/lock.ts): `lock.<name>` on a workspace, with what it takes.
   | { kind: "lock"; name: string; workspace: string; params: Record<string, unknown> }
   | { kind: "lockPrompt"; name: string; params: Record<string, unknown> }
@@ -297,6 +300,8 @@ export function callStation(call: Call): string | null {
       return call.call.kind === "view" ? call.call.station : null;
     case "scheduling":
       return call.call.stations[0] ?? null;
+    case "sessionDelete":
+      return call.call.station;
     case "decisionForm":
     case "policyForm":
     case "agentEnvForm":
@@ -329,6 +334,9 @@ export function counts(call: Call, name: string): boolean {
       return true;
     case "op":
       return call.op.method !== "GET" && !ops.QUIET_WRITES.includes(name);
+    // (deleting with its sub-chats shown under way as deleting alone is; what would go with it read quietly)
+    case "sessionDelete":
+      return call.call.kind === "cascade";
     case "chatArchive":
     case "chatChange":
     case "chatXshare":
@@ -1754,6 +1762,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (farview) return { kind: "farview", call: farview };
   const scheduling = parseScheduling(name, p);
   if (scheduling) return { kind: "scheduling", call: scheduling };
+  const sessionDelete = parseSessionDelete(name, p);
+  if (sessionDelete) return { kind: "sessionDelete", call: sessionDelete };
   const ask = parseAsk(name, p);
   if (ask) return { kind: "ask", ask };
   const op = ops.request(name, p);

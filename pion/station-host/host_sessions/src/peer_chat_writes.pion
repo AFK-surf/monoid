@@ -254,6 +254,37 @@ fn peer_configure_at(db_conn : sql_db::Db, owner : TurnOwner, cloud : base_codec
     }
     _ => ()
   }
+  match prop(ask,"parentUnbind") {
+    Obj(_) => {
+      if peer == "" { return Err(reject("caller station is required")) }
+      let parent = field(prop(ask,"parentUnbind"),"parent").trim()
+      let child = field(prop(ask,"parentUnbind"),"child").trim()
+      if parent == "" || child == "" { return Err(reject("parent and child are required")) }
+      let child_j = base_codec::json_str(child)
+      let home_j = base_codec::json_str(field(cloud,"workspace"))
+      match db_conn.first("SELECT COALESCE(ws,?2) AS child_ws FROM sessions WHERE key=?1 LIMIT 1",[child_j,home_j])? {
+        Some(row) if text_column(row,"child_ws") != ws => return Err(reject("that chat is in another workspace"))
+        None => return Ok(peer_text("{\"updated\":false}"))
+        _ => ()
+      }
+      let changed = db_conn.run(
+        "UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND parent=?2 AND (parent_station=?3 OR parent_station='') AND led IS NOT 0",
+        [child_j, base_codec::json_str(parent), base_codec::json_str(peer)],
+      )? > 0
+      if changed {
+        match owner.copies { Some(c) => c.session(child); None => () }
+        match owner.told {
+          Some(f) => f([
+            base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", child_j)]),
+            base_codec::json_obj([("type", base_codec::json_str("session")), ("key", child_j)]),
+          ])
+          None => ()
+        }
+      }
+      return Ok(peer_text(if changed { "{\"updated\":true}" } else { "{\"updated\":false}" }))
+    }
+    _ => ()
+  }
   let thread = match peer_thread(db_conn,cloud,ws,field(ask,"chat").trim()) {
     Ok(t) => t
     Err(e) if e.message == "unknown chat in this workspace" => {

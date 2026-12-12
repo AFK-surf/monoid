@@ -49,6 +49,8 @@ struct RoomUses {
   usage_waits : Mutex[Map[String,Int64]]
   delete_ops : Mutex[Map[String,Int64]]
   delete_op_seq : AtomicInt
+  cascades : Mutex[Map[Int64,CascadeDeleteState]]
+  cascade_usage_waits : Mutex[Map[String,Int64]]
 }
 
 fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> RoomUses {
@@ -66,7 +68,81 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
     usage_waits: Mutex::new(Map::new()),
     delete_ops: Mutex::new(Map::new()),
     delete_op_seq: AtomicInt::new(0),
+    cascades: Mutex::new(Map::new()),
+    cascade_usage_waits: Mutex::new(Map::new()),
   }
+}
+
+fn RoomUses::is_busy_for_cascade(self : RoomUses, key : String) -> Bool {
+  let counts = self.counts.lock()
+  let busy_count = counts.get(key).unwrap_or(0) != 0
+  self.counts.unlock()
+  if busy_count { return true }
+  let closing = self.closing.lock()
+  let is_closing = closing.contains(key)
+  self.closing.unlock()
+  if is_closing { return true }
+  let stopped = self.stopped.lock()
+  let is_stopped = stopped.contains(key)
+  self.stopped.unlock()
+  is_stopped
+}
+
+fn RoomUses::mark_cascade_closing(self : RoomUses, key : String) -> Bool {
+  let counts = self.counts.lock()
+  let closing = self.closing.lock()
+  let stopped = self.stopped.lock()
+  let ok = counts.get(key).unwrap_or(0) == 0 && !closing.contains(key) && !stopped.contains(key)
+  if ok { closing.set(key, true) }
+  self.stopped.unlock()
+  self.closing.unlock()
+  self.counts.unlock()
+  ok
+}
+
+fn RoomUses::clear_cascade_closing(self : RoomUses, keys : Array[String]) -> Unit {
+  if keys.length() == 0 { return }
+  let closing = self.closing.lock()
+  for k in keys { let _ = closing.remove(k) }
+  self.closing.unlock()
+}
+
+fn RoomUses::set_cascade_usage_wait(self : RoomUses, key : String, op_id : Int64) -> Unit {
+  let m = self.cascade_usage_waits.lock()
+  m.set(key, op_id)
+  self.cascade_usage_waits.unlock()
+}
+
+fn RoomUses::take_cascade_usage_wait(self : RoomUses, key : String) -> Option[Int64] {
+  let m = self.cascade_usage_waits.lock()
+  let out = m.get(key)
+  if out.is_some() { let _ = m.remove(key) }
+  self.cascade_usage_waits.unlock()
+  out
+}
+
+fn RoomUses::drain_cascades_stopping(self : RoomUses) -> Array[CascadeWaiter] {
+  let map = self.cascades.lock()
+  let cuw = self.cascade_usage_waits.lock()
+  let closing = self.closing.lock()
+  let all : Array[CascadeWaiter] = []
+  let ids = map.keys()
+  for id in ids {
+    match map.get(id) {
+      Some(st) => {
+        for k in st.closing_keys { let _ = closing.remove(k) }
+        all.push(st.waiter)
+      }
+      None => ()
+    }
+    let _ = map.remove(id)
+  }
+  let ukeys = cuw.keys()
+  for k in ukeys { let _ = cuw.remove(k) }
+  self.closing.unlock()
+  self.cascade_usage_waits.unlock()
+  self.cascades.unlock()
+  all
 }
 
 fn RoomUses::cancel_pack(self : RoomUses, key : String) -> Unit {
@@ -487,9 +563,9 @@ fn release_room(box : host_runtime::Mailbox[Request], rooms : RoomUses, key : St
   }
 }
 
-fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,serving : Bool,connects : Option[host_connects::ConnectsHandle],passwords : Option[host_passwords::PasswordsService],copies : Option[host_upkeep::CopiesHandle],devices : Option[host_devices::DevicesService] = None) -> Unit {
+fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,serving : Bool,connects : Option[host_connects::ConnectsHandle],passwords : Option[host_passwords::PasswordsService],copies : Option[host_upkeep::CopiesHandle],devices : Option[host_devices::DevicesService] = None,remoting : Option[Remoting] = None) -> Unit {
   owner.rooms.end(key)
-  complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices)
+  complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices, remoting=remoting)
   if !owner.rooms.held(key) {
     match owner.rooms.take_deferred_recovery(key) {
       Some((turn, tid)) => launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid)
@@ -500,9 +576,9 @@ fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,job
   }
 }
 
-fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,serving : Bool,connects : Option[host_connects::ConnectsHandle],passwords : Option[host_passwords::PasswordsService],copies : Option[host_upkeep::CopiesHandle],devices : Option[host_devices::DevicesService] = None) -> Unit {
+fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,serving : Bool,connects : Option[host_connects::ConnectsHandle],passwords : Option[host_passwords::PasswordsService],copies : Option[host_upkeep::CopiesHandle],devices : Option[host_devices::DevicesService] = None,remoting : Option[Remoting] = None) -> Unit {
   owner.rooms.end_stopped(key)
-  complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices)
+  complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices, remoting=remoting)
   if !owner.rooms.held(key) {
     match owner.rooms.take_deferred_recovery(key) {
       Some((turn, tid)) => launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid)

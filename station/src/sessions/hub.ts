@@ -3164,6 +3164,46 @@ export class Hub {
     }
   }
 
+  /// Stops all running/up jobs belonging to session `key` (reused by archive and session deletion).
+  async endJobs(key: string): Promise<void> {
+    const jobs = this.jobs;
+    if (!jobs) return;
+    let old = false;
+    if (this.prepareSessionUpJobs !== null) {
+      try {
+        if (this.store.sessionHasUpJob(key) === null) await this.prepareSessionUpJobs(key);
+      } catch (error) {
+        // A failure must not leave an archived or deleted session's service running: the old lookup is still exact.
+        old = true;
+        log.warn("hub", "preparing jobs for session close failed", { session: key, error: (error as Error).message });
+      }
+    }
+    for (const id of this.store.upJobIds(key, old)) {
+      try {
+        await jobs.stop(id);
+        log.info("hub", "job stopped with its session closed", { session: key, job: id });
+      } catch (error) {
+        log.warn("hub", "job not stopped", { session: key, job: id, error: (error as Error).message });
+      }
+    }
+  }
+
+  /// Deferred `.retiring` disk cleanups from cascade deletes, awaited at shutdown.
+  private retiringCleanups = new Set<Promise<void>>();
+
+  trackRetiringCleanup(task: Promise<void>): void {
+    const tracked = task.catch(() => undefined).finally(() => {
+      this.retiringCleanups.delete(tracked);
+    });
+    this.retiringCleanups.add(tracked);
+  }
+
+  async waitRetiringCleanups(): Promise<void> {
+    while (this.retiringCleanups.size > 0) {
+      await Promise.all([...this.retiringCleanups]);
+    }
+  }
+
   async shutdown() {
     this.holdsRunners = false;
     this.incoming.abort();
@@ -3175,6 +3215,7 @@ export class Hub {
     await this.processJobs?.close();
     await Promise.all([...this.actors.values()].map((a) => a.dispose()));
     await this.waitRestores();
+    await this.waitRetiringCleanups();
     await this.actorsProgram?.close();
     await Promise.all([...this.drivers.values()].map((d) => d.shutdown()));
   }
@@ -4146,28 +4187,7 @@ export class Hub {
           }
         }
       },
-      endJobs: async (key) => {
-        const jobs = this.jobs;
-        if (!jobs) return;
-        let old = false;
-        if (this.prepareSessionUpJobs !== null) {
-          try {
-            if (this.store.sessionHasUpJob(key) === null) await this.prepareSessionUpJobs(key);
-          } catch (error) {
-            // A failure must not leave an archived session's service running: the old lookup is still exact.
-            old = true;
-            log.warn("hub", "preparing jobs for archive failed", { session: key, error: (error as Error).message });
-          }
-        }
-        for (const id of this.store.upJobIds(key, old)) {
-          try {
-            await jobs.stop(id);
-            log.info("hub", "job stopped with its session archived", { session: key, job: id });
-          } catch (error) {
-            log.warn("hub", "job not stopped", { session: key, job: id, error: (error as Error).message });
-          }
-        }
-      },
+      endJobs: (key) => this.endJobs(key),
       settled: (key, state, words) => {
         if (state === "all_done" || state === "need_human") this.accounts.toolsReached(key);
         // (a chat its connect hid, asking a person now: shown again, never missed in 待处理)

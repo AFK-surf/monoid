@@ -596,8 +596,31 @@ fn upkeep_files(w : World, t : host_runtime::CancelToken, data : String, now : I
   remove_stale_entries(w, t, data, data + "/node", ".part-", 86400000L, now)
   clean_orphan_marks(w, data + "/transcript-marks")
   clean_gone_board_files(w, t, data, data + "/board-files", 86400000L, now)
+  let _ = clean_retiring_dir(data)
   let (free, total) = disk_space(data).unwrap_or((0L, 0L))
   Ok((free, total, wts.length()))
+}
+
+/// Removes leftover entries under `<data>/.retiring/*` from prior cascade deletes (called on startup / upkeep).
+pub fn clean_retiring_dir(data : String) -> Int {
+  let retiring = data + "/.retiring"
+  let real_data = station_sys::realpath(data).unwrap_or(data)
+  let names = match station_sys::read_dir(retiring) {
+    Some(ns) => ns
+    None => return 0
+  }
+  let mut removed = 0
+  for name in names {
+    if name == "." || name == ".." { continue }
+    let p = retiring + "/" + name
+    let raw = station_sys::lstat_raw(p).unwrap_or("")
+    if raw.starts_with("dir|") {
+      if remove_tree_under_root(real_data, p).is_ok() { removed += 1 }
+    } else if raw != "" {
+      if station_sys::unlink(p) { removed += 1 }
+    }
+  }
+  removed
 }
 
 pub let RELIEVE_FULL_EVERY_MS : Int64 = 1800000L

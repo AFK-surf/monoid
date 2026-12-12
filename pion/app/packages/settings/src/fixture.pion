@@ -2674,7 +2674,12 @@ fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], off
     if (project is Some(p) && p != its_project) || (tag is Some(t) && !its_tags.contains(t)) {
       continue
     }
-    let row = obj([("station", str("ws1/st1")), ("id", str(a.0)), ("session", str("s-" + a.0)), ("thread", codec::Json::Number(utf16::len(a.0).to_double(), Option::None)), ("title", str(a.1)), ("last", str(a.2)), ("at", codec::Json::Number(0.0, Option::None)), ("clock", str(a.3)), ("how", str("手动归档")), ("deletable", (if a.5 { codec::Json::True } else { codec::Json::False }))])
+    let fields : Array[(String, codec::Json)] = [("station", str("ws1/st1")), ("id", str(a.0)), ("session", str("s-" + a.0)), ("thread", codec::Json::Number(utf16::len(a.0).to_double(), Option::None)), ("title", str(a.1)), ("last", str(a.2)), ("at", codec::Json::Number(0.0, Option::None)), ("clock", str(a.3)), ("how", str("手动归档")), ("deletable", (if a.5 { codec::Json::True } else { codec::Json::False }))]
+    // (its agents opened chats of their own, where the made-up core says what deleting it takes: fixture_cascade_call)
+    if a.0 == "a1" && fixture_cascade.v != "" {
+      fields.push(("hasOpened", codec::Json::True))
+    }
+    let row = obj(fields)
     let mut found_day : Option[(String, Array[codec::Json])] = Option::None
     for d in days {
       if d.0 == a.4 {
@@ -3859,6 +3864,41 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 ///|
 /// A made-up settings call (a station renamed, a chat restored, a station's memory read), None for one these do not
 /// take.
+///|
+/// What the made-up core says of deleting the archived 整理上个月的发票 with the chats its agents opened
+/// (`fixture_cascade`, sffilm's MBUI_FIX_CASCADE): `loading` its preview never answered (`None`), `failed` refused,
+/// `choices` three to go (one on Elm, one running), `mixed` those with two that stay and two not archived, `none` none
+/// to go (two no longer led, one held), `kept` as `choices` with the delete keeping the chat. Deleted, it leaves the list.
+pub fn fixture_cascade_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  let m = fixture_cascade.v
+  let n = fn(v : Int) -> codec::Json { codec::Json::Number(v.to_double(), Option::None) }
+  if name == "session.delete" {
+    if m == "kept" {
+      return Some(Err(obj([("code", str("cascade_kept")), ("message", str("已删除 2 个子会话，1 个没能删除，所以主对话保留了下来，稍后可在归档里再删除一次"))])))
+    }
+    fx.restored.set(text(Some(params), "key"), true)
+    fx_changed()
+    return Some(Ok(obj([("deleted", n(3)), ("rootKept", codec::Json::False)])))
+  }
+  let plan = fn(deletable : Int, remote : Int, running : Int, unarchived : Int, protected : Int, independent : Int, unreachable : Int, root_outdated : Bool) -> codec::Json {
+    let targets = if deletable > 0 {
+      codec::Json::Array([obj([("station", str("ws1/st2")), ("keys", codec::Json::Array([str("s-x1")]))]), obj([("station", str("ws1/st1")), ("keys", codec::Json::Array([str("s-x3"), str("s-x2")]))])])
+    } else {
+      codec::Json::Array([obj([("station", str("ws1/st1")), ("keys", codec::Json::Array([]))])])
+    }
+    obj([("station", str("ws1/st1")), ("key", str(text(Some(params), "key"))), ("targets", targets), ("deletableCount", n(deletable)), ("remoteCount", n(remote)), ("runningCount", n(running)), ("unarchivedCount", n(unarchived)), ("protectedCount", n(protected)), ("independentCount", n(independent)), ("unreachableCount", n(unreachable)), ("outdatedCount", n(0)), ("truncatedCount", n(0)), ("rootOutdated", if root_outdated { codec::Json::True } else { codec::Json::False })])
+  }
+  match m {
+    "loading" => Option::None
+    "failed" => Some(Err(obj([("code", str("offline")), ("message", str("Elm 离线"))])))
+    "root_outdated" => Some(Ok(plan(0, 0, 0, 0, 0, 0, 0, true)))
+    "mixed" => Some(Ok(plan(3, 1, 1, 2, 1, 0, 1, false)))
+    "mixed_one" => Some(Ok(plan(1, 1, 1, 1, 1, 0, 0, false)))
+    "none" => Some(Ok(plan(0, 0, 0, 0, 1, 2, 0, false)))
+    _ => Some(Ok(plan(3, 1, 1, 0, 0, 0, 0, false)))
+  }
+}
+
 pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
   if name == "usage.csv" {
     return Some(Ok(obj([
