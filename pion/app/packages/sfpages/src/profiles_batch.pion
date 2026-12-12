@@ -296,8 +296,11 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     let w = match width { Some(get) => get(); None => 390.0 }
     w >= 360.0 * ui::font_scale() && (wide() || (outside() == 0 && offline() == 0 && all.get().length() < 100))
   }
-  f.box(fn(root) {
-    root.row(.By(roomy)).lines_up(.By(fn() { if roomy() { Some(.Middle) } else { None } })).gap(.Is(pb_gap)) |> ignore
+  f.reacts(fn() { (roomy(), outside(), offline(), all.get().length(), batch.include_hidden.get()) }, at_start=false, fn(_) {
+    if !wide() { f.resizes(across=true, loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore }
+  }) |> ignore
+  f.pick(roomy, fn(root, single) {
+    root.row(.Is(single)).lines_up(.Is(if single { Some(.Middle) } else { None })).gap(.Is(pb_gap)) |> ignore
     root.box(fn(head) {
       head.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(pb_gap)).shrink(.Is(0.0)) |> ignore
       let clear = fn() { sf::t("web-pages.profiles.sharing.clear") }
@@ -330,11 +333,13 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       }, fn(cnt) {
         sf::words_node(cnt, count, fn() { pb_count_words }) |> ignore
       }) |> ignore
-      head.show(at_once=true, fn() { outside() > 0 || offline() > 0 }, fn(w) {
-        sf::words_node(w, fn() {
+      head.show(at_once=!single, along_row=single, fn() { outside() > 0 || offline() > 0 }, fn(w) {
+        let note = fn() {
           if offline() > 0 { return sf::t("web-pages.profiles.batch.why.offline") }
           sf::t(if batch.include_hidden.get() { "web-pages.profiles.bulk.included" } else { "web-pages.profiles.bulk.excluded" }, args=[("n", outside().to_string())])
-        }, fn() { pf_muted }) |> ignore
+        }
+        if single { w.reacts(note, at_start=false, fn(_) { w.resizes(across=true) |> ignore }) |> ignore }
+        sf::words_node(w, note, fn() { ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false, w=.Hug) }) |> ignore
       })
       head.show(at_once=true, wide, fn(w) {
         sf::button_node(w, clear, fn() { batch.clear() }, tone=.Ghost, disabled=fn() { batch.busy.get() }) |> ignore
@@ -343,7 +348,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     root.box(fn(acts) {
       acts
       .row(.Is(true), loc="src/sfpages/profiles_batch.pion@stillfail")
-      .lies_along(.By(fn() { if roomy() { .Start } else { .Between } }))
+      .lies_along(.Is(if single { .Start } else { .Between }))
       .wraps(.Is(Some(pb_gap)), loc="src/sfpages/profiles_batch.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_batch.pion@stillfail")
       .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.pion@stillfail")
@@ -354,7 +359,6 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/profiles_batch.pion@stillfail")
-  |> ignore
 }
 
 ///|
@@ -373,7 +377,10 @@ pub fn profiles_batch_room(narrow? : Bool) -> Double {
 fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
-  parent.row(.Is(true), loc="src/sfpages/profiles_batch.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore
+  // Equal margins share the space the dock gives up when the selection wraps.
+  parent.row(.Is(true), loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore
+  let margin = fn() { parent.box(fn(m) { m.grow(.Is(1.0)) |> ignore }) |> ignore }
+  margin()
   parent.box(fn(dock) {
     let bh = sf::button_height()
     let pad = sf::card_foot_in(bh)
@@ -389,6 +396,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
     profiles_batch_bar_node(dock, core, batch, rows, stations, here=here, visible=visible, on_edit_one=on_edit_one, width?=width, still_here=still_here)
   }, loc="src/sfpages/profiles_batch.pion@stillfail")
   |> ignore
+  margin()
 }
 
 ///|

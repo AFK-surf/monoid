@@ -195,6 +195,14 @@ test "批量管理 a background wait releases its reader on the deadline and res
   fresh.set(true)
   t.run_for(100.0)
   if ready.watched() || count.v != 1 || !t.hold_faults().is_empty() { panic("no second attempt or hold after timeout") }
+  pb_wait(tree.root(), fn() { ready.get() }, fn() { count.v += 1 })
+  if ready.watched() || count.v != 2 { panic("release the reader before resuming an immediate answer") }
+  fresh.set(false)
+  pb_wait(tree.root(), fn() { ready.get() }, fn() { count.v += 1 })
+  if !ready.watched() { panic("expected a pending read") }
+  let next = setting_tester(.ProfilesManage(""), 1100.0)
+  next.run_for(ui::move_most_ms)
+  if ready.watched() || count.v != 3 { panic("release the pending reader when its window closes") }
   reset()
   settings::reset()
   sffixture::fixture_reset()
