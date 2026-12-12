@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { gunzipSync } from "node:zlib";
 import os from "node:os";
+import { backup } from "node:sqlite";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { assertCorpusShape, buildPion, coldRuntime, nodeSql } from "./parity-b6d2-budgets-support.mjs";
@@ -1656,32 +1657,40 @@ test("a cold SQLite chat keeps future runtime data and shows the application upd
   } finally { sql.close(); }
 });
 
+// Station pages, the recent prefix and filtered windows return the same six columns.
+const listWindow = q => /^SELECT station, *archived, *id, *pinned_at, *last_active, *ord\b/.test(q.replaceAll("c.", ""));
+// Match both chat_counts and the per-station aggregates inside a CROSS JOIN.
+const listCount = q => /FROM chat_counts\b|sum\(c\.state IS 'run'\)/.test(q);
+
 test("one chat changes only its own row text, indexed window and station counts", async () => {
-  const { sql, row, call } = await listFixture("changed-list", ["maple","b","c","d","e","f"], 60, 30);
+  const { sql, row } = await listFixture("changed-list", ["maple","b","c","d","e","f"], 60, 30);
   try {
-    const first = (await call("budget.listTick", { topic: listTopic, now, first: true })).ok.value;
     const ids = value => listItems(value).map(item => item.id);
-    assert.equal(ids(first).length, 30);
-    const change = async (r) => {
+    const tick = async (r) => {
       const texts = [], windows = [], counts = [];
       const observed = { ...sql, all(q, args) {
         const found = sql.all(q, args);
-        if (/^SELECT c.station, c.archived, c.id, c.pinned_at/.test(q)) windows.push(q);
-        if (/^SELECT (?:count\(\*\),sum\(c\.state|b\.station, sum\(b\.n\), sum\(b\.run\) FROM chat_counts\b)/.test(q)) counts.push(JSON.parse(args[0]));
+        if (listWindow(q)) windows.push(q);
+        if (listCount(q)) counts.push(q);
         if (/\bchat(?:_row)?\b/.test(q)) for (const x of found.flat()) {
           if (typeof x === "string" && x.length > 120) texts.push([q, x]);
         }
         return found;
       } };
-      await pion.call(observed, "budget.snapshot", { chats: [r] });
-      const result = (await pion.call(observed, "budget.listTick", { topic: listTopic, now })).ok;
-      assert.equal(result.keys, 1);
+      if (r) await pion.call(observed, "budget.snapshot", { chats: [r] });
+      const result = (await pion.call(observed, "budget.listTick", { topic: listTopic, now, first: !r })).ok;
+      if (r) assert.equal(result.keys, 1);
       return { ...result, texts, counts, windows };
     };
+    const { value: first, windows, counts } = await tick();
+    assert.equal(windows.length, 1);
+    assert.equal(counts.length, 1);
+    assert.equal(ids(first).length, 30);
+    assert.equal(first.glyph.working, 0);
     const visible = { ...row(1), title: "A new title" };
     const far = { ...row(59), title: "Changed off screen" };
     for (const [r, made] of [[visible,1],[far,0]]) {
-      const out = await change(r);
+      const out = await tick(r);
       assert.deepEqual(ids(out.value), ids(first));
       if (made) assert.equal(listItems(out.value).find(item => item.id === r.id).title, r.title);
       assert.equal(out.made, made);
@@ -1691,17 +1700,32 @@ test("one chat changes only its own row text, indexed window and station counts"
       assert.equal(out.windows.length, 0);
     }
     const running = { ...far, agents: [{ ...far.agents[0], process: "running" }] };
-    const busy = await change(running);
-    assert.deepEqual(busy.counts, [[station]]);
+    const busy = await tick(running);
+    assert.deepEqual(busy.counts, []);
+    assert.equal(busy.value.glyph.working, 1);
+    assert.equal(busy.value.more, 330);
+    assert.deepEqual(sql.all("SELECT count(*), sum(state IS 'run') FROM chat WHERE archived=0"), [[360, 1]]);
+    assert.deepEqual(sql.all("SELECT station, id FROM chat WHERE archived=0 AND state IS 'run'"), [[station, far.id]]);
+    // Keep the exact state for a cold answer after the remaining warm updates.
+    const file = path.join(dir, "busy.sqlite");
+    await backup(sql.raw, file);
     assert.equal(busy.windows.length, 0);
     assert.deepEqual(ids(busy.value), ids(first));
     const firstRow = row(0);
-    const top = await change({ ...firstRow, lastActiveAt: now + 1000 });
+    const top = await tick({ ...firstRow, lastActiveAt: now + 1000 });
     assert.equal(top.windows.length, 0);
     assert.deepEqual(ids(top.value), ids(first));
-    const promoted = await change({ ...running, lastActiveAt: now + 2000 });
-    assert.ok(promoted.windows.length > 0);
+    const promoted = await tick({ ...running, lastActiveAt: now + 2000 });
+    assert.equal(promoted.windows.length, 1);
     assert.deepEqual(ids(promoted.value), [far.id, ...ids(first).slice(0,-1)]);
+
+    const copy = nodeSql(file);
+    try {
+      await pion.call(copy, "budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+      await pion.call(copy, "core.wire", { msg: { id: 1, call: "chats.window", params: { scope: workspace, rows: 30 } } });
+      const cold = await pion.call(copy, "budget.listTick", { topic: listTopic, now, first: true });
+      assert.deepEqual(cold.ok.value, busy.value);
+    } finally { copy.close(); }
   } finally { sql.close(); }
 });
 
@@ -2668,12 +2692,29 @@ test("the chat list distinguishes Comma Tasks and sorts pinned chats by pin time
 });
 
 test("first views answer in order without loading the full lists of five stations", async () => {
-  const { sql } = await listFixture("five-station-first-views", ["maple", "b", "c", "d", "e"], 84, 50);
+  const places = ["maple", "b", "c", "d", "e"];
+  const { sql } = await listFixture("five-station-first-views", places, 84, 50);
   try {
-    const fullChatReads = [];
+    const stations = places.map(id => workspace + "/" + id);
+    // Order the fixture independently. The last key proves that the page ends outside a tie.
+    const keys = sql.all(`SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
+      FROM json_each(?) s JOIN chat c ON c.station=s.value WHERE c.archived=0
+      ORDER BY c.pinned_at DESC, c.last_active DESC, s.key, c.ord, c.id LIMIT 51`, [JSON.stringify(stations)]);
+    assert.equal(keys.length, 51);
+    assert.ok(keys[49][4] > keys[50][4]);
+    const page = keys.slice(0, 50).map(([st, , id]) => [st, id]);
+    const fullChatReads = [], prefixes = [], payloads = [], lateReads = [];
+    let step;
     const observed = { ...sql, all(query, params) {
       const rows = sql.all(query, params);
-      if (/FROM (?:chat|thread)(?:\s|$)/i.test(query) && rows.length > 50) fullChatReads.push([query, rows.length]);
+      // No second fetch at the drain, including point reads of chat JSON or cached rows.
+      if (step === "advance" && /\b(?:FROM|JOIN)\s+chat(?:_row)?\b/i.test(query) &&
+          /\b(?:json|whole|sent)\b|(?:SELECT |\.)\*/i.test(query)) lateReads.push(query);
+      if (listWindow(query)) prefixes.push({ step, query, params, rows });
+      else if (/\b(?:FROM|JOIN)\s+(?:chat|thread)\b/i.test(query)) {
+        if (rows.length > 50) fullChatReads.push([query, rows.length]);
+        if (/\bJOIN chat c LEFT JOIN chat_row\b/.test(query)) payloads.push({ step, params, rows });
+      }
       return rows;
     } };
     const topics = [
@@ -2685,6 +2726,7 @@ test("first views answer in order without loading the full lists of five station
     ];
     const frames = [];
     for (const [i, subscribe] of topics.entries()) {
+      step = subscribe.topic;
       const { ok } = await pion.call(observed, "core.wire", { msg: { id: i + 10, subscribe } });
       assert.ok(ok && Object.hasOwn(ok, "value"), JSON.stringify(ok));
       frames.push(ok);
@@ -2692,9 +2734,22 @@ test("first views answer in order without loading the full lists of five station
     assert.deepEqual(frames.map(f => f.id), [10, 11, 12, 13, 14]);
     assert.equal(listItems(frames[0].value).length, 50);
     assert.equal(frames[0].value.more, 370);
+    assert.deepEqual(listItems(frames[0].value).map(r => [r.station, r.id]), page);
+    step = "advance";
     const { ok: later } = await pion.call(observed, "budget.advance", {});
     assert.equal(later.filter(f => f.id === 10).length, 0);
     assert.deepEqual(fullChatReads, []);
+    const [prefix] = prefixes;
+    assert.match(prefix.query, /FROM \(SELECT .* FROM chat INDEXED BY chat_recent .* LIMIT \?2\)/);
+    assert.deepEqual(prefix.params, ["\x01" + stations.join("\x01") + "\x01", 51]);
+    // The outer SELECT has no ORDER BY. Compare every key without sorting the core's rows.
+    assert.equal(prefix.rows.length, keys.length);
+    assert.deepEqual(new Set(prefix.rows), new Set(keys));
+    const [payload] = payloads;
+    assert.deepEqual(JSON.parse(payload.params[0]), keys.slice(0, 50).map(r => r.slice(0, 3)));
+    assert.equal(payload.rows.length, 50);
+    assert.deepEqual(lateReads, []);
+    assert.deepEqual([prefixes.map(r => r.step), payloads.map(r => r.step)], [["chats"], ["chats"]]);
   } finally { sql.close(); }
 });
 
@@ -2939,7 +2994,7 @@ test("archive hints only reproject the chat list when the hint itself changes", 
     await call("budget.open", { workspace, station, email, sub: "s1", startMs: now, openAccount: true });
     const reads = [];
     const observed = { ...sql, all(query, params) {
-      if (/SELECT c.station, c.archived, c.id, c.pinned_at/.test(query)) reads.push(query);
+      if (listWindow(query)) reads.push(query);
       return sql.all(query, params);
     } };
     const send = async msg => (await pion.call(observed, "core.wire", { msg })).ok;
@@ -2947,7 +3002,8 @@ test("archive hints only reproject the chat list when the hint itself changes", 
     const fresh = async () => (await send({ id: id++, subscribe: listTopic })).value;
     const first = await fresh();
     assert.deepEqual(listItems(first).map(r => [r.id, r.settled]), [[done.id, true], [row(1).id, undefined]], "a completed recent chat is offered by default");
-    assert.ok(reads.length > 0, "the observer counted the indexed list read");
+    assert.equal(reads.length, 1, "the observer counted the indexed list read");
+    assert.match(reads[0], /INDEXED BY chat_visible/);
 
     reads.length = 0;
     assert.equal((await send({ id: id++, call: "prefs.set", params: { workspace } })).ok, null);
@@ -4939,7 +4995,7 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
 // chat of every job of every station up (`cc_job_chats.pion`): those are read together, of the columns of `chat_named_id`,
 // `chat_session` and `chat_agent` alone, two statements however many jobs there are and no record read whole. A job told
 // again as it is held (a stream opened again, a station saying it twice) tells nothing: no page made again.
-test("a job moving names twelve stations' jobs' chats in two statements at 1x and 10x the jobs, and one told again as held makes nothing", async () => {
+test("a job moving names twelve stations' jobs' chats in two statements at 1x, 3x and 10x the jobs, and one told again as held makes nothing", async () => {
   const ids = Array.from({ length: 12 }, (_, i) => `jc-${i}`);
   const addrs = ids.map((id) => `${workspace}/${id}`);
   const startedAt = now - 3 * 3600000;
@@ -4949,7 +5005,11 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x an
     const c = `c-${st}-${j}`;
     const other = (st + 1) % ids.length;
     switch (j % 6) {
-      case 0: return { session: c, chat: { id: c, archived: 0, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`] } };
+      case 0: {
+        // Half match both arms of the lookup, half match only by listed id.
+        const session = j % 12 === 0 ? c : `k-${st}-${j}`;
+        return { session: c, chat: { id: c, archived: 0, session, agents: [session] } };
+      }
       case 1: return { session: `k-${st}-${j}`, chat: { id: c, archived: 0, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`] } };
       case 2: return { session: `sub-${st}-${j}`, chat: { id: c, archived: 0, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`, `sub-${st}-${j}`] } };
       case 3: return { session: c, chat: { id: c, archived: 1, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`] } };
@@ -4960,7 +5020,7 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x an
   const jobOf = (st, j, session, name = `job ${j}`) => ({ id: `j-${st}-${j}`, session, name, command: `run ${j}`, state: "running", port: null, startedAt, notices: [] });
   const chatJson = (station, c, i) => JSON.stringify({ id: c.id, session: c.session, title: `Chat ${c.id}`, lastActiveAt: i, mine: i % 2 === 0, agents: c.agents.map((key) => ({ key, process: "cold" })) });
   const chatRead = (q) => /^\s*SELECT\b/i.test(q) && /\bFROM chat\b(?!_)/i.test(q) && /(^|[\s,(.])json\s*(,|FROM)/i.test(q.replace(/json_\w+\([^)]*\)/g, ""));
-  const named = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1)");
+  const named = (q) => q.includes("AS req_id, c.ord, c.title, c.mine FROM json_each(?1)");
   const agent = (q) => q.startsWith("SELECT a.station, a.session, c.id, c.ord, c.title, c.mine FROM json_each(?1)");
   async function moving(perStation) {
     const sql = nodeSql(path.join(dir, `jobs-chats-${perStation}.sqlite`));
@@ -4997,6 +5057,30 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x an
       assert.equal(fleetFirst.ok?.value?.chats, addrs.length * 2, `fleet resolved remote owner chats: ${JSON.stringify(fleetFirst.ok).slice(0, 300)}`);
       await pion.call(sql, "budget.advance", { ms: 60 }, false);
       const asked = (round) => {
+        // Replay the statement with its actual bindings. Only missing keys go to the next lookup.
+        let missing = [];
+        for (const r of round) {
+          if (named(r.sql)) {
+            assert.deepEqual(missing, []);
+            const found = sql.all(r.sql, r.params);
+            const hits = new Set();
+            const rows = new Set();
+            for (const row of found) {
+              assert.equal(row.length, 7);
+              const [station, archived, id, req] = row;
+              const key = JSON.stringify([station, archived, id, req]);
+              assert.ok(!rows.has(key), "an id matching its own session is returned once");
+              rows.add(key);
+              hits.add(JSON.stringify([station, req]));
+            }
+            missing = JSON.parse(r.params[0]).filter((pair) => !hits.has(JSON.stringify(pair)));
+          } else if (agent(r.sql)) {
+            assert.ok(missing.length > 0);
+            assert.deepEqual(JSON.parse(r.params[0]), missing);
+            missing = [];
+          }
+        }
+        assert.deepEqual(missing, []);
         const qs = round.map((r) => r.sql);
         return { statements: qs.length, named: qs.filter(named).length, agent: qs.filter(agent).length, chatWhole: qs.filter(chatRead).length };
       };
@@ -5024,8 +5108,10 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x an
     }
   }
   const once = await moving(12);
+  const triple = await moving(36);
   const tenfold = await moving(120);
-  if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ once, tenfold }));
+  if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ once, triple, tenfold }));
+  assert.deepEqual(triple, once, "the same statements at 3x the jobs");
   assert.deepEqual(tenfold, once, "the same statements at 10x the jobs");
   // (`longJobs` + coalesced `fleet` remote-owner lookup: each takes one statement for the chats named and one for
   // the sub-agents' chats; never a chat's record whole)

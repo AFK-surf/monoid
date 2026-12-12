@@ -526,7 +526,7 @@ fn StationEvents::write_chat_listing_in_burst(
   }
   let mut held_marks : Option[Map[String, String]] = None
   // (the rows they will be written over, read once for all of them)
-  let known = match chat_rows_known_in_burst(b, self.station, chats) {
+  let known = match self.chat_rows_known_in_burst(b, chats) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(k) => k
   }
@@ -540,7 +540,7 @@ fn StationEvents::write_chat_listing_in_burst(
       }
       self.upsert_chat_shared_in_burst(b, item, held_marks=held_marks, viewer=viewer, known=Some(known))
     } else {
-      upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known))
+      upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known), need_counts=self.old_columns())
     }
     match put_res {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -979,7 +979,7 @@ fn StationEvents::apply_shared_delta_in_burst(
       _ => ()
     }
   }
-  let known = match chat_rows_known_in_burst(b, self.station, candidates) {
+  let known = match self.chat_rows_known_in_burst(b, candidates) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(k) => k
   }

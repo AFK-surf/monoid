@@ -149,6 +149,8 @@ pub struct RowsMemo {
   pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
   pub archive_filters : ArchiveFiltersCache
   lists : Map[String, ListReads]
+  fleet : FleetRuns
+  mut projects : Option[ProjectReads]
   list_keys : Array[String]
   mut next_list : Int
   pub mut whole : String
@@ -166,6 +168,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
+    fleet: FleetRuns::new(), projects: None,
     lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: ArchiveFiltersCache::new(),
     whole: "",
     scope_wholes: Map::new(),
@@ -709,15 +712,22 @@ pub fn project_chats(
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms))
   let list = memo.list_for(body_key)
+  if list.db_id != db.id {
+    list.drop_reads()
+    list.db_id = db.id
+  }
+  let gen = db.table_generation("chat")
+  let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
-  if !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) {
+  if list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
       (Some(ks), Some(body)) if ks.length() > 0 && outbox_empty && !list.had_outbox && !list.has_pending && !list.has_changing && list.all_keys_told(ks, station_addrs) => {
+        if gen >= 0L && list.window.is_some() { list.window_gen = gen }
         list.clear_told()
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
@@ -824,9 +834,14 @@ pub fn project_chats(
     apart_sessions: apart_sessions,
     limit: if window_limit > 0 { window_limit } else { 0 },
   }
-  list.begin(wq, store_filter, changed_keys)
+  list.begin(wq, store_filter, changed_keys, gen~, tag_gen~)
+  let mut total = match list.count(db, wq, store_filter) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
+  }
   let cands : Array[(store::ChatWindowRow, Bool)] = []
-  match list.window_rows(db, wq, store_filter) {
+  if !outbox_empty || pending.length() > 0 || changing_by_station.length() > 0 { list.refill = None }
+  match list.window_rows(db, wq, store_filter, total) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => {
       for i in 0..<rs.length() {
@@ -849,10 +864,6 @@ pub fn project_chats(
         cands.push((rs[i], true))
       }
     }
-  }
-  let mut total = match list.count(db, wq, store_filter) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(n) => n
   }
   let totals : Map[String, GroupCounts] = Map::new()
   if filter.group_by_project {

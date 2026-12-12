@@ -10,6 +10,7 @@ import "mesh"
 import "outbox"
 import "sql"
 import "store"
+import "views"
 
 pub enum ConnectionState {
   Disconnected(String)
@@ -722,9 +723,11 @@ pub struct StationEvents {
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
-  mut on_rows_untracked : (String) -> Unit
+  mut on_rows_untracked : (String, Option[(Int64, Int64)]) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
-  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool) -> Unit
+  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool, (Int64, Int64)) -> Unit
+  mut count_read : Option[(String) -> views::CountRead]
+  mut rows_told_counts : Option[views::CountRead]
   mut chat_gen_of : Option[() -> Int64]
   rows_told : Array[RowTold]
   // where each row is among them, by its id
@@ -733,6 +736,7 @@ pub struct StationEvents {
   mut rows_told_archived_touched : Bool
   mut rows_told_archived_projects : Bool
   mut rows_told_archived_tags : Bool
+  mut rows_told_db_gen : Int64
   mut rows_told_chat_gen : Int64
   mut rows_told_chat_writes : Int64
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
@@ -900,9 +904,11 @@ pub fn StationEvents::new(
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
-    on_rows_untracked: fn(_st : String) -> Unit {},
+    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)]) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
-    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit {},
+    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit {},
+    count_read: None,
+    rows_told_counts: None,
     chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
@@ -910,6 +916,7 @@ pub fn StationEvents::new(
     rows_told_archived_touched: false,
     rows_told_archived_projects: false,
     rows_told_archived_tags: false,
+    rows_told_db_gen: -1L,
     rows_told_chat_gen: -1L,
     rows_told_chat_writes: 0L,
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
@@ -1248,15 +1255,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_entry_numbers = fn(_, _, _) -> Unit {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
-  self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
-  self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit { }
-  self.chat_gen_of = None
-  self.rows_told_untracked = false
-  self.rows_told_archived_touched = false
-  self.rows_told_archived_projects = false
-  self.rows_told_archived_tags = false
-  self.rows_told_chat_gen = -1L
-  self.rows_told_chat_writes = 0L
+  self.clear_row_callbacks()
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
   self.admitted_gate = None
   self.serving_link_getter = None

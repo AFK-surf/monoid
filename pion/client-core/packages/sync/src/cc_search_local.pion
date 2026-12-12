@@ -163,6 +163,7 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   // (another database: what was known of what finds its chats is not of it)
   searches.find_filled = false
   searches.find_gen += 1L
+  searches.find_one = -1L
   searches.find_log.clear()
   searches.find_kept.clear()
   searches.find_kept_order.clear()

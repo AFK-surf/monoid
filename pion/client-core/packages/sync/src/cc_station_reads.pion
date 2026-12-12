@@ -640,6 +640,7 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
   if !self.topic_held_now(key) {
     self.choose.records_by_topic.remove(key)
     self.made.topic_gone(key)
+    if topic.name == "project" || topic.name == "projects" || topic.name == "tags" { self.rows_memo.forget_projects() }
   }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   if topic.name == "profiles" && !self.topic_held_now(key) { self.profile_rows_memo.remove(self.profiles_scope(topic)) }

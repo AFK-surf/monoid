@@ -82,21 +82,10 @@ const OVER_SHOWN = {
 // kept beside it, `chat_find`, even across a lock auth boundary).
 const OVER_HELD = {
   quota: ["rows", "bytes"],
-  message: ["rows"],
   minute: ["rows", "bytes"],
-  agent: ["rows"],
-  edit: ["rows"],
-  said: ["rows"],
-  thing: ["rows"],
-  // `#11785` (`db.row_caches`) cut both `s11` and `s13` rows for `card` (1346->984 / 1309->1105, -27%/-16%) and
-  // `renamed` (1263->925 / 1260->1059, -27%/-16%), exposing the pre-existing `held x3` row delta previously masked
-  // by hot-table reads at `s11` (same class as `message`/`archived`, zero regression).
-  card: ["rows"],
   archived: ["rows"],
   renamed: ["rows"],
   grown: ["bytes"],
-  job: ["rows", "bytes"],
-  usage: ["rows", "bytes"],
   file: ["rows", "bytes"],
   device: ["rows", "bytes"],
   approved: ["rows", "bytes"],

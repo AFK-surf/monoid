@@ -22,13 +22,16 @@ import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
 import {
   CHAT_READS,
+  JOB_CHAT_READS,
   chatKeys,
   chatWindowRowCompare,
+  visibleWindow,
   matchesChatGroupLatest,
   matchesChatWindow,
   type ChatGroupLatestMatchSpec,
   type ChatKeys,
   type ChatRead,
+  type NamedMany,
   type ChatWindowFilter,
   type ChatWindowMatchSpec,
   type ReadKey,
@@ -636,7 +639,7 @@ const CHAT_ANSWERS_KEPT = 1024;
 /// or archiving/renaming 1 sub-chat queries SQLite only for the changed/new pairs rather than all N pairs.
 const NAMED_PAIRS_KEPT = 2048;
 
-type NamedBest = { station: string; archived: boolean; id: string; ord: number; title: string | null; thread: number | null; archivedMark: boolean };
+type NamedBest = { station: string; archived: boolean; id: string; ord: number; title: string | null; thread: number | null; archivedMark: boolean; mine: boolean };
 
 type WindowCacheEntry = ChatWindowMatchSpec & {
   readonly db: AccountDb;
@@ -755,7 +758,7 @@ export class Data {
   /// Each declared read's answer as its statement gave it, by its database, statement and parameters, with the
   /// revisions of its keys it was read at (`at`): taken again, no statement run, while those are the same (#chatRows).
   readonly #chatAnswers = new Map<string, { at: string; rows: readonly SqlRow[] }>();
-  /// Per-pair cache for `chatNamedMany` / `chatLinkedMany`, validated by each pair's `#queryReads` revision and its
+  /// Per-read, per-pair cache for chat links and jobs, validated by each pair's `#queryReads` revision and its
   /// station's `$station-reset` revision so incremental growth or 1-chat edits query SQLite only for stale pairs.
   readonly #namedPairs = new Map<string, { rev: number; resetRev: number; best: NamedBest | null }>();
   /// Per-query live top-K window caches (`chatWindow`), auto-cleaned when no reactive view reads them.
@@ -1682,13 +1685,24 @@ export class Data {
               break;
             }
           } else {
-            if (entry.rows.length === entry.limit && a.pinnedAt === null) {
-              const tail = entry.rows[entry.limit - 1]!;
-              const tailPin = typeof tail.cols[0] === "number";
-              const tailLa = typeof tail.cols[1] === "number" ? tail.cols[1] : 0;
-              if (tailPin || a.lastActive < tailLa) continue;
-            }
             if (pinSame && a.lastActive === b.lastActive && a.ord === b.ord) continue;
+            if (entry.rows.length === entry.limit) {
+              // An eligible row outside a full window can displace only its tail. Keep the old array
+              // intact and use the new cutoff for the very next change in this burst.
+              const next: ChatFound = { station, archived: a.archived, id, cols: [a.pinnedAt, a.lastActive, a.ord], record: undefined };
+              const tail = entry.limit - 1;
+              if (chatWindowRowCompare(next, entry.rows[tail]!, entry.place) >= 0) continue;
+              let lo = 0, hi = tail;
+              while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (chatWindowRowCompare(next, entry.rows[mid]!, entry.place) < 0) hi = mid;
+                else lo = mid + 1;
+              }
+              entry.rows = entry.rows.slice(0, tail);
+              entry.rows.splice(lo, 0, next);
+              touched = true;
+              continue;
+            }
             entry.dirty = true;
             touched = true;
             break;
@@ -2556,8 +2570,8 @@ export class Data {
   // ── a station's rows ──
 
   /// Whether a station's list has been read.
-  listed(station: string, kind: ListKind): boolean {
-    const known = this.of(station)?.listed(station, kind) ?? false;
+  listed(station: string, kind: ListKind, withPart = false): boolean {
+    const known = this.of(station)?.listed(station, kind, withPart) ?? false;
     if (tracking()) {
       const key = `${kind}\u0000${station}`;
       let read = this.#listReads.get(key);
@@ -2914,12 +2928,18 @@ export class Data {
   }
 
   /// Live-maintained top-K chat list window (`CHAT_READS.window*`): filters below-cutoff and non-matching writes
-  /// without waking subscribers or querying SQLite, and maintains monotonic in-window `lastActive` bumps in RAM.
-  chatWindow<P extends { stations: string[] }>(read: ChatRead<P>, p: P, filter: ChatWindowFilter): ChatFound[] {
+  /// without waking subscribers or querying SQLite, and maintains promotions into or within the window in RAM.
+  chatWindow<P extends { stations: string[] }>(read: ChatRead<P>, p: P, filter: ChatWindowFilter, counts?: ReadonlyMap<string, { n: number }>): ChatFound[] {
+    const query = (db: AccountDb, sub: P, params?: SqlValue[]) => {
+      if (read.visible && db.chatIndexReady("chat_visible") && filter.hidden === 0 && !filter.watching && !filter.unread && filter.tag === undefined && filter.projectMode === 0) {
+        return visibleWindow(read.visible, filter, sub.stations, counts, db.chatIndexReady(filter.mine ? "chat_mine" : "chat_recent"), (sql, values) => db.chatCounted({ ...read, sql }, sub, values));
+      }
+      return foundOf(db.chatCounted(read, sub, params));
+    };
     const by = this.#stationsByDb(p.stations);
     if (!tracking()) {
       const out: ChatFound[] = [];
-      for (const [db, stations] of by) out.push(...foundOf(db.chatCounted(read, { ...p, stations })));
+      for (const [db, stations] of by) out.push(...query(db, { ...p, stations }));
       return out;
     }
     for (let i = 0; i < p.stations.length; i++) {
@@ -2966,7 +2986,7 @@ export class Data {
         this.#chatWindows.set(key, entry);
       }
       if (entry.dirty) {
-        entry.rows = foundOf(db.chatCounted(read, subP, params));
+        entry.rows = query(db, subP, params);
         entry.dirty = false;
       }
       entry.signal.get();
@@ -3199,7 +3219,9 @@ export class Data {
   /// Resolves `CHAT_READS.namedMany` winners per `(station, req_id)`, reusing per-pair cached results validated by each
   /// pair's `#queryReads` revision and its station's `$station-reset` revision so incremental `opened` growth or 1-chat
   /// updates query SQLite only for missing/stale pairs.
-  #namedManyResolve(targets: readonly (readonly [station: string, id: string])[]): Map<string, NamedBest> {
+  #namedManyResolve(targets: readonly (readonly [station: string, id: string])[], read: ChatRead<NamedMany> = CHAT_READS.namedMany): Map<string, NamedBest> {
+    const agents = read === JOB_CHAT_READS.agent;
+    const links = read === CHAT_READS.namedMany;
     const best = new Map<string, NamedBest>();
     const pairs: [string, string][] = [];
     const asked = new Set<string>();
@@ -3217,37 +3239,41 @@ export class Data {
       }
     }
     if (pairs.length === 0) return best;
-    for (let i = 0; i < stations.length; i++) {
-      const st = stations[i]!;
-      void this.listed(st, "chats");
-      void this.listed(st, "archived");
+    if (!agents) {
+      for (const st of stations) {
+        void this.listed(st, "chats");
+        void this.listed(st, "archived");
+      }
     }
     const collectRows = (rows: readonly SqlRow[], into: Map<string, NamedBest>) => {
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i]!;
         const st = String(r[0]);
-        const archived = r[1] === 1;
+        const archived = !agents && r[1] === 1;
         const id = String(r[2]);
-        const reqId = String(r[3]);
-        const ord = Number(r[4]);
+        const reqId = String(r[agents ? 1 : 3]);
+        const ord = Number(r[agents ? 3 : 4]);
         const k = `${st}\u0001${reqId}`;
         const was = into.get(k);
-        if (was === undefined || namedBefore({ archived, id }, ord, was, was.ord, reqId)) {
+        // An agent match has no preferred id. Order only by ord and id.
+        if (was === undefined || (agents ? ord < was.ord || (ord === was.ord && id < was.id) : namedBefore({ archived, id }, ord, was, was.ord, reqId))) {
+          const title = r[agents ? 4 : 5];
           into.set(k, {
             station: st,
             archived,
             id,
             ord,
-            title: typeof r[5] === "string" ? r[5] : null,
-            thread: u64(r[6]) ?? null,
-            archivedMark: r[7] === 1,
+            title: typeof title === "string" ? title : null,
+            thread: links ? u64(r[6]) ?? null : null,
+            archivedMark: links && r[7] === 1,
+            mine: !links && r[agents ? 5 : 6] === 1,
           });
         }
       }
     };
     if (!tracking()) {
       for (const [db, list] of this.#stationsByDb(stations)) {
-        collectRows(db.chatCounted(CHAT_READS.namedMany, { stations: list, pairs }), best);
+        collectRows(db.chatCounted(read, { stations: list, pairs }), best);
       }
       return best;
     }
@@ -3264,11 +3290,11 @@ export class Data {
       const pair = pairs[i]!;
       const st = pair[0];
       const id = pair[1];
-      const keyRead = this.#trackKey(readKeyStr(CHAT_READS.namedMany.name, [st, id]));
+      const keyRead = this.#trackKey(readKeyStr(read.name, [st, id]));
       const db = stationDb.get(st);
       if (db === undefined) continue;
       const resetRev = stationReset.get(st)!.revision;
-      const cacheKey = `${db.name}\u0000${st}\u0000${id}`;
+      const cacheKey = `${read.name}\u0000${db.name}\u0000${st}\u0000${id}`;
       const cached = this.#namedPairs.get(cacheKey);
       if (cached !== undefined && cached.rev === keyRead.revision && cached.resetRev === resetRev) {
         if (this.#namedPairs.size > NAMED_PAIRS_KEPT / 2) {
@@ -3290,7 +3316,7 @@ export class Data {
     if (missMeta.length > 0) {
       const fresh = new Map<string, NamedBest>();
       for (const [db, bucket] of missesByDb) {
-        collectRows(db.chatCounted(CHAT_READS.namedMany, { stations: [...bucket.stations], pairs: bucket.pairs }), fresh);
+        collectRows(db.chatCounted(read, { stations: [...bucket.stations], pairs: bucket.pairs }), fresh);
       }
       for (let i = 0; i < missMeta.length; i++) {
         const [k, cacheKey, rev, resetRev] = missMeta[i]!;
@@ -3455,6 +3481,7 @@ export class Data {
                 extraLeaveOut,
                 (st, id) => db.chatCached(st, id),
                 (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+                !settled.reading && !db.readOnly,
               );
             })();
       for (const h of found) hits.push(h);
@@ -3652,14 +3679,24 @@ export class Data {
     return out;
   }
 
-  /// The chat a job's session is in (its job's row names none): the one its link names (as chatTitled finds it), else
-  /// the first listed it is among the agents of (`chat_agent`: a chat's second agent's task); its id, its title,
-  /// whether it is archived and the viewer's own, of their columns, no record read.
-  chatOfJob(station: string, session: string): { id: string; title: string | null; archived: boolean; mine: boolean } | undefined {
-    void this.listed(station, "chats");
-    void this.listed(station, "archived");
-    const f = this.chatFound(CHAT_READS.named, { station, id: session }, () => false)[0] ?? this.chatFound(CHAT_READS.agent, { station, session }, () => false)[0];
-    return f === undefined ? undefined : { id: f.id, title: typeof f.cols[0] === "string" ? f.cols[0] : null, archived: f.archived, mine: f.cols[1] === 1 };
+  /// The chats named by jobs. Only sessions without a named chat depend on chat_agent.
+  chatsOfJobs(targets: readonly (readonly [station: string, session: string])[]) {
+    const byStation = new Map<string, [string, string][]>();
+    for (const [station, session] of targets) {
+      const list = byStation.get(station);
+      if (list) list.push([station, session]);
+      else byStation.set(station, [[station, session]]);
+    }
+    const found = new Map<string, NamedBest>();
+    for (const list of byStation.values()) {
+      const named = this.#namedManyResolve(list, JOB_CHAT_READS.named);
+      for (const [key, row] of named) found.set(key, row);
+      const missing = list.filter(([station, session]) => !named.has(`${station}\u0001${session}`));
+      if (missing.length > 0) {
+        for (const [key, row] of this.#namedManyResolve(missing, JOB_CHAT_READS.agent)) found.set(key, row);
+      }
+    }
+    return (station: string, session: string) => found.get(`${station}\u0001${session}`);
   }
 
   chatOfThread(station: string, thread: number): unknown {

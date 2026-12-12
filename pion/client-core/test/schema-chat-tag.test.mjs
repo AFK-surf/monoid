@@ -164,7 +164,7 @@ test("parity stdout preserves a UTF-8 character split across reads", async (t) =
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_station_archive_project", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_mine", "chat_visible", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_station_archive_project", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_counts", "chat_counts_put", "chat_counts_set", "chat_counts_drop",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
@@ -339,7 +339,7 @@ test("a populated database of an older schema: both cores leave the same to afte
     putChat(sql, "c2", { tags: ["blue"], project: "Q" });
     ensureChatColumns(sql, derive);
     // (`chat_group` from before `waiting`, a trigger not either core's, `chat_tag` behind)
-    sql.exec(`DROP INDEX chat_group;
+    sql.exec(`DROP INDEX chat_visible; DROP INDEX chat_group;
       CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
       DROP TRIGGER chat_tag_drop;
       CREATE TRIGGER chat_tag_drop AFTER DELETE ON chat BEGIN SELECT 1; END;
@@ -357,7 +357,7 @@ test("a populated database of an older schema: both cores leave the same to afte
   ensureChatColumns(ts, derive, undefined, later);
   const pn = made("pion");
   await pion.open(pn);
-  assert.deepEqual(later, ["chat_group", CHAT_REMAKE]);
+  assert.deepEqual(later, ["chat_group", "chat_visible", CHAT_REMAKE]);
   assert.deepEqual(state(pn), state(ts), "the same left to later");
   assert.deepEqual(state(ts), { group: 0, mark: [["1"]], tags: [], agents: [] });
   for (const name of later) {

@@ -339,6 +339,13 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
+  let allowed : Map[String, Bool] = Map::new()
+  for b in briefs {
+    if scope_ok && self.can_read_station_key(b.address, "chats:" + b.address) {
+      allowed.set(b.address, b.online)
+    }
+  }
+  self.rows_memo.begin_fleet(self.db, allowed, self.auth.auth_gen_of(topic))
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
   let (sources, indexes, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
@@ -385,22 +392,11 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let st = b.address
-    let st_ok = scope_ok && self.can_read_station_key(st, "chats:" + st)
-    let running_ids : Array[String] = []
+    let st_ok = allowed.contains(st)
+    let running_ids = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { Map::new() }
     let mut had_today = false
     let archived_days : Array[(Int64, Int)] = []
     if st_ok {
-      match self.db.all(views::sql_fleet_running(), params=[base_codec::json_str(st)]) {
-        sql::SqlResult::Ok(rrows) => {
-          for r_i in 0..<rrows.length() {
-            let cid = sql::col_text(rrows[r_i], 0)
-            if cid.length() > 0 {
-              running_ids.push(cid)
-            }
-          }
-        }
-        _ => ()
-      }
       let active_from = if synthetic_clock { 1L } else { today_from }
       match self.db.all(views::sql_fleet_active_today(), params=[base_codec::json_str(st), base_codec::json_int64(active_from), base_codec::json_int64(today_to)]) {
         sql::SqlResult::Ok(trows) => if trows.length() > 0 { had_today = true }
@@ -1285,7 +1281,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
 }
 
 /// What the long jobs' view reads beyond what it makes: the workspace's members, and how often each station up's chats
-/// were told changed (`views.ts` `longJobs`' `chatOfJob`, reading `listed(station, "chats")`).
+/// were told changed (`views.ts` `longJobs`' `chatsOfJobs`, reading `listed(station, "chats")`).
 fn ClientCore::long_jobs_said(self : ClientCore, members : Array[base_codec::Json], briefs : Array[views::StationBrief]) -> String {
   let moved : Array[String] = []
   for b in briefs {

@@ -54,6 +54,8 @@ struct ChatFindKept {
   rows : Array[store::ChatFound]
   hits : Array[store::SearchChatHit]
   split : Int
+  // Exactly a full, strictly ordered Rest prefix at gen, before merging or truncation.
+  mut rest_full : Bool
 }
 
 /// Who asked a search that may be walked in parts: the page (`protocol::topic_key`) whose answer it is, whether that
@@ -129,6 +131,7 @@ fn ClientCore::chat_find_left(self : ClientCore) -> Bool {
   }
   let left = self.chat_find_filling() || !store::chat_find_all_made(self.db, key)
   s.find_checked = gen
+  if s.find_key != key { s.find_one = -1L }
   s.find_key = key
   s.find_left = left
   left
@@ -189,6 +192,7 @@ fn ClientCore::chat_find_make(
 
 /// What a make of `made` and `gone` changed, noted (after its transaction committed); `more` false: none left.
 fn ClientCore::chat_find_made(self : ClientCore, made : Array[store::ChatFindMade], gone : Array[(String, String)], more : Bool) -> Unit {
+  self.station_searches.find_one = -1L
   for m in made { self.chat_find_noted(m.station, m.id, Some(m)) }
   for g in gone { self.chat_find_noted(g.0, g.1, None) }
   if !more {
@@ -222,6 +226,12 @@ fn ClientCore::chat_find_step(self : ClientCore, most : Int) -> Bool {
     sql::SqlResult::Err(_) => false
     sql::SqlResult::Ok(more) => {
       self.chat_find_made(made_all, gone_all, more)
+      // One inline transaction can serve two different subscriptions in the same generation.
+      // A maintenance step may itself clear find_owed and never grants this permission.
+      let s = self.station_searches
+      if !more && made_all.length() == 1 && gone_all.length() == 0 && !s.find_owed && s.find_walks.length() == 0 && !s.find_partial {
+        s.find_one = s.chat_table_gen.gen
+      }
       more
     }
   }
@@ -334,9 +344,101 @@ fn ClientCore::chat_find_asked_of(self : ClientCore, c : ClientCore, answer : ()
   out
 }
 
+/// A previously full answer to this same question may fill above the first boundary again.
+/// This hint chooses the boundary columns only. Reusing a range needs the separate proof below.
+fn ClientCore::chat_find_was_full(self : ClientCore, w : ChatFindWalk) -> Bool {
+  match self.station_searches.find_kept.get(w.asked) {
+    None => false
+    Some(k) => {
+      let count = match w.parts[w.part] {
+        store::ChatFindWhich::TitledShared(true) => k.split
+        store::ChatFindWhich::TitledShared(false) => k.hits.length() - k.split
+        _ => k.hits.length()
+      }
+      count >= w.most[w.part]
+    }
+  }
+}
+
+/// The table generation guards writes, the log generation guards the walk. Neither implies the other.
+fn chat_rest_ready(s : StationSearches, key : String) -> Bool {
+  s.find_key == key && s.find_checked >= 0L && s.find_checked == s.chat_table_gen.gen &&
+  s.find_filled && !s.find_owed && !s.find_left && !s.find_partial && s.find_walks.length() == 0
+}
+
+/// Only an unambiguous ranked search without opened chats can supply or reuse a Rest prefix.
+fn chat_rest_query(parts : Array[String], names : Map[String, String], stations : Array[String], words : Array[String], opened : Int) -> Bool {
+  if opened != 0 || names.length() != stations.length() { return false }
+  for part in parts {
+    if part.contains("\u{2}") || part.contains("\u{1}") || part.contains("\u{0}") { return false }
+  }
+  for station in stations { if station.length() == 0 { return false } }
+  for word in words { if word.length() == 0 { return false } }
+  true
+}
+
+/// Establish that ranking kept exactly the full SQL prefix, with no ties or discarded titles.
+fn chat_rest_full(s : StationSearches, w : ChatFindWalk, rows : Array[store::ChatFound], hits : Array[store::SearchChatHit]) -> Bool {
+  let n = w.most[1]
+  if s.find_gen != w.gen || !chat_rest_ready(s, w.key) || w.found[0].length() != 0 || w.found[1].length() != n ||
+  rows.length() != n || hits.length() != n || !(w.drives[1] is Some(store::ChatFindDrive::Recent)) {
+    return false
+  }
+  for i in 0..<n {
+    let r = rows[i]
+    if r.id.contains("\u{1}") || r.id.contains("\u{2}") || r.station != w.found[1][i].station || r.id != w.found[1][i].id ||
+    r.station != hits[i].station || r.id != hits[i].id || (i > 0 && rows[i - 1].last_active <= r.last_active) { return false }
+  }
+  true
+}
+
+/// At the first take only, recover the same rows the current open-ended top range would have read.
+fn ClientCore::chat_rest_take(self : ClientCore, w : ChatFindWalk, span : store::ChatFindSpan, n : Int) -> Bool {
+  let s = self.station_searches
+  if span.same.is_some() || span.after.is_some() || span.upto.is_some() || span.below.is_some() ||
+  s.find_gen != w.gen || !chat_rest_ready(s, w.key) || s.find_one != s.find_checked || s.find_log.length() == 0 || self.db.is_read_only() {
+    return false
+  }
+  let k = match s.find_kept.get(w.asked) { Some(k) => k; None => return false }
+  if !k.rest_full || k.gen + 1L != w.gen || k.rows.length() != n || k.hits.length() != n || k.split != n { return false }
+  let c = s.find_log[s.find_log.length() - 1]
+  let m = match c.made { Some(m) => m; None => return false }
+  if c.gen != w.gen || c.station != m.station || c.id != m.id || m.id.contains("\u{1}") || m.id.contains("\u{2}") ||
+  m.station.contains("\u{1}") || m.station.contains("\u{2}") { return false }
+  // Standing failed on this one log entry. Excluding membership in the old prefix proves takes(m).
+  // Also leave an id shared by two stations, or a repeated station name, to SQL.
+  for r in k.rows { if r.id == m.id { return false } }
+  let mut name = ""
+  for pair in w.names { if pair.0 == m.station { name = pair.1; break } }
+  for pair in w.names { if pair.0 != m.station && pair.1 == name { return false } }
+  // A title must be the single row the Titled SQL just returned in this walk. It leaves the
+  // entire Rest range intact, including the row hidden by the final limit.
+  // A new body ahead of every kept row displaces exactly the last row.
+  let insert = w.found[0].length() == 0
+  if insert {
+    if m.last_active <= k.rows[0].last_active || m.last_active > 9007199254740991L { return false }
+    let mut titled = true
+    for word in w.words { if !m.title.contains(word) { titled = false; break } }
+    if titled { return false }
+  } else if w.found[0].length() != 1 || w.found[0][0].station != m.station || w.found[0][0].id != m.id {
+    return false
+  }
+  let keep = if insert { n - 1 } else { n }
+  let last = if keep == 0 { m.last_active } else { k.rows[keep - 1].last_active }
+  match span.above { Some(la) if last <= la => return false; _ => () }
+  if insert {
+    w.found[1].push(store::ChatFound::{
+      station: m.station, id: m.id, thread: m.thread, last_active: m.last_active, flags: m.flags, session: m.session,
+      agents: m.agents, shared: m.shared, title: m.title, rest: m.rest,
+    })
+  }
+  for i in 0..<keep { w.found[1].push(k.rows[i]) }
+  true
+}
+
 /// Walk `w` on, by at most `CHAT_FIND_WALK_PARTS` parts (`whole`: to its end, each part in one walk); whether it is
 /// walked.
-fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bool) -> sql::SqlResult[Bool] {
+fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bool, first_rest : Bool = false) -> sql::SqlResult[Bool] {
   let mut n = 0
   while w.part < w.parts.length() && (whole || n < CHAT_FIND_WALK_PARTS) {
     let most = w.most[w.part]
@@ -366,6 +468,10 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
     let take = fn(span : store::ChatFindSpan) -> sql::SqlResult[Unit] {
       let need = most - w.found[w.part].length()
       if need <= 0 {
+        return sql::SqlResult::Ok(())
+      }
+      if first_rest && !whole && w.part == 1 && w.parts[1] is store::ChatFindWhich::Rest && w.from is ChatFindFrom::Top && drive is store::ChatFindDrive::Recent &&
+      w.found[1].length() == 0 && self.chat_rest_take(w, span, need) {
         return sql::SqlResult::Ok(())
       }
       match store::chat_find_walk(
@@ -398,6 +504,26 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
             sql::SqlResult::Ok(Some(e)) => {
               match take(store::ChatFindSpan::{ ..span, upto: Some((e.station, e.id)) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
               w.from = ChatFindFrom::Tie(la, e.station, e.id)
+            }
+          }
+        }
+        ChatFindFrom::Top if self.chat_find_was_full(w) => {
+          match store::chat_find_top_time(self.db, w.key, CHAT_FIND_PART_ROWS) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(None) => {
+              match take(all) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+              ended = true
+            }
+            sql::SqlResult::Ok(Some((la, row))) => {
+              match take(store::ChatFindSpan::{ ..all, above: Some(la) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+              if w.found[w.part].length() < most {
+                let (st, id) = match store::chat_find_tie_key(self.db, w.key, la, row) {
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                  sql::SqlResult::Ok(pair) => pair
+                }
+                match take(store::ChatFindSpan::{ ..all, same: Some(la), upto: Some((st, id)) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+                w.from = ChatFindFrom::Tie(la, st, id)
+              }
             }
           }
         }
@@ -440,7 +566,7 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
 /// keyed by the full query identity `w.asked` so concurrent active queries in different windows never cancel each other
 /// while unsubscribed walks are pruned at once. A walk walked since whose rows moved as `takes` reads them
 /// (`chat_find_moved`) is walked again. One asked by no page (a call's) is walked whole now.
-fn ClientCore::chat_find_parts(self : ClientCore, w : ChatFindWalk, takes : (store::ChatFindMade) -> Bool) -> sql::SqlResult[(Bool, ChatFindWalk)] {
+fn ClientCore::chat_find_parts(self : ClientCore, w : ChatFindWalk, takes : (store::ChatFindMade) -> Bool, first_rest : Bool = false) -> sql::SqlResult[(Bool, ChatFindWalk)] {
   let s = self.station_searches
   let key = w.asked
   match s.find_walks.get(key) {
@@ -488,7 +614,7 @@ fn ClientCore::chat_find_parts(self : ClientCore, w : ChatFindWalk, takes : (sto
       }
       let walk = w
       walk.askers.push(asker)
-      match self.chat_find_walk_on(walk, false) {
+      match self.chat_find_walk_on(walk, false, first_rest=first_rest) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(true) => sql::SqlResult::Ok((true, walk))
         sql::SqlResult::Ok(false) => {
@@ -600,7 +726,7 @@ fn chat_find_asked(parts : Array[String]) -> String {
 /// What search `asked` found as of now, where it stands: kept from before and no row noted since was among its hits
 /// (`rows`) or is one `takes` would take now. A kept search none of whose changes were noted (more than `CHAT_FIND_LOG`
 /// since) is walked again.
-fn ClientCore::chat_find_standing(self : ClientCore, asked : String, takes : (store::ChatFindMade) -> Bool) -> Option[ChatFindKept] {
+fn ClientCore::chat_find_standing(self : ClientCore, asked : String, takes : (store::ChatFindMade) -> Bool, keep_rest : Bool = false) -> Option[ChatFindKept] {
   let s = self.station_searches
   let kept = match s.find_kept.get(asked) {
     Some(k) => k
@@ -609,6 +735,9 @@ fn ClientCore::chat_find_standing(self : ClientCore, asked : String, takes : (st
   if self.chat_find_moved(kept.gen, kept.rows, takes) {
     return None
   }
+  // Passing moved proves that no changed row left or entered the prefix. Do not carry the proof
+  // across a pending walk, an ambiguous query or a generation that has yet to settle.
+  if kept.rest_full && !keep_rest { kept.rest_full = false }
   kept.gen = s.find_gen
   Some(kept)
 }
@@ -641,7 +770,7 @@ fn ClientCore::chat_find_moved(self : ClientCore, gen : Int64, rows : Array[stor
 }
 
 /// What search `asked` found, kept (at most `CHAT_FIND_KEPT_MOST` searches: the one kept longest let go of past it).
-fn ClientCore::chat_find_keep(self : ClientCore, asked : String, gen : Int64, rows : Array[store::ChatFound], hits : Array[store::SearchChatHit], split : Int) -> Unit {
+fn ClientCore::chat_find_keep(self : ClientCore, asked : String, gen : Int64, rows : Array[store::ChatFound], hits : Array[store::SearchChatHit], split : Int, rest_full : Bool = false) -> Unit {
   let s = self.station_searches
   if s.find_kept.get(asked).is_none() {
     if s.find_kept_order.length() >= CHAT_FIND_KEPT_MOST {
@@ -658,7 +787,7 @@ fn ClientCore::chat_find_keep(self : ClientCore, asked : String, gen : Int64, ro
     }
     s.find_kept_order.push(asked)
   }
-  s.find_kept.set(asked, ChatFindKept::{ gen, rows, hits, split })
+  s.find_kept.set(asked, ChatFindKept::{ gen, rows, hits, split, rest_full })
 }
 
 /// A walk of `parts` not begun.
@@ -765,7 +894,14 @@ fn ClientCore::chat_find_ranked(
     !views::listed_found_excluded(m.id, m.session, m.agents, exclude) &&
     views::listed_found_rank(m.title, m.rest, name_of.get(m.station).unwrap_or(""), words) > 0
   }
-  match self.chat_find_standing(asked, takes) {
+  let s = self.station_searches
+  // The common unchanged answer needs no query validation or text scan.
+  match s.find_kept.get(asked) {
+    Some(k) if k.gen == s.find_gen => return Some(sql::SqlResult::Ok(k.hits))
+    _ => ()
+  }
+  let first_rest = s.find_walks.length() == 0 && chat_rest_query(parts, name_of, stations, words, opened.length())
+  match self.chat_find_standing(asked, takes, keep_rest=first_rest && chat_rest_ready(s, key)) {
     Some(k) => return Some(sql::SqlResult::Ok(k.hits))
     None => ()
   }
@@ -799,7 +935,7 @@ fn ClientCore::chat_find_ranked(
     asked, self.station_searches.find_gen, key, stations, words, exclude, leave_out, names, "",
     [store::ChatFindWhich::Titled, store::ChatFindWhich::Rest], [most, most],
   )
-  let (walked, w) = match self.chat_find_parts(walk, takes) {
+  let (walked, w) = match self.chat_find_parts(walk, takes, first_rest=first_rest) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
   }
@@ -819,7 +955,8 @@ fn ClientCore::chat_find_ranked(
     sql::SqlResult::Err(e) => Some(sql::SqlResult::Err(e))
     sql::SqlResult::Ok(hits) => {
       if walked {
-        self.chat_find_keep(asked, w.gen, rows, hits, rows.length())
+        let full = first_rest && chat_rest_full(self.station_searches, w, rows, hits)
+        self.chat_find_keep(asked, w.gen, rows, hits, rows.length(), rest_full=full)
       }
       Some(sql::SqlResult::Ok(hits))
     }

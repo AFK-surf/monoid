@@ -412,10 +412,34 @@ pub fn project_counts_by_station(db : sql::Sql, stations : Array[String]) -> sql
 }
 
 /// `projectSummary` of each station: by project, and the chats of none (`unclassifiedCount`).
-pub fn project_counts(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[(Map[String, ProjectCounts], Int)] {
-  let by_station = match project_counts_by_station(db, stations) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(r) => r
+pub fn project_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[(Map[String, ProjectCounts], Int)] {
+  let cache = begin_summaries(db, stations, owner, false)
+  // Collect just the first occurrence of each miss. Keep every answer for this
+  // read even when it would not fit in the cache for subsequent reads.
+  let by_station : Map[String, Array[(String, ProjectCounts)]] = Map::new()
+  let missing : Array[String] = []
+  for st in stations {
+    if by_station.contains(st) { continue }
+    match cache {
+      Some(c) => match c.projects.rows.get(st) {
+        Some(rows) => { by_station.set(st, rows); continue }
+        None => ()
+      }
+      None => ()
+    }
+    by_station.set(st, [])
+    missing.push(st)
+  }
+  if missing.length() > 0 {
+    let fresh = match project_counts_by_station(db, missing) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(r) => r
+    }
+    for st in missing {
+      let rows = fresh.get(st).unwrap_or([])
+      by_station.set(st, rows)
+      match cache { Some(c) => c.projects.save(st, rows); None => () }
+    }
   }
   let agg : Map[String, ProjectCounts] = Map::new()
   let mut unclassified = 0
@@ -457,8 +481,9 @@ pub fn project_projects(
   cursor : String = "",
   q : String = "",
   collate : Option[(Array[String]) -> Option[Array[Int]]] = None,
+  owner : Option[(RowsMemo, Int)] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let (agg, unclassified) = match project_counts(db, stations) {
+  let (agg, unclassified) = match project_counts(db, stations, owner~) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
@@ -615,10 +640,11 @@ pub fn projects_page(
 // ── `tags` ──
 
 /// `tagSummary` of each station, summed by tag.
-pub fn tag_counts(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Map[String, Int]] {
+pub fn tag_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[Map[String, Int]] {
   let counts : Map[String, Int] = Map::new()
+  let cache = match begin_summaries(db, stations, owner, true) { Some(c) => Some(c.tags); None => None }
   for s in 0..<stations.length() {
-    let rows = match db.all(sql_tag_summary(), params=[base_codec::json_str(stations[s])]) {
+    let rows = match summary_rows(db, stations[s], sql_tag_summary(), cache) {
       sql::SqlResult::Ok(r) => r
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
@@ -641,8 +667,9 @@ pub fn project_tags(
   cursor : String = "",
   q : String = "",
   collate : Option[(Array[String]) -> Option[Array[Int]]] = None,
+  owner : Option[(RowsMemo, Int)] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  match tag_counts(db, stations) {
+  match tag_counts(db, stations, owner~) {
     sql::SqlResult::Ok(counts) => sql::SqlResult::Ok(tags_page(counts, stations, pages, cursor, q, collate=collate))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
@@ -845,8 +872,8 @@ fn slice_json_string(s : String, from : Int, max_bytes : Int) -> (String, Int) {
 /// The `project` topic's value (`projectDetailView`): its counts, and what `PROJECTS.jsonl` says of it a page at a
 /// time (the note first, in pages of DETAIL_NOTE_PAGE_BYTES, then its refs within DETAIL_PAGE_BUDGET). The note's
 /// cursor uses UTF-16 units, as the TypeScript core does.
-pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String, name : String, cursor : String = "") -> sql::SqlResult[base_codec::Json] {
-  let (agg, _) = match project_counts(db, stations) {
+pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String, name : String, cursor : String = "", owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[base_codec::Json] {
+  let (agg, _) = match project_counts(db, stations, owner~) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }

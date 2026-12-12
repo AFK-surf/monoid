@@ -166,6 +166,10 @@ export class AccountDb {
   readonly #derive: Derive;
   /// The chat indexes of `#pendingChat` not made yet: reads naming them run without (schema.ts `asBuilt`).
   readonly #unbuilt = new Set<string>();
+
+  chatIndexReady(index: string): boolean {
+    return this.chatColumnsMade !== null && !this.#unbuilt.has(index);
+  }
   /// What each step of this database's open took, ms (`Data` `OpenTiming`): zero where not timed (no `now`).
   readonly openSteps: Record<string, number> = {};
   /// Whether a resumable background `slack_said` `bot`/`group`/`comma` backfill is pending (`meta`).
@@ -1236,10 +1240,11 @@ export class AccountDb {
   // ── lists ──
 
   /// Whether a station's list has been read (else it is not known: undefined, not empty).
-  listed(station: string, list: ListKind): boolean {
+  listed(station: string, list: ListKind, withPart = false): boolean {
     const key = K("listed", station, list);
     if (this.#cache.has(key)) return this.#cache.get(key) === true;
-    const known = this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
+    const joined = withPart && list === "chats" ? this.#docs.chatListWithPart(station) : undefined;
+    const known = joined ?? this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
     this.#cache.set(key, known);
     return known;
   }
