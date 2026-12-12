@@ -35,7 +35,7 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   let (cp, io) = rdl_spawn_script_io(960001L, dir, "fake-claude.sh", script, stop)
   let (input, sessions, events) = rdl_make_input(dir, "k-cc", "t-1", "claude-opus-5-5", "", "", "", true, stop)
   let cred = ActiveCredential::{ token: Some(token), known: true }
-  let res = stream_turn_with(None, rdl_prompt_json("hello claude"), input, cred, "fallback-uuid", io.write, io.read, pieces::Pieces::new(), io.consumed)
+  let res = stream_turn_with(None, rdl_prompt_json("hello claude"), input, cred, "fallback-uuid", io.write, io.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io.consumed)
   let _ = cp.close()
   debug_assert(res.is_ok(), "Claude stream_turn_with succeeded: " + match res { Ok(_) => "ok"; Err(e) => e })
 
@@ -82,7 +82,7 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"cc-sid-2\",\"result\":\"ok\"}'\n"
   let (cp2, io2) = rdl_spawn_script_io(960002L, dir, "fake-claude-refresh.sh", refresh_script, stop)
   let (input2, _, _) = rdl_make_input(dir, "k-cc", "t-2", "", "", "", "", false, stop)
-  let res2 = stream_turn_with(None, rdl_prompt_json("refresh"), input2, cred, "fallback-uuid", io2.write, io2.read, pieces::Pieces::new(), io2.consumed)
+  let res2 = stream_turn_with(None, rdl_prompt_json("refresh"), input2, cred, "fallback-uuid", io2.write, io2.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io2.consumed)
   let _ = cp2.close()
   match res2 {
     Err(e) => debug_assert(e == "Failed to authenticate", "unrenewable oauth refresh fails auth: " + e)
@@ -95,7 +95,7 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   let err_script = "#!/bin/sh\nIFS= read -r _p\necho 'API error: rate_limit_error' >&2\nexit 1\n"
   let (cp3, io3) = rdl_spawn_script_io(960003L, dir, "fake-claude-rl.sh", err_script, stop)
   let (input3, _, _) = rdl_make_input(dir, "k-cc", "t-3", "", "", "", "", false, stop)
-  let res3 = stream_turn_with(None, rdl_prompt_json("rl"), input3, cred, "fallback-uuid", io3.write, io3.read, pieces::Pieces::new(), io3.consumed)
+  let res3 = stream_turn_with(None, rdl_prompt_json("rl"), input3, cred, "fallback-uuid", io3.write, io3.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io3.consumed)
   let _ = cp3.close()
   match res3 {
     Err(e) => debug_assert(e.contains("rate_limit_error"), "stderr rate_limit_error classified: " + e)
@@ -109,7 +109,7 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"credit balance is too low\"}'\n"
   let (cp4, io4) = rdl_spawn_script_io(960004L, dir, "fake-claude-fail.sh", fail_script, stop)
   let (input4, _, _) = rdl_make_input(dir, "k-cc", "t-4", "", "", "", "", false, stop)
-  let res4 = stream_turn_with(None, rdl_prompt_json("err"), input4, cred, "fallback-uuid", io4.write, io4.read, pieces::Pieces::new(), io4.consumed)
+  let res4 = stream_turn_with(None, rdl_prompt_json("err"), input4, cred, "fallback-uuid", io4.write, io4.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io4.consumed)
   let _ = cp4.close()
   match res4 {
     Err(e) => debug_assert(e == "rate_limit", "credit balance error classified as rate_limit: " + e)

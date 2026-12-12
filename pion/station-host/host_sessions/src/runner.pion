@@ -4,7 +4,6 @@ import "proc"
 import "station_drivers"
 import "net"
 import "host_http"
-import "pieces"
 import "parse_claude"
 import "js_json"
 import "crypto"
@@ -124,7 +123,7 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
   }
   let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN"),known:true}
-  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () },fail_kind=fail_kind)
+  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),fn(_ : Int64) -> Unit { () },fail_kind=fail_kind)
 }
 
 // The setup token a Claude process runs on, as far as this station knows it: `known` false for one taken up from the
@@ -185,13 +184,13 @@ fn claude_renewed_token(w : World, stop : host_runtime::CancelToken, data : Stri
 
 // A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
-// of stdout were taken in, whole lines alone, as each chunk of them is done; `parts` holds what came of a line not
+// of stdout were taken in, whole lines alone, as each chunk of them is done; `scanner` holds what came of a line not
 // whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
-  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, parts, consumed, fail_kind=fail_kind)
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
+  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind)
 }
 
-fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None) -> Result[Unit,String] {
+fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None) -> Result[Unit,String] {
   if prompt != "" {
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -214,12 +213,23 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
     match read()? {
       ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
       Out(bytes) => {
-        let before = parts.size.to_int64()
-        let lines = parts.lines(bytes)
-        // (the bytes of the lines made whole now: what was kept of the first, this chunk, less what is kept of the last)
-        let taken = before + bytes.length().to_int64() - parts.size.to_int64()
-        for line in lines {
-          if line.length() > 1048576 { return Err("oversized agent frame") }
+        let (lines,taken) = scanner.push(bytes)
+        for item in lines {
+          let line = match item {
+            Whole(b) => b
+            Skipped(_,head,_) => {
+              let kind = field(rpc_head(head),"type")
+              if kind == "assistant" || kind == "stream_event" {
+                let _ = slide_mid_turn_wait_by_data(input.data,input.key)
+              } else if kind == "result" {
+                consumed(taken)
+                if refused { return Err("Failed to authenticate") }
+                if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Other }
+                return Err("other: oversized agent reply")
+              }
+              continue
+            }
+          }
           let raw = line.to_string()
           let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
           let kind = field(frame,"type")
@@ -303,7 +313,6 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           }
         }
         consumed(taken)
-        if parts.size > 1048576 { return Err("oversized agent frame") }
       }
       Idle => ()
       Closed => {

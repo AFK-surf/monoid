@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "js_json"
-import "pieces"
 import "station_drivers"
 import "station_sys"
 
@@ -115,7 +114,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       })
     }
     Dsh => {
-      let p = DshProcess::new(io,taken)
+      let p = BridgeProcess::new(io,taken)
       Ok(WarmAgent::{
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { dsh_exchange(p,spec,t.prompt,stop,t.input,fail_kind=fk) },
         leavable: fn() -> Bool { p.opened && !p.opening },
@@ -152,9 +151,9 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
 // prompt is written as its turn starts, so it may be left at any time.
 fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String) -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
-  let parts = pieces::Pieces::new()
+  let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
   WarmAgent::{
-    turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,parts,io.consumed,fail_kind=fk) },
+    turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,scanner,io.consumed,fail_kind=fk) },
     leavable: fn() -> Bool { true },
     close: fn(_ : Bool) -> String { "" },
     outlived: None,
