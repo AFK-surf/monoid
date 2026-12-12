@@ -864,7 +864,10 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
               sf::icon_node(l, "info", undriven_icon, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
             }, loc="src/sfpages/screen_stage.pion@stillfail")
             |> ignore
-            sf::words_node(b, fn() { why }, fn() { undriven_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+            sf::words_node(b, fn() { why }, fn() { undriven_words }, loc="src/sfpages/screen_stage.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/screen_stage.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/screen_stage.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/screen_stage.pion@stillfail")
