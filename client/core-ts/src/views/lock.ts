@@ -378,16 +378,18 @@ const recovering = new WeakMap<Inner, Set<string>>();
 /// one's again, it signs as before, with no other device to approve it.
 /// While the key cannot be read, nothing is recovered over it (a later view asks again). Recovery is held back
 /// (`Signer.recover`'s `may`) once this core's key changed meanwhile (made, paired, read, or the lock's id already
-/// held), before it reads and before it writes. One that failed or was held back is tried again by a later view; one
-/// that found none is not.
-function recover(inner: Inner, id: string): void {
+/// held), or `ws`'s lock held here no longer names `id` as this device's (`namesSigner`), before it reads and before
+/// it writes. One that failed or was held back is tried again by a later view; one that found none is not.
+function recover(inner: Inner, ws: string, base: string, sub: string | null, id: string): void {
   if (signerUnreadable.has(inner)) return;
   const tried = recovering.get(inner) ?? new Set<string>();
   recovering.set(inner, tried);
   if (tried.has(id)) return;
   tried.add(id);
   const before = signers.get(inner);
-  const may = () => !signerUnreadable.has(inner) && signers.get(inner) === before && signers.get(inner) !== id;
+  const may = () =>
+    !signerUnreadable.has(inner) && signers.get(inner) === before && signers.get(inner) !== id &&
+    inner.workspaces.owner(ws) === sub && namesSigner(inner, ws, base, sub, id);
   inner.runner.fork(
     Effect.matchEffect(Signer.recover(inner.host, id, before ?? null, may), {
       onFailure: () => Effect.sync(() => void tried.delete(id)),
@@ -397,6 +399,19 @@ function recover(inner: Inner, id: string): void {
       }),
     }),
   );
+}
+
+/// Whether `ws`'s lock held here, as `lockView` reads it now, names `id` as the signing key of this app (`base`, of
+/// `sub`): what `recover` was asked under, checked again as it goes (`cc_lock_refusal.pion` `held_app_signer`). Not
+/// known (safe mode off, its settings waited for) is no.
+function namesSigner(inner: Inner, ws: string, base: string, sub: string | null, id: string): boolean {
+  const h = held(inner, ws);
+  if (h?.head == null) return false;
+  const force = inForceOf(inner, ws, h.entries);
+  if (force.f.disabled || force.said === "waiting" || part(inner, ws).waitingAt.size > 0) return false;
+  const ownOf = force.said === "chain" && force.checked !== undefined ? fold(h.entries) : force.f;
+  const d = allFoldedDevices(ownOf).find((d) => d.id === base && (sub === null || d.sub === sub) && live(d, now(inner)) !== undefined);
+  return d?.kind === "app" && d.sign_key === id;
 }
 
 /// What each workspace's lock was read at (its head's hash and the waiting count the workspace view said), per core.
@@ -4262,7 +4277,7 @@ export function lockView(inner: Inner, ws: string): J {
   // (`unsigned`), but where its person's own lock lets it in.
   const lacks = locked && mine !== undefined && mine.kind === "app" && inner.host.appKeys === true && signers.has(inner) && !signs;
   const unsigned = lacks && !boundOwn;
-  if (lacks && typeof mine.sign_key === "string") recover(inner, mine.sign_key);
+  if (lacks && typeof mine.sign_key === "string" && base) recover(inner, ws, base, sub, mine.sign_key);
   // Its person taken out of a moved workspace (`outText`): by whom and whom to ask, what it waits for; not to install an
   // app first, which lets nobody back in.
   const out = outText(inner, ws);

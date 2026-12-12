@@ -193,6 +193,19 @@ test("a recovery whose key changed while it waited writes nothing", async () => 
   assert.equal(signerOf(inner), signerOfLock(r));
 });
 
+test("a recovery whose lock no longer names that key by the time it is found writes nothing", async () => {
+  const { r, lock, release } = await heldRecovery();
+  const inner = r.core.inner;
+  // (the lock held here moved on meanwhile: this device is no longer in it with that key)
+  const g = genesis("ws", elsewhere(), false);
+  inner.data.put("lock", "ws", { head: { seq: g.seq, hash: entryHash(g), genesis: entryHash(g) }, entries: [g] });
+  release();
+  await r.host.time.pass(1_000);
+  await lock();
+  assert.equal(r.host.secure.has(Signer.KEY), false, "nothing written for a lock that no longer names the key");
+  assert.equal(signerOf(inner), null);
+});
+
 test("a recovery that found none is not asked again by a later view", async () => {
   let asks = 0;
   const r = await rig((me) => ({ ws: genesis("ws", me, true) }), (host) => {
