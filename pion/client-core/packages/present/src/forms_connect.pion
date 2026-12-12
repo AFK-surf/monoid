@@ -1316,6 +1316,7 @@ pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : 
         }
         set_in("telegram", "connect", of_r("id"))
         set_in("telegram", "pairing", fm_pairing_of(of_r("pairing")))
+        set_in("telegram", "pairingSeen", base_codec::json_bool(false))
         set_in("telegram", "token", base_codec::json_str(""))
         set_in("telegram", "takeOver", base_codec::json_bool(false))
         set_in("telegram", "error", base_codec::Json::Null)
@@ -1325,6 +1326,7 @@ pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : 
           set("telegram", fm_telegram_blank())
         }
         set_in("telegram", "pairing", fm_pairing_of(r))
+        set_in("telegram", "pairingSeen", base_codec::json_bool(false))
       } else if action == "create" && platform == Some("feishu") && ch_has(FM_FEISHU_STEPS, step) {
         set_in("feishu", "connect", of_r("id"))
         set("step", base_codec::json_str("done"))

@@ -481,6 +481,7 @@ export function overviewOf(now: number, station: number): J {
   return {
     viewer: { via: "mesh", email: PEOPLE[0].email, name: PEOPLE[0].name, sub: "s1", role: "owner", workspace: "ws", device: "d-phone-1" },
     connects: connectsOf(station),
+    telegramPairings: station === 1 ? [{ connect: "c-telegram-1", code: "K7M2QX9P", link: "https://t.me/still_fail_bot?start=K7M2QX9P", expiresAt: 1_700_000_600_000 }] : [],
     profiles,
     processes: Array.from({ length: running + 2 }, (_, i) => ({
       pgid: 41000 + station * 100 + i, startedAt: now - (i + 1) * 23 * MIN, runtime: i % 3 === 0 ? "codex" : "claude", label: pick(TITLES, station * 5 + i), rssMb: 180 + i * 37.5,
