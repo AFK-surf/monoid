@@ -1122,7 +1122,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   Archive(key) => {
                     cancel_waiting(owner,key)
-                    match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => reply(409,e.message) }
+                    match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
                   }
                   Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
                   Entries(id) => {
@@ -1139,9 +1139,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                         let _ = try_compact_to_cap(w,s,engine,db,owner,key)
                         reply(200,base_codec::json_stringify(v))
                       }
-                      Err(e) => reply(400,e.message)
+                      Err(e) => settings_refused(e.message,args)
                     }
-                    _ => reply(400,"invalid settings")
+                    _ => said(400,"invalid settings")
                   }
                   Message(id,body) => match command_message_async(w,s,engine,db,owner,waits,remoting,id,body,done) { Some(r) => r; None => continue }
                   SignInAction(sid,act,viewer_email,raw) => {

@@ -51,7 +51,8 @@ test("the station's managers turn it off and on from a client; the rest of telem
       body: Buffer.from(JSON.stringify({ logs })),
       viewer: { sub: "a", email: "a@x", name: "A", role, workspace: "w", device: "d" },
     });
-    assert.equal((await route.handle(request("member", false), [])).status, 403);
+    const refused = await route.handle(request("member", false), []);
+    assert.deepEqual([refused.status, String(refused.body)], [403, JSON.stringify({ error: "只有 workspace 管理员能修改此设置", errorCode: { key: "station.context.managersOnly" } })]);
     assert.equal((await route.handle(request("owner", "no"), [])).status, 400);
     assert.equal((await route.handle(request("admin", false), [])).status, 200);
     assert.deepEqual(new ConfigFile(dir).raw().telemetry, { errors: true, logs: false });

@@ -250,8 +250,8 @@ fn bootstrap_trigger_runtimes(
   u : UpdatesDoor,
   runtimes : Array[String],
   retry_only : Bool,
-  trigger : (String) -> Result[Unit, (Int, String)],
-) -> Result[Unit, (Int, String)] {
+  trigger : (String) -> Result[Unit, (Int, String, Option[String])],
+) -> Result[Unit, (Int, String, Option[String])] {
   let by_id = bootstrap_lines_map(u.lines_snapshot())
   for id in runtimes {
     let line = by_id.get(id)
@@ -261,13 +261,13 @@ fn bootstrap_trigger_runtimes(
     if retry_only && (lstate == "failed" || trigger_errors.get(id) is Some(_)) { continue }
     match trigger(id) {
       Ok(_) => { let _ = trigger_errors.remove(id) }
-      Err((status, _)) => {
+      Err((status, _, _)) => {
         if status == 503 || status == 504 {
-          return Err((503, "updates unavailable"))
+          return Err((503, "updates unavailable", None))
         }
         let latest = u.lines_snapshot()
         if !bootstrap_updates_checked(latest) {
-          return Err((503, "updates initializing"))
+          return Err((503, "updates initializing", None))
         }
         let latest_by_id = bootstrap_lines_map(latest)
         let station_updating = match latest_by_id.get("station") {
@@ -275,7 +275,7 @@ fn bootstrap_trigger_runtimes(
           None => false
         }
         if station_updating {
-          return Err((503, "station update in progress"))
+          return Err((503, "station update in progress", None))
         }
         let cur_line = latest_by_id.get(id)
         let cur_state = match cur_line { Some(l) => l.state; None => "idle" }
@@ -437,7 +437,7 @@ fn bootstrap_put_locked(
   share : Option[ShareHandle],
   updates : Option[UpdatesDoor],
   on_config_changed : () -> Unit,
-  trigger : (UpdatesDoor, String) -> Result[Unit, (Int, String)],
+  trigger : (UpdatesDoor, String) -> Result[Unit, (Int, String, Option[String])],
 ) -> host_http::Reply {
   let req = match parse_bootstrap_request(text) {
     Ok(r) => r
@@ -504,9 +504,9 @@ fn bootstrap_put_locked(
     trigger_errors.clear()
     if saved.runtimes.length() > 0 {
       match bootstrap_updates_live(updates) {
-        Some(u) => match bootstrap_trigger_runtimes(trigger_errors, u, saved.runtimes, false, fn(id : String) -> Result[Unit, (Int, String)] { trigger(u, id) }) {
+        Some(u) => match bootstrap_trigger_runtimes(trigger_errors, u, saved.runtimes, false, fn(id : String) -> Result[Unit, (Int, String, Option[String])] { trigger(u, id) }) {
           Ok(_) => ()
-          Err((code, reason)) => return bootstrap_err(code, reason)
+          Err((code, reason, _)) => return bootstrap_err(code, reason)
         }
         None => return bootstrap_err(503, "updates unavailable")
       }
@@ -523,9 +523,9 @@ fn bootstrap_put_locked(
           Some(reason) => return bootstrap_err(503, reason)
           None => ()
         }
-        match bootstrap_trigger_runtimes(trigger_errors, u, persisted.runtimes, true, fn(id : String) -> Result[Unit, (Int, String)] { trigger(u, id) }) {
+        match bootstrap_trigger_runtimes(trigger_errors, u, persisted.runtimes, true, fn(id : String) -> Result[Unit, (Int, String, Option[String])] { trigger(u, id) }) {
           Ok(_) => ()
-          Err((code, reason)) => return bootstrap_err(code, reason)
+          Err((code, reason, _)) => return bootstrap_err(code, reason)
         }
       }
       None => return bootstrap_err(503, "updates unavailable")
@@ -551,7 +551,7 @@ fn bootstrap_put_with(
   share : Option[ShareHandle],
   updates : Option[UpdatesDoor],
   on_config_changed : () -> Unit,
-  trigger : (UpdatesDoor, String) -> Result[Unit, (Int, String)],
+  trigger : (UpdatesDoor, String) -> Result[Unit, (Int, String, Option[String])],
 ) -> host_http::Reply {
   let trigger_errors = state.mu.lock()
   let reply = bootstrap_put_locked(trigger_errors, data, text, share, updates, on_config_changed, trigger)
@@ -567,7 +567,7 @@ pub fn bootstrap_put(
   updates : Option[UpdatesDoor],
   on_config_changed : () -> Unit,
 ) -> host_http::Reply {
-  bootstrap_put_with(state, data, text, share, updates, on_config_changed, fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String)] {
-    u.ask(BOOTSTRAP_ASK_MS, fn(r : Channel[Result[Unit, (Int, String)]]) -> UpdatesAsk { UpdatesAsk::UpdateOne(id, None, false, "en", r) })
+  bootstrap_put_with(state, data, text, share, updates, on_config_changed, fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String, Option[String])] {
+    u.ask(BOOTSTRAP_ASK_MS, fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk { UpdatesAsk::UpdateOne(id, None, false, "en", r) })
   })
 }

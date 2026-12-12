@@ -21,6 +21,21 @@ fn said(status : Int, error : String) -> host_http::Reply {
   reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(error))])))
 }
 
+/// What the picker says when a runtime a chat is moved to has no profile with a model on (`profile_picker_at`).
+let NO_MODEL_ENABLED_WORDS : String = "no profile has any model enabled; enable a model on a profile first"
+
+/// The 400 of a settings change (`configure_settings`): the words as they were; a change of runtime to one no profile
+/// has a model on for also says `station.refused.profile.noModelEnabled` with the runtime asked (sessions/accounts.ts
+/// `configure`). Any other words, or a change naming no runtime, stay without a code.
+fn settings_refused(why : String, asked : base_codec::Json) -> host_http::Reply {
+  if why == NO_MODEL_ENABLED_WORDS {
+    let runtime = match base_codec::json_get(asked,"runtime") { Some(Str(s)) => s.trim(); _ => "" }
+    let title = runtime_title_of(runtime)
+    if title != "" { return coded(400,why,"station.refused.profile.noModelEnabled",args=[("runtime",base_codec::json_str(title))]) }
+  }
+  said(400,why)
+}
+
 // What a member may not ask at all, before any part serves it or a kept answer is looked for (admin.ts `handle`): a
 // read-only member changes nothing here, the vault included (`readOnlyMay`); a session, thread or job of another
 // workspace is none for them (`unseen`).
@@ -352,7 +367,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
         let _ = try_compact_to_cap(w,s,engine,db,owner,key)
         reply(200,base_codec::json_stringify(v))
       }
-      Err(e) => said(400,e.message)
+      Err(e) => settings_refused(e.message,ask.json())
     }
     // (read by the reader's own readops, its window as asked: `member_read`)
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); read_later(owner,ask,LaneAsked::Route(path,query,None),wait=read_wait_of(path,query)) }

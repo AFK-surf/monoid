@@ -90,6 +90,17 @@ test "normalize_project and normalize_tags match rows.ts rules" {
     Err(e) => panic(e)
   }
   expect(match normalize_tags(["a", "b", "c", "d"], strict=true) { Err(_) => true, Ok(_) => false }, "strict > 3 rejected")
+  // a tag both too long and holding a comma: its length is refused first, as rows.ts does
+  let mut long_comma = ""
+  for _ in 0..<30 { long_comma = long_comma + "y," }
+  match normalize_tags([long_comma], strict=true) {
+    Err(e) => expect(e == "tag must be at most 48 characters", e)
+    Ok(_) => panic("an over-long tag must be refused")
+  }
+  match normalize_tags(["a,b"], strict=true) {
+    Err(e) => expect(e == "tag must not contain control characters or commas", e)
+    Ok(_) => panic("a tag with a comma must be refused")
+  }
 }
 
 test "handover path, connect, surface, and ts bump helpers" {

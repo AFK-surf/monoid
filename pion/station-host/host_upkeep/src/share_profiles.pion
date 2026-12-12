@@ -152,6 +152,7 @@ pub enum ShareKey {
   NotYet(String)
   ServedStays
   ServiceStays
+  ServiceNamedStays(String)
 }
 
 // Why profile `p`'s login cannot be shared with other stations (index.ts `shareRefusal`).
@@ -159,13 +160,22 @@ pub fn share_refusal(p : base_codec::Json) -> Option[String] {
   match share_why(p) { Some((why, _)) => Some(why); None => None }
 }
 
-// `share_refusal` with what names its words (index.ts `whyNotShared`). A service profile is `ServiceStays` here: these
-// words name no service (Node's `serviceNamedStays` has no twin).
+// A service's name for people (Node: `accounts/services.ts` registry, `accounts/colab.ts` `name`); an id it has none for is its own name.
+fn service_name_of(id : String) -> String {
+  if id == "colab" { "Google Colab" } else { id }
+}
+
+// `share_refusal` with what names its words (index.ts `whyNotShared`). A service profile naming its service is
+// `ServiceNamedStays` (Node's `serviceNamedStays`; the words stay Pion's own), one naming none `ServiceStays`.
 pub fn share_why(p : base_codec::Json) -> Option[(String, ShareKey)] {
   if nonportable_acp(p) { return Some(("station.share.acpLocalOnly", ShareKey::NoKey)) }
   if borrowed_profile(p) { return Some(("this profile is another station's", ShareKey::NoKey)) }
   let access = jget(p,"access")
-  if jstr(access,"kind") == "service" { return Some(("a service profile cannot be shared with other stations yet", ShareKey::ServiceStays)) }
+  if jstr(access,"kind") == "service" {
+    let service = jstr(access,"service")
+    let key = if service == "" { ShareKey::ServiceStays } else { ShareKey::ServiceNamedStays(service_name_of(service)) }
+    return Some(("a service profile cannot be shared with other stations yet", key))
+  }
   let runtime = jstr(p,"runtime")
   if subscription(p) && runtime == "grok" { return Some(("a SuperGrok subscription cannot be shared with other stations yet", ShareKey::NotYet("SuperGrok"))) }
   if subscription(p) && runtime == "cursor" { return Some(("a Cursor account cannot be shared with other stations yet", ShareKey::NotYet("Cursor"))) }
