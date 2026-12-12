@@ -76,6 +76,9 @@ export type Profile = {
 
 export type OpenOptions = {
   router?: Router;
+  /// During adoption, use the runner handed over by Pion. Interrupt only the switching turn still waiting for its id.
+  codexRunner?: string;
+  codexInterruptPending?: boolean;
   /// The station's session key: the runner's id is made from it.
   key: string;
   profile: Profile;
@@ -156,6 +159,9 @@ export interface AgentSession {
   credentialLease?(): CredentialLease | null;
   /// Releases the session; ends the runtime process when it is not shared.
   dispose(): Promise<void>;
+  /// Codex turn ownership during handover.
+  runningTurnId?(): string | null;
+  interruptPending?(): boolean;
   /// What a next station needs to take this session up (its turn's state): written by the session layer at handover.
   snapshot(): unknown;
   /// Lets go of the process without ending it (this station stops; a next one adopts it).

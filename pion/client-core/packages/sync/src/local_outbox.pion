@@ -149,6 +149,7 @@ pub struct LocalOutbox {
   pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
   pub mut station_down : (String) -> Bool
   pub mut station_sleeping : (String) -> Bool
+  mut on_thread_outbox : (String, Int) -> Unit
   pub mut on_uploads_sent : (Array[String]) -> Unit
   pub mut on_archive_changed : (String) -> Unit
   pub mut on_pending_made : (String, String) -> Unit
@@ -248,6 +249,7 @@ pub fn LocalOutbox::new(
     ) -> Unit { k(Ok([])) },
     station_down: fn(_st : String) -> Bool { false },
     station_sleeping: fn(_st : String) -> Bool { false },
+    on_thread_outbox: fn(_st : String, _th : Int) -> Unit {},
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
     send_reports: None,
     on_archive_changed: fn(_st : String) -> Unit {},
@@ -1125,13 +1127,7 @@ fn LocalOutbox::mark_message_transient_failed(
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
   })
-  self.outbox.tell(CoreEvent::OverlayRolledBack(
-    msg.station,
-    msg.client_key,
-    "chat.send",
-    code,
-    recovery,
-  ))
+  self.tell_send_rollback(msg, code, recovery)
 }
 
 fn LocalOutbox::wait_for_station(self : LocalOutbox, st : String) -> Bool {

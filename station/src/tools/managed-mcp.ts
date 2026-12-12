@@ -23,6 +23,7 @@ import {
   exportedToolNames,
   localToolNames,
   MAX_MOUNT_DISPLAY_LEN,
+  MOST_TOOLS_PER_SERVER,
   managedMcpConfig,
   maskServerView,
   mountDisplayName,
@@ -39,7 +40,7 @@ const PEER_LIST_TIMEOUT_MS = 2_000;
 const RESYNC_COOLDOWN_MS = 10_000;
 const SYNCED_REVALIDATE_MS = 60_000;
 export const PEER_OFFLINE_GRACE_MS = 15 * 60 * 1000;
-const MAX_CATALOG_TOOLS_PER_SERVER = 256;
+const MAX_CATALOG_TOOLS_PER_SERVER = MOST_TOOLS_PER_SERVER;
 const MAX_CATALOG_BYTES = 12 * 1024 * 1024;
 
 export const MCP_CATALOG_FILE = "mcp-catalog.json";
@@ -81,6 +82,7 @@ type ServerEntry = {
   status: ManagedMcpStatus;
   client: McpClient | null;
   tools: UpstreamTool[];
+  toolsTruncated: boolean;
   error: string | null;
   failures: number;
   connectedAt: number | null;
@@ -95,9 +97,15 @@ type ExposedEntry = {
   tool: Tool;
 };
 
+type LocalSnapshotEntry = {
+  tools: UpstreamTool[];
+  toolsTruncated: boolean;
+};
+
 type DynamicSnapshotEntry = {
   shared: boolean;
   tools: UpstreamTool[];
+  toolsTruncated?: boolean;
   /// The connect that registered it (`setDynamicServer`'s key), kept so its explicit clear removes it after a restart.
   source?: string;
 };
@@ -105,6 +113,7 @@ type DynamicSnapshotEntry = {
 type CachedServerCatalog = {
   hash: string;
   tools: UpstreamTool[];
+  toolsTruncated?: boolean;
 };
 
 type PeerCatalogEntry = {
@@ -118,21 +127,25 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-function parseUpstreamTools(raw: unknown): UpstreamTool[] {
-  if (!Array.isArray(raw)) return [];
+function parseUpstreamTools(raw: unknown): { tools: UpstreamTool[]; truncated: boolean } {
+  if (!Array.isArray(raw)) return { tools: [], truncated: false };
   const out: UpstreamTool[] = [];
+  let truncated = false;
   for (const item of raw) {
-    if (out.length >= MAX_CATALOG_TOOLS_PER_SERVER) break;
     if (!isRecord(item) || typeof item.name !== "string") continue;
     const name = item.name.trim();
     if (!name) continue;
+    if (out.length >= MAX_CATALOG_TOOLS_PER_SERVER) {
+      truncated = true;
+      break;
+    }
     const description = typeof item.description === "string" ? item.description : "";
     const schema = isRecord(item.inputSchema)
       ? { type: "object", ...item.inputSchema }
       : { type: "object", properties: {} };
     out.push({ name, description, inputSchema: schema });
   }
-  return out;
+  return { tools: out, truncated };
 }
 
 /// Deterministic 16-hex SHA-256 digest of an upstream server's tool catalog.
@@ -152,7 +165,7 @@ export class ManagedMcp {
   private closed = false;
   private exposedList: ExposedEntry[] = [];
   /// Last-known local tools per configured static server name, persisted to `<data>/mcp-catalog.json`.
-  private readonly localSnapshots = new Map<string, UpstreamTool[]>();
+  private readonly localSnapshots = new Map<string, LocalSnapshotEntry>();
   /// Last-known local tools for workspace-scoped dynamic servers (`workspace -> serverName -> { shared, tools }`).
   private readonly dynamicSnapshots = new Map<string, Map<string, DynamicSnapshotEntry>>();
   /// Cached peer-shared catalogs strictly partitioned by `workspace -> peerId`.
@@ -201,6 +214,7 @@ export class ManagedMcp {
           closes.push(c.close().catch(() => {}));
         }
         entry.tools = [];
+        entry.toolsTruncated = false;
         entry.status = entry.cfg.enabled === false ? "disabled" : "stopped";
         entry.connectedAt = null;
       }
@@ -228,6 +242,7 @@ export class ManagedMcp {
         closes.push(c.close().catch(() => {}));
       }
       entry.tools = [];
+      entry.toolsTruncated = false;
       entry.status = "stopped";
     }
     await Promise.all(closes);
@@ -756,10 +771,10 @@ export class ManagedMcp {
 
     if (method === "mcp.list") {
       const only = typeof request.server === "string" && request.server !== "" ? request.server : null;
-      const servers: { name: string; hash: string; status: ManagedMcpStatus; tools: UpstreamTool[] }[] = [];
+      const servers: { name: string; hash: string; status: ManagedMcpStatus; tools: UpstreamTool[]; toolsTruncated: boolean }[] = [];
       for (const d of this.sharedDeclared(authedWs)) {
         if (only !== null && d.name !== only) continue;
-        servers.push({ name: d.name, hash: d.tools.length > 0 ? toolsCatalogHash(d.tools) : "", status: d.status, tools: d.tools });
+        servers.push({ name: d.name, hash: d.tools.length > 0 ? toolsCatalogHash(d.tools) : "", status: d.status, tools: d.tools, toolsTruncated: d.toolsTruncated });
       }
       return { servers };
     }
@@ -822,6 +837,7 @@ export class ManagedMcp {
         return maskServerView(name, serverCfg, {
           status,
           tools: live ? live.tools.map((t) => t.name) : [],
+          toolsTruncated: live ? live.toolsTruncated : false,
           error: live ? live.error : null,
         });
       });
@@ -848,8 +864,8 @@ export class ManagedMcp {
     if (isRecord(parsed.local)) {
       for (const [name, entry] of Object.entries(parsed.local)) {
         if (!name || !isRecord(entry)) continue;
-        const tools = parseUpstreamTools(entry.tools);
-        if (tools.length > 0) this.localSnapshots.set(name, tools);
+        const { tools, truncated } = parseUpstreamTools(entry.tools);
+        if (tools.length > 0) this.localSnapshots.set(name, { tools, toolsTruncated: truncated || entry.toolsTruncated === true });
       }
     }
     if (isRecord(parsed.dynamic)) {
@@ -858,8 +874,9 @@ export class ManagedMcp {
         const wsMap = new Map<string, DynamicSnapshotEntry>();
         for (const [name, entry] of Object.entries(wsEntries)) {
           if (!name || !isRecord(entry)) continue;
-          const tools = parseUpstreamTools(entry.tools);
-          if (tools.length > 0) wsMap.set(name, { shared: entry.shared === true, tools, ...(typeof entry.source === "string" && entry.source ? { source: entry.source } : {}) });
+          const { tools, truncated } = parseUpstreamTools(entry.tools);
+          const toolsTruncated = truncated || entry.toolsTruncated === true;
+          if (tools.length > 0) wsMap.set(name, { shared: entry.shared === true, tools, ...(toolsTruncated ? { toolsTruncated: true } : {}), ...(typeof entry.source === "string" && entry.source ? { source: entry.source } : {}) });
         }
         if (wsMap.size > 0) this.dynamicSnapshots.set(ws, wsMap);
       }
@@ -874,10 +891,11 @@ export class ManagedMcp {
           const srvMap = new Map<string, CachedServerCatalog>();
           for (const [srvName, sEntry] of Object.entries(pEntry.servers)) {
             if (!srvName || !isRecord(sEntry)) continue;
-            const tools = parseUpstreamTools(sEntry.tools);
+            const { tools, truncated } = parseUpstreamTools(sEntry.tools);
             if (tools.length === 0) continue;
+            const toolsTruncated = truncated || sEntry.toolsTruncated === true;
             const hash = typeof sEntry.hash === "string" && sEntry.hash !== "" ? sEntry.hash : toolsCatalogHash(tools);
-            srvMap.set(srvName, { hash, tools });
+            srvMap.set(srvName, { hash, tools, ...(toolsTruncated ? { toolsTruncated: true } : {}) });
           }
           const unreachableSince =
             typeof pEntry.unreachableSince === "number" && Number.isFinite(pEntry.unreachableSince) && pEntry.unreachableSince > 0
@@ -891,10 +909,13 @@ export class ManagedMcp {
   }
 
   private serializeCatalog(): string {
-    const local: Record<string, { tools: UpstreamTool[] }> = {};
+    const local: Record<string, { tools: UpstreamTool[]; toolsTruncated?: boolean }> = {};
     for (const name of [...this.localSnapshots.keys()].sort()) {
-      const tools = this.localSnapshots.get(name)!;
-      if (tools.length > 0) local[name] = { tools: tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER) };
+      const snap = this.localSnapshots.get(name)!;
+      if (snap.tools.length > 0) {
+        const truncated = snap.toolsTruncated || snap.tools.length > MAX_CATALOG_TOOLS_PER_SERVER;
+        local[name] = { tools: snap.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER), ...(truncated ? { toolsTruncated: true } : {}) };
+      }
     }
     const dynamic: Record<string, Record<string, DynamicSnapshotEntry>> = {};
     for (const ws of [...this.dynamicSnapshots.keys()].sort()) {
@@ -902,7 +923,10 @@ export class ManagedMcp {
       const wsOut: Record<string, DynamicSnapshotEntry> = {};
       for (const name of [...wsMap.keys()].sort()) {
         const s = wsMap.get(name)!;
-        if (s.tools.length > 0) wsOut[name] = { shared: s.shared, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER), ...(s.source ? { source: s.source } : {}) };
+        if (s.tools.length > 0) {
+          const truncated = s.toolsTruncated === true || s.tools.length > MAX_CATALOG_TOOLS_PER_SERVER;
+          wsOut[name] = { shared: s.shared, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER), ...(truncated ? { toolsTruncated: true } : {}), ...(s.source ? { source: s.source } : {}) };
+        }
       }
       if (Object.keys(wsOut).length > 0) dynamic[ws] = wsOut;
     }
@@ -917,7 +941,8 @@ export class ManagedMcp {
         for (const srvName of [...pEntry.servers.keys()].sort()) {
           const s = pEntry.servers.get(srvName)!;
           if (s.tools.length === 0) continue;
-          const capped = { hash: s.hash, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER) };
+          const truncated = s.toolsTruncated === true || s.tools.length > MAX_CATALOG_TOOLS_PER_SERVER;
+          const capped: CachedServerCatalog = { hash: s.hash, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER), ...(truncated ? { toolsTruncated: true } : {}) };
           const sz = Buffer.byteLength(JSON.stringify(capped), "utf8");
           if (peerBytes + sz > MAX_CATALOG_BYTES) continue;
           peerBytes += sz;
@@ -1033,16 +1058,16 @@ export class ManagedMcp {
   /// not: its running ones, and the persisted shared connect servers its connects have not registered again since it
   /// started. A persisted one goes only as it is cleared, unshared or its workspace left, so a peer reads a server
   /// missing from a digest as removed, never as late (however long a connect takes to come back).
-  private sharedDeclared(ws: string | null): Array<{ name: string; status: ManagedMcpStatus; tools: UpstreamTool[] }> {
-    const out = new Map<string, { name: string; status: ManagedMcpStatus; tools: UpstreamTool[] }>();
+  private sharedDeclared(ws: string | null): Array<{ name: string; status: ManagedMcpStatus; tools: UpstreamTool[]; toolsTruncated: boolean }> {
+    const out = new Map<string, { name: string; status: ManagedMcpStatus; tools: UpstreamTool[]; toolsTruncated: boolean }>();
     for (const [name, entry] of this.servers) {
       if ((entry.workspace === null || entry.workspace === ws) && entry.cfg.enabled !== false && entry.cfg.shared === true) {
-        out.set(name, { name, status: entry.status, tools: entry.tools });
+        out.set(name, { name, status: entry.status, tools: entry.tools, toolsTruncated: entry.toolsTruncated });
       }
     }
     for (const name of ws !== null ? this.pendingSnapshotsIn(ws) : []) {
       const snap = this.dynamicSnapshots.get(ws!)!.get(name)!;
-      if (snap.shared) out.set(name, { name, status: "stopped", tools: snap.tools });
+      if (snap.shared) out.set(name, { name, status: "stopped", tools: snap.tools, toolsTruncated: snap.toolsTruncated === true });
     }
     return [...out.keys()].sort().map((n) => out.get(n)!);
   }
@@ -1156,14 +1181,16 @@ export class ManagedMcp {
           PEER_LIST_TIMEOUT_MS,
           this.deps.ask(peerId, { method: "mcp.list", workspace: ws, server }),
           `mcp.list(${server}) timed out for ${peerName}`,
-        )) as { servers?: Array<{ name?: unknown; hash?: unknown; tools?: unknown }> } | null;
+        )) as { servers?: Array<{ name?: unknown; hash?: unknown; tools?: unknown; toolsTruncated?: unknown }> } | null;
         this.markPeerReachable(ws, peerId);
         if (!ans || !Array.isArray(ans.servers)) {
           allOk = false;
           continue;
         }
         const matched = ans.servers.find((s) => s?.name === server);
-        const tools = matched ? parseUpstreamTools(matched.tools) : [];
+        const parsed = matched ? parseUpstreamTools(matched.tools) : { tools: [], truncated: false };
+        const tools = parsed.tools;
+        const toolsTruncated = parsed.truncated || matched?.toolsTruncated === true;
         // Never wipe cached tools on an empty per-server list; explicit removals are driven by `reconcilePeerDigest`.
         if (tools.length === 0) continue;
         let wsMap = this.peerCatalog.get(ws);
@@ -1179,7 +1206,7 @@ export class ManagedMcp {
           pEntry.peerName = peerName;
         }
         const effectiveHash = typeof matched?.hash === "string" && matched.hash !== "" ? matched.hash : hash || toolsCatalogHash(tools);
-        pEntry.servers.set(server, { hash: effectiveHash, tools });
+        pEntry.servers.set(server, { hash: effectiveHash, tools, ...(toolsTruncated ? { toolsTruncated: true } : {}) });
         changed = true;
       } catch (err) {
         // Keep any prior cached entry for this server; a transport failure starts the grace clock like any other.
@@ -1229,17 +1256,18 @@ export class ManagedMcp {
             PEER_LIST_TIMEOUT_MS,
             this.deps.ask(peer.id, { method: "mcp.list", workspace: ws }),
             `mcp.list timed out for ${peer.name}`,
-          )) as { servers?: Array<{ name?: unknown; hash?: unknown; tools?: unknown }> } | null;
+          )) as { servers?: Array<{ name?: unknown; hash?: unknown; tools?: unknown; toolsTruncated?: unknown }> } | null;
           this.markPeerReachable(ws, peer.id);
           if (!ans || !Array.isArray(ans.servers)) return;
           const nextServers = new Map<string, CachedServerCatalog>();
           for (const s of ans.servers) {
             const srvName = typeof s?.name === "string" ? s.name : "";
             if (!srvName) continue;
-            const tools = parseUpstreamTools(s.tools);
+            const { tools, truncated } = parseUpstreamTools(s.tools);
             if (tools.length === 0) continue;
+            const toolsTruncated = truncated || s.toolsTruncated === true;
             const hash = typeof s.hash === "string" && s.hash !== "" ? s.hash : toolsCatalogHash(tools);
-            nextServers.set(srvName, { hash, tools });
+            nextServers.set(srvName, { hash, tools, ...(toolsTruncated ? { toolsTruncated: true } : {}) });
           }
           // Legacy peers send no digest and omit servers not ready, so their list says nothing of removals: merged
           // into what was known, never replacing it.
@@ -1307,7 +1335,7 @@ export class ManagedMcp {
       cfg.enabled !== false
         ? workspace === null
           ? this.localSnapshots.get(name)
-          : this.dynamicSnapshots.get(workspace)?.get(name)?.tools
+          : this.dynamicSnapshots.get(workspace)?.get(name)
         : undefined;
     return {
       name,
@@ -1316,7 +1344,8 @@ export class ManagedMcp {
       workspace,
       status: cfg.enabled === false ? "disabled" : "stopped",
       client: null,
-      tools: cached ? [...cached] : [],
+      tools: cached ? [...cached.tools] : [],
+      toolsTruncated: cached?.toolsTruncated === true,
       error: null,
       failures: 0,
       connectedAt: null,
@@ -1398,7 +1427,10 @@ export class ManagedMcp {
     entry.generation++;
     entry.cancelRetry?.();
     entry.cancelRetry = null;
-    if (clearTools) entry.tools = [];
+    if (clearTools) {
+      entry.tools = [];
+      entry.toolsTruncated = false;
+    }
     entry.connectedAt = null;
     if (entry.client) {
       const c = entry.client;
@@ -1407,9 +1439,9 @@ export class ManagedMcp {
     }
   }
 
-  private saveServerSnapshot(entry: ServerEntry, tools: UpstreamTool[]): void {
+  private saveServerSnapshot(entry: ServerEntry, tools: UpstreamTool[], toolsTruncated: boolean): void {
     if (entry.workspace === null) {
-      this.localSnapshots.set(entry.name, tools);
+      this.localSnapshots.set(entry.name, { tools, toolsTruncated });
     } else {
       let wsMap = this.dynamicSnapshots.get(entry.workspace);
       if (!wsMap) {
@@ -1417,7 +1449,7 @@ export class ManagedMcp {
         this.dynamicSnapshots.set(entry.workspace, wsMap);
       }
       const source = this.sourceOf(entry.workspace, entry.name);
-      wsMap.set(entry.name, { shared: entry.cfg.shared === true, tools, ...(source ? { source } : {}) });
+      wsMap.set(entry.name, { shared: entry.cfg.shared === true, tools, ...(toolsTruncated ? { toolsTruncated: true } : {}), ...(source ? { source } : {}) });
     }
     this.persistSoon();
   }
@@ -1466,10 +1498,13 @@ export class ManagedMcp {
           const client = entry.client;
           if (!client || entry.generation !== gen) return;
           try {
-            const tools = await client.listTools();
+            const rawTools = await client.listTools();
             if (entry.generation !== gen) return;
+            const toolsTruncated = client.toolsTruncated === true || rawTools.length > MAX_CATALOG_TOOLS_PER_SERVER;
+            const tools = rawTools.length > MAX_CATALOG_TOOLS_PER_SERVER ? rawTools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER) : rawTools;
             entry.tools = tools;
-            this.saveServerSnapshot(entry, tools);
+            entry.toolsTruncated = toolsTruncated;
+            this.saveServerSnapshot(entry, tools, toolsTruncated);
             this.rebuildExposed();
             this.broadcastChanged();
             this.deps.onStatusChanged?.();
@@ -1490,20 +1525,23 @@ export class ManagedMcp {
     entry.client = client;
 
     try {
-      const tools = await client.connect();
+      const rawTools = await client.connect();
       if (entry.generation !== gen || this.closed || !this.running) {
         await client.close().catch(() => {});
         return;
       }
+      const toolsTruncated = client.toolsTruncated === true || rawTools.length > MAX_CATALOG_TOOLS_PER_SERVER;
+      const tools = rawTools.length > MAX_CATALOG_TOOLS_PER_SERVER ? rawTools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER) : rawTools;
       entry.tools = tools;
+      entry.toolsTruncated = toolsTruncated;
       entry.status = "ready";
       entry.error = null;
       entry.connectedAt = this.fibers.now();
-      this.saveServerSnapshot(entry, tools);
+      this.saveServerSnapshot(entry, tools, toolsTruncated);
       this.rebuildExposed();
       this.broadcastChanged();
       this.deps.onStatusChanged?.();
-      log.info("mcp", "managed MCP server connected", { server: entry.name, tools: tools.length });
+      log.info("mcp", "managed MCP server connected", { server: entry.name, tools: tools.length, toolsTruncated });
     } catch (err) {
       if (entry.generation !== gen || this.closed || !this.running) {
         await client.close().catch(() => {});

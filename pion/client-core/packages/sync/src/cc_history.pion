@@ -481,6 +481,8 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
         let list = match body { base_codec::Json::Arr(xs) => xs; _ => present::hw_arr(body, "threads") }
         let ok = match self.station_events(st) { Some(ev) => ev.put_threads_listed(list); None => false }
         if ok {
+          // The thread list advances last even when only a page is open.
+          self.chat_page_reads.deps.changed("station:" + self.page_station(st))
           for sub_id in self.chat_sub_targets.keys() {
             match self.chat_sub_targets.get(sub_id) {
               Some((target, _)) if target == st => {
@@ -689,7 +691,7 @@ fn ClientCore::history_finish_entries_page(
   self.history_caught_up(st, id, false)
   let came = entries.length()
   if came > 0 {
-    self.chat_page_reads.touched = true
+    self.page_thread_changed(st, id)
     let is_open = self.has_open_chat_sub_for_thread(st, id)
     if is_open {
       self.outbox.tell(CoreEvent::OverlayApplied(st, id.to_string(), "chat_window"))

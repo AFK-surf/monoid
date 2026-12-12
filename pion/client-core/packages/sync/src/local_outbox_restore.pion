@@ -141,7 +141,7 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
     let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
     })
-    self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, reason))
+    self.tell_send_rollback(msg, code, reason)
   } else {
     msg.raw_json = j_without_keys(msg.raw_json, ["restoreFailed"])
     self.mark_message_transient_failed(msg, code, reason)

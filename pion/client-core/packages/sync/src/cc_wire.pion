@@ -55,7 +55,7 @@ pub fn ClientCore::refresh_topic_with_topics(
   self.router.refresh_topic_with_topics(topic_name,include=include)
 }
 
-/// Refresh active per-chat metadata subscriptions (`chatRow`, `chatPeek`, `chatJobs`, `imageNear`)
+/// Refresh active per-chat metadata subscriptions (`chatRow`, `chatPeek`, `chatJobs`)
 /// affected by `changed_keys` (including `new:<clientKey>` subscriptions whose `made` row arrived after `POST /sessions`).
 pub fn ClientCore::refresh_chat_row_topics_for(
   self : ClientCore,
@@ -66,7 +66,7 @@ pub fn ClientCore::refresh_chat_row_topics_for(
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, topic) = subs[i]
-    if topic.name != "chatRow" && topic.name != "chatWatch" && topic.name != "chatPeek" && topic.name != "chatJobs" && topic.name != "imageNear" {
+    if topic.name != "chatRow" && topic.name != "chatWatch" && topic.name != "chatPeek" && topic.name != "chatJobs" {
       continue
     }
     let mut hit = all_dirty
@@ -281,6 +281,11 @@ fn ClientCore::sub_matches_auth_boundary(self : ClientCore, sid : Int64, topic :
   if self.auth.matches_topic(topic, ev) {
     return true
   }
+  match (self.chat_page_reads.deps.subscribers.get(sid), ev.source()) {
+    (Some(page), AuthBoundaryEvent::Workspace(ws, _)) | (Some(page), AuthBoundaryEvent::WorkspaceAndVault(ws, _, _)) =>
+    if page.keys.contains("auth:" + ws) { return true }
+    _ => ()
+  }
   match self.chat_row_dest_ws.get(sid) {
     Some(dest_ws) => match ev.source() {
       AuthBoundaryEvent::Global(_, _) => true
@@ -390,6 +395,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
   for i in 0..<subs.length() {
     let (sid, st) = subs[i]
     if self.sub_matches_auth_boundary(sid, st, ev) {
+      self.chat_page_reads.things_cards.remove(sid)
       self.router.invalidate_sub_cache_by_id(sid)
       match self.router.refresh_sub_force(sid) {
         Some((topic, sev)) => {

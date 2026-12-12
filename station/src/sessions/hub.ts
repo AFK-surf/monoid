@@ -1651,14 +1651,18 @@ export class Hub {
       log.warn("hub", "session handed over could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       return;
     }
-    const stopTargetOpen = Boolean(
-      snap.stopRequested &&
-        snap.turn &&
-        (() => {
-          const latest = this.store.latestTurn(row.key);
-          return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
-        })(),
-    );
+    const turnOpen = () => {
+      if (!snap.turn) return false;
+      const latest = this.store.latestTurn(row.key);
+      return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
+    };
+    const stopTargetOpen = snap.stopRequested && turnOpen();
+    const codexRunner = snap.runtime === "codex" && snap.agent === null && typeof snap.codexRunner === "string" && snap.codexRunner ? snap.codexRunner : undefined;
+    const hasAgent = snap.agent != null || codexRunner !== undefined;
+    const switchOpen = hasAgent && !snap.stopRequested &&
+      snap.switchAfter !== undefined && snap.turn?.id === snap.switchAfter && turnOpen();
+    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || stopTargetOpen) && snap.codexInterruptPending === true;
+    if (!switchOpen && snap.switchAfter !== undefined) snap = { ...snap, switchAfter: undefined };
 
     // Its process runs on the profile it was started on (the one its runtime session last ran on), which the session may
     // have been moved off since: taken up there, not moved, it moves before its next turn (actor.ts `ensureAgent`).
@@ -1692,10 +1696,16 @@ export class Hub {
           if (event.type === "closed") queuedClosed = true;
           rawListener(event);
         };
-        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, listener);
+        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking, codexRunner, codexInterruptPending }, snap.agent, listener);
       } catch (error) {
         actor.cancelAdopt(generation);
         log.warn("hub", "a session's runtime could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
+      }
+      // Without a queued end the actor would wait forever. Let recover start the new run.
+      if (agent && switchOpen && !agent.busy() && !queuedTurnEnd) {
+        await agent.dispose().catch(() => {});
+        agent = null;
+        log.info("hub", "the old turn ended before handover, resuming with the new settings", { session: row.key });
       }
       if (!agent) actor.cancelAdopt(generation);
       this.options.taking?.();
@@ -1754,8 +1764,12 @@ export class Hub {
     }
     // (taken up whole before its idle time is looked at: `idleNow`)
     await actor.adopt(snap, agent, ranOn);
-    if (agent && stopTargetOpen && agent.busy()) {
-      void agent.abort().catch(() => {});
+    // During adoption Codex can end the stopped turn and start another on the same thread.
+    if (agent && stopTargetOpen && !codexInterruptPending && !queuedTurnEnd && agent.busy() && turnOpen()) {
+      const handed = snap.runtime === "codex" ? (snap.agent as { turnId?: unknown } | null)?.turnId : null;
+      if (typeof handed !== "string" || agent.runningTurnId?.() === handed) {
+        void agent.abort().catch(() => {});
+      }
     }
     this.options.taking?.();
     log.info("hub", "session taken up from the previous station", { session: row.key, withAgent: agent !== null });

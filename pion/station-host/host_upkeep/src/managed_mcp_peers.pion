@@ -80,11 +80,18 @@ fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
         match base_codec::json_get(entry, "tools") {
           Some(Arr(xs)) => {
             let tools : Array[McpTool] = []
+            let mut over = false
             for x in xs {
-              if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
-              match mcp_tool_of(x) { Some(t) => tools.push(t); None => () }
+              match mcp_tool_of(x) {
+                Some(t) => {
+                  if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
+                  tools.push(t)
+                }
+                None => ()
+              }
             }
-            if tools.length() > 0 { snaps.set(name, tools_json(tools)) }
+            let truncated = over || (base_codec::json_get(entry, "toolsTruncated") is Some(Bool(true)))
+            if tools.length() > 0 { snaps.set(name, (tools_json(tools), truncated)) }
           }
           _ => ()
         }
@@ -106,20 +113,28 @@ fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
               let (srv_name, entry) = ekv
               if srv_name == "" { continue }
               let tools : Array[McpTool] = []
+              let mut over = false
               match base_codec::json_get(entry, "tools") {
                 Some(Arr(xs)) => {
                   for x in xs {
-                    if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
-                    match mcp_tool_of(x) { Some(t) => tools.push(t); None => () }
+                    match mcp_tool_of(x) {
+                      Some(t) => {
+                        if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
+                        tools.push(t)
+                      }
+                      None => ()
+                    }
                   }
                 }
                 _ => ()
               }
               if tools.length() == 0 { continue }
               let shared = base_codec::json_get(entry, "shared") is Some(Bool(true))
+              let truncated = over || (base_codec::json_get(entry, "toolsTruncated") is Some(Bool(true)))
               let tj : Array[base_codec::Json] = []
               for t in tools { tj.push(t.to_json()) }
               let fields = [("shared", base_codec::json_bool(shared)), ("tools", base_codec::json_arr(tj))]
+              if truncated { fields.push(("toolsTruncated", base_codec::json_bool(true))) }
               match base_codec::json_get(entry, "source") { Some(Str(src)) if src != "" => fields.push(("source", base_codec::json_str(src))); _ => () }
               clean.push((srv_name, base_codec::json_obj(fields)))
             }
@@ -152,20 +167,29 @@ fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
                     let (srv_name, sentry) = skv
                     if srv_name == "" { continue }
                     let tools : Array[McpTool] = []
+                    let mut over = false
                     match base_codec::json_get(sentry, "tools") {
                       Some(Arr(xs)) => {
                         for x in xs {
-                          if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
-                          match mcp_tool_of(x) { Some(t) => tools.push(t); None => () }
+                          match mcp_tool_of(x) {
+                            Some(t) => {
+                              if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
+                              tools.push(t)
+                            }
+                            None => ()
+                          }
                         }
                       }
                       _ => ()
                     }
                     if tools.length() == 0 { continue }
+                    let truncated = over || (base_codec::json_get(sentry, "toolsTruncated") is Some(Bool(true)))
                     let h = match station_common::json_str_field(sentry, "hash") { Some(s) if s != "" => s; _ => tools_catalog_hash(tools) }
                     let tj : Array[base_codec::Json] = []
                     for t in tools { tj.push(t.to_json()) }
-                    clean_srvs.push((srv_name, base_codec::json_obj([("hash", base_codec::json_str(h)), ("tools", base_codec::json_arr(tj))])))
+                    let sf : Array[(String, base_codec::Json)] = [("hash", base_codec::json_str(h)), ("tools", base_codec::json_arr(tj))]
+                    if truncated { sf.push(("toolsTruncated", base_codec::json_bool(true))) }
+                    clean_srvs.push((srv_name, base_codec::json_obj(sf)))
                   }
                 }
                 _ => ()
@@ -204,14 +228,17 @@ fn ManagedMcp::persist_catalog(self : ManagedMcp) -> Unit {
   lkeys.sort()
   for k in lkeys {
     match snaps.get(k) {
-      Some(raw) => match base_codec::json_parse(raw) {
+      Some((raw, was_truncated)) => match base_codec::json_parse(raw) {
         Ok(Arr(xs)) if xs.length() > 0 => {
           let capped : Array[base_codec::Json] = []
+          let mut over = false
           for x in xs {
-            if capped.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
+            if capped.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
             capped.push(x)
           }
-          local_fields.push((k, base_codec::json_obj([("tools", base_codec::json_arr(capped))])))
+          let lf : Array[(String, base_codec::Json)] = [("tools", base_codec::json_arr(capped))]
+          if was_truncated || over { lf.push(("toolsTruncated", base_codec::json_bool(true))) }
+          local_fields.push((k, base_codec::json_obj(lf)))
         }
         _ => ()
       }
@@ -270,16 +297,16 @@ fn ManagedMcp::persist_catalog(self : ManagedMcp) -> Unit {
   self.persist_lock.unlock()
 }
 
-fn ManagedMcp::save_local_snapshot(self : ManagedMcp, name : String, tools_raw : String) -> Unit {
+fn ManagedMcp::save_local_snapshot(self : ManagedMcp, name : String, tools_raw : String, tools_truncated : Bool) -> Unit {
   let snaps = self.local_snapshots.lock()
-  snaps.set(name, tools_raw)
+  snaps.set(name, (tools_raw, tools_truncated))
   self.local_snapshots.unlock()
   self.persist_catalog()
 }
 
-fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace : Option[String], shared : Bool, tools_raw : String) -> Unit {
+fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace : Option[String], shared : Bool, tools_raw : String, tools_truncated : Bool) -> Unit {
   match workspace {
-    None => self.save_local_snapshot(name, tools_raw)
+    None => self.save_local_snapshot(name, tools_raw, tools_truncated)
     Some(ws) if ws != "" => {
       let tools_arr = match base_codec::json_parse(tools_raw) {
         Ok(Arr(xs)) => xs
@@ -288,10 +315,12 @@ fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace 
       if tools_arr.length() == 0 { return }
       let source = self.source_of(ws, name)
       let capped : Array[base_codec::Json] = []
+      let mut over = false
       for x in tools_arr {
-        if capped.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
+        if capped.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
         capped.push(x)
       }
+      let truncated = tools_truncated || over
       let dsnaps = self.dynamic_snapshots.lock()
       let entries : Array[(String, base_codec::Json)] = []
       match dsnaps.get(ws) {
@@ -302,6 +331,7 @@ fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace 
         None => ()
       }
       let fields = [("shared", base_codec::json_bool(shared)), ("tools", base_codec::json_arr(capped))]
+      if truncated { fields.push(("toolsTruncated", base_codec::json_bool(true))) }
       if source != "" { fields.push(("source", base_codec::json_str(source))) }
       entries.push((name, base_codec::json_obj(fields)))
       dsnaps.set(ws, base_codec::json_stringify(base_codec::json_obj(entries)))
@@ -312,31 +342,34 @@ fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace 
   }
 }
 
-fn ManagedMcp::get_dynamic_snapshot(self : ManagedMcp, ws : String, name : String) -> String {
+fn ManagedMcp::get_dynamic_snapshot(self : ManagedMcp, ws : String, name : String) -> (String, Bool) {
   let dsnaps = self.dynamic_snapshots.lock()
   let out = match dsnaps.get(ws) {
     Some(raw) => match base_codec::json_parse(raw) {
       Ok(Obj(fs)) => match base_codec::json_obj_get(fs, name) {
-        Some(entry) => match base_codec::json_get(entry, "tools") {
-          Some(Arr(xs)) => base_codec::json_stringify(base_codec::json_arr(xs))
-          _ => "[]"
+        Some(entry) => {
+          let truncated = base_codec::json_get(entry, "toolsTruncated") is Some(Bool(true))
+          match base_codec::json_get(entry, "tools") {
+            Some(Arr(xs)) => (base_codec::json_stringify(base_codec::json_arr(xs)), truncated)
+            _ => ("[]", false)
+          }
         }
-        None => "[]"
+        None => ("[]", false)
       }
-      _ => "[]"
+      _ => ("[]", false)
     }
-    None => "[]"
+    None => ("[]", false)
   }
   self.dynamic_snapshots.unlock()
   out
 }
 
 // The persisted connect servers of `ws` (kept with their `source`) whose connect has not registered since this station
-// started, as (name, shared, last known tools): no server here runs by that name in `ws` (managed-mcp.ts
+// started, as (name, shared, last known tools, tools_truncated): no server here runs by that name in `ws` (managed-mcp.ts
 // `pendingSnapshotsIn`). The shared ones are declared to peers (`shared_declared`), tools known or none; those with
 // tools are listed and mounted here too. (A snapshot no connect is known to have made, kept from before sources were
 // kept, seeds tools alone: no clear could ever reach it.)
-fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(String, Bool, Array[McpTool])] {
+fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(String, Bool, Array[McpTool], Bool)] {
   if ws == "" { return [] }
   let live : Map[String, Bool] = Map::new()
   let held = self.slots.lock()
@@ -344,7 +377,7 @@ fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(Strin
     match held.get(n) { Some(slot) if slot_visible_in_ws(slot, Some(ws)) => live.set(n, true); _ => () }
   }
   self.slots.unlock()
-  let found : Map[String, (Bool, Array[McpTool])] = Map::new()
+  let found : Map[String, (Bool, Array[McpTool], Bool)] = Map::new()
   let dsnaps = self.dynamic_snapshots.lock()
   match dsnaps.get(ws) {
     Some(raw) => match base_codec::json_parse(raw) {
@@ -352,11 +385,12 @@ fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(Strin
         for kv in fs {
           if live.contains(kv.0) || !(base_codec::json_get(kv.1, "source") is Some(Str(_))) { continue }
           let shared = base_codec::json_get(kv.1, "shared") is Some(Bool(true))
+          let truncated = base_codec::json_get(kv.1, "toolsTruncated") is Some(Bool(true))
           let tools = match base_codec::json_get(kv.1, "tools") {
             Some(Arr(xs)) => tools_of_json(base_codec::json_stringify(base_codec::json_arr(xs)))
             _ => []
           }
-          found.set(kv.0, (shared, tools))
+          found.set(kv.0, (shared, tools, truncated))
         }
       }
       _ => ()
@@ -367,8 +401,8 @@ fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(Strin
   let names : Array[String] = []
   for k in found.keys() { names.push(k) }
   names.sort()
-  let out : Array[(String, Bool, Array[McpTool])] = []
-  for n in names { match found.get(n) { Some((sh, ts)) => out.push((n, sh, ts)); None => () } }
+  let out : Array[(String, Bool, Array[McpTool], Bool)] = []
+  for n in names { match found.get(n) { Some((sh, ts, tr)) => out.push((n, sh, ts, tr)); None => () } }
   out
 }
 
@@ -474,9 +508,9 @@ fn ManagedMcp::prune_dynamic_snapshot(self : ManagedMcp, ws : String, name : Str
   if changed { self.persist_catalog() }
 }
 
-// Parses a workspace's peer catalog JSON `{ peerId: { peerName, unreachableSince?, servers: { srvName: { hash, tools } } } }`.
-fn parse_ws_peers_map(raw : String) -> Map[String, (String, Int64, Map[String, (String, Array[McpTool])])] {
-  let out : Map[String, (String, Int64, Map[String, (String, Array[McpTool])])] = Map::new()
+// Parses a workspace's peer catalog JSON `{ peerId: { peerName, unreachableSince?, servers: { srvName: { hash, tools, toolsTruncated? } } } }`.
+fn parse_ws_peers_map(raw : String) -> Map[String, (String, Int64, Map[String, (String, Array[McpTool], Bool)])] {
+  let out : Map[String, (String, Int64, Map[String, (String, Array[McpTool], Bool)])] = Map::new()
   match base_codec::json_parse(raw) {
     Ok(Obj(pfs)) => {
       for pkv in pfs {
@@ -486,7 +520,7 @@ fn parse_ws_peers_map(raw : String) -> Map[String, (String, Int64, Map[String, (
           Some(Num(v, _)) if v > 0.0 => v.to_int64()
           _ => 0L
         }
-        let srvs : Map[String, (String, Array[McpTool])] = Map::new()
+        let srvs : Map[String, (String, Array[McpTool], Bool)] = Map::new()
         match base_codec::json_get(pentry, "servers") {
           Some(Obj(sfs)) => {
             for skv in sfs {
@@ -495,7 +529,8 @@ fn parse_ws_peers_map(raw : String) -> Map[String, (String, Int64, Map[String, (
               match base_codec::json_get(sentry, "tools") { Some(Arr(xs)) => { for x in xs { match mcp_tool_of(x) { Some(t) => tools.push(t); None => () } } }; _ => () }
               if tools.length() > 0 {
                 let h = match station_common::json_str_field(sentry, "hash") { Some(s) if s != "" => s; _ => tools_catalog_hash(tools) }
-                srvs.set(srv_name, (h, tools))
+                let truncated = base_codec::json_get(sentry, "toolsTruncated") is Some(Bool(true))
+                srvs.set(srv_name, (h, tools, truncated))
               }
             }
           }
@@ -509,7 +544,7 @@ fn parse_ws_peers_map(raw : String) -> Map[String, (String, Int64, Map[String, (
   out
 }
 
-fn serialize_ws_peers_map(m : Map[String, (String, Int64, Map[String, (String, Array[McpTool])])]) -> String {
+fn serialize_ws_peers_map(m : Map[String, (String, Int64, Map[String, (String, Array[McpTool], Bool)])]) -> String {
   let pkeys : Array[String] = []
   for k in m.keys() { pkeys.push(k) }
   pkeys.sort()
@@ -523,10 +558,12 @@ fn serialize_ws_peers_map(m : Map[String, (String, Int64, Map[String, (String, A
         let sfs : Array[(String, base_codec::Json)] = []
         for srv_name in skeys {
           match srvs.get(srv_name) {
-            Some((h, tools)) if tools.length() > 0 => {
+            Some((h, tools, truncated)) if tools.length() > 0 => {
               let tj : Array[base_codec::Json] = []
               for t in tools { tj.push(t.to_json()) }
-              sfs.push((srv_name, base_codec::json_obj([("hash", base_codec::json_str(h)), ("tools", base_codec::json_arr(tj))])))
+              let sf : Array[(String, base_codec::Json)] = [("hash", base_codec::json_str(h)), ("tools", base_codec::json_arr(tj))]
+              if truncated { sf.push(("toolsTruncated", base_codec::json_bool(true))) }
+              sfs.push((srv_name, base_codec::json_obj(sf)))
             }
             _ => ()
           }
@@ -597,7 +634,7 @@ fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : S
   let pc = self.peer_catalog.lock()
   let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
   let mut changed = false
-  let existing_srvs : Map[String, (String, Array[McpTool])] = match ws_map.get(peer_id) {
+  let existing_srvs : Map[String, (String, Array[McpTool], Bool)] = match ws_map.get(peer_id) {
     Some((old_name, old_unreach, srvs)) => {
       if old_name != peer_name { changed = true }
       let to_del : Array[String] = []
@@ -620,7 +657,7 @@ fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : S
     let h = digest.get(srv_name).unwrap_or("")
     // Empty hash (`""`) means "declared on host, tools not yet loaded": keep existing cache and skip fetch.
     if h == "" { continue }
-    let same = match existing_srvs.get(srv_name) { Some((cached_h, _)) => cached_h == h; None => false }
+    let same = match existing_srvs.get(srv_name) { Some((cached_h, _, _)) => cached_h == h; None => false }
     if !same { to_fetch.push((srv_name, h)) }
   }
   if changed {
@@ -632,7 +669,7 @@ fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : S
 }
 
 // Updates a single peer server entry in `peer_catalog` (or deletes it if `tools` is empty).
-fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, hash : String, tools : Array[McpTool]) -> Unit {
+fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, hash : String, tools : Array[McpTool], tools_truncated : Bool = false) -> Unit {
   let pc = self.peer_catalog.lock()
   let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
   if tools.length() == 0 {
@@ -645,7 +682,7 @@ fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : Stri
     }
   } else {
     let (srvs, unreach) = match ws_map.get(peer_id) { Some((_, u, s)) => (s, u); None => (Map::new(), 0L) }
-    srvs.set(srv_name, (if hash != "" { hash } else { tools_catalog_hash(tools) }, tools))
+    srvs.set(srv_name, (if hash != "" { hash } else { tools_catalog_hash(tools) }, tools, tools_truncated))
     ws_map.set(peer_id, (peer_name, unreach, srvs))
   }
   if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
@@ -656,23 +693,30 @@ fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : Stri
 // Merges a legacy full `mcp.list` response into the cached servers of `(ws, peer_id)`: a legacy peer sends no digest
 // and omits servers not ready, so its list says nothing of removals and never replaces what was known.
 fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, servers : Array[base_codec::Json]) -> Unit {
-  let next : Map[String, (String, Array[McpTool])] = Map::new()
+  let next : Map[String, (String, Array[McpTool], Bool)] = Map::new()
   for s in servers {
     let srv_name = station_common::json_str_field(s, "name").unwrap_or("")
     if srv_name == "" { continue }
     let tools : Array[McpTool] = []
+    let mut over = false
     match base_codec::json_get(s, "tools") {
       Some(Arr(xs)) => {
         for x in xs {
-          if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
-          match mcp_tool_of(x) { Some(t) => tools.push(t); None => () }
+          match mcp_tool_of(x) {
+            Some(t) => {
+              if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
+              tools.push(t)
+            }
+            None => ()
+          }
         }
       }
       _ => ()
     }
     if tools.length() == 0 { continue }
+    let truncated = over || (base_codec::json_get(s, "toolsTruncated") is Some(Bool(true)))
     let h = match station_common::json_str_field(s, "hash") { Some(v) if v != "" => v; _ => tools_catalog_hash(tools) }
-    next.set(srv_name, (h, tools))
+    next.set(srv_name, (h, tools, truncated))
   }
   if next.length() == 0 { return }
   let pc = self.peer_catalog.lock()
@@ -738,21 +782,29 @@ fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : Stri
       Some(Arr(xs)) => {
         let found_tools : Array[McpTool] = []
         let mut found_hash = expected_hash
+        let mut found_truncated = false
         for x in xs {
           if station_common::json_str_field(x, "name") == Some(srv_name) {
+            let mut over = false
             match base_codec::json_get(x, "tools") {
               Some(Arr(ts)) => {
                 for t in ts {
-                  if found_tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
-                  match mcp_tool_of(t) { Some(mt) => found_tools.push(mt); None => () }
+                  match mcp_tool_of(t) {
+                    Some(mt) => {
+                      if found_tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
+                      found_tools.push(mt)
+                    }
+                    None => ()
+                  }
                 }
               }
               _ => ()
             }
+            found_truncated = over || (base_codec::json_get(x, "toolsTruncated") is Some(Bool(true)))
             match station_common::json_str_field(x, "hash") { Some(h) if h != "" => found_hash = h; _ => () }
           }
         }
-        if found_tools.length() > 0 { self.upsert_peer_server(ws, peer_id, peer_name, srv_name, found_hash, found_tools) }
+        if found_tools.length() > 0 { self.upsert_peer_server(ws, peer_id, peer_name, srv_name, found_hash, found_tools, tools_truncated=found_truncated) }
         true
       }
       _ => false
@@ -1095,7 +1147,7 @@ fn ManagedMcp::exposed_server_names_with_peers(self : ManagedMcp, ws : String, h
     for k in srvs.keys() { skeys.push(k) }
     skeys.sort()
     for server in skeys {
-      let tools = match srvs.get(server) { Some((_, ts)) => ts; None => continue }
+      let tools = match srvs.get(server) { Some((_, ts, _)) => ts; None => continue }
       if tools.length() == 0 { continue }
       let oc = online_counts.get(server).unwrap_or(0)
       let tc = total_counts.get(server).unwrap_or(0)
@@ -1203,11 +1255,11 @@ fn ManagedMcp::exposed_server_tools_with_peers(self : ManagedMcp, ws : String, s
 
 fn peer_tag(pid : String) -> String { if pid.length() > 6 { pid.slice(0, 6) } else { pid } }
 
-fn peer_holder(peers : Array[(String, String, Bool, Map[String, (String, Array[McpTool])])], pid : String, srv_name : String, prefix : String) -> Option[(String, String, String, String, Array[McpTool])] {
+fn peer_holder(peers : Array[(String, String, Bool, Map[String, (String, Array[McpTool], Bool)])], pid : String, srv_name : String, prefix : String) -> Option[(String, String, String, String, Array[McpTool])] {
   for item in peers {
     let (id, peer_name, _, srvs) = item
     if id != pid { continue }
-    match srvs.get(srv_name) { Some((_, tools)) if tools.length() > 0 => return Some((pid, peer_name, srv_name, prefix, tools)); _ => () }
+    match srvs.get(srv_name) { Some((_, tools, _)) if tools.length() > 0 => return Some((pid, peer_name, srv_name, prefix, tools)); _ => () }
   }
   None
 }
@@ -1254,19 +1306,19 @@ fn ManagedMcp::peer_server_for(self : ManagedMcp, ws : String, server : String, 
 }
 
 fn filter_active_peers(
-  ws_map : Map[String, (String, Int64, Map[String, (String, Array[McpTool])])],
+  ws_map : Map[String, (String, Int64, Map[String, (String, Array[McpTool], Bool)])],
   has_roster : Bool,
   current_peers : Map[String, String],
   now_ms : Int64,
   grace_ms : Int64,
-) -> Array[(String, String, Bool, Map[String, (String, Array[McpTool])])] {
+) -> Array[(String, String, Bool, Map[String, (String, Array[McpTool], Bool)])] {
   let pkeys : Array[String] = []
   for k in ws_map.keys() {
     if has_roster && !current_peers.contains(k) { continue }
     pkeys.push(k)
   }
   pkeys.sort()
-  let active : Array[(String, String, Bool, Map[String, (String, Array[McpTool])])] = []
+  let active : Array[(String, String, Bool, Map[String, (String, Array[McpTool], Bool)])] = []
   for pid in pkeys {
     match ws_map.get(pid) {
       Some((stored_name, unreach, srvs)) => {
@@ -1281,7 +1333,7 @@ fn filter_active_peers(
 }
 
 fn count_peer_servers(
-  active : Array[(String, String, Bool, Map[String, (String, Array[McpTool])])],
+  active : Array[(String, String, Bool, Map[String, (String, Array[McpTool], Bool)])],
 ) -> (Map[String, Int], Map[String, Int]) {
   let online_counts : Map[String, Int] = Map::new()
   let total_counts : Map[String, Int] = Map::new()
@@ -1289,7 +1341,7 @@ fn count_peer_servers(
     let (_, _, online, srvs) = item
     for kv in srvs.keys() {
       match srvs.get(kv) {
-        Some((_, tools)) if tools.length() > 0 => {
+        Some((_, tools, _)) if tools.length() > 0 => {
           total_counts.set(kv, total_counts.get(kv).unwrap_or(0) + 1)
           if online { online_counts.set(kv, online_counts.get(kv).unwrap_or(0) + 1) }
         }
@@ -1323,7 +1375,7 @@ fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster
     for k in srvs.keys() { skeys.push(k) }
     skeys.sort()
     for server in skeys {
-      let tools = match srvs.get(server) { Some((_, ts)) => ts; None => continue }
+      let tools = match srvs.get(server) { Some((_, ts, _)) => ts; None => continue }
       if tools.length() == 0 { continue }
       let collides = local_servers.contains(server) || total_counts.get(server).unwrap_or(0) > 1
       let prefix = if collides { tag + "_" + server } else { server }
@@ -1386,7 +1438,7 @@ fn ManagedMcp::resolve_remote_call_with_peers(self : ManagedMcp, ws : String, ex
     for k in srvs.keys() { skeys.push(k) }
     skeys.sort()
     for srv_name in skeys {
-      let tools = match srvs.get(srv_name) { Some((_, ts)) => ts; None => continue }
+      let tools = match srvs.get(srv_name) { Some((_, ts, _)) => ts; None => continue }
       if tools.length() == 0 { continue }
       let prefix = tag + "_" + srv_name
       let names : Array[String] = []
@@ -1410,7 +1462,7 @@ fn ManagedMcp::resolve_remote_call_with_peers(self : ManagedMcp, ws : String, ex
     skeys.sort()
     for srv_name in skeys {
       if local_servers.contains(srv_name) { continue }
-      let tools = match srvs.get(srv_name) { Some((_, ts)) => ts; None => continue }
+      let tools = match srvs.get(srv_name) { Some((_, ts, _)) => ts; None => continue }
       if tools.length() == 0 { continue }
       if total_counts.get(srv_name).unwrap_or(0) != 1 { continue }
       let names : Array[String] = []

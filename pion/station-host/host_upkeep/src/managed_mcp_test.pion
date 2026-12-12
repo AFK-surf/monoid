@@ -144,6 +144,7 @@ test "failed_at preserves cached tools_raw and shared_list/shared_digest still a
     key: "k",
     status: "ready",
     tools_raw: "[{\"name\":\"search\",\"description\":\"Search\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]",
+    tools_truncated: false,
     error: None,
     failures: 0,
     connected_at: 100L,
@@ -220,19 +221,20 @@ test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots a
   let tool_l = McpTool::{ name: "hello", description: "Hello", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let tool_d = McpTool::{ name: "loop_list", description: "Loops", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let tool_p = McpTool::{ name: "remote_op", description: "Remote", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
-  m1.save_local_snapshot("local-srv", tools_json([tool_l]))
+  m1.save_local_snapshot("local-srv", tools_json([tool_l]), false)
   m1.set_dynamic("comma:c1", "open-loop", Some("ws-1"), mcpd_cfg(true))
-  m1.save_server_snapshot("open-loop", Some("ws-1"), true, tools_json([tool_d]))
+  m1.save_server_snapshot("open-loop", Some("ws-1"), true, tools_json([tool_d]), false)
   m1.upsert_peer_server("ws-1", "peer-1", "Rig", "winnow", tools_catalog_hash([tool_p]), [tool_p])
 
   // Reload into a fresh manager pointing at the same data dir.
   let m2 = snap_manager(tmp)
   m2.load_catalog()
   let snaps = m2.local_snapshots.lock()
-  let loaded_local = snaps.get("local-srv").unwrap_or("")
+  let (loaded_local, loaded_local_trunc) = snaps.get("local-srv").unwrap_or(("", false))
   m2.local_snapshots.unlock()
-  debug_assert(loaded_local.contains("\"name\":\"hello\""), "reloaded local snapshot")
-  debug_assert(m2.get_dynamic_snapshot("ws-1", "open-loop").contains("\"name\":\"loop_list\""), "reloaded dynamic snapshot")
+  debug_assert(loaded_local.contains("\"name\":\"hello\"") && !loaded_local_trunc, "reloaded local snapshot")
+  let (loaded_dyn, loaded_dyn_trunc) = m2.get_dynamic_snapshot("ws-1", "open-loop")
+  debug_assert(loaded_dyn.contains("\"name\":\"loop_list\"") && !loaded_dyn_trunc, "reloaded dynamic snapshot")
   // A persisted shared connect server not registered again is declared however long its connect takes, with its
   // tools, until it is cleared.
   let digest = base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1")))
@@ -361,10 +363,10 @@ test "a declared server without tools is listed, a legacy list merges, and a fai
   let m = snap_manager("")
   let t = McpTool::{ name: "ping", description: "Ping", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let held = m.slots.lock()
-  held.set("slow", Slot::{ name: "slow", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k", status: "connecting", tools_raw: "[]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  held.set("slow", Slot::{ name: "slow", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k", status: "connecting", tools_raw: "[]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
   m.slots.unlock()
   let listed = base_codec::json_stringify(m.shared_list(ws=Some("ws-1")))
-  debug_assert(listed == "{\"servers\":[{\"name\":\"slow\",\"hash\":\"\",\"status\":\"connecting\",\"tools\":[]}]}", "declared without tools: " + listed)
+  debug_assert(listed == "{\"servers\":[{\"name\":\"slow\",\"hash\":\"\",\"status\":\"connecting\",\"tools\":[],\"toolsTruncated\":false}]}", "declared without tools: " + listed)
   debug_assert(base_codec::json_stringify(m.shared_digest(ws=Some("ws-1"))) == "{\"servers\":{\"slow\":\"\"}}", "digest alike")
 
   // A legacy peer (no digest) listing fewer servers removes none.
@@ -396,7 +398,7 @@ test "a mount's display name leaves its tools 16 characters, byte for byte as th
   let long = "winnow-observability-and-triage-platform-for-teams"
   let tool = "search_cases_by_free_text_query_and_filters"
   let held = m.slots.lock()
-  held.set(long, Slot::{ name: long, cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"" + tool + "\",\"description\":\"S\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  held.set(long, Slot::{ name: long, cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"" + tool + "\",\"description\":\"S\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
   m.slots.unlock()
   let mount = "winnow-observability-and-triage_e4b3ea=" + long
   let mounts = m.exposed_server_names_with_peers("ws-1", false, Map::new(), 0L, PEER_OFFLINE_GRACE_MS)
@@ -426,7 +428,7 @@ test "a persisted connect server whose connect is not back is listed and mounted
   debug_assert(base_codec::json_stringify(pending_reply("open-loop")).contains("open-loop is not connected yet"), "told not connected yet")
   // Its connect back: the server it runs is listed instead, not pending.
   let held = m.slots.lock()
-  held.set("open-loop", Slot::{ name: "open-loop", cfg_raw: "{\"type\":\"http\",\"url\":\"https://loop.example.com/mcp\",\"shared\":true}", workspace: Some("ws-1"), enabled: true, shared: true, key: "k", status: "ready", tools_raw: "[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  held.set("open-loop", Slot::{ name: "open-loop", cfg_raw: "{\"type\":\"http\",\"url\":\"https://loop.example.com/mcp\",\"shared\":true}", workspace: Some("ws-1"), enabled: true, shared: true, key: "k", status: "ready", tools_raw: "[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
   m.slots.unlock()
   debug_assert(m.pending_snapshots("ws-1").length() == 0 && !m.local_mounted("ws-1", "open-loop", "open-loop").1, "live, not pending")
   debug_assert(m.exposed_local_for("ws-1").length() == 1, "listed once")
@@ -527,7 +529,7 @@ test "a new local mount is strictly local: its server gone, it never reaches a p
   let t = McpTool::{ name: "theirs", description: "T", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   m.upsert_peer_server("ws-1", "bbbb2222", "Host-B", "winnow", tools_catalog_hash([t]), [t])
   let held = m.slots.lock()
-  held.set("winnow", Slot::{ name: "winnow", cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"mine\"}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  held.set("winnow", Slot::{ name: "winnow", cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"mine\"}]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
   m.slots.unlock()
   let empty_peers : Map[String, String] = Map::new()
   let mounts = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000L, PEER_OFFLINE_GRACE_MS)

@@ -93,6 +93,9 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         }
       }
       self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
+      if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
+        self.page_overview_changed(st)
+      }
       s.overviews.push((st, changed, delta))
       s.stations = true
       if changed.contains("connects") {
@@ -195,6 +198,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     }
   } else if kind == "overview" {
     self.invalidate_overview_cache(at)
+    self.page_overview_changed(at)
     s.stations = true
     s.stations_broad = true
     s.station_list = true
@@ -270,7 +274,7 @@ pub fn ClientCore::station_tally_refresh(
     out.push(told)
   }
   if s.pending_made {
-    for name in ["chatRow", "chatWatch", "chatPeek", "imageNear"] {
+    for name in ["chatRow", "chatWatch", "chatPeek"] {
       all(name)
     }
   }
