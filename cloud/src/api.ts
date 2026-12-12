@@ -4,7 +4,8 @@
 // traces and notices). `api` returns null for paths it does not own. The
 // admin's console has its own, `adminApi`, which only the console's host
 // routes to (index.ts).
-import { ADMIN_KEY_FORMAT, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
+import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
+import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
 import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readText, reply, verifyToken, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
@@ -20,7 +21,9 @@ import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, AdminKeyScope, AdminKeyView, FeedbackStatus } from "./types";
 import { grantKeys, signCredential, signHubJwtWithSeed, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
-import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
+import { serveChangelog, serveFixed } from "./changelog";
+import { changelogFixesNow } from "./admin-isolate";
+import { noteOperatorOnce } from "./admin-noted";
 import { serveModels } from "./models";
 import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
 import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
@@ -44,7 +47,7 @@ const STATUS: Record<string, number> = {
   invite_code_required: 403, invite_code_invalid: 404, invite_code_used: 409, invite_code_expired: 410, owner_invitation_needs_email: 400,
   referral_invalid: 404, referral_self: 409, referral_already_claimed: 409, referral_cycle: 409, referral_ineligible: 403,
   invalid_note: 400, invalid_expiry: 400, invalid_limits: 400, invalid_days: 400, invalid_scopes: 400, too_many_keys: 409, key_not_found: 404,
-  feedback_not_found: 404, unauthorized: 401,
+  feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
   hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
@@ -492,7 +495,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const onConsole = adminOrigins(env).includes(new URL(request.url).origin);
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
     return directory(async () => {
-      const note = operator ? readDirectory(env, (d) => d.noteOperator(sub, claims.email)) : undefined;
+      const note = operator ? noteOperatorOnce(sub, claims.email, () => readDirectory(env, (d) => d.noteOperator(sub, claims.email)), () => clock.now()) : undefined;
       const [me, invitations] = await Promise.all([
         readDirectory(env, (d) => d.me(sub)),
         readDirectory(env, (d) => d.invitationsFor(claims.email)),
@@ -796,28 +799,14 @@ export async function blockAccount(env: Env, sub: string, on: boolean): Promise<
   return answer;
 }
 
-/** The changelog's fixes marked on the reports (changelog.ts): the Directory does nothing when it is as last time. Admin reads may lag by up to CHANGELOG_CACHE_SECONDS unless invalidated by /v1/releases/out. */
-async function markFixed(env: Env): Promise<void> {
-  const ttl = changelogCacheSeconds(env);
-  const fixes =
-    ttl > 0 && env.SERVICE_STATUS
-      ? await env.SERVICE_STATUS.getByName("primary")
-          .changelogFixes(ttl)
-          .catch(async (error) => {
-            console.error("changelog cache unavailable:", error);
-            return changelogFixesOf(await changelog(env.RELEASES));
-          })
-      : changelogFixesOf(await changelog(env.RELEASES));
-  await env.DIRECTORY.getByName("primary").markFixed(fixes);
-}
-
 /**
- * The console's bug reports (feedback.ts), those the changelog fixes marked first. `slim`: the console's list, each
- * without its logs (`has_logs` says whether it has any); the feedback monitor's has them whole.
+ * The console's bug reports (feedback.ts), those the changelog fixes marked first, in the same Directory call (the
+ * Directory marks nothing when they are as last time). `slim`: the console's list, each without its logs (`has_logs`
+ * says whether it has any); the feedback monitor's has them whole. The fixes are held by this isolate a while
+ * (admin-isolate.ts): admin reads may lag by up to CHANGELOG_CACHE_SECONDS unless invalidated by /v1/releases/out.
  */
 export async function feedbackList(env: Env, slim = false): Promise<AdminFeedback[]> {
-  await markFixed(env);
-  return env.DIRECTORY.getByName("primary").adminFeedback(slim);
+  return env.DIRECTORY.getByName("primary").adminFeedback(slim, await changelogFixesNow(env));
 }
 
 /** Where a report's status is marked: the console's admin's, and the feedback monitor's with its token (index.ts). */
@@ -896,6 +885,25 @@ export async function relayAdmin(env: Env, by: string, path: string, method: str
   return null;
 }
 
+/**
+ * A page of a console's list asked for (`?limit=` 1..PAGE_MOST, with `cursor`, `q`, `filter`, `sort`: directory/admin-pages.ts);
+ * null where none is (the whole list, as before and for the scripts), or the refusal of one asked wrong.
+ */
+function adminPage(request: Request): PageAsk | Response | null {
+  const p = new URL(request.url).searchParams;
+  const limit = p.get("limit");
+  if (limit === null) return null;
+  if (!/^[0-9]{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > PAGE_MOST) return reply({ error: "invalid_limit" }, 400);
+  const q = p.get("q") ?? "";
+  const cursor = p.get("cursor") || null;
+  const filter = p.get("filter") || null;
+  const sort = p.get("sort") || null;
+  if (q.length > 200) return reply({ error: "invalid_query" }, 400);
+  if (cursor !== null && cursor.length > CURSOR_MOST) return reply({ error: "invalid_cursor" }, 400);
+  if ((filter?.length ?? 0) > 64 || (sort?.length ?? 0) > 64) return reply({ error: "invalid_request" }, 400);
+  return { limit: Number(limit), cursor, q, filter, sort };
+}
+
 type AdminActor = {
   sub: string;
   email: string;
@@ -930,7 +938,7 @@ export async function adminApi(request: Request, env: Env, path: string): Promis
       ? `${claims.email} [access:${authz.accessEmail}]`
       : claims.email;
   const dir = env.DIRECTORY.getByName("primary");
-  await dir.noteOperator(claims.sub, claims.email);
+  await noteOperatorOnce(claims.sub, claims.email, () => dir.noteOperator(claims.sub, claims.email), () => clock.now());
   if (path === "/v1/admin/keys" && method === "GET") {
     return directory(async () => ({ keys: await dir.adminKeys() }));
   }
@@ -1073,12 +1081,25 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     return reply({ error: "invalid_request" }, 400);
   }
   const dir = env.DIRECTORY.getByName("primary");
-  if (path === "/v1/admin/me" && method === "GET") return reply({ email: actor.email, ...(actor.key ? { key: actor.key } : {}) });
+  // (`pages`: this cloud serves the console a page at a time, so a 404 of one of them is no cloud from before: web/src/admin/store.ts)
+  if (path === "/v1/admin/me" && method === "GET") return reply({ email: actor.email, pages: true, ...(actor.key ? { key: actor.key } : {}) });
   // With the emails given rights before anyone signed in with them (`pending`; a console from before reads no such list).
-  if (path === "/v1/admin/users" && method === "GET") return directory(async () => {
-    const [users, pending] = await Promise.all([dir.adminUsers(), dir.adminPending()]);
-    return { users, pending };
-  });
+  // A page of it where one is asked for (`?limit=`: adminPage), in the console's order (directory/admin-pages.ts).
+  if (path === "/v1/admin/users" && method === "GET") {
+    const ask = adminPage(request);
+    if (ask instanceof Response) return ask;
+    if (ask) return directory(() => dir.adminUsersPage(ask));
+    return directory(async () => {
+      const [users, pending] = await Promise.all([dir.adminUsers(), dir.adminPending()]);
+      return { users, pending };
+    });
+  }
+  // The console's first page: what it counts of the lists, counted by the Directory (the reports marked fixed first,
+  // as their list is: feedbackList).
+  if (path === "/v1/admin/overview" && method === "GET") {
+    const fixes = await changelogFixesNow(env).catch(() => undefined);
+    return directory(() => dir.adminOverview(fixes));
+  }
   // Gives an email the test channel or the standard plan, signed in with or not: { email, beta?: boolean, may_create?: boolean }.
   const by = actor.auditBy;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
@@ -1136,7 +1157,31 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     }
     return audited(env, by, "user.block", `user:${block[1]!}`, onOff(input.on), () => blockAccount(env, block[1]!, input.on as boolean));
   }
-  if (path === "/v1/admin/workspaces" && method === "GET") return directory(async () => ({ workspaces: await dir.adminWorkspaces() }));
+  if (path === "/v1/admin/workspaces" && method === "GET") {
+    const ask = adminPage(request);
+    if (ask instanceof Response) return ask;
+    if (ask) return directory(() => dir.adminWorkspacesPage(ask));
+    return directory(async () => ({ workspaces: await dir.adminWorkspaces() }));
+  }
+  // One user's page, read alone: its sub, or `email:<address>` (an email given rights), URL-encoded.
+  const userItem = RE_USER_ITEM.exec(path);
+  if (userItem && method === "GET") {
+    let id: string;
+    try {
+      id = decodeURIComponent(userItem[1]!);
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    // (an account's id, at most 128; an email given rights, `email:` and at most 64@190: directory/admin.ts setPending)
+    if (id.length > "email:".length + 255) return reply({ error: "invalid_request" }, 400);
+    return directory(async () => {
+      const found = await dir.adminUser(id);
+      return "user" in found && !canSeeInviteCodes ? { ...found, codes: found.codes.map((c) => ({ ...c, code: redactInviteCode(c.code) })) } : found;
+    });
+  }
+  // One workspace's page, read alone.
+  const wsItem = RE_WS_ITEM.exec(path);
+  if (wsItem && method === "GET") return directory(() => dir.adminWorkspace(wsItem[1]!));
   // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }.
   if (path === "/v1/admin/workspaces" && method === "POST") {
     const owners = Array.isArray(input.owners) ? input.owners.map(String).join(", ") : "";
@@ -1215,6 +1260,14 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // Each with its sign-up link: that is the web app's, on the other origin (each product's, `links`, where it is two).
   // Read-only API keys (without `users` or `*`) receive redacted codes without redeemable links.
   if (path === "/v1/admin/invite-codes" && method === "GET") {
+    const ask = adminPage(request);
+    if (ask instanceof Response) return ask;
+    if (ask) {
+      return directory(async () => {
+        const page = await dir.adminInviteCodesPage(ask, !canSeeInviteCodes);
+        return { ...page, codes: canSeeInviteCodes ? page.codes.map((c) => ({ ...c, ...inviteLinks(env, c.code) })) : page.codes };
+      });
+    }
     return directory(async () => ({
       codes: (await dir.inviteCodes()).map((c) =>
         canSeeInviteCodes ? { ...c, ...inviteLinks(env, c.code) } : { ...c, code: redactInviteCode(c.code) },
@@ -1247,8 +1300,8 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // One report whole, its logs too, by its id or its number (FB-12): any of them, not only those the list holds.
   const item = /^\/v1\/admin\/feedback\/([A-Za-z0-9_-]{1,32})$/.exec(path);
   if (item && method === "GET") {
-    await markFixed(env);
-    return directory(async () => ({ item: await dir.adminFeedbackItem(item[1]!) }));
+    const fixes = await changelogFixesNow(env);
+    return directory(async () => ({ item: await dir.adminFeedbackItem(item[1]!, fixes) }));
   }
   // How loaded the relays are (relay-load.ts).
   if (path === "/v1/admin/relays" && method === "GET") return reply(await relaysLoad(env));

@@ -8,6 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { AwsClient } from "aws4fetch";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import { bearerToken, clock, denied, nowSeconds, readJson, reply } from "./auth";
+import { forgetChangelogFixes } from "./admin-isolate";
 import { changelogCacheSeconds, changelogFixesOf, etagOf, parseChangelog, parseReleased, readReleaseFile, responseEntries, type ChangelogEntry, type ChangelogFix, type Channel, type PlatformReleases } from "./changelog";
 import type { Env } from "./env";
 import { relayName, relayUrls, type Relays } from "./relays";
@@ -618,6 +619,8 @@ export async function receiveReleased(request: Request, env: Env): Promise<Respo
   if (claims === "unavailable") return reply({ error: "jwks_unavailable" }, 503);
   if (!claims || !RELEASING.some((file) => claims.workflow_ref === `${claims.repository}/.github/workflows/${file}@refs/heads/main`)) return denied();
   const status = env.SERVICE_STATUS.getByName("primary");
+  // (what this isolate held of the fixes for the console's reports: api.ts feedbackList)
+  forgetChangelogFixes();
   await status.invalidateChangelog().catch((error) => console.error("changelog cache invalidate failed:", error));
   // Every device told reads its channel's changelog at once: built here first, they all find it kept.
   const ttl = changelogCacheSeconds(env);

@@ -5,6 +5,11 @@
 // core's own (client/core-ts/src/views/admin.ts: found, filtered, sorted, counted from the lists they name), their times
 // in words (time.ts), made again each minute while shown.
 //
+// A cloud that serves them is read a page at a time (pages.ts): the first page's counts (`overview`), a list's pages
+// as far as shown (`page:<list>?<search>`, more read on as asked), and a user's or workspace's own (`users/<id>`,
+// `workspaces/<id>`); each read again as the lists it rests on are told changed. A cloud from before answers none of
+// them as such (a 404, a whole list): its whole lists are read instead, by that sign-in, till its socket opens again.
+//
 // What is kept is one sign-in's (auth.ts `session`): an account signed out, or signed in again, takes what was kept
 // and asked for it with it, and an answer to the one before is dropped as it comes.
 //
@@ -20,6 +25,7 @@ import { admin as adminView, sources, type Topic as CoreTopic, type Value } from
 import { accessToken, accounts, onAccounts } from "./auth.ts";
 import { ApiError, call, passing } from "./api.ts";
 import { decorateTimes } from "./time.ts";
+import { isOverviewCounts, isPage, overviewOf, PAGED, pagedView, pagesValue, userLists, workspaceLists, type Page } from "./pages.ts";
 
 /** A page's topic: one of the core's admin views (`adminList`, `adminItem`, …) or a list as it is (`admin`). */
 export type Topic = { topic: string; account: string; [k: string]: unknown };
@@ -86,6 +92,14 @@ type Entry = {
   readingEpoch: number;
   /** The read begun last, by `begun` (a socket opening reads again what was begun before it). */
   begun: number;
+  /** A list's pages: how many rows are shown, and whether the next read reads on from the last page (more asked). */
+  want: number;
+  extend: boolean;
+  /** `wanted` as the last read from the first page began (reading on from a page never answers a change told). */
+  fullEpoch: number;
+  /** When it was last read (ms), and, of the codes' pages, when one of them shown open is no longer (ms). */
+  readAt: number;
+  expires: number | null;
 };
 
 const entries = new Map<string, Entry>();
@@ -108,13 +122,115 @@ function entry(sub: string, list: string): Entry {
   const key = keyOf(instance, list);
   let e = entries.get(key);
   if (!e) {
-    e = { instance, sub, list, value: undefined, error: null, reading: null, again: false, stale: false, shown: 0, wait: RETRY_MS, retry: null, wanted: 0, waits: [], asked: false, readingEpoch: 0, begun: 0 };
+    e = { instance, sub, list, value: undefined, error: null, reading: null, again: false, stale: false, shown: 0, wait: RETRY_MS, retry: null, wanted: 0, waits: [], asked: false, readingEpoch: 0, begun: 0, want: STEP, extend: false, fullEpoch: 0, readAt: 0, expires: null };
     entries.set(key, e);
   }
   return e;
 }
 
 const current = (e: Entry) => entries.get(keyOf(e.instance, e.list)) === e;
+
+// ── what a cloud that serves them is read by (pages.ts) ────────────────────
+
+/** The rows a list's page shows first, and its pages read on by. */
+const STEP = 50;
+/** The most rows one page holds (cloud/src/directory/admin-pages.ts PAGE_MOST). */
+const PAGE_MOST = 200;
+type Kind = "overview" | "pages" | "items";
+/** By sign-in, whether its cloud said it serves these (`/v1/admin/me` `pages`: true; answered without it: false; not
+ * known, its `/v1/admin/me` refused and `/v1/me` asked: none). Only a cloud known not to is read whole on a 404. */
+const serving = new Map<string, boolean>();
+const serves = (e: Entry) => serving.get(e.instance) === true;
+/** By sign-in, the reads its cloud answered as a cloud from before them does: their whole lists read instead. */
+const older = new Map<string, Set<Kind>>();
+const fromBefore = (sub: string, kind: Kind): boolean => {
+  const instance = instanceOf(sub);
+  return instance !== null && (older.get(instance)?.has(kind) ?? false);
+};
+function seenBefore(e: Entry, kind: Kind): void {
+  const set = older.get(e.instance) ?? new Set<Kind>();
+  set.add(kind);
+  older.set(e.instance, set);
+}
+
+/** A list's pages as one search, filter and sort ask them. */
+export function pageKey(list: string, topic: Record<string, unknown>): string {
+  const p = new URLSearchParams();
+  if (typeof topic.query === "string" && topic.query !== "") p.set("q", topic.query);
+  if (typeof topic.filter === "string" && topic.filter !== "") p.set("filter", topic.filter);
+  if (typeof topic.sort === "string" && topic.sort !== "") p.set("sort", topic.sort);
+  return `page:${list}?${p}`;
+}
+const pageList = (key: string) => key.slice("page:".length, key.indexOf("?"));
+const itemOf = (list: string) => /^(users|workspaces)\/[^/]+$/.exec(list)?.[1] ?? null;
+/** Kept, read again as told (not each time shown): the whole lists, the first page's counts, a list's pages. */
+const kept = (list: string) => ADMIN_LISTS.includes(list) || list === "overview" || list.startsWith("page:");
+/** The whole lists what is read of a page rests on: told one changed, it is read again. */
+function restsOn(list: string): string[] {
+  if (list === "overview") return ADMIN_LISTS;
+  if (list.startsWith("page:")) return [pageList(list)];
+  const item = itemOf(list);
+  if (item === "users") return ["users", "workspaces", "invite-codes"];
+  if (item === "workspaces") return ["workspaces", "users"];
+  return [];
+}
+
+/** A list's pages read, and when a code each said open is no longer (ms, of the clock as it was asked: undefined where
+ * the cloud said nothing of it, a cloud from before). */
+type Pages = { pages: Page[]; expiresAt: (number | null | undefined)[] };
+const rowsIn = (list: string, pages: Page[]) => pages.reduce((n, p) => n + (PAGED[list as keyof typeof PAGED] ?? []).reduce((m, k) => m + (Array.isArray(p[k]) ? (p[k] as unknown[]).length : 0), 0), 0);
+/** A cloud from before answered a page with its whole list. */
+const NOT_PAGES = Symbol("not pages");
+
+/**
+ * A list's pages read (`e.list`): from the first, as many rows as are shown (`want`) and as were read, a page of up to
+ * PAGE_MOST at a time; or on from the last page read (more shown: `extend`).
+ */
+async function readPages(sub: string, e: Entry, extend: boolean, again = true): Promise<Pages | typeof NOT_PAGES> {
+  const list = pageList(e.list);
+  const held = (e.value as Pages | undefined)?.pages ?? [];
+  const pages = extend ? [...held] : [];
+  // (each page's own, kept as more are read on: a page read later never puts off when an earlier one's code expires)
+  const expiresAt: Pages["expiresAt"] = extend ? [...((e.value as Pages | undefined)?.expiresAt ?? held.map(() => undefined))] : [];
+  let got = rowsIn(list, pages);
+  // (as many as are shown now, asked again after each page: a page let go of, or shown fewer, reads no more)
+  const want = () => Math.max(e.want, extend ? 0 : rowsIn(list, held), STEP);
+  let cursor = extend ? (held.at(-1)?.next_cursor ?? null) : null;
+  if (extend && cursor === null) return { pages, expiresAt };
+  const search = e.list.slice(e.list.indexOf("?") + 1);
+  for (;;) {
+    const p = new URLSearchParams(search);
+    p.set("limit", String(Math.min(PAGE_MOST, Math.max(1, want() - got))));
+    if (cursor) p.set("cursor", cursor);
+    const asked = Date.now();
+    const page = await call(sub, "GET", `/v1/admin/${list}?${p}`);
+    if (!isPage(page)) return NOT_PAGES;
+    pages.push(page);
+    expiresAt.push(!("next_expiry" in page) ? undefined : typeof page.next_expiry === "number" ? asked + Math.max(0, (page.next_expiry - page.now) * 1000) : null);
+    const rows = rowsIn(list, [page]);
+    got += rows;
+    if (!page.has_more || !page.next_cursor || rows === 0 || got >= want() || !current(e) || e.shown === 0) break;
+    cursor = page.next_cursor;
+  }
+  // Read on to the end and not as many as the cloud counts: one not read moved before the cursor meanwhile, or one read
+  // left the list (a code expired). Read again from the first, once.
+  const last = pages.at(-1)!;
+  const read = Object.values(pagesValue(list as never, pages)).reduce((n, rows) => n + rows.length, 0);
+  if (pages.length > 1 && again && !last.has_more && read !== last.total && current(e) && e.shown > 0) return readPages(sub, e, false, false);
+  return { pages, expiresAt };
+}
+
+/** A list's pages shown, `rows` of them: read on where fewer are read and more there are. */
+export function wantRows(sub: string, list: string, rows: number): void {
+  const e = entry(sub, list);
+  e.want = Math.max(rows, 1);
+  const pages = (e.value as Pages | undefined)?.pages;
+  if (!pages || rowsIn(pageList(list), pages) >= e.want || !pages.at(-1)?.has_more) return;
+  // (a read under way reads on as far as is shown after each page, and once more after it where it fell short)
+  if (e.reading) return;
+  e.extend = true;
+  void read(sub, list);
+}
 
 /** The waits a read begun at `epoch` answers. */
 function settle(e: Entry, epoch: number, all = false): void {
@@ -130,22 +246,60 @@ export function read(sub: string, list: string): Promise<void> {
     e.again = true;
     return e.reading;
   }
+  // (a retry waiting is this read's now: what it answers sets the next wait, if any)
+  if (e.retry) {
+    clearTimeout(e.retry);
+    e.retry = null;
+  }
+  // (more of a list's pages read on from its last only where nothing was told since it was read from its first: a change
+  // told is read from the first, as far as is shown, and only that answers what waits on it)
+  const extend = e.extend && e.value !== undefined && e.list.startsWith("page:") && !e.stale && e.wanted === e.fullEpoch;
+  e.extend = false;
   e.stale = false;
-  const epoch = e.wanted;
+  const epoch = extend ? e.fullEpoch : e.wanted;
   e.readingEpoch = epoch;
   e.begun = ++begun;
+  // (whether it was read, and how many of a list's rows were read before: a list's pages are read on after a read only
+  // where it read more and more are shown, never after a failure, which waits as a failure does)
+  let ok = false;
+  const before = list.startsWith("page:") ? rowsIn(pageList(list), (e.value as Pages | undefined)?.pages ?? []) : 0;
   const reading = (async () => {
     try {
-      const value = await call(sub, "GET", `/v1/admin/${list}`);
+      const value = list.startsWith("page:") ? await readPages(sub, e, extend) : await call(sub, "GET", `/v1/admin/${list}`);
       // (an answer for a sign-in that is no longer this one's: dropped)
       if (!current(e)) return;
+      // (a cloud from before: its whole lists read instead; one that serves them answered wrong)
+      if (value === NOT_PAGES || (list === "overview" && !isOverviewCounts(value))) {
+        if (serves(e)) throw new ApiError("invalid_response", "invalid_response");
+        return seenBefore(e, value === NOT_PAGES ? "pages" : "overview");
+      }
       e.value = value;
       e.error = null;
+      e.readAt = Date.now();
+      if (!extend) e.fullEpoch = epoch;
+      if (list.startsWith("page:invite-codes?")) e.expires = expiresOf(value as Pages);
+      ok = true;
       e.wait = RETRY_MS;
       e.asked = false;
     } catch (error) {
       if (!current(e)) return;
       const err = error instanceof ApiError ? error : new ApiError("network", String(error));
+      // A read a cloud from before does not serve (its 404 says no code), to its operator: its whole lists instead.
+      const kind: Kind | null = list === "overview" ? "overview" : itemOf(list) !== null ? "items" : null;
+      if (kind !== null && err.status === 404 && err.code === "http_404" && operators.get(e.instance) === "yes") {
+        if (serving.get(e.instance) === false) return seenBefore(e, kind);
+        // (not known to serve them, or known to: whose console it is, and what it serves, asked again; read again then)
+        if (!e.asked) {
+          e.asked = true;
+          void reprobe(sub);
+        }
+      }
+      // One gone (a user, a workspace): said so, what was read of it before no longer shown.
+      if (itemOf(list) !== null && (err.code === "user_not_found" || err.code === "workspace_not_found")) {
+        e.value = undefined;
+        e.error = err;
+        return;
+      }
       e.stale = true;
       // (what was read before stays shown; a failure is said only where nothing is)
       if (e.value === undefined) e.error = err;
@@ -155,9 +309,10 @@ export function read(sub: string, list: string): Promise<void> {
         void reprobe(sub);
       }
       // A whole list that failed for a while is read again while it is shown (sync/admin-relays.ts).
-      if (ADMIN_LISTS.includes(list) && passing(err) && e.shown > 0 && !e.retry) {
-        const wait = e.wait;
-        e.wait = Math.min(e.wait * 2, RETRY_MAX_MS);
+      if (kept(list) && passing(err) && e.shown > 0 && !e.retry) {
+        // (as long as the cloud said, where it said: a 429's Retry-After)
+        const wait = err.retryAfterMs ?? e.wait;
+        if (err.retryAfterMs === undefined) e.wait = Math.min(e.wait * 2, RETRY_MAX_MS);
         e.retry = setTimeout(() => { e.retry = null; if (e.shown > 0 && current(e)) void read(sub, list); }, wait); // timer: a retry after a failure, with a backoff
       }
     }
@@ -165,6 +320,22 @@ export function read(sub: string, list: string): Promise<void> {
     e.reading = null;
     settle(e, epoch);
     changed();
+    if (e.list.startsWith("page:")) {
+      // A list's pages no longer shown are let go of, read no more; shown, read again where told meanwhile, or read on
+      // where fewer are read than are shown now and more there are.
+      if (e.shown === 0 || !current(e)) {
+        e.again = false;
+        if (current(e)) forget(e);
+        else settle(e, 0, true);
+        return;
+      }
+      const pages = (e.value as Pages | undefined)?.pages;
+      const rows = pages ? rowsIn(pageList(list), pages) : 0;
+      if (ok && !e.again && pages && rows > before && rows < e.want && pages.at(-1)?.has_more) {
+        e.extend = true;
+        e.again = true;
+      }
+    }
     if (e.again) {
       e.again = false;
       if (current(e)) void read(sub, list);
@@ -181,10 +352,15 @@ export function read(sub: string, list: string): Promise<void> {
  * Answers once each shown one was read by a read begun after this (one under way when told is not enough).
  */
 export function told(sub: string, list: string): Promise<void> {
+  return toldMany(sub, [list]);
+}
+
+/** `told` of several lists at once: each read again once, however many of them it rests on. */
+export function toldMany(sub: string, lists: string[]): Promise<void> {
   const instance = instanceOf(sub);
   const reads: Promise<void>[] = [];
   for (const e of entries.values()) {
-    if (e.instance !== instance || !(e.list === list || (list.endsWith("/") && e.list.startsWith(list)))) continue;
+    if (e.instance !== instance || !lists.some((list) => e.list === list || (list.endsWith("/") && e.list.startsWith(list)) || restsOn(e.list).includes(list))) continue;
     const epoch = ++e.wanted;
     if (e.shown > 0) {
       reads.push(new Promise<void>((done) => e.waits.push({ epoch, done })));
@@ -200,10 +376,13 @@ export async function afterWrite(sub: string, method: string, at: string): Promi
   const waited: Promise<void>[] = [];
   if (at.startsWith("/v1/admin/relays/")) void told(sub, "relays");
   else if (at.startsWith("/v1/admin/")) {
-    for (const list of adminListsForWrite(at)) waited.push(told(sub, list));
-    if (at.startsWith("/v1/admin/feedback")) void told(sub, "feedback/");
-    if (at.startsWith("/v1/admin/keys")) void told(sub, "keys");
-    if (at.startsWith("/v1/admin/hub") || (at.startsWith("/v1/admin/workspaces/") && at.endsWith("/hub"))) void told(sub, "hub");
+    waited.push(toldMany(sub, adminListsForWrite(at)));
+    const also = [
+      ...(at.startsWith("/v1/admin/feedback") ? ["feedback/"] : []),
+      ...(at.startsWith("/v1/admin/keys") ? ["keys"] : []),
+      ...(at.startsWith("/v1/admin/hub") || (at.startsWith("/v1/admin/workspaces/") && at.endsWith("/hub")) ? ["hub"] : []),
+    ];
+    if (also.length > 0) void toldMany(sub, also);
   }
   if (at.startsWith("/v1/admin/") && at !== "/v1/admin/me" && method !== "GET") void told(sub, "audit");
   await Promise.all(waited);
@@ -216,7 +395,7 @@ export function show(sub: string, list: string): () => void {
   e.shown++;
   // (a read under way begun before it was told it changed: once more after it)
   if (e.reading) { if (e.wanted > e.readingEpoch || e.stale) e.again = true; }
-  else if (e.value === undefined || e.stale || (e.shown === 1 && !ADMIN_LISTS.includes(list))) void read(sub, list);
+  else if (e.value === undefined || e.stale || (e.shown === 1 && (!kept(list) || due(e)))) void read(sub, list);
   return () => {
     e.shown--;
     if (e.shown === 0 && e.retry) {
@@ -225,7 +404,48 @@ export function show(sub: string, list: string): () => void {
       // (its failure not read past: read again as it is next shown)
       e.stale = true;
     }
+    // (a list's pages of a search no longer shown: let go of, as its read ends if one is under way)
+    if (e.shown === 0 && list.startsWith("page:") && !e.reading && current(e)) forget(e);
   };
+}
+
+/** A list read again as it is shown again, or as the minute turns while shown, though nothing was told: the first
+ * page's counts a minute after (what they count of the times goes on), a code's page past a code shown open expiring. */
+const due = (e: Entry) => (e.list === "overview" && Date.now() - e.readAt > 60_000) || (e.expires !== null && Date.now() >= e.expires);
+
+/** When the first code open now is no longer (ms): its list read again then, as the minute turns. As the cloud says
+ * of all of them (`next_expiry`, of its own clock: a page with none shown, or one expiring as it came, too), else of
+ * those read. */
+function expiresOf({ pages, expiresAt }: Pages): number | null {
+  // (the first of each page's own: one expiring after the first page came is not forgotten by a later page saying none)
+  let at: number | null = null;
+  let said = false;
+  for (const when of expiresAt) {
+    if (when === undefined) continue;
+    said = true;
+    if (when !== null && (at === null || when < at)) at = when;
+  }
+  return said ? at : expiresNext(pages);
+}
+
+function expiresNext(pages: Page[]): number | null {
+  let next: number | null = null;
+  const now = Date.now();
+  for (const p of pages) {
+    for (const c of Array.isArray(p.codes) ? (p.codes as Record<string, unknown>[]) : []) {
+      const at = typeof c.expires_at === "number" ? c.expires_at * 1000 : null;
+      if (at === null || at <= now || c.used_at || c.revoked_at || c.used_by) continue;
+      if (next === null || at < next) next = at;
+    }
+  }
+  return next;
+}
+
+/** What is kept of one list let go of (its waits answered). */
+function forget(e: Entry): void {
+  if (e.retry) clearTimeout(e.retry);
+  settle(e, 0, true);
+  entries.delete(keyOf(e.instance, e.list));
 }
 
 /** What a view reads of a list: its answer, its failure, or nothing yet. */
@@ -247,6 +467,8 @@ function drop(instance: string): void {
     entries.delete(key);
   }
   operators.delete(instance);
+  older.delete(instance);
+  serving.delete(instance);
   asking.delete(instance);
   const r = recovering.get(instance);
   if (r?.timer) clearTimeout(r.timer);
@@ -289,6 +511,14 @@ export const operator = (sub: string): Known | undefined => {
   return instance === null ? undefined : operators.get(instance);
 };
 
+/** What `/v1/admin/me` said its cloud serves: pages, its whole lists read no more instead (a cloud updated since). */
+function servesOf(sub: string, me: { pages?: unknown }): void {
+  const instance = instanceOf(sub);
+  if (instance === null) return;
+  serving.set(instance, me.pages === true);
+  if (me.pages === true && older.delete(instance)) changed();
+}
+
 /**
  * `/v1/admin/me` once. Its 404 (or 403) is asked of `/v1/me`, which says `operator` itself (a cloud from before does
  * not: then a token refreshed on the way is asked of /v1/admin/me again, one that was not believed), and fails as
@@ -297,7 +527,7 @@ export const operator = (sub: string): Known | undefined => {
 async function whose(sub: string): Promise<Known> {
   let used = "";
   try {
-    await call(sub, "GET", "/v1/admin/me", undefined, (token) => { used = token; });
+    servesOf(sub, await call<{ pages?: unknown }>(sub, "GET", "/v1/admin/me", undefined, (token) => { used = token; }));
     return "yes";
   } catch (e) {
     const status = (e as ApiError).status;
@@ -308,7 +538,7 @@ async function whose(sub: string): Promise<Known> {
   if (typeof me.operator === "boolean") return me.operator ? "yes" : "no";
   if (after === used) return "no";
   try {
-    await call(sub, "GET", "/v1/admin/me");
+    servesOf(sub, await call<{ pages?: unknown }>(sub, "GET", "/v1/admin/me"));
     return "yes";
   } catch (e) {
     const status = (e as ApiError).status;
@@ -424,18 +654,61 @@ export function knownOperator(sub: string, answer: Known): void {
 
 // ── the views ─────────────────────────────────────────────────────────────
 
-/** A view's lists: the core's views name theirs (views/admin.ts `sources`); a list is its own. */
-function listsOf(topic: Topic): string[] {
-  if (topic.topic === "admin") return [String(topic.list)];
+/** A user's or a workspace's own read (`users/<id>`, `workspaces/<id>`). */
+const itemKey = (list: string, id: unknown) => `${list}/${encodeURIComponent(String(id))}`;
+
+/** A view's lists: read a page at a time where the cloud serves it (pages.ts), else the lists the core's views name
+ * (views/admin.ts `sources`); a list is its own. */
+export function listsOf(topic: Topic): string[] {
+  const list = String(topic.list);
+  if (topic.topic === "admin") return [list];
+  if (topic.topic === "adminOverview" && !fromBefore(topic.account, "overview")) return ["overview"];
+  if (topic.topic === "adminList" && PAGED[list as keyof typeof PAGED] && !fromBefore(topic.account, "pages")) return [pageKey(list, topic)];
+  if (topic.topic === "adminItem" && (list === "users" || list === "workspaces") && !fromBefore(topic.account, "items")) return [itemKey(list, topic.id)];
   return sources(topic as CoreTopic).map((s) => String(s.list));
+}
+
+/** A view made of what is read a page at a time (pages.ts), as the core makes it of the whole lists; null where the
+ * view is not one of these, or its cloud is one from before them. */
+function pagedOf(topic: Topic, nowMs: number, offset: number): Value | undefined | null {
+  const [sub, list] = [topic.account, String(topic.list)];
+  const [key] = listsOf(topic);
+  if (topic.topic === "adminOverview" && key === "overview") {
+    const v = valueOf(sub, key);
+    return v === undefined || "err" in v ? v : { ok: overviewOf(v.ok as never, offset) };
+  }
+  if (topic.topic === "adminList" && key?.startsWith("page:")) {
+    const v = valueOf(sub, key);
+    if (v === undefined || "err" in v) return v;
+    const pages = (v.ok as Pages).pages;
+    const last = pages.at(-1);
+    if (!last) return undefined;
+    const read = (_: string, l: string): Value | undefined => (l === list ? { ok: pagesValue(list as never, pages) } : undefined);
+    const made = adminView({ topic: "adminList", account: sub, list, query: "", sort: last.sort, ...(topic.limit !== undefined ? { limit: topic.limit } : {}) }, read, nowMs, offset);
+    return made === undefined || "err" in made ? made : { ok: pagedView(made.ok as never, last) };
+  }
+  if (topic.topic === "adminItem" && key !== undefined && itemOf(key) !== null) {
+    const v = valueOf(sub, key);
+    if (v === undefined) return undefined;
+    // (one not there: the core says so of lists without it)
+    const gone = "err" in v && (v.err.code === "user_not_found" || v.err.code === "workspace_not_found");
+    if ("err" in v && !gone) return v;
+    const lists: Record<string, unknown> | null = gone
+      ? { users: { users: [], pending: [] }, workspaces: { workspaces: [] }, "invite-codes": { codes: [] } }
+      : list === "users" ? userLists((v as { ok: unknown }).ok) : workspaceLists((v as { ok: unknown }).ok);
+    if (lists === null) return { err: new ApiError("invalid_response", "invalid_response") };
+    return adminView(topic as CoreTopic, (_, l) => (l in lists ? { ok: lists[l] } : undefined), nowMs, offset);
+  }
+  return null;
 }
 
 /** What a view shows now: as the core makes it, its times in words for now. */
 export function viewOf<T>(topic: Topic, nowMs = Date.now()): { value: T | undefined; error: ApiError | null } {
   const offset = -new Date(nowMs).getTimezoneOffset();
+  const paged = topic.topic === "admin" ? null : pagedOf(topic, nowMs, offset);
   const made = topic.topic === "admin"
     ? valueOf(topic.account, String(topic.list))
-    : adminView(topic as CoreTopic, valueOf, nowMs, offset);
+    : paged !== null ? paged : adminView(topic as CoreTopic, valueOf, nowMs, offset);
   if (made === undefined) return { value: undefined, error: null };
   if ("err" in made) {
     const error = made.err as unknown as ApiError;
@@ -450,7 +723,13 @@ export function viewOf<T>(topic: Topic, nowMs = Date.now()): { value: T | undefi
 let ticking: ReturnType<typeof setTimeout> | null = null;
 let showing = 0;
 function tick(): void {
-  ticking = setTimeout(() => { changed(); tick(); }, 60_000 - (Date.now() % 60_000) + 50); // timer: the minute turns (times said in words), this tab's clock alone
+  ticking = setTimeout(() => { minute(); tick(); }, 60_000 - (Date.now() % 60_000) + 50); // timer: the minute turns (times said in words), this tab's clock alone
+}
+
+/** The minute turned: every view made again, and a code's page read again where one it shows open no longer is. */
+export function minute(): void {
+  for (const e of entries.values()) if (e.shown > 0 && !e.reading && e.expires !== null && Date.now() >= e.expires) void read(e.sub, e.list);
+  changed();
 }
 
 /** What is kept, drawn again as it changes (the words loaded too: `refreshViews`). */
@@ -464,9 +743,16 @@ export const refreshViews = (): void => changed();
 /** A view of the console, drawn again as what it is made of changes and as the minute turns. */
 export function useView<T>(topic: Topic): { value: T | undefined; error: ApiError | null } {
   const key = JSON.stringify(Object.entries(topic).sort(([a], [b]) => (a < b ? -1 : 1)));
-  const lists = useMemo(() => listsOf(topic), [key]);
-  // (shown by the lists it rests on: another search, sort, page or range of the same lists asks nothing again)
+  const at = useStoreVersion();
+  // (made again as its cloud is found to be one from before: its whole lists then)
+  const lists = listsOf(topic);
+  // (shown by the lists it rests on: another sort, page or range of the same lists asks nothing again, but where they
+  // are read a page at a time, another search, filter or sort)
   const listsKey = `${topic.account}\u0000${lists.join("\u0001")}`;
+  const rows = topic.topic === "adminList" && typeof topic.limit === "number" ? topic.limit : STEP;
+  useEffect(() => {
+    for (const list of lists) if (list.startsWith("page:")) wantRows(topic.account, list, rows);
+  }, [listsKey, rows]);
   useEffect(() => {
     const stops = lists.map((list) => show(topic.account, list));
     if (showing++ === 0) tick();
@@ -478,7 +764,6 @@ export function useView<T>(topic: Topic): { value: T | undefined; error: ApiErro
       }
     };
   }, [listsKey]);
-  const at = useStoreVersion();
   return useMemo(() => viewOf<T>(topic), [key, at]);
 }
 
@@ -571,7 +856,11 @@ function connect(sub: string): () => void {
       const instance = instanceOf(sub);
       const before = begun;
       for (const e of entries.values()) if (e.instance === instance && e.begun > 0 && e.begun <= before) void told(sub, e.list);
-      if (opened++ > 0) void reprobe(sub, true);
+      if (opened++ > 0) {
+        // (its cloud may serve pages now: asked again as what is shown is read again)
+        if (instance !== null && older.delete(instance)) changed();
+        void reprobe(sub, true);
+      }
     };
     ws.onmessage = (event) => {
       quiet();
@@ -620,9 +909,11 @@ export function heard(sub: string, text: string): void {
   else if (type === "admin") {
     const named: unknown[] | null = Array.isArray(lists) ? lists : null;
     const whole = named !== null ? named.filter((l): l is string => typeof l === "string" && ADMIN_LISTS.includes(l)) : ADMIN_LISTS;
-    if (named === null || named.includes("feedback")) void told(sub, "feedback/");
-    for (const list of ["audit", "keys", "hub", "hub/load", "client-metrics"]) if (named === null || named.includes(list)) void told(sub, list);
-    for (const list of whole) void told(sub, list);
+    void toldMany(sub, [
+      ...(named === null || named.includes("feedback") ? ["feedback/"] : []),
+      ...["audit", "keys", "hub", "hub/load", "client-metrics"].filter((list) => named === null || named.includes(list)),
+      ...whole,
+    ]);
   }
 }
 
@@ -645,6 +936,8 @@ export function resetStoreForTests(): void {
   }
   entries.clear();
   operators.clear();
+  older.clear();
+  serving.clear();
   asking.clear();
   for (const r of recovering.values()) if (r.timer) clearTimeout(r.timer);
   recovering.clear();

@@ -62,7 +62,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // nor own_picture (the picture the account put up for itself: setOwnPicture) before it could; the table in
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER"]) {
+  // (and its email lowered as JavaScript lowers it, which SQLite's lower() does not past ASCII: emailLowers)
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
   // Nor its referral code (made as it is first asked for), when it first enrolled a whole station, whether the admin
@@ -174,6 +175,34 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "quarantined_at")) db.run("ALTER TABLE relays ADD COLUMN quarantined_at INTEGER");
   if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "move_to")) db.run("ALTER TABLE relays ADD COLUMN move_to TEXT");
   db.ctx.storage.sql.exec(MESH_RELAY_TABLES);
+  // The console's lists in their order, and a user's code by who redeemed it (directory/admin-pages.ts).
+  db.ctx.storage.sql.exec(`
+    CREATE INDEX IF NOT EXISTS users_by_created ON users (created_at DESC, sub);
+    CREATE INDEX IF NOT EXISTS users_by_seen ON users (last_seen DESC, created_at DESC, sub);
+    CREATE INDEX IF NOT EXISTS users_unseen_by_created ON users (created_at DESC, sub) WHERE last_seen IS NULL OR last_seen <= 0;
+    CREATE INDEX IF NOT EXISTS workspaces_by_created ON workspaces (created_at DESC, id);
+    CREATE INDEX IF NOT EXISTS pending_by_added ON pending (added_at DESC);
+    CREATE INDEX IF NOT EXISTS invite_codes_by_created ON invite_codes (created_at DESC, code);
+    CREATE INDEX IF NOT EXISTS invite_codes_by_user ON invite_codes (used_by) WHERE used_by IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS users_by_email_lower ON users (email_lower);
+    CREATE INDEX IF NOT EXISTS users_email_lower_null ON users (sub) WHERE email_lower IS NULL;
+    -- (an email changed without its lowered one, by code from before it, run again: it is lowered again as next read)
+    CREATE TRIGGER IF NOT EXISTS users_email_lower_stale AFTER UPDATE OF email ON users
+      WHEN NEW.email IS NOT OLD.email AND OLD.email_lower IS NOT NULL AND NEW.email_lower IS OLD.email_lower
+      BEGIN UPDATE users SET email_lower = NULL WHERE sub = NEW.sub; END;
+  `);
+  emailLowers(db);
+}
+
+/**
+ * Each account's email lowered as JavaScript lowers it (admin.ts `isAdmin`), where it is not yet: accounts from before
+ * the column, or put in another way (a move's import, a test's rows). Read of those alone (their own index), as cheap
+ * as nothing once done: run as the Directory starts, and before the console finds ADMIN_EMAIL's accounts by it.
+ */
+export function emailLowers(db: DirectoryDb): void {
+  for (const r of db.rows("SELECT sub, email FROM users INDEXED BY users_email_lower_null WHERE email_lower IS NULL")) {
+    db.run("UPDATE users SET email_lower = ? WHERE sub = ?", String(r.email).toLowerCase(), r.sub);
+  }
 }
 
 /**

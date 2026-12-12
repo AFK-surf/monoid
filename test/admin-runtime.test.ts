@@ -444,8 +444,9 @@ test("/v1/admin/me is asked once for every caller; a 404 is asked of /v1/me befo
   // A refusal of a list is not said as a failure while whose console it is is not known.
   store.resetStoreForTests();
   answer = () => json({ error: "not_found" }, 404);
-  const stop = store.show("op", "users");
-  await store.read("op", "users");
+  const [users] = store.listsOf({ topic: "adminList", account: "op", list: "users" });
+  const stop = store.show("op", users!);
+  await store.read("op", users!);
   assert.deepEqual(store.viewOf({ topic: "adminList", account: "op", list: "users" }), { value: undefined, error: null });
   store.knownOperator("op", "yes");
   assert.equal(store.viewOf({ topic: "adminList", account: "op", list: "users" }).error?.status, 404);
@@ -479,9 +480,16 @@ test("every console view is the core's, with its times in words as the core puts
     "hub/load": {},
     "client-metrics": {},
     hub: { url: "https://hub.example.test", mode: "allowlist", updated_at: S - 60, enabled_workspaces: 1 },
+    // (whose console: a cloud from before says nothing of pages)
+    me: { email: "op@example.test" },
   };
-  answer = (c) => json(lists[decodeURIComponent(new URL(c.url).pathname.slice("/v1/admin/".length))] ?? {}, 200);
+  // (a cloud from before the console's pages: it answers none of them, a page asked of a list with the whole list)
+  answer = (c) => {
+    const list = decodeURIComponent(new URL(c.url).pathname.slice("/v1/admin/".length));
+    return list in lists ? json(lists[list], 200) : new Response("Not found", { status: 404 });
+  };
   store.knownOperator("op", "yes");
+  await store.reprobe("op", true);
   const views = [
     { topic: "adminOverview", account: "op" },
     { topic: "adminList", account: "op", list: "users", query: "" },
@@ -500,6 +508,9 @@ test("every console view is the core's, with its times in words as the core puts
   for (const view of views) {
     const { sources } = await core("client/core-ts/src/views/admin.ts");
     const names = view.topic === "admin" ? [String(view.list)] : sources(view).map((s: { list: unknown }) => String(s.list));
+    // (what it reads of a cloud that serves pages, found not to: what the core's views read then)
+    for (const list of store.listsOf(view)) await store.read("op", list);
+    assert.deepEqual(store.listsOf(view), names, `${view.topic} ${String(view.list ?? "")} reads the whole lists`);
     for (const list of names) await store.read("op", list);
     const now = Date.now();
     const offset = -new Date(now).getTimezoneOffset();
@@ -513,6 +524,576 @@ test("every console view is the core's, with its times in words as the core puts
   // A list's times in words are there to draw.
   const codes = store.viewOf<{ rows: { time: Record<string, { ago: string; full: string }> }[] }>({ topic: "adminList", account: "op", list: "invite-codes", query: "" }).value!;
   assert.ok(codes.rows[0]!.time.created_at!.ago);
+});
+
+test("a cloud that serves the console a page at a time: the first page's counts, a list's pages read on as more is shown, an item read alone, each read again as told, a search's answer never another's", async () => {
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  const { admin } = await core("client/core-ts/src/views/admin.ts");
+  const { times } = await core("client/core-ts/src/present.ts");
+  const pages = await import("../web/src/admin/pages.ts");
+  store.knownOperator("op", "yes");
+  const S = NOW_S();
+  const DAY = 86_400;
+  const users = Array.from({ length: 120 }, (_, i) => ({ sub: `u${i}`, email: `u${i}@x.io`, name: `U${i}`, picture: "", created_at: S - i * 3600, last_seen: S - i * 60, admission: "code", workspaces: [], beta: false, may_create: false }));
+  const counts = { now: S, users: { total: 120, active7d: 100, new7d: 120, stuck: 3 }, workspaces: { total: 4, active7d: 1, bare: 2 }, stations: { total: 5, active24h: 2, stale7d: 1, outdated: 1, newest_version: "0.1.9911" }, invite_codes: { expiring3d: 1 }, feedback: { fresh: 2, replied: 0 }, weeks: Array.from({ length: 12 }, (_, i) => ({ start: S - (12 - i) * 7 * DAY, end: S - (11 - i) * 7 * DAY, count: i })) };
+  const item = { user: users[3], workspaces: [], codes: [] };
+  let served = users;
+  // (pages by where the last ended, `cursor` its index: what the cloud's cursor says is its own, admin-scale.test.ts)
+  const page = (c: Call) => {
+    const p = new URL(c.url).searchParams;
+    const from = Number(p.get("cursor") ?? 0);
+    const rows = served.filter((u) => !p.get("q") || u.email.includes(p.get("q")!)).slice(from, from + Number(p.get("limit")));
+    const end = from + rows.length;
+    const total = served.filter((u) => !p.get("q") || u.email.includes(p.get("q")!)).length;
+    return { users: rows, pending: [], now: S, all: served.length, total, counts: { all: total, active: 7 }, filter: "all", sort: "seen", next_cursor: end < total ? String(end) : null, has_more: end < total };
+  };
+  const held = holding();
+  let hold = false;
+  answer = (c) => {
+    const path = new URL(c.url).pathname;
+    if (path === "/v1/admin/overview") return json(counts);
+    if (path === "/v1/admin/users/u3") return json(item);
+    if (path === "/v1/admin/users/gone") return json({ error: "user_not_found" }, 404);
+    if (path === "/v1/admin/users") return hold && new URL(c.url).searchParams.get("q") === "u1" ? held.answer(c) : json(page(c));
+    return json({}, 404);
+  };
+  const now = Date.now();
+  const offset = -new Date(now).getTimezoneOffset();
+
+  // The first page: one read, its counts in the core's words.
+  const overview = { topic: "adminOverview", account: "op" };
+  assert.deepEqual(store.listsOf(overview), ["overview"]);
+  const stopOverview = store.show("op", "overview");
+  await store.settledForTests();
+  assert.deepEqual(store.viewOf(overview, now).value, times(pages.overviewOf(counts, offset), { now, offsetMin: offset }));
+  assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ["/v1/admin/overview"]);
+
+  // A list's first page (50), more read on from where it ended as more is shown, every row the core's.
+  const topic = { topic: "adminList", account: "op", list: "users", query: "" };
+  const [key] = store.listsOf(topic);
+  assert.equal(key, "page:users?");
+  calls = [];
+  const stopList = store.show("op", key!);
+  await store.settledForTests();
+  const view = (limit: number) => store.viewOf<{ rows: { id: string }[]; more: boolean; total: number; found: number; filters: { id: string; count: number }[] }>({ ...topic, limit }, now).value!;
+  assert.deepEqual(view(50).rows.map((r) => r.id), users.slice(0, 50).map((u) => u.sub));
+  assert.equal(view(50).more, true);
+  assert.equal(view(50).filters.find((f) => f.id === "active")!.count, 7);
+  store.wantRows("op", key!, 100);
+  await store.settledForTests();
+  assert.deepEqual(calls.map((c) => new URL(c.url).search), ["?limit=50", "?limit=50&cursor=50"]);
+  const made = admin({ ...topic, limit: 100 }, () => ({ ok: { users: users.slice(0, 100), pending: [] } }), now, offset).ok;
+  assert.deepEqual(view(100), times({ ...made, total: 120, found: 120, filters: made.filters.map((f: { id: string }) => ({ ...f, count: f.id === "all" ? 120 : f.id === "active" ? 7 : 0 })), more: true }, { now, offsetMin: offset }));
+  // Told the users changed: what is shown read again from the first, the rows shown in one read.
+  calls = [];
+  served = [users[119]!, ...users.slice(0, 119)];
+  store.heard("op", JSON.stringify({ type: "admin", lists: ["users"] }));
+  await store.settledForTests();
+  assert.deepEqual(calls.map((c) => `${new URL(c.url).pathname}${new URL(c.url).search}`).sort(), ["/v1/admin/overview", "/v1/admin/users?limit=100"]);
+  assert.ok(view(100).rows.some((r) => r.id === "u119") && !view(100).rows.some((r) => r.id === "u99"));
+
+  // A search's answer that comes after the next search's is that search's alone; a search no longer shown is let go of.
+  hold = true;
+  const [slow] = store.listsOf({ ...topic, query: "u1" });
+  const [fast] = store.listsOf({ ...topic, query: "u2" });
+  const stopSlow = store.show("op", slow!);
+  stopSlow();
+  const stopFast = store.show("op", fast!);
+  const late = await held.take((c) => new URL(c.url).searchParams.get("q") === "u1");
+  late(json(page({ url: "https://admin.example.test/v1/admin/users?limit=50&q=u1", method: "GET", headers: {}, body: null })));
+  await store.settledForTests();
+  assert.ok(store.viewOf<{ rows: { id: string }[] }>({ ...topic, query: "u2" }, now).value!.rows.every((r) => r.id.startsWith("u2")));
+  assert.equal(store.viewOf({ ...topic, query: "u1" }, now).value, undefined);
+  stopFast();
+
+  // An item read alone, as the core makes it of the lists it is in; one not there said as the core says it.
+  const one = { topic: "adminItem", account: "op", list: "users", id: "u3" };
+  assert.deepEqual(store.listsOf(one), ["users/u3"]);
+  const stopOne = store.show("op", "users/u3");
+  const stopGone = store.show("op", "users/gone");
+  await store.settledForTests();
+  const lists = pages.userLists(item)!;
+  assert.deepEqual(store.viewOf(one, now).value, times(admin(one, (_: string, l: string) => ({ ok: lists[l as keyof typeof lists] }), now, offset).ok, { now, offsetMin: offset }));
+  const gone = store.viewOf({ ...one, id: "gone" }, now);
+  assert.equal(gone.value, undefined);
+  assert.equal((gone.error as { status?: number } | null)?.status, 404);
+  for (const stop of [stopOverview, stopList, stopOne, stopGone]) stop();
+});
+
+test("the pages' reads as their lists change: told while reading on, a change is read from the first; an item gone is said gone; one change one read; a cloud that serves pages never taken for one from before; what the clock turns read again", async () => {
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  store.knownOperator("op", "yes");
+  const S = NOW_S();
+  const users = Array.from({ length: 120 }, (_, i) => ({ sub: `u${i}`, email: `u${i}@x.io`, name: `U${i}`, picture: "", created_at: S - i * 3600, last_seen: S - i * 60, admission: "code", workspaces: [], beta: false, may_create: false }));
+  const page = (c: Call) => {
+    const p = new URL(c.url).searchParams;
+    const from = Number(p.get("cursor") ?? 0);
+    const rows = users.slice(from, from + Number(p.get("limit")));
+    const end = from + rows.length;
+    return { users: rows, pending: [], now: S, all: 120, total: 120, counts: { all: 120 }, filter: "all", sort: "seen", next_cursor: end < 120 ? String(end) : null, has_more: end < 120 };
+  };
+  const held = holding();
+  let hold = false;
+  let item: Response | null = null;
+  const counts = { now: S, users: { total: 1, active7d: 1, new7d: 1, stuck: 0 }, workspaces: { total: 0, active7d: 0, bare: 0 }, stations: { total: 0, active24h: 0, stale7d: 0, outdated: 0, newest_version: null }, invite_codes: { expiring3d: 0 }, feedback: { fresh: 0, replied: 0 }, weeks: [] };
+  let overview: () => Response = () => json(counts);
+  let codes = [{ code: "C1", note: "", created_at: S - 60, expires_at: S + 120, used_at: null, revoked_at: null, used_by: null, workspace: null }];
+  answer = (c) => {
+    const path = new URL(c.url).pathname;
+    if (path === "/v1/admin/users") return hold ? held.answer(c) : json(page(c));
+    if (path === "/v1/admin/users/u3") return item ?? json({ user: users[3], workspaces: [], codes: [] });
+    if (path === "/v1/admin/overview") return overview();
+    if (path === "/v1/admin/me") return json({ email: "op@example.test", pages: true });
+    if (path === "/v1/admin/invite-codes") return json({ codes, now: S, all: 1, total: 1, counts: { all: 1, open: 1 }, filter: "all", sort: "created", next_cursor: null, has_more: false });
+    return new Response("Not found", { status: 404 });
+  };
+  const topic = { topic: "adminList", account: "op", list: "users", query: "" };
+  const [key] = store.listsOf(topic);
+  const stop = store.show("op", key!);
+  await store.settledForTests();
+
+  // Reading on (more shown) with a change told meanwhile: the change waits for a read from the first, as far as shown.
+  hold = true;
+  calls = [];
+  store.wantRows("op", key!, 100);
+  const more = await held.take(() => true);
+  let answered = false;
+  const told = store.told("op", "users").then(() => { answered = true; });
+  more(json(page({ url: "https://admin.example.test/v1/admin/users?limit=50&cursor=50", method: "GET", headers: {}, body: null })));
+  const again = await held.take(() => true);
+  const againCall = calls.at(-1)!;
+  assert.equal(answered, false, "a page read on does not answer a change");
+  assert.equal(new URL(againCall.url).searchParams.get("cursor"), null);
+  assert.equal(new URL(againCall.url).searchParams.get("limit"), "100");
+  again(json(page(againCall)));
+  await told;
+  // More asked while a change is read from the first: that read goes on as far as is shown now, from where it ended.
+  const first = store.told("op", "users");
+  const full = await held.take(() => true);
+  store.wantRows("op", key!, 150);
+  full(json(page(calls.at(-1)!)));
+  const on = await held.take(() => true);
+  const onCall = calls.at(-1)!;
+  assert.equal(new URL(onCall.url).searchParams.get("cursor"), "100");
+  assert.equal(new URL(onCall.url).searchParams.get("limit"), "50");
+  on(json(page(onCall)));
+  await first;
+  hold = false;
+  await store.settledForTests();
+  stop();
+
+  // An item and a list it rests on both told at once: read once. Gone, said gone, its page no longer shown.
+  const one = { topic: "adminItem", account: "op", list: "users", id: "u3" };
+  const stopOne = store.show("op", "users/u3");
+  await store.settledForTests();
+  calls = [];
+  store.heard("op", JSON.stringify({ type: "admin", lists: ["users", "workspaces", "invite-codes"] }));
+  await store.settledForTests();
+  assert.equal(calls.filter(to("/v1/admin/users/u3")).length, 1);
+  assert.ok(store.viewOf(one).value);
+  item = json({ error: "user_not_found" }, 404);
+  await store.told("op", "users");
+  assert.equal(store.viewOf(one).value, undefined);
+  assert.equal((store.viewOf(one).error as { status?: number } | null)?.status, 404);
+  stopOne();
+
+  // A cloud that says it serves pages: a 404 of one is a failure said, never its whole lists read instead.
+  await store.reprobe("op", true);
+  overview = () => new Response("Not found", { status: 404 });
+  const stopOverview = store.show("op", "overview");
+  await store.settledForTests();
+  assert.deepEqual(store.listsOf({ topic: "adminOverview", account: "op" }), ["overview"]);
+  overview = () => json(counts);
+  stopOverview();
+
+  // What the clock turns: the first page's counts shown again past a minute, a code's page past one expiring.
+  const now = Date.now;
+  try {
+    const shown = store.show("op", "overview");
+    await store.settledForTests();
+    shown();
+    calls = [];
+    store.show("op", "overview")();
+    assert.equal(calls.length, 0);
+    Date.now = () => now() + 61_000;
+    store.show("op", "overview")();
+    await store.settledForTests();
+    assert.equal(calls.filter(to("/v1/admin/overview")).length, 1);
+    const [codesKey] = store.listsOf({ topic: "adminList", account: "op", list: "invite-codes", query: "" });
+    const stopCodes = store.show("op", codesKey!);
+    await store.settledForTests();
+    calls = [];
+    Date.now = () => now() + 200_000;
+    codes = [{ ...codes[0]!, expires_at: S - 1 }];
+    store.minute();
+    await store.settledForTests();
+    assert.equal(calls.filter(to("/v1/admin/invite-codes")).length, 1, "read again as the minute turns past a code expiring");
+    calls = [];
+    store.minute();
+    await store.settledForTests();
+    assert.equal(calls.length, 0, "none open: nothing more");
+    stopCodes();
+    store.show("op", codesKey!)();
+  } finally {
+    Date.now = now;
+  }
+});
+
+test("a search is asked once typed, and at once where it is emptied or the list changes; a list asked anew is shown from its first rows in the same draw", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dom = await drawing();
+  const { useSettled, useRows } = await import("../web/src/admin/settled.ts");
+  const seen: string[] = [];
+  try {
+    function Search({ q, list }: { q: string; list: string }) {
+      const v = useSettled(q, list);
+      seen.push(`${list}:${v}`);
+      return dom.h("p", null, v);
+    }
+    dom.draw(dom.h(Search, { q: "", list: "users" }));
+    dom.flush();
+    dom.draw(dom.h(Search, { q: "alice", list: "users" }));
+    dom.flush();
+    t.mock.timers.tick(199);
+    dom.flush();
+    assert.equal(dom.text(), "", "not yet at 199 ms");
+    t.mock.timers.tick(1);
+    dom.flush();
+    assert.equal(dom.text(), "alice", "at 200 ms");
+    seen.length = 0;
+    // Another list (its own search empty): at once, never the last list's words.
+    dom.draw(dom.h(Search, { q: "", list: "workspaces" }));
+    dom.flush();
+    assert.ok(!seen.some((x) => x === "workspaces:alice"), seen.join(", "));
+    assert.equal(dom.text(), "");
+    // The same words on another list: at once too.
+    dom.draw(dom.h(Search, { q: "bob", list: "workspaces" }));
+    dom.flush();
+    t.mock.timers.tick(200);
+    dom.flush();
+    seen.length = 0;
+    dom.draw(dom.h(Search, { q: "bob", list: "invite-codes" }));
+    dom.flush();
+    assert.ok(seen.every((x) => x === "invite-codes:bob"), seen.join(", "));
+    // Typed, then gone before it settled: nothing more drawn.
+    dom.draw(dom.h(Search, { q: "carol", list: "invite-codes" }));
+    dom.flush();
+    dom.draw(null);
+    dom.flush();
+    seen.length = 0;
+    t.mock.timers.tick(500);
+    dom.flush();
+    assert.deepEqual(seen, []);
+
+    // Rows shown: more at each ask, and a list asked anew from its first in the very draw that asks it.
+    const drawn: number[] = [];
+    let ask: () => void = () => undefined;
+    function Rows({ of }: { of: string }) {
+      const [n, more] = useRows(of, 50);
+      ask = more;
+      drawn.push(n);
+      return dom.h("p", null, String(n));
+    }
+    dom.draw(dom.h(Rows, { of: "users" }));
+    dom.flush();
+    for (let i = 0; i < 19; i++) {
+      ask();
+      dom.flush();
+    }
+    assert.equal(dom.text(), "1000");
+    drawn.length = 0;
+    dom.draw(dom.h(Rows, { of: "users q=example" }));
+    dom.flush();
+    assert.deepEqual(drawn.slice(0, 1), [50]);
+    assert.ok(drawn.every((n) => n === 50), drawn.join(", "));
+    // Back to the list shown deep: from its first rows too.
+    drawn.length = 0;
+    dom.draw(dom.h(Rows, { of: "users" }));
+    dom.flush();
+    assert.ok(drawn.length > 0 && drawn.every((n) => n === 50), drawn.join(", "));
+    dom.draw(null);
+    dom.flush();
+  } finally {
+    dom.done();
+  }
+});
+
+test("pages read on to the end yet fewer than counted are read again from the first, once; a list asked anew asks one page; a code expiring off the page shown is read again; a 404 of a cloud not known to serve pages asks before it reads the whole lists", async () => {
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  store.knownOperator("op", "yes");
+  const S = NOW_S();
+  const row = (id: string, i: number) => ({ sub: id, email: `${id}@x.io`, name: id, picture: "", created_at: S - i * 3600, last_seen: S - i * 60, admission: "code", workspaces: [], beta: false, may_create: false });
+  const [a, b, c, d] = [row("a", 1), row("b", 2), row("c", 3), row("d", 4)];
+  const pageOf = (rows: unknown[], more: boolean, cursor: string | null, total = 4) => json({ users: rows, pending: [], now: S, all: 4, total, counts: { all: total }, filter: "all", sort: "seen", next_cursor: cursor, has_more: more });
+  // A B first; C moves before the cursor (seen just now); reading on gives D alone, of 4.
+  answer = (call) => {
+    const p = new URL(call.url).searchParams;
+    if (new URL(call.url).pathname !== "/v1/admin/users") return new Response("Not found", { status: 404 });
+    if (p.get("cursor") === "2") return pageOf([d], false, null);
+    return calls.filter(to("/v1/admin/users")).length === 1 ? pageOf([a, b], true, "2") : pageOf([c, a, b, d], false, null);
+  };
+  // (read on at once, a page short of what is shown: the same as reading on as more is shown)
+  const topic = { topic: "adminList", account: "op", list: "users", query: "" };
+  const [key] = store.listsOf(topic);
+  calls = [];
+  const stop = store.show("op", key!);
+  await store.settledForTests();
+  assert.deepEqual(calls.map((x) => new URL(x.url).search), ["?limit=50", "?limit=48&cursor=2", "?limit=50"]);
+  assert.deepEqual(store.viewOf<{ rows: { id: string }[] }>(topic).value!.rows.map((r) => r.id).sort(), ["a", "b", "c", "d"]);
+  stop();
+
+  // Shown deep (1000 rows), then another search: its first page alone.
+  answer = (call) => {
+    const p = new URL(call.url).searchParams;
+    const from = Number(p.get("cursor") ?? 0);
+    const n = Number(p.get("limit"));
+    const rows = Array.from({ length: Math.min(n, 5000 - from) }, (_, i) => row(`u${from + i}`, from + i));
+    return pageOf(rows, from + rows.length < 5000, String(from + rows.length), 5000);
+  };
+  const deep = store.listsOf(topic)[0]!;
+  const stopDeep = store.show("op", deep);
+  store.wantRows("op", deep, 1000);
+  await store.settledForTests();
+  calls = [];
+  const [other] = store.listsOf({ ...topic, query: "example" });
+  stopDeep();
+  const stopOther = store.show("op", other!);
+  store.wantRows("op", other!, 50);
+  await store.settledForTests();
+  assert.deepEqual(calls.map((x) => new URL(x.url).search), ["?q=example&limit=50"]);
+  stopOther();
+
+  // A code expiring that no page shown holds (the expired filter's page empty): read again as the minute turns past it.
+  answer = () => json({ codes: [], now: S, all: 1, total: 0, counts: { all: 1, expired: 0, open: 1 }, filter: "expired", sort: "created", next_cursor: null, has_more: false, next_expiry: S + 90 });
+  const [expired] = store.listsOf({ topic: "adminList", account: "op", list: "invite-codes", query: "", filter: "expired" });
+  const stopExpired = store.show("op", expired!);
+  await store.settledForTests();
+  const now = Date.now;
+  try {
+    calls = [];
+    store.minute();
+    await store.settledForTests();
+    assert.equal(calls.length, 0);
+    Date.now = () => now() + 91_000;
+    store.minute();
+    await store.settledForTests();
+    assert.equal(calls.length, 1);
+  } finally {
+    Date.now = now;
+  }
+  stopExpired();
+
+  // Whose console, asked of /v1/me (its /v1/admin/me refused once): what it serves not known. Its first page's 404 asks
+  // again, and told it serves pages, the first page is read again, never the whole lists.
+  const { store: s2 } = await signedIn(idb, [account()]);
+  const counts = { now: S, users: { total: 1, active7d: 1, new7d: 1, stuck: 0 }, workspaces: { total: 0, active7d: 0, bare: 0 }, stations: { total: 0, active24h: 0, stale7d: 0, outdated: 0, newest_version: null }, invite_codes: { expiring3d: 0 }, feedback: { fresh: 0, replied: 0 }, weeks: [] };
+  let me = 0;
+  let firstPage = 0;
+  answer = (call) => {
+    const path = new URL(call.url).pathname;
+    if (path === "/v1/admin/me") return me++ === 0 ? json({ error: "not_found" }, 404) : json({ email: "op@example.test", pages: true });
+    if (path === "/v1/me") return json({ operator: true });
+    if (path === "/v1/admin/overview") return firstPage++ === 0 ? new Response("Not found", { status: 404 }) : json(counts);
+    return json({ users: [], pending: [] });
+  };
+  assert.equal(await s2.probe("op"), "yes");
+  const stopFirst = s2.show("op", "overview");
+  await s2.settledForTests();
+  assert.deepEqual(s2.listsOf({ topic: "adminOverview", account: "op" }), ["overview"]);
+  assert.ok(s2.viewOf({ topic: "adminOverview", account: "op" }).value, "the first page, of its counts");
+  assert.equal(calls.filter(to("/v1/admin/users")).length, 0);
+  stopFirst();
+});
+
+test("more asked while pages are read is read by that read, none after a list is let go of, and as many as are shown exactly; codes expiring as their pages come are read again; a cloud that comes to serve pages is read so", async () => {
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  store.knownOperator("op", "yes");
+  const S = NOW_S();
+  const row = (i: number) => ({ sub: `u${i}`, email: `u${i}@x.io`, name: `U${i}`, picture: "", created_at: S - i * 3600, last_seen: S - i * 60, admission: "code", workspaces: [], beta: false, may_create: false });
+  const page = (c: Call) => {
+    const p = new URL(c.url).searchParams;
+    const from = Number(p.get("cursor") ?? 0);
+    const rows = Array.from({ length: Math.max(0, Math.min(Number(p.get("limit")), 1000 - from)) }, (_, i) => row(from + i));
+    const end = from + rows.length;
+    return json({ users: rows, pending: [], now: S, all: 1000, total: 1000, counts: { all: 1000 }, filter: "all", sort: "seen", next_cursor: end < 1000 ? String(end) : null, has_more: end < 1000 });
+  };
+  const held = holding();
+  let hold = false;
+  answer = (c) => (hold ? held.answer(c) : page(c));
+  const topic = { topic: "adminList", account: "op", list: "users", query: "" };
+
+  // Held reading on (50 → 100), more asked (150), then let go of: nothing more asked.
+  const [key] = store.listsOf(topic);
+  let stop = store.show("op", key!);
+  await store.settledForTests();
+  hold = true;
+  calls = [];
+  store.wantRows("op", key!, 100);
+  const on = await held.take(() => true);
+  store.wantRows("op", key!, 150);
+  stop();
+  on(page(calls.at(-1)!));
+  await store.settledForTests();
+  assert.equal(calls.length, 1, calls.map((x) => new URL(x.url).search).join(" "));
+
+  // Shown 150 exactly: read to 150, no page of one more.
+  hold = false;
+  calls = [];
+  stop = store.show("op", key!);
+  store.wantRows("op", key!, 150);
+  await store.settledForTests();
+  assert.ok(!calls.some((x) => new URL(x.url).searchParams.get("limit") === "1"), calls.map((x) => new URL(x.url).search).join(" "));
+  assert.equal(store.viewOf<{ rows: unknown[] }>({ ...topic, limit: 150 }).value!.rows.length, 150);
+  stop();
+
+  // Codes: the first page says one expires in a second; the next (as it came) says none. Read again past that second.
+  const code = (i: number) => ({ code: `C${i}`, note: "", created_at: S - i, expires_at: S + 3600, used_at: null, revoked_at: null, used_by: null, workspace: null });
+  answer = (c) => {
+    const cursor = new URL(c.url).searchParams.get("cursor");
+    return cursor === null
+      ? json({ codes: Array.from({ length: 50 }, (_, i) => code(i)), now: S, all: 51, total: 51, counts: { all: 51, open: 51 }, filter: "all", sort: "created", next_cursor: "c50", has_more: true, next_expiry: S + 1 })
+      : json({ codes: [code(50)], now: S + 2, all: 51, total: 51, counts: { all: 51, open: 50 }, filter: "all", sort: "created", next_cursor: null, has_more: false, next_expiry: null });
+  };
+  const [codes] = store.listsOf({ topic: "adminList", account: "op", list: "invite-codes", query: "" });
+  const stopCodes = store.show("op", codes!);
+  store.wantRows("op", codes!, 100);
+  await store.settledForTests();
+  const now = Date.now;
+  try {
+    calls = [];
+    Date.now = () => now() + 2_000;
+    store.minute();
+    await store.settledForTests();
+    assert.ok(calls.length >= 1, "read again past the first page's code expiring");
+  } finally {
+    Date.now = now;
+  }
+  stopCodes();
+
+  // A cloud from before (its /v1/admin/me says nothing of pages, its first page 404): its whole lists; updated (pages),
+  // as its socket opens again and whose console it is is asked, its first page again.
+  const { store: s2 } = await signedIn(idb, [account()]);
+  let pages = false;
+  answer = (c) => {
+    const path = new URL(c.url).pathname;
+    if (path === "/v1/admin/me") return json({ email: "op@example.test", ...(pages ? { pages: true } : {}) });
+    if (path === "/v1/admin/overview" && pages) return json({ now: S, users: { total: 0, active7d: 0, new7d: 0, stuck: 0 }, workspaces: { total: 0, active7d: 0, bare: 0 }, stations: { total: 0, active24h: 0, stale7d: 0, outdated: 0, newest_version: null }, invite_codes: { expiring3d: 0 }, feedback: { fresh: 0, replied: 0 }, weeks: [] });
+    if (path === "/v1/admin/overview") return new Response("Not found", { status: 404 });
+    return json({ users: [], pending: [], workspaces: [], codes: [], feedback: [] });
+  };
+  assert.equal(await s2.probe("op"), "yes");
+  const overview = { topic: "adminOverview", account: "op" };
+  const first = s2.show("op", "overview");
+  await s2.settledForTests();
+  first();
+  assert.notDeepEqual(s2.listsOf(overview), ["overview"]);
+  pages = true;
+  await s2.reprobe("op", true);
+  assert.deepEqual(s2.listsOf(overview), ["overview"]);
+});
+
+test("reading on that fails waits as a failure does (a 503 its backoff, a 429 its Retry-After, a 400 not again), never read again at once; a code's page keeps when its first page's code expires as more are read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  store.knownOperator("op", "yes");
+  const S = NOW_S();
+  const row = (i: number) => ({ sub: `u${i}`, email: `u${i}@x.io`, name: `U${i}`, picture: "", created_at: S - i * 3600, last_seen: S - i * 60, admission: "code", workspaces: [], beta: false, may_create: false });
+  let failing: Response | (() => Response) | null = null;
+  answer = (c) => {
+    if (failing) return typeof failing === "function" ? failing() : failing.clone();
+    const p = new URL(c.url).searchParams;
+    const from = Number(p.get("cursor") ?? 0);
+    const rows = Array.from({ length: Math.min(Number(p.get("limit")), 1000 - from) }, (_, i) => row(from + i));
+    const end = from + rows.length;
+    return json({ users: rows, pending: [], now: S, all: 1000, total: 1000, counts: { all: 1000 }, filter: "all", sort: "seen", next_cursor: end < 1000 ? String(end) : null, has_more: end < 1000 });
+  };
+  const topic = { topic: "adminList", account: "op", list: "users", query: "" };
+  const [key] = store.listsOf(topic);
+  const stop = store.show("op", key!);
+  await store.settledForTests();
+  const asked = async (ms: number) => {
+    calls = [];
+    t.mock.timers.tick(ms);
+    await store.settledForTests();
+    return calls.length;
+  };
+  // 503: once, then its backoff (a second, then two).
+  failing = () => json({ error: "unavailable" }, 503);
+  calls = [];
+  store.wantRows("op", key!, 100);
+  await store.settledForTests();
+  assert.equal(calls.length, 1);
+  assert.equal(await asked(999), 0);
+  assert.equal(await asked(1), 1);
+  assert.equal(await asked(1999), 0);
+  assert.equal(await asked(1), 1);
+  // 429: as long as it says.
+  failing = () => new Response(JSON.stringify({ error: "rate_limited" }), { status: 429, headers: { "content-type": "application/json", "retry-after": "5" } });
+  assert.equal(await asked(4000), 1);
+  assert.equal(await asked(4999), 0);
+  assert.equal(await asked(1), 1);
+  // 400: not again.
+  failing = () => json({ error: "invalid_cursor" }, 400);
+  assert.equal(await asked(5000), 1);
+  assert.equal(await asked(120_000), 0);
+  // A retry waiting when a change is told: the read told answers it, its own wait the next (429), none (400, 200).
+  for (const [said, next] of [[() => new Response(JSON.stringify({ error: "rate_limited" }), { status: 429, headers: { "content-type": "application/json", "retry-after": "5" } }), 5000], [() => json({ error: "invalid_cursor" }, 400), null], [null, null]] as const) {
+    failing = null;
+    await store.told("op", "users");
+    failing = () => json({ error: "unavailable" }, 503);
+    await store.told("op", "users").catch(() => undefined);
+    await store.settledForTests();
+    failing = said;
+    assert.equal(await asked(100), 0, "its retry waits a second");
+    calls = [];
+    void store.told("op", "users");
+    await store.settledForTests();
+    assert.equal(calls.length, 1);
+    assert.equal(await asked(900), 0, `${said === null ? 200 : "refused"}: the 503's retry no longer`);
+    if (next !== null) {
+      assert.equal(await asked(next - 901), 0);
+      assert.equal(await asked(1), 1, "the 429's own wait");
+    } else assert.equal(await asked(120_000), 0);
+  }
+  // Answered again (more asked): read on to what is shown.
+  failing = null;
+  calls = [];
+  store.wantRows("op", key!, 100);
+  await store.settledForTests();
+  assert.equal(store.viewOf<{ rows: unknown[] }>({ ...topic, limit: 100 }).value!.rows.length, 100);
+  stop();
+
+  // Codes: the first page says one expires in 100 s; read on at 99 s, the next (at 101 s) says none: read again at 120 s.
+  t.mock.timers.reset();
+  const now = Date.now;
+  const T = now();
+  const code = (i: number) => ({ code: `C${i}`, note: "", created_at: S - i, expires_at: S + 3600, used_at: null, revoked_at: null, used_by: null, workspace: null });
+  answer = (c) => {
+    const cursor = new URL(c.url).searchParams.get("cursor");
+    if (cursor === null) return json({ codes: Array.from({ length: 50 }, (_, i) => code(i)), now: S, all: 151, total: 151, counts: { all: 151, open: 151 }, filter: "all", sort: "created", next_cursor: "c50", has_more: true, next_expiry: S + 100 });
+    return json({ codes: Array.from({ length: 50 }, (_, i) => code(50 + i)), now: S + 101, all: 151, total: 150, counts: { all: 151, open: 150 }, filter: "all", sort: "created", next_cursor: "c100", has_more: true, next_expiry: null });
+  };
+  try {
+    const [codes] = store.listsOf({ topic: "adminList", account: "op", list: "invite-codes", query: "" });
+    const stopCodes = store.show("op", codes!);
+    await store.settledForTests();
+    Date.now = () => T + 99_000;
+    store.wantRows("op", codes!, 100);
+    await store.settledForTests();
+    calls = [];
+    Date.now = () => T + 120_000;
+    store.minute();
+    await store.settledForTests();
+    assert.ok(calls.length >= 1 && new URL(calls[0]!.url).searchParams.get("cursor") === null, "read again from the first past the first page's code expiring");
+    stopCodes();
+  } finally {
+    Date.now = now;
+  }
 });
 
 // ── every word the console says, in every language ─────────────────────────
