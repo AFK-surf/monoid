@@ -337,6 +337,16 @@ export class DocsStore {
     }
   }
 
+  /// A cold list and its overview part in one point read. No list gives no row. A missing part
+  /// leaves overviewPart free to derive it from the station JSON as usual.
+  chatListWithPart(station: string): boolean | undefined {
+    const key = K("part", station);
+    if (this.#tableOf.get("part") !== "station_part" || this.#env.cache.has(key)) return undefined;
+    const row = this.#env.sql.all("SELECT p.part FROM list AS l LEFT JOIN station_part AS p ON p.address = l.station WHERE l.station = ?1 AND l.list = 'chats'", [station])[0];
+    if (typeof row?.[0] === "string") this.#keepOverviewColumn(key, row[0]);
+    return row !== undefined;
+  }
+
   /// What the chat list reads of a station's overview (schema.ts overviewPartOf), undefined while none is held: kept
   /// beside it (`station_part`, by triggers), not the overview, which is not read.
   overviewPart(station: string): J {
@@ -433,7 +443,10 @@ export class DocsStore {
   #overviewColumn(station: string, column: string): J {
     const key = K(column, station);
     if (this.#env.cache.has(key)) return this.#env.cache.get(key) ?? undefined;
-    const text = this.#columnText(station, column);
+    return this.#keepOverviewColumn(key, this.#columnText(station, column));
+  }
+
+  #keepOverviewColumn(key: string, text: string | undefined): J {
     if (text !== undefined) {
       work.overviewParts++;
       work.overviewPartChars += text.length;

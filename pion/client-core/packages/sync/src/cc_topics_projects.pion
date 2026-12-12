@@ -33,6 +33,7 @@ fn ClientCore::project_stations(self : ClientCore, ws_scope : String) -> Option[
 /// being confirmed again after a downgrade (`PendingAuthConfirm`, as the workspace's other views), the gate's refusal
 /// otherwise.
 fn ClientCore::projects_unread(self : ClientCore, id : Int64, ws_scope : String) -> protocol::CoreEvent {
+  self.rows_memo.forget_projects()
   if ws_scope.length() > 0 && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() &&
   self.can_read_workspace(ws_scope) {
     protocol::CoreEvent::Waiting(id)
@@ -54,7 +55,7 @@ fn ClientCore::evaluate_projects_topic(self : ClientCore, id : Int64, topic : pr
   match self.project_stations(ws_scope) {
     None => Some(self.projects_unread(id, ws_scope))
     Some(stations) =>
-    topic_answer(id, views::project_projects(self.db, stations, ws_scope, self.project_pages, cursor=topic_text(topic, "cursor"), q=topic_text(topic, "q"), collate=Some(self.browse_collate)))
+    topic_answer(id, views::project_projects(self.db, stations, ws_scope, self.project_pages, cursor=topic_text(topic, "cursor"), q=topic_text(topic, "q"), collate=Some(self.browse_collate), owner=Some((self.rows_memo, self.auth.auth_gen_of(topic)))))
   }
 }
 
@@ -63,7 +64,7 @@ fn ClientCore::evaluate_project_topic(self : ClientCore, id : Int64, topic : pro
   let ws_scope = topic_text(topic, "scope")
   match self.project_stations(ws_scope) {
     None => Some(self.projects_unread(id, ws_scope))
-    Some(stations) => topic_answer(id, views::project_detail(self.db, stations, ws_scope, topic_text(topic, "name"), cursor=topic_text(topic, "cursor")))
+    Some(stations) => topic_answer(id, views::project_detail(self.db, stations, ws_scope, topic_text(topic, "name"), cursor=topic_text(topic, "cursor"), owner=Some((self.rows_memo, self.auth.auth_gen_of(topic)))))
   }
 }
 
@@ -72,6 +73,6 @@ fn ClientCore::evaluate_tags_topic(self : ClientCore, id : Int64, topic : protoc
   let ws_scope = topic_text(topic, "scope")
   match self.project_stations(ws_scope) {
     None => Some(self.projects_unread(id, ws_scope))
-    Some(stations) => topic_answer(id, views::project_tags(self.db, stations, self.project_pages, cursor=topic_text(topic, "cursor"), q=topic_text(topic, "q"), collate=Some(self.browse_collate)))
+    Some(stations) => topic_answer(id, views::project_tags(self.db, stations, self.project_pages, cursor=topic_text(topic, "cursor"), q=topic_text(topic, "q"), collate=Some(self.browse_collate), owner=Some((self.rows_memo, self.auth.auth_gen_of(topic)))))
   }
 }

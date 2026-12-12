@@ -523,6 +523,17 @@ const runOf = (m: Measured, out: Out): Run => ({ sql: (m.kern ?? {}) as Record<s
 
 test("what answering each way and each change runs follows what it gives out: statements and steps, not how much the device holds", async () => {
   const found = await everySize();
+  // Every fixture station has a chat list and a part. Count the cold reads before any scaling.
+  for (const f of found) for (const name of ["chats", "chats grouped"]) {
+    const cold = f.asked.find((a) => a.name === name)!.cold;
+    const { sql } = runOf(cold, SENDS);
+    const point = sql["76e1f09bac7a53fb"];
+    assert.ok(point, name);
+    assert.equal(point[0], 5 * f.size.stations, name);
+    assert.ok(point[1] <= 20 * point[0] && point[5] <= 20, name);
+    assert.equal(sql["cbf769503e95152e"], undefined, name);
+    assert.equal(sql["3d8d745863db09bf"], undefined, name);
+  }
   const text = new Map<string, string>();
   for (const f of found) for (const [fp, t] of Object.entries(f.kernText ?? {})) text.set(fp, t);
   const violations = [];

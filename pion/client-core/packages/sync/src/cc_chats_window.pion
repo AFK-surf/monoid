@@ -106,6 +106,10 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
       _ => ""
     },
   )
+  // A first subscription reads the stored size. A queued refresh would read the same page again.
+  if !self.chats_window_held(key) {
+    return
+  }
   self.device_touch("chats")
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" && chats_window_key(t) == key })
 }

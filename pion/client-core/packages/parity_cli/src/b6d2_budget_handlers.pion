@@ -368,6 +368,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     let rows : Array[sync::RowTold] = []
     for row in get_arr(args, "rows") {
       rows.push(sync::RowTold::{
+        counts: None,
         id: j_s(row, "id"),
         before: base_codec::json_get(row, "before"),
         after: base_codec::json_get(row, "after"),

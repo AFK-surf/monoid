@@ -266,7 +266,7 @@ test "made: longJobs, its words of when its view was made, made again of now as 
   ch_must(first.contains("最后输出"), "its output said: " + first)
   rt.advance(19000)
   ch_must(page() == first, "made again of the same: as its view made it")
-  // (its stations' chats told changed: `chatOfJob` reads them, the view made again of now)
+  // (its stations' chats told changed: `chatsOfJobs` reads them, the view made again of now)
   core.refresh_chat_rows_and_fleet_for_station(ch_st("st1"), false, [])
   let moved = page()
   ch_must(moved != first, "its chats moved: of now: " + moved)

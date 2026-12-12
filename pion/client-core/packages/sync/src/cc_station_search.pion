@@ -59,6 +59,8 @@ struct StationSearches {
   /// What the core knows of `chat_find` (`cc_chat_find.pion`): the `chat` table's generation and the key it was last
   /// found all made at (-1 / '': not known), and whether rows were left to make then.
   mut find_checked : Int64
+  /// Chat generation of the latest complete single-row inline step, invalid otherwise.
+  mut find_one : Int64
   mut find_key : String
   mut find_left : Bool
   /// Whether every record already there was marked (`store::chat_find_fill_at` said none is left).
@@ -103,7 +105,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     workspace_docs: Map::new(),
     workspace_parses: 0L,
     workspace_docs_held: 0,
-    observed_db: None, next: 0L, find_checked: -1L, find_key: "", find_left: false,
+    observed_db: None, next: 0L, find_checked: -1L, find_one: -1L, find_key: "", find_left: false,
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
   }
@@ -151,6 +153,7 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.ready.clear()
   self.observed_db = None
   self.find_checked = -1L
+  self.find_one = -1L
   self.find_key = ""
   self.find_left = false
   self.find_filled = false

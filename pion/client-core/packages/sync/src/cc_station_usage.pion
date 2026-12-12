@@ -621,6 +621,7 @@ fn ClientCore::usage_topic_hidden(self : ClientCore, topic : protocol::Topic) ->
   let ws = topic_scope(self, topic)
   let tkey = protocol::topic_key(topic)
   if !self.topic_held_now(tkey) {
+    if topic.name == "fleet" { self.rows_memo.forget_fleet() }
     self.usage_memo.view_cache.remove(ws + "\u{0}" + tkey)
   }
   // Keep `usage_memo.docs`, `rollups`, and `summary_cache` warm across tab switches (bounded LRU of 64 stations;

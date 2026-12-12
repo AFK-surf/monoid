@@ -423,7 +423,6 @@ const CHANGES: Record<string, Record<string, number>> = {
     "INSERT INTO chat (station, id, archived, ord, thread, sessio": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
     "COMMIT": 2,
-    "window": 1,
     "SELECT k.state, k.whole, k.sent FROM chat_row AS k WHERE k.s": 1,
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1
   }
@@ -460,8 +459,10 @@ test("one_chat_changing_with_the_list_shown_runs_the_window_only_where_what_it_r
     await change("a new message on a chat outside the window", UP[1], last, (r) => ({ ...r, lastActiveAt: t.host.nowMs() + 2000, last: { ...r.last, text: "新来的" } }));
     assert.equal(rowsOf(u.value)[at].id, last, "it came in first of those not pinned");
     assert.equal(rowsOf(u.value).length, ids.length, "and the last of the window went");
+    assert.deepEqual(rowsOf(u.value).map((r: J) => r.id), [...ids.slice(0, at), last, ...ids.slice(at, -1)]);
     if (process.env.LIST_ROWS_PRINT) console.log(`const CHANGES: Record<string, Record<string, number>> = ${JSON.stringify(seen, null, 2)};`);
     assert.equal(seen["an agent's state"].window ?? 0, 0, "an agent's state changing ran no window");
+    assert.equal(seen["a new message on a chat outside the window"].window ?? 0, 0, "bringing a chat into the window ran no window query");
     assert.deepEqual(seen, CHANGES);
   } finally {
     counted.done();

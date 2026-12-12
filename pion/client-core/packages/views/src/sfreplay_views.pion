@@ -89,6 +89,7 @@ pub fn project_chat_row_with_source(
   lang : String,
   allow_station : Option[(String) -> Bool],
   menu : Bool,
+  resolved : Option[Option[store::ChatLocation]] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   match allow_station {
     Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
@@ -97,7 +98,11 @@ pub fn project_chat_row_with_source(
   // Follow moved-chat pointer if present.
   let mut cur_st = station
   let mut cur_sess = session
-  match store::resolve_chat_now(db, cur_st, cur_sess) {
+  let route = match resolved {
+    Some(known) => sql::SqlResult::Ok(known)
+    None => store::resolve_chat_now(db, cur_st, cur_sess)
+  }
+  match route {
     sql::SqlResult::Ok(Some(loc)) => {
       cur_st = loc.station
       if loc.session.length() > 0 {
@@ -153,7 +158,7 @@ pub fn project_chat_row_of_record(
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
   // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats`.
-  let changing_rows = match store::list_changing_for_station(db, cur_st) {
+  let changing_rows = match store::changing_for_chat_row(db, cur_st) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(cs) => cs
   }

@@ -423,12 +423,20 @@ fn ClientCore::wire_station_hooks(
   let chat_gen_cell = self.station_searches.chat_table_gen
   events.chat_gen_of = Some(fn() -> Int64 { chat_gen_cell.gen })
   events.set_heard_commit_timer(heard_commit_timer(self.rt))
+  // A workspace reset can replace the memo while the stream stays open.
+  events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
-  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool) -> Unit {
+  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool, span : (Int64, Int64)) -> Unit {
+    // Apply the whole batch before a move or outbox callback can read the list again.
+    self.rows_memo.count_commit(Some(span))
+    for row in rows {
+      self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
+    }
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived_touched)
   }
-  events.on_rows_untracked = fn(st : String) -> Unit {
+  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)]) -> Unit {
+    self.rows_memo.count_commit(span)
     self.rows_memo.invalidate_station(st)
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {
@@ -441,7 +449,6 @@ fn ClientCore::wire_station_hooks(
     self.local_outbox.retire_renamed_rows(st, rows)
     let _ = self.local_outbox.activate_restore_guards(st, rows)
     for row in rows {
-      self.rows_memo.row_told(st, row.id, row.before, row.after)
       staged_row_sessions.set(row.id, true)
       note_row_doc(row.before)
       note_row_doc(row.after)

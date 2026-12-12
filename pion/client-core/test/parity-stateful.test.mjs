@@ -483,7 +483,7 @@ test("another workspace beside: what each says stays its own, as the one in view
   }
 });
 
-// (the jobs' chats as each core finds them, `data.ts` `chatOfJob`, `cc_job_chats.pion`: a job's session a chat's id,
+// (the jobs' chats as each core finds them, `data.ts` `chatsOfJobs`, `cc_job_chats.pion`: a job's session a chat's id,
 // listed or archived; a chat's own session; a sub-agent's, among a chat's agents alone; one no chat has; one that is an
 // archived chat's id and a listed chat's session at once, where the listed one comes first; a job that names its chat)
 test("jobs' chats: by a chat's id listed or archived, its session, a sub-agent's, none, and a listed one before an archived one", async () => {
