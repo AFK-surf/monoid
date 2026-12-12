@@ -187,5 +187,5 @@ The native stream contract (small socket buffers, real OS threads, a child proce
 Station tests take the built host's absolute path in `STILLFAIL_MB_STATION_BIN`. `tests/e2e/` holds the multi-station
 black-box suites restored, assertions unchanged, from the deleted `station/test/mb-*` files. Node's reader is given in
 the release's `main.js`, never as `STILLFAIL_PION_READER`, which the launcher takes for a front's. Never weaken one to
-make this host pass: skip it by name until the host does it. Which CI job and shard runs which suite is
-`.github/workflows/pion-station-main.yml`'s and `pipeline.yml`'s.
+make this host pass: skip it by name until the host does it. Keep TAP inputs and counts in
+`tests/ci-tap-suites.json` with the tests on the PR head.
