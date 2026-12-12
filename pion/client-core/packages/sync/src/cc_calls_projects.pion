@@ -93,7 +93,7 @@ fn ClientCore::projects_ask_k(
       }
       match ex {
         effect::Exit::Interrupted => k(Err((host_failure(lang, "interrupted"), 0, base_codec::json_null())))
-        effect::Exit::Failed(e) => k(Err((host_failure(lang, effect_error_text(e)), 0, base_codec::json_null())))
+        effect::Exit::Failed(e) => k(Err((station_transport_failure(e, lang, self.cloud_origin), 0, base_codec::json_null())))
         effect::Exit::Succeeded(reply) => {
           let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
             base_codec::JsonParseResult::Ok(j) => j

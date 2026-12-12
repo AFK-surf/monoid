@@ -5,6 +5,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { lockHandshakeRefusalCode, refusalOf } from "../src/mesh/serve.ts";
+import { AT_ODDS } from "../src/mesh/person-chains.ts";
+import { NOT_GIVEN } from "../src/cloud/state.ts";
+import { LockRefusal } from "../../shared/lock.ts";
 import { waysRefusalCode } from "../src/mesh/ways.ts";
 import { type NoticeCode, validCode } from "../src/ops/notice-code.ts";
 import { CLASSIFIED_TEXTS, passwordRefusalCode, requestRefusalCode, signinRefusalCode, vaultRefusalCode } from "../src/vault/refusal-codes.ts";
@@ -183,4 +187,40 @@ test("every sentence the classifiers take is, word for word, in the station's so
     assert.ok(ways.split(text).length > 2, `thrown and classified in ways.ts: ${text}`);
   }
   assert.ok(ways.includes("`a workspace has at most ${MAX_OWN_RELAYS} relays of its own`"), "the tooMany sentence as thrown");
+});
+
+test("member-door lock handshake refusals carry their code right after error, and unknown LockRefusal text has none", () => {
+  assert.deepEqual(taken(lockHandshakeRefusalCode("this station's workspace lock is broken; run `stillfail lock reset` on it")), k("lock.broken"));
+  assert.deepEqual(taken(lockHandshakeRefusalCode("this device goes by its person's own lock in this workspace, and it brought none")), k("lock.needsPersonLock"));
+  assert.deepEqual(taken(lockHandshakeRefusalCode(AT_ODDS)), k("lock.atOdds"));
+  assert.equal(lockHandshakeRefusalCode("this device is not in the lock"), undefined);
+  assert.equal(lockHandshakeRefusalCode(""), undefined);
+
+  const cloud = {
+    home: () => "ws-home",
+    chain: () => null,
+    locked: () => null,
+    lockAfter: () => [],
+    leftOut: () => null,
+    rigIn: () => null,
+  } as any;
+
+  const waiting = refusalOf(cloud, {}, "dev1", new LockRefusal(NOT_GIVEN));
+  assert.deepEqual(waiting, { error: NOT_GIVEN, errorCode: k("lock.notGiven"), code: "lock_station", why: "waiting" });
+  assert.deepEqual(Object.keys(waiting), ["error", "errorCode", "code", "why"]);
+
+  for (const [msg, key] of [
+    ["this station's workspace lock is broken; run `stillfail lock reset` on it", "lock.broken"],
+    ["this device goes by its person's own lock in this workspace, and it brought none", "lock.needsPersonLock"],
+    [AT_ODDS, "lock.atOdds"],
+  ] as const) {
+    const line = refusalOf(cloud, {}, "dev1", new LockRefusal(msg));
+    assert.equal(line.error, msg);
+    assert.deepEqual(line.errorCode, k(key));
+    assert.deepEqual(Object.keys(line).slice(0, 3), ["error", "errorCode", "code"]);
+  }
+
+  const unknown = refusalOf(cloud, {}, "dev1", new LockRefusal("this device is not in the lock"));
+  assert.equal("errorCode" in unknown, false);
+  assert.deepEqual(Object.keys(unknown).slice(0, 2), ["error", "code"]);
 });
