@@ -80,10 +80,10 @@ pub fn telegram_batch_status(told : Bool, unwritten : Bool) -> TgBatchStatus {
   }
 }
 
-/// Whether the connect says the station cannot take its messages: the batch has failed `failed` times in a row, said
-/// once (a later batch taken is what clears it).
-pub fn telegram_not_kept(failed : Int) -> Bool {
-  failed == TG_QUIET_FAILURES
+/// Whether a failed batch says the station cannot take its messages: the batch has failed `failed` times in a row, and
+/// the status does not already say it (`told`; a batch taken, or another word in its place, clears it), as Node says it.
+pub fn telegram_not_kept(failed : Int, told : Bool) -> Bool {
+  failed >= TG_QUIET_FAILURES && !told
 }
 
 /// The offset the worker keeps in memory beside the file's: a state file that is there but cannot be read or written is
@@ -409,6 +409,7 @@ pub fn run_telegram_worker(
   let mut wait_ms = TG_INITIAL_BACKOFF_MS
   let mut failures = 0
   let mut batch_failures = 0
+  let mut told_not_kept = false
   // (the status says the state file cannot be kept)
   let mut told_unwritable = false
   let mut connected = false
@@ -444,7 +445,10 @@ pub fn run_telegram_worker(
             failures = failures + 1
             connected = false
             told_unwritable = false
-            if report { status(SocketEvent::TransientError(err.text())) }
+            if report {
+              told_not_kept = false
+              status(SocketEvent::TransientError(err.text()))
+            }
             // timer: retry after a failure; Telegram's Bot API has no push to an outbound client
             sleep_cancellable(w, stop, wait_ms)
             wait_ms = telegram_next_wait(wait_ms)
@@ -463,6 +467,7 @@ pub fn run_telegram_worker(
         match taken {
           Ok(_) => {
             batch_failures = 0
+            told_not_kept = false
             // (the state file cannot be kept: said as the connect's error, the offset held in memory meanwhile; open again once it is)
             match telegram_batch_status(told_unwritable, mem.unwritten) {
               Unwritable => if is_current() {
@@ -485,8 +490,9 @@ pub fn run_telegram_worker(
           Err(_) => {
             if !is_current() { break }
             batch_failures = batch_failures + 1
-            if telegram_not_kept(batch_failures) {
+            if telegram_not_kept(batch_failures, told_not_kept) {
               connected = false
+              told_not_kept = true
               status(SocketEvent::TransientError(host_upkeep::config_lang(w, data).tr("station.telegram.notKept", [])))
             }
             // timer: retry after a failure; Telegram's Bot API has no push to an outbound client

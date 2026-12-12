@@ -83,7 +83,7 @@ export type TelegramParts = ReturnType<typeof makeTelegram>;
 export function makeTelegram(options: TelegramOptions) {
   const clock = options.clock ?? liveClock;
   const now = () => clock.currentTimeMillisUnsafe();
-  const state = new TelegramState(join(options.data, "telegram-state.json"));
+  const state = new TelegramState(join(options.data, "telegram-state.json"), now);
   const find = (id: string) => telegramConnects(options.config.raw()).find((c) => c.id === id);
   const live = (id: string) => state.pairings(now()).filter((p) => p.connect === id);
 

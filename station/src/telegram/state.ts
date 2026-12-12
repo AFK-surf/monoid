@@ -5,6 +5,7 @@
 // - `pairings`: pairing codes handed out and not used yet (ten minutes each), by the member who asked for them
 import { readFileSync } from "node:fs";
 import { PrivateFile } from "../ops/files.ts";
+import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 
 export type Pairing = {
@@ -27,28 +28,46 @@ export class TelegramState {
   #blocked = false;
   /// The last write failed.
   #writeFailed = false;
+  readonly #now: () => number;
 
-  constructor(path: string) {
+  /// `now`: the wall clock a write drops expired codes by.
+  constructor(path: string, now: () => number = wall.now) {
     this.path = path;
     this.file = new PrivateFile(path);
+    this.#now = now;
+    this.#load();
+  }
+
+  /// Reads the file: what it keeps becomes what is held (`kept`'s offsets held while it could not be read stay over it),
+  /// and `#blocked` says whether it is there but cannot be taken (read, parsed, or this version's).
+  #load() {
     try {
-      const v = JSON.parse(readFileSync(path, "utf8")); // sync: read once, before the station serves
+      const v = JSON.parse(readFileSync(this.path, "utf8")); // sync: read once at start, and again where a write finds it blocked
       if (v !== null && typeof v === "object" && !Array.isArray(v) && v.v === 1) {
-        this.kept = { v: 1, bots: v.bots !== null && typeof v.bots === "object" ? v.bots : {}, pairings: Array.isArray(v.pairings) ? v.pairings : [] };
+        const bots = v.bots !== null && typeof v.bots === "object" ? v.bots : {};
+        this.kept = { v: 1, bots: { ...bots, ...this.kept.bots }, pairings: Array.isArray(v.pairings) ? v.pairings : [] };
+        this.#blocked = false;
       } else {
+        if (!this.#blocked) log.warn("telegram", "telegram state file is not this version's; left as it is", { path: this.path });
         this.#blocked = true;
-        log.warn("telegram", "telegram state file is not this version's; left as it is", { path });
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        if (!this.#blocked) log.warn("telegram", "telegram state file unreadable; left as it is", { error: (error as Error).message });
         this.#blocked = true;
-        log.warn("telegram", "telegram state file unreadable; left as it is", { error: (error as Error).message });
+      } else {
+        this.#blocked = false;
       }
     }
   }
 
-  private save() {
+  private save(at?: number) {
+    // (a file that could not be read is looked at again as a write comes: mended, it is written as the Pion station does)
+    if (this.#blocked) this.#load();
     if (this.#blocked) return;
+    // (a code past its time is not kept: no write leaves one in the file)
+    const now = at ?? this.#now();
+    this.kept.pairings = this.kept.pairings.filter((p) => typeof p.expiresAt === "number" && p.expiresAt > now);
     this.file.write(JSON.stringify(this.kept)).then(
       () => {
         this.#writeFailed = false;
@@ -89,9 +108,10 @@ export class TelegramState {
 
   /// Keeps `p` as the only code its member has for its connect; the expired ones go.
   addPairing(p: Pairing, now: number) {
+    if (this.#blocked) this.#load();
     if (this.#blocked) throw new Error("the pairing code could not be kept");
     this.kept.pairings = [...this.pairings(now).filter((q) => !(q.connect === p.connect && q.by === p.by)), p];
-    this.save();
+    this.save(now);
   }
 
   /// Takes `connect`'s codes away (those of `by` alone when given, the one `code` names when that is); whether any went.
@@ -103,7 +123,7 @@ export class TelegramState {
     return true;
   }
 
-  /// Drops what no longer belongs to an active connect (`scopes`: its bot's key; `connects`: its id).
+  /// Drops what no longer belongs to an active connect (`scopes`: its bot's key; `connects`: its id), and the codes past their time.
   prune(scopes: ReadonlySet<string>, connects: ReadonlySet<string>) {
     let changed = false;
     for (const key of Object.keys(this.kept.bots)) {
@@ -112,7 +132,8 @@ export class TelegramState {
         changed = true;
       }
     }
-    const kept = this.kept.pairings.filter((p) => connects.has(p.connect));
+    const now = this.#now();
+    const kept = this.kept.pairings.filter((p) => connects.has(p.connect) && typeof p.expiresAt === "number" && p.expiresAt > now);
     if (kept.length !== this.kept.pairings.length) {
       this.kept.pairings = kept;
       changed = true;

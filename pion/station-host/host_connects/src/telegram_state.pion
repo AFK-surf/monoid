@@ -74,9 +74,14 @@ fn tg_kept_json(k : TgKept) -> String {
   ]))
 }
 
-fn tg_kept_write(data : String, k : TgKept) -> Bool {
+/// Writes `k` whole; a code past its time (`now`) is not kept: no write leaves one in the file (Node's `TelegramState.save`).
+fn tg_kept_write(data : String, k : TgKept, now : Int64) -> Bool {
   if !station_sys::mkdir_p(data) { return false }
-  station_sys::write_file_atomic(telegram_state_path(data), tg_kept_json(k).to_bytes(), mode=384)
+  let live : Array[base_codec::Json] = []
+  for j in k.pairings {
+    if tg_expires_after(j, now) { live.push(j) }
+  }
+  station_sys::write_file_atomic(telegram_state_path(data), tg_kept_json(TgKept::{ bots: k.bots, pairings: live }).to_bytes(), mode=384)
 }
 
 fn tg_num(j : base_codec::Json, key : String) -> Option[Int64] {
@@ -137,7 +142,7 @@ fn telegram_state_set_offset_locked(data : String, bot_key : String, offset : In
     }
   }
   if !found { bots.push((bot_key, entry)) }
-  tg_kept_write(data, TgKept::{ bots: bots, pairings: k.pairings })
+  tg_kept_write(data, TgKept::{ bots: bots, pairings: k.pairings }, hc_wall_ms())
 }
 
 fn tg_pairing_of(j : base_codec::Json) -> Option[TgPairing] {
@@ -207,7 +212,7 @@ fn telegram_add_pairing_locked(data : String, p : TgPairing, now : Int64) -> Boo
     next.push(j)
   }
   next.push(tg_pairing_json(p))
-  tg_kept_write(data, TgKept::{ bots: k.bots, pairings: next })
+  tg_kept_write(data, TgKept::{ bots: k.bots, pairings: next }, now)
 }
 
 /// Takes `connect`'s codes away (those of `by` alone when given, the one `code` names when that is): whether any went
@@ -235,10 +240,10 @@ fn telegram_remove_pairings_locked(data : String, connect : String, by : Option[
     next.push(j)
   }
   if next.length() == k.pairings.length() { return false }
-  tg_kept_write(data, TgKept::{ bots: k.bots, pairings: next })
+  tg_kept_write(data, TgKept::{ bots: k.bots, pairings: next }, hc_wall_ms())
 }
 
-/// Drops what no longer belongs to an active connect (`bot_keys`: its bot's key; `connects`: its id).
+/// Drops what no longer belongs to an active connect (`bot_keys`: its bot's key; `connects`: its id), and the codes past their time.
 pub fn telegram_prune(data : String, bot_keys : Array[String], connects : Array[String]) -> Bool {
   let _ = TG_STATE_LOCK.lock()
   let done = telegram_prune_locked(data, bot_keys, connects)
@@ -253,11 +258,12 @@ fn telegram_prune_locked(data : String, bot_keys : Array[String], connects : Arr
     if bot_keys.contains(b.0) { bots.push(b) }
   }
   let pairings : Array[base_codec::Json] = []
+  let now = hc_wall_ms()
   for j in k.pairings {
-    if connects.contains(tg_text(j, "connect")) { pairings.push(j) }
+    if connects.contains(tg_text(j, "connect")) && tg_expires_after(j, now) { pairings.push(j) }
   }
   if bots.length() == k.bots.length() && pairings.length() == k.pairings.length() { return true }
-  tg_kept_write(data, TgKept::{ bots: bots, pairings: pairings })
+  tg_kept_write(data, TgKept::{ bots: bots, pairings: pairings }, hc_wall_ms())
 }
 
 /// Drops a connect that is gone: its bot's offset and its pairing codes.
@@ -279,7 +285,7 @@ fn telegram_forget_locked(data : String, bot_key : String, connect : String) -> 
     if tg_text(j, "connect") != connect { pairings.push(j) }
   }
   if bots.length() == k.bots.length() && pairings.length() == k.pairings.length() { return true }
-  tg_kept_write(data, TgKept::{ bots: bots, pairings: pairings })
+  tg_kept_write(data, TgKept::{ bots: bots, pairings: pairings }, hc_wall_ms())
 }
 
 /// What a deleted, yielded or handed-on connect leaves behind in telegram-state.json.
