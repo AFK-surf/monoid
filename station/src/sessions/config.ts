@@ -5,7 +5,7 @@
 import { isAbsolute, join } from "node:path";
 import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
 import { claudeVersionKey } from "../../../client/core-ts/src/shapes/model-key.ts";
-import { contextDefaultOf } from "./context-cap.ts";
+import { contextDefaultOf, CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
 import { runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
@@ -18,6 +18,38 @@ import { type NoticeCode, code, render } from "../ops/notice-code.ts";
 export type { Runtime };
 
 export type ModelPolicy = "blocklist" | "allowlist";
+
+export type PoolLocalSettings = {
+  disabledModels?: string[];
+  backgroundOnMessage?: boolean;
+  contextDefault?: number;
+  maxConcurrentSessions?: number;
+};
+
+export type PoolBounds = {
+  contextMax?: number;
+  sessionMax?: number;
+};
+
+export function sameWorkspaceSet(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  const sa = new Set(a.filter((w): w is string => typeof w === "string"));
+  const sb = new Set(b.filter((w): w is string => typeof w === "string"));
+  return sa.size === sb.size && [...sa].every((w) => sb.has(w));
+}
+
+/// Match a receiving station's copy by its share and recipient scope. A previously known email must still match.
+export function samePoolCopy(before: any, after: any): boolean {
+  const prev = before?.share;
+  const next = after?.share;
+  return prev?.borrowed === true && prev.origin === "pool" &&
+    next?.borrowed === true && next.origin === "pool" &&
+    prev.id === next.id && prev.host === next.host &&
+    (prev.hostWorkspace ?? undefined) === (next.hostWorkspace ?? undefined) &&
+    sameWorkspaceSet(prev.workspaces, next.workspaces) &&
+    before.runtime === after.runtime &&
+    (!nonEmpty(prev.email) || prev.email === next.email);
+}
 
 export type Profile = RuntimeProfile & {
   /// Shown instead of the id.
@@ -34,8 +66,16 @@ export type Profile = RuntimeProfile & {
   named: string[];
   /// Models explicitly disabled for this profile (omitted when none).
   disabledModels?: string[];
+  /// Locally disabled models for a pool-borrowed profile in blocklist mode (never exposing upstream-disabled models).
+  poolViewDisabledModels?: string[];
+  /// Locally disabled models for a pool-borrowed profile in allowlist mode (blocks specific variants of an upstream-allowed base).
+  poolLocalDisabledModels?: string[];
+  /// Upstream upper bounds for a pool-borrowed subscription profile, precomputed for O(1) `profilesView`.
+  poolBounds?: PoolBounds;
   modelPolicy?: ModelPolicy;
   allowedModels?: string[];
+  /// Raw upstream allowlist preserved in original values and order for pool-borrowed profiles (`share/index.ts` `policyFingerprint`).
+  upstreamAllowedModels?: string[];
   /// Catalog entries excluded by the allowlist, for the account view.
   excludedModels?: string[];
   model?: string;
@@ -231,11 +271,42 @@ export function hubConfig(
     delete (base as any).priority;
     delete (base as any).disabledModels;
     delete (base as any).contextDefault;
-    const contextDefault = contextDefaultOf(p.contextDefault);
-    const maxConcurrentSessions =
+    const isPoolBorrowed =
+      p.share !== null &&
+      typeof p.share === "object" &&
+      p.share.borrowed === true &&
+      p.share.origin === "pool";
+    const isPoolSub =
+      isPoolBorrowed &&
+      p.share.policyUpgrade !== true &&
+      p.access !== null &&
+      typeof p.access === "object" &&
+      p.access.kind === "subscription";
+    const poolLocal: PoolLocalSettings | null =
+      isPoolSub && p.share.poolLocal !== null && typeof p.share.poolLocal === "object" && !Array.isArray(p.share.poolLocal)
+        ? p.share.poolLocal
+        : null;
+    const upstreamContextDefault = contextDefaultOf(p.contextDefault);
+    const localContextDefault = poolLocal !== null ? contextDefaultOf(poolLocal.contextDefault) : null;
+    const contextDefault =
+      upstreamContextDefault !== null && localContextDefault !== null
+        ? Math.min(upstreamContextDefault, localContextDefault)
+        : (localContextDefault ?? upstreamContextDefault);
+    const upstreamMaxSessions =
       typeof p.maxConcurrentSessions === "number" && Number.isInteger(p.maxConcurrentSessions) && p.maxConcurrentSessions > 0
         ? p.maxConcurrentSessions
         : undefined;
+    const localMaxSessions =
+      poolLocal !== null &&
+      typeof poolLocal.maxConcurrentSessions === "number" &&
+      Number.isInteger(poolLocal.maxConcurrentSessions) &&
+      poolLocal.maxConcurrentSessions > 0
+        ? poolLocal.maxConcurrentSessions
+        : undefined;
+    const maxConcurrentSessions =
+      upstreamMaxSessions !== undefined && localMaxSessions !== undefined
+        ? Math.min(upstreamMaxSessions, localMaxSessions)
+        : (localMaxSessions ?? upstreamMaxSessions);
     const priority =
       typeof p.priority === "number" && Number.isInteger(p.priority) && p.priority >= 0
         ? p.priority
@@ -255,9 +326,20 @@ export function hubConfig(
       (allRuntimes.length === 1 && allRuntimes[0] === "agy");
     const isAcp = allRuntimes.includes("acp");
     const allowlist = p.modelPolicy === "allowlist";
-    const allowedModels = allowlist && Array.isArray(p.allowedModels)
+    const localRawDisabled: string[] =
+      poolLocal !== null && Array.isArray(poolLocal.disabledModels)
+        ? poolLocal.disabledModels.filter((m: unknown): m is string => typeof m === "string" && m.trim() !== "").map((m: string) => m.trim())
+        : [];
+    const upstreamAllowedModels = allowlist && Array.isArray(p.allowedModels)
       ? p.allowedModels.filter((m: unknown): m is string => typeof m === "string" && m.trim() !== "" && m.trim().length <= 200)
       : [];
+    const rawUpstreamAllowed = allowlist && isPoolBorrowed ? (Array.isArray(p.allowedModels) ? [...p.allowedModels] : []) : undefined;
+    const upstreamExactAllow = new Set<string>(upstreamAllowedModels.map(concreteModelKey));
+    const localDisabledExact = new Set<string>(localRawDisabled.map(concreteModelKey));
+    const allowedModels =
+      allowlist && poolLocal !== null
+        ? upstreamAllowedModels.filter((m: string) => !concreteModelKeys(allRuntimes, m).some((k) => localDisabledExact.has(k)))
+        : upstreamAllowedModels;
     const exactAllow = new Set<string>(allowedModels.map(concreteModelKey));
     const keyOf = (m: string) => (allowlist ? concreteModelKey(m) : isAcp ? m : modelKey(m));
     const baseKeyOf = (m: string) => (isAcp ? m : baseModelKey(m));
@@ -321,30 +403,57 @@ export function hubConfig(
       }
       return null;
     };
-    const disabledSeen = new Set<string>();
-    const disabledModels: string[] = [];
+    const isDisabledBySet = (m: string, set: Set<string>): boolean => {
+      if (isAcp) return set.has(m);
+      const k = modelKey(m);
+      if (set.has(k)) return true;
+      if (k.includes("[") && set.has(baseModelKey(m))) return true;
+      if (isAgy) {
+        const agy = agyBaseModel(m);
+        if (agy.effort !== undefined && set.has(modelKey(agy.model))) return true;
+      }
+      return false;
+    };
+    const upstreamDisabledSeen = new Set<string>();
+    const upstreamDisabledModels: string[] = [];
     for (const rawEntry of !allowlist && Array.isArray(p.disabledModels) ? p.disabledModels : []) {
       const m = String(rawEntry).trim();
       if (m === "") continue;
       const resolved = resolveDisabled(m);
       if (resolved === null) continue;
       const k = isAcp ? resolved : modelKey(resolved);
-      if (!disabledSeen.has(k)) {
-        disabledSeen.add(k);
-        disabledModels.push(resolved);
+      if (!upstreamDisabledSeen.has(k)) {
+        upstreamDisabledSeen.add(k);
+        upstreamDisabledModels.push(resolved);
       }
     }
-    const isDisabledEntry = (m: string): boolean => {
-      if (allowlist) return !concreteModelKeys(allRuntimes, m).some((k) => exactAllow.has(k));
-      if (isAcp) return disabledSeen.has(m);
-      const k = modelKey(m);
-      if (disabledSeen.has(k)) return true;
-      if (k.includes("[") && disabledSeen.has(baseModelKey(m))) return true;
-      if (isAgy) {
-        const agy = agyBaseModel(m);
-        if (agy.effort !== undefined && disabledSeen.has(modelKey(agy.model))) return true;
+    const localDisabledSeen = new Set<string>();
+    const localDisabledModels: string[] = [];
+    if (!allowlist && poolLocal !== null) {
+      for (const m of localRawDisabled) {
+        const resolved = resolveDisabled(m);
+        if (resolved === null) continue;
+        if (isDisabledBySet(resolved, upstreamDisabledSeen)) continue;
+        const k = isAcp ? resolved : modelKey(resolved);
+        if (!localDisabledSeen.has(k)) {
+          localDisabledSeen.add(k);
+          localDisabledModels.push(resolved);
+        }
       }
-      return false;
+    }
+    const disabledSeen = new Set<string>([...upstreamDisabledSeen, ...localDisabledSeen]);
+    const disabledModels: string[] = [...upstreamDisabledModels, ...localDisabledModels];
+    const isUpstreamDisabledEntry = (m: string): boolean => {
+      if (allowlist) return !concreteModelKeys(allRuntimes, m).some((k) => upstreamExactAllow.has(k));
+      return isDisabledBySet(m, upstreamDisabledSeen);
+    };
+    const isDisabledEntry = (m: string): boolean => {
+      if (allowlist) {
+        const keys = concreteModelKeys(allRuntimes, m);
+        if (poolLocal !== null && keys.some((k) => localDisabledExact.has(k))) return true;
+        return !keys.some((k) => exactAllow.has(k));
+      }
+      return isDisabledBySet(m, disabledSeen);
     };
     // Its own default too: a session started without a model would otherwise ask the tier or a disabled model for it.
     const model = nonEmpty(p.model);
@@ -355,9 +464,21 @@ export function hubConfig(
     const runs: string[] = [];
     const excludedModels: string[] = [];
     for (const m of allOffered.values()) {
+      if (isPoolBorrowed && isUpstreamDisabledEntry(m)) continue;
       if (!isDisabledEntry(m)) runs.push(m);
       else if (allowlist) excludedModels.push(m);
     }
+    const visibleNamed = isPoolBorrowed ? named.filter((m) => !isUpstreamDisabledEntry(m)) : named;
+    const backgroundOnMessage =
+      poolLocal !== null && typeof poolLocal.backgroundOnMessage === "boolean"
+        ? poolLocal.backgroundOnMessage
+        : p.backgroundOnMessage !== false;
+    const poolBounds: PoolBounds | undefined = isPoolSub
+      ? {
+          ...(allRuntimes.some((r) => CONTEXT_RUNTIMES.includes(r)) && upstreamContextDefault !== null ? { contextMax: upstreamContextDefault } : {}),
+          ...(upstreamMaxSessions !== undefined ? { sessionMax: upstreamMaxSessions } : {}),
+        }
+      : undefined;
     return {
       ...base,
       id: p.id,
@@ -366,12 +487,15 @@ export function hubConfig(
       ...(service !== undefined ? { service } : {}),
       runtimes,
       models: runs,
-      named,
+      named: visibleNamed,
       ...(disabledModels.length > 0 ? { disabledModels } : {}),
-      ...(allowlist ? { modelPolicy: "allowlist", allowedModels, excludedModels } : {}),
+      ...(isPoolBorrowed && !allowlist ? { poolViewDisabledModels: localDisabledModels } : {}),
+      ...(allowlist && poolLocal !== null && localRawDisabled.length > 0 ? { poolLocalDisabledModels: localRawDisabled } : {}),
+      ...(poolBounds !== undefined ? { poolBounds } : {}),
+      ...(allowlist ? { modelPolicy: "allowlist", allowedModels, excludedModels, ...(rawUpstreamAllowed !== undefined ? { upstreamAllowedModels: rawUpstreamAllowed } : {}) } : {}),
       model: allowlist ? (runs.length > 0 ? ownModel ?? runs[0] : undefined) : ownModel,
-      backgroundOnMessage: p.backgroundOnMessage !== false,
-      claudeArtifacts: p.claudeArtifacts !== false,
+      backgroundOnMessage,
+      claudeArtifacts: !(isPoolBorrowed && allRuntimes.includes("claude")) && p.claudeArtifacts !== false,
       enabled: p.enabled !== false,
       ...(Array.isArray(p.withheld) ? { withheld: p.withheld.filter((w: unknown): w is string => typeof w === "string" && w !== "") } : {}),
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),
@@ -443,6 +567,7 @@ function concreteModelKeys(runtimes: readonly Runtime[], model: string): string[
 export function modelDisabled(profile: Profile, model: string): boolean {
   if (profile.modelPolicy === "allowlist") {
     const keys = concreteModelKeys(profile.runtimes, model);
+    if ((profile.poolLocalDisabledModels ?? []).some((d) => keys.includes(concreteModelKey(d)))) return true;
     return !(profile.allowedModels ?? []).some((allowed) => keys.includes(concreteModelKey(allowed)));
   }
   const disabled = profile.disabledModels;
