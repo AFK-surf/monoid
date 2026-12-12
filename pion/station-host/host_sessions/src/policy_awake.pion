@@ -671,9 +671,8 @@ fn AwakeHolder::new() -> AwakeHolder {
 
 // The jobs whose process runs now (jobs.ts `runningCount`).
 fn running_jobs(jobs : station_jobs::JobManager) -> Int {
-  let mut n = 0
-  for j in jobs.list() { if station_jobs::job_state_is_up(j.state) { n += 1 } }
-  n
+  let up = jobs.running_counts()
+  up.remote_tasks + up.jobs + up.services
 }
 
 fn AwakeHolder::sync_step(
