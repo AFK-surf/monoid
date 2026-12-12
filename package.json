@@ -8,7 +8,7 @@
   },
   "packageManager": "pnpm@10.33.0",
   "scripts": {
-    "build": "node scripts/native.ts iroh-pkg && node scripts/posthog-key.ts",
+    "build": "node scripts/native.ts iroh-pkg",
     "build:cloud": "node scripts/native.ts iroh-pkg && (cd client/core-ts && pnpm install --frozen-lockfile) && vp build --config web/vite.config.ts --mode cloud && vp build --config web/vite.config.ts --mode cloud-admin && node cloud/build-static.ts",
     "dev:web": "vp dev --config web/vite.config.ts --mode cloud",
     "build:site": "node website/build.mjs --site still.fail --out dist/site",

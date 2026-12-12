@@ -12,7 +12,7 @@ import "signals"
 import "ui"
 import "utf16"
 
-// Home on the workspace of real size, given what the owner's phone reports as hangs there (PostHog `ui_hang`, PLP110,
+// Home on the workspace of real size, given what the owner's phone reports as hangs there (`ui_hang`, PLP110,
 // builds 8486–8625: frames of 30–55 ms whose window's tree made 750–1050 nodes and laid out 1100–1400, `why` the bar's
 // switch or a workspace's; `chats` deltas laying out ~760 for ~60 made), which the sweep of real_size_wbtest.mbt does
 // not give: Home is opened there once, and given each change of the core's rig as it opens. Here it is held as the

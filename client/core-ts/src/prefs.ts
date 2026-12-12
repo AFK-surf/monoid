@@ -296,15 +296,7 @@ function listFiltersOf(v: unknown): Map_ {
   return isObject(v) ? Object.fromEntries(Object.entries(v).filter(([, f]) => LIST_FILTERS.includes(f as string))) : {};
 }
 
-/// Whether this core sends what people use (use-counts.ts `sends`: a build given still.fail's project, on its own
-/// cloud), said with the prefs as `counted`: the app then tells it whether to (`client.reports`) and what it shows.
-let counted = false;
-export function setCounted(on: boolean): void {
-  counted = on;
-}
-
-/// Whether the prefs kept say this device sends no usage statistics, error reports or traces (`reports: off`: set where
-/// the host keeps no switch of its own; none says nothing, a host's switch may be off).
+/// A saved opt-out stops tracing before the host sends its own preference.
 export function reportsOff(data: Data): boolean {
   return kept(data).reports === "off";
 }
@@ -324,7 +316,7 @@ export function shown(v: unknown, c?: { now: number; reached?: (at: number, late
   const test = brand.isTestChannel();
   const built = ownBuiltAt();
   const staleBuild = built > 0 && (c?.reached ? c.reached(built + STALE_BUILD_MS, true) : isBuildStale(built, c?.now ?? 0));
-  return { ...v, productName: brand.name(), product: brand.current().name, testChannel: test, experimental: experimentalOf(v), features: featuresOf(v, test), experimentalItems: experimentalItemsOf(v, test), listFilter: listFiltersOf(v.listFilter), reader: readerOf(v.reader), typography: typographyOf(v.typography, v.fonts), bars: barsOf(v.bars), barsBy: by, fonts: fonts.chosen(v.fonts), faces: fonts.shown(v.fonts), keymap: keymap.view(v), railView: railView(v), ...(counted ? { counted: true } : {}), ...(traced ? { traced: true } : {}), ...(staleBuild ? { staleBuild: true } : {}) };
+  return { ...v, productName: brand.name(), product: brand.current().name, testChannel: test, experimental: experimentalOf(v), features: featuresOf(v, test), experimentalItems: experimentalItemsOf(v, test), listFilter: listFiltersOf(v.listFilter), reader: readerOf(v.reader), typography: typographyOf(v.typography, v.fonts), bars: barsOf(v.bars), barsBy: by, fonts: fonts.chosen(v.fonts), faces: fonts.shown(v.fonts), keymap: keymap.view(v), railView: railView(v), ...(traced ? { traced: true } : {}), ...(staleBuild ? { staleBuild: true } : {}) };
 }
 
 /// What is kept, as kept (no defaults filled in).

@@ -4,7 +4,7 @@ import "view"
 // How long a switch between places on the bottom bar or left rail takes (still.fail's Android app's BarTiming.kt
 // -> `bar_switch`): the host is told as a place's page is put on the stack in place of another's (go_place /
 // rail_go_told), and as the frame that first built it is over. The times are the host's (src/stillfail:
-// Android's BarTiming.java, logcat StillfailTiming and PostHog); nothing here reads a clock, and under a Tester
+// Android's BarTiming.java, logcat StillfailTiming and Cloud Trace); nothing here reads a clock, and under a Tester
 // nothing is told unless a test sets `bar_timing`.
 
 ///|

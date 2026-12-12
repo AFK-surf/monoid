@@ -151,14 +151,12 @@ Official monoid and still.fail builds send the following by default:
 
 | Signal | Sent by | Contents | How to turn off |
 | --- | --- | --- | --- |
-| **Usage counts and error reports** (PostHog) | Apps, only while signed in to still.fail's own cloud | Action names and page kinds fixed in code (never what an action carried, parameters, typed text, chat/station/file names, or message content), crashes, hangs, and errors, tied to account ID | Turn off **Send usage and error reports** in app settings. The device then sends nothing to PostHog and no traces either. |
-| **App request traces** (Google Cloud) | Apps, through the official cloud they sign in to (monoid or still.fail) | Operation names, timings, errors, account ID, and cloud-added network metadata (carrier, country, region, city, never IP). Never message content. Until startup reads the switch, traces stay on the device and requests ask not to be recorded. | Turn off **Send usage and error reports** in app settings (shown wherever the app sends traces). The cloud then keeps only failed, rate-limited, or slow requests from that device. |
+| **App request traces** (Google Cloud) | Apps, through the official cloud they sign in to (monoid or still.fail) | Operation names, timings, crash and hang summaries, errors, account ID, and cloud-added network metadata (carrier, country, region, city, never IP). Never message content. Until startup reads the switch, traces stay on the device and requests ask not to be recorded. | Turn off **Send usage and error reports** in app settings (shown wherever the app sends traces). The cloud then keeps only failed, rate-limited, or slow requests from that device. |
 | **Station request traces** (Google Cloud) | Stations | Failed or slow mesh request spans by default, plus cloud-added network metadata (carrier, country, region, city, never IP). Never message content. | Set `"telemetry": { "traces": false }` in `config.json`. |
 | **Station run logs** (Google Cloud) | Stations | Scrubbed runtime logs (home paths, emails, secrets, and quoted text removed), plus cloud-added network metadata (carrier, country, region, city, never IP) | A workspace admin turns them off in station **Diagnostics** settings, or with `"telemetry": { "logs": false }` in `config.json`. |
 
-- Station error reports to PostHog stay off unless the station operator turns them on.
 - Nothing in monoid reads other tools' accounts to identify you. Stations read agent runtime logins only to run agents and show them only to workspace devices.
-- Builds from this repository include no PostHog key and send no usage counts or error reports. Request traces follow the same settings switch when signed in to an official cloud. Official monoid apps connect to `app.monoid.build`. See the [privacy policy](https://monoid.build/en/privacy).
+- In builds from this repository, request traces follow the same settings switch when signed in to an official cloud. Official monoid apps connect to `app.monoid.build`. See the [privacy policy](https://monoid.build/en/privacy).
 
 ## Status
 

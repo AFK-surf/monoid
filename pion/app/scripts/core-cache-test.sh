@@ -21,8 +21,6 @@ touch "$work/core/hermes.ts"
 # Keep this a test of the build's input selection: fake the compiler and Babel, so no toolchain is needed.
 cat > "$fixture/bin/node" <<'NODE'
 #!/bin/sh
-# The PostHog fixtures already contain just the host and key that posthog_define prints.
-if [ "$1" = -e ] && [ -f "$3" ]; then cat "$3"; fi
 exit 0
 NODE
 cat > "$fixture/bin/hermesc" <<'HERMES'
@@ -123,17 +121,12 @@ if [ "${1:-all}" != checkout ]; then
       exit 1
     fi
   done
-  printf '%s' '{"host":"https://example.com","key":"one"}' > "$fixture/posthog.json"
-  first=$(STILLFAIL_POSTHOG="$fixture/posthog.json" cache_key)
-  printf '%s' '{"host":"https://example.com","key":"two"}' > "$fixture/posthog.json"
-  second=$(STILLFAIL_POSTHOG="$fixture/posthog.json" cache_key)
-  test "$first" != "$second"
   built
   if [ "$(key)" != "$cold" ] || ! cmp -s "$work/out/core/core.hbc" "$HBC_CACHE/$cold.hbc"; then
     echo "hermes must keep the core under the key hermes-key printed on a miss: $cold" >&2
     exit 1
   fi
-  echo 'hermes-key predicts the stored core, follows PostHog and rejects missing inputs and invalid keys'
+  echo 'hermes-key predicts the stored core and rejects missing inputs and invalid keys'
   cp -p "$repo/client/core-ts/src/store.ts" "$fixture/time"
   printf 'new core\n' > "$repo/client/core-ts/src/store.ts"
   touch -r "$fixture/time" "$repo/client/core-ts/src/store.ts"

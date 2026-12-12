@@ -6,7 +6,7 @@ This file holds rules only. What a package or script does is in its own head com
 
 ## It is the app
 
-Every channel ships it: the betas, the previews and stable (`stable.yml`, each app built from the release's checkout; a release from before builds its own apps/mbui, `.github/stable-plan.py`'s `ui`).
+Every channel ships it: the betas, the previews and stable (`stable.yml`, each app built from the release's checkout).
 
 - Build features and performance work here and verify them here (`pionc test --release`, the platform's build). Component work goes in `pion/ui` (or upstream in `AFK-surf/invar`).
 - `pion/app/TOOLCHAIN` is the `AFK-surf/pion` commit every build's pionc is bootstrapped at (`pion/app/TOOLCHAIN_SEED`: the commit whose seed may stand in for its stage-2 build when it is the same one); every reader takes them through `pion/app/scripts/check-toolchain.sh --read` (exactly one line of a 40-hex lowercase commit, read bytewise, else nothing and exit 1), and the script (`pion-ui-check`, with `--self-test`) holds both files to it. `pion/app/scripts/ci_build_pion_toolchain.sh` bootstraps that pionc where no cache has it. It picks its compiler and linker itself, whatever `CC` a job set, so one toolchain cache key holds one build's bytes: pionc keys its front artefacts (checks, packages, units, test objects, Wasm32) on its semantic identity, which every `build --release` of one commit's compiler by this script shares (the identity follows how the code is cut into objects, not the C linker), but executables, test binaries and their metadata on the pionc image a run restores, as it keys everything where it has no semantic identity: on Windows, and for `--use-seed`'s seed, linked by hand.

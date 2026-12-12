@@ -164,8 +164,6 @@ pub struct ClientCore {
   mut browse_collate : (Array[String]) -> Option[Array[Int]]
   // what a UI said of itself (cc_calls_client.pion)
   client_reports : ClientReports
-  /// The pages shown, counted for the host to send (`cc_calls_words.pion`, `use-counts.ts`).
-  use_counts : UseCounts
   /// The books a reader asked of lately (`reader.*`), the account's.
   reader_books : ReaderBooks
   /// The charts made lately and the refusals (`mermaid.chart`, `cc_calls_mermaid.pion`): the core's, of no account.
@@ -624,7 +622,6 @@ pub fn ClientCore::new(
     browse_held: present::BrowseHeld::new(),
     browse_collate: fn(_names : Array[String]) -> Option[Array[Int]] { None },
     client_reports: reports,
-    use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
     mermaid_kept: MermaidKept::new(),
     station_origins: Map::new(),

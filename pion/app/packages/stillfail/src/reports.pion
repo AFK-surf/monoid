@@ -9,27 +9,15 @@ import "signals"
 import "ui"
 import "view"
 
-// still.fail's crash reports and timings, as its own Android app sends them (Crashes.kt,
-// BarTiming.kt): the host's (android/app/src/main/java/dev/mbui: Crashes.java, BarTiming.java), told here what only
-// the app knows: the account signed in (the crashes kept since the last report go as it), the core failing and started
-// again (CoreFailed), what the UI could not do as asked (UiFault), the bottom bar's switches (src/sfapp/bar_timing.mbt)
-// and the topics their pages subscribe, the window thread's hangs (mbui's src/ui/journal.mbt), how long the first page
-// took from the splash (`first_page`: src/sfapp/app.mbt's first_page_timing). iOS's host takes them
-// too (src/host/apple_reports.m: MetricKit's crash and hang reports; the bar's timing not), and macOS's (the same file:
-// the window thread's hangs and the errors got past, no MetricKit). Sanitized summaries and metrics also mirror to the
-// core's Cloud Trace spans (`client.error`, `client.metric`) whenever user reporting is enabled.
+// The host supplies failure markers and timing data. Only the core exports client.error and client.metric.
 
 ///|
-/// Whether the account signed in was told (once a process, as Android's MainActivity does).
+/// Whether pending crash markers have been read after sign-in.
 // moved to 00_init_order.pion: reported
 
 ///|
-/// Whether the host answered `hello != 0` (has a PostHog host reporter).
+/// Whether the platform has a native or web reporting bridge.
 // moved to 00_init_order.pion: host_has_reports
-
-///|
-/// Which hangs are sent (hang_gate.mbt).
-// moved to 00_init_order.pion: hang_gate
 
 ///|
 /// Longest single hang stall (ms) observed during the current foreground summary window.
@@ -460,8 +448,7 @@ fn hang_keep_local(h : ui::Hang) -> Unit {
 // moved to 00_init_order.pion: use_mb_bar
 
 ///|
-/// Shared `bar_switch` state machine for Cloud Trace (`client.metric`) across all hosts, and for PostHog on hosts
-/// where `bar_switch_ready` answers 1 (iOS, macOS, Windows, Web).
+/// Shared bar timing for Cloud Trace on platforms other than Android.
 // moved to 00_init_order.pion: bar_tracker
 
 ///|
@@ -588,7 +575,6 @@ fn emit_bar_switch_metric(json : String) -> Unit {
 fn emit_bar_switch(json : Option[String]) -> Unit {
   match json {
     Some(j) => {
-      host_tell("bar_switch", j, "", 0, 0) |> ignore
       emit_bar_switch_metric(j)
     }
     Option::None => ()
@@ -790,72 +776,29 @@ fn reports_start() -> Unit {
       core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("interaction")), ("duration_ms", codec::Json::Number(dmath::round_half_up(t.ready_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
-  if !has_host {
-    // (a build that reports nothing still keeps its long hangs in this device's log and mirrors severe hangs/summaries)
-    ui::hangs_told(Some(fn(h) {
-      hang_keep_local(h)
-      if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
-        max_hang_ms.v = h.stall_ms
-      }
-      if h.stall_ms >= hang_severe_ms && reporting_allowed() {
-        core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(safe_hang_summary(h)))])))
-      }
-    }))
-    ui::hang_summary_told(Some(fn(s) {
-      let peak_ms = max_hang_ms.v
-      max_hang_ms.v = 0.0
-      let decode_now = core::decode_fg_ms_total()
-      let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
-      hang_decode_start_ms.v = decode_now
-      // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
-      let wire = core::parsed_said()
-      if hang_summary_should_send(s) && reporting_allowed() {
-        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system()))
-      }
-    }))
-    // (no host's error report: what the UI could not do as asked goes as the core's `client.error` span, to Cloud Trace
-    // with the rest of its traces, and to the host's log; a page showing 这部分显示出错了 said nothing otherwise)
-    view::fault_told.v = Some(fn(said) {
-      let category = ui_fault_category(said)
-      hostapi::log("ui fault: " + category)
-      core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_fault")), ("message", codec::Json::String(category))])))
-    })
-    // (the core failing: told to the core started after it, the one failing being gone; the core sends only its first
-    // 1000 characters)
-    core::on_failed.v = Some(fn(reason) {
-      hostapi::log("core failed: " + reason)
-      pending_core_failed.v = Some(reason)
-    })
-    return
-  }
   core::on_failed.v = Some(fn(reason) {
-    host_tell("core_failed", reason, "", 0, 0) |> ignore
+    hostapi::log("core failed: " + reason)
     pending_core_failed.v = Some(reason)
   })
   // what the UI was asked that it could not do as asked, shown in its place by the boundary round it (UiFault)
   view::fault_told.v = Some(fn(said) {
     let category = ui_fault_category(said)
-    host_tell("ui_fault", category, "", 0, 0) |> ignore
+    hostapi::log("ui fault: " + category)
     if reporting_allowed() {
       core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_fault")), ("message", codec::Json::String(category))])))
     }
   })
-  // the settings' 发送使用统计和错误报告 (-1: a build that sends nothing, no row)
-  if host_tell("reporting", "", "", 0, 0) >= 0 {
+  // the settings' 发送使用统计和错误报告 (-1: the core alone keeps the preference)
+  if has_host && host_tell("reporting", "", "", 0, 0) >= 0 {
     sfbase::reporting_host.set(Some(sfbase::ReportingHost::{
       get: fn() { host_tell("reporting", "", "", 0, 0) == 1 },
       set: fn(on) { host_tell("set_reporting", "", "", if on { 1 } else { 0 }, 0) |> ignore },
     }))
   }
-  // the window thread's hangs (mbui's src/ui/journal.mbt), those hang_gate lets go; what the app did while shown as it
-  // is hidden, its hangs all counted (hangs per hour shown), the heaviest held sent before it and how many were not
   ui::hangs_told(Some(fn(h) {
     hang_keep_local(h)
     if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
       max_hang_ms.v = h.stall_ms
-    }
-    for s in hang_gate.offer(h) {
-      host_tell("hang", s.json().stringify(), "", 0, 0) |> ignore
     }
     if h.stall_ms >= hang_severe_ms && reporting_allowed() {
       core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(safe_hang_summary(h)))])))
@@ -871,49 +814,15 @@ fn reports_start() -> Unit {
     hang_decode_start_ms.v = decode_now
     // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
     let wire = core::parsed_said()
-    let (held, unsent, unsent_by) = hang_gate.flush()
-    for h in held {
-      host_tell("hang", h.json().stringify(), "", 0, 0) |> ignore
-    }
-    let kind = active_core_kind()
-    let json = match s.json() {
-      codec::Json::Object(m) => {
-        m.set("hangs_unsent", codec::Json::Number(unsent.to_double(), Option::None))
-        if !unsent_by.is_empty() {
-          let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-          { let it = collections::ordered_map_iter_lazy(unsent_by); while true { match (it.next)() { Some((k, v)) => {
-            by.set(k, codec::Json::Number(v.to_double(), Option::None))
-          }, None => break } } }
-          m.set("hangs_unsent_by", codec::Json::Object(by))
-        }
-        // (what the core said meanwhile to ids nothing held, let be unread, by what the ids were: how many, their
-        // length; none: not said)
-        let unheld : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        for u in core::unheld_said() {
-          unheld.set(u.0, codec::Json::Array([codec::Json::Number(u.1.to_double(), Option::None), codec::Json::Number(u.2.to_double(), Option::None)]))
-        }
-        if !unheld.is_empty() {
-          m.set("unheld", codec::Json::Object(unheld))
-        }
-        if kind != "" {
-          m.set("core_kind", codec::Json::String(kind))
-        }
-        if decode_ms >= 0.0 {
-          m.set("core_decode_ms", codec::Json::Number(bar_round2(decode_ms), Option::None))
-        }
-        codec::Json::Object(m)
-      }
-      j => j
-    }
-    host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
     if hang_summary_should_send(s) && reporting_allowed() {
       core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system()))
     }
   }))
+  if !has_host { return }
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0
   if !use_mb_bar.v {
     // On Android, BarTiming.java owns the single completion lifecycle (placed -> built -> Choreographer frame ->
-    // followed -> decoded / cut / timeout) and posts each finished bar_switch JSON back here so PostHog/logcat and
+    // followed -> decoded / cut / timeout) and posts each finished bar_switch JSON back here so logcat and
     // Cloud Trace consume the exact same settled record without rebuilding an idle screen.
     bind_android_bar_switch_channel(emit_bar_switch_metric)
   }
@@ -981,18 +890,17 @@ fn reports_start() -> Unit {
 }
 
 ///|
-/// The account signed in told to the host once the accounts are read (Android: Crashes.report, iOS: apple_reports.m,
-/// as the first account's `sub`): what crashed before this start goes as it, and so do the reports after.
+/// Consume pending markers after a signed-in account is available.
 fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
   if reported.v {
     return
   }
-  let sub = match accounts.value {
+  match accounts.value {
     Some(codec::Json::Array(a)) if a.length() > 0 =>
     match a[0] {
       codec::Json::Object(m) =>
       match collections::ordered_map_get_mapkey(m, "sub") {
-        Some(codec::Json::String(s)) => s
+        Some(codec::Json::String(s)) if s != "" => ()
         _ => return
       }
       _ => return
@@ -1003,7 +911,6 @@ fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
     if !reported.v {
       reported.v = true
       report_crash_pending()
-      host_tell("signed_in", sub, "", 0, 0) |> ignore
     }
   })
 }
@@ -1011,3 +918,23 @@ fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
 ///|
 /// A topic's first value this heavy (bytes) says where its bytes are with the bar's timing (BarTiming's `parts`).
 // moved to 00_init_order.pion: weights_floor
+
+///|
+fn hang_trigger_name(trigger : ui::HangTrigger) -> String {
+  match trigger {
+    .Stall => "stall"
+    .LateFrame => "late_frame"
+    .Blocking => "blocking"
+  }
+}
+
+///|
+fn hang_done_name(what : ui::Done) -> String {
+  match what {
+    .Event(name) => name
+    .Frame(_) => "frame"
+    .Present => "present"
+    .FrameEnd => "frame-end"
+    ui::Done::Small(_, _) => "small"
+  }
+}

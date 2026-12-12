@@ -40,7 +40,7 @@ function exportedSpans(bodies: unknown[]): Exported[] {
 
 test("client.error records new native/hang sources with 60s dedup, sanitization, and respects client.reports", async () => {
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();
@@ -76,7 +76,7 @@ test("client.error records new native/hang sources with 60s dedup, sanitization,
 
 test("slow client.* calls never emit RPC root spans colliding with telemetry spans", async () => {
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();
@@ -95,6 +95,7 @@ test("slow client.* calls never emit RPC root spans colliding with telemetry spa
     core.receive(ui, { kind: "call", id: 3, call: "client.wake", params: { away: 12_000 } });
     core.receive(ui, { kind: "call", id: 4, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 10_000, attrs: { shown_s: 10, hangs: 1, stalls: 0, max_ms: 30 } } });
     core.receive(ui, { kind: "call", id: 5, call: "client.focus", params: { visible: true, focused: true } });
+    assert.throws(() => parseCall("client.shown", {}));
     core.receive(ui, { kind: "call", id: 6, call: "client.shown", params: { page: "chats" } });
     core.receive(ui, { kind: "call", id: 7, call: "client.network", params: { cellular: false } });
     core.receive(ui, { kind: "call", id: 8, call: "client.device", params: { app: "desktop", build: "0.1.13845" } });
@@ -108,6 +109,7 @@ test("slow client.* calls never emit RPC root spans colliding with telemetry spa
     for (let id = 1; id <= 10; id++) {
       const reply = replies.find(([, m]) => (m as { id?: number }).id === id)?.[1];
       assert.ok(reply && "ok" in reply, `call id=${id} must succeed (got ${JSON.stringify(reply)})`);
+      if (id === 6) assert.deepEqual(reply.ok, {});
     }
 
     const all = exportedSpans(bodies);
@@ -143,7 +145,7 @@ test("slow client.* calls never emit RPC root spans colliding with telemetry spa
 
 test("ui.hang_summary: the screen's present jank, true GPU, late vsyncs and moved frames each send at their thresholds alone, their fields allowed", async () => {
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();
@@ -202,7 +204,7 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
   assert.throws(() => parseCall("client.metric", { kind: "unknown", duration_ms: 10 }));
 
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();

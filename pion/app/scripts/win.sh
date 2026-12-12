@@ -192,17 +192,6 @@ MBUI_SCHEMES=$schemes"
 $extra"
   env_lines="$env_lines
 MBUI_URL_SCHEMES=${MBUI_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
-  if [ -n "${STILLFAIL_POSTHOG:-}" ] && { [ "${MBUI_VARIANT:-preview}" = stable ] || [ "${MBUI_VARIANT:-preview}" = beta ]; }; then
-    local ph_path ph_host ph_key
-    ph_path=$(cygpath -w "$STILLFAIL_POSTHOG" 2>/dev/null || printf '%s' "$STILLFAIL_POSTHOG")
-    ph_host=$(node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(typeof d.host === "string" ? d.host : "");' "$ph_path") || return 1
-    ph_key=$(node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(typeof d.key === "string" ? d.key : "");' "$ph_path") || return 1
-    [ -n "$ph_key" ] || { echo "win.sh: no PostHog key in $STILLFAIL_POSTHOG" >&2; return 1; }
-    [ -z "$ph_host" ] || env_lines="$env_lines
-STILLFAIL_POSTHOG_HOST=$ph_host"
-    env_lines="$env_lines
-STILLFAIL_POSTHOG_KEY=$ph_key"
-  fi
   printf '%s\n' "$env_lines" > "$r/app.env"
   cat > "$r/app.rc" <<RC
 1 ICON "app.ico"

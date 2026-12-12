@@ -469,14 +469,6 @@ fn unheld(text : String, bytes : Option[Bytes]) -> Bool {
 }
 
 ///|
-/// The messages let be unread since this was last asked, for ids nothing held, by what the ids were (`topic stations`,
-/// `call screen.view`; `?` one let go of longer ago), the most first: how many, their length in all
-/// (Client::unheld_said).
-pub fn unheld_said() -> Array[(String, Int, Int)] {
-  client.unheld_said()
-}
-
-///|
 /// The message receive_said read and left for the frame, with what it read of it: `receive`, handed the same text as
 /// the frame is built, reads it no second time.
 // kept across runs: taken by the `receive` it was left for, another's put in its place

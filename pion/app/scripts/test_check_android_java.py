@@ -43,7 +43,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     (invar_java / "MainActivity.java").write_text(
         "package dev.invar;\n"
         "import androidx.webkit.WebViewCompat;\n"
-        "public class MainActivity { public static void init() { WebViewCompat.ping(); int x = R.string.posthog_host; } }\n",
+        "public class MainActivity { public static void init() { WebViewCompat.ping(); int x = R.string.fixture_label; } }\n",
         encoding="utf-8",
     )
     (invar_java / "Delta.java").write_text("package dev.invar;\npublic class Delta {}\n", encoding="utf-8")
@@ -124,7 +124,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
                 "res": ["app/src/main/res"],
                 "lock": "apk.lock",
                 "merged": [],
-                "strings": {"posthog_host": ["STILLFAIL_POSTHOG", "host"]},
+                "strings": {"fixture_label": ["FIXTURE_LABEL_JSON", "label"]},
                 "variants": {
                     "beta": {
                         "applicationId": "fail.still.test.beta",

@@ -8,7 +8,6 @@
 -keep class com.facebook.hermes.intl.** { *; }
 -keep class com.facebook.jni.** { *; }
 -keep class com.facebook.soloader.nativeloader.** { *; }
-# Crash reports (Crashes.java) carry the stack as it is: names, files and lines kept, so PostHog can group and show
-# them without a mapping file (as still.fail's Android app's proguard-rules.pro).
+# Keep local crash stacks readable without a mapping file.
 -dontobfuscate
 -keepattributes SourceFile,LineNumberTable

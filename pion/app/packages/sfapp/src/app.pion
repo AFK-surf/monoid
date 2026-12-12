@@ -916,17 +916,15 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (what the app shows, by its kind alone, told the window thread's journal as it changes, on every host: what its
   // hang reports and the device's performance record say; no frame asks it)
   host_reacts(root, wid, fn() { sfbase::shown_kind(shown_now(src, root.window_w())) }, ui::journal_shows)
-  // (to a core that sends its traces (client/core-ts's trace.ts, on any cloud) or counts what people use (its
-  // use-counts.ts: a build given still.fail's project, on its own cloud), whether to, as the settings say, and while
-  // it counts, what the app shows by that same kind alone, each as it changes; nothing to one that does neither, as
-  // under a Tester or a replay. A core started again is told again by the client: Client::restarted)
-  host_reacts(root, wid, fn() { sfbase::reports_told(src, sfbase::shown_kind(shown_now(src, root.window_w()))) }, fn(told) {
+  // The process host tells a tracing core once, and again when the switch changes.
+  host_reacts(root, wid, fn() { sfbase::reports_told(src) }, fn(told) {
     match told {
-      Some((on, kind)) => {
-        (src.call)("client.reports", codec::Json::Object(collections::ordered_map_from_array([("on", (if on { codec::Json::True } else { codec::Json::False }))])), sfbase::answer_unread)
-        if kind != "" {
-          (src.call)("client.shown", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String(kind))])), sfbase::answer_unread)
+      Some(on) => {
+        // Older builds kept the opt-out only in the core. Apply it to the host once, before the settings page opens.
+        if !on && sfbase::reporting_host.get() is Some(host) && (host.get)() {
+          (host.set)(false)
         }
+        (src.call)("client.reports", codec::Json::Object(collections::ordered_map_from_array([("on", (if on { codec::Json::True } else { codec::Json::False }))])), sfbase::answer_unread)
       }
       None => ()
     }

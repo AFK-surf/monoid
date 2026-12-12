@@ -222,7 +222,6 @@ wait
 # STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
 for platform in $platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
-  node "$root/scripts/posthog-key.ts" >&2
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
   break

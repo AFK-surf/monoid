@@ -35,7 +35,6 @@ jobs:
         run: |
           set -eu
           (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          node scripts/posthog-key.ts
           (cd station && rm -rf dist && pnpm run build:node)
           STILLFAIL_STATION_BUILT=1 STILLFAIL_SIGN_STATION=1 STILLFAIL_SIGN_RECORD="$RUNNER_TEMP/sign-pairs" \
             sh scripts/station-bundle.sh "$RUNNER_TEMP/bundle" darwin-arm64

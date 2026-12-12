@@ -101,9 +101,6 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
-  if !call_name.starts_with("client.") {
-    self.use_count_call(call_name)
-  }
   let params = self.aim_moved_call(params)
   // (under way on `doing` from here until it is answered, as its policy says: cc_call_doing.pion)
   self.begin_call_doing(id, call_name, params)

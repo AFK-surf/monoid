@@ -2639,7 +2639,6 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           # Once still.fail's accounts moved into monoid's cloud (the variable CLOUD_MOVED on: workflows/move-cloud.yml),
           # its API forwards there (cloud/src/guests.ts).
@@ -2820,7 +2819,6 @@ jobs:
         if: github.ref == 'refs/heads/main'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: sh .github/deploy.sh ${{ needs.plan.outputs.parts }}
       - name: Build the web deployment without publishing
         if: github.ref != 'refs/heads/main'
@@ -2831,7 +2829,7 @@ jobs:
 
   # monoid's cloud (deploy.py CLOUDS: monoid.build, its test channel monoid.zone), in the company's Cloudflare account:
   # the same API and static parts, after still.fail's, as their own jobs (each fits its 5 minutes on its own). Its
-  # secrets are its own token, keys.json, Google client and FCM service account (monoid-build's); APNs, PostHog and
+  # secrets are its own token, keys.json, Google client and FCM service account (monoid-build's); APNs and
   # the Google Cloud telemetry account are still.fail's. Its test channel's site (monoid.zone: website/ named monoid.zone; monoid.build's with the stable release),
   # not still.fail's status page, nor its relay (by hand, as ours).
   # monoid's jobs (monoid-*) run only while the repository's variable MONOID_CI is on (turned off 2026-11-04, as asked).
@@ -2869,7 +2867,6 @@ jobs:
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
         run: sh .github/deploy.sh api
 
@@ -2909,7 +2906,6 @@ jobs:
         env:
           STILLFAIL_CLOUD: monoid
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: sh .github/deploy.sh ${{ steps.parts.outputs.parts }}
       - if: contains(steps.parts.outputs.parts, 'web-beta')
         uses: actions/upload-artifact@v4
@@ -2946,7 +2942,6 @@ jobs:
         env:
           # (the native parts this commit's natives jobs published, downloaded by scripts/native.ts with GitHub's token)
           GH_TOKEN: ${{ github.token }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           # AFK's Developer ID and notary profile (.github/mac_signing.py).
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
@@ -3125,7 +3120,6 @@ jobs:
       - name: Build and sign the beta Android app
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh android
       # Its files put (named by its version, nothing points at them until put writes the feed; mbui-size.yml reads the
@@ -3144,7 +3138,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
           set -o pipefail
@@ -3161,7 +3154,7 @@ jobs:
             fi
           fi
           failed=""
-          if (unset ANDROID_DEBUG_KEYSTORE_B64 POSTHOG_JSON
+          if (unset ANDROID_DEBUG_KEYSTORE_B64
               sh scripts/release-put.sh --files "$RUNNER_TEMP/release" &&
               sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"); then
             echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
@@ -3456,20 +3449,13 @@ jobs:
               bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-darwin
           fi
       # pnpm and its store only where the core's bytecode is not kept (HBC_CACHE): only a core made here installs the
-      # packages. Asked with the PostHog project the build makes it with, so that the key is the build's.
+      # packages.
       - id: hbc
         if: runner.environment != 'self-hosted'
         env:
-          POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
           MBUI_BUILD: ${{ needs.plan.outputs.build_number }}
         run: |
-          if [ -n "${POSTHOG_JSON:-}" ]; then
-            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog-kept.json")
-            export STILLFAIL_POSTHOG="$RUNNER_TEMP/posthog-kept.json"
-          fi
-          unset POSTHOG_JSON
           if bash pion/app/scripts/core.sh hermes-kept apple; then echo "kept=true" >> "$GITHUB_OUTPUT"; fi
-          rm -f "$RUNNER_TEMP/posthog-kept.json"
       # Restore prebuilt client/core-ts/node_modules (exact lockfile match) so hbc misses skip npm i -g pnpm and the
       # 4-workspace pnpm-macOS store (~143 MB).
       - id: core-nm
@@ -3580,16 +3566,9 @@ jobs:
       - name: Bundle the beta Mac app for signing
         id: bundle
         env:
-          POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
           MBUI_BUILD: ${{ needs.plan.outputs.build_number }}
         run: |
           set -eu
-          if [ -n "${POSTHOG_JSON:-}" ]; then
-            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
-            export STILLFAIL_POSTHOG="$RUNNER_TEMP/posthog.json"
-          fi
-          unset POSTHOG_JSON
-          trap 'rm -f "$RUNNER_TEMP/posthog.json"' EXIT
           case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
           MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
@@ -3791,7 +3770,6 @@ jobs:
       - name: Sign and notarize the beta Mac app (and monoid's beside it)
         if: github.ref == 'refs/heads/main'
         env:
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           # AFK's Developer ID and notary profile (.github/mac_signing.py).
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
@@ -3922,7 +3900,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Both Windows targets use the same Hermes version as Linux (scripts/native.ts). Build each core once
+  # Both Windows targets use the same Hermes version as Linux (scripts/native.ts). Build the core once
   # so esbuild, Babel and hermesc do not compete with the Windows link on either runner.
   core-hbc-win:
     needs: [plan]
@@ -3935,7 +3913,6 @@ jobs:
       STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
       HBC_CACHE_KEEP: '3'
-      MONOID_CI: ${{ vars.MONOID_CI }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
@@ -3958,19 +3935,12 @@ jobs:
         id: hbc-cache
         with:
           path: .ci/hbc
-          key: mbui-linux-posthog-hbc-${{ github.sha }}
-          restore-keys: mbui-linux-posthog-hbc-
-      - name: Check both cores before installing packages
+          key: mbui-linux-winhbc-${{ github.sha }}
+          restore-keys: mbui-linux-winhbc-
+      - name: Check the shared core before installing packages
         id: hbc
-        env:
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: |
-          if [ -n "$POSTHOG_JSON" ]; then
-            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
-          fi
-          unset POSTHOG_JSON
-          STILLFAIL_POSTHOG="$RUNNER_TEMP/posthog.json" bash pion/app/scripts/core.sh hermes-kept || exit 0
-          [ "$MONOID_CI" != on ] || bash pion/app/scripts/core.sh hermes-kept || exit 0
+          bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
       - id: core-nm
         if: steps.hbc.outputs.kept != 'true'
@@ -3983,41 +3953,24 @@ jobs:
         with: { node: 'false', pnpm-save: 'false' }
       - if: steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
         run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline)
-      - name: Build or copy the Windows cores
+      - name: Build or copy the shared Windows core
         run: |
-          trap 'rm -f "$RUNNER_TEMP/posthog.json"' EXIT
           set -o pipefail
-          build_core() {
-            local out="$RUNNER_TEMP/core-$1" upload="$RUNNER_TEMP/hbc-upload/$1"
-            # Hermes warnings include entire lines of the minified bundle.
-            MBUI_CORE_OUT="$out" STILLFAIL_POSTHOG="$2" bash pion/app/scripts/core.sh hermes 2>&1 | awk 'length <= 500' || return 1
-            test -s "$out/core.hbc" || return 1
-            mkdir -p "$upload" || return 1
-            cp "$out/core.hbc" "$upload/"
-          }
-          if [ "$MONOID_CI" = on ] && [ -s "$RUNNER_TEMP/posthog.json" ]; then
-            build_core monoid "" &
-            monoid=$!
-          fi
-          sf_rc=0 monoid_rc=0
-          build_core stillfail "$RUNNER_TEMP/posthog.json" || sf_rc=$?
-          if [ -n "${monoid:-}" ]; then wait "$monoid" || monoid_rc=$?; fi
-          [ "$sf_rc" -eq 0 ] && [ "$monoid_rc" -eq 0 ] || exit 1
-          if [ "$MONOID_CI" = on ] && [ ! -s "$RUNNER_TEMP/posthog.json" ]; then
-            # Without PostHog both products use the same core.
-            cp -r "$RUNNER_TEMP/hbc-upload/stillfail" "$RUNNER_TEMP/hbc-upload/monoid"
-          fi
+          # Hermes warnings include entire lines of the minified bundle.
+          out="$RUNNER_TEMP/core-hbc"
+          MBUI_CORE_OUT="$out" bash pion/app/scripts/core.sh hermes 2>&1 | awk 'length <= 500'
+          test -s "$out/core.hbc"
       - uses: actions/upload-artifact@v4
         timeout-minutes: 1
         with:
           name: beta-core-hbc-${{ github.sha }}
-          path: ${{ runner.temp }}/hbc-upload
+          path: ${{ runner.temp }}/core-hbc/core.hbc
           if-no-files-found: error
           retention-days: 1
       - id: held
         run: |
           [ -d .ci/hbc ] || exit 0
-          echo "key=mbui-linux-posthog-hbc-$(sh pion/app/scripts/held.sh .ci/hbc)" >> "$GITHUB_OUTPUT"
+          echo "key=mbui-linux-winhbc-$(sh pion/app/scripts/held.sh .ci/hbc)" >> "$GITHUB_OUTPUT"
       - if: steps.held.outputs.key != '' && steps.held.outputs.key != steps.hbc-cache.outputs.cache-matched-key
         uses: actions/cache/save@v4
         continue-on-error: true
@@ -4052,8 +4005,7 @@ jobs:
     # As preview.yml's windows job: the app built in the background from as early as it can be, the core's bytecode,
     # the installer's program and (only for a core not kept) pnpm and the packages made beside it; then packed (setup.c
     # --pack, its files on all the cores, its raw form written as it packs), signed and put. One after another, the
-    # setup's store, the packages and a core made anew (never kept: this job's has PostHog's in it, which preview's has
-    # not, and none was saved) were 95-126 s before the build began (main 134069744686, cut at 333 s, 2026-11-17).
+    # setup and core builds can otherwise delay the Windows link.
     steps:
       # (the natives' keys are git's blobs: the checkout as git has it; when the job began, for monoid's deadline below,
       # and when it is cut, for the build's own limit to the second, scripts/with-timeout.sh: first, before pwsh's start)
@@ -4165,34 +4117,20 @@ jobs:
           "$LLVM/clang.exe" --version | head -n 1
       - name: Build (the beta Windows app), started
         id: started
-        env:
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: |
-          # the PostHog project its core and host reports send to (written here before win.sh build embeds MBUI_ENV)
-          PH=""
-          if [ -n "${POSTHOG_JSON:-}" ]; then
-            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
-            echo "POSTHOG_FILE=$RUNNER_TEMP/posthog.json" >> "$GITHUB_ENV"
-            PH="$RUNNER_TEMP/posthog.json"
-          fi
-          unset POSTHOG_JSON
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           build=$STILLFAIL_BUILD
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$build" > "$B/build"
-          nohup bash -c 'STILLFAIL_POSTHOG="$2" MBUI_WIN_CORE=0 MBUI_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" "$PH" > /dev/null 2>&1 &
+          nohup bash -c 'MBUI_WIN_CORE=0 MBUI_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
-      # core.hbc by its inputs (HBC_CACHE), PostHog's project in its key: this job's own, saved below, apart from
-      # preview.yml's (mbui-win-hbc-, none of PostHog's), which it falls back to (monoid's beta, below, has none either)
       - uses: actions/cache/restore@v4
         id: hbc-cache
         with:
           path: .ci/hbc
-          key: mbui-win-posthog-hbc-${{ github.sha }}
-          restore-keys: |
-            mbui-win-posthog-hbc-
-            mbui-win-hbc-
+          key: mbui-win-hbc-${{ github.sha }}
+          restore-keys: mbui-win-hbc-
       - &download-win-hbc
         if: needs.core-hbc-win.result == 'success'
         uses: actions/download-artifact@v4
@@ -4201,32 +4139,25 @@ jobs:
           path: ${{ runner.temp }}/core-hbc
       # The key includes the compiler binary. Use the Windows key for both win.sh and stable.yml.
       - &import-win-hbc
-        name: Import the cores under the Windows cache keys
+        name: Import the core under the Windows cache key
         if: needs.core-hbc-win.result == 'success'
-        env:
-          MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
           export MBUI_BUILD="$STILLFAIL_BUILD"
           engine=$(node scripts/native.ts path engine win32-x64)
           HERMESC=$(cygpath -m "$engine/hermesc.exe")
           export HERMESC
           mkdir -p .ci/hbc
-          import_core() {
-            local src="$RUNNER_TEMP/core-hbc/$1/core.hbc" key
-            test -s "$src"
-            key=$(STILLFAIL_POSTHOG="$2" bash pion/app/scripts/core.sh hermes-key)
-            case "$key" in ''|*[!0-9a-f]*) echo "import-win-hbc: invalid key '$key'" >&2; exit 1 ;; esac
-            cp "$src" ".ci/hbc/$key.hbc.$$.tmp"
-            mv -f ".ci/hbc/$key.hbc.$$.tmp" ".ci/hbc/$key.hbc"
-          }
-          import_core stillfail "${POSTHOG_FILE:-}"
-          if [ "$MONOID_CI" = on ]; then import_core monoid ""; fi
+          src="$RUNNER_TEMP/core-hbc/core.hbc"
+          test -s "$src"
+          key=$(bash pion/app/scripts/core.sh hermes-key)
+          case "$key" in ''|*[!0-9a-f]*) echo "import-win-hbc: invalid key '$key'" >&2; exit 1 ;; esac
+          cp "$src" ".ci/hbc/$key.hbc.$$.tmp"
+          mv -f ".ci/hbc/$key.hbc.$$.tmp" ".ci/hbc/$key.hbc"
           # A cache hit skips the pruning in core.sh hermes.
           keep="${HBC_CACHE_KEEP:-3}"
           ls -t .ci/hbc/*.hbc 2>/dev/null | tail -n "+$((keep + 1))" | xargs -r rm -f
       # Whether pnpm, its store and the core's packages are needed: only for a core.hbc not kept (the release's scripts
-      # after need Node's own modules alone, and release-put.sh its curl). monoid's beta's (no PostHog) is asked too
-      # where it is packed below.
+      # after need Node's own modules alone, and release-put.sh its curl).
       - name: The core's bytecode, kept?
         id: hbc
         run: |
@@ -4234,8 +4165,7 @@ jobs:
           # (pion/app/scripts/core.sh built_at_define), so asked without it no key was the release's (main 135828927558)
           export MBUI_BUILD="$STILLFAIL_BUILD"
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
-          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash pion/app/scripts/core.sh hermes-kept || exit 0
-          [ "${{ vars.MONOID_CI }}" != on ] || bash pion/app/scripts/core.sh hermes-kept || exit 0
+          bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
       # Restore pnpm store only (avoid a 15-30 s Post Run cache save at the 5-minute cliff; preview.yml's windows job
       # maintains pnpm-Windows-*). Node is already on PATH from the earlier step.
@@ -4257,33 +4187,18 @@ jobs:
         run: |
           touch pion/app/out/setup-bare/setup-bare.exe
           echo "win.sh: setup-bare (x64) restored from cache"
-      # (beside the build: kept, a copy; else made on the cores cl leaves. monoid's core (no PostHog) and still.fail's
-      # core (with PostHog) run in parallel into separate MBUI_CORE_OUT dirs so both populate HBC_CACHE in ~27 s instead
-      # of ~54 s sequentially; still.fail's writes pion/app/out/core/core.hbc for `win.sh put`. The installer's program
-      # is compiled beside them when not restored from cache: it writes only out/setup-bare.)
       - name: The core's bytecode (Hermes) and the installer's own program
         run: |
           export MBUI_BUILD="$STILLFAIL_BUILD"
           bash pion/app/scripts/win.sh setup-bare > "$RUNNER_TEMP/setup-bare.log" 2>&1 &
           setup_bare=$!
-          monoid_core=""
-          if [ "${{ vars.MONOID_CI }}" = on ] && [ -n "${POSTHOG_FILE:-}" ] && [ "${{ steps.hbc.outputs.kept }}" != true ]; then
-            (unset STILLFAIL_POSTHOG; MBUI_CORE_OUT="$RUNNER_TEMP/core-monoid" bash pion/app/scripts/win.sh core) > "$RUNNER_TEMP/monoid-core.log" 2>&1 &
-            monoid_core=$!
-          fi
           core_rc=0
-          STILLFAIL_POSTHOG=${POSTHOG_FILE:-} bash pion/app/scripts/win.sh core || core_rc=$?
-          monoid_rc=0
-          if [ -n "$monoid_core" ]; then
-            wait "$monoid_core" || monoid_rc=$?
-            cat "$RUNNER_TEMP/monoid-core.log"
-            rm -rf "$RUNNER_TEMP/core-monoid"
-          fi
+          bash pion/app/scripts/win.sh core || core_rc=$?
           [ ! -d .ci/hbc ] || echo "HBC_CACHE: $(ls .ci/hbc | wc -l) files, $(du -sm .ci/hbc | cut -f1) MB"
           setup_rc=0
           wait "$setup_bare" || setup_rc=$?
           cat "$RUNNER_TEMP/setup-bare.log"
-          [ "$core_rc" = 0 ] && [ "$monoid_rc" = 0 ] && [ "$setup_rc" = 0 ]
+          [ "$core_rc" = 0 ] && [ "$setup_rc" = 0 ]
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
@@ -4314,7 +4229,6 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
-          export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
           MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win
       # Its files put (named by its version, nothing points at them until put writes the feeds), beside monoid's beta
       # Windows app (build.monoid.desktop.beta): the same program, linked again with its own resources (its id, name and
@@ -4377,7 +4291,7 @@ jobs:
             taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
             sleep 1
           fi
-          [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-posthog-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+          [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
       # (its CAS, main's, where it changed: after the step above stopped what a cut build left running)
       - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         uses: ./.github/actions/pion-ui
@@ -4491,30 +4405,19 @@ jobs:
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started
         id: started
-        env:
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: |
-          PH=""
-          if [ -n "${POSTHOG_JSON:-}" ]; then
-            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
-            echo "POSTHOG_FILE=$RUNNER_TEMP/posthog.json" >> "$GITHUB_ENV"
-            PH="$RUNNER_TEMP/posthog.json"
-          fi
-          unset POSTHOG_JSON
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win-arm64: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$STILLFAIL_BUILD" > "$B/build"
-          nohup bash -c 'STILLFAIL_POSTHOG="$2" MBUI_WIN_CORE=0 MBUI_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" "$PH" > /dev/null 2>&1 &
+          nohup bash -c 'MBUI_WIN_CORE=0 MBUI_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # Both targets use the x64 compiler's cache keys.
       - uses: actions/cache/restore@v4
         id: hbc-cache
         with:
           path: .ci/hbc
-          key: mbui-win-posthog-hbc-${{ github.sha }}
-          restore-keys: |
-            mbui-win-posthog-hbc-
-            mbui-win-hbc-
+          key: mbui-win-hbc-${{ github.sha }}
+          restore-keys: mbui-win-hbc-
       - *download-win-hbc
       - *import-win-hbc
       - name: The core's bytecode, kept?
@@ -4522,8 +4425,7 @@ jobs:
         run: |
           export MBUI_BUILD="$STILLFAIL_BUILD"
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
-          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash pion/app/scripts/core.sh hermes-kept || exit 0
-          [ "${{ vars.MONOID_CI }}" != on ] || bash pion/app/scripts/core.sh hermes-kept || exit 0
+          bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
       - if: steps.hbc.outputs.kept != 'true'
         uses: ./.github/actions/setup
@@ -4550,24 +4452,12 @@ jobs:
           export MBUI_BUILD="$STILLFAIL_BUILD"
           bash pion/app/scripts/win.sh setup-bare > "$RUNNER_TEMP/setup-bare.log" 2>&1 &
           setup_bare=$!
-          monoid_core=""
-          if [ "${{ vars.MONOID_CI }}" = on ] && [ -n "${POSTHOG_FILE:-}" ] && [ "${{ steps.hbc.outputs.kept }}" != true ]; then
-            (unset STILLFAIL_POSTHOG; MBUI_CORE_OUT="$RUNNER_TEMP/core-monoid" bash pion/app/scripts/win.sh core) > "$RUNNER_TEMP/monoid-core.log" 2>&1 &
-            monoid_core=$!
-          fi
           core_rc=0
-          STILLFAIL_POSTHOG=${POSTHOG_FILE:-} bash pion/app/scripts/win.sh core | awk 'length($0) <= 500' || core_rc=$?
-          monoid_rc=0
-          if [ -n "$monoid_core" ]; then
-            wait "$monoid_core" || monoid_rc=$?
-            cat "$RUNNER_TEMP/monoid-core.log"
-            rm -rf "$RUNNER_TEMP/core-monoid"
-          fi
+          bash pion/app/scripts/win.sh core | awk 'length($0) <= 500' || core_rc=$?
           setup_rc=0
           wait "$setup_bare" || setup_rc=$?
           cat "$RUNNER_TEMP/setup-bare.log"
           [ "$core_rc" -eq 0 ] || exit "$core_rc"
-          [ "$monoid_rc" -eq 0 ] || exit "$monoid_rc"
           [ "$setup_rc" -eq 0 ] || exit "$setup_rc"
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -4595,7 +4485,6 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
-          export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
           MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win-arm64
       - name: Put its files, and pack and sign monoid's beta Windows app for ARM64 from the same build
         id: monoid

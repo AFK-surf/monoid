@@ -28,7 +28,6 @@ test("a station release includes every worker built, including workers in new di
     file("mock-bin/node", `#!/bin/sh
 set -eu
 case "$1" in
-  */posthog-key.ts) mkdir -p "$BUNDLE_TEST_ROOT/dist/admin"; printf '{}' > "$BUNDLE_TEST_ROOT/dist/admin/posthog.json" ;;
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
     launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
     helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case "$4" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;
@@ -81,8 +80,8 @@ done
 });
 
 // scripts/release.sh builds the station once and bundles the platforms side by side (STILLFAIL_STATION_BUILT=1): a
-// bundle then neither writes dist/admin again nor builds station/dist, taking both as they are.
-test("a bundle told the station is built takes dist/admin and station/dist as they are", { skip: process.platform === "win32" }, () => {
+// bundle takes the existing station/dist.
+test("a bundle told the station is built reuses station/dist", { skip: process.platform === "win32" }, () => {
   const root = mkdtempSync(join(tmpdir(), "station-bundle-built-"));
   const file = (path: string, content = "fixture") => {
     const absolute = join(root, path);
@@ -95,12 +94,10 @@ test("a bundle told the station is built takes dist/admin and station/dist as th
     for (const path of ["bin/stillfail", ".node-version", "natives/stillfail-station", "natives/mesh.node", "natives/stillfail-runner",
       "natives/stillfail-rescue", "natives/stillfail-pion", "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/stillfail-screen-linux",
       "pion/rules/js/rules-wasm.mjs", "pion/rules/js/pion_wasm_rt.mjs", "pion/rules/js/rules.wasm"]) file(path);
-    file("dist/admin/posthog.json", "built before");
     file("station/dist/main.js", "built before");
     file("mock-bin/node", `#!/bin/sh
 set -eu
 case "$1" in
-  */posthog-key.ts) echo "posthog-key.ts run again" >&2; exit 9 ;;
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
     launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;;
     screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;
@@ -116,7 +113,6 @@ esac
     delete env.STILLFAIL_SIGN_STATION;
     execFileSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], { env });
     assert.equal(readFileSync(join(root, "out/stillfail/station/main.js"), "utf8"), "built before");
-    assert.equal(readFileSync(join(root, "out/stillfail/dist/admin/posthog.json"), "utf8"), "built before");
     assert.equal(readFileSync(join(root, "station/dist/main.js"), "utf8"), "built before", "station/dist left as it was");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

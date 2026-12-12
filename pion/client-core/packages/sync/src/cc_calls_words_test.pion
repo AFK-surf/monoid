@@ -78,23 +78,10 @@ test "4H-18 words: each question answered as words.ts answers it, the caret floo
   ww_must(ww_code(bad) == "invalid_params", "text not a string: " + base_codec::json_stringify(bad))
 }
 
-test "4H-18 client.shown counted only while reports are on (a page's kind alone), let go when turned off; client.network takes a bool" {
+test "client.shown accepts a page for older apps, client.network takes a bool" {
   let rt = effect::Runtime::new()
   let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
-  let _ = ww_ok(ww_now(core, "{\"id\":1,\"call\":\"client.shown\",\"params\":{\"page\":\"Chat\"}}"))
-  ww_must(core.take_use_counts().length() == 0, "nothing counted before the app says to")
-  let _ = ww_ok(ww_now(core, "{\"id\":2,\"call\":\"client.reports\",\"params\":{\"on\":true}}"))
-  for p in ["Chat", "Setting Usage", "Chat", "chat/x", "1abc", ""] {
-    let _ = ww_ok(ww_now(core, "{\"id\":3,\"call\":\"client.shown\",\"params\":{\"page\":\"" + p + "\"}}"))
-  }
-  let counts = core.take_use_counts()
-  ww_must(counts.length() == 2, "two kinds: " + counts.length().to_string())
-  ww_must(counts[0].0 == "page" && counts[0].1 == "Chat" && counts[0].2 == 2, "Chat twice")
-  ww_must(counts[1].1 == "Setting Usage" && counts[1].2 == 1, "a kind with a space")
-  ww_must(core.take_use_counts().length() == 0, "taken once")
-  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"client.shown\",\"params\":{\"page\":\"Home\"}}"))
-  let _ = ww_ok(ww_now(core, "{\"id\":5,\"call\":\"client.reports\",\"params\":{\"on\":false}}"))
-  ww_must(core.take_use_counts().length() == 0, "dropped as turned off")
+  ww_must(ww_ok(ww_now(core, "{\"id\":1,\"call\":\"client.shown\",\"params\":{\"page\":\"Chat\"}}")) == "{}", "acknowledged")
   ww_must(ww_code(ww_now(core, "{\"id\":6,\"call\":\"client.shown\",\"params\":{}}")) == "invalid_params", "page required")
   ww_must(ww_ok(ww_now(core, "{\"id\":7,\"call\":\"client.network\",\"params\":{\"cellular\":true}}")) == "{}", "network taken")
   ww_must(ww_code(ww_now(core, "{\"id\":8,\"call\":\"client.network\",\"params\":{\"cellular\":\"yes\"}}")) == "invalid_params", "cellular a bool")

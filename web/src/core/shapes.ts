@@ -2300,11 +2300,7 @@ export interface PrefsView {
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
 	 */
 	sendKey?: string;
-	/**
-	 * Whether what people use is counted and sent from this device, and its traces, where its host keeps no
-	 * switch of its own (设置 → 关于 → 发送使用统计和错误报告: macOS, Windows, Linux, the web; use-counts.ts, trace.ts): `off`,
-	 * or none for on.
-	 */
+	/** Device trace preference: `off`, or absent for on. */
 	reports?: string;
 	/**
 	 * When a done chat is offered to archive (drawn faded): `off`, never;
@@ -2419,11 +2415,6 @@ export interface PrefsView {
 	/** The most a file opened and let go is brought whole by itself on this device, in bytes: 0 any; none: 1 GB. */
 	fillMax?: number;
 	device?: DeviceView;
-	/**
-	 * Whether this device's core sends what people use (use-counts.ts: a build given still.fail's project, on
-	 * its own cloud); none: it sends nothing, and the app tells it nothing of it.
-	 */
-	counted?: boolean;
 	/**
 	 * Whether this device's core sends its traces (trace.ts), on any cloud; none: it sends none, and the app
 	 * tells it nothing of it (`client.reports`).

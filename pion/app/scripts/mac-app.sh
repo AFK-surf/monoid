@@ -398,19 +398,11 @@ if [ "$VARIANT" = mbui ]; then
 else
   DISPLAY=$NAME
 fi
-# PostHog's project its window thread's hangs and the errors it got past go to (pion/app/packages/stillfail_host/native/stillfail_reports_apple.m), as iOS's
-# (ios-core.sh) and Android's: the file STILLFAIL_POSTHOG names ({host, key}: .github/release-desktop.sh writes it from
-# POSTHOG_JSON); still.fail's own app alone. Without it the app sends nothing and shows no switch for it.
-ph_host= ph_key=
-if [ -n "${STILLFAIL_POSTHOG:-}" ] && [ -n "$OWN" ]; then
-  ph_host=$(plutil -extract host raw -o - "$STILLFAIL_POSTHOG") && ph_key=$(plutil -extract key raw -o - "$STILLFAIL_POSTHOG") \
-    && [ -n "$ph_key" ] || { echo "mac-app.sh: no PostHog key in $STILLFAIL_POSTHOG" >&2; exit 1; }
-fi
 # The Info.plist written in one go: plutil's 30-odd inserts, each its own process reading and writing the file, were
 # 2-3 s of the Mac app's job.
 rm -f "$PLIST"
 ID=$ID NAME=$NAME DISPLAY=$DISPLAY EXE=$EXE N=$N MINOS=$MINOS FEED=$FEED ENV_KV=$ENV_KV \
-  PH_HOST=$ph_host PH_KEY=$ph_key python3 - "$PLIST" "${SCHEMES[@]}" <<'PY'
+  python3 - "$PLIST" "${SCHEMES[@]}" <<'PY'
 import os, plistlib, sys
 e = os.environ
 p = {
@@ -448,9 +440,6 @@ for item in e.get("ENV_KV", "").split(";"):
         k, v = item.split("=", 1)
         if k != "MBUI_STATION_NAME":
             env[k] = v
-if e["PH_KEY"]:
-    p["StillfailPosthogHost"] = e["PH_HOST"]
-    p["StillfailPosthogKey"] = e["PH_KEY"]
 # the links that open it (stillfail://o/…, as still.fail's desktop app takes them: mac_app.m, then sfapp's links)
 if sys.argv[2:]:
     p["CFBundleURLTypes"] = [{"CFBundleURLName": e["NAME"], "CFBundleURLSchemes": sys.argv[2:]}]

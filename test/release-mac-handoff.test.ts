@@ -42,14 +42,13 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.monoid-hand\.outputs\.key \}\}/);
   assert.equal(desktop.includes("name: mac-beta-${{ github.sha }}"), false, "desktop no longer uploads redundant signed mac-beta artifact");
 
-  // One keychain opened once around both, with the signing secrets and PostHog's alone: no Cloudflare token.
+  // One keychain opened once around both, with the signing secrets alone: no Cloudflare token.
   const sign = stepOf(desktop, /- name: Sign and notarize the beta Mac app \(and monoid's beside it\)/);
   assert.ok(sign, "signing step present");
   assert.match(sign, /if: github\.ref == 'refs\/heads\/main'/);
   assert.match(sign, /run: python3 \.github\/mac_signing\.py run -- sh \.github\/release-desktop-both\.sh "\$RUNNER_TEMP\/release" "\$RUNNER_TEMP\/monoid"\n/);
   assert.equal(sign.match(/mac_signing\.py run/g)?.length, 1, "the keychain is opened once");
   assert.match(sign, /MONOID_CI: \$\{\{ vars\.MONOID_CI \}\}/);
-  assert.match(sign, /POSTHOG_JSON: \$\{\{ secrets\.POSTHOG_JSON \}\}/);
   for (const secret of ["MACOS_DEVELOPER_ID_KEYCHAIN_B64_1", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_2", "KEYCHAIN_PASSWORD_AFK", "RELEASE_SIGNING_KEY"]) {
     assert.match(sign, new RegExp(`${secret}: \\$\\{\\{ secrets\\.${secret} \\}\\}`), `signing step has ${secret}`);
   }
@@ -117,8 +116,8 @@ done
 });
 
 // The pair run for real (.github/release-desktop-both.sh and .github/release-desktop.sh) over a stand-in release.sh:
-// both made at once inside one keychain (no nested mac_signing.py), monoid's in its own MBUI_MAC_OUT/MBUI_CACHE without
-// still.fail's PostHog key, monoid's failure never changing still.fail's exit, still.fail's failure still waiting for
+// both made at once inside one keychain (no nested mac_signing.py), monoid's in its own MBUI_MAC_OUT/MBUI_CACHE,
+// monoid's failure never changing still.fail's exit, still.fail's failure still waiting for
 // monoid's (the keychain goes as the pair returns). Ordered by a FIFO, not by time.
 test("release-desktop-both.sh signs both in one keychain, isolates monoid's files and never lets monoid fail or outlast still.fail", { timeout: 90_000 }, (t) => {
   const source = fileURLToPath(new URL("..", import.meta.url));
@@ -142,8 +141,6 @@ seen="$SEEN/$product"
 mkdir -p "$seen"
 printf '%s' "\${MBUI_MAC_OUT:-unset}" > "$seen/mac_out"
 printf '%s' "\${MBUI_CACHE:-unset}" > "$seen/cache"
-printf '%s' "\${POSTHOG_JSON:-unset}" > "$seen/posthog_json"
-if [ -n "\${STILLFAIL_POSTHOG:-}" ]; then cat "$STILLFAIL_POSTHOG" > "$seen/posthog"; else printf unset > "$seen/posthog"; fi
 # (the bundle, entitlements and DMG background mac-app.sh writes, where it would write them)
 mac=\${MBUI_MAC_OUT:-$FAKE_DEFAULT_MAC}
 mkdir -p "$mac"
@@ -173,11 +170,11 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
       ...process.env as Record<string, string>, PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: temp,
       MAC_SIGN_IDENTITY: "Developer ID Application: test", STILLFAIL_SIGNING_KEYCHAIN: join(at, "signing.keychain-db"),
       FAKE_KEYCHAIN: join(at, "signing.keychain-db"), STILLFAIL_NOTARY_PROFILE: "notary",
-      POSTHOG_JSON: '{"project":"test"}', MBUI_CACHE: join(at, "ci-release"), MBUI_MAC_CACHE: join(at, "ci-mac-cache"),
+      MBUI_CACHE: join(at, "ci-release"), MBUI_MAC_CACHE: join(at, "ci-mac-cache"),
       FAKE_DEFAULT_MAC: join(at, "pion-app-out-mac"), SEEN: join(at, "seen"), CALLS: join(at, "calls"),
       MONOID_CI: monoidCi, CLOUDFLARE_API_TOKEN: "", ...extra,
     };
-    for (const name of ["MBUI_MAC_OUT", "STILLFAIL_POSTHOG", "UNSIGNED"]) delete env[name];
+    for (const name of ["MBUI_MAC_OUT", "UNSIGNED"]) delete env[name];
     const result = spawnSync("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
       { cwd: dir, encoding: "utf8", env, timeout: 30_000 });
     const seen = (product: string, what: string) => readFileSync(join(at, "seen", product, what), "utf8");
@@ -196,11 +193,8 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(existsSync(both.out("monoid/desktop/stillfail-beta-mac.yml")), false);
   assert.equal(both.seen("stillfail", "mac_out"), "unset", "still.fail's app at the default out/mac");
   assert.equal(both.seen("stillfail", "cache"), join(both.at, "ci-release"));
-  assert.equal(both.seen("stillfail", "posthog"), '{"project":"test"}');
   assert.equal(both.seen("monoid", "mac_out"), both.out("mac-monoid"));
   assert.equal(both.seen("monoid", "cache"), both.out("mbui-cache-monoid"));
-  assert.equal(both.seen("monoid", "posthog_json"), "unset", "still.fail's PostHog key never reaches monoid's app");
-  assert.equal(both.seen("monoid", "posthog"), "unset");
   assert.equal(readFileSync(join(both.at, "pion-app-out-mac/entitlements.plist"), "utf8"), "stillfail");
   assert.equal(readFileSync(both.out("mac-monoid/entitlements.plist"), "utf8"), "monoid");
   assert.match(both.result.stdout, /::group::monoid's beta Mac app/);

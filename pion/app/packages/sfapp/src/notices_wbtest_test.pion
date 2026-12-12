@@ -568,7 +568,7 @@ test "settings: usage statistics and error reports switched off on this device, 
   let sys = fake_system()
   let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_core(calls, sys, notify=notify)
-  // (a host that sends none: a build without PostHog's key, macOS, the web)
+  // No host or core reporter.
   sfbase::open_setting("about")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -586,7 +586,7 @@ test "settings: usage statistics and error reports switched off on this device, 
   t.run_for(ui::move_most_ms)
   if !(t.find("不会包含你的聊天内容") is Some(_)) { panic("assertion failed at notices_wbtest.mbt:602: expected true") }
   t.click(.Switch, label="发送使用统计和错误报告")
-  // off: what Crashes.send then sends is nothing (Crashes.java: !reporting, no batch goes)
+  // Reports disabled on this device.
   if !(told == [false]) { panic("assert_eq failed at notices_wbtest.mbt:605") }
   if !(!on.v) { panic("assertion failed at notices_wbtest.mbt:606: expected true") }
   t.draw()
@@ -658,10 +658,11 @@ test "settings: 纯 Pion 核心 where the app carries both cores: its switch kep
 }
 
 ///|
-/// The home fixture with its core's prefs saying what `said` adds (`counted`, `traced`: what the real core says of
+/// The home fixture with its core's prefs saying what `said` adds (`traced`: what the real core says of
 /// itself, prefs.ts `shown`), its `reports` as `prefs.set` last put it; every call kept in `calls`.
-fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, codec::Json]) -> ui::Tester {
+fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, codec::Json], host? : sfbase::ReportingHost) -> ui::Tester {
   new_run()
+  sfbase::reporting_host.set(host)
   let base = sffixture::fixture("home")
   let reports : signals::Signal[String] = signals::signal("")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -693,7 +694,25 @@ fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, code
 }
 
 ///|
-test "settings: a core that sends traces is told the switch and shows its row on any cloud; counts and pages told only where it counts, none under a Tester" {
+test "settings: a tracing core with an old opt-out disables the host once at startup" {
+  let calls : Array[Made] = []
+  let on = signals::ref_new(true)
+  let told : Array[Bool] = []
+  let host = sfbase::ReportingHost::{ get: fn() { on.v }, set: fn(v) { told.push(v); on.v = v } }
+  let prefs = collections::ordered_map_from_array([("traced", codec::Json::True), ("reports", codec::Json::String("off"))])
+  let t = reports_core(calls, prefs, host=host)
+  t.run_for(ui::move_most_ms)
+  if on.v || told != [false] { panic("the host must adopt the existing opt-out once") }
+  let reports = named(calls, "client.reports")
+  if reports.length() != 1 || reports[0].params.stringify() != "{\"on\":false}" { panic("the core must stay off") }
+  let again = reports_core([], prefs, host=host)
+  again.run_for(ui::move_most_ms)
+  if told != [false] { panic("no write when the host is already off") }
+  sfbase::reporting_host.set(Option::None)
+}
+
+///|
+test "settings: a tracing core follows the switch on any cloud, a replay has no row" {
   sfbase::reporting_host.set(Option::None)
   let last_on = fn(calls : Array[Made]) -> Option[Bool] {
     match collections::arr_last(named(calls, "client.reports")) {
@@ -715,8 +734,6 @@ test "settings: a core that sends traces is told the switch and shows its row on
     t.run_for(ui::move_most_ms)
     t.find("发送使用统计和错误报告") is Some(_)
   }
-  // monoid's cloud (app.monoid.build: its core sends traces, never counts): told on, no page's kind; its row shown,
-  // and turned off there, the core told off
   let calls : Array[Made] = []
   let t = reports_core(calls, ({ let pairs : Array[(String, codec::Json)] = [("traced", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   t.run_for(ui::move_most_ms)
@@ -727,13 +744,6 @@ test "settings: a core that sends traces is told the switch and shows its row on
   t.run_for(ui::move_most_ms)
   if !(collections::arr_iter(named(calls, "prefs.set")).any(fn(m) { m.params.stringify().contains("\"reports\":\"off\"") })) { panic("assertion failed at notices_wbtest.mbt:685: kept in the prefs where the host keeps no switch") }
   if !(last_on(calls) == Some(false)) { panic("assert_eq failed at notices_wbtest.mbt:689: the core told off: its traces stop") }
-  // still.fail's own cloud (counts and traces): told on, and what it shows by its kind
-  let calls : Array[Made] = []
-  let t = reports_core(calls, ({ let pairs : Array[(String, codec::Json)] = [("counted", codec::Json::True), ("traced", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
-  t.run_for(ui::move_most_ms)
-  if !(last_on(calls) == Some(true)) { panic("assert_eq failed at notices_wbtest.mbt:694") }
-  if !(named(calls, "client.shown").length() > 0) { panic("assertion failed at notices_wbtest.mbt:695: its pages' kinds counted") }
-  if !(row_shown(t)) { panic("assertion failed at notices_wbtest.mbt:696: expected true") }
   // a Tester's or a replay's core, which says neither: nothing told, no row (a recorded trace's calls as they were)
   let calls : Array[Made] = []
   let t = reports_core(calls, collections::ordered_map_new())

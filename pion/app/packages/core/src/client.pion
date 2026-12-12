@@ -378,8 +378,6 @@ pub struct Client {
   priv focus_chat_by_window : collections::OrderedMap[String, codec::Json]
   priv mut reports : Option[codec::Json]
   priv perf_calls : collections::OrderedMap[Int, String]
-  priv let_go_of : collections::OrderedMap[Int, String]
-  priv unheld_counts : collections::OrderedMap[String, (Int, Int)]
   priv mut keeps : (String, codec::Json) -> Int
   priv kept : collections::OrderedMap[String, (Later, String, String, codec::Json)]
   priv mut tells : (String, codec::Json) -> Array[(String, codec::Json)]
@@ -449,8 +447,6 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     echo_waits: collections::ordered_map_new(),
     timing: Option::None,
     perf_calls: collections::ordered_map_new(),
-    let_go_of: collections::ordered_map_new(),
-    unheld_counts: collections::ordered_map_new(),
     keeps: fn(_, _) { 0 },
     kept: collections::ordered_map_new(),
     tells: fn(_, _) { [] },
@@ -947,7 +943,6 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.held = Option::None
       s.later = Option::None
       self.subs.remove(s.id)
-      self.let_go(s.id, "topic " + topic_name(s.topic))
       self.keep_settled(s.id)
     } else {
       let preserved = match scope_ {
@@ -1397,7 +1392,6 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
       self.end_sub_wait(old_id)
       s.clear_retirement_watch()
       self.subs.remove(old_id)
-      self.let_go(old_id, "topic " + topic_name(s.topic))
       let id = self.next_id
       self.next_id += 1
       s.id = id
@@ -1440,7 +1434,6 @@ fn Client::came_from(self : Client, s : Sub) -> Unit {
   match collections::ordered_map_get_mapkey(self.subs, f) {
     Some(o) if o.ending && !collections::ordered_map_values_iter(self.subs).any(fn(x) { x.from == Some(f) }) => {
       self.subs.remove(f)
-      self.let_go(f, "topic " + topic_name(o.topic))
       (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(f.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
     }
     _ => ()
@@ -1460,7 +1453,6 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     if s.after_keep is Some(_) {
       s.after_keep = Option::None
       self.subs.remove(s.id)
-      self.let_go(s.id, "topic " + topic_name(s.topic))
       self.came_from(s)
       return
     }
@@ -1484,7 +1476,6 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
       return
     }
     self.subs.remove(s.id)
-    self.let_go(s.id, "topic " + topic_name(s.topic))
     (self.send)(codec::Json::Object(m).stringify())
   }
 }
@@ -1879,7 +1870,6 @@ pub fn Client::cancel(self : Client, id : Int) -> Unit {
       }
       Option::None => ()
     }
-    self.let_go(id, "call " + collections::ordered_map_get_mapkey(self.perf_calls, id).unwrap_or("?"))
     self.perf_calls.remove(id)
     self.end_call_wait(id)
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)])
@@ -1978,23 +1968,6 @@ pub fn Client::call_said(self : Client, m : collections::OrderedMap[String, code
   match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(self.quiet_calls, id)) {
     (Some(v), Some(f)) => collections::ordered_map_contains_mapkey(self.progress, id) && f(v)
     _ => false
-  }
-}
-
-///|
-/// How many of the ids let go of last are kept by what they were (Client::let_go).
-// moved to 00_init_order.pion: gone_kept
-
-///|
-/// Id `id` let go of (its subscription ended, its stream cancelled), `what` it was: kept among the last `gone_kept`,
-/// for what the core still says to it to be counted by (Client::unheld).
-fn Client::let_go(self : Client, id : Int, what : String) -> Unit {
-  self.let_go_of.set(id, what)
-  if self.let_go_of.length() > gone_kept {
-    match collections::ordered_map_keys_iter(self.let_go_of).head() {
-      Some(first) => self.let_go_of.remove(first)
-      None => ()
-    }
   }
 }
 
@@ -2310,11 +2283,10 @@ fn Client::kept_of(self : Client, look : String) -> Option[(codec::Json, String,
 /// let go of and kept for another's first value neither, no call awaiting its answer, no stream): the core said it
 /// before it was told the id was let go of (a topic left as its value was on its way, a stream cancelled), and taking
 /// it changes nothing. Told from its head alone, the message not read: one such was read whole twice and the frame
-/// built again for it, 13 to 23 ms each reading on a phone (2026-11-10). Counted by what its id was
-/// (Client::unheld_said).
+/// built again for it, 13 to 23 ms each reading on a phone (2026-11-10).
 pub fn Client::unheld(self : Client, text : String) -> Bool {
   guard head_id(text) is Some(id) else { return false }
-  self.unheld_at(id, text)
+  self.unheld_at(id)
 }
 
 ///|
@@ -2322,12 +2294,12 @@ pub fn Client::unheld(self : Client, text : String) -> Bool {
 /// for a subscription let go of (`later` said: not while a conversation is recorded).
 pub fn Client::taken_unread(self : Client, text : String, later~ : Bool) -> Bool {
   guard head_of(text) is Some((id, whole)) else { return false }
-  self.unheld_at(id, text) || (later && self.later_at(id, whole, text))
+  self.unheld_at(id) || (later && self.later_at(id, whole, text))
 }
 
 ///|
 /// Client::unheld's, of a message whose head said its id.
-fn Client::unheld_at(self : Client, id : Int, text : String) -> Bool {
+fn Client::unheld_at(self : Client, id : Int) -> Bool {
   if collections::ordered_map_contains_mapkey(self.subs, id) ||
   collections::ordered_map_contains_mapkey(self.calls, id) ||
   collections::ordered_map_contains_mapkey(self.progress, id) ||
@@ -2336,27 +2308,7 @@ fn Client::unheld_at(self : Client, id : Int, text : String) -> Bool {
   collections::ordered_map_contains_mapkey(self.sub_waits, id) {
     return false
   }
-  let what = collections::ordered_map_get_mapkey(self.let_go_of, id).unwrap_or("?")
-  let (k, b) = collections::ordered_map_get_mapkey(self.unheld_counts, what).unwrap_or((0, 0))
-  self.unheld_counts.set(what, (k + 1, b + wire_byte_len(text)))
   true
-}
-
-///|
-/// The messages let be unread since this was last asked (Client::unheld), by what their ids were, the most first (of as
-/// many, by name): how many and their length in all. Begun again.
-pub fn Client::unheld_said(self : Client) -> Array[(String, Int, Int)] {
-  let out = collections::arr_map(self.unheld_counts.to_array(), fn(e) { (e.0, e.1 .0, e.1 .1) })
-  collections::arr_sort_by(out, fn(a, b) {
-    let by = collections::int_compare(b.1, a.1)
-    if by != 0 {
-      by
-    } else {
-      utf16::compare_utf16(a.0, b.0)
-    }
-  })
-  self.unheld_counts.clear()
-  out
 }
 
 ///|
@@ -2896,7 +2848,6 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       if self.msg_stale_for(m, s) {
         if collections::ordered_map_contains_mapkey(m, "v") {
           self.subs.remove(id)
-          self.let_go(id, "topic " + topic_name(s.topic))
           self.keep_settled(id)
         }
         return
@@ -2904,7 +2855,6 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       // (let go of keeping its value: the core's last word of it, the version of what it holds now, kept unread)
       if s.keeping && collections::ordered_map_get_mapkey(m, "v") is Some(said) {
         self.subs.remove(id)
-        self.let_go(id, "topic " + topic_name(s.topic))
         // (one shown as kept and let go of before the core's first answer holds no value of the core's: none kept)
         match said {
           codec::Json::String(v) if s.version > 0 && s.holds() =>

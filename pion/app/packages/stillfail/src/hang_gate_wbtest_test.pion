@@ -31,73 +31,6 @@ fn gate_hang(trigger : ui::HangTrigger, end : Double, stall : Double) -> ui::Han
 }
 
 ///|
-test "past each ten minutes' first twenty, the heaviest twenty held, stalls first, sent as the app is hidden" {
-  let g = HangGate::new()
-  let mut sent = 0
-  for i in 0..<20 {
-    sent += g.offer(gate_hang(.LateFrame, 1000.0 + i.to_double(), 30.0)).length()
-  }
-  if !(sent == 20) { panic("assert_eq failed at hang_gate_wbtest.mbt:31") }
-  // (forty more late frames, then five stalls: none sent at once)
-  for i in 0..<40 {
-    if !(g.offer(gate_hang(.LateFrame, 2000.0 + i.to_double(), 20.0 + i.to_double())).length() == 0) { panic("assert_eq failed at hang_gate_wbtest.mbt:34") }
-  }
-  for i in 0..<5 {
-    if !(g.offer(gate_hang(.Stall, 3000.0 + i.to_double(), 60.0)).length() == 0) { panic("assert_eq failed at hang_gate_wbtest.mbt:37") }
-  }
-  let (held, unsent, unsent_by) = g.flush()
-  if !(held.length() == 20) { panic("assert_eq failed at hang_gate_wbtest.mbt:40") }
-  if !(collections::arr_filter(held, fn(h) { h.trigger is .Stall }).length() == 5) { panic("assert_eq failed at hang_gate_wbtest.mbt:41") }
-  // (the late frames kept are the longest: 45 to 59 ms)
-  let late = collections::arr_map(collections::arr_filter(held, fn(h) { h.trigger is .LateFrame }), fn(h) { h.stall_ms })
-  if !(late.length() == 15) { panic("assert_eq failed at hang_gate_wbtest.mbt:44") }
-  if !(collections::arr_iter(late).all(fn(ms) { ms >= 45.0 })) { panic("assertion failed at hang_gate_wbtest.mbt:45: " + repr_array(collections::arr_map(late, fn(x) { dmath::format_double_shortest(x) })).to_string()) }
-  if !(unsent == 25) { panic("assert_eq failed at hang_gate_wbtest.mbt:46") }
-  if !(unsent_by == ({ let pairs : Array[(String, Int)] = [("Chat/late_frame/-", 25)]; collections::ordered_map_from_array(pairs) })) { panic("assert_eq failed at hang_gate_wbtest.mbt:47") }
-  if !(g.flush() == ([], 0, collections::ordered_map_new())) { panic("assert_eq failed at hang_gate_wbtest.mbt:48") }
-}
-
-///|
-test "the held ones go first as the next ten minutes begin" {
-  let g = HangGate::new()
-  for i in 0..<21 {
-    g.offer(gate_hang(.LateFrame, 1000.0 + i.to_double(), 30.0)) |> ignore
-  }
-  let out = g.offer(gate_hang(.Stall, 1000.0 + 600000.0, 80.0))
-  if !(collections::arr_map(out, fn(h) { h.trigger }) == [ui::HangTrigger::LateFrame, ui::HangTrigger::Stall]) { panic("assert_eq failed at hang_gate_wbtest.mbt:58") }
-  let (held, unsent, unsent_by) = g.flush()
-  if !(held.length() == 0) { panic("assert_eq failed at hang_gate_wbtest.mbt:60") }
-  if !(unsent == 0) { panic("assert_eq failed at hang_gate_wbtest.mbt:61") }
-  if !(unsent_by == collections::ordered_map_new()) { panic("assert_eq failed at hang_gate_wbtest.mbt:62") }
-}
-
-///|
-test "unsent_by records dropped hang page/trigger/top_kind and caps distinct keys at 16 with other" {
-  let g = HangGate::new()
-  let make = fn(page : String, trigger : ui::HangTrigger, end : Double, stall : Double, what : ui::Done) -> ui::Hang {
-    ui::Hang::{ ..gate_hang(trigger, end, stall), page: page, contributors: [ui::Worked::{ what: what, start: end - stall, end: end, notes: [] }] }
-  }
-  // Fill 20 sent + 20 held with heavy stalls so subsequent lighter hangs are dropped directly
-  for i in 0..<40 {
-    g.offer(make("Heavy", .Stall, 1000.0 + i.to_double(), 200.0, .Present)) |> ignore
-  }
-  // Drop 18 distinct keys (first 16 kept, remaining 2 folded into "other") plus 1 empty page
-  for i in 0..<18 {
-    let page = if i == 0 { "" } else { "Page\{i}" }
-    g.offer(make(page, .LateFrame, 2000.0 + i.to_double(), 30.0, .Event("touch-move"))) |> ignore
-  }
-  // Repeat an existing key to verify it increments instead of going to "other"
-  g.offer(make("", .LateFrame, 2100.0, 30.0, .Event("touch-move"))) |> ignore
-  let (_, unsent, unsent_by) = g.flush()
-  if !(unsent == 19) { panic("assert_eq failed at hang_gate_wbtest.mbt:87") }
-  if !(collections::ordered_map_get_mapkey(unsent_by, "-/late_frame/touch-move") == Some(2)) { panic("assert_eq failed at hang_gate_wbtest.mbt:88") }
-  if !(collections::ordered_map_get_mapkey(unsent_by, "Page1/late_frame/touch-move") == Some(1)) { panic("assert_eq failed at hang_gate_wbtest.mbt:89") }
-  if !(collections::ordered_map_get_mapkey(unsent_by, "Page15/late_frame/touch-move") == Some(1)) { panic("assert_eq failed at hang_gate_wbtest.mbt:90") }
-  if !(collections::ordered_map_get_mapkey(unsent_by, "other") == Some(2)) { panic("assert_eq failed at hang_gate_wbtest.mbt:91") }
-  if !(unsent_by.length() == 17) { panic("assert_eq failed at hang_gate_wbtest.mbt:92") }
-}
-
-///|
 test "this device's hang log keeps what held the window thread half a second or more, as the journal says it" {
   if !(hang_local_line(gate_hang(.Stall, 1000.0, 499.0)) == Option::None) { panic("assert_eq failed at hang_gate_wbtest.mbt:97") }
   let line = collections::opt_unwrap(hang_local_line(gate_hang(.Stall, 2000.0, 500.0)))
@@ -433,12 +366,6 @@ test "hang_summary_metric_params emits real invar worst_frame 4-bucket telemetry
   }
   if !(collections::ordered_map_get_mapkey(attrs, "worst_paint_ms") == Some(codec::Json::Number(bar_round2(wf.paint_ms), Option::None))) {
     panic("expected worst_paint_ms in Cloud Trace attrs")
-  }
-
-  // Also verify PostHog HangSummary::json() carries all 4 buckets.
-  let ph = summary.json().stringify()
-  if !ph.contains("\"worst_frame_ms\":") || !ph.contains("\"worst_tree_ms\":") || !ph.contains("\"worst_msgs_ms\":") || !ph.contains("\"worst_paint_ms\":") {
-    panic("expected PostHog summary.json() to contain 4-bucket worst_frame fields: \{ph}")
   }
 }
 

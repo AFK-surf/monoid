@@ -108,7 +108,7 @@ test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates 
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
-    telemetry: { errors: true },
+    telemetry: { traces: true },
     profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
   });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
@@ -237,11 +237,11 @@ test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates 
       "refused PUTs must not broadcast diagnostics.logs=false",
     );
 
-    // 4. Admin turns logs off -> 200, config.json preserves sibling telemetry.errors=true, SSE overview carries diagnostics.logs=false.
+    // 4. Admin turns logs off -> 200, config.json preserves sibling telemetry.traces=true, SSE overview carries diagnostics.logs=false.
     const off = await ask(admin, "PUT", "/diagnostics/settings", { logs: false });
     assert.equal(off.status, 200, off.text);
     assert.deepEqual(off.json, { logs: false });
-    assert.deepEqual(readJson(join(a.data, "config.json"))?.telemetry, { errors: true, logs: false });
+    assert.deepEqual(readJson(join(a.data, "config.json"))?.telemetry, { traces: true, logs: false });
     const ov1 = await ask(owner, "GET", "/overview");
     assert.deepEqual(ov1.json?.diagnostics, { logs: false });
     await sse.waitFor(
@@ -251,11 +251,11 @@ test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates 
     const offIdx = sse.events.findLastIndex((e) => e.event === "overview" && e.data?.includes('"diagnostics":{"logs":false}') === true);
     assert.ok(offIdx >= 0);
 
-    // 5. Owner turns logs back on -> 200, telemetry.logs removed while errors=true preserved, SSE overview carries diagnostics.logs=true.
+    // 5. Owner turns logs back on -> 200, telemetry.logs removed while traces=true preserved, SSE overview carries diagnostics.logs=true.
     const on = await ask(owner, "PUT", "/diagnostics/settings", { logs: true });
     assert.equal(on.status, 200, on.text);
     assert.deepEqual(on.json, { logs: true });
-    assert.deepEqual(readJson(join(a.data, "config.json"))?.telemetry, { errors: true });
+    assert.deepEqual(readJson(join(a.data, "config.json"))?.telemetry, { traces: true });
     const ov2 = await ask(owner, "GET", "/overview");
     assert.deepEqual(ov2.json?.diagnostics, { logs: true });
     await sse.waitFor(
@@ -286,7 +286,7 @@ test("blackbox HTTP: what leaves is scrubbed of home, email, keys and quoted tex
   const { grantKeys } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
-    telemetry: { errors: true },
+    telemetry: { traces: true },
     profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
   });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };

@@ -43,7 +43,6 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "pion/rules/js/rules-wasm.mjs",
     "pion/rules/js/pion_wasm_rt.mjs",
     "pion/rules/js/rules.wasm",
-    "dist/admin/posthog.json",
     "station/dist/main.js",
   ]) {
     file(rel);

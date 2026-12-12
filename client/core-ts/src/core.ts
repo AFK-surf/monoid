@@ -37,9 +37,7 @@ import { Store } from "./store.ts";
 import { topicScopeOf } from "./auth-gen.ts";
 import { CloudSync } from "./sync/cloud.ts";
 import { Priority, Scheduler } from "./sync/scheduler.ts";
-import { Kind, SAMPLE, Tracer, service } from "./trace.ts";
-import { UseCounts, builtSink, type UsageSink } from "./use-counts.ts";
-import { ownBuild } from "./station/oldest.ts";
+import { Kind, SAMPLE, Tracer } from "./trace.ts";
 import { spent, spentClock, spentSince, sqliteTotalBy, turnBegin, turnEnd } from "./spent.ts";
 import { boundedKept, checkWith, keepVerified } from "./vault/verified.ts";
 import { Wakes, WakingHost } from "./wake.ts";
@@ -148,8 +146,6 @@ export type Options = {
   /// Who the accounts are with (account-provider.ts): still.fail cloud unless the embedding app gives another
   /// (`commaAccountProvider`, comma.ts).
   account?: AccountProviderFactory;
-  /// Where what people use is counted to (use-counts.ts): the project this build was given unless a test gives its own.
-  usage?: UsageSink | null;
   /// What the start spent before the core, where its host measured it.
   boot?: Boot;
 };
@@ -165,10 +161,6 @@ export class Inner {
   /// When the core's own first step began (the host's monotonic ms; -1: not yet): the start's span's zero
   /// (`startTrace`), what the app's first page is timed from too (`app.first_page` `since_core_ms`).
   startedAt = -1;
-  /// What people use, counted for still.fail's PostHog project where the app says so (use-counts.ts).
-  useCounts!: UseCounts;
-  /// What app the UI said it is (`client.device`'s `app`): the counts' `app`.
-  deviceApp = "";
   /// Whether client telemetry (error/metric/send-trace spans) is enabled; controlled by `client.reports` (null: not yet
   /// told, the spans made then kept on this device until it is: trace.ts `Tracer.setOn`).
   reporting: boolean | null = null;
@@ -361,12 +353,6 @@ export class Core {
       inner.tracer = new Tracer(inner.host, inner.runner, options.sample ?? SAMPLE, TRACES, options.reports ?? null);
       inner.reporting = options.reports ?? null;
       inner.sendTrace = new SendTrace(inner.tracer, inner.runner, () => inner.host.monotonicMs(), () => inner.reporting !== false);
-      inner.useCounts = new UseCounts(inner.host, inner.runner, options.usage === undefined ? builtSink() : options.usage, () => inner.accounts.list()[0]?.sub ?? null, () => ({
-        app: inner.deviceApp !== "" ? inner.deviceApp : service.os === "browser" ? "web" : "",
-        os: service.os,
-        build: ownBuild(),
-      }));
-      prefs.setCounted(inner.useCounts.sends);
       prefs.setTraced((options.sample ?? SAMPLE) > 0);
       spentClock(() => inner.host.monotonicMs());
       sqliteTotalBy(() => inner.host.sqlTotal?.()?.us ?? null);
@@ -1306,8 +1292,6 @@ export class Core {
           }
         : undefined;
     // Under way from now until it answers, for every page to show where it is (doing.ts).
-    // What people use (use-counts.ts): each call by its name, but what the UI says of itself (`client.*`).
-    if (!name.startsWith("client.")) inner.useCounts.used(name);
     let doing: number | null = null;
     if (asked !== null && counts(call, name)) {
       doing = inner.doing.start(name, asked, inner.host.nowMs());

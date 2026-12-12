@@ -7,8 +7,8 @@
 #   pion/app/scripts/beta.sh tools mac  the core's packages alone
 #   pion/app/scripts/beta.sh build      the APK (scripts/android.sh, VARIANT=$MBUI_VARIANT: stable or beta, still.fail's
 #                                        Android app's own): versionCode the build (git rev-list --count HEAD), signed
-#                                        with ANDROID_DEBUG_KEYSTORE_B64 (every still.fail Android release's key;
-#                                        POSTHOG_JSON: the key its crash reports go with), into $RELEASE_DIR as
+#                                        with ANDROID_DEBUG_KEYSTORE_B64 (the release key),
+#                                        into $RELEASE_DIR as
 #                                        android/app-<variant>.apk (scripts/android-pion.sh); stable's and beta's with
 #                                        their libinvar_android.so's function symbols beside it,
 #                                        android/app-<variant>.syms.xz
@@ -157,14 +157,6 @@ build() {
     export ANDROID_USER_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-key.XXXXXX")
     printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$ANDROID_USER_HOME/debug.keystore"
   fi
-  # PostHog's key the app reports its crashes with (android/apk.json's strings, Crashes.java), as still.fail's Android release
-  # has it (.github/release.sh): the file STILLFAIL_POSTHOG names, written from POSTHOG_JSON, removed after
-  local posthog=
-  if [ -n "${POSTHOG_JSON:-}" ]; then
-    posthog=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-posthog.XXXXXX")
-    (umask 077 && printf '%s' "$POSTHOG_JSON" > "$posthog/posthog.json")
-    export STILLFAIL_POSTHOG="$posthog/posthog.json"
-  fi
   # still.fail's own app's libinvar_android.so function symbols beside its APK, android/app-<variant>.syms.xz
   # (android-pion.sh's MBUI_SYMBOLS: none when they could not be made), for scripts/release.sh to keep (monoid's: none)
   local syms=
@@ -173,7 +165,6 @@ build() {
   env APP=stillfail VARIANT=$variant HBC_CACHE="${HBC_CACHE:-$C/hbc}" SF_SRC="$REPO" MBUI_BUILD=$n \
     STILLFAIL_CORE=$ANDROID_CORE MBUI_SYMBOLS="$syms" bash "$WORK/scripts/android.sh" build 2>&1 | tee "$C/build.log" || r=$?
   [ -z "${ANDROID_DEBUG_KEYSTORE_B64:-}" ] || rm -rf "$ANDROID_USER_HOME"
-  [ -z "$posthog" ] || rm -rf "$posthog"
   [ $r = 0 ] || exit $r
   apk=$WORK/out/pion-ui/android/app-$variant.apk
   # (the core asked: the Hermes core's APK, and the one carrying both, carries its core.hbc, the Pion core's none)
