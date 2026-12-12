@@ -262,6 +262,8 @@ pub struct ClientCore {
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
   pending_dirty_rows : Array[(String, String)]
+  mut pending_dirty_index : Option[Map[String, Map[String, Bool]]]
+  pending_dirty_stations : Map[String, Bool]
   pending_drawn_pages_by_station : Map[String, Map[String, Bool]]
   subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
@@ -689,6 +691,8 @@ pub fn ClientCore::new(
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),
     pending_dirty_rows: [],
+    pending_dirty_index: None,
+    pending_dirty_stations: Map::new(),
     pending_drawn_pages_by_station: Map::new(),
     subchats_deps: Map::new(),
     wire_sink: None,

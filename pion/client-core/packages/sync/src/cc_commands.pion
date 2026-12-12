@@ -224,7 +224,7 @@ pub fn ClientCore::set_viewer(
     self.viewer_marks = views::ViewerMarks::{ ..prev, me: next_me, selves: next_selves }
     // Full row cache invalidation whenever viewer identity or Slack selves change.
     self.rows_memo = views::RowsMemo::new()
-    self.pending_dirty_rows.clear()
+    self.clear_dirty_rows()
   }
   if sub.length() > 0 {
     if self.db_account_sub != Some(sub) {
