@@ -143,14 +143,44 @@ test "reduced motion preserves the held and continuously moving chat decorations
     fn(v) { updating_mark_node(v, 20.0, ink) },
     fn(v) { state_dot_node(v, fn() { "restart" }, breathes=true) },
     fn(v) { station_glyph_node(v, fn() { GlyphCounts::{ online: 1, dim: 1, failing: 0, working: 0, asleep: false, connecting: 1 } }, 28.0, ink, ink) |> ignore },
+    fn(v) { skeleton_line_node(v) |> ignore },
+    fn(v) {
+      v.box(fn(b) {
+        b.width(.Is(Some(40.0))).height(.Is(Some(20.0))).ground(.By(ink)) |> ignore
+        breathe_marks(b)
+      }) |> ignore
+    },
   ]
   for i in 0..<make.length() {
     let t = ui::Tester::tree(make[i], w=160.0, h=160.0, time=0.0, env=[("MBUI_REDUCE_MOTION", "1")])
     t.frame_at(500.0)
     let before = t.drawn_instances()
-    let held = i == 0 || i == 1 || i == 6 || i == 7
+    let held = i == 0 || i == 1 || i == 6 || i == 7 || i == 8 || i == 9
     if before.is_empty() || (t.wanted_after() == dmath::inf()) != held { panic("decoration \{i} scheduled the wrong next frame: \{t.wanted_why()}") }
     t.frame_at(850.0)
     if (t.drawn_instances() == before) != held || (t.wanted_after() == dmath::inf()) != held { panic("decoration \{i} changed its reduced-motion policy") }
+  }
+}
+
+///|
+test "a skeleton and a breathing placeholder sleep outside the clip and resume inside it" {
+  for skeleton in [true, false] {
+    let t = ui::Tester::tree(fn(root) {
+      root.clips(.Is(true)) |> ignore
+      root.box(fn(v) {
+        v.offset(.Is((500.0, 0.0))).width(.Is(Some(60.0))) |> ignore
+        if skeleton {
+          skeleton_line_node(v) |> ignore
+        } else {
+          v.height(.Is(Some(20.0))).ground(.Is(0xE08A00FFL)) |> ignore
+          breathe_marks(v)
+        }
+      }) |> ignore
+    }, w=100.0, h=100.0)
+    t.run_for(100.0)
+    if t.wanted_after() != dmath::inf() { panic("a clipped placeholder asked for a frame (skeleton \{skeleton})") }
+    t.resize(650.0, 100.0)
+    t.run_for(100.0)
+    if t.wanted_after() == dmath::inf() { panic("a visible placeholder stopped (skeleton \{skeleton})") }
   }
 }

@@ -326,7 +326,7 @@ test "b6b1b1 r2 P1-2: pair_serve waits on the same connection while stale Cloud 
   ho_must(w.t_cloud.waiting() == 1, "P1-2: Cloud lock GET in flight")
   w.t_cloud.reply(200, lw_chain_json([g, newer]))
   pt_settle(w.rt)
-  ho_must(answers.length() == 1 && base_codec::json_stringify(answers[0]) == "{\"t\":\"code\",\"workspaces\":[\"" + PT_WS + "\"]}", "P1-2: code returned on the SAME connection")
+  ho_must(answers.length() == 1 && base_codec::json_stringify(answers[0]) == "{\"t\":\"code\",\"workspaces\":[\"" + PT_WS + "\"],\"v\":2}", "P1-2: code returned on the SAME connection")
   ho_must(pt_pairing(w.trusted).length() == 1, "P1-2: pairing prompt shown")
 
   // Closing the peer connection while stale lock read is held emits no prompt when read later finishes.

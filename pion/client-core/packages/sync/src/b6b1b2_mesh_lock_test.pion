@@ -311,7 +311,7 @@ test "b6b1b2 R3: approval wakes a moved station from normal backoff into five fa
     let (_, _, peer, _) = pt_link(h.rt, 1)
     let met = PairMet::{
       uid: 1, id: lw_pub_hex(lw_keys().a1_base), line: PairLine::new(peer), hello: base_codec::json_null(),
-      workspaces: [DA_WS1], until: h.rt.now(), confirmed: true, roots: None, roots_kept: false,
+      workspaces: [DA_WS1], until: h.rt.now(), confirmed: true, roots: None, roots_kept: false, v2: false, retried: false,
     }
     core.pair_signed_anyway_k(trying, [(met, PairTried::Ended(lock_err("pair_gone", "reply lost")))],
       fn(_ : Option[base_codec::Json]) -> Unit {})

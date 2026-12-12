@@ -5143,6 +5143,29 @@ test("live_steps_and_phase", async () => {
   core.close();
 });
 
+test("finished_thinking_does_not_stack_while_the_transcript_lags_behind_tools", async () => {
+  const s = await ui(base(), (st) => (st.gate.follows = true));
+  const { core, read } = s;
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
+  await read();
+  await read();
+  const push = (m: J) => s.push("live", { key: "k1", ...m });
+  push({ type: "timeline", start: 0, entries: ["a", "b"], usage: {} });
+  push({ type: "steps", steps: [], phase: null });
+  for (let i = 0; i < 5; i++) {
+    push({ type: "step", event: { kind: "start", id: `thought:${i}`, step: "thinking" } });
+    push({ type: "step", event: { kind: "end", id: `thought:${i}` } });
+    push({ type: "step", event: { kind: "start", id: `call:${i}`, step: "tool", tool: "Bash" } });
+    if (i < 4) push({ type: "step", event: { kind: "end", id: `call:${i}` } });
+  }
+  await read();
+  const live = liveOf(core);
+  assert.deepEqual(live.timeline, ["a", "b"]);
+  assert.deepEqual(live.steps.map((st: J) => st.id), ["call:0", "call:1", "call:2", "call:3", "call:4"]);
+  assert.equal(live.steps[4].ended, undefined);
+  core.close();
+});
+
 test("an_ended_step_goes_once_the_transcript_held_goes_past_it_however_it_came", async () => {
   const answers: J = base();
   const s = await ui(answers, (st) => (st.gate.follows = true));

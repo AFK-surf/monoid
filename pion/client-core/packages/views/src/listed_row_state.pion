@@ -128,12 +128,6 @@ fn lr_said(a : base_codec::Json, about : Option[Int], lang : String) -> Option[R
   }
 }
 
-/// `decisions.ts` `question`: what a post asks, in a line.
-fn lr_question(text : String, lang : String) -> String {
-  let first = decision_first_line(text)
-  if first.length() == 0 { decision_line(text, lang) } else { first }
-}
-
 /// `present.ts` `rowStateLine(row)` of a row made as a whole row's is (`presentRow`'s: its card shown as `decision`).
 pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] {
   let thread = lr_u64(base_codec::json_get(row, "thread"))
@@ -146,7 +140,7 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
       let card_line = match given { Some(g) => g; None => decision_line(message, lang) }
       let what = match given {
         Some(g) => if g.starts_with(lead_line) { g.slice(lead_line.length(), g.length()) } else { g }
-        None => lr_question(message, lang)
+        None => ask_question(message, lang)
       }
       let lead = if card_line.starts_with(word) {
         Some(RowLead::{ kind: "decision", text: Some(word), rest: card_line.slice(word.length(), card_line.length()) })
@@ -262,7 +256,7 @@ fn lr_ask_text(row : base_codec::Json, d : base_codec::Json, lang : String) -> S
       _ => ()
     }
   }
-  lr_question(lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
+  ask_question(lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
 }
 
 /// `chat-stage.ts` `lineForViewer`: where it asks a colleague, 等 X 处理：… in place of what asks the viewer.

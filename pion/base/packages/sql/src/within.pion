@@ -66,19 +66,9 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
-  match self.shell.ask("sql.all", args) {
-    shell::AskResult::Err(e) => within_of(e)
-    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
-      let out : Array[Array[base_codec::Json]] = []
-      for r in rows {
-        match r {
-          base_codec::Json::Arr(cols) => out.push(cols)
-          _ => out.push([])
-        }
-      }
-      Within::Done(out)
-    }
-    shell::AskResult::Ok(ans) => Within::Failed(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
+  match self.read_rows(args) {
+    SqlResult::Err(e) => within_of(e)
+    SqlResult::Ok(rows) => Within::Done(rows)
   }
 }
 
@@ -165,7 +155,7 @@ pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Js
 }
 
 /// The statements asked of a shell (`exec`, `run`, `all`, budgeted or not), the writes among them.
-pub let STATEMENT_OPS : Array[String] = ["sql.exec", "sql.run", "sql.all"]
+pub let STATEMENT_OPS : Array[String] = ["sql.exec", "sql.run", "sql.all", "sql.all.bin"]
 pub let WRITE_OPS : Array[String] = ["sql.exec", "sql.run"]
 
 /// The statements asked of `sh` so far, how many and their µs, the writes apart (`shell::AskTally`, only ever growing).

@@ -418,12 +418,13 @@ fn wd_alnum_unit(c : Int) -> Bool {
 struct WRead {
   u : Array[Int]
   marks : Bool
+  origin : String
   placed : Array[WPlaced]
   set : Array[WStyle]
 }
 
-fn wr_linked_run(text : String, link : String) -> WRun {
-  let to = link_to(link)
+fn wr_linked_run(text : String, link : String, origin~ : String = "") -> WRun {
+  let to = link_to(link, origin~)
   let chat = match to {
     Some(t) =>
     match base_codec::json_get(t, "chat") {
@@ -440,7 +441,7 @@ fn WRead::plain(self : WRead, lo : Int, hi : Int) -> Unit {
     let (a, b, url) = bit
     if url {
       let w = words_str(self.u, a, b)
-      self.placed.push(WPlaced::{ run: wr_linked_run(w, w), at: a })
+      self.placed.push(WPlaced::{ run: wr_linked_run(w, w, origin=self.origin), at: a })
     } else if b > a {
       self.placed.push(WPlaced::{ run: wr_run(words_str(self.u, a, b)), at: a })
     }
@@ -451,7 +452,14 @@ fn WRead::linked(self : WRead, lo : Int, hi : Int) -> Unit {
   for part in wr_cut(0, self.u, lo, hi) {
     match part.m {
       None => self.plain(part.at, part.end)
-      Some(m) => self.placed.push(WPlaced::{ run: wr_linked_run(words_str(self.u, m.g1s, m.g1e), words_str(self.u, m.g2s, m.g2e)), at: part.at })
+      Some(m) => {
+        let run = wr_linked_run(words_str(self.u, m.g1s, m.g1e), words_str(self.u, m.g2s, m.g2e), origin=self.origin)
+        if run.to.is_none() {
+          self.plain(part.at, part.end)
+        } else {
+          self.placed.push(WPlaced::{ run, at: part.at })
+        }
+      }
     }
   }
 }
@@ -548,8 +556,8 @@ fn wr_padded(u : Array[Int], a : Int, b : Int) -> Bool {
 }
 
 /// What is written read once for its runs and how its field sets it (`read`).
-fn wr_read(u : Array[Int], marks : Bool) -> (Array[WRun], Array[WStyle]) {
-  let r = WRead::{ u, marks, placed: [], set: [] }
+fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "") -> (Array[WRun], Array[WStyle]) {
+  let r = WRead::{ u, marks, origin, placed: [], set: [] }
   let n = u.length()
   if !wr_marked(u) {
     r.referring(0, n)
@@ -865,13 +873,13 @@ fn wr_items_in(runs : Array[WRun]) -> Array[WRun] {
 // ── what the calls answer ──
 
 /// What is being written in the runs its message will be drawn in (`draftWords`).
-pub fn draft_words(u : Array[Int]) -> base_codec::Json {
-  drawn_words(u, true)
+pub fn draft_words(u : Array[Int], origin~ : String = "") -> base_codec::Json {
+  drawn_words(u, true, origin~)
 }
 
 /// Typed runs of `text` (`marks`: whether `@[title]` composer marks are also recognized).
-pub fn words_runs_of(text : String, marks : Bool = false) -> Array[WRun] {
-  let (runs, _) = wr_read(words_units(text), marks)
+pub fn words_runs_of(text : String, marks : Bool = false, origin~ : String = "") -> Array[WRun] {
+  let (runs, _) = wr_read(words_units(text), marks, origin~)
   runs
 }
 
@@ -881,8 +889,8 @@ pub fn words_styles_of(text : String, marks : Bool = false) -> Array[WStyle] {
   wr_normalize_styles(set)
 }
 
-pub fn drawn_words(u : Array[Int], draft : Bool) -> base_codec::Json {
-  let (runs, _) = wr_read(u, draft)
+pub fn drawn_words(u : Array[Int], draft : Bool, origin~ : String = "") -> base_codec::Json {
+  let (runs, _) = wr_read(u, draft, origin~)
   let out : Array[base_codec::Json] = []
   for r in runs {
     out.push(wr_json(r))

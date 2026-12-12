@@ -348,12 +348,15 @@ pub fn ClientCore::chat_title_at(self : ClientCore, station : String, id : Strin
   }
 }
 
-fn chat_link_target(link : String, here : String) -> Option[(String, String)] {
+fn chat_link_target(link : String, here : String, cloud_origin~ : String = "") -> Option[(String, String)] {
+  if !views::is_chat_link(link, origin=cloud_origin) {
+    return None
+  }
   // (a link naming no station of its own, `…/chats/<id>`, is one of the history's station's: `chatsLinked`'s `ownChat`)
   match present::chat_of_link(link) {
     Some((ws, st, id)) => Some((ws + "/" + st, id))
     None =>
-    if here.length() > 0 && views::is_chat_link(link) && !tl_has_space(link) {
+    if here.length() > 0 && !tl_has_space(link) {
       match tl_own_chat(link) {
         Some(raw) => match views::decode_uri_component(raw) { Some(d) => Some((here, d)); None => return None }
         None => return None
@@ -456,7 +459,8 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
     fn(link : String) -> Option[String] { self.chat_title_of_link(link, st) },
     fn(path : String) -> Option[String] { self.agy_text_of(st, path) },
     fn(text : String) -> (base_codec::Json, String) {
-      let tree = views::parse_md_ast(text)
+      let raw_tree = views::parse_md_ast(text)
+      let tree = views::md_for_origin(raw_tree, self.cloud_origin)
       (tree, present::md_line_of(tree, text))
     },
     slack_names=self.slack_names_of(st),

@@ -479,7 +479,8 @@ fn ClientCore::page_chat_view(self : ClientCore, id : Int64, st : String, th : I
 fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> base_codec::Json {
   let md = self.md_store_for(st)
   let now = self.choose_now()
-  fn(text : String) -> base_codec::Json { views::md_of(md, text, th, now) }
+  let origin = self.cloud_origin
+  fn(text : String) -> base_codec::Json { views::md_for_origin(views::md_of(md, text, th, now), origin) }
 }
 
 /// Cached lightweight `(seq, at, author)` outline metadata per `(station, thread)`, invalidated whenever any write

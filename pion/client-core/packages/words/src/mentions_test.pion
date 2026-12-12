@@ -149,3 +149,15 @@ test "property: normalized ShownDraft round-trips through serialize_mentions and
     mn_must(serialize_mentions(back) == ser, "re-serialize mismatch on ser=" + ser)
   }
 }
+
+test "parse_mentions, mention_links_in, and bare_chat_links_in honor origin for self-hosted /o/ links" {
+  let self_origin = "https://cloud.example.com"
+  let self_link = "https://cloud.example.com/o/other/st/chat%3Ac-1"
+  let cloud_link = "https://app.still.fail/o/other/st/chat%3Ac-1"
+  let bad_link = "https://app.stillfail/o/other/st/chat%3Ac-1"
+  mn_must(parse_mentions("[D1](" + self_link + ")", origin=self_origin).text == "@D1", "self-hosted mention folds")
+  mn_must(mention_links_in("[D1](" + self_link + ")", origin=self_origin).length() == 1, "self-hosted outside mention detected")
+  mn_must(mention_links_in("[D1](" + cloud_link + ")", origin=self_origin).length() == 0, "cross-origin cloud link ignored on self-hosted")
+  mn_must(mention_links_in("[D1](" + bad_link + ")", origin=self_origin).length() == 0, "bad host rejected")
+  mn_must(bare_chat_links_in("see " + self_link, origin=self_origin).length() == 1, "self-hosted bare link detected")
+}

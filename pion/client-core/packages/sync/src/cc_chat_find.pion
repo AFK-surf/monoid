@@ -1053,7 +1053,7 @@ pub fn ClientCore::chat_find_by_links(
   let parsed : Array[(String, String, String)] = []
   let targets : Array[(String, String)] = []
   for link in links {
-    match chat_link_target(link, here) {
+    match chat_link_target(link, here, cloud_origin=self.cloud_origin) {
       Some((st0, id)) => {
         let st = views::resolve_station_now(self.db, st0)
         parsed.push((link, st, id))

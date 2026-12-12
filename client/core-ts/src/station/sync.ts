@@ -287,20 +287,24 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const idText = (v: unknown): string | null => (typeof v === "string" ? v : typeof v === "number" ? String(v) : null);
 
 /// One `step` event, as useLiveSession applies it. `held`: how far the transcript held here goes (its last item's number
-/// and one), kept with a step as it ends.
+/// and one), kept with a step as it ends. A phase event or the next main step replaces finished thinking and
+/// writing placeholders even when the transcript has not caught up. Tools and subagents can run in parallel.
 export function applyStep(view: LiveView, event: unknown, now: number, held = 0): void {
   const kind = str(get(event, "kind")) ?? "";
   const id = get(event, "id") ?? null;
-  if (kind === "phase") view.phase = { phase: get(event, "phase") ?? null, since: Math.round(now) };
-  else if (kind === "start") {
+  if (kind === "phase") {
+    view.steps = view.steps.filter((step) => !endedModelStep(step));
+    view.phase = { phase: get(event, "phase") ?? null, since: Math.round(now) };
+  } else if (kind === "start") {
     const before = view.steps.find((s) => equal(get(s, "id"), id));
     const startedAt = get(before, "startedAt");
-    view.steps = view.steps.filter((s) => !equal(get(s, "id"), id));
+    const subagent = get(event, "subagent") === true;
+    view.steps = view.steps.filter((step) => !equal(get(step, "id"), id) && (subagent || !endedModelStep(step)));
     const input = get(event, "input");
     const step: Record<string, unknown> = { id, step: get(event, "step") ?? null, input: typeof input === "string" ? input : "", startedAt: typeof startedAt === "number" ? startedAt : Math.round(now) };
     const tool = get(event, "tool");
     if (typeof tool === "string" && tool !== "") step.tool = tool;
-    if (get(event, "subagent") === true) step.subagent = true;
+    if (subagent) step.subagent = true;
     const parent = get(event, "parent");
     if (typeof parent === "string" && parent !== "") step.parent = parent;
     view.steps.push(step);
@@ -310,9 +314,11 @@ export function applyStep(view: LiveView, event: unknown, now: number, held = 0)
   }
 }
 
-/// Whether a step is still to be shown, the transcript held here going as far as `held`: one in flight is; one that
-/// ended, until what is held goes past where it went as the step ended (the entry that records it is in by then, however
-/// it came: told on the stream or read).
+function endedModelStep(step: unknown): boolean {
+  return get(step, "ended") === true && get(step, "subagent") !== true && get(step, "step") !== "tool";
+}
+
+/// Of the steps that `applyStep` kept, show each until the transcript advances past its end.
 export function stepShown(step: unknown, held: number): boolean {
   if (get(step, "ended") !== true) return true;
   const at = get(step, "held");

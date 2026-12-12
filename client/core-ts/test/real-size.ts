@@ -756,7 +756,7 @@ function entryOf(now: number, n: number): J {
   }
   const attached = n % 23 === 0;
   // (an agent's text places the picture it attached where it names it, placed.ts; now and then links an earlier chat)
-  const text = words(n) + (agent && attached ? `\n\n![](screenshot-${n}.png)` : "") + (agent && n % 50 === 10 ? `\n\n和[上次的讨论](https://still.fail/o/ws/maple/${keyOf(0, 12)})是同一个问题。` : "");
+  const text = words(n) + (agent && attached ? `\n\n![](screenshot-${n}.png)` : "") + (agent && n % 50 === 10 ? `\n\n和[上次的讨论](https://app.still.fail/o/ws/maple/${keyOf(0, 12)})是同一个问题。` : "");
   // (now and then an agent's options card, every third of them a vault item's request; the last message asks for one, waiting)
   const card = agent && (n === CHAT_MESSAGES || n % 60 === 20) ? (n === CHAT_MESSAGES || n % 180 === 20 ? vaultCard(n) : optionsCard()) : undefined;
   return {
@@ -1743,7 +1743,7 @@ function lettersOf(now: number, count = LETTERS_COUNT): J[] {
   return Array.from({ length: count }, (_, k) => {
     const other = [12, 20, 33][k % 3]!;
     const title = pick(TITLES, other);
-    const link = `https://still.fail/o/ws/maple/${keyOf(0, other)}`;
+    const link = `https://app.still.fail/o/ws/maple/${keyOf(0, other)}`;
     const way = k % 2 === 0 ? "in" : "out";
     const body = words(k * 3 + 1);
     // (now and then one coming with a file, which its words place)
