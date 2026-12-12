@@ -134,3 +134,15 @@ test "squeeze: every window it measures is among the corner test's" {
     panic("abort: fail at squeeze_wbtest.mbt:152: not in corner_windows (corners_wbtest.mbt), so never measured: \{missing.join(", ")}")
   }
 }
+
+///|
+test "phone remote login choices show their account labels at large system text sizes" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("screen-login-pick", phone, "zh", font_scale=1.6, loc="src/sfapp/squeeze_wbtest_test.pion@stillfail")
+  let label = "GitHub 工作 · demo-work"
+  if t.find(label) is Option::None { panic("the login choice is missing") }
+  let clipped = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    f.contains(label) && (f.contains("cut off") || f.contains("cut short"))
+  })
+  if !clipped.is_empty() { panic("the login choice is clipped: " + clipped.join("\n")) }
+}
