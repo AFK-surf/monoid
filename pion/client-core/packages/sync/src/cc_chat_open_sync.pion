@@ -1238,7 +1238,7 @@ fn ClientCore::start_silent_older_backfill(self : ClientCore, st : String, th : 
           None => false
         }
         if ok && came > 0 {
-          self.chat_page_reads.touched = true
+          self.page_thread_changed(st, th)
           self.start_silent_older_backfill(st, th)
         }
       }
@@ -1474,6 +1474,7 @@ fn ClientCore::run_f2a_continuation_k(
           None => false
         }
         if ok && came > 0 {
+          self.page_thread_changed(st, th)
           match base_codec::json_get(body, "last") {
             Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
             _ => ()

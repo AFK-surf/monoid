@@ -239,6 +239,12 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
 
 fn ClientCore::forget_drawn_file(self : ClientCore, st : String, session : String, name : Option[String]) -> Unit {
   let prefix = st + "\u{1}" + session + "\u{1}"
+  let deps = self.chat_page_reads.deps
+  let source = self.page_station(st) + "\u{1}" + session + "\u{1}"
+  match name {
+    Some(n) => deps.changed("file:" + source + n)
+    None => deps.changed("files:" + source)
+  }
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
     match name {
@@ -387,6 +393,17 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           if p.length() == 0 { continue }
           let name = views::chat_file_name(p)
           let key = station + "\u{1}" + owner + "\u{1}" + name
+          // Only the by-session image reader takes attachment flags from
+          // this chat window. Thread pages draw their own full history.
+          let deps = self.chat_page_reads.deps
+          match deps.reading {
+            Some(reader) if reader.name == "imageNear" && reader.immediate => {
+              let source = self.page_station(station) + "\u{1}" + owner + "\u{1}"
+              deps.read("file:" + source + name)
+              deps.read("files:" + source)
+            }
+            _ => ()
+          }
           let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
           let kept = match was {
             Some(b) => b

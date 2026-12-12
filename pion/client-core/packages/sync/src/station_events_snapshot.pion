@@ -785,16 +785,7 @@ pub fn StationEvents::apply_snapshot(
         }
         _ => ()
       }
-      if changed_chats.length() > 0 {
-        self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
-      }
-      self.take_rows_told(first[0])
-      if changed_chats.length() > 0 {
-        match self.woke.on_chats_changed {
-          Some(cb) => cb(self.station, changed_chats)
-          None => ()
-        }
-      }
+      self.publish_changed_rows(changed_chats, first[0])
       for i in 0..<added_entries.length() {
         let (th, entry, ck) = added_entries[i]
         (self.on_entry_written)(th, entry.n)
@@ -1173,16 +1164,7 @@ pub fn StationEvents::apply_shared_changed_delta(
       self.staged_shared = None
       self.shared_events.clear()
       self.clear_staged_delta()
-      if affected.length() > 0 {
-        self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
-      }
-      self.take_rows_told(false)
-      if affected.length() > 0 {
-        match self.woke.on_chats_changed {
-          Some(cb) => cb(self.station, affected)
-          None => ()
-        }
-      }
+      self.publish_changed_rows(affected, false)
       sql::SqlResult::Ok(n)
     }
   }

@@ -902,6 +902,19 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     sess.core.note_station_contact_now(j_s(args, "station"))
     return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
   }
+  if op == "viewwork.keepFile" {
+    sess.core.keep_file(j_s(args, "station"), j_s(args, "session"), j_s(args, "name"), "thumb", "image/png", "AAAA")
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.pageWork" {
+    let work = sess.core.chat_page_reads.work.unwrap_or(Map::new())
+    sess.core.chat_page_reads.work = Some(Map::new())
+    let fields : Array[(String, base_codec::Json)] = []
+    for k in work.keys() {
+      fields.push((k, base_codec::json_int(work.get(k).unwrap_or(0))))
+    }
+    return ok_resp(base_codec::json_obj(fields))
+  }
   if op == "viewwork.counters" {
     let c = sess.core.overview_cache
     let out = base_codec::json_obj([
