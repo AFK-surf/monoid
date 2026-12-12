@@ -226,3 +226,19 @@ test("workspaceMarks_summary_emits_empty_items_with_itemCount_and_itemTone", asy
   }
   assert.equal(sum.value.badge, a.value.badge);
 });
+
+test("the shell and the open panel read a changed station's marked rows once together", async (ctx) => {
+  const { t, a, home } = await twoWorkspaces();
+  const sum = ui();
+  const reads = ctx.mock.method(t.views, "markedOf");
+  t.subscribe(9, parseTopic({ topic: "workspaceMarks", summary: true })!);
+  await t.readAll([[sum, 9]]);
+  assert.equal(reads.mock.callCount(), 0);
+  t.set(rows("ws/st"), home.slice(1));
+  await t.readAll([[a, 1], [sum, 9]]);
+  assert.deepEqual(reads.mock.calls.map((call) => call.arguments[0]), ["ws/st"]);
+  assert.equal(a.value.workspaces.ws.items.length, 4);
+  assert.equal(sum.value.workspaces.ws.itemCount, 4);
+  assert.deepEqual(sum.value.workspaces.ws.items, []);
+  t.store.runner.shutdown();
+});

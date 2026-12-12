@@ -831,7 +831,7 @@ export class Local {
   letGoEnded(station: string, thread: number, seq: number, ok: boolean, rev: number): void {
     const i = this.#lettingGo.findIndex((l) => l.station === station && l.thread === thread && l.seq === seq && l.done === undefined);
     if (i < 0) return;
-    if (ok) this.#lettingGo[i] = { ...this.#lettingGo[i], done: rev };
+    if (ok && this.#stillAsks(station, thread, null, seq)) this.#lettingGo[i] = { ...this.#lettingGo[i], done: rev };
     else {
       this.#lettingGo.splice(i, 1);
       this.#changed({ kind: "letGo", station, thread });
@@ -919,7 +919,7 @@ export class Local {
     const i = this.#changing.findIndex((c) => c.id === id);
     if (i < 0) return;
     const change = this.#changing[i];
-    if (ok) {
+    if (ok && (change.seq === undefined || this.#stillAsks(change.station, change.thread, change.session, change.seq))) {
       delete change.held;
       change.done = { rev };
       this.#data.putLocal(CHANGING, change.station, String(id), change);

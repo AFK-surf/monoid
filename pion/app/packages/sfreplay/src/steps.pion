@@ -192,7 +192,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   // reset notifications cannot subscribe them into the next recording. Tester::new resets the rest of the app later.
   sfbase::reset()
   let r = core::Replay::parse(trace)
-  use_recorded_jobs(r)
+  use_recorded_summaries(r)
   // (a run from before the stations' rows: its `stations` the replay's own to keep, the app's asks of them read out of
   // those, source.mbt)
   if !switch_was_on(r, env, "MBUI_STATION_ROWS") {

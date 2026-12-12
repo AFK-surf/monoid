@@ -1832,7 +1832,7 @@ export class Views implements Owner {
   /// function for each, by which the store keeps that part): made again only as its own rows or that part change. Made
   /// in the one topic that asks for the workspace shown, every workspace's was made anew at every switch (13-20 ms in
   /// Hermes, 2 workspaces of 420 chats, 2026-11-11).
-  readonly #marks = new Map<string, Derived<J>>();
+  readonly #marks = new Map<string, { full: Derived<J>; summary: Derived<J> }>();
   /// What reads how the vault of a workspace answers agents' requests (a chat's cards): made again as it changes.
   readonly #vaultSeen = new Marks();
   readonly #passwordsSeen = new Marks();
@@ -3090,19 +3090,22 @@ export class Views implements Owner {
   /// A workspace's mark (views/marks.ts `workspaceMark`), kept for the workspace (`#marks`): the same object while
   /// what it is made of says the same.
   markOf(workspace: string, summary = false): J {
-    const key = summary ? `${workspace}\0s` : workspace;
-    let kept = this.#marks.get(key);
+    let kept = this.#marks.get(workspace);
     if (kept === undefined) {
       const pick = marks.prefsOf(workspace);
+      // The shell and the open panel share each station's computation, including local card and archive reads.
       const byStation = new Map<string, marks.StationMarkEntry>();
-      let last: J;
-      kept = computed(() => {
-        const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick), byStation, summary);
-        return last !== undefined && sameMark(last, next) ? last : (last = next);
-      });
-      this.#marks.set(key, kept);
+      const project = (compact: boolean) => {
+        let last: J;
+        return computed(() => {
+          const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick), byStation, compact);
+          return last !== undefined && sameMark(last, next) ? last : (last = next);
+        });
+      };
+      kept = { full: project(false), summary: project(true) };
+      this.#marks.set(workspace, kept);
     }
-    return kept.get();
+    return (summary ? kept.summary : kept.full).get();
   }
 
   /// The rows of these stations that ask something of their person or are unread (views/marks.ts).

@@ -292,6 +292,35 @@ const everySize = () => {
 const bySize = (found: Found[], names: (f: Found) => Map<string, Measured>) =>
   new Map<string, Map<string, Measured>>([["k = 1", names(found[0]!)], ...Object.keys(KNOBS).map((k, i): [string, Map<string, Measured>] => [k, names(found[i + 1]!)])]);
 
+// TS shares views.markedOf with full workspaceMarks and omits items on the wire. Compare its work to the
+// full read at each size, cold and warm, including the daily run. Pion core bounds incremental summary work.
+const marksSummary = (name: string) => name === "workspaceMarks summary" || name === "workspaceMarks summary again";
+function checkMarksSummary(values: Map<string, Measured>, size: Partial<Size>): void {
+  for (const suffix of ["", " again"]) {
+    const full = values.get("workspaceMarks" + suffix);
+    const summary = values.get("workspaceMarks summary" + suffix);
+    const at = `workspaceMarks summary${suffix} at ${JSON.stringify(size)}`;
+    assert.ok(full && summary, `${at}: both reads must be measured`);
+    assert.equal(full.error, undefined, at);
+    assert.equal(summary.error, undefined, at);
+    assert.ok(summary.sent > 0 && summary.sent < full.sent, `${at}: sent ${summary.sent} B, full ${full.sent} B`);
+    if (!suffix) assert.ok(summary.sent < KB, `${at}: sent ${summary.sent} B`);
+    for (const key of ["read", "rows", "statements", "written"] as const) {
+      assert.ok(summary[key] <= full[key], `${at}: ${key} ${summary[key]} > full ${full[key]}`);
+    }
+    if (process.env.TOPIC_WORK_SQL === "node") continue;
+    assert.ok(full.kern && summary.kern, `${at}: missing SQL meters`);
+    for (const [fp, sums] of Object.entries(summary.kern)) {
+      const limit = full.kern[fp];
+      assert.ok(limit, `${at}: ${fp} only ran for the summary`);
+      const metrics = ["calls", "steps", "fullscan", "sorts", "autoindex", "stepsMax"];
+      for (const [i, metric] of metrics.entries()) {
+        assert.ok(sums[i]! <= limit[i]!, `${at}: ${fp} ${metric} ${sums[i]} > full ${limit[i]}`);
+      }
+    }
+  }
+}
+
 /// Every measure of a size by its name: `<name>` cold, `<name> again` warm, `<interaction>/waited` and `/idle`.
 function byName(f: Found): Map<string, Measured> {
   const out = new Map<string, Measured>();
@@ -299,6 +328,7 @@ function byName(f: Found): Map<string, Measured> {
     out.set(a.name, a.cold);
     out.set(`${a.name} again`, a.warm);
   }
+  checkMarksSummary(out, f.size);
   for (const i of f.interactions) {
     out.set(`${i.name}/waited`, i.waited);
     out.set(`${i.name}/idle`, i.idle);
@@ -409,6 +439,7 @@ test("what answering each way the app asks reads follows what it sends, not how 
   const wouldRead: Record<string, number> = {};
   const wouldReadAgain: Record<string, number> = {};
   for (const [name, m] of one) {
+    if (marksSummary(name)) continue;
     const table = name.endsWith(" again") ? OVER_READ_AGAIN : OVER_READ;
     const key = name.endsWith(" again") ? name.slice(0, -" again".length) : name;
     if (readHeld(name, m, table[key], table === OVER_READ ? "OVER_READ" : "OVER_READ_AGAIN", SENDS, fail)) (name.endsWith(" again") ? wouldReadAgain : wouldRead)[key] = up8(m.read);
@@ -421,6 +452,7 @@ test("what answering each way the app asks reads follows what it sends, not how 
   for (const knob of Object.keys(KNOBS) as Knob[]) {
     const three = sizes.get(knob)!;
     for (const [name, m1] of one) {
+      if (marksSummary(name)) continue;
       const m3 = three.get(name);
       if (m3 === undefined) continue;
       if (growsHeld(name, knob, m1, m3, GROWS[name]?.[knob], "GROWS", SENDS, fail)) (wouldGrow[name] ??= {})[knob] = up8(m3.read);
@@ -500,6 +532,7 @@ test("what answering each way and each change runs follows what it gives out: st
     for (const knob of Object.keys(KNOBS) as Knob[]) {
       const three = sizes.get(knob)!;
       for (const [name, m1] of one) {
+        if (names === byName && marksSummary(name)) continue;
         const m3 = three.get(name);
         if (m3 === undefined || m1.kern === undefined || m3.kern === undefined) continue;
         violations.push(...judge(name, knob, runOf(m1, out), runOf(m3, out)));

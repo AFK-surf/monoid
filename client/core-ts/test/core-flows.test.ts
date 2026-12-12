@@ -4903,3 +4903,25 @@ test("a_card_let_go_counts_no_wait_in_the_marks_summary_or_full_before_its_stati
   assert.deepEqual(waits(), [0, 0], "let go, before the station's row says so");
   core.close();
 });
+
+test("a station echo before HTTP success retires both dismissed and closed cards immediately", async () => {
+  const { core } = await started(base());
+  try {
+    const { data, views: { local } } = core.inner;
+    const station = "ws/st";
+    for (const close of [false, true]) {
+      const row = { id: "k1", session: "k1", thread: 7 };
+      data.set({ topic: "chatRows", station }, [{ ...row, decision: { seq: 4, options: [{ label: "OK" }] } }]);
+      const id = close ? local.changing(station, 7, "", { card: null, decision: null }, null, 4) : undefined;
+      if (!close) local.letGo(station, 7, 4);
+      data.set({ topic: "chatRows", station }, [row]);
+      assert.equal(local.cardSettled(station, 7, 4), true);
+      if (id === undefined) local.letGoEnded(station, 7, 4, true, data.rowsRev(station));
+      else local.changed(id, true, data.rowsRev(station));
+      assert.equal(local.cardSettled(station, 7, 4), false);
+      assert.equal(local.hasPendingSettle(station), false);
+    }
+  } finally {
+    core.close();
+  }
+});

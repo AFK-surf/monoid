@@ -418,7 +418,6 @@ function computeStationMark(
   address: string,
   stationName: string,
   stationPrefs: { kinds: BadgeKinds; lang: unknown; gone: string[] },
-  summary = false,
 ): StationMarkSlice {
   const { kinds, gone: goneList } = stationPrefs;
   const gone = goneList.length > 0 ? new Set(goneList) : null;
@@ -496,7 +495,6 @@ function computeStationMark(
     if (tone === "alert" || tone === "wait" || (!seen && tone === "done" && (byPerson ? kinds.message : kinds.done))) {
       itemCount++;
       itemTone = mergeItemTone(itemTone, tone!);
-      if (summary) continue;
       // (a login's card: what it asks in its own words, 需要你登录 gh, the program as its station told it)
       const login = waits && unsent === undefined && made.login !== null ? views.loginOf(address, made.login) : null;
       const loginAsk = waits && unsent === undefined && made.login !== null ? loginWords(login?.name ?? null) : null;
@@ -547,7 +545,6 @@ function computeStationMark(
       freshAlert++;
       itemCount++;
       itemTone = "alert";
-      if (summary) continue;
       const [text, what] = unsentText(unsent);
       const lastAt = get(row, "lastActiveAt");
       const at = typeof lastAt === "number" ? lastAt : 0;
@@ -649,14 +646,14 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
         const pickStationPrefs = prefsOfStation(id, addr);
         entry = {
           name: stName,
-          derived: computed(() => computeStationMark(views, local, id, addr, stName, views.prefsPart(pickStationPrefs), summary)),
+          derived: computed(() => computeStationMark(views, local, id, addr, stName, views.prefsPart(pickStationPrefs))),
         };
         byStation.set(addr, entry);
       }
       slice = entry.derived.get();
     } else {
       const pickStationPrefs = prefsOfStation(id, s.address);
-      slice = computeStationMark(views, local, id, s.address, s.name, views.prefsPart(pickStationPrefs), summary);
+      slice = computeStationMark(views, local, id, s.address, s.name, views.prefsPart(pickStationPrefs));
     }
     counts.alert += slice.alert;
     counts.wait += slice.wait;

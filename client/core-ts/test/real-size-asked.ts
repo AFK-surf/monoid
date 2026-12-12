@@ -108,6 +108,7 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "resources": { topic: "resources", scope: "ws", station },
   "workspace": { topic: "workspace", workspace: "ws" },
   "workspaceMarks": { topic: "workspaceMarks" },
+  "workspaceMarks summary": { topic: "workspaceMarks", summary: true },
   "longJobs": { topic: "longJobs", scope: "ws" },
   "archive": { topic: "archive", scope: "ws", limit: 60 },
   "search": { topic: "search", scope: "ws", query: SEARCH },
