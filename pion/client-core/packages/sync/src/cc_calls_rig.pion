@@ -393,7 +393,7 @@ fn ClientCore::rig_call_k(
             }
             _ => {
               match coded_out {
-                Some(flag) => if reply.status < 200 || reply.status >= 300 {
+                Some(flag) => if reply.status >= 500 && reply.status < 600 {
                   match valid_error_code(station_body(reply.body)) {
                     Some(c) if !is_no_route_code(c) => flag[0] = true
                     _ => ()
@@ -526,7 +526,7 @@ fn ClientCore::rig_via_k(
     }
     for i in 0..<got.length() {
       match got[i] {
-        Some(Err((e, status))) => if coded[i][0] {
+        Some(Err((e, status))) => if status >= 500 && status < 600 && coded[i][0] {
           k(Err((e, status)))
           return
         }

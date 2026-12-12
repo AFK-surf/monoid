@@ -87,9 +87,18 @@ fn login_refused(status : Int, words : String) -> host_http::Reply {
     let rest = words.slice(listening.length(), words.length()) // cap: fixed literal prefix strip
     let ended = " (it has ended)"
     let port_str = if rest.ends_with(ended) { rest.slice(0, rest.length() - ended.length()) } else { rest } // cap: fixed literal suffix strip
-    match base_codec::parse_int64_str(port_str) {
-      Some(n) if n > 0L => return coded(409, words, "station.refused.login.notListening", args=[("port", base_codec::json_int(n.to_int()))])
-      _ => ()
+    let mut digits_ok = port_str.length() > 0 && port_str.length() <= 5 && port_str.code_unit_at(0) != 48
+    if digits_ok {
+      for i in 0..<port_str.length() {
+        let u = port_str.code_unit_at(i)
+        if u < 48 || u > 57 { digits_ok = false; break }
+      }
+    }
+    if digits_ok {
+      match base_codec::parse_int64_str(port_str) {
+        Some(n) if n >= 1L && n <= 65535L => return coded(409, words, "station.refused.login.notListening", args=[("port", base_codec::json_int(n.to_int()))])
+        _ => ()
+      }
     }
   }
   said(status, words)

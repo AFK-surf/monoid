@@ -23,6 +23,7 @@ async function bootStation(profilesOverride?: unknown[]) {
       { id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"], withheld: ["w2"] },
       { id: "spare", name: "Spare", runtime: "claude", home: "homes/spare", enabled: false, access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] },
     ],
+    ...(profilesOverride === undefined ? { connects: [{ id: "sl-refusal", kind: "slack", enabled: false, bind: { runtime: "codex" } }] } : {}),
   });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
   const membership = {
@@ -278,6 +279,10 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     same(await s.ask(s.member, "PUT", "/tools/access", { access: "off" }), row("tool.managersOnly"));
     // (Pion's own words: the Node answer is `tr(station.context.managersOnly)`)
     coded(await s.ask(s.member, "PUT", "/profiles/cc", { enabled: false }), 403, "only the workspace's owners and admins can enable or disable a profile", "station.refused.profile.managersOnly");
+    // Real PUT /connects/:id through connects_door.pion preserves profile.noModelEnabled errorCode.
+    const disableAll = await s.ask(s.owner, "PUT", "/profiles/cc", { modelPolicy: "allowlist", allowedModels: [] });
+    assert.equal(disableAll.status, 200, disableAll.text);
+    coded(await s.ask(s.owner, "PUT", "/connects/sl-refusal", { bind: { runtime: "claude" } }), 400, "no profile has any model enabled for Claude Code", "station.refused.profile.noModelEnabled", { runtime: "Claude Code" });
 
     // B8: no body of any answer says `"errorCode":null`.
     assert.ok(seen.length >= 30, `${seen.length} bodies seen`);

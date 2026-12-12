@@ -110,6 +110,11 @@ fn peer_has_project(plane : Option[host_mesh::PlaneInbox], ws : String, self_id 
   (false,uncertain)
 }
 
+fn project_peers_unknown_err(project : String, u : String) -> RenameHttpErr {
+  let text = "cannot verify whether project " + js_stringify(base_codec::json_str(project)) + " exists on peers (" + u + "); retry when peers are reachable"
+  rename_err(503,text,body=Some(coded_body(text,"station.refused.project.peersUnknown")))
+}
+
 fn is_known_project_in_ws(db : sql_db::Db, home_dir : String, home_ws : String, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, project : String, skip_private : Bool, strict_peer : Bool, offline_is_uncertain : Bool) -> Result[Bool,RenameHttpErr] {
   if project == "" { return Ok(true) }
   match local_project_exists(db,home_ws,ws,project) {
@@ -130,10 +135,7 @@ fn is_known_project_in_ws(db : sql_db::Db, home_dir : String, home_ws : String, 
   if exists { return Ok(true) }
   if strict_peer {
     match uncertain {
-      Some(u) => {
-        let text = "cannot verify whether project " + js_stringify(base_codec::json_str(project)) + " exists on peers (" + u + "); retry when peers are reachable"
-        return Err(rename_err(503,text,body=Some(coded_body(text,"station.refused.project.peersUnknown"))))
-      }
+      Some(u) => return Err(project_peers_unknown_err(project,u))
       None => ()
     }
   }

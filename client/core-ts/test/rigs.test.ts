@@ -587,6 +587,21 @@ test("a coded 504 rig.noAnswer is kept instead of rig_no_station, while 200 and 
     w.stations.get(ST2)!.up = false;
     const r4 = await w.runner.run(Effect.result(w.rigs.run(call("rig.log", { workspace: WS, rig: RIG }))));
     assert.ok(Result.isFailure(r4) && r4.failure.code === "rig_no_station", JSON.stringify(r4));
+    // 5. Status-less coded handshake refusal on ST1 + coded 504 on ST2 => coded 504 wins (parity with Pion).
+    const handshakeCoded = () => {
+      const e = new CoreError("lock_unconfirmed", "lock at odds");
+      e.coded = { key: "station.refused.lock.atOdds" };
+      return Effect.fail(e);
+    };
+    w.stations.get(ST1)!.answer = handshakeCoded;
+    w.stations.get(ST2)!.answer = coded504;
+    const r5 = await w.runner.run(Effect.result(w.rigs.run(call("rig.log", { workspace: WS, rig: RIG }))));
+    assert.ok(Result.isFailure(r5) && r5.failure.status === 504 && r5.failure.coded?.key === "station.refused.rig.noAnswer", JSON.stringify(r5));
+    // 6. Status-less coded handshake refusal on ST1 + offline ST2 => falls back to rig_no_station.
+    w.stations.get(ST2)!.answer = undefined;
+    w.stations.get(ST2)!.up = false;
+    const r6 = await w.runner.run(Effect.result(w.rigs.run(call("rig.log", { workspace: WS, rig: RIG }))));
+    assert.ok(Result.isFailure(r6) && r6.failure.code === "rig_no_station", JSON.stringify(r6));
   } finally {
     w.runner.shutdown();
   }

@@ -7,8 +7,8 @@ import "station_sys"
 // for the words that have a `station.refused.project.*` key (twin of `station/test/projects-refusal-codes.test.ts`).
 // Known differences from Node, older than the codes and kept: Pion's tag words carry no `: <tag>` and say "at most 3
 // tags allowed" (Node: "are allowed"), and Pion checks a tag's characters before its length (Node the length first),
-// so a tag that is both too long and holds a comma is `tagChars` here and `tagTooLong` there. No Pion site makes
-// `peersUnknown` without a plane that answers, so it is held by the black-box suite alone.
+// so a tag that is both too long and holds a comma is `tagChars` here and `tagTooLong` there. `peersUnknown` is checked
+// through `project_peers_unknown_err` directly (the production builder called by `is_known_project_in_ws`).
 
 fn coded_json(error : String, key : String, args : String = "") -> String {
   "{\"error\":" + base_codec::json_stringify(base_codec::json_str(error)) + ",\"errorCode\":{\"key\":\"" + key + "\"" + (if args == "" { "" } else { ",\"args\":" + args }) + "}}"
@@ -139,6 +139,8 @@ test "project routes' refusals: rename and merge carry their code in the body th
   debug_assert(pending.status == 409 && pending.no_cache && body_of(pending) == coded_json("previous rename/merge from \"alpha\" still has pending work; retry it to completion before renaming \"alpha\" again","station.refused.project.renamePending","{\"name\":\"alpha\"}"),body_of(pending))
   let target = run("rename","beta","gamma")
   debug_assert(target.status == 409 && target.no_cache && body_of(target) == coded_json("project \"gamma\" is already targeted by an unfinished rename/merge","station.refused.project.targetPending","{\"name\":\"gamma\"}"),body_of(target))
+  let pu = project_peers_unknown_err("ghost", "peer p1 offline")
+  debug_assert(pu.status == 503 && body_of(pu) == coded_json("cannot verify whether project \"ghost\" exists on peers (peer p1 offline); retry when peers are reachable","station.refused.project.peersUnknown"),body_of(pu))
   // negative: an idempotency clash is text alone
   let _ = commit_local_project_rename_atomic(db,ws,Some(ws),"rename","beta","omega","omega",None,400L,400L,None,Some("k1"),None,[],false,false)
   match rename_or_merge_project(db,events,locks,home,Some(ws),None,ws,"st-1","rename","beta","other",true,false,Some("k1"),500L) {

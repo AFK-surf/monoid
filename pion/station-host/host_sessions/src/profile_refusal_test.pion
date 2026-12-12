@@ -25,11 +25,17 @@ test "a member turning a profile on or off is refused by its code, the words and
 }
 
 test "a connect's runtime moved to one with no model on says it by the code of noModelEnabled" {
-  let r = refusal_coded(400, "no profile has any model enabled for Claude Code", "station.refused.profile.noModelEnabled", args=[("runtime", base_codec::json_str("Claude Code"))])
+  let cfg_j = pr_json("{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"runtime\":\"codex\",\"enabled\":true,\"modelPolicy\":\"allowlist\",\"allowedModels\":[]}],\"connects\":[{\"id\":\"cl\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}]}")
+  let cfg = match cfg_j { Obj(f) => f; _ => [] }
+  let owner = asker_as("owner", "ws-1", "ws-1")
+  let r = match put_connect_entry(cfg, owner, "cl", pr_json("{\"bind\":{\"runtime\":\"codex\"}}")) {
+    Err(e) => e
+    Ok(_) => panic("expected noModelEnabled refusal")
+  }
   if r.status != 400 { panic("status kept") }
   let ans = refused_reply(r)
   if ans.status != 400 { panic("door reply status kept") }
-  pr_same(ans.body, "{\"error\":\"no profile has any model enabled for Claude Code\",\"errorCode\":{\"key\":\"station.refused.profile.noModelEnabled\",\"args\":{\"runtime\":\"Claude Code\"}}}")
+  pr_same(ans.body, "{\"error\":\"no profile has any model enabled for Codex\",\"errorCode\":{\"key\":\"station.refused.profile.noModelEnabled\",\"args\":{\"runtime\":\"Codex\"}}}")
   let plain = refused_reply(refusal(400, "plain refusal"))
   pr_same(plain.body, "{\"error\":\"plain refusal\"}")
 }

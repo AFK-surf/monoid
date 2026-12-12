@@ -356,7 +356,7 @@ export class Rigs {
       // Refused where it was heard: its words (4xx, else a coded refusal such as 504 rig.noAnswer); reached by none: said so.
       const refused = answers.find((r) => r._tag === "Failure" && r.failure.status !== undefined && r.failure.status >= 400 && r.failure.status < 500);
       if (refused !== undefined && refused._tag === "Failure") return yield* Effect.fail(refused.failure);
-      const coded = answers.find((r) => r._tag === "Failure" && keptCode(r.failure) !== undefined);
+      const coded = answers.find((r) => r._tag === "Failure" && r.failure.status !== undefined && r.failure.status >= 500 && r.failure.status < 600 && keptCode(r.failure) !== undefined);
       if (coded !== undefined && coded._tag === "Failure") return yield* Effect.fail(coded.failure);
       return yield* Effect.fail(new CoreError("rig_no_station", t("core-misc.rig.noStation")));
     });

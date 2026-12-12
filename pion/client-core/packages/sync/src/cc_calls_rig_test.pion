@@ -345,6 +345,21 @@ test "4H-22a rig.log: asked of the workspace's stations, the first answer taken;
   rt.advance(2500)
   let _ = rt.run_ready()
   rg_must(rg_err(rg_frame(core, 22)).0 == "rig_no_station", "uncoded 504 falls back")
+  // status-less coded handshake failure (status 0) never overrides rig_no_station
+  let _ = lw_call(core, 23, "rig.log", params)
+  let _ = rt.run_ready()
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with("GET /rigs/") {
+      let k = st.held[i]
+      st.seen[i] = "answered " + st.seen[i]
+      k(effect::Exit::Failed(effect::EffectError::Custom("lock_unconfirmed:{\"error\":\"at odds\",\"errorCode\":{\"key\":\"station.refused.lock.atOdds\"}}")))
+      let _ = st.rt.run_ready()
+      break
+    }
+  }
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 23)).0 == "rig_no_station", "status-less coded handshake falls back")
   let _ = lw_call(core, 3, "rig.log", params)
   let _ = rt.run_ready()
   rg_unreached(st, "GET /rigs/")
