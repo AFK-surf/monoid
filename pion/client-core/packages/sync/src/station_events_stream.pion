@@ -897,7 +897,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
   }
   let span_closed : Array[Bool] = [false]
-  let emit_open_span = fn(status_code : Int, interrupted : Bool) -> Unit {
+  // (`why`: what failed an opening not let go of, said once by the first of its ends; none where it opened or was let go)
+  let emit_open_span = fn(status_code : Int, interrupted : Bool, why : Option[OpenFailure]) -> Unit {
     if span_closed[0] {
       return
     }
@@ -905,7 +906,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     match opening {
       Some((r, t)) => {
         t.failed = status_code == 2
-        if interrupted { t.put("stillfail.cancelled", base_codec::json_bool(true)) }
+        if interrupted {
+          t.put("stillfail.cancelled", base_codec::json_bool(true))
+        } else if t.failed {
+          match why {
+            Some(w) => w.put(t)
+            None => ()
+          }
+        }
         r.end_span(t)
       }
       None => ()
@@ -927,7 +935,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         return
       }
       if station_too_old(resp_headers, path) {
-        emit_open_span(2, false)
+        emit_open_span(2, false, Some(OpenFailure::StationTooOld))
         ended_err[0] = Some(effect::EffectError::Custom("events stream status 426: station_too_old"))
         aborted[0] = true
         self.cancel_active_stream()
@@ -953,7 +961,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         None => ()
       }
-      emit_open_span(1, false)
+      emit_open_span(1, false, None)
       match header_said(resp_headers, BUILD_HEADER) {
         Some(b) => {
           has_build_header[0] = true
@@ -977,7 +985,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.paused_for_admission = true
         self.clear_handover()
         aborted[0] = true
-        if !opened_box[0] { emit_open_span(2, true) }
+        if !opened_box[0] { emit_open_span(2, true, None) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(false)
         return
@@ -1003,7 +1011,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
         ended[0] = ENDED_REPLACED
         aborted[0] = true
-        if !opened_box[0] { emit_open_span(2, true) }
+        if !opened_box[0] { emit_open_span(2, true, None) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(true)
         return
@@ -1019,7 +1027,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         self.woke.hub_watched_last = hub_watched[0]
         self.woke.missed_in_stream = false
-        emit_open_span(1, false)
+        emit_open_span(1, false, None)
         self.attempts = 0
         self.stream_numbered()
         self.live_rates.clear()
@@ -1163,7 +1171,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       match ex {
         effect::Exit::Interrupted => {
           if !opened_box[0] {
-            emit_open_span(2, true)
+            emit_open_span(2, true, None)
           }
           let reconnect = aborted[0] && !self.paused_for_admission && self.is_admitted_for_current_auth()
           let _ = done_sig.succeed(reconnect)
@@ -1173,7 +1181,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           if !opened_box[0] {
             // EOF and a read error both fail a pending open unless we let the stream go.
             let cancelled = aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch
-            emit_open_span(2, cancelled)
+            emit_open_span(2, cancelled, Some(match ex { effect::Exit::Failed(e) => open_failed_of(e); _ => OpenFailure::Eof }))
           }
           match ex {
             effect::Exit::Failed(e) => ended_err[0] = Some(e)
@@ -1247,7 +1255,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                 ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
                 // The deadline failed this open. Cancelling the transport may call back immediately or never.
                 if !opened_box[0] {
-                  emit_open_span(2, self.current_account_epoch() != stream_account_epoch)
+                  emit_open_span(2, self.current_account_epoch() != stream_account_epoch, Some(OpenFailure::Timeout))
                 }
                 aborted[0] = true
                 self.cancel_active_stream()
@@ -1268,7 +1276,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     stop_local_burst()
     if self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
       if !opened_box[0] {
-        emit_open_span(2, true)
+        emit_open_span(2, true, None)
       }
       // Only stop THIS expired stream's own health watcher — never clobber a newer stream's watcher!
       stop_local_health()
@@ -1287,7 +1295,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.hub_live = false
     if self.stopped || effect::is_interrupted() {
       if !opened_box[0] {
-        emit_open_span(2, true)
+        emit_open_span(2, true, None)
       }
       self.mark_stopped_if_not_paused()
       k(effect::Exit::Interrupted)
