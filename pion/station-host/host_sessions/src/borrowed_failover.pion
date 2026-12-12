@@ -31,9 +31,16 @@ fn begin_failover(
   w : Option[World], s : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner,
   key : String, launch : PendingFailover, now : Int64,
 ) -> Bool {
+  begin_failover_result(w, s, engine, db, owner, key, launch, now).is_ok()
+}
+
+fn begin_failover_result(
+  w : Option[World], s : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner,
+  key : String, launch : PendingFailover, now : Int64,
+) -> Result[Unit, String] {
   owner.borrow.release_slot(key)
   owner.borrow.sync_local_active(owner)
-  resume_failover(w, s, engine, db, owner, key, launch, now).is_ok()
+  resume_failover(w, s, engine, db, owner, key, launch, now)
 }
 
 fn failover_needs_borrowed_handoff(

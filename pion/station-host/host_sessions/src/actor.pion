@@ -1441,6 +1441,8 @@ fn actor_handle_ended_with(
       owner.active[key].pending = run.relaunch_pending()
       owner.active[key].thread_id = run.thread_id
       owner.active[key].trigger_ts = run.trigger_ts
+    } else {
+      on_suspended()
     }
     return true
   }
@@ -1466,6 +1468,7 @@ fn actor_handle_ended_with(
     let _ = owner.nudging.remove(key)
     owner.failover.tools.reset_restarts(key)
   } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
+    if has_suspended_turn(owner, key) { on_suspended() }
     return true
   }
   match finish_with(w_opt, engine, db, key, turn, error, now_ms, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
