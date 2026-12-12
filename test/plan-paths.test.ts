@@ -42,6 +42,33 @@ test("the core's end to end runs run on a branch", () => {
   assert.equal(plan("scripts/e2e-local.sh").side_core, "true");
 });
 
+test("station host inputs select the Mac jobs and Linux session tests together on a branch", () => {
+  assert.equal(plan("scripts/station-host-macos-cleanup.sh").station_host_macos, "true");
+  const check = (path: string, expected: string) => {
+    const p = plan(`pion/station-host/${path}`);
+    assert.equal(p.station_host_macos, expected, path);
+    assert.equal(p.station_host_sessions, expected, path);
+  };
+  for (const path of [
+    "tests/e2e/peer-pool-live.test.ts",
+    "tests/blackbox/example.test.ts",
+    "tests/ci-tap-suites.json",
+    "tests/run-node-http-blackbox.mjs",
+    "e2e/blackbox-suites.json",
+    "scripts/parity_audit.py",
+  ]) check(path, "false");
+  for (const path of [
+    "host_sessions/src/member_reads.pion",
+    "host_upkeep/tests/integration.mjs",
+    "scripts/build.sh",
+    "pion.toml",
+    "pion.lock",
+    "tests/hub_rig/src/main.pion",
+    "tests/runtime/src/main.pion",
+    "tests/streams/src/main.pion",
+  ]) check(path, "true");
+});
+
 test("the station host's Windows tests alone run them on Windows, releasing no station", () => {
   for (const f of [
     "station/test/runner-windows.test.ts",

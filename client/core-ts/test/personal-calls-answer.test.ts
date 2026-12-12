@@ -590,7 +590,7 @@ test("a person's lock: removal while station is silent commits via cloud CAS imm
   assert.deepEqual(s.personal.view("s1").pending, []);
 });
 
-test("legacy pre-CAS personal pending: head moved before drain -> marked failed and dismissed cleanly on both adbShare and lock topics", async () => {
+test("advancing a personal head never applies a stale offline removal", async () => {
   const s = await setUp();
   cloudAs(s.r, "all");
   // Seed a legacy pre-Wave-2 personal-lock pending entry on disk.
@@ -606,7 +606,6 @@ test("legacy pre-CAS personal pending: head moved before drain -> marked failed 
   const moved: Entry = { ...e, sig: { key, alg: "Ed25519", sig: hex(ed25519.sign(signedBytes(entryHash(e)), seed)) } };
   s.st.kept.person = [...pinned, moved];
   s.personCloud.entries = [...pinned, moved];
-  // Force reload from storage isn't needed if we test dismiss on failed rows via live state: verify legacy pending storage key is readable, and verify two sequential cloud-coordinated removals while station is silent succeed without pending!
   await s.run(s.personal.refresh("s1"));
   await s.r.host.time.pass(500);
   assert.equal(s.personal.entries("s1").length, pinned.length + 1);

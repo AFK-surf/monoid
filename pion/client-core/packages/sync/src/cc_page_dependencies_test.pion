@@ -269,7 +269,7 @@ test "page dependencies: upload and refused send use their outbox thread" {
   let (core, _, st) = page_test_seed(rt, "page-outbox")
   let box = core.local_outbox
   for th in [7, 8] {
-    box.queued_messages.push(page_test_message(st, th))
+    let _ = box.queue_message(page_test_message(st, th))
     box.upload_changed("pic" + th.to_string(), [("sent", base_codec::json_int(1))])
   }
   let _ = b6e1a_ct_wire(core, "{\"id\":51,\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + st + "\",\"thread\":7,\"path\":\"/w/k1/shot.png\",\"at\":\"o:local-7/f\"}}")
@@ -286,7 +286,7 @@ test "page dependencies: upload and refused send use their outbox thread" {
     tch_must(work.get("sub/51") == expected && !work.contains("sub/52"), "upload targets only its image page " + th.to_string())
     let _ = page_test_full(core, 51L)
     work.clear()
-    let msg = box.queued_messages[th - 7]
+    let msg = box.queued_messages.values()[th - 7]
     box.keep_refused_send(rt, msg, 400, "{}".to_bytes())
     tch_must(core.refresh_dirty_pages("imageNear").length() == 0, "failure state alone leaves the image projection unchanged")
     page_test_frame(core)
@@ -448,7 +448,7 @@ fn page_uploaded(name : String, take_back : Bool) -> Unit {
   page_test_frame(core)
   if take_back {
     let box = core.local_outbox
-    tch_must(box.discard_message(rt, st, 7, box.queued_messages[0].id) is Ok(_), "take back before upload finishes")
+    tch_must(box.discard_message(rt, st, 7, box.queued_messages.values()[0].id) is Ok(_), "take back before upload finishes")
     let _ = rt.run_ready()
     page_test_frame(core)
   }

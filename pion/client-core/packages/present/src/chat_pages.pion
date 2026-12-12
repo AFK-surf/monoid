@@ -577,31 +577,12 @@ pub fn letters_by_chat(letters : Array[(base_codec::Json, String, String, Option
       }
     }
   }
-  // (the one written with last first; as JavaScript's stable sort leaves those of the same time)
-  let order : Array[String] = []
-  for k in keys {
-    let (_, _, _, at) = match chats.get(k) { Some(c) => c; None => continue }
-    let mut i = order.length()
-    while i > 0 {
-      let (_, _, _, pat) = match chats.get(order[i - 1]) { Some(c) => c; None => break }
-      if pat >= at {
-        break
-      }
-      i -= 1
-    }
-    let next : Array[String] = []
-    for j in 0..<i {
-      next.push(order[j])
-    }
-    next.push(k)
-    for j in i..<order.length() {
-      next.push(order[j])
-    }
-    order.clear()
-    for x in next {
-      order.push(x)
-    }
-  }
+  // Equal times keep the first appearance of each chat.
+  let order = views::js_sort(keys, fn(a : String, b : String) -> Int {
+    let x = match chats.get(a) { Some(c) => c.3; None => 0.0 }
+    let y = match chats.get(b) { Some(c) => c.3; None => 0.0 }
+    if x > y { -1 } else if x < y { 1 } else { 0 }
+  })
   let out : Array[base_codec::Json] = []
   for k in order {
     let (title, link, ls, _) = match chats.get(k) { Some(c) => c; None => continue }
@@ -650,23 +631,11 @@ pub fn chat_letters_value(
   }
   // (by when written, as JavaScript's stable sort leaves those of the same time)
   let at = fn(m : base_codec::Json) -> Double { match cj_num(m, "createdAt") { Some(n) => n; None => 0.0 } }
-  let mut sorted : Array[base_codec::Json] = []
-  for m in written {
-    let a = at(m)
-    let mut i = sorted.length()
-    while i > 0 && at(sorted[i - 1]) > a {
-      i -= 1
-    }
-    let next : Array[base_codec::Json] = []
-    for j in 0..<i {
-      next.push(sorted[j])
-    }
-    next.push(m)
-    for j in i..<sorted.length() {
-      next.push(sorted[j])
-    }
-    sorted = next
-  }
+  let sorted = views::js_sort(written, fn(a : base_codec::Json, b : base_codec::Json) -> Int {
+    let x = at(a)
+    let y = at(b)
+    if x < y { -1 } else if x > y { 1 } else { 0 }
+  })
   let shown : Array[(base_codec::Json, String, String, Option[String])] = []
   for m in sorted {
     if !is_letter(m, keys) {
@@ -746,14 +715,14 @@ pub fn things_shown(
 pub fn chat_things_value(
   title : base_codec::Json,
   whole : Bool,
-  messages : Array[base_codec::Json],
+  things : Things,
   q : String,
   pulls_shown : (base_codec::Json) -> base_codec::Json,
   now_ms : Int64,
   offset_min : Int,
   lang : String,
 ) -> base_codec::Json {
-  let (media, files, links, pulls0) = things_of(messages)
+  let (media, files, links, pulls0) = things.values()
   let pulls : Array[base_codec::Json] = []
   for pr in pulls0 {
     pulls.push(pulls_shown(pr))

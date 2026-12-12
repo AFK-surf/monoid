@@ -3217,7 +3217,13 @@ export class StationsSync {
   /// `read` of a thread's entries as a read of its station's history, the read after it while items come.
   #historyReadAs(address: string, id: number, read: fill.Read): HistoryRead {
     const asked = this.channels.batchedAs(entriesOf(address, id), read);
-    return { path: asked.path, apply: (a, _gen, window) => (asked.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) }) > 0 ? this.#entriesNext(address, id, window) : null) };
+    return {
+      path: asked.path,
+      apply: (a, _gen, window) => {
+        asked.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
+        return asked.progressed ? this.#entriesNext(address, id, window) : null;
+      },
+    };
   }
 
   /// A thread's next read after a page of it came (`channels.ts` `next`): of its kept span where it is small, else of
@@ -3243,8 +3249,8 @@ export class StationsSync {
     const read = this.channels.batched(channel, headHint);
     if (read === null) return null;
     const apply = (a: { status: number; body: unknown }, _gen: number, window: { used: boolean }) => {
-      const came = read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
-      if (came <= 0) return null;
+      read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });
+      if (!read.progressed) return null;
       return channel.kind === ENTRIES ? this.#entriesNext(channel.station, Number(channel.id), window) : this.#channelRead(channel);
     };
     return { path: read.path, apply };

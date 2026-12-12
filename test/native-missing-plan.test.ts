@@ -1491,7 +1491,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(quietBranch.missing_win_list, "");
   assert.equal(quietBranch.missing_mac_shell_station_list, "");
 
-  // 3. Branch with station_host_macos=true (and station=false): plans shell-apple-station without natives-mac-main.
+  // 3. Branch with station_host_macos=true (and station=false): plans the station shell and CLI without natives-mac-main.
   const macHostBranch = runNativesPlan("refs/heads/feat/host-test", {
     station: "false",
     station_windows_test: "false",
@@ -1502,8 +1502,15 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     core_tests: "false",
   });
   assert.equal(macHostBranch.missing_mac_shell_station_list, "shell-apple-station:darwin-arm64");
+  assert.equal(macHostBranch.missing_mac_reader_list, "cli:darwin-arm64");
+  assert.equal(macHostBranch.natives_mac_reader, "needed");
+  assert.ok(macHostBranch.branch_manifests!.split(" ").includes("natives-mac-reader"));
+  assert.equal(macHostBranch.missing_mac_list, "");
   assert.equal(macHostBranch.missing_mac_main_list, "");
   assert.equal(macHostBranch.linux_matrix, '{"include":[]}');
+
+  const stationAndHost = runNativesPlan("refs/heads/feat/station-host", { station: "true", station_host_macos: "true" });
+  assert.equal(stationAndHost.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64");
 
   // 4. Branch with station_windows_test=true (and station=false): plans win32-x64 + win32-arm64 + win readers, never android-arm64.
   const winTestBranch = runNativesPlan("refs/heads/feat/win-host-test", {

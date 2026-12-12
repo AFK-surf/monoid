@@ -111,15 +111,15 @@ fn b6c2a_r3_run_cold_fallback_order(entries_first : Bool) -> Unit {
   }
   let streams = StationStreams::{
     bulk_lanes: fn() -> Int { 1 },
-    read_k: fn(_m, path, _h, _b, on_head, on_piece, k) -> Unit {
+    read_k: fn(m, path, h, b, on_head, on_piece, k) -> Unit {
       if path == "/batch" {
         on_head(404, [])
         on_piece("{\"error\":\"no route POST\"}".to_bytes())
         k(effect::Exit::Succeeded(()))
         return
       }
-      on_head(404, [])
-      k(effect::Exit::Succeeded(()))
+      // (the cold open's reads after it, bounded, go by the streams as a mesh link's do: answered by the transport)
+      (streams_over(tr).read_k)(m, path, h, b, on_head, on_piece, k)
     },
     duplex_k: None,
     screen_k: None,

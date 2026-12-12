@@ -1,0 +1,104 @@
+import "base_codec"
+
+fn hi_index_entry(kind : String, id : String, tool : String, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str(kind)), ("callId", base_codec::json_str(id)),
+    ("tool", base_codec::json_str(tool)), ("text", base_codec::json_str(text)),
+  ])
+}
+
+test "history pairs by the last call with an id, preserving entry positions and the id-less fallback" {
+  let call = fn(id : String) -> base_codec::Json { hi_index_entry("tool_call", id, "Read", "{}") }
+  let reply = fn(id : String) -> base_codec::Json { hi_index_entry("tool_result", id, "", "ok") }
+  let no_id = base_codec::json_obj([("kind", base_codec::json_str("tool_result"))])
+  let (steps, at) = hist_pair([
+    no_id, reply("later"), call("dup"), call("later"), call("dup"), reply("dup"), reply("dup"),
+    call("pending"), reply("unknown"), call(""), reply(""), call("last"), no_id, no_id,
+  ])
+  if at != [-1, -1, 0, 1, 2, -1, -1, 3, -1, 4, -1, 5, -1, -1] { panic("step positions") }
+  let calls = [2, 3, 4, 7, 9, 11]
+  let results : Array[Option[Int]] = [None, Some(1), Some(6), None, Some(10), Some(12)]
+  if steps.length() != calls.length() { panic("lost call") }
+  for i in 0..<steps.length() {
+    if steps[i].call != calls[i] || steps[i].result != results[i] { panic("wrong pair " + i.to_string()) }
+  }
+}
+
+test "activity names keep first positions, timeline precedence, and the label of the matching call" {
+  let threads = [base_codec::json_obj([("key", base_codec::json_str("chat:c-test")), ("title", base_codec::json_str("Thread"))])]
+  let timeline = [
+    hi_index_entry("tool_call", "a", "Agent", "{\"name\":\"First\",\"id\":\"c-test\"}"),
+    hi_index_entry("tool_call", "a", "Agent", "{\"name\":\"Renamed\",\"id\":\"c-test\"}"),
+    hi_index_entry("tool_call", "b", "Agent", "{\"name\":\"Second\",\"id\":\"other\"}"),
+    hi_index_entry("tool_result", "a", "", "agentId: target1"),
+    hi_index_entry("tool_result", "unknown", "", "agentId: target2"),
+  ]
+  let names = agents_of(timeline, threads)
+  if names != [("chat:c-test", "Thread"), ("c-test", "Renamed"), ("other", "Second"), ("target1", "Renamed"), ("target2", "Second")] {
+    panic("agent order or call precedence")
+  }
+  let scan = TimelineScan::new()
+  let prefix : Array[base_codec::Json] = []
+  for entry in timeline {
+    prefix.push(entry)
+    let known = history_known(prefix, [], threads, None, Some(scan))
+    for pair in agents_of(prefix, threads) {
+      if act_agent(known, pair.0) != Some(pair.1) { panic("cached name differs for " + pair.0) }
+    }
+    if scan.entries_scanned != prefix.length() { panic("rescanned agent entries") }
+  }
+  let reset = history_known([], [], threads, None, Some(scan))
+  if act_agent(reset, "c-test") != Some("Thread") || act_agent(reset, "target1").is_some() { panic("stale timeline names") }
+  let brief = act_known([("s", "First"), ("s", "Last")], [("s/k", "Original"), ("s/k", "Later")])
+  if brief.stations.get("s") != Some("First") || act_name(brief, "s/k", true) != Some("Original") { panic("input pair precedence") }
+}
+
+test "history name dependencies invalidate only readers, leaving old pages unchanged after appends" {
+  let timeline = [
+    hi_index_entry("tool_call", "start", "station_task", "{\"station\":\"s\",\"key\":\"k\",\"action\":\"start\"}"),
+    hi_index_entry("tool_result", "start", "", "ok"),
+    hi_index_entry("assistant", "", "", "separator"),
+  ]
+  let memo = HistoryMemo::new()
+  let cx = HistoryContext::{ ..stream_context(), lang: "en" }
+  let page = fn() -> Array[base_codec::Json] {
+    let cached = history_items(timeline, 0, cx, memo=Some(memo)).shown
+    if !base_codec::json_eq(base_codec::json_arr(cached), base_codec::json_arr(history_items(timeline, 0, cx).shown)) {
+      panic("stale history")
+    }
+    return cached
+  }
+  let prepare = fn(key : String, name : String) -> Unit {
+    timeline.push(hi_index_entry("tool_call", name, "station_task", "{\"action\":\"prepare\",\"station\":\"s\",\"key\":\"" + key + "\",\"name\":\"" + name + "\"}"))
+  }
+  let missing = page()
+  prepare("k", "Compile")
+  let first = page()
+  let old = base_codec::json_stringify(first[0])
+  if physical_equal(missing[0], first[0]) || !old.contains("Compile") { panic("missing dependency not invalidated") }
+  prepare("other", "Publish")
+  let other = page()
+  if !physical_equal(first[0], other[0]) { panic("unrelated dependency invalidated") }
+  prepare("k", "Rebuild")
+  let last = page()
+  if !base_codec::json_stringify(last[0]).contains("Rebuild") || base_codec::json_stringify(first[0]) != old {
+    panic("renamed task or old page changed")
+  }
+  if tasks_of(timeline) != [("s/k", "Rebuild"), ("s/other", "Publish")] { panic("task order") }
+}
+
+test "ordered pictures replace duplicate bots while the first participant picture wins" {
+  let bot = fn(pic : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("connection", base_codec::json_obj([("botUserId", base_codec::json_str("B"))])),
+      ("botImage", base_codec::json_str(pic)),
+    ])
+  }
+  let person = fn(id : String, pic : String) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_str("slack:" + id)), ("picture", base_codec::json_str(pic))])
+  }
+  let session = base_codec::json_obj([("participants", base_codec::json_arr([person("A", "first"), person("B", "ignored"), person("A", "later")]))])
+  if slack_pictures(session, [], [bot("old"), bot("new")]) != [("B", "new"), ("A", "first")] {
+    panic("picture precedence or order")
+  }
+}

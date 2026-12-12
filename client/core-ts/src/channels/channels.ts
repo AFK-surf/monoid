@@ -59,6 +59,8 @@ export type Held = {
   unbrokenLowStep?(channel: Channel): { done: true; low: number } | { done: false };
   span(channel: Channel): { min: number; max: number; count: number } | null;
   count(channel: Channel, from: number, to: number): number;
+  /// Whether the channel holds at least one item in `from ..= to`.
+  present?(channel: Channel, from: number, to: number): boolean;
   /// Items into a channel, by number, in place of those held under the same numbers. `cutAfter`: nothing past it is
   /// kept.
   put(channel: Channel, items: [number, unknown][], cutAfter: number | null): void;
@@ -187,13 +189,14 @@ export class Channels {
     // the lowest to the highest, a hole. Every number held is not read: a burst of letters for chats held whole was
     // their every number read again, `event.letters` 2.7 s of a phone's chat.open, 2026-12-04)
     if (c.kind.whole) {
-      if (this.#held.kept && this.#held.kept(c) === undefined && this.#held.unbrokenLowStep) {
+      const kept = this.#held.kept?.(c);
+      if (kept === undefined && this.#held.unbrokenLowStep) {
         const ends = this.#ends(c);
         if (!ends || this.#held.head(c) > ends.max) return ends !== null;
         const step = this.#held.unbrokenLowStep(c);
         return !step.done || step.low > Math.max(ends.min, c.kind.first);
       }
-      const span = this.#held.span(c);
+      const span = kept === undefined ? this.#held.span(c) : kept;
       return span !== null && (this.#held.head(c) > span.max || span.count < span.max - span.min + 1);
     }
     // Not brought whole (a transcript): its latest page alone, a hole in it (a stream that came back past an item) and
@@ -304,6 +307,67 @@ export class Channels {
     this.#reach.enqueue(c.station, c.kind.task(c.id), priority, this.#page(c, priority, "latest"));
   }
 
+  /// A caller asking for an exact count already paid for the span. Its
+  /// unique keys prove continuity even if the station also sent key zero.
+  coverage(c: Channel): { count: number; max: number; whole: boolean } {
+    const span = this.#held.span(c);
+    const whole = span !== null && span.min <= c.kind.first && span.count === span.max - span.min + 1
+      && !this.#held.letGo(c) && span.max >= this.#held.head(c);
+    return { count: span?.count ?? 0, max: span?.max ?? 0, whole };
+  }
+
+  #present(c: Channel, from: number, to: number): boolean {
+    return this.#held.present?.(c, from, to) ?? (this.#held.count(c, from, to) > 0);
+  }
+
+  /// Only for a read chosen by next (or a probe after the held maximum). Its
+  /// requested keys were absent then. A concurrent fill counts, a rewrite or
+  /// an insertion elsewhere does not. Use the indexed maximum for After.
+  #progressed(c: Channel, read: fill.Read): boolean {
+    if ("from" in read) return this.#present(c, read.from, read.to);
+    const span = this.#ends(c);
+    return span !== null && ("latest" in read || ("after" in read && span.max > read.after));
+  }
+
+  /// One window per turn, whether a person or the background asked.
+  /// A push during a yield can change both the highest hole and the head.
+  #wholeRead(c: Channel, how: "whole" | "latest"): Effect.Effect<fill.Read | null> {
+    return Effect.gen({ self: this }, function* () {
+      const held = this.#held;
+      while (this.#reach.reached(c.station) && !held.letGo(c)) {
+        if (!held.unbrokenLowStep || !held.numbersBetween) return this.next(c);
+        const kept = held.kept?.(c);
+        const ends = kept === undefined ? this.#ends(c) : kept;
+        if (!ends) return { latest: true } as const;
+        if (held.head(c) > ends.max) return { after: ends.max };
+        const step = kept && kept.count === kept.max - kept.min + 1
+          ? { done: true, low: kept.min } as const
+          : held.unbrokenLowStep(c);
+        if (!step.done) {
+          yield* this.#reach.turn();
+          continue;
+        }
+        const to = step.low - 1;
+        if (to < c.kind.first || (how === "latest" && to < ends.min)) return null;
+        const min = Math.max(c.kind.first, to - c.kind.page + 1);
+        const below = to < ends.min ? undefined : held.numbersBetween(c, min, to, true)[0];
+        return { from: below === undefined ? min : below + 1, to };
+      }
+      return null;
+    });
+  }
+
+  /// One foreground page and whether to keep going. Manual reads still report
+  /// how many items they took, including rewrites.
+  readNext(c: Channel): Effect.Effect<boolean, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const read = c.kind.whole ? yield* this.#wholeRead(c, "whole") : this.next(c);
+      if (read === null) return false;
+      const count = yield* this.read(c, read, { quiet: true });
+      return c.kind.whole ? this.#progressed(c, read) : count > 0;
+    });
+  }
+
   #page(c: Channel, priority: number, how: "whole" | "latest"): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (!this.#reach.reached(c.station)) return;
@@ -311,24 +375,9 @@ export class Channels {
       let read: fill.Read | null;
       if (top !== null) {
         read = { after: top };
-      } else if (c.kind.whole && this.#held.unbrokenLowStep && this.#held.kept && this.#held.kept(c) === undefined) {
-        const ends = this.#ends(c);
-        if (!ends) read = { latest: true };
-        else if (this.#held.head(c) > ends.max) read = { after: ends.max };
-        else {
-          let step = this.#held.unbrokenLowStep(c);
-          while (!step.done) {
-            yield* this.#reach.turn();
-            if (!this.#reach.reached(c.station) || this.#held.letGo(c)) return;
-            step = this.#held.unbrokenLowStep(c);
-          }
-          const to = step.low - 1;
-          if (to < c.kind.first || (how === "latest" && to < ends.min)) return;
-          const min = Math.max(c.kind.first, to - c.kind.page + 1);
-          const below = this.#held.numbersBetween?.(c, min, to, true)[0];
-          read = { from: below === undefined ? min : below + 1, to };
-        }
-      } else if (!c.kind.whole && this.#held.unbrokenLowStep) {
+      } else if (c.kind.whole) {
+        read = yield* this.#wholeRead(c, how);
+      } else if (this.#held.unbrokenLowStep) {
         if (this.#held.letGo(c)) return;
         const latest = this.#latestWindow(c);
         if (latest === null || latest.window.length === 0) {
@@ -352,13 +401,15 @@ export class Channels {
       }
       if (read === null) return;
       const useGrown = this.#held.grown !== undefined;
-      const before = top !== null ? 0 : useGrown ? this.#held.grown!(c) : (this.#held.span(c)?.count ?? 0);
+      const before = c.kind.whole || top !== null ? 0 : useGrown ? this.#held.grown!(c) : (this.#held.span(c)?.count ?? 0);
       const revision = this.#held.revision?.(c);
       const outcome = this.#tookResult(c, read, yield* Effect.result(this.#reach.read(c.station, c.kind.path(c.id, read), { quiet: true })), revision);
       if (outcome.stale || !outcome.ok) return;
-      // More to bring: asked again, behind what is more urgent. Not after a read that brought nothing new (its station
-      // does not have what is asked: asked again, it would answer the same), but for the asking of what came after.
-      const brought = top !== null || (useGrown ? this.#held.grown!(c) : (this.#held.span(c)?.count ?? 0)) > before;
+      // A successful probe with no new tail can still leave an internal
+      // hole. Only turn to a range, never ask the same After again.
+      const brought = c.kind.whole
+        ? outcome.progressed || (top !== null && this.#held.head(c) <= top && this.#ends(c)?.max === top)
+        : top !== null || (useGrown ? this.#held.grown!(c) : (this.#held.span(c)?.count ?? 0)) > before;
       // Leave a whole-channel probe to the next turn. A latest-only read stops at a contiguous
       // suffix, even if there are earlier pages the background sweep has yet to bring.
       if (brought && (how === "whole" ? this.#held.unbrokenLowStep || this.next(c) !== null : this.behind(c))) this.bring(c, priority, how);
@@ -367,36 +418,51 @@ export class Channels {
 
   /// A read made in the background, as the station answered it: its items put, and the channel going as far as it
   /// says. How many items came, whether it succeeded, and whether the channel revision changed while reading.
-  #tookResult(c: Channel, read: fill.Read, answer: Answered, revision: number | undefined): { count: number; ok: boolean; stale: boolean } {
+  #tookResult(c: Channel, read: fill.Read, answer: Answered, revision: number | undefined): { count: number; ok: boolean; stale: boolean; progressed: boolean } {
     if (revision !== this.#held.revision?.(c)) {
       this.bring(c, Priority.background, "latest");
-      return { count: 0, ok: false, stale: true };
+      return { count: 0, ok: false, progressed: false, stale: true };
     }
     const nothing = this.#ends(c) === null;
     if (answer._tag === "Failure") {
       this.#reach.answered(c, answer.failure, nothing);
-      return { count: 0, ok: false, stale: false };
+      return { count: 0, ok: false, progressed: false, stale: false };
     }
     this.#reach.answered(c, null, nothing, answer.success);
     const items = c.kind.items(answer.success, read);
     this.#put(c, items);
+    const progressed = c.kind.whole ? this.#progressed(c, read) : items.length > 0;
     const last = c.kind.last(answer.success);
-    if (last !== null && last > this.#held.head(c)) this.goesTo(c, last);
-    return { count: items.length, ok: true, stale: false };
+    if (last !== null && last > this.#held.head(c)) {
+      // Keep the new head. An unfilled request must not schedule itself
+      // again through the end-of-burst check.
+      if (c.kind.whole && !progressed) this.#held.raise(c, last);
+      else this.goesTo(c, last);
+    }
+    return { count: items.length, ok: true, stale: false, progressed };
   }
 
   /// A channel's next read as one of a batch of reads (a station's history swept in the background): its path, and what
   /// its answer does (how many items came). Null when there is nothing to read of it.
-  batched(c: Channel, headHint?: number): { path: string; took(answer: Answered): number } | null {
+  batched(c: Channel, headHint?: number): { path: string; took(answer: Answered): number; readonly progressed: boolean } | null {
     const read = this.next(c, headHint);
     if (read === null) return null;
     return this.batchedAs(c, read);
   }
 
   /// `read` of a channel (one the history worked out itself: a long thread's hole, `sync.ts` `#longRead`) asked in a batch.
-  batchedAs(c: Channel, read: fill.Read): { path: string; took(answer: Answered): number } {
+  batchedAs(c: Channel, read: fill.Read): { path: string; took(answer: Answered): number; readonly progressed: boolean } {
     const revision = this.#held.revision?.(c);
-    return { path: c.kind.path(c.id, read), took: (answer) => this.#tookResult(c, read, answer, revision).count };
+    let progressed = false;
+    return {
+      path: c.kind.path(c.id, read),
+      took: (answer) => {
+        const result = this.#tookResult(c, read, answer, revision);
+        progressed = result.progressed;
+        return result.count;
+      },
+      get progressed() { return progressed; },
+    };
   }
 
   /// A push says the channel goes to `n` (its station's notice, through still.fail cloud, while the station's stream may
@@ -406,7 +472,7 @@ export class Channels {
     return Effect.suspend(() => {
       if (n !== null) {
         this.#held.raise(c, n);
-        if (this.#held.count(c, n, n) > 0) return Effect.void;
+        if (this.#present(c, n, n)) return Effect.void;
         const span = this.#ends(c);
         if (span !== null && n > span.max + c.kind.page) {
           if (!this.#reach.reached(c.station)) return Effect.void;
@@ -449,29 +515,31 @@ export class Channels {
     return Effect.fail(new CoreError("bad_response", t("station.core.incompleteReply")));
   }
 
-  /// Items `from ..= to` onto the device (a window moved there): read now, unless they are all held.
-  range(c: Channel, from: number, to: number, options: { quiet: boolean; ctx?: SpanContext | null }): Effect.Effect<void, CoreError> {
+  /// Items `from ..= to` onto the device (a window moved there): read now, unless they are all held. `allowPartial`:
+  /// what a valid answer did not have is not a failure (`around` finds what it has of it), a read that failed still is.
+  range(c: Channel, from: number, to: number, options: { quiet: boolean; ctx?: SpanContext | null; allowPartial?: boolean }): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (to < from || this.#held.count(c, from, to) === to - from + 1) return;
+      const partial = options.allowPartial === true;
       // A chat opens around an unread or saved position with a page on either side. Keep that bounded opening in one
       // answer, so its first half cannot open the window before the position itself has arrived.
       if (to - from + 1 <= c.kind.page * 2) {
         yield* this.read(c, { from, to }, options);
-        if (this.#held.count(c, from, to) !== to - from + 1) return yield* this.#incomplete();
+        if (!partial && this.#held.count(c, from, to) !== to - from + 1) return yield* this.#incomplete();
         return;
       }
       for (let first = from; first <= to;) {
         const last = Math.min(to, first + c.kind.page - 1);
         if (this.#held.count(c, first, last) !== last - first + 1) {
           yield* this.read(c, { from: first, to: last }, options);
-          if (this.#held.count(c, first, last) !== last - first + 1) return yield* this.#incomplete();
+          if (!partial && this.#held.count(c, first, last) !== last - first + 1) return yield* this.#incomplete();
         }
         if (last === to) break;
         const next = last + 1;
         if (!(next > first)) return yield* this.#incomplete();
         first = next;
       }
-      if (this.#held.count(c, from, to) !== to - from + 1) return yield* this.#incomplete();
+      if (!partial && this.#held.count(c, from, to) !== to - from + 1) return yield* this.#incomplete();
     });
   }
 }

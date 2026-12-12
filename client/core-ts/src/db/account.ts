@@ -1480,13 +1480,15 @@ export class AccountDb {
   logGrown(table: LogTable, station: string, id: string): number { return this.#logs.logGrown(table, station, id); }
   logUnbrokenLowStep(table: LogTable, station: string, id: string): { done: true; low: number } | { done: false } { return this.#logs.logUnbrokenLowStep(table, station, id); }
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, J> { return this.#logs.logRange(table, station, id, from, to); }
+  thingsSnapshot(station: string, thread: number, to: number): ReturnType<LogsStore["thingsSnapshot"]> { return this.#logs.thingsSnapshot(station, thread, to); }
   logThings(station: string, thread: number, to: number): Map<number, J> { return this.#logs.logThings(station, thread, to); }
   peopleEntries(station: string, thread: number, upTo: number): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntries(station, thread, upTo); }
-  peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo); }
+  peopleOutline(station: string, thread: number, upTo: number, low = 1): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo, low); }
   peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntriesOf(station, thread, upTo, seqs); }
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null { return this.#logs.logSpan(table, station, id); }
   primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void { this.#logs.primeLogSpan(table, station, id, span); }
   logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined { return this.#logs.logSpanKept(table, station, id); }
+  entryPresent(station: string, id: string, from: number, to: number): boolean { return this.#logs.entryPresent(station, id, from, to); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
   putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).

@@ -116,7 +116,7 @@ fn bring_on(conn : ReadConn, refused : String, cancel : host_runtime::CancelToke
         for _ in 0..<4096 {
           if host_runtime::cancelled(cancel) || !take() {
             match scan {
-              Some(sc) => match wdb.run("DELETE FROM said_state_guard WHERE thread=? AND token=? AND ready=0", [base_codec::json_num(tid.to_double()), base_codec::json_str(sc.token())]) {
+              Some(sc) => match builders_requested::said_cancel_guard(wdb, tid, sc.token()) {
                 Ok(_) => ()
                 Err(e) => return Err(e.message)
               }

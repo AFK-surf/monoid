@@ -16,7 +16,7 @@
 name: pipeline
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!gh-readonly-queue/**"]
   workflow_dispatch:
 # A branch: only its newest commit matters, a push stops the run before it. main: a run going on finishes (stopped
 # halfway, with a merge every few minutes, nothing went out for an hour on 2026-10-02); pushes meanwhile wait as one
@@ -157,7 +157,7 @@ jobs:
               want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
             fi
             if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
-              want="$want $BRANCH_MAC_SHELL_STATION"
+              want="$want $BRANCH_MAC_SHELL_STATION cli:darwin-arm64"
             fi
             if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
             all=$(node scripts/native.ts missing $want)
@@ -199,10 +199,14 @@ jobs:
             missing_harness=""
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
             missing_harness=$(printf '%s\n' $missing_harness | xargs)
-            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac=$(pick $BRANCH_MAC_NATIVES)
-            else missing_mac=""; fi
-            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)
-            else missing_mac_reader=""; fi
+            missing_mac=""
+            missing_mac_reader=""
+            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
+              missing_mac=$(pick $BRANCH_MAC_NATIVES)
+              missing_mac_reader=$(pick $BRANCH_MAC_READER)
+            elif grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
+              missing_mac_reader=$(pick cli:darwin-arm64)
+            fi
             # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (or lightweight
             # natives-mac parts built on GitHub macos-26 instead of Mini1) remain missing from Mini1's cache.
             if [ -n "$missing_mac$missing_mac_reader$missing_mac_shell_station$missing_mac_station_pion" ]; then
@@ -844,8 +848,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "natives-mac-${{ github.sha }}", path: "${{ runner.temp }}/natives-mac.r2.json", if-no-files-found: ignore, retention-days: 7 }
 
-  # The Mac's reader (pion-reader:darwin-arm64), natives-mac's steps for plan's missing_mac_reader_list, beside it: only
-  # check-mac, mac-build and the station use it, so desktop-build, which waits for natives-mac alone, never waits for it.
+  # Build the Mac reader and CLI separately so desktop-build never waits for them.
+  # The station-host-macos-sessions job needs only the CLI from this job.
   natives-mac-reader:
     needs: plan
     if: needs.plan.outputs.natives_mac_reader == 'needed'
@@ -2245,11 +2249,25 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
-          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          test_pid=
+          cleanup() {
+            trap '' INT TERM
+            stop_tree "$test_pid" || return 1
+            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+            rm -rf "$job_tmp"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
-          pionc test --json --exclude host_sessions pion/station-host
+          pionc test --json --exclude host_sessions pion/station-host & test_pid=$!
+          rc=0
+          wait "$test_pid" || rc=$?
+          test_pid=
+          exit "$rc"
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -2257,8 +2275,8 @@ jobs:
 
   # macOS arm64 host_sessions unit test shard (parallel with station-host-macos and station-host-macos-build).
   station-host-macos-sessions:
-    needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
+    needs: [plan, natives-mac-shell-station, natives-mac-reader]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.outputs.station_host_macos == 'true' }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -2290,10 +2308,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: pion-station-host-toolchain-${{ runner.os }}-
       - uses: ./.github/actions/natives
-        with:
-          targets: darwin-arm64
-          pattern: natives-mac-shell-station-${{ github.sha }}
-          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
+        with: { targets: darwin-arm64, exclude-parts: pion-reader, manifests: "${{ format('{0} {1}', needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
       - name: Install native Apple station shell and host tools
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2323,10 +2338,24 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
-          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          test_pid=
+          cleanup() {
+            trap '' INT TERM
+            stop_tree "$test_pid" || return 1
+            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+            rm -rf "$job_tmp"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
-          pionc test --json --package host_sessions pion/station-host
+          pionc test --json --package host_sessions pion/station-host & test_pid=$!
+          rc=0
+          wait "$test_pid" || rc=$?
+          test_pid=
+          exit "$rc"
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -2408,8 +2437,19 @@ jobs:
           hc_bin="$RUNNER_TEMP/host-connects-tests-darwin-arm64"
           pt_bin="$RUNNER_TEMP/host-mesh-integration-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+          source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
-          trap 'rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"; find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          p_bin= p_dbg= p_fast= p_hc_core= p_hr= p_up=
+          cleanup() {
+            trap '' INT TERM
+            stop_tree "$p_bin" "$p_dbg" "$p_fast" "$p_hc_core" "$p_hr" "$p_up" || return 1
+            rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
+            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+            rm -rf "$job_tmp"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
           rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
           # Phase 1: build release host_main and all 6 debug contract/integration binaries BEFORE
@@ -2431,7 +2471,9 @@ jobs:
           ) & p_dbg=$!
           brc=0
           wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; }
+          p_bin=
           wait "$p_dbg" || { echo "FAILED: build macOS test binaries"; brc=1; }
+          p_dbg=
           if [ "$brc" -ne 0 ]; then exit "$brc"; fi
           file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
           t_p2=$(date +%s)
@@ -2467,9 +2509,13 @@ jobs:
           node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_up=$!
           rc=0
           wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
+          p_fast=
           wait "$p_hc_core" || { echo "FAILED: host_connects/tests (--terminal-hub-core)"; rc=1; }
+          p_hc_core=
           wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
+          p_hr=
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
+          p_up=
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - id: cas-save-budget

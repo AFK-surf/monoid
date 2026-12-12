@@ -9,7 +9,7 @@ import { chatKeptId, sentKeptId } from "../drive-kept.ts";
 import { asCoreError } from "../error.ts";
 import { wholeFile } from "../station/whole-file.ts";
 import type { Inner } from "../core.ts";
-import { inWords, type Data } from "../data.ts";
+import { inWords, join, SEP, type Data } from "../data.ts";
 import type { ChatFound, Derive, HeadRow } from "../db/account.ts";
 import {
   CHAT_FIND_HIDDEN,
@@ -22,7 +22,7 @@ import {
   type ChatFindMade,
   type ChatFindRecord,
 } from "../db/chat-find.ts";
-import type { PersonMeta } from "../db/logs.ts";
+import type { PersonMeta, ThingsSnapshot } from "../db/logs.ts";
 import { KEPT, type ListRow } from "../db/kept.ts";
 import { CHAT_READS } from "../db/chat-reads.ts";
 import type { Host, SqlValue } from "../host.ts";
@@ -59,9 +59,9 @@ import { archiveHintOf, badgeKindsOf, failsGoneOf, jobsSeenOf, type ArchiveHint 
 import { stationHasCapability } from "../features.ts";
 import { isProvisionalMarkdown, markdown, markdownHere, mdForOrigin, mdKey, type MdStore } from "../markdown.ts";
 import { heardFiles, isExternalBot, type Said } from "../elsewhere.ts";
-import { isImage, near, placeFiles } from "../placed.ts";
+import { ImageOrder, isImage, near, placeFiles } from "../placed.ts";
 import { type HostCollate, makeCollator, projectDetailView, projectsView, tagsView } from "./projects.ts";
-import { KINDS as THING_KINDS, OUTLINE_FOUND, isVideo, mediaDays, thingsHaving, thingsOf, wordsOf } from "../things.ts";
+import { KINDS as THING_KINDS, OUTLINE_FOUND, isVideo, mediaDays, thingsHaving, Things, type Thing, wordsOf } from "../things.ts";
 import { archive, archiveFiltersQuery, archiveSearch } from "./archive.ts";
 import { Local, PENDING_PREFIX } from "./local.ts";
 import { askAnswers } from "./vault.ts";
@@ -110,6 +110,9 @@ const HOUR = 3_600_000;
 
 // deno-lint-ignore no-explicit-any
 type J = any;
+
+type ThingsRead = { images(): ImageOrder; things(): ReturnType<Things["values"]>; whole: boolean; title: unknown };
+type ThingsPrefix = { page: ThingsSnapshot | undefined; key: string; shown: J[]; images: ImageOrder; indexed: number; parsed?: { count: number; things: Things; provisional?: object } };
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: J): string | null => (typeof v === "string" ? v : null);
@@ -1799,7 +1802,7 @@ export class Views implements Owner {
   /// Each chat's first window as its page told it (`chat.window`), by station, thread and session.
   readonly #chatWindows = new Map<string, number>();
   /// The latest chats' things read (`#things`), by station and thread, with what they were read from.
-  readonly #thingsKept = new Map<string, Derived<{ messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null>>();
+  readonly #thingsKept = new Map<string, Derived<ThingsRead | null>>();
   /// Opened sub-chats list (`#opened`), by `(lang, brand, station, opened entries signature)`: a computed tracking only
   /// those sub-chats, their move redirects, and their stations' list so parent-chat streaming (`entry` log or row edits
   /// leaving `opened` intact) costs zero SQLite queries and preserves the exact `opened` array reference.
@@ -2480,7 +2483,7 @@ export class Views implements Owner {
           { topic: "chat", station, thread: view.thread, session: null },
           { topic: "letters", station, thread: view.thread, things: true },
           { topic: "workspace", workspace: ofAddress(station) },
-          ...(this.#things(station, view.thread as number)?.things.pulls ?? []).map((p): Topic => ({ topic: "linkPreview", station, url: p.url! })),
+          ...(this.#things(station, view.thread as number)?.things().pulls ?? []).map((p): Topic => ({ topic: "linkPreview", station, url: p.url! })),
         ];
       // (who its people are; its messages read as held, never asked for: `chat.bring` does)
       case "chatOutline":
@@ -2511,7 +2514,7 @@ export class Views implements Owner {
       case "chatLetters":
         return [
           { topic: "chat", station, thread: view.thread, session: null },
-          { topic: "letters", station, thread: view.thread },
+          { topic: "letters", station, thread: view.thread, legacy: true },
           { topic: "workspace", workspace: ofAddress(station) },
         ];
       case "workspaceMarks":
@@ -3673,12 +3676,20 @@ export class Views implements Owner {
         if (chat === undefined || !("ok" in chat)) return chat;
         // All of the chat's held, where it has a thread (its page holds a window of it); the outbox's after them.
         const whole = typeof view.thread === "number" ? this.#things(view.station as string, view.thread) : null;
-        const messages = whole?.messages.map((m) => {
-          const seq = u64(m.seq);
-          const outgoing = seq === null ? undefined : this.local.outgoing(view.station as string, view.thread as number, seq);
-          return outgoing === undefined ? m : { ...m, outgoing };
-        });
-        return { ok: near(whole === null ? chat.ok : { messages, outbox: get(chat.ok, "outbox") }, view.path as string, view.at as string | undefined) };
+        const path = view.path as string;
+        const at = view.at as string | undefined;
+        if (whole === null) return { ok: near(chat.ok, path, at) };
+        const station = view.station as string;
+        const thread = view.thread as number;
+        const local = this.local;
+        return { ok: whole.images().near(path, at, get(chat.ok, "outbox"), {
+          outgoing: (seq) => local.outgoing(station, thread, seq),
+          upload: (p) => local.uploadOf(station, p),
+          *sent() {
+            const prefix = join([station, thread]) + SEP;
+            for (const [k, id] of local.delivered) if (k.startsWith(prefix)) yield [Number(k.slice(prefix.length)), id] as [number, string];
+          },
+        }) };
       }
       case "workspaceWays": {
         const ws = view.workspace as string;
@@ -7497,7 +7508,7 @@ export class Views implements Owner {
   #chatLetters(station: string, id: number): Value | undefined {
     const chat = this.value({ topic: "chat", station, thread: id, session: null });
     if (chat === undefined || "err" in chat) return chat;
-    const held = this.value({ topic: "letters", station, thread: id });
+    const held = this.value({ topic: "letters", station, thread: id, legacy: true });
     if (held === undefined || "err" in held) return held;
     const view = chat.ok as J;
     const thread = view.thread as J;
@@ -7528,10 +7539,10 @@ export class Views implements Owner {
   /// A chat's messages as far as they are on the device (its `letters` topic: all its entries held), those that say
   /// something besides words (a file, a web link) drawn as its page draws them (`drawn`), and its things read from them
   /// (things.ts); a computed, made again only as what it reads changes. Null until its chat and its entries are read.
-  #things(station: string, id: number): { messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null {
+  #things(station: string, id: number): ThingsRead | null {
     const key = `${station}/${id}`;
     let made = this.#thingsKept.get(key);
-    if (made === undefined) made = computed(() => this.#thingsMade(station, id));
+    if (made === undefined) made = this.#thingsMade(station, id);
     this.#thingsKept.delete(key);
     this.#thingsKept.set(key, made);
     // (a few chats': those open, and the last ones left)
@@ -7539,27 +7550,83 @@ export class Views implements Owner {
     return made.get();
   }
 
-  #thingsMade(station: string, id: number): { messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null {
-    const chat = this.value({ topic: "chat", station, thread: id, session: null });
-    // (its entries that may say something besides words alone, never its letters' log: `letters`' `things`)
-    const held = this.value({ topic: "letters", station, thread: id, things: true });
-    if (chat === undefined || !("ok" in chat) || held === undefined || !("ok" in held)) return null;
-    const view = chat.ok as J;
-    const thread = view.thread as J;
-    const keys = new Set(members(thread));
-    const agents = arr(view.agents);
-    const scope = ofAddress(station);
-    const viewer = this.me(scope);
-    const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
-    const some = merge(arr(get(held.ok, "entries"))).filter((m) => {
-      if (isLetter(m, keys) || isStationAuthor(m.authorKind)) return false;
-      return (Array.isArray(m.attachments) && m.attachments.length > 0) || (str(m.text) ?? "").includes("://");
+  #thingsMade(station: string, id: number): Derived<ThingsRead | null> {
+    // Only this computed owns the append buffers. The views publish snapshots
+    // from Things.values() and ImageOrder, never the buffers themselves.
+    let kept: ThingsPrefix | undefined;
+    // A subscription to the same Markdown changes as the chat. Its identity
+    // also changes on reattachment, when an unwatched mark has gone away.
+    // Keep no store (and thus no per-read tree cache) between reads.
+    const reading = computed(() => {
+      this.#core.data.mdStore(station, `t:${id}`);
+      return {};
     });
-    const shown = some.map((m) => shownMessage(m, agents, viewer, [], members_, [], thread?.creator));
-    const out = drawn({ ok: { agents, messages: shown } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`), undefined, undefined, this.#core.host.cloudOrigin());
-    const messages = arr(get(out.ok, "messages"));
-    const value = { messages, things: thingsOf(messages), whole: get(held.ok, "whole") === true, title: view.title };
-    return value;
+    return computed(() => {
+      const chat = this.value({ topic: "chat", station, thread: id, session: null });
+      // (its entries that may say something besides words alone, never its letters' log: `letters`' `things`)
+      const held = this.value({ topic: "letters", station, thread: id, things: true });
+      if (chat === undefined || !("ok" in chat) || held === undefined || !("ok" in held)) {
+        kept = undefined;
+        return null;
+      }
+      const view = chat.ok as J;
+      const thread = view.thread as J;
+      const keys = new Set(members(thread));
+      const agents = arr(view.agents);
+      const scope = ofAddress(station);
+      const viewer = this.me(scope);
+      const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
+      const source = get(held.ok, "entries");
+      const page: ThingsSnapshot | undefined = typeof source === "function" ? source() : undefined;
+      const origin = this.#core.host.cloudOrigin();
+      const auth = this.#core.store.readGen({ topic: "chat", station, thread: id });
+      const key = JSON.stringify([auth.authGen, lang(), origin, viewer, thread?.creator, [...keys], membersKey(members_),
+        agents.map(({ session: a }) => [a?.key, a?.workspace, a?.agentText, a?.runtime, a?.maker])]);
+      const old: ThingsPrefix | undefined = kept;
+      const added = page && old?.page && old.key === key ? page.after(old.page) : null;
+      const reuse = added !== null && old !== undefined;
+      const entries = added ?? page?.after() ?? arr(source);
+      const some = merge(entries).filter((m) => {
+        if (isLetter(m, keys) || isStationAuthor(m.authorKind)) return false;
+        return (Array.isArray(m.attachments) && m.attachments.length > 0) || (str(m.text) ?? "").includes("://");
+      });
+      // Both lazy readers advance the same cursors for the life of this prefix.
+      const prefix: ThingsPrefix = reuse ? old : { key, page, shown: [], images: new ImageOrder(), indexed: 0 };
+      const { shown, images } = prefix;
+      for (const m of some) shown.push(shownMessage(m, agents, viewer, [], members_, [], thread?.creator));
+      prefix.page = page;
+      kept = page ? prefix : undefined;
+      return {
+        images: () => {
+          if (prefix.indexed < shown.length) {
+            const rest = shown.slice(prefix.indexed).filter((m) => m.attachments?.length);
+            const out = drawn({ ok: { agents, messages: rest } }, () => undefined, undefined, undefined, undefined, origin, true);
+            for (const m of arr(get(out.ok, "messages"))) images.append(m);
+            work.imageVisits += rest.length;
+            prefix.indexed = shown.length;
+          }
+          return images;
+        },
+        things: () => {
+          const previous = prefix.parsed;
+          const parsed: NonNullable<ThingsPrefix["parsed"]> = previous && (!previous.provisional || previous.provisional === reading.get())
+            ? previous : { count: 0, things: new Things() };
+          if (parsed.count < shown.length) {
+            const md = this.#core.data.mdStore(station, `t:${id}`);
+            const out = drawn({ ok: { agents, messages: shown.slice(parsed.count) } }, () => undefined, md, undefined, undefined, origin);
+            const messages = arr(get(out.ok, "messages"));
+            work.thingsVisited += messages.length;
+            parsed.things.append(messages);
+            const provisional = messages.some((m) => isProvisionalMarkdown(m.md) || isProvisionalMarkdown(m.notice?.md))
+              ? reading.get() : parsed.provisional;
+            prefix.parsed = { count: shown.length, things: parsed.things, provisional };
+          }
+          return parsed.things.values();
+        },
+        whole: get(held.ok, "whole") === true,
+        title: view.title,
+      };
+    });
   }
 
   /// What was said in a chat besides words (`chatThings`), as far as it is on the device (`whole` once all is): its
@@ -7575,7 +7642,8 @@ export class Views implements Owner {
     const read = this.#things(station, id);
     if (read === null) return undefined;
     const clock = this.#clock();
-    const pulls = read.things.pulls.map((p) => {
+    const things = read.things();
+    const pulls = things.pulls.map((p) => {
       const card = this.ok({ topic: "linkPreview", station, url: p.url! });
       if (get(card, "kind") !== "github_pull_request") return p;
       const changed = u64(get(card, "updatedAt"));
@@ -7588,7 +7656,11 @@ export class Views implements Owner {
         ...(changed !== null && changed > 0 ? { updatedAt: changed, time: { updatedAt: present.stamp(changed, clock) } } : {}),
       };
     });
-    const all = { ...read.things, pulls };
+    const withUpload = (item: Thing) => {
+      const upload = this.local.uploadOf(station, item.file.path);
+      return upload === undefined ? item : { ...item, file: { ...item.file, upload } };
+    };
+    const all = { ...things, pulls, media: things.media.map(withUpload), files: things.files.map(withUpload) };
     const words = refs.terms(q);
     const counts = Object.fromEntries(THING_KINDS.map((k) => [k, all[k].length]));
     const found = Object.fromEntries(THING_KINDS.map((k) => [k, thingsHaving(all[k], words)])) as typeof all;
@@ -7606,14 +7678,17 @@ export class Views implements Owner {
   /// Cold/reset reads use covering index `entry_person` (`peopleOutline`, zero `entry.json` reads and zero edit lookups);
   /// steady-state updates inspect only entries put since (`logPutSince`) and skip edits (which never change `at`/`author`).
   #peopleMeta(station: string, id: number, of: number): PeopleMetaKept {
-    const bound = Math.max(0, of);
     const key = `${station}/${id}`;
     const data = this.#core.data;
+    // A summary may be ahead of the log. Only consume the part we could read.
+    const bound = Math.max(0, Math.min(of, data.logEnds("entry", station, String(id))?.max ?? 0));
     const db = data.of(station);
     let kept = this.#peopleMetaKept.get(key);
     const since = data.logPutSince("entry", station, String(id), kept !== undefined && kept.db === db ? kept.rev : 0);
+    const low = (kept?.of ?? 0) + 1;
+    const append = low <= bound && since.put !== null && since.put.length === bound - low + 1 && since.put.every((n, i) => n === low + i);
     let coversGrowth = true;
-    if (kept !== undefined && since.put !== null && bound > kept.of) {
+    if (!append && kept !== undefined && since.put !== null && bound > kept.of) {
       if (since.put.length < bound - kept.of) {
         coversGrowth = false;
       } else {
@@ -7635,6 +7710,14 @@ export class Views implements Owner {
         order.push(m.seq);
       }
       kept = { db, rev: since.rev, of: bound, changed: (kept?.changed ?? 0) + 1, bySeq, order };
+    } else if (append) {
+      for (const m of data.peopleOutline(station, id, bound, low)) {
+        kept.bySeq.set(m.seq, m);
+        kept.order.push(m.seq);
+        kept.changed++;
+      }
+      kept.rev = since.rev;
+      kept.of = bound;
     } else if (since.rev !== kept.rev || bound > kept.of) {
       const { bySeq, order } = kept;
       for (const n of since.put) {
@@ -8670,7 +8753,12 @@ function sameParts(a: unknown[] | null, b: unknown[] | null): boolean {
   return true;
 }
 
-function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean, origin?: string): V {
+function positions(m: J, files: J): string[] {
+  if (m.authorKind === "person" || isObject(m.notice) || !Array.isArray(files) || !files.length) return [];
+  return [...placeFiles(str(m.text) ?? "", files as J[]).placed.keys()];
+}
+
+function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean, origin?: string, imagesOnly = false): V {
   if (out === undefined || !("ok" in out) || !isObject(out.ok)) return out;
   // Everything said here goes on copies: what the view is made of may be the core's kept values, frozen (a message's
   // files, the outbox's), and writing on one of them threw and took the core down.
@@ -8736,6 +8824,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     const was = drawnMade.get(m);
     const parts = fileParts(m.attachments, m.authorKind === "agent" ? str(m.author) : null);
     const files = was !== undefined && sameParts(was.fileParts, parts) ? was.files : ownOf(m.attachments, parts);
+    if (imagesOnly) return { ...m, attachments: files, placed: positions(m, files) };
     // The chats it links to, each with its title (one linked bare reads as it) and whether it is archived.
     const linking = linked !== undefined && mayLink(m) ? linked(str(m.text) ?? "") : NO_CHATS;
     const chats = was !== undefined && (linking.length === 0 ? was.chats.length === 0 : equal(was.chats, linking)) ? was.chats : linking;
@@ -8761,10 +8850,8 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     else if (m.authorKind === "person") out.words = personWords(str(m.text) ?? "", origin);
     else {
       out.md = tree;
-      if (Array.isArray(files) && files.length > 0) {
-        const { placed } = placeFiles(str(m.text) ?? "", files as J[]);
-        if (placed.size > 0) out.placed = [...placed.keys()];
-      }
+      const placed = positions(m, files);
+      if (placed.length > 0) out.placed = placed;
     }
     drawnMade.set(m, { files, fileParts: parts, chats, by, byHere, tree, origin, out: sharedValue(out) });
     return out;

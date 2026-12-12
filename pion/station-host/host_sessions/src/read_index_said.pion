@@ -125,10 +125,7 @@ fn ReadIndexBuilder::drain_cancelled_said(
   for tid in tids {
     match scans.get(tid) {
       Some(scan) => {
-        match db.run(
-          "DELETE FROM said_state_guard WHERE thread=? AND token=? AND ready=0",
-          [base_codec::json_num(tid.to_double()), base_codec::json_str(scan.token())],
-        ) {
+        match builders_requested::said_cancel_guard(db, tid, scan.token()) {
           Ok(_) => {
             let _ = scans.remove(tid)
             did_work = true
