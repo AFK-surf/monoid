@@ -18,7 +18,22 @@ export type UsageDocMeta = {
   historyUnavailable: boolean;
   hasRemoteRuns: boolean;
   confirmed: number | null;
+  /// The station was still reading what was spent as it answered (its counter catching up on transcripts): a call it
+  /// records later may be stamped long before, so what is held is read whole, never by its last days.
+  reading: boolean;
+  /// When it was last read whole, and in what zone (its `usage_meta` row, which `sync.ts` writes beside a whole read).
+  wholeAt: number | null;
+  tz: number | null;
 };
+
+/// Whether a station's `usage_meta` (when it was last read whole, its `from` then) still speaks of what is held, its
+/// `from` now: the 60 days rolled on a whole number of days since, a week at most. One of another zone (a part of a day
+/// off), or left by a core from before over a whole read of its own since, does not.
+export function usageWholeHolds(heldFrom: number | null, metaFrom: number | null): boolean {
+  if (heldFrom === null || metaFrom === null) return false;
+  const d = heldFrom - metaFrom;
+  return d >= 0 && d <= 7 * 86_400_000 && d % 86_400_000 === 0;
+}
 
 export class DocsStore {
   readonly #env: DbEnv;
@@ -203,6 +218,42 @@ export class DocsStore {
     if (this.#loadedByKind.size > 64) this.#loadedByKind.delete(this.#loadedByKind.keys().next().value!);
   }
 
+  /// Of each station's documents of kind `prefix` + `<from>\n<to>\n<step>` (a workload window kept: station/link.ts
+  /// `workloadKey`), the one of `stepMs` overlapping `[from, to)` that ends last, as its kind and value: what a window
+  /// just moved on (a step boundary crossed) shows while it is read. Two statements whatever the stations: their kinds,
+  /// then the documents chosen.
+  nearestWindowDocs(addresses: readonly string[], prefix: string, from: number, to: number, stepMs: number): Map<string, J> {
+    const out = new Map<string, J>();
+    if (addresses.length === 0) return out;
+    const upper = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+    const kinds = this.#env.sql.all(
+      "SELECT s.address, s.kind FROM json_each(?) AS k CROSS JOIN station AS s WHERE s.address = k.value AND s.kind >= ? AND s.kind < ?",
+      [JSON.stringify(addresses), prefix, upper],
+    );
+    const best = new Map<string, { kind: string; to: number }>();
+    for (const [address, kind] of kinds) {
+      const parts = String(kind).slice(prefix.length).split("\n");
+      if (parts.length !== 3) continue;
+      const wFrom = Number(parts[0]), wTo = Number(parts[1]), wStep = Number(parts[2]);
+      if (!Number.isFinite(wFrom) || !Number.isFinite(wTo) || wStep !== stepMs || wTo <= from || wFrom >= to || (wFrom - from) % stepMs !== 0) continue;
+      if (wFrom === from && wTo === to) continue;
+      const at = String(address);
+      const had = best.get(at);
+      if (had === undefined || wTo > had.to) best.set(at, { kind: String(kind), to: wTo });
+    }
+    if (best.size === 0) return out;
+    const pairs = [...best].map(([address, b]) => [address, b.kind]);
+    const rows = this.#env.sql.all(
+      "SELECT s.address, s.json FROM json_each(?) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')",
+      [JSON.stringify(pairs)],
+    );
+    for (const [address, json] of rows) {
+      const value = frozen(readable(json));
+      if (value !== null && value !== undefined) out.set(String(address), value);
+    }
+    return out;
+  }
+
   stationConfirmed(station: string, kind: string): number | null {
     const r = this.#env.sql.all("SELECT confirmed FROM station WHERE address = ? AND kind = ?", [station, kind])[0];
     return typeof r?.[0] === "number" ? r[0] : null;
@@ -219,11 +270,12 @@ export class DocsStore {
         hasHistory: cached.history !== null && typeof cached.history === "object" && !Array.isArray(cached.history),
         historyUnavailable: cached.historyUnavailable === true,
         hasRemoteRuns: Array.isArray(cached.remoteRuns),
-        confirmed: this.stationConfirmed(station, "usage"),
+        reading: cached.reading === true,
+        ...this.usageConfirmedWhole(station, typeof cached.from === "number" ? cached.from : null),
       };
     }
     const r = this.#env.sql.all(
-      "SELECT json_extract(json, '$.from'), json_extract(json, '$.detailsPreparing'), json_extract(json, '$.historyPending'), json_type(json, '$.history'), json_extract(json, '$.historyUnavailable'), json_type(json, '$.remoteRuns'), confirmed FROM station WHERE address = ? AND kind = 'usage'",
+      "SELECT json_extract(s.json, '$.from'), json_extract(s.json, '$.detailsPreparing'), json_extract(s.json, '$.historyPending'), json_type(s.json, '$.history'), json_extract(s.json, '$.historyUnavailable'), json_type(s.json, '$.remoteRuns'), s.confirmed, json_extract(s.json, '$.reading'), json_extract(m.json, '$.wholeAt'), json_extract(m.json, '$.tz'), json_extract(m.json, '$.from') FROM station s LEFT JOIN station m ON m.address = s.address AND m.kind = 'usage_meta' WHERE s.address = ? AND s.kind = 'usage'",
       [station],
     )[0];
     if (r === undefined) return null;
@@ -235,7 +287,32 @@ export class DocsStore {
       historyUnavailable: r[4] === 1 || r[4] === "true",
       hasRemoteRuns: r[5] === "array",
       confirmed: typeof r[6] === "number" ? r[6] : null,
+      reading: r[7] === 1 || r[7] === "true",
+      // (said of these days' read whole alone: one of another zone's, or another core's whole read since, says none)
+      ...(usageWholeHolds(typeof r[0] === "number" ? r[0] : null, typeof r[10] === "number" ? r[10] : null)
+        ? { wholeAt: typeof r[8] === "number" ? r[8] : null, tz: typeof r[9] === "number" ? r[9] : null }
+        : { wholeAt: null, tz: null }),
     };
+  }
+
+  /// When a station's usage was confirmed, and when what is held (`heldFrom` its `from`) was last read whole and in what
+  /// zone: its `usage_meta` row, where it still speaks of what is held (`usageWholeHolds`). One statement, at the
+  /// moment a read is decided; the 60 days' text is never parsed, and nothing made of them (their rollups) says it.
+  usageConfirmedWhole(station: string, heldFrom: number | null): { confirmed: number | null; wholeAt: number | null; tz: number | null } {
+    const r = this.#env.sql.all(
+      "SELECT s.confirmed, m.json FROM station s LEFT JOIN station m ON m.address = s.address AND m.kind = 'usage_meta' WHERE s.address = ? AND s.kind = 'usage'",
+      [station],
+    )[0];
+    const confirmed = typeof r?.[0] === "number" ? r[0] : null;
+    let m: J;
+    try {
+      m = typeof r?.[1] === "string" ? JSON.parse(r[1]) : undefined;
+    } catch {
+      m = undefined;
+    }
+    return isObject(m) && typeof m.wholeAt === "number" && typeof m.tz === "number" && typeof m.from === "number" && usageWholeHolds(heldFrom, m.from)
+      ? { confirmed, wholeAt: m.wholeAt, tz: m.tz }
+      : { confirmed, wholeAt: null, tz: null };
   }
 
   usageDocRev(station: string): number {
@@ -327,6 +404,8 @@ export class DocsStore {
       this.#stationWindow(station, kind)?.delete(station);
       this.#loadedByKind.get(`\0${kind}`)?.delete(station);
       if (kind === "overview" || kind === "usage") this.#writeStationTagInTx(station, kind, null);
+      // (what was said of its whole read goes with it)
+      if (kind === "usage") this.#env.run("DELETE FROM station WHERE address = ? AND kind = 'usage_meta'", [station]);
     };
     if (kind === "overview") {
       this.#env.write(() => this.#overviewWritten(station, drop));

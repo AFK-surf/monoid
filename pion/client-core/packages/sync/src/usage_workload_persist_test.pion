@@ -252,6 +252,9 @@ test "usageWorkload: a kept curve is read again only after the station's cold /u
   // (the /usage answer comes: the held window goes at once, once)
   st1.answer("GET", usage_path, 200, "{\"rows\":[]}")
   let _ = rt.run_ready()
+  // (its windows go in the turn after the answer's: a follow-up it asks keeps them waiting)
+  rt.advance(1)
+  let _ = rt.run_ready()
   let mut after = 0
   for i in 0..<st1.asked.length() {
     if st1.asked[i].1.starts_with("/usage/workload?") { after += 1 }

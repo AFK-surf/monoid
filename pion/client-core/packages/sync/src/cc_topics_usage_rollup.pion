@@ -2,10 +2,13 @@
 
 import "base_codec"
 import "present"
+import "store"
 
-fn ClientCore::can_backfill_usage_rollup(self : ClientCore) -> Bool {
+/// Whether rollups of `rkey`'s window are kept here and made in the background (`data.ts` `canBackfillUsageRollup`):
+/// its table made (a 30 days' one that could not be made reads the 60 days as before, never waits on it).
+fn ClientCore::can_backfill_usage_rollup(self : ClientCore, rkey : String) -> Bool {
   !self.db.is_read_only() &&
-  self.db.verified_tables.contains("usage_rollup") &&
+  self.db.verified_tables.contains(store::usage_rollup_table(rkey)) &&
   !self.membership.is_unauthenticated() &&
   !self.usage_memo.rollup_backfill_failed
 }
@@ -38,7 +41,7 @@ fn ClientCore::station_usage_rollup_from_batch(
     None => ()
   }
   if can_trust_gen {
-    match self.usage_memo.get_rollup(st) {
+    match self.usage_memo.get_rollup(st, rkey) {
       Some((k, hit)) if k == rkey && present::rollup_covers_today(hit.raw_doc, today) => return hit
       _ => ()
     }
@@ -46,7 +49,7 @@ fn ClientCore::station_usage_rollup_from_batch(
   match batch_rollups.get(st) {
     Some(raw) => {
       if !can_trust_gen {
-        match self.usage_memo.get_rollup(st) {
+        match self.usage_memo.get_rollup(st, rkey) {
           Some((k, hit)) if k == rkey && hit.raw_json == Some(raw) && present::rollup_covers_today(hit.raw_doc, today) => return hit
           _ => ()
         }
@@ -59,9 +62,18 @@ fn ClientCore::station_usage_rollup_from_batch(
         if present::rollup_covers_today(doc, today) {
           return entry
         }
-      } else if self.can_backfill_usage_rollup() && !self.usage_memo.is_rollup_fallback(st, offset, today) {
+      } else if self.can_backfill_usage_rollup(rkey) && !self.usage_memo.is_rollup_fallback(st, offset, today) {
         // Record corrupt persisted row for background in-place repair while serving the source doc immediately.
         self.usage_memo.corrupt_rollups.set(st, true)
+        let table = store::usage_rollup_table(rkey)
+        match self.usage_memo.corrupt_keys.get(st) {
+          Some(ts) => {
+            let mut had = false
+            for t in ts { if t == table { had = true } }
+            if !had { ts.push(table) }
+          }
+          None => self.usage_memo.corrupt_keys.set(st, [table])
+        }
         pending_out.push(st)
       }
       // Existing row is corrupt or does not cover `today` (e.g. clock rollback):
@@ -70,7 +82,7 @@ fn ClientCore::station_usage_rollup_from_batch(
     }
     None => ()
   }
-  if !self.can_backfill_usage_rollup() || self.usage_memo.is_rollup_fallback(st, offset, today) {
+  if !self.can_backfill_usage_rollup(rkey) || self.usage_memo.is_rollup_fallback(st, offset, today) {
     return self.station_usage_doc_cached(st, can_trust_gen)
   }
   if has_local_usage.contains(st) {

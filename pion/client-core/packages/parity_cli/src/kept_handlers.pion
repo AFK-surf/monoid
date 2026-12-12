@@ -35,10 +35,10 @@ fn read_kept_topics(world : World, args : base_codec::Json) -> String {
       core.rows_memo.flush_listed(db)
       res
     }
-    "usage" => {
+    "usage" | "usage30" => {
       let d = match base_codec::json_get(args, "days") {
         Some(base_codec::Json::Num(n, _)) => if n > 0.0 { n.to_int() } else { 7 }
-        _ => 7
+        _ => if topic_name == "usage30" { 30 } else { 7 }
       }
       let t = protocol::Topic::{ name: "usage", params: [("scope", base_codec::json_str("ws")), ("days", base_codec::json_int(d))] }
       sql::SqlResult::Ok(core.usage_topic_value(t, false))

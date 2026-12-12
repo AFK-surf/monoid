@@ -83,9 +83,10 @@ test("a client receives compressed usage from the station at once, its rows and 
     set(topic, value, confirmed);
     if (topic.topic === "stationUsage" && value != null) complete(value);
   };
-  data.putUsageWithTag = (station, doc, confirmed, tag) => {
-    putUsageWithTag(station, doc, confirmed, tag);
+  data.putUsageWithTag = (station, doc, confirmed, tag, reuseFrozen, whole) => {
+    const written = putUsageWithTag(station, doc, confirmed, tag, reuseFrozen, whole);
     if (doc != null) complete(doc);
+    return written;
   };
   try {
     const now = host.nowMs();

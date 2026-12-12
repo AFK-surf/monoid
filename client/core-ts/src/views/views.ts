@@ -80,10 +80,10 @@ import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
 import { localDay, usageAccountMetaSig, usageAllowances, usagePricesView, usageView, usageViewCore, type Source, type UsageViewCore } from "./usage.ts";
 import { usageCsv } from "./usage-csv.ts";
 import { usageSummary } from "./usage-summary.ts";
-import { buildUsageRollup, isUsageRollupTag, rollupCoversToday, usageRollupKey } from "./usage-rollup.ts";
+import { buildUsageRollups, isUsageRollupTag, rollupCoversToday, type UsageRollup, usageRollupKey } from "./usage-rollup.ts";
 
 const ROLLUP_PENDING = Object.freeze({ _rollupPending: true });
-import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
+import { type WorkloadSource, usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
 import { fleetView } from "./fleet.ts";
 import { canUpdateStation, stationUpdates } from "./station-updates.ts";
@@ -1903,24 +1903,37 @@ export class Views implements Owner {
         this.#core.store.invalidateAll((t) => t.topic === "shareIn");
       },
     );
-    // Compact 7-day usage rollup kept beside each station's 60-day usage document (`usage_rollup`),
-    // built lazily on first 7-day read and refreshed on write so cold opens never read 60-day blobs.
-    core.data.makes(KEPT.usageRollup, {
-      key: () => {
-        const now = core.host.nowMs();
-        const offset = core.host.utcOffsetMin(now);
-        return usageRollupKey(offset);
-      },
-      make: (_owner, record) => {
-        const now = core.host.nowMs();
-        const offset = core.host.utcOffsetMin(now);
-        const built = buildUsageRollup(record, offset);
-        if (built === null) return undefined;
-        deepFreeze(built);
-        return built;
-      },
-      taken: deepFreeze,
-    });
+    // Compact 7-day and 30-day usage rollups kept beside each station's 60-day usage document (`usage_rollup`,
+    // `usage_rollup_30`), both made of the one record as it is written (or backfilled) so cold opens never read 60-day
+    // blobs.
+    // (both of one record made in one turn are made in one pass: the other's kept for its maker, by the record, and
+    // let go of as it is taken or the record is)
+    const windows = [[KEPT.usageRollup, 7], [KEPT.usageRollup30, 30]] as const;
+    const madeWith = new WeakMap<object, Map<string, UsageRollup | null>>();
+    for (const [d, days] of windows) {
+      core.data.makes(d, {
+        key: () => {
+          const now = core.host.nowMs();
+          return usageRollupKey(core.host.utcOffsetMin(now), days);
+        },
+        make: (owner, record, round) => {
+          const offset = core.host.utcOffsetMin(core.host.nowMs());
+          const said = isObject(record) ? madeWith.get(record) : undefined;
+          let built = said?.get(usageRollupKey(offset, days));
+          if (built !== undefined) said!.delete(usageRollupKey(offset, days));
+          else {
+            const also = windows.filter(([od, ow]) => ow !== days && round?.has(od)).map(([, ow]) => ow);
+            const all = buildUsageRollups(record, offset, [days, ...also]);
+            built = all.get(days) ?? null;
+            if (also.length > 0 && isObject(record)) madeWith.set(record, new Map(also.map((ow) => [usageRollupKey(offset, ow), all.get(ow) ?? null])));
+          }
+          if (built === null) return undefined;
+          deepFreeze(built);
+          return built;
+        },
+        taken: deepFreeze,
+      });
+    }
   }
 
   owns(topic: Topic): boolean {
@@ -2795,8 +2808,8 @@ export class Views implements Owner {
     return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
   }
 
-  #usageRollupSources(stations: StationInfo[], today: string, offset: number): Source[] {
-    const key = usageRollupKey(offset);
+  #usageRollupSources(stations: StationInfo[], today: string, offset: number, days: number): Source[] {
+    const key = usageRollupKey(offset, days);
     const authIdx: number[] = [];
     const owners: [string][] = [];
     const keys: string[] = [];
@@ -2808,7 +2821,7 @@ export class Views implements Owner {
         keys.push(key);
       }
     }
-    const keptRows = owners.length > 0 ? this.#core.data.keptMany(KEPT.usageRollup, owners, keys) : [];
+    const keptRows = owners.length > 0 ? this.#core.data.keptMany(days === 30 ? KEPT.usageRollup30 : KEPT.usageRollup, owners, keys) : [];
     const keptByStation = new Map<number, J>();
     const missingRow = new Set<number>();
     const missCheckAddrs: string[] = [];
@@ -2819,7 +2832,7 @@ export class Views implements Owner {
         keptByStation.set(idx, v);
       } else if (v === undefined) {
         const addr = stations[idx]!.address;
-        if (!this.#core.data.isUsageRollupFallback(addr, offset, today) && this.#core.data.canBackfillUsageRollup(addr)) {
+        if (!this.#core.data.isUsageRollupFallback(addr, offset, today) && this.#core.data.canBackfillUsageRollup(addr, days)) {
           missingRow.add(idx);
           missCheckAddrs.push(addr);
         }
@@ -3727,8 +3740,8 @@ export class Views implements Owner {
         const offset = this.#core.host.utcOffsetMin(now);
         const days = typeof view.days === "number" ? view.days : 7;
         const today = localDay(now, offset);
-        const useRollup = view.prices !== true && days === 7 && view.only == null && (view.day == null || view.day === "") && view.all !== true;
-        const sources = useRollup ? this.#usageRollupSources(stations, today, offset) : this.#usageSources(stations);
+        const useRollup = view.prices !== true && (days === 7 || days === 30) && view.only == null && (view.day == null || view.day === "") && view.all !== true;
+        const sources = useRollup ? this.#usageRollupSources(stations, today, offset, days) : this.#usageSources(stations);
         if (view.prices === true) return { ok: usagePricesView(sources, days, now, offset) };
         const wsOk = this.ok({ topic: "workspace", workspace: scope });
         const members_ = arr(get(wsOk, "members"));
@@ -3753,12 +3766,29 @@ export class Views implements Owner {
         const unread: string[] = [];
         for (const s of stations) if (!(this.#core.memoryLooked?.(s.address, memKey) ?? false)) unread.push(s.address);
         this.#core.data.preloadStationMemory(scope, memKey, unread);
-        const sources = stations.map((s) => ({
+        const sources: WorkloadSource[] = stations.map((s) => ({
           address: s.address,
           name: s.name,
           online: s.online,
           value: this.value({ topic: "stationWorkload", station: s.address, from: win.from, to: win.to, stepMs: win.stepMs }),
         }));
+        // A rolling window just moved on (a 2 h or 6 h step crossed) is shown as the window kept nearest it while it is
+        // read (`stale`: still reading), never an empty chart: one statement for the stations lacking it.
+        if (!win.dayPicked) {
+          const lacking: string[] = [];
+          const lacks = (src: WorkloadSource) => src.value === undefined;
+          for (const src of sources) if (lacks(src)) lacking.push(src.address);
+          if (lacking.length > 0) {
+            const near = this.#core.data.nearestStationWindows(scope, lacking, win.from, win.to, win.stepMs);
+            for (const src of sources) {
+              const v = lacks(src) ? near.get(src.address) : undefined;
+              if (isObject(v) && get(v, "unsupported") !== true) {
+                src.value = { ok: v };
+                src.stale = true;
+              }
+            }
+          }
+        }
         return { ok: usageWorkloadView(sources, win, view.station, now, offsetAt) };
       }
       case "agentRates": {
