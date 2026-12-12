@@ -421,9 +421,11 @@ test "one key said in two threads of a station: each POST is its own send's, and
     let _ = sp_child_of(spans, eight, sp_sends_by_trace(spans, other))
     ch_must(j_str(seven, "parentSpanId") != other_span, "the later POST's span is under no other thread's send")
     for pair in [(waiting, seven_first), (other, !seven_first)] {
-      let attrs = span_attrs(sp_sends_by_trace(spans, pair.0))
+      let send = sp_sends_by_trace(spans, pair.0)
+      let attrs = span_attrs(send)
       let want = if pair.1 && refused { "failed" } else { "live" }
       ch_must(j_str(attrs, "stillfail.outcome") == want, "mode " + mode.to_string() + ": " + base_codec::json_stringify(attrs))
+      send_trace_why(send, if want == "failed" { "post_refused" } else { "" })
     }
     core.stop()
   }
@@ -481,6 +483,7 @@ test "one key said by a waiting chat's message and by a thread's: dropping or mo
       let spans = core.take_client_spans()
       let ended = sp_named(spans, "chat.send.e2e")
       ch_must(ended.length() == 1 && j_str(ended[0], "traceId") == waiting && j_str(span_attrs(ended[0]), "stillfail.outcome") == "failed", "only it, failed")
+      send_trace_why(ended[0], "discarded")
     } else {
       b6b_event(core, "chat-moved", b6b_moved_row(session, "st2", 7, 42))
       // (nothing is answered at st2: the moved send is still out, under the same id, where the chat went)

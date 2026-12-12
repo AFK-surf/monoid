@@ -1097,13 +1097,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_on_runtime_boundary(fn(ev : sync::AuthBoundaryEvent) -> Unit {
     handle_runtime_auth_boundary(sess, ev)
   })
-  core.set_extra_subs_provider(fn() -> Array[protocol::Topic] {
-    let out : Array[protocol::Topic] = []
-    for i in 0..<sess.runtime_subs.length() {
-      out.push(sess.runtime_subs[i].topic)
-    }
-    out
-  })
+  core.set_runtime_subs_provider(sess.runtime_subs.ordered_ids_provider())
   core.set_on_auth_key_confirmed(fn(ws : String, key : String) -> Unit {
     emit_auth_key_confirmed_refresh(sess, ws, key)
   })

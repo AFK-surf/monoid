@@ -899,67 +899,56 @@ pub fn ActorsGen::ensure_agent_k(
                 effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
                 effect::Exit::Succeeded(true) => after_stale_check()
                 effect::Exit::Succeeded(false) => {
-                  sessions_core::try_k(
-                    fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                      self.holding_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
-                        match ex_h {
-                          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(h) => {
-                            self.rpc_k(
-                              a.key,
-                              "node.profileId",
-                              [sessions_core::jbool(h), sessions_core::jbool(a.force_session_cap)],
-                              tk,
-                            )
-                          }
+                  let after_profile_check = fn(ex_pid : effect::Exit[base_codec::Json]) -> Unit {
+                    match ex_pid {
+                      effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                      effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
+                      effect::Exit::Succeeded(on) => {
+                        if !is_json_null(on) && !json_eq(on, a.profile) {
+                          a.stale = true
                         }
-                      })
-                    },
-                    fn(ex_pid : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
-                      match ex_pid {
-                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                        effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                        effect::Exit::Succeeded(res) => {
-                          let on = match res {
-                            Ok(v) => v
-                            Err(e) => {
-                              if is_some(session_cap_info(e)) {
-                                sk(effect::Exit::Failed(e))
-                                return
-                              }
-                              base_codec::json_null()
-                            }
-                          }
-                          if !is_json_null(on) && !json_eq(on, a.profile) {
-                            a.stale = true
-                          }
-                          if !a.stale {
-                            sessions_core::try_k(
-                              fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                                self.rpc_k(a.key, "node.outlived", [sessions_core::jint(g.handle)], tk)
-                              },
-                              fn(ex_ol : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
-                                match ex_ol {
-                                  effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                  effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                                  effect::Exit::Succeeded(ol_res) => {
-                                    match ol_res {
-                                      Ok(base_codec::Json::Bool(true)) => a.stale = true
-                                      _ => ()
-                                    }
-                                    after_stale_check()
+                        if !a.stale {
+                          sessions_core::try_k(
+                            fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+                              self.rpc_k(a.key, "node.outlived", [sessions_core::jint(g.handle)], tk)
+                            },
+                            fn(ex_ol : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
+                              match ex_ol {
+                                effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                                effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
+                                effect::Exit::Succeeded(ol_res) => {
+                                  match ol_res {
+                                    Ok(base_codec::Json::Bool(true)) => a.stale = true
+                                    _ => ()
                                   }
+                                  after_stale_check()
                                 }
-                              },
-                            )
-                          } else {
-                            after_stale_check()
-                          }
+                              }
+                            },
+                          )
+                        } else {
+                          after_stale_check()
                         }
                       }
-                    },
-                  )
+                    }
+                  }
+                  self.holding_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
+                    let holding = match ex_h {
+                      effect::Exit::Interrupted => {
+                        sk(effect::Exit::Interrupted)
+                        return
+                      }
+                      // The holding probe is best effort. Always check account selection before reuse.
+                      effect::Exit::Failed(_) => false
+                      effect::Exit::Succeeded(h) => h
+                    }
+                    self.rpc_k(
+                      a.key,
+                      "node.profileId",
+                      [sessions_core::jbool(holding), sessions_core::jbool(a.force_session_cap)],
+                      after_profile_check,
+                    )
+                  })
                 }
               }
             })

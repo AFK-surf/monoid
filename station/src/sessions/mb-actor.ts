@@ -626,7 +626,7 @@ export class MbActor {
   /// Its runtime sessions, by the number the program knows each by.
   /// `heard`: how many requests its token had made of the station's tools as it was opened (none for one taken up).
   /// `nudgeHeard`: how many requests its token had made when the previous undeclared turn ended (checked after a nudge).
-  readonly #agents = new Map<number, { generation: number; session: AgentSession; heard?: number; nudgeHeard?: number }>();
+  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; heard?: number; nudgeHeard?: number }>();
   #generation = 0;
   #closed = false;
   #draining = false;
@@ -717,6 +717,14 @@ export class MbActor {
     return this.#mirror.agent !== null ? "warm" : "cold";
   }
 
+  /// The account of the process itself. The session row may already name its next account.
+  processProfile(): string | null {
+    const handle = this.#mirror.agent;
+    if (handle !== null) return this.#agents.get(handle)?.profile ?? null;
+    // A successful open is registered here before the actor mirrors its new handle.
+    return this.#agents.size === 1 ? this.#agents.values().next().value?.profile ?? null : null;
+  }
+
   startFailed(): boolean {
     return this.#mirror.startFailed && this.processState() !== "running";
   }
@@ -804,6 +812,8 @@ export class MbActor {
   }
   /// `now`: a person changed its run while a turn ran, which is stopped and taken up again on the new run.
   changed(restart = false, now = false) { return this.#call("changed", now ? [restart, true] : [restart]).then(() => undefined); }
+  /// A borrowed account ceased to serve this chat's workspace. Retire its process even during a wait.
+  profileWithdrawn(id: string) { return this.#call("changed", [true, true, id]).then(() => undefined); }
   /// Ends its process if idle; `force` (its session archived) even with work left in its background (`holding`).
   evict(force = false) { return this.#call("evict", [force]).then(() => undefined); }
   async compact(say = false): Promise<string | null> {
@@ -894,6 +904,7 @@ export class MbActor {
       this.#agents.set(handle, {
         generation: this.#generation,
         session: agent,
+        profile,
         ...(heard === undefined ? {} : { heard }),
         ...(nudgeHeard === undefined ? {} : { nudgeHeard }),
       });
@@ -1247,7 +1258,7 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        this.#agents.set(handle, { generation, session: opened.session, ...(heard === undefined ? {} : { heard }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, ...(heard === undefined ? {} : { heard }) });
         this.#route(opened.session, generation);
         const { session: _, ...rest } = opened;
         return { ...rest, handle, runtime };

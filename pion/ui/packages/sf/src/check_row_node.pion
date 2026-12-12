@@ -23,7 +23,7 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
     style_node(r, fn() {
       let base = check_row_box().then(ui::style(min_h=.Fixed(theme().items.least)))
       if card_words {
-        let x = card_foot_words_in(button_height())
+        let x = if comma_look_set.untracked() { 8.0 } else { card_foot_words_in(button_height()) }
         base.then(ui::style(pl=room(x), pr=room(x), radius=look_radius(small_radius)))
       } else {
         base

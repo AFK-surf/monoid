@@ -49,7 +49,8 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
   let host = cj_string(item, "host").unwrap_or("")
   let row_id = cj_string(item, "stationId").unwrap_or("")
   let away : Array[String] = []
-  if cj_true(item, "hostOnline") && nobody {
+  let pooled = cj_string(item, "key").unwrap_or("").starts_with("pool:")
+  if (pooled || cj_true(item, "hostOnline")) && nobody {
     for i in 0..<members.length() {
       let m = members[i]
       if !cj_true(m, "online") && cj_true(m, "enabled") && serves_here[i] {
@@ -145,7 +146,13 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, s : ProfilesSt
   let where_ = if avail.length() > 0 { i18n::tr(lang, "core-views.profiles.usableOn", [("stations", avail.join(sep))]) } else { "" }
   let away = names_of("away")
   let host = cj_string(seed, "host").unwrap_or("")
-  let away_name = if cj_true(seed, "awayOnly") { "" } else if away.length() > 0 { away.join(sep) } else { name(host) }
+  let share = cj_at(p, "share")
+  let host_away = if key.starts_with("pool:") && ps_pooled(share) && wp_str(cj_at(share, "host")) == host {
+    ps_pool_name(share)
+  } else {
+    name(host)
+  }
+  let away_name = if cj_true(seed, "awayOnly") { "" } else if away.length() > 0 { away.join(sep) } else { host_away }
   let trouble = cj_at(seed, "trouble")
   let on = match q {
     Some(qq) =>

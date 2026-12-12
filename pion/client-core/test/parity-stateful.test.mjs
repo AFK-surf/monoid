@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { buildPion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
 import { unpackChatFrame } from "../../../client/core-ts/test/inline-preview-wire.ts";
 import { setCurrent } from "../../../client/core-ts/src/i18n.ts";
-import { MARKS, base, chatsOf, started, stationHost, stationReplies, status, threadView } from "../../../client/core-ts/test/station-fixture.ts";
+import { MARKS, base, chatsOf, started, stationHost, stationLater, stationReplies, status, threadView } from "../../../client/core-ts/test/station-fixture.ts";
 import { apply as applyOps } from "../../../client/core-ts/src/delta.ts";
 
 // (the TypeScript core's own Effect, from its packages)
@@ -105,14 +105,14 @@ const FIRST = `retry: 3000\n\nevent: made\ndata: ${JSON.stringify({ rows: true, 
 /// own copy, and every step done to both: what the page asks, what the station tells, the clock passing.
 class Pair {
   /// `answers`: what each core's station answers (made once for each: a station changes its own as it is written to);
-  /// `setup(s, answers)`: anything more of each.
-  static async of(name, answersOf, setup, more = []) {
+  /// `setup(s, answers)`: anything more of each; `sample`: the TypeScript core's spans sampled (its traces read).
+  static async of(name, answersOf, setup, more = [], sample = 0) {
     // (the TypeScript core's words are in one language for the process: each pair starts in Chinese)
     setCurrent("zh");
     const tsAnswers = answersOf();
     const piAnswers = answersOf();
     const p = new Pair();
-    p.ts = await started(tsAnswers, 0, undefined, (st) => {
+    p.ts = await started(tsAnswers, sample, undefined, (st) => {
       if (more.length > 0) st.cloud.more = more;
       setup?.(st, tsAnswers);
     });
@@ -800,6 +800,55 @@ test("inline previews by session: missing, malformed or unreadable originals lea
       assert.equal(value.inlinePreviews, undefined);
       assert.deepEqual(value.messages[0].placed, [file.name]);
       assert.equal(value.messages[0].attachments[0].path, file.path);
+    } finally {
+      pair.close();
+    }
+  }
+});
+
+/// How each send said since ended, as both cores' `chat.send.e2e` spans say it: its outcome, where it failed (its
+/// `error.type`, none where it says none) and whether it is failed.
+async function sendEnds(pair, bodies) {
+  // (both clocks on together, only so the TypeScript core's batch goes out: `Pair.pass`)
+  await pair.pass(10_000);
+  const spans = bodies.splice(0).flatMap((b) => b.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((x) => x.spans))).filter((x) => x.name === "chat.send.e2e");
+  const attr = (x, k) => x.attributes.find((a) => a.key === k)?.value.stringValue ?? null;
+  const ts = spans.map((x) => ({ outcome: attr(x, "stillfail.outcome"), why: attr(x, "error.type"), failed: x.status.code === 2 }));
+  const pi = await pair.pi.call("stateful.sends", {});
+  return [ts, pi];
+}
+
+test("a send that failed: both cores say it failed, and where, in the same word, of the same station's answers", async () => {
+  // refused: the station answers the POST 503; moving: 409 as its chat is being moved (kept for the person to send
+  // again, never sent again by itself); unanswered: the station is not reached for it; answered: acknowledged, then
+  // nothing heard for 30 s (no error.type)
+  for (const mode of ["refused", "moving", "unanswered", "answered"]) {
+    const pair = await Pair.of(`send-fails-${mode}`, () => ({
+      ...base(),
+      "POST /threads/7/messages": mode === "refused" ? status(503, { error: "secret words", code: "secret_code" })
+        : mode === "moving" ? status(409, { error: "moving", errorCode: { key: "station.refused.chat.moving" } })
+          : { n: 4 },
+    }), (st) => {
+      if (mode === "unanswered") stationLater(st.host, (req) => req.method === "POST" && req.url.endsWith("/threads/7/messages") ? Promise.reject(new Error("secret transport words")) : undefined);
+    }, [], 1);
+    try {
+      const bodies = [];
+      pair.ts.core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(JSON.parse(new TextDecoder().decode(b)))));
+      await pair.say({ id: 1, call: "client.reports", params: { on: true } });
+      const [tsBefore, piBefore] = await sendEnds(pair, bodies);
+      assert.deepEqual([tsBefore, piBefore], [[], []], `${mode}: no send before it is sent`);
+      await pair.say({ id: 2, call: "chat.send", params: { station: "ws/st", thread: 7, text: "hello private message" } });
+      if (mode === "answered") await pair.pass(30_000);
+      const [ts, pi] = await sendEnds(pair, bodies);
+      const want = mode === "refused" || mode === "moving" ? [{ outcome: "failed", why: "post_refused", failed: true }]
+        : mode === "unanswered" ? [{ outcome: "failed", why: "post_failed", failed: true }]
+          : [{ outcome: "timeout", why: null, failed: false }];
+      assert.equal(ts.length, 1, `${mode}: one send ended, once: ${JSON.stringify(ts)}`);
+      assert.equal(pi.length, 1, `${mode}: one send ended, once: ${JSON.stringify(pi)}`);
+      assert.deepEqual(ts, want, `${mode}: the TypeScript core`);
+      assert.deepEqual(pi, want, `${mode}: the Pion core says otherwise`);
+      // (a refusal is never sent again by itself: one POST each)
+      if (mode === "refused" || mode === "moving") assert.deepEqual(pair.asked(/^POST \/threads\/7\/messages$/), [1, 1], `${mode}: each core POSTed it once`);
     } finally {
       pair.close();
     }

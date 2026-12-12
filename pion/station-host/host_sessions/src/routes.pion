@@ -68,6 +68,7 @@ pub enum Request {
   Release(String)
   Serving
   Http(Command, host_http::Pending)
+  PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
   ConnectRouteSettled(String, String, String, String, String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)

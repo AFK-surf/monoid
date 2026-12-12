@@ -11,6 +11,71 @@ import "store"
 
 let SEND_TRACE_TIMEOUT_MS : Int = 30000
 
+/// Where a send ended failed, said as its span's `error.type`: the place in this core that ended it, one fixed word
+/// each (`SendFailure::word`), never what a station, a transport or a person said, nor a key, path or address. The
+/// TypeScript core says the same word where it ends a send at the same step (`client/core-ts/src/station/send-trace.ts`
+/// `SEND_FAILURES`); a step only one core has is said by it alone.
+enum SendFailure {
+  /// Asked with the device offline.
+  Offline
+  /// Asked, or about to go, while its station is down and not known to be asleep (`wait_for_station`).
+  WaitingStation
+  /// Asked while the chat's station is down (`station_down`), asleep or not, for a chat not made yet.
+  StationDown
+  /// No transport for its station.
+  StationUnregistered
+  /// Its chat, asked for here, was not made.
+  PendingFailed
+  /// The station answered its POST with neither a success nor a move it follows.
+  PostRefused
+  /// Its POST had no answer (the transport failed, or the Hub could not wake the station).
+  PostFailed
+  /// What it is about to send could not be written down first.
+  Storage
+  /// Its archived chat could not be brought back first.
+  RestoreFailed
+  /// One of its files, its words' own too, could not go up.
+  UploadFailed
+  /// Its chat's first messages could not be sent.
+  FirstSendFailed
+  /// The person dropped it.
+  Discarded
+}
+
+fn SendFailure::word(self : SendFailure) -> String {
+  match self {
+    SendFailure::Offline => "offline"
+    SendFailure::WaitingStation => "waiting_station"
+    SendFailure::StationDown => "station_down"
+    SendFailure::StationUnregistered => "station_unregistered"
+    SendFailure::PendingFailed => "pending_failed"
+    SendFailure::PostRefused => "post_refused"
+    SendFailure::PostFailed => "post_failed"
+    SendFailure::Storage => "storage"
+    SendFailure::RestoreFailed => "restore_failed"
+    SendFailure::UploadFailed => "upload_failed"
+    SendFailure::FirstSendFailed => "first_send_failed"
+    SendFailure::Discarded => "discarded"
+  }
+}
+
+/// How a send's span ends: failed only with where it failed.
+enum SendEnd {
+  Live
+  Timeout
+  Superseded
+  Failed(SendFailure)
+}
+
+fn SendEnd::outcome(self : SendEnd) -> String {
+  match self {
+    SendEnd::Live => "live"
+    SendEnd::Timeout => "timeout"
+    SendEnd::Superseded => "superseded"
+    SendEnd::Failed(_) => "failed"
+  }
+}
+
 struct ChatSendTrace {
   key : String
   mut station : String
@@ -43,7 +108,7 @@ fn ClientCore::start_send_trace(self : ClientCore, st : String, key : String, th
     effect::sleep_k(SEND_TRACE_TIMEOUT_MS, fn(ex : effect::Exit[Unit]) -> Unit {
       if ex is effect::Exit::Succeeded(_) {
         trace.deadline = None
-        reports.finish_send(id, "timeout", rt.now())
+        reports.finish_send(id, SendEnd::Timeout, rt.now())
       }
       done(ex)
     })
@@ -61,7 +126,7 @@ fn send_station_id(st : String) -> String {
   bits[bits.length() - 1]
 }
 
-fn ClientReports::finish_send(self : ClientReports, id : Int, outcome : String, now : Int64) -> Unit {
+fn ClientReports::finish_send(self : ClientReports, id : Int, end : SendEnd, now : Int64) -> Unit {
   let trace = match self.sends.get(id) {
     Some(t) => t
     None => return
@@ -71,15 +136,19 @@ fn ClientReports::finish_send(self : ClientReports, id : Int, outcome : String, 
   trace.cancel()
   let span = trace.span
   span.put("stillfail.station", base_codec::json_str(send_station_id(trace.station)))
-  span.put("stillfail.outcome", base_codec::json_str(outcome))
+  span.put("stillfail.outcome", base_codec::json_str(end.outcome()))
   match trace.ack {
     Some(ms) => span.put("stillfail.ack_ms", base_codec::json_int64(ms))
     None => ()
   }
-  if outcome == "live" {
-    span.put("stillfail.first_live_ms", base_codec::json_int64(now - trace.began))
+  match end {
+    SendEnd::Live => span.put("stillfail.first_live_ms", base_codec::json_int64(now - trace.began))
+    SendEnd::Failed(why) => {
+      span.put("error.type", base_codec::json_str(why.word()))
+      span.failed = true
+    }
+    _ => ()
   }
-  span.failed = outcome == "failed"
   self.end_span(span)
 }
 
@@ -107,7 +176,7 @@ fn ClientReports::detach_send(self : ClientReports, id : Int, trace : ChatSendTr
 fn ClientReports::supersede_sends(self : ClientReports, st : String, session : Option[String], thread : Option[Int], now : Int64, except : Int = -1) -> Unit {
   for key in send_target_keys(st, session, thread) {
     match self.send_targets.get(key) {
-      Some(id) if id != except => self.finish_send(id, "superseded", now)
+      Some(id) if id != except => self.finish_send(id, SendEnd::Superseded, now)
       _ => ()
     }
   }
@@ -117,7 +186,7 @@ fn ClientReports::move_send(self : ClientReports, id : Int, trace : ChatSendTrac
   for key in send_target_keys(st, session, thread) {
     match self.send_targets.get(key) {
       Some(other) if other > id => {
-        self.finish_send(id, "superseded", now)
+        self.finish_send(id, SendEnd::Superseded, now)
         return
       }
       _ => ()
@@ -161,13 +230,13 @@ fn ClientReports::send_at(self : ClientReports, st : String, thread : Option[Int
 
 fn ClientReports::pending_discarded(self : ClientReports, st : String, session : String, key : String) -> Unit {
   match self.send_at(st, None, Some(session), key) {
-    Some(id) => self.finish_send(id, "failed", self.clock.now())
+    Some(id) => self.finish_send(id, SendEnd::Failed(SendFailure::Discarded), self.clock.now())
     None => ()
   }
 }
 
-fn ClientReports::send_failed(self : ClientReports, id : Option[Int], now : Int64) -> Unit {
-  match id { Some(i) => self.finish_send(i, "failed", now); None => () }
+fn ClientReports::send_failed(self : ClientReports, id : Option[Int], why : SendFailure, now : Int64) -> Unit {
+  match id { Some(i) => self.finish_send(i, SendEnd::Failed(why), now); None => () }
 }
 
 fn ClientReports::send_ack(self : ClientReports, id : Option[Int], now : Int64) -> Unit {
@@ -205,9 +274,9 @@ fn LocalOutbox::send_post_headers(
   }
 }
 
-fn LocalOutbox::send_failed(self : LocalOutbox, st : String, thread : Option[Int], session : Option[String], key : String) -> Unit {
+fn LocalOutbox::send_failed(self : LocalOutbox, st : String, thread : Option[Int], session : Option[String], key : String, why : SendFailure) -> Unit {
   match self.send_reports {
-    Some(r) => r.send_failed(r.send_at(st, thread, session, key), r.clock.now())
+    Some(r) => r.send_failed(r.send_at(st, thread, session, key), why, r.clock.now())
     None => ()
   }
 }
@@ -218,7 +287,7 @@ fn LocalOutbox::pending_trace_target(self : LocalOutbox, st : String, key : Stri
   let id = match r.send_targets.get(st + "\ns:" + session) { Some(i) => i; None => return }
   match (target, r.sends.get(id)) {
     (Some((s, th)), Some(trace)) => r.move_send(id, trace, st, Some(s), Some(th), r.clock.now())
-    (None, _) => r.finish_send(id, "failed", r.clock.now())
+    (None, _) => r.finish_send(id, SendEnd::Failed(SendFailure::PendingFailed), r.clock.now())
     _ => ()
   }
 }
@@ -237,7 +306,7 @@ fn LocalOutbox::retarget_send(self : LocalOutbox, id : Option[Int], target : sto
 fn ClientReports::send_live(self : ClientReports, st : String, session : Option[String], thread : Option[Int], now : Int64) -> Unit {
   for key in send_target_keys(st, session, thread) {
     match self.send_targets.get(key) {
-      Some(id) => self.finish_send(id, "live", now)
+      Some(id) => self.finish_send(id, SendEnd::Live, now)
       None => ()
     }
   }

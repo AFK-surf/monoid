@@ -592,3 +592,49 @@ test "cap choice: a refused B and all its aliases are skipped for C in the same 
     cap_close(store, owner)
   }
 }
+
+fn cap_pool_config(owner : TurnOwner) -> base_codec::Json {
+  let path = owner.data + "/config.json"
+  let raw = read_text(path)
+  let cfg = raw.split("\"borrowed\":true").join("\"borrowed\":true,\"origin\":\"pool\",\"hostWorkspace\":\"pool-ws\",\"workspaces\":[\"W1\"]")
+  debug_assert(raw != cfg && station_sys::write_file_atomic(path, cfg.to_bytes()), "mark the borrowed profile as a pool copy")
+  match failover_disk_json(None, path) { Ok(c) => c; Err(e) => panic(e) }
+}
+
+fn cap_pool_pause(restart : Bool) -> Unit {
+  let (store, owner) = cap_example(borrowed="cc")
+  let db = store.db
+  debug_assert(nac_run_deliver(db, owner, 100L).length() == 0 && owner.failover.cap_queue.is_queued("chat"), "paused on the full borrowed account")
+  debug_assert(cap_offered(ma_row(db, "SELECT notice FROM entries WHERE n=2")), "old notice offered a switch")
+  let cfg = cap_pool_config(owner)
+  let _ = owner.active.remove("busy")
+  let current = if restart { wt_test_owner(owner.data) } else { owner }
+  let row = cap_row(db)
+  let next = cap_check_and_enqueue(None, db, current, cfg, Some("W1"), row, "chat", "claude", "cc", false, 110L)
+  debug_assert(next == Some("cc"), "leave the pool copy for the launch refusal")
+  let queue = current.failover.cap_queue
+  debug_assert(!queue.is_queued("chat") && !queue.take_forced("chat", "cc") && cap_admitted(db, "chat") == "", "no queue or forced admission")
+  let b = current.borrow
+  debug_assert(!b.slot_asking.contains("chat") && !b.slot_ready.contains("chat") && !b.slot_held.contains("chat") && !b.slot_capped.contains("chat"), "no slot request, grant or refusal")
+  debug_assert(text_column(row, "profile") == "cc" && text_column(cap_row(db), "profile") == "cc" && cap_latest_person_msg(db, "chat") == "100.2", "same account and original pending input")
+  cap_close(store, owner)
+}
+
+test "cap choice: pool copy with a queued pause reaches the launch refusal" {
+  cap_pool_pause(false)
+}
+
+test "cap choice: pool copy with a pause on disk reaches the launch refusal after restart" {
+  cap_pool_pause(true)
+}
+
+test "cap choice: pool copy as the only alternative offers no switch" {
+  let (store, owner) = cap_example(borrowed="cc2")
+  let db = store.db
+  let cfg = cap_pool_config(owner)
+  let row = cap_row(db)
+  debug_assert(cap_check_and_enqueue(None, db, owner, cfg, Some("W1"), row, "chat", "claude", "cc", false, 100L).is_none(), "wait on the full account")
+  debug_assert(owner.failover.cap_queue.is_queued("chat") && !cap_offered(ma_row(db, "SELECT notice FROM entries WHERE n=2")), "ordinary pause")
+  debug_assert(!request_cap_choice(db, owner, row, "chat", 1L, 2L) && has_pending_delivery(db, "chat"), "no switch to the pool copy")
+  cap_close(store, owner)
+}

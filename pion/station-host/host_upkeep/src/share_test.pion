@@ -44,7 +44,7 @@ fn rosters_of(station : String, home : String, peers : Array[(String,Array[Strin
   let of : Map[String,Array[String]] = Map::new()
   let wss : Array[String] = [home]
   for kv in peers { let (id,ws) = kv; of.set(id,ws); for x in ws { if !wss.contains(x) { wss.push(x) } } }
-  Rosters::{known:true,station:station,home:home,removed:false,rig:false,of:of,workspaces:wss,origin:"",grant_keys:base_codec::json_null()}
+  Rosters::{known:true,station:station,home:home,home_name:"",removed:false,rig:false,of:of,workspaces:wss,origin:"",grant_keys:base_codec::json_null()}
 }
 
 test "a share is lent only in the workspace its request was admitted in, to a station it may reach there" {

@@ -25,6 +25,7 @@ import * as pagesCss from "../styles/pages.css.ts";
 import { t } from "../i18n.ts";
 import { NAME } from "../channel.ts";
 import { Detail, Failed, Marks, narrow, PATH, PENDING, SAMPLE_OVERVIEW, SAMPLE_USER, sampleRows, useKept } from "./shared.tsx";
+import { useRows, useSettled } from "./settled.ts";
 import { FeedbackDetail } from "./feedback.tsx";
 import { createScopedAdminKey } from "./key-scopes.ts";
 import { failedAt, type Failed as FailedState } from "./page-failed.ts";
@@ -205,11 +206,12 @@ const STEP = 50;
 function ListPage({ account, list }: { account: Account; list: List }) {
   const id = useDetailId(PATH[list]);
   const [params, setParams] = useSearchParams();
-  const query = params.get("q") ?? "";
+  const typed = params.get("q") ?? "";
+  // (the cloud asked once a search is typed, not at each key: its list read a page at a time, store.ts)
+  const query = useSettled(typed, list);
   const filter = params.get("filter") ?? undefined;
   const sort = params.get("sort") ?? undefined;
-  const [limit, setLimit] = useState(STEP);
-  useEffect(() => setLimit(STEP), [list, query, filter, sort]);
+  const [limit, more] = useRows(`${list}\u0000${query}\u0000${filter ?? ""}\u0000${sort ?? ""}`, STEP);
   const { value: view, error } = useKept<ListView>({ topic: "adminList", account: account.sub, list, query, ...(filter ? { filter } : {}), ...(sort ? { sort } : {}), limit });
   const set = (key: string, value: string | null) => setParams((p) => { const next = new URLSearchParams(p); if (value) next.set(key, value); else next.delete(key); return next; }, { replace: true });
   const [making, setMaking] = useState(false);
@@ -233,7 +235,7 @@ function ListPage({ account, list }: { account: Account; list: List }) {
           {list === "workspaces" && <Button icon={Plus} onClick={() => setCreating(true)}>{t("web-pages.admin.ws.new")}</Button>}
         </header>
         <div className={css.toolbar}>
-          <SearchInput className={css.search} value={query} placeholder={PLACEHOLDER[list]} label={t("web-pages.admin.search")} onChange={(v) => set("q", v)} clearable />
+          <SearchInput className={css.search} value={typed} placeholder={PLACEHOLDER[list]} label={t("web-pages.admin.search")} onChange={(v) => set("q", v)} clearable />
           {view?.areas && (
             <span className={css.sort}>
               <Select value={view.area ?? ""} onChange={(v) => setFilter(tab, v)} label={t("web-pages.admin.fb.area")}
@@ -265,7 +267,7 @@ function ListPage({ account, list }: { account: Account; list: List }) {
               : list === "keys" ? <KeyRow key={row.id} account={account} row={row} />
               : list === "audit" ? <AuditRow key={row.id} row={row} />
               : <ItemRow key={row.id} list={list} row={row} sort={view.sort} open={row.id === id} to={`${PATH[list]}/${encodeURIComponent(row.id)}${search}`} />)}
-            {view.more && <Button variant="ghost" className={css.more} onClick={() => setLimit((n) => n + STEP)}>{t("web-pages.admin.more", { n: Math.min(STEP, view.found - view.rows.length), total: view.found })}</Button>}
+            {view.more && <Button variant="ghost" className={css.more} onClick={more}>{t("web-pages.admin.more", { n: Math.min(STEP, view.found - view.rows.length), total: view.found })}</Button>}
           </div>
         )}
       </div>

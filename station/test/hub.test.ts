@@ -1057,6 +1057,337 @@ test("a failed start takes its pending message when a profile is made available 
   await r.close();
 });
 
+function assertUnavailableAccountNotice(r: Rig, m: ReturnType<typeof message>, key: string, reason: string) {
+  const thread = r.thread(m.channel, m.threadTs);
+  const [last] = r.store.entriesBefore(thread.id, null, 1);
+  const words = `⚠️ 无法启动 agent：${reason}`;
+  assert.equal(r.chat.lastText(), words);
+  assert.equal(last?.text, words);
+  assert.deepEqual(last?.noticeCode, {
+    key: "station.notice.cannotStartWhy",
+    args: { why: { key, args: { runtime: "Claude Code" } } },
+    failed: true,
+  });
+}
+
+test("borrowed profile withdrawal disposes an idle process and regrant delivers its pending input", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    const promptsBeforeWithdrawal = old.prompts.length;
+    await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+    old.complete();
+    await settle();
+    assert.equal(r.hub.processState(key), "warm");
+
+    const copy = r.raw.profiles[0];
+    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(old.disposed, "deleting the last copy retires the idle runtime without another message");
+    assert.equal(r.claude.count(), 1);
+
+    await r.accept(reply(m, "9999.1", "please continue"));
+    await settle();
+    assert.equal(r.hub.readProcesses().get(key), "coldFailed");
+    assert.equal(r.store.pendingMessages(key).length, 1);
+    assert.equal(r.claude.count(), 1);
+    assert.equal(old.prompts.length, promptsBeforeWithdrawal);
+    assert.equal(old.steers.length, 0);
+    assertUnavailableAccountNotice(r, m, "station.refused.profile.noneForRuntime", "这台 station 还没有可运行 Claude Code 的 Profile，请先在 Profile 中添加一个，再试一次");
+    r.edit((raw) => { raw.profiles.push(copy); });
+    r.hub.profilesChanged();
+    await settle();
+    const next = r.claude.last();
+    assert.notEqual(next, old);
+    assert.equal(next.options.profile.id, "cc");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /please continue/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally { await r.close(); }
+});
+
+for (const { name, availability, reason, notice } of [
+  {
+    name: "disabled",
+    availability: { enabled: false },
+    reason: "能运行 Claude Code 的账号都已停用，请先启用一个账号再试。",
+    notice: "station.session.allProfilesDisabled",
+  },
+  {
+    name: "withheld from the workspace",
+    availability: { withheld: ["home"] },
+    reason: "此 workspace 的对话没有可运行 Claude Code 的 Profile：请 station 所属 workspace 的管理员为某个 Profile 勾选此 workspace",
+    notice: "station.session.noProfileHere",
+  },
+]) {
+  test(`borrowed profile withdrawal explains why the existing local account is ${name}`, async () => {
+    const r = new Rig({ workspaces: ["home"] });
+    try {
+      r.edit((raw) => {
+        raw.profiles[0].share = { borrowed: true, workspaces: ["home"] };
+        raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude", models: ["opus"], ...availability });
+      });
+      r.hub.profilesChanged();
+      const m = message();
+      await r.accept(m);
+      await settle();
+      const key = sessionKey("cl", m.channel, m.threadTs);
+      const old = r.claude.last();
+      assert.equal(old.options.profile.id, "cc");
+      await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+      old.complete();
+      await settle();
+      const promptsBeforeWithdrawal = old.prompts.length;
+
+      r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+      r.hub.profilesChanged();
+      await settle();
+      assert.ok(old.disposed);
+      await r.accept(reply(m, "9999.1", "please continue"));
+      await settle();
+
+      assert.equal(r.claude.count(), 1);
+      assert.equal(old.prompts.length, promptsBeforeWithdrawal);
+      assert.equal(old.steers.length, 0);
+      assert.equal(r.store.pendingMessages(key).length, 1);
+      assertUnavailableAccountNotice(r, m, notice, reason);
+    } finally { await r.close(); }
+  });
+}
+
+test("borrowed profile withdrawal moves the next message to an existing local account for the same model", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => {
+      raw.profiles[0].share = { borrowed: true, workspaces: ["home"] };
+      raw.profiles[0].models = ["opus"];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude", models: ["opus"] });
+    });
+    r.hub.profilesChanged();
+    const [key, thread] = await newSession(r.hub, { ...chat(), ws: "home", model: "opus", profile: "cc" });
+    r.store.setSessionProfile(key, "cc", false, null);
+    sayIn(r.hub, thread.id, "local", "first input");
+    await settle();
+    const old = r.claude.last();
+    assert.equal(old.options.profile.id, "cc");
+    assert.ok(r.hub.profilesIn("home").some((p) => p.id === "local-claude"));
+    await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+    old.complete();
+    await settle();
+    const promptsBeforeWithdrawal = old.prompts.length;
+
+    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(old.disposed);
+    assert.equal(r.claude.count(), 1);
+
+    sayIn(r.hub, thread.id, "local", "please continue");
+    await settle();
+    assert.equal(r.claude.count(), 2);
+    assert.equal(old.prompts.length, promptsBeforeWithdrawal);
+    assert.equal(old.steers.length, 0);
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /please continue/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal narrows a copy only in the workspace removed from its scope", async () => {
+  const r = new Rig({ workspaces: ["home", "joined"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home", "joined"] }; });
+    r.hub.profilesChanged();
+    const [home, homeThread] = await newSession(r.hub, chat());
+    const [joined, joinedThread] = await newSession(r.hub, { ...chat(), ws: "joined" });
+    sayIn(r.hub, homeThread.id, "local", "home turn");
+    sayIn(r.hub, joinedThread.id, "local", "joined turn");
+    await settle();
+    const homeAgent = opened(r.claude, home)!;
+    const joinedAgent = opened(r.claude, joined)!;
+    for (const [key, agent] of [[home, homeAgent], [joined, joinedAgent]] as const) {
+      assert.equal(agent.options.profile.id, "cc");
+      await r.call(key, "chat_state", { kind: "all_done", done: "answered" });
+      agent.complete();
+    }
+    await settle();
+
+    r.edit((raw) => { raw.profiles[0].share.workspaces.splice(1, 1); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(joinedAgent.disposed);
+    assert.ok(!homeAgent.disposed);
+    sayIn(r.hub, homeThread.id, "local", "another home turn");
+    await settle();
+    assert.equal(r.claude.count(), 2);
+    assert.match(homeAgent.prompts[1]!, /another home turn/);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal stops the active turn and delivers queued input on an eligible account", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message({ text: "original request" });
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    assert.ok(old.busyNow);
+    old.unsteerable = true;
+    await r.accept(reply(m, "9999.1", "one more thing"));
+    await settle();
+    assert.equal(r.store.pendingMessages(key).length, 1);
+
+    r.edit((raw) => {
+      raw.profiles[0].share.workspaces = [];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude" });
+    });
+    r.hub.profilesChanged();
+    await settle();
+    assert.equal(old.aborts, 1);
+    assert.equal(r.store.pendingMessages(key).length, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.ok(old.disposed);
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.deepEqual(next.prompts.map((prompt) => prompt.includes("one more thing")), [true]);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+    await r.hub.actors.get(key)!.profileWithdrawn("cc");
+    assert.equal(next.aborts, 0, "a delayed withdrawal for the former account leaves the replacement running");
+    assert.ok(!next.disposed);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal with no replacement stops the turn and delivers only queued input after regrant", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message({ text: "original request" });
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    assert.match(old.prompts[0]!, /original request/);
+    old.unsteerable = true;
+    await r.accept(reply(m, "9999.1", "queued follow-up"));
+    await settle();
+
+    const copy = r.raw.profiles[0];
+    r.edit((raw) => { raw.profiles = raw.profiles.filter((p: { id: string }) => p.id !== "cc"); });
+    r.hub.profilesChanged();
+    await settle();
+    assert.equal(old.aborts, 1);
+    old.end({ kind: "aborted" });
+    await settle();
+    assert.ok(old.disposed);
+    assert.equal(r.claude.count(), 1);
+    assert.equal(r.hub.readProcesses().get(key), "coldFailed");
+    assert.equal(r.store.pendingMessages(key).length, 1);
+    assert.match(r.chat.lastText() ?? "", /无法启动 agent/);
+
+    r.edit((raw) => { raw.profiles.push(copy); });
+    r.hub.profilesChanged();
+    await settle();
+    const next = r.claude.last();
+    assert.equal(r.claude.count(), 2);
+    assert.equal(next.options.profile.id, "cc");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /queued follow-up/);
+    assert.doesNotMatch(next.prompts[0]!, /original request|Check where you were/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal retires a waiting process but preserves its wait and background work context", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock, workspaces: ["home"] });
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const key = sessionKey("cl", "C1", m.threadTs);
+    const old = r.claude.last();
+    await r.call(key, "chat_state", { kind: "waiting", seconds: 60, for: "background checks" });
+    old.tasks = [{ id: "b1", kind: "command", description: "run checks" }];
+    old.complete();
+    await settle();
+    assert.ok(!old.disposed);
+
+    r.edit((raw) => {
+      raw.profiles[0].share.workspaces = [];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude" });
+    });
+    r.hub.profilesChanged();
+    await settle();
+    assert.ok(old.disposed, "the waiting process no longer has access to its old account");
+    assert.deepEqual([r.store.lastTurn(key)?.declared, r.claude.count()], ["waiting", 1]);
+
+    await time.adjust(61_000);
+    await settle();
+    const next = r.claude.last();
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.match(next.prompts[0]!, /waiting on work you started/);
+    assert.match(next.prompts[0]!, /run checks/);
+  } finally { await r.close(); }
+});
+
+test("borrowed profile withdrawal rejects an opening process before it gets its first prompt", async () => {
+  const r = new Rig({ workspaces: ["home"] });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    r.edit((raw) => { raw.profiles[0].share = { borrowed: true, workspaces: ["home"] }; });
+    r.hub.profilesChanged();
+    const open = r.claude.open.bind(r.claude);
+    r.claude.open = async (options, listener) => {
+      if (options.profile.id === "cc") {
+        entered.resolve();
+        await release.promise;
+      }
+      return open(options, listener);
+    };
+    const m = message({ text: "deliver this once" });
+    await r.accept(m);
+    await given(entered.promise, "the original account is opening");
+    const key = sessionKey("cl", "C1", m.threadTs);
+    assert.equal(r.store.pendingMessages(key).length, 1);
+
+    r.edit((raw) => {
+      raw.profiles[0].share.workspaces = [];
+      raw.profiles.push({ id: "local-claude", runtime: "claude", home: "homes/local-claude" });
+    });
+    r.hub.profilesChanged();
+    release.resolve();
+    await settle();
+    const old = r.claude.sessions[0]!;
+    const next = r.claude.last();
+    assert.ok(old.disposed);
+    assert.deepEqual(old.prompts, []);
+    assert.equal(next.options.profile.id, "local-claude");
+    assert.equal(next.prompts.length, 1);
+    assert.match(next.prompts[0]!, /deliver this once/);
+    assert.equal(r.store.pendingMessages(key).length, 0);
+  } finally {
+    release.resolve();
+    await r.close();
+  }
+});
+
 test("a profile made available while a start is failing retries after that failure", async () => {
   const r = new Rig();
   r.hub.profilesChanged();

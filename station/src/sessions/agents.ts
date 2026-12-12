@@ -929,6 +929,9 @@ export const AgentsLive = (control: Control) =>
           job: (key) => accounts.logins.get(key),
           pending: (key) => accounts.pendingOf(key),
           submitCode: (key, code) => accounts.logins.submitCode(key, code),
+          browserAvailable: () => accounts.logins.browserAvailable(),
+          browser: (key) => accounts.logins.poolBrowser(key),
+          openBrowser: (key, run) => accounts.logins.openPoolPage(key, run),
           changes: (f) => {
             const offLogins = accounts.logins.changes(f);
             const offAccounts = accounts.onChange(f);

@@ -476,10 +476,10 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
     }
     // (what the tallies read again: `sync`'s `station_tally_refresh`, as a driver without this drain tells it too)
     let chat_subs : Array[(Int64, protocol::Topic)] = []
-    for sub in sess.runtime_subs {
-      if sub.topic.name == "chat" {
-        chat_subs.push((sub.id, sub.topic))
-      }
+    // chat_tally_refresh consults subscribers only to resolve scoped
+    // row changes. Even an empty frame drains after every unsubscribe.
+    for sub in runtime_chat_readers(sess, sess.core.chat_tally_candidates(t)) {
+      chat_subs.push((sub.id, sub.topic))
     }
     for told in sess.core.station_tally_refresh(st, t, chat_subs) {
       match told {

@@ -352,7 +352,10 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   let asked = fn() { asked_now.get() }
   ask_in_place_node(v, fn() { ask().status != "" }, m, fn(open_m) {
     let a = ask_of(open_m())
-    let room = if a.typed && a.save_kind == "file" {
+    // (Comma's look: as wide as the post's words may be)
+    let room = if sf::comma_look_now() {
+      ui::css("w=Full min_w=Within(320)")
+    } else if a.typed && a.save_kind == "file" {
       sf::ask_card_room_most
     } else if a.describe {
       sf::ask_card_room
