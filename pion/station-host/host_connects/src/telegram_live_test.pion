@@ -318,3 +318,10 @@ test "telegram: an update refused for good moves the offset on, the next chat's 
   debug_assert(failed is Err(_) && seen2 == [20L], "the second is not taken")
   debug_assert(telegram_state_offset(data2, key).is_none() && telegram_ask_offset(data2, key, mem2).is_none(), "its offset is kept: it comes again")
 }
+
+test "telegram send: a text card's last message is the one it is ended on, as a question's with its keyboard is" {
+  debug_assert(tg_card_is_asked(true, "options"), "a question with its keyboard")
+  debug_assert(tg_card_is_asked(false, "options"), "its buttons refused: its last numbered message")
+  debug_assert(tg_card_is_asked(false, "text"), "a text card has no keyboard")
+  debug_assert(!tg_card_is_asked(false, "") && !tg_card_is_asked(false, "login"), "no card, a login: the first message, as before")
+}

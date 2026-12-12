@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duration } from "effect";
 import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient } from "../src/telegram/client.ts";
-import { escapeV2, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
+import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
 import { TelegramState } from "../src/telegram/state.ts";
 import { MAX_USERS, TelegramSurface, addressOf, formatCard, parseUpdate, pollAction } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
@@ -252,6 +252,10 @@ describe("telegram markdown and cards", () => {
     assert.ok(long.length >= 4);
     for (const c of long) assert.ok(c.v2.length <= 4096, `${c.v2.length}`);
     assert.ok(long.at(-1)!.v2.startsWith("```js"));
+  });
+
+  it("says a refused keyboard's last message in numbered words as the vectors say", () => {
+    for (const v of vectors.fallbacks) assert.deepEqual(fallbackChunks(markdownChunks(v.text, v.limit), markdownChunks(v.numbered, v.limit)), v.out, v.name);
   });
 
   it("makes the card of a question as the vectors say, its callback data within 64 bytes", () => {
@@ -751,6 +755,37 @@ describe("telegram posting fallbacks", () => {
       assert.equal(last.parse_mode, undefined);
       assert.match(last.text, /1\. A\n2\. B — why/);
       assert.doesNotMatch(last.text, /\\/);
+    });
+  });
+});
+
+describe("telegram long cards", () => {
+  const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+  // (paragraphs of 1,000 characters: four of them are two messages)
+  const long = Array.from({ length: 4 }, (_, i) => `${String.fromCharCode(65 + i).repeat(1000)}`).join("\n\n");
+
+  it("a long options card whose keyboard is refused ends with every option numbered, never its first part again", async () => {
+    await withWorld({}, async (w) => {
+      let next = 800;
+      w.fake.handlers.sendMessage = (p) => (p.reply_markup !== undefined ? (w.fake.fail(400, "Bad Request: BUTTON_DATA_INVALID") as unknown as Json) : { message_id: next++ });
+      const id = await w.surface().post(thread, long, [], { type: "options", options: [{ label: "Yes" }, { label: "No", detail: "safer" }] });
+      const texts = w.fake.of("sendMessage").filter((c) => c.params.reply_markup === undefined).map((c) => String(c.params.text));
+      assert.equal(new Set(texts.map((t) => t.replace(/\\/g, ""))).size, texts.length, "no text is sent twice");
+      assert.match(texts.at(-1)!.replace(/\\/g, ""), /1\. Yes\n2\. No — safer/);
+      assert.equal(texts.filter((t) => t.includes("A".repeat(50))).length, 1, "the first part is sent once");
+      assert.equal(id, String(next - 1), "the message that has the options is the last");
+    });
+  });
+
+  it("a long text card is ended on its last message", async () => {
+    await withWorld({}, async (w) => {
+      let next = 900;
+      w.fake.handlers.sendMessage = () => ({ message_id: next++ });
+      const id = await w.surface().post(thread, long, [], { type: "text" });
+      assert.equal(w.fake.of("sendMessage").length >= 2, true, "more than one message");
+      assert.equal(id, String(next - 1));
+      await w.surface().cardEnded(thread, id, long, { type: "text" }, { why: "replaced" });
+      assert.deepEqual(w.fake.of("editMessageText").map((c) => c.params.message_id), [Number(id)]);
     });
   });
 });

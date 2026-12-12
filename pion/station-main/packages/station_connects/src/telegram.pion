@@ -505,6 +505,26 @@ pub fn tg_markdown_chunks(md : String, limit : Int) -> Array[TgChunk] {
   out
 }
 
+/// What goes out in place of a keyboard's chunk (the last of `chunks`) once Telegram refuses the keyboard: the numbered
+/// words (`numbered`, cut as `chunks` were) from that chunk on, each sent in order, so the options at their end are not
+/// lost and no part is sent twice. Where the earlier chunks differ from the numbered words' (they are cut from one
+/// prefix, so they do not), all of the numbered words, which say every option.
+pub fn tg_fallback_chunks(chunks : Array[TgChunk], numbered : Array[TgChunk]) -> Array[TgChunk] {
+  let keep = if chunks.length() > 0 { chunks.length() - 1 } else { 0 }
+  let mut agree = true
+  for i in 0..<keep {
+    if i >= numbered.length() || numbered[i].md != chunks[i].md || numbered[i].v2 != chunks[i].v2 { agree = false }
+  }
+  let out : Array[TgChunk] = []
+  if agree {
+    for i in keep..<numbered.length() { out.push(numbered[i]) }
+  }
+  if out.length() > 0 { return out }
+  let all : Array[TgChunk] = []
+  for c in numbered { all.push(c) }
+  all
+}
+
 // ---------------------------------------------------------------------------
 // Poll failures and send failures
 // ---------------------------------------------------------------------------

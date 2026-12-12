@@ -140,7 +140,7 @@ fn tg_attempt(
   params : Array[(String, base_codec::Json)],
   chat : String,
   cur : station_connects::TgChunk,
-  fallback : Option[station_connects::TgChunk],
+  fallback : Array[station_connects::TgChunk],
   has_keyboard : Bool,
 ) -> Result[(String, String), String] {
   let call = fn() -> Result[base_codec::Json, TgApiError] { tg_api(token, "sendMessage", base_codec::json_obj(params)) }
@@ -156,14 +156,28 @@ fn tg_attempt(
         true,
         tg_has(params, "parse_mode"),
         has_keyboard && tg_has(params, "reply_markup"),
-        fallback.is_some(),
+        fallback.length() > 0,
         chat,
       )
       match action {
         PlainRetry => tg_attempt(w, stop, words, token, tg_set(tg_without(params, "parse_mode"), "text", base_codec::json_str(cur.md)), chat, cur, fallback, has_keyboard)
         KeyboardRefused => {
-          let (text, next) = tg_keyboard_refused_text(tg_has(params, "parse_mode"), cur, fallback)
-          tg_attempt(w, stop, words, token, tg_set(tg_without(params, "reply_markup"), "text", base_codec::json_str(text)), chat, next, fallback, has_keyboard)
+          // the numbered words, every message of them in order (the options are at their end), the last one's id
+          let markup = tg_has(params, "parse_mode")
+          let bare = tg_without(params, "reply_markup")
+          let mut at = chat
+          let mut k = 0
+          while k + 1 < fallback.length() {
+            let part = fallback[k]
+            let text = if markup { part.v2 } else { part.md }
+            match tg_attempt(w, stop, words, token, tg_set(tg_set(bare, "chat_id", tg_chat_json(at)), "text", base_codec::json_str(text)), at, part, [], false) {
+              Ok((_, to)) => { at = to }
+              Err(e) => return Err(e)
+            }
+            k = k + 1
+          }
+          let (text, next) = tg_keyboard_refused_text(markup, cur, if fallback.length() > 0 { Some(fallback[fallback.length() - 1]) } else { None })
+          tg_attempt(w, stop, words, token, tg_set(tg_set(bare, "chat_id", tg_chat_json(at)), "text", base_codec::json_str(text)), at, next, fallback, has_keyboard)
         }
         Migrate(to) => tg_attempt(w, stop, words, token, tg_set(params, "chat_id", tg_chat_json(to)), to, cur, fallback, has_keyboard)
         _ => Err(e.text())
@@ -214,6 +228,12 @@ fn tg_is_message_id(id : String) -> Bool {
   true
 }
 
+/// Whether a post's last message is the one a card is ended on (what `post` gives): a question's with its keyboard, and a
+/// text card's too, which has no keyboard but is ended by editing that message.
+pub fn tg_card_is_asked(has_keyboard : Bool, card_kind : String) -> Bool {
+  has_keyboard || card_kind == "text" || card_kind == "options"
+}
+
 fn tg_send_text(
   w : World,
   stop : host_runtime::CancelToken,
@@ -223,7 +243,7 @@ fn tg_send_text(
   topic : Option[String],
   chunk : station_connects::TgChunk,
   keyboard : Option[base_codec::Json],
-  fallback : Option[station_connects::TgChunk],
+  fallback : Array[station_connects::TgChunk],
   reply_to : Option[String],
 ) -> Result[(String, String), String] {
   let params = tg_text_params(chat, topic, chunk, keyboard, reply_to)
@@ -288,13 +308,11 @@ pub fn telegram_post(
   let formatted = station_connects::tg_format_card(message, card, words.tr("station.telegram.replyHint", []))
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
   if chunks.length() == 0 && files.length() == 0 { return Err("nothing to post") }
-  let fallback : Option[station_connects::TgChunk] = match (formatted.keyboard, card) {
-    (Some(_), Some(c)) => {
-      let nb = station_connects::tg_markdown_chunks(station_connects::tg_numbered(message, c), station_connects::TG_MAX_CHUNK)
-      if nb.length() > 0 { Some(nb[0]) } else { None }
-    }
-    _ => None
+  let fallback : Array[station_connects::TgChunk] = match (formatted.keyboard, card) {
+    (Some(_), Some(c)) => station_connects::tg_fallback_chunks(chunks, station_connects::tg_markdown_chunks(station_connects::tg_numbered(message, c), station_connects::TG_MAX_CHUNK))
+    _ => []
   }
+  let card_kind = match card { Some(c) => match base_codec::json_get(c, "type") { Some(base_codec::Json::Str(k)) => k; _ => "" }; None => "" }
   let mut first : Option[String] = None
   let mut asked : Option[String] = None
   let mut chat = chat0
@@ -303,14 +321,14 @@ pub fn telegram_post(
     if host_runtime::cancelled(stop) { return Err(tg_stopped_error()) }
     let last = i == chunks.length() - 1
     let kb : Option[base_codec::Json] = if last { formatted.keyboard } else { None }
-    let fb : Option[station_connects::TgChunk] = if last { fallback } else { None }
+    let fb : Array[station_connects::TgChunk] = if last { fallback } else { [] }
     let (id, sent_chat) = match tg_send_text(w, stop, words, token, chat, topic, chunks[i], kb, fb, reply_to) {
       Ok(r) => r
       Err(e) => return Err(e)
     }
     chat = sent_chat
     if first.is_none() { first = Some(id) }
-    if last && formatted.keyboard.is_some() { asked = Some(id) }
+    if last && tg_card_is_asked(formatted.keyboard.is_some(), card_kind) { asked = Some(id) }
     i = i + 1
   }
   let mut k = 0

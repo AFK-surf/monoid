@@ -134,6 +134,56 @@
    ]
   }
  ],
+ "fallbacks": [
+  {
+   "name": "keyboard on the last of two messages",
+   "text": "aaaa aaaa.\n\nbbbb bbbb.",
+   "numbered": "aaaa aaaa.\n\nbbbb bbbb.\n\n1. Yes\n2. No",
+   "limit": 15,
+   "out": [
+    {
+     "md": "bbbb bbbb.",
+     "v2": "bbbb bbbb\\."
+    },
+    {
+     "md": "1. Yes\n2. No",
+     "v2": "1\\. Yes\n2\\. No"
+    }
+   ]
+  },
+  {
+   "name": "one message",
+   "text": "Pick one",
+   "numbered": "Pick one\n\n1. Yes\n2. No",
+   "limit": 100,
+   "out": [
+    {
+     "md": "Pick one\n\n1. Yes\n2. No",
+     "v2": "Pick one\n\n1\\. Yes\n2\\. No"
+    }
+   ]
+  },
+  {
+   "name": "earlier messages differ",
+   "text": "aaaa aaaa.\n\nbbbb bbbb.",
+   "numbered": "zzzz zzzz.\n\nbbbb bbbb.\n\n1. Yes",
+   "limit": 15,
+   "out": [
+    {
+     "md": "zzzz zzzz.",
+     "v2": "zzzz zzzz\\."
+    },
+    {
+     "md": "bbbb bbbb.",
+     "v2": "bbbb bbbb\\."
+    },
+    {
+     "md": "1. Yes",
+     "v2": "1\\. Yes"
+    }
+   ]
+  }
+ ],
  "parse": {
   "bot": {
    "id": "123456",
