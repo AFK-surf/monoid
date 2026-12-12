@@ -68,11 +68,12 @@ export type CoreMessage =
   | ({ id: RequestId; ok: unknown; bytes?: Uint8Array } & WireGen)
   | ({ id: RequestId; error: CoreError } & WireGen)
   /// `bytes`: a call's value may carry bytes beside its JSON (a screen view's frames): the web transfers them, the
-  /// native hosts hand them over as they are (never as base64 in the JSON).
+  /// native hosts hand them over as they are (never as base64 in the JSON). Chat subscriptions also carry
+  /// inlinePreviews beside a value or delta: [UTF-8 byte offset, length] on the wire, strings on both sides.
   | ({ id: RequestId; value: unknown; bytes?: Uint8Array } & WireGen)
-  | ({ id: RequestId; delta: AnyOp[] } & WireGen)
+  | ({ id: RequestId; delta: AnyOp[]; bytes?: Uint8Array } & WireGen)
   /// A subscription's first value as what changed from what its `from` has now (a subscribe's `from`).
-  | ({ id: RequestId; delta: AnyOp[]; from: RequestId } & WireGen)
+  | ({ id: RequestId; delta: AnyOp[]; bytes?: Uint8Array; from: RequestId } & WireGen)
   /// A topic with no value yet whose value waits on a station (or the cloud), not on the core reading what the device
   /// holds (store.ts `waits`): what shows it can show what is to come now, not what it holds a moment later.
   | ({ id: RequestId; waiting: true } & WireGen)
@@ -80,7 +81,7 @@ export type CoreMessage =
   | ({ id: RequestId; same: true } & WireGen)
   /// A subscription asked with `have`, its first message: what changed from the value of that token, which the client
   /// kept as it let go of the topic, to the topic's value now (keyed ops to a keyed subscriber, as `delta`).
-  | ({ id: RequestId; delta: AnyOp[]; kept: true } & WireGen)
+  | ({ id: RequestId; delta: AnyOp[]; bytes?: Uint8Array; kept: true } & WireGen)
   /// An unsubscribe with `keep` answered, its id's last message: the token of the value the client holds of it now
   /// (null: it had none).
   | ({ id: RequestId; v: string | null } & WireGen);

@@ -465,3 +465,34 @@ test "a chat's opening counts where its Markdown went: read afresh, then rows of
   let d = cold.spent_counts()
   co_must(n(d, again, "md.kept_rows") == 0L && n(d, again, "md.trees") == 0L, "nothing read again")
 }
+
+test "inline preview in a chat read from SQLite: the first placed file alone, never the source on the attachment" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-inline", 0)
+  let entry = b6e1a_php_parse(
+    "{\"n\":1,\"thread\":8,\"at\":1000,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-1\",\"text\":\"[page](page.HTML)\",\"attachments\":[{\"name\":\"page.HTML\",\"path\":\"/w/page.HTML\",\"size\":15,\"inlinePreview\":\"<p>例🌊</p>\\n\"},{\"name\":\"page.HTML\",\"path\":\"/w/other.HTML\",\"size\":3,\"inlinePreview\":\"two\"}]}",
+  )
+  co_thread(core, 8, "parent-1", 1)
+  let _ = core.events.apply_thread_entries(8, base_codec::json_obj([("last", base_codec::json_int(1)), ("entries", base_codec::json_arr([entry]))]))
+  let v = co_chat(core, 8)
+  let msgs = co_messages(v)
+  co_must(msgs.length() == 1 && base_codec::json_get(msgs[0], "placed").is_some(), "file placed")
+  co_must(base_codec::json_stringify(present::cj_at(v, "inlinePreviews")) == "{\"/w/page.HTML\":\"<p>例🌊</p>\\n\"}", "one preview by full path")
+  co_must(!base_codec::json_stringify(msgs[0]).contains("inlinePreview"), "no inline text in messages")
+  let made = core.chat_messages_made(CO_ST, 8)
+  let from = s.ran.length()
+  let again = co_chat(core, 8)
+  co_must(made == 1 && core.chat_messages_made(CO_ST, 8) == made && co_ran(s, from, "md_kept") == 0, "reuse the message and its Markdown")
+  co_must(base_codec::json_stringify(present::cj_at(again, "inlinePreviews")) == base_codec::json_stringify(present::cj_at(v, "inlinePreviews")), "source on a memo hit")
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(8))] }
+  match core.answer_chat_topic(2L, topic, core.own_topic_host(), for_sub=false, page_read=true) {
+    Some(protocol::CoreEvent::Value(_, read, _)) => {
+      co_must(base_codec::json_get(co_messages(read)[0], "placed").is_some(), "secondary reader still places the file")
+      co_must(!base_codec::json_stringify(read).contains("inlinePreview"), "secondary reader has no source")
+    }
+    _ => panic("secondary read gave no page")
+  }
+  let published = present::held_preview_of([entry], "chat", "hidden")
+  co_must(!base_codec::json_stringify(published).contains("inlinePreview"), "no preview text in a published picture")
+}

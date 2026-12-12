@@ -79,6 +79,7 @@ function summed(sql: Sql): { station: string; thread: number; title: string | nu
     return out.get(k)!;
   };
   for (const r of sql.all("SELECT station, thread, sum(length(json)) FROM entry GROUP BY station, thread")) of(r[0] as string, r[1] as number).bytes += Number(r[2]);
+  for (const r of sql.all("SELECT station, thread, sum(length(json)) FROM entry_preview GROUP BY station, thread")) of(r[0] as string, r[1] as number).bytes += Number(r[2]);
   const first = new Map<string, number>();
   for (const r of sql.all("SELECT station, session, thread FROM thread_member ORDER BY station, session, thread")) {
     of(r[0] as string, r[2] as number).sessions.push(r[1] as string);
@@ -106,6 +107,7 @@ function sameAsRows(sql: Sql, label: string): void {
   const kept = sql.all("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id").map((r) => `${r[0]} ${r[1]} ${r[2]} ${r[3]}`);
   const rows = [
     ...sql.all("SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY station, thread"),
+    ...sql.all("SELECT 'entry_preview', station, thread, sum(length(json)) FROM entry_preview GROUP BY station, thread"),
     ...sql.all("SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session"),
   ].map((r) => `${r[0]} ${r[1]} ${r[2]} ${r[3]}`).sort();
   assert.deepEqual(kept, rows, label);
@@ -130,12 +132,23 @@ test("what_each_chat_keeps_is_counted_as_its_rows_are_written_and_go_byte_for_by
   await run(data.logsCounted());
   assert.deepEqual(counted(data), summed(sql()), "first asked");
   sameAsRows(sql(), "first asked");
+  const report = (inlinePreview: string) => ({
+    kind: "message", authorKind: "agent",
+    attachments: [{ name: "a.htm", path: "/a.htm", size: Buffer.byteLength(inlinePreview), inlinePreview }],
+  });
   const steps: [string, () => void][] = [
+    ["two versions at one number", () => data.putItems("entry", "w/a", "8", [[1, report("旧")], [1, report("新")]])],
+    ["only the final original remains", () => assert.deepEqual(sql().inner.all("SELECT json FROM entry_preview"), [[JSON.stringify({ 0: "新" })]])],
+    ["import over a held entry and twice at a new number", () => data.of("w/a")!.putLog("entry", "w/a", "8", [[1, report("改")], [3, report("初")], [3, report("末")]], null, true)],
+    ["the held original and the last new original remain", () => assert.deepEqual(sql().inner.all("SELECT n, json FROM entry_preview WHERE station = 'w/a' AND thread = 8 ORDER BY n"), [[1, JSON.stringify({ 0: "新" })], [3, JSON.stringify({ 0: "末" })]])],
+    ["another station's original", () => data.putItems("entry", "w/b", "7", [[1, report("other")]])],
+    ["an original to replace", () => data.putItems("entry", "w/a", "7", [[2, report("test")]])],
     // (put again: INSERT OR REPLACE, which deletes the row it replaces firing no delete trigger)
     ["an entry put again, longer", () => data.putItems("entry", "w/a", "7", [[1, { text: text(300) }]])],
     ["an entry put again, shorter", () => data.putItems("entry", "w/a", "7", [[2, { text: "短" }]])],
     ["new entries", () => data.putItems("entry", "w/a", "7", [[3, { text: "三" }], [4, { text: "四" }]])],
     ["a transcript written anew from before its end: cut there", () => data.putItems("transcript", "w/a", "k1", [[1, { a: text(9) }]], 1)],
+    ["an original beyond the cut", () => data.putItems("entry", "w/a", "7", [[4, report("cut")]])],
     ["entries cut", () => data.putItems("entry", "w/a", "7", [], 2)],
     ["an older core's INSERT OR REPLACE", () => sql().inner.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('w/a', 8, 1, ?)", [JSON.stringify({ text: text(77) })])],
     ["an older core's plain insert", () => sql().inner.run("INSERT INTO entry (station, thread, n, json) VALUES ('w/a', 8, 2, ?)", [JSON.stringify({ text: "older" })])],
@@ -144,6 +157,7 @@ test("what_each_chat_keeps_is_counted_as_its_rows_are_written_and_go_byte_for_by
     ["a log forgotten", () => data.forgetLog("entry", "w/b", "7")],
     ["a transcript forgotten", () => data.forgetLog("transcript", "w/a", "k2")],
     ["a transcript let go for room", () => (data as J).of("w/b").evict("w/b", "k1")],
+    ["an original in the forgotten chat", () => data.putItems("entry", "w/a", "7", [[2, report("test")]])],
     ["a chat forgotten", () => data.forgetChat("w/a", 7)],
     ["written again after", () => data.putItems("entry", "w/a", "7", [[1, { text: "回来了" }]])],
     ["a station forgotten", () => (data as J).of("w/b").forgetStation("w/b")],
@@ -157,7 +171,7 @@ test("what_each_chat_keeps_is_counted_as_its_rows_are_written_and_go_byte_for_by
   // Read of what is counted: no row of a log summed.
   sql().statements.length = 0;
   counted(data);
-  assert.deepEqual(sql().statements.filter((s) => /\bFROM (entry|transcript)\b/.test(s)), [], "no log's rows read");
+  assert.deepEqual(sql().statements.filter((s) => /\bFROM (entry|entry_preview|transcript)\b/.test(s)), [], "no log's rows read");
   runner.shutdown();
 });
 

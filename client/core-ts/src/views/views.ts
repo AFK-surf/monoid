@@ -31,6 +31,7 @@ import type { Store } from "../store.ts";
 import type { Owner } from "../core/routing.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
+import { inlinePreviews, previewFiles, type PreviewChat, type PreviewRow } from "../inline-previews.ts";
 import { merge } from "../entries.ts";
 import { lowerBound } from "../ordered.ts";
 import { CoreError } from "../error.ts";
@@ -3598,7 +3599,7 @@ export class Views implements Owner {
           const linkedPrefetch = out !== undefined && "ok" in out && isObject(out.ok)
             ? timed("chat.links", () => this.#prefetchLinkedChats(station, arr(get(out.ok, "messages")), now))
             : undefined;
-          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now, linkedPrefetch)), held, this.#core.host.cloudOrigin()));
+          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now, linkedPrefetch)), held, this.#core.host.cloudOrigin(), false, { station, thread, sql: () => this.#core.data.of(station)?.sql }));
           return timed("chat.vault", () => this.#vaultCards(view, shown));
         };
         if (typeof view.thread === "number") return draw(this.#chat(station, view.thread));
@@ -8758,7 +8759,7 @@ function positions(m: J, files: J): string[] {
   return [...placeFiles(str(m.text) ?? "", files as J[]).placed.keys()];
 }
 
-function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean, origin?: string, imagesOnly = false): V {
+function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean, origin?: string, imagesOnly = false, chat?: PreviewChat): V {
   if (out === undefined || !("ok" in out) || !isObject(out.ok)) return out;
   // Everything said here goes on copies: what the view is made of may be the core's kept values, frozen (a message's
   // files, the outbox's), and writing on one of them threw and took the core down.
@@ -8815,8 +8816,13 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     }
     if (keyed.size > 0) md.preload([...keyed.values()]);
   }
-  const messages: J[] = arr(view.messages).map((m) => {
+  let previews: PreviewRow[] | undefined;
+  const messages: J[] = arr(view.messages).map((m, index) => {
     if (!isObject(m)) return m;
+    if (chat && m.authorKind === "agent" && Array.isArray(m.attachments) && m.attachments.length && !isObject(m.notice)) {
+      const files = previewFiles(m.attachments);
+      if (files) (previews ??= []).push({ index, files });
+    }
     // Drawn before (`was`, by the message, the same object while it does not change): what it is drawn with that is as
     // it was is what it was drawn with then, not made again, so that it is known the same by its reference (a file's
     // copy, its links, who it is by): one change of a chat made every message's anew and walked them all to find them
@@ -8857,6 +8863,10 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     return out;
   });
   view.messages = messages;
+  if (chat && previews) {
+    const sources = inlinePreviews(previews, messages, u64(view.at), chat);
+    if (sources) view.inlinePreviews = sources;
+  }
   if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp(wordsAsFile({ ...errorSaid(o), attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text, origin) } : {}) })) : o));
   const elsewhere = arr(view.elsewhere);
   if (elsewhere.length > 0) {

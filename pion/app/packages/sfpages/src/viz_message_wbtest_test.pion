@@ -151,7 +151,7 @@ test "a chart the core will not make shows as its code" {
 /// A .mbui widget placed in a message (message_viz_node, as nodes), 360 wide on a phone, its file read through `held`:
 /// answered as the test says, at once where `at_once` gives what it reads (then the widget there as it is made). What it
 /// cannot read drawn as a line naming the file.
-fn viz_node_tester(held : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]], at_once? : Result[(codec::Json, Bytes), codec::Json]) -> ui::Tester {
+fn viz_node_tester(held : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]], at_once? : Result[(codec::Json, Bytes), codec::Json], state? : Array[(Result[codec::Json, codec::Json]) -> Unit], writes? : Array[codec::Json], cached? : Bytes, carried? : () -> Option[String], name~ : String = "board.mbui") -> ui::Tester {
   sfbase::reset()
   reset()
   settings::reset()
@@ -159,16 +159,32 @@ fn viz_node_tester(held : signals::Ref[Option[(Result[(codec::Json, Bytes), code
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   sfbase::viz_loads.clear()
+  if cached is Some(bytes) {
+    sfbase::keep_read(sfbase::viz_id("ws1/st1", "s-c1", "work/s-c1/" + name), bytes)
+  }
   let base = sffixture::fixture("chat-viz")
   let src = sfbase::Source::{ ..base, read_bytes: fn(_, _, done) {
     match at_once {
       Some(r) => done(r)
       Option::None => held.v = Some(done)
     }
-  }, call: fn(name, _, done) { if name == "widget.state" { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Null)])))) } } }
+  }, call: fn(name, params, done) {
+    if name == "widget.state" && state is Some(queue) {
+      queue.push(done)
+    } else {
+      if name == "widget.setState" && writes is Some(out) {
+        out.push(collections::opt_unwrap(settings::field(Some(params), "state")))
+      }
+      done(Ok(codec::Json::Null))
+    }
+  } }
+  if cached is Some(_) {
+    // The viewer already has the file and has asked for its state.
+    sfbase::viz_ensure_state(src, "ws1/st1", "s-c1", "work/s-c1/" + name) |> ignore
+  }
   let a : sfbase::Attachment = sfbase::Attachment::{
-    name: "board.mbui",
-    path: "work/s-c1/board.mbui",
+    name: name,
+    path: "work/s-c1/" + name,
     size: 0.0,
     width: 0.0,
     height: 0.0,
@@ -186,7 +202,7 @@ fn viz_node_tester(held : signals::Ref[Option[(Result[(codec::Json, Bytes), code
       f.width(.Is(Some(360.0)), loc="src/sfpages/viz_message_wbtest.mbt:202:9-202:33@stillfail") |> ignore
       message_viz_node(f, src, tips, "ws1/st1", "s-c1", "s-c1", "ts1", a, fn(p) {
         sf::words_node(p, fn() { "读不了：board.mbui" }, fn() { sf::ask_note }, loc="src/sfpages/viz_message_wbtest.mbt:204:11-204:78@stillfail") |> ignore
-      })
+      }, carried?=carried)
     }, loc="src/sfpages/viz_message_wbtest.mbt:201:7-206:9@stillfail")
     |> ignore
   }, w=390.0, h=700.0, platform=1, loc="src/sfpages/viz_message_wbtest.mbt:196:3-212:4@stillfail")
@@ -197,7 +213,7 @@ fn viz_node_tester(held : signals::Ref[Option[(Result[(codec::Json, Bytes), code
 // moved to 00_init_order_test.pion: viz_node_widget
 
 ///|
-test "a .mbui widget placed in a message, made as nodes: its breathing place stays, fading where it stood, as the widget or its file's card comes in its place, never gone in the frame the file comes; read already as it is made, the widget there at once" {
+test "inline preview replaces the placeholder as soon as the widget arrives" {
   for ok in [true, false] {
     let held : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
     let t = viz_node_tester(held)
@@ -211,9 +227,8 @@ test "a .mbui widget placed in a message, made as nodes: its breathing place sta
         ui::answered_from_outside(fn() {
           done(if ok { Ok((codec::Json::Null, utf16::encode_utf8(viz_node_widget))) } else { Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有这个文件"))]))) })
         })
-        // (half way through the place's going: what comes waits for it to be gone)
-        t.run_for(sf::leave_ms / 2.0)
-        if !(signin_seen(t, words).unwrap_or(0.0) == 0.0) { panic("assert_eq failed at viz_message_wbtest.mbt:234: \{words} seen while its place still fades") }
+        t.frame()
+        if ok && signin_seen(t, words) != Some(1.0) { panic("widget still hidden after file arrival") }
         t.run_for(ui::move_most_ms)
         if !(signin_seen(t, words) == Some(1.0)) { panic("assert_eq failed at viz_message_wbtest.mbt:236: \{words} not come whole once its place is gone") }
       }
@@ -225,4 +240,217 @@ test "a .mbui widget placed in a message, made as nodes: its breathing place sta
   let t = viz_node_tester(held, at_once=Ok((codec::Json::Null, utf16::encode_utf8(viz_node_widget))))
   t.draw()
   if !(signin_seen(t, "小看板卡片") == Some(1.0)) { panic("assert_eq failed at viz_message_wbtest.mbt:242: read as it is made, the widget not there whole at once") }
+}
+
+///|
+test "inline preview shows the file without waiting for state and applies saved values in either order" {
+  let row_ends : Array[Double] = []
+  for order in ["file", "state", "cached", "error", "empty", "action", "tap", "tap-error", "tap-empty", "press", "tap-inline"] {
+    let tapped = order.starts_with("tap")
+    let file : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+    let state : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let writes : Array[codec::Json] = []
+    let bytes = utf16::encode_utf8(
+      #|{"title":"发版检查","state":{"count":0},"root":["完成 {count} 项{extra}",{"type":"button","id":"noop","label":"检查"},{"type":"tabs","key":"tab","items":[{"id":"a","label":"概览","body":["摘要"]},{"id":"b","label":"详情","body":["完整记录"]},{"id":"c","label":"归档","body":["历史记录"]}]},{"type":"chart","chart":"bar","title":"已核对 {count} 项{extra}","labels":["通过"],"values":[8],"height":72},{"type":"row","body":[{"type":"chart","chart":"spark","title":"趋势 {count} 项{extra}","values":[5,8]},"行尾"]}]}
+    )
+    let carried : signals::Signal[Option[String]] = signals::signal(None)
+    let t = if order == "tap-inline" {
+      viz_node_tester(file, state=state, writes=writes, carried=fn() { carried.get() })
+    } else if order == "cached" {
+      viz_node_tester(file, state=state, writes=writes, cached=bytes)
+    } else {
+      viz_node_tester(file, state=state, writes=writes)
+    }
+    t.draw()
+    if state.length() != 1 { panic("expected one state request") }
+    let reply = fn() {
+      ui::answered_from_outside(fn() {
+        (state[0])(match order {
+          "press" => Ok(collections::result_unwrap(codec::parse_json("{\"state\":{\"count\":8,\"extra\":\"已保存\"}}")))
+          "error" | "tap-error" => Err(codec::Json::Null)
+          "empty" | "tap-empty" => Ok(codec::Json::Null)
+          _ => Ok(collections::result_unwrap(codec::parse_json("{\"state\":{\"tab\":\"c\",\"count\":8,\"extra\":\"已保存\"}}")))
+        })
+      })
+    }
+    if order == "state" {
+      reply()
+      t.frame()
+    }
+    if order == "tap-inline" {
+      ui::answered_from_outside(fn() { carried.set(Some(utf16::decode_utf8_lossy(bytes))) })
+      t.frame()
+    } else if order == "cached" {
+      if file.v is Some(_) { panic("cached attachment read again") }
+    } else {
+      let done = collections::opt_unwrap(file.v)
+      ui::answered_from_outside(fn() { done(Ok((codec::Json::Null, bytes))) })
+      t.frame()
+    }
+    let first = signin_seen(t, "发版检查") == Some(1.0)
+    if order == "action" { t.tap_text("检查") }
+    if tapped {
+      t.tap_text("详情")
+      t.frame()
+      if order == "tap-inline" {
+        let id = t.get(.Radio, label="详情").id
+        let done = collections::opt_unwrap(file.v)
+        ui::answered_from_outside(fn() { done(Err(codec::Json::Null)) })
+        t.frame()
+        if t.get(.Radio, label="详情").id != id || state.length() != 1 { panic("a late file reply replaced the widget") }
+      }
+      if writes.length() != 0 { panic("saved before reading the other keys") }
+    }
+    if order == "press" {
+      let target = t.get(.Radio, label="详情")
+      let (x, y, w, h) = target.rect
+      t.press_at(x + w / 2.0, y + h / 2.0)
+      reply()
+      t.frame()
+      let current = t.get(.Radio, label="详情")
+      t.release(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+      let selected = signin_seen(t, "完整记录") == Some(1.0)
+      if current.id != target.id || !selected {
+        panic("held tab id \{target.id} to \{current.id}, selected=\{selected}, writes=\{writes.length()}")
+      }
+    } else if order != "state" {
+      t.run_for(500.0)
+      reply()
+      t.frame()
+    }
+    if !first { panic("file hidden in its first frame, \{order}") }
+    if order == "file" || order == "state" {
+      if signin_seen(t, "已核对 8 项已保存") != Some(1.0) || signin_seen(t, "趋势 8 项已保存") != Some(1.0) {
+        panic("chart did not receive saved values")
+      }
+      guard collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "行尾" && w.5 == 1.0 }) is Some(end) else { panic("row lost its last label") }
+      row_ends.push(end.1)
+    }
+    if order.ends_with("error") || order.ends_with("empty") {
+      let expected = if tapped { "完整记录" } else { "摘要" }
+      if signin_seen(t, expected) != Some(1.0) { panic("lost selection or defaults") }
+    } else {
+      let expected = if order == "tap" || order == "press" || order == "tap-inline" { "完整记录" } else { "历史记录" }
+      if signin_seen(t, expected) != Some(1.0) || signin_seen(t, "完成 8 项已保存") != Some(1.0) {
+        panic("wrong saved selection or interpolation, \{order}")
+      }
+    }
+    if order == "tap" || order == "press" || order == "tap-inline" {
+      if writes.length() != 1 || settings::text(Some(writes[0]), "tab") != "b" || settings::number(Some(writes[0]), "count") != 8.0 || settings::text(Some(writes[0]), "extra") != "已保存" {
+        panic("missing saved keys or lost selection")
+      }
+    } else if order == "tap-empty" {
+      if writes.length() != 1 || settings::text(Some(writes[0]), "tab") != "b" || settings::field(Some(writes[0]), "extra") is Some(_) {
+        panic("expected only the chosen tab and its defaults")
+      }
+    } else if writes.length() != 0 { panic("state read caused a write") }
+  }
+  if (row_ends[0] - row_ends[1]).abs() > 0.01 { panic("late chart changed row width") }
+}
+
+///|
+test "inline preview starts embedded Wasm with the saved state" {
+  let file : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let state : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let writes : Array[codec::Json] = []
+  let t = viz_node_tester(file, state=state, writes=writes, at_once=Ok((codec::Json::Null, utf16::encode_utf8(sffixture::fixture_viz_mbui))))
+  t.draw()
+  if t.find("0.25.0 发布与性能看板") is Some(_) || writes.length() != 0 { panic("Wasm started before state arrived") }
+  ui::answered_from_outside(fn() {
+    (state[0])(Ok(collections::result_unwrap(codec::parse_json("{\"state\":{\"canary_only\":true}}"))))
+  })
+  t.frame()
+  if t.find("灰度 10%") is None { panic("Wasm did not start with the saved setting") }
+}
+
+///|
+test "inline preview waits for state only when the HTML document embeds it" {
+  for fragment in [true, false] {
+    let file : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+    let state : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let writes : Array[codec::Json] = []
+    let html = if fragment { "<p>checklist</p>" } else { "<!doctype html><html></html>" }
+    let t = viz_node_tester(file, state=state, writes=writes, name="board.html", at_once=Ok((codec::Json::Null, utf16::encode_utf8(html))))
+    t.draw()
+    if state.length() != 1 { panic("expected one state request") }
+    if fragment {
+      if sfbase::viz_frames.length() != 0 { panic("fragment opened before state arrived") }
+    } else {
+      let f = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::viz_frames, "chat/ws1/st1:s-c1/ts1/work/s-c1/board.html"))
+      t.view_says(f.view.id(), "{\"type\":\"state\",\"state\":{\"choice\":\"new\"}}")
+      t.frame()
+    }
+    ui::answered_from_outside(fn() {
+      (state[0])(Ok(collections::result_unwrap(codec::parse_json("{\"state\":{\"choice\":\"saved\"}}"))))
+    })
+    t.frame()
+    let saved = sfbase::viz_state_of("ws1/st1", "s-c1", "work/s-c1/board.html")
+    if sfbase::viz_frames.length() != 1 || settings::text(saved, "choice") != (if fragment { "saved" } else { "new" }) || writes.length() != (if fragment { 0 } else { 1 }) {
+      panic("incorrect HTML state, fragment=\{fragment}")
+    }
+  }
+}
+
+///|
+test "inline preview retries a failed state read on the next edit and merges only edited keys" {
+  for tapped in [true, false] {
+    let file : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(None)
+    let state : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let writes : Array[codec::Json] = []
+    let board =
+    #|{"state":{"count":0,"owner":"默认"},"root":[{"type":"button","label":"确认","set":{"owner":"本地"}},{"type":"button","id":"noop","label":"检查"},{"type":"tabs","key":"tab","items":[{"id":"a","label":"概览","body":["摘要"]},{"id":"b","label":"详情","body":["完整记录"]},{"id":"c","label":"归档","body":["历史记录"]}]},{"type":"chart","chart":"bar","title":"已核对 {count} 项","labels":["通过"],"values":[8],"height":72}]}
+    let t = viz_node_tester(file, state=state, writes=writes, at_once=Ok((codec::Json::Null, utf16::encode_utf8(board))))
+    t.draw()
+    if tapped { t.tap_text("确认") }
+    ui::answered_from_outside(fn() { (state[0])(Err(codec::Json::Null)) })
+    t.run_for(ui::move_most_ms)
+    if state.length() != 1 || writes.length() != 0 || t.find("摘要") is None { panic("retried, saved or hid the widget on error") }
+    t.tap_text("检查")
+    t.frame()
+    if state.length() != 1 || writes.length() != 0 { panic("a button without edits retried or overwrote state") }
+    t.tap_text("详情")
+    t.frame()
+    if state.length() != 2 || writes.length() != 0 || t.find("完整记录") is None { panic("first edit after error: reads=\{state.length()} writes=\{writes.length()}") }
+    t.tap_text("归档")
+    t.frame()
+    if state.length() != 2 || writes.length() != 0 || t.find("历史记录") is None { panic("did not share the in-flight read") }
+    ui::answered_from_outside(fn() {
+      (state[1])(Ok(collections::result_unwrap(codec::parse_json("{\"state\":{\"tab\":\"a\",\"owner\":\"远端\",\"count\":8,\"other\":\"未知键\"}}"))))
+    })
+    t.frame()
+    if t.find("已核对 8 项") is None || t.find("历史记录") is None { panic("lost the chart or selection on recovery") }
+    if writes.length() != 1 || settings::text(Some(writes[0]), "tab") != "c" || settings::text(Some(writes[0]), "owner") != (if tapped { "本地" } else { "远端" }) || settings::text(Some(writes[0]), "other") != "未知键" {
+      panic("failed to merge local edits with saved keys")
+    }
+    t.tap_text("概览")
+    t.frame()
+    if state.length() != 2 || writes.length() != 2 || settings::text(Some(writes[1]), "other") != "未知键" { panic("lost the recovered state") }
+  }
+}
+
+///|
+test "inline preview starts Wasm or a fragment once after a failed state read" {
+  for wasm in [true, false] {
+    let file : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(None)
+    let state : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let writes : Array[codec::Json] = []
+    let name = if wasm { "board.mbui" } else { "board.html" }
+    let raw = if wasm { sffixture::fixture_viz_mbui } else { "<p>checklist</p>" }
+    let t = viz_node_tester(file, state=state, writes=writes, name=name, at_once=Ok((codec::Json::Null, utf16::encode_utf8(raw))))
+    t.draw()
+    ui::answered_from_outside(fn() { (state[0])(Err(codec::Json::Null)) })
+    t.frame()
+    if wasm {
+      if t.find("灰度 100%") is None { panic("Wasm did not start after the error") }
+      t.tap_text("Wasm 复核")
+      t.frame()
+      if t.find("第 2 轮") is None { panic("Wasm lost the action after the error") }
+    } else {
+      let f = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::viz_frames, "chat/ws1/st1:s-c1/ts1/work/s-c1/board.html"))
+      t.view_says(f.view.id(), "{\"type\":\"state\",\"state\":{\"choice\":\"new\"}}")
+      t.frame()
+    }
+    if state.length() != 1 || writes.length() != 1 { panic("retried outside a declarative widget or lost its write") }
+  }
 }

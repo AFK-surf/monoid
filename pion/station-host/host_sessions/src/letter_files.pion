@@ -5,6 +5,7 @@ import "host_runtime"
 import "host_shim"
 import "js_json"
 import "nodepath"
+import "readops_core"
 import "sql_db"
 import "station_sys"
 
@@ -97,7 +98,7 @@ fn places_for_session(
 // Each file at `paths` (relative ones in `room`) copied into `uploads` (a directory as it really is): its name, where
 // the copy is and its size; the first that is missing, not a file or over 50 MB refuses them all, nothing left behind.
 // On macOS, protected files route through `Places::file` (Helper or isolated child probe) before copying into `uploads`.
-fn copy_attachments(room : String, uploads : String, paths : Array[String], now : Int64, places : host_connects::Places) -> Result[Array[base_codec::Json],String] {
+fn copy_attachments(room : String, uploads : String, paths : Array[String], now : Int64, places : host_connects::Places, inline_previews : Bool = false) -> Result[Array[base_codec::Json],String] {
   let sep = peer_path_sep()
   let sources : Array[(String,String,String,Int64)] = []
   let staged : Array[(String,String)] = []
@@ -122,6 +123,7 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
   }
   let out : Array[base_codec::Json] = []
   let made : Array[String] = []
+  let mut left = if inline_previews { readops_core::INLINE_PREVIEW_BYTES } else { 0 }
   for src in sources {
     let (given,real,name,size) = src
     let mut n = 1
@@ -139,7 +141,18 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
       }
     }
     made.push(copy)
-    out.push(base_codec::json_obj([("name",base_codec::json_str(name)),("path",base_codec::json_str(copy)),("size",base_codec::json_int64(size))]))
+    let fields = [("name", base_codec::json_str(name)), ("path", base_codec::json_str(copy)), ("size", base_codec::json_int64(size))]
+    // Read only the new upload. A missing, changed or non-text copy still has an ordinary file link.
+    if size > 0L && size <= left.to_int64() && readops_core::preview_file(name) {
+      match station_sys::read_file_under_nofollow_capped(uploads, nodepath::basename(sep, copy), size) {
+        Ok(bytes) if bytes.length().to_int64() == size && host_shim::first_invalid_utf8_offset(bytes) < 0 && readops_core::preview_text(bytes) => {
+          fields.push(("inlinePreview", base_codec::json_str(bytes.to_string())))
+          left -= bytes.length()
+        }
+        _ => ()
+      }
+    }
+    out.push(base_codec::json_obj(fields))
   }
   cleanup_staged_dirs(staged)
   Ok(out)

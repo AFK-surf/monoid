@@ -36,14 +36,15 @@ fn StationEvents::apply_sse_thread(
   }
   let mut newest : Int = -1
   for ei in 0..<entries.length() {
-    let item = entries[ei]
-    let n = match j_opt_u64(item, "n") {
+    let original = entries[ei]
+    let n = match j_opt_u64(original, "n") {
       Some(v) => v.to_int()
       None => continue
     }
     if n > newest {
       newest = n
     }
+    let (item, sources) = split_entry(original, n)
     let raw = base_codec::json_stringify(item)
     let mut same_on_disk = false
     if existing_last < 0 || n <= existing_last {
@@ -62,12 +63,7 @@ fn StationEvents::apply_sse_thread(
     if same_on_disk {
       continue
     }
-    match b.run(sql_entry_put(), params=[
-      base_codec::json_str(self.station),
-      base_codec::json_int(id),
-      base_codec::json_int(n),
-      base_codec::json_str(raw),
-    ]) {
+    match put_entry(b, self.station, id, n, raw, sources) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         let ck = match j_opt_str(item, "clientKey") {

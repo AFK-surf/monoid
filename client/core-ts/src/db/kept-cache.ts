@@ -594,7 +594,7 @@ export class CacheUsageRead {
         ? sql.all("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id LIMIT ?", [CACHE_ROWS_STEP])
         : sql.all("SELECT tbl, station, id, bytes FROM log_bytes WHERE (tbl, station, id) > (?, ?, ?) ORDER BY tbl, station, id LIMIT ?", [...at, CACHE_ROWS_STEP]);
       for (const r of rows) {
-        if (r[0] === "entry") this.#of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
+        if (r[0] === "entry" || r[0] === "entry_preview") this.#of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
         else if (r[0] === "transcript") this.#transcripts.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
         else if (r[0] === MD_COUNTED) this.#trees.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
       }

@@ -490,8 +490,7 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
         Walked::Fits(y) => {
           let left_out = fields[j].skip_none && y is base_codec::Json::Null
           if out is None && (left_out || !physical_equal(y, x)) {
-            let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
-            out = Some(sh_out_upto(fs, p, cap))
+            out = Some(sh_out_upto(fs, p, nf - j))
           }
           match out {
             Some(o) => if !left_out { o.push((fields[j].name, y)) }
@@ -511,8 +510,7 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
         continue
       }
       if out is None {
-        let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
-        out = Some(sh_out_upto(fs, p, cap))
+        out = Some(sh_out_upto(fs, p, nf - j))
       }
       match out {
         Some(o) =>
@@ -545,9 +543,12 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
 }
 
 /// What a struct's walk makes once a field does not walk to itself: the object's first `upto` keys as they were (each
-/// walked to itself), room for all `nf` of its fields.
-fn sh_out_upto(fs : Array[(String, base_codec::Json)], upto : Int, nf : Int) -> Array[(String, base_codec::Json)] {
-  let o : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+/// walked to itself), with room for a few defaults. Optional fields already skipped will never be emitted:
+/// at most one key can still be added for each remaining field, including the current one.
+fn sh_out_upto(fs : Array[(String, base_codec::Json)], upto : Int, remaining : Int) -> Array[(String, base_codec::Json)] {
+  let most = upto + remaining
+  let cap = if fs.length() + 4 < most { fs.length() + 4 } else { most }
+  let o : Array[(String, base_codec::Json)] = Array::with_capacity(cap)
   for q in 0..<upto {
     o.push(fs[q])
   }

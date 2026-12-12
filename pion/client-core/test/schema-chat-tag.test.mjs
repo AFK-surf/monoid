@@ -427,7 +427,7 @@ test("chat_find, its index and triggers are the same whichever core made them, n
   pn.close();
 });
 
-const ROOM = ["log_bytes", "log_bytes_done", ...["entry", "transcript"].flatMap((t) => ["was", "put", "set", "drop"].map((w) => `log_bytes_${t}_${w}`))];
+const ROOM = ["log_bytes", "log_bytes_done", "entry_preview", "entry_preview_put", "entry_preview_set", "entry_preview_drop", ...["entry", "transcript", "entry_preview"].flatMap((t) => ["was", "put", "set", "drop"].map((w) => `log_bytes_${t}_${w}`))];
 const roomOf = (sql) =>
   Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${ROOM.map(() => "?").join(", ")})`, ROOM).map(([n, s]) => [n, spaced(String(s))]));
 const putT = (sql, st, session, i, json) => sql.run("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", [st, session, i, JSON.stringify(json)]);
@@ -499,7 +499,7 @@ test("the transcripts' room: counted once each station, kept by the triggers, le
   putT(sql, "w/b", "s3", 0, { kind: "user", text: "z" });
   assert.deepEqual(counts(sql), [], "nothing counted before a station is");
   const first = await pion.call(sql, "l5real.room", { what: "count" });
-  assert.equal(first.steps, 4, "two tables, each of its stations then all of them: entry once, transcript's two stations and all");
+  assert.equal(first.steps, 5, "entry and entry_preview once each, transcript's two stations and all");
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "each transcript's count its rows' JSON");
   assert.equal(first.used, summed(sql).reduce((a, r) => a + r[3], 0), "what they take, of the counts");
   // the triggers keep them: one replaced, one added, one changed, one deleted
@@ -582,7 +582,7 @@ test("the logs counted a bounded part at a time: each step at most its rows, wri
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "transcript's counts are its rows' JSON");
   assert.deepEqual(inParts(sql), [], "what counts in parts let go of with the station whole");
   assert.deepEqual(sql.all("SELECT count(*) FROM pc_log_count").map((r) => num(r[0])), [0]);
-  assert.deepEqual(sql.all("SELECT tbl, station FROM log_bytes_done ORDER BY tbl").map((r) => r.map(String)), [["entry", ""], ["transcript", ""]]);
+  assert.deepEqual(sql.all("SELECT tbl, station FROM log_bytes_done ORDER BY tbl").map((r) => r.map(String)), [["entry", ""], ["entry_preview", ""], ["transcript", ""]]);
   // kept by the shared triggers alone after
   putT(sql, "w/a", "s1", 3, { after: true });
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
@@ -667,8 +667,8 @@ test("counting a large station: every step reads at most COUNT_ROWS_STEP rows, s
     steps++;
   }
   assert.equal(most, 256, "a step reads at most COUNT_ROWS_STEP rows' JSON, whatever the station keeps");
-  // (entry's none, transcript's 3000 rows in 12 parts, then every station's)
-  assert.equal(steps, 1 + Math.ceil((ROWS + 1) / 256) + 1);
+  // (entry's none, transcript's 3000 rows in 12 parts then every station's, entry_preview's none)
+  assert.equal(steps, 1 + Math.ceil((ROWS + 1) / 256) + 1 + 1);
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
   sql.close();
 });
@@ -1174,7 +1174,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     store.openMediaTables();
     return store;
   };
-  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
+  const dump = (sql) => Object.fromEntries(["entry", "entry_preview", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
   const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
   for (let seed = 1; seed <= 12; seed++) {
     const rng = makeRng(0xcac4e + seed);
@@ -1194,6 +1194,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
           if (r.next() < 0.5) sql.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, 1, '[]')", [st, `k${r.int(1, 50)}`, r.pick([`s:${key}`, `t:${r.int(1, 6)}`, "t:x", "t:", "s:none"]), r.int(1, 300)]);
         }
       }
+      sql.run("INSERT INTO entry_preview SELECT station, thread, n, ? FROM entry WHERE n % 2 = 0", [JSON.stringify({ 0: "文件" })]);
       // (a station's counts half made: one counted, the other's to count)
       if (r.next() < 0.5) sql.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('entry', 'w/a')");
     };
@@ -1935,6 +1936,58 @@ test("P2-7: sync_tag table and usage invalidation triggers are byte-identical be
   } finally {
     ts.close();
     pn.close();
+  }
+});
+
+test("entry originals: upgrade either way preserves counts, replacements and cuts retire only their own rows", async () => {
+  for (const tsFirst of [true, false]) {
+    const db = nodeSql(path.join(dir, "originals-" + tsFirst + ".db"));
+    try {
+      if (tsFirst) { migrate(db); ensureLogBytes(db); }
+      else await pion.open(db);
+      db.exec("DROP TRIGGER entry_preview_put; DROP TRIGGER entry_preview_set; DROP TRIGGER entry_preview_drop; DROP TABLE entry_preview");
+      db.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('entry', ''), ('transcript', '')");
+      putE(db, "w/a", 7, 1, { n: 1 });
+      putT(db, "w/a", "s", 1, { i: 1 });
+      const previous = counts(db);
+      assert.equal(previous.length, 2);
+      if (tsFirst) await pion.open(db);
+      else ensureLogBytes(db);
+      assert.deepEqual(counts(db), previous);
+      assert.equal(Number(db.all("SELECT count(*) FROM log_bytes_done")[0][0]), 2);
+      const put = (station, thread, n) => {
+        putE(db, station, thread, n, { n });
+        db.run("INSERT INTO entry_preview VALUES (?, ?, ?, ?)", [station, thread, n, JSON.stringify({ 0: "你好" })]);
+      };
+      for (const n of [1, 2, 3]) put("w/a", 7, n);
+      put("w/b", 7, 1);
+      put("w/a", 8, 1);
+      await pion.call(db, "l5real.room", { what: "count", rows: 2 });
+      const check = () => assert.deepEqual(counts(db).filter((r) => r[0] === "entry_preview"),
+        db.all("SELECT 'entry_preview', station, thread, sum(length(json)) FROM entry_preview GROUP BY station, thread ORDER BY station, thread").map((r) => r.map(num)));
+      check();
+      db.exec("BEGIN");
+      db.run("INSERT OR REPLACE INTO entry VALUES ('w/a', 7, 1, '{}')");
+      db.run("DELETE FROM entry WHERE station = 'w/a' AND thread = 7 AND n > 1");
+      check();
+      const left = () => Number(db.all("SELECT count(*) FROM entry_preview")[0][0]);
+      assert.equal(left(), 2);
+      db.exec("ROLLBACK");
+      assert.equal(left(), 5);
+      check();
+      db.run("UPDATE entry SET json = '{}' WHERE station = 'w/a' AND thread = 7 AND n = 1");
+      assert.equal(left(), 4);
+      db.run("DELETE FROM entry WHERE station = 'w/a' AND thread = 7");
+      assert.equal(left(), 2);
+      db.run("DELETE FROM entry WHERE station = 'w/a'");
+      assert.equal(left(), 1);
+      check();
+      db.run("DELETE FROM entry");
+      assert.equal(left(), 0);
+      check();
+    } finally {
+      db.close();
+    }
   }
 });
 
