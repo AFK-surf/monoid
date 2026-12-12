@@ -256,7 +256,7 @@ describe("telegram markdown and cards", () => {
   });
 
   it("says a refused keyboard's last message in numbered words as the vectors say", () => {
-    for (const v of vectors.fallbacks) assert.deepEqual(fallbackChunks(markdownChunks(v.text, v.limit), markdownChunks(v.numbered, v.limit)), v.out, v.name);
+    for (const v of vectors.fallbacks) assert.deepEqual(fallbackChunks(markdownChunks(v.text, v.limit), v.options, v.limit), v.out, v.name);
   });
 
   it("makes the card of a question as the vectors say, its callback data within 64 bytes", () => {
@@ -775,6 +775,19 @@ describe("telegram long cards", () => {
       assert.match(texts.at(-1)!.replace(/\\/g, ""), /1\. Yes\n2\. No — safer/);
       assert.equal(texts.filter((t) => t.includes("A".repeat(50))).length, 1, "the first part is sent once");
       assert.equal(id, String(next - 1), "the message that has the options is the last");
+    });
+  });
+
+  it("a keyboard refused on a card whose printed lines run over several messages sends no earlier part again", async () => {
+    await withWorld({}, async (w) => {
+      let next = 1000;
+      w.fake.handlers.sendMessage = (p) => (p.reply_markup !== undefined ? (w.fake.fail(400, "Bad Request: BUTTON_DATA_INVALID") as unknown as Json) : { message_id: next++ });
+      // (the detail is longer than a message: the lines the text prints are cut in more than one)
+      const detail = Array.from({ length: 5 }, (_, i) => String.fromCharCode(97 + i).repeat(1000)).join("\n\n");
+      await w.surface().post(thread, "Pick", [], { type: "options", options: [{ label: "Yes" }, { label: "No", detail }] });
+      const texts = w.fake.of("sendMessage").filter((c) => c.params.reply_markup === undefined).map((c) => String(c.params.text));
+      for (const ch of ["a", "b", "c", "d", "e"]) assert.equal(texts.filter((t) => t.includes(ch.repeat(50))).length, 1, `${ch} is sent once`);
+      assert.match(texts.at(-1)!.replace(/\\/g, ""), /1\. Yes/, "the option the text did not print is numbered at the end");
     });
   });
 

@@ -185,13 +185,16 @@ export function markdownChunks(md: string, limit = MAX_CHUNK): { md: string; v2:
   return out;
 }
 
-/// What goes out in place of a keyboard's chunk (the last of `chunks`) once Telegram refuses the keyboard: the numbered
-/// words (`numbered`, cut as `chunks` were) from that chunk on, each sent in order, so the options at their end are not
-/// lost and no part is sent twice. Where the earlier chunks differ from the numbered words' (they are cut from one
-/// prefix, so they do not), all of the numbered words, which say every option.
-export function fallbackChunks(chunks: readonly { md: string; v2: string }[], numbered: readonly { md: string; v2: string }[]): { md: string; v2: string }[] {
-  const keep = Math.max(0, chunks.length - 1);
-  const agree = chunks.slice(0, keep).every((c, i) => numbered[i]?.md === c.md && numbered[i]?.v2 === c.v2);
-  const rest = agree ? numbered.slice(keep) : numbered;
-  return rest.length > 0 ? [...rest] : [...numbered];
+/// What goes out in place of a keyboard's chunk (the last of `chunks`) once Telegram refuses the keyboard: that chunk
+/// again with every option numbered at its end. `options` are the card's numbered lines, `printed` those its text already
+/// ends with. Where the chunk ends with all of them they are said again in order, among the rest; where their cut
+/// leaves them partly in earlier chunks, only the others follow it. Only the last chunk is made again, so no earlier part
+/// is ever sent twice, whatever the cut of the words.
+export function fallbackChunks(chunks: readonly { md: string; v2: string }[], options: readonly { line: string; printed: boolean }[], limit = MAX_CHUNK): { md: string; v2: string }[] {
+  const tail = chunks.at(-1)?.md ?? "";
+  const printed = options.filter((o) => o.printed).map((o) => o.line).join("\n");
+  const whole = printed === "" || tail.endsWith(printed);
+  const head = whole && printed !== "" ? tail.slice(0, tail.length - printed.length).replace(/\n+$/, "") : tail;
+  const lines = options.filter((o) => whole || !o.printed).map((o) => o.line).join("\n");
+  return markdownChunks([head, lines].filter((p) => p !== "").join("\n\n"), limit);
 }

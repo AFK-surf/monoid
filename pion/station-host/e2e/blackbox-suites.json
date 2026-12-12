@@ -2582,6 +2582,7 @@
           "why": "Node's surface against a fake Bot API; the Pion station cuts the numbered words by the same `tg_fallback_chunks` over the shared vectors, and decides the message a card is ended on by `tg_card_is_asked`",
           "node_tests": [
             "a long options card whose keyboard is refused ends with every option numbered, never its first part again",
+            "a keyboard refused on a card whose printed lines run over several messages sends no earlier part again",
             "a long text card is ended on its last message",
             "says a refused keyboard's last message in numbered words as the vectors say"
           ],
