@@ -42,7 +42,7 @@ test("the station's managers turn it off and on from a client; the rest of telem
   const dir = mkdtempSync(join(tmpdir(), "diagnostics-"));
   try {
     const config = new ConfigFile(dir);
-    config.update((raw) => { raw.telemetry = { errors: true }; });
+    config.update((raw) => { raw.telemetry = { traces: true }; });
     assert.deepEqual(diagnosticsView(config.raw()), { logs: true });
     let changed = 0;
     const route = routes({ config, changed: () => changed++ })[0]!;
@@ -54,10 +54,10 @@ test("the station's managers turn it off and on from a client; the rest of telem
     assert.equal((await route.handle(request("member", false), [])).status, 403);
     assert.equal((await route.handle(request("owner", "no"), [])).status, 400);
     assert.equal((await route.handle(request("admin", false), [])).status, 200);
-    assert.deepEqual(new ConfigFile(dir).raw().telemetry, { errors: true, logs: false });
+    assert.deepEqual(new ConfigFile(dir).raw().telemetry, { traces: true, logs: false });
     assert.deepEqual(diagnosticsView(config.raw()), { logs: false });
     assert.equal((await route.handle(request("owner", true), [])).status, 200);
-    assert.deepEqual(new ConfigFile(dir).raw().telemetry, { errors: true });
+    assert.deepEqual(new ConfigFile(dir).raw().telemetry, { traces: true });
     assert.equal(changed, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -42,7 +42,6 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           MOVING: ${{ inputs.step == 'freeze' && '1' || '' }}
           FORWARD_TO: ${{ inputs.step == 'open' && 'https://app.monoid.build' || '' }}
@@ -77,7 +76,6 @@ jobs:
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
         run: sh .github/deploy.sh api
 

@@ -747,10 +747,10 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       }
       return { kind: "clientMetric", metricKind: metricKind as MetricKind, durationMs, attrs };
     }
-    // whether what people use is counted and sent from this device (use-counts.ts), as the app's settings say
+    // Whether the device sends traces, as the app settings say.
     case "client.reports":
       return { kind: "clientReports", on: read(params, [["on", "bool", "req"]]).on as boolean };
-    // a page the app shows, by its kind alone (use-counts.ts)
+    // Accept the page kind from older apps without recording it.
     case "client.shown":
       return { kind: "clientShown", page: read(params, [["page", S, "req"]]).page as string };
     // whether the device's default network is cellular (taken and let be: no transcript is read but those shown on any)

@@ -20,9 +20,6 @@
 #                                                          and agent-desktop.exe: its apps'
 #                                                          accessibility trees, which the Helper carries on macOS)
 #   stillfail/NODE_VERSION                                (the version of the Node it runs on: .node-version's)
-#   stillfail/dist/admin/posthog.json                     (only the PostHog key the station reports errors with, when
-#                                                          $STILLFAIL_POSTHOG names one: scripts/posthog-key.ts; the
-#                                                          station finds its release as dist/admin's parent's parent)
 #   stillfail/VERSION, BUILD, BUILT_AT                    (the commit; commits in its history; commit Unix ms timestamp)
 # On darwin-arm64 the native parts are signed when $STILLFAIL_SIGN_STATION is set (the station release job).
 # Its Node is the station's own: the agents' PATH never has it (a runtime installed with it would land there).
@@ -30,7 +27,7 @@
 # it for some); its installers are bin/install.{zh,en}.ps1. Every .exe, .dll and .node of it is checked to be for its machine
 # (x64's or ARM64's) and to need no Visual C++ redistributable (scripts/native.ts check-win), agent-desktop.exe (its
 # upstream's MSVC build) apart. On win32-arm64 the runner's ghostty-vt.dll is beside it (scripts/native.ts withGhosttyVt).
-# STILLFAIL_STATION_BUILT=1: dist/admin and station/dist were built by the caller already (scripts/release.sh, once for
+# STILLFAIL_STATION_BUILT=1: station/dist was built by the caller already (scripts/release.sh, once for
 # the platforms it bundles side by side), used as they are.
 #   station-bundle.sh DIR [darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64]
 set -eu
@@ -41,8 +38,6 @@ case "$platform" in
   darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64) ;;
   *) echo "no such platform: $platform" >&2; exit 1 ;;
 esac
-# Written afresh here, so a release never carries what an older build left in dist/admin (its page), nor an old key.
-[ "${STILLFAIL_STATION_BUILT:-}" = 1 ] || node "$root/scripts/posthog-key.ts" >&2
 native() { node "$root/scripts/native.ts" file "$1" "$platform"; }
 win=; case "$platform" in win32-*) win=1 ;; esac
 x=; [ -z "$win" ] || x=.exe
@@ -64,14 +59,13 @@ if [ "${STILLFAIL_STATION_BUILT:-}" != 1 ]; then
 fi
 app="$out/stillfail"
 rm -rf "$app"
-mkdir -p "$app/bin" "$app/mesh/target/release" "$app/dist" "$app/station" "$app/rescue"
+mkdir -p "$app/bin" "$app/mesh/target/release" "$app/station" "$app/rescue"
 if [ -n "$win" ]; then
   cp "$root/bin/stillfail.cmd" "$root/bin/stillfail.ps1" "$app/bin/"
 else
   cp "$root/bin/stillfail" "$app/bin/"
 fi
 node "$root/scripts/installers.ts" "$app/bin" "$platform"
-cp -R "$root/dist/admin" "$app/dist/admin"
 cp "$launcher" "$app/mesh/target/release/stillfail-station$x"
 # And on Windows the launcher with no window beside it (what install.ps1's scheduled task runs; scripts/native.ts keeps
 # it in the launcher's artifact).

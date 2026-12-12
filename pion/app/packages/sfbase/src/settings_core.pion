@@ -125,9 +125,9 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
           (h.set)(on)
           reporting_said.set(Some(on))
         }
-        // (where the core sends what people use and the host keeps no switch: the prefs' `reports`)
-        // (where the core sends what people use and the host keeps no switch: the prefs' `reports`)
-        Option::None =>
+        Option::None => ()
+      }
+      if reporting_host.get() is None || core_traces(src) {
         settings::set_pref_with(fn(name, params, done) { (src.call)(name, params, done) }, fn(said) { toast_later(said) }, "reports", if on {
           ""
         } else {
@@ -150,8 +150,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
 }
 
 ///|
-/// Whether usage statistics and error reports go out from this device, as the host keeps it (src/stillfail
-/// reports.mbt: Android's Crashes.reporting, the app's prefs); None where nothing is sent anyway: no settings row then.
+/// The native reporting switch, when the host provides one.
 pub struct ReportingHost {
   pub get : () -> Bool
   pub set : (Bool) -> Unit
@@ -222,17 +221,6 @@ pub fn core_mode_turn(on : Bool) -> Bool {
 }
 
 ///|
-/// Whether this device's core sends what people use (the prefs' `counted`, client/core-ts/src/use-counts.ts: a build
-/// given still.fail's PostHog project, on still.fail's own cloud); not so under a Tester or a replay, whose core says
-/// nothing of it, so the app tells it nothing of it there either.
-pub fn core_counts(src : Source) -> Bool {
-  match src.topic("prefs", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Object(m)) => collections::ordered_map_get_mapkey(m, "counted") is Some(codec::Json::True)
-    _ => false
-  }
-}
-
-///|
 /// Whether this device's core sends its traces (the prefs' `traced`, client/core-ts/src/trace.ts), on any cloud: one on
 /// monoid's sends them as one on still.fail's does, so the switch is shown and told there too. Not so under a Tester or
 /// a replay, whose core says nothing of it (a recorded trace's calls stay as recorded).
@@ -244,33 +232,20 @@ pub fn core_traces(src : Source) -> Bool {
 }
 
 ///|
-/// Whether usage statistics and error reports go out from this device: as the host's switch is, where it keeps one;
-/// else, where the core sends what people use or its traces, as the prefs' `reports` say (on unless `off`); None where
-/// nothing is sent (no settings row then).
+/// Respect both existing opt-outs when moving a device between host and core settings.
 pub fn reporting_on(src : Source) -> Option[Bool] {
   reporting_said.get() |> ignore
+  let allowed = settings::pref_from(src.topic("prefs", collections::ordered_map_new()).get().value, "reports") != "off"
   match reporting_host.get() {
-    Some(h) => Some((h.get)())
-    Option::None =>
-    if core_counts(src) || core_traces(src) {
-      Some(settings::pref_from(src.topic("prefs", collections::ordered_map_new()).get().value, "reports") != "off")
-    } else {
-      Option::None
-    }
+    Some(h) => Some(allowed && (h.get)())
+    Option::None => if core_traces(src) { Some(allowed) } else { Option::None }
   }
 }
 
 ///|
-/// What the app tells a core that counts what people use or sends its traces (core_counts, core_traces): whether to,
-/// as the settings say (reporting_on), and, while it counts, what it shows by its kind alone ("" where it does not
-/// count, or is not to); None while nothing is to be told.
-pub fn reports_told(src : Source, shown : String) -> Option[(Bool, String)] {
-  let counts = core_counts(src)
-  if !counts && !core_traces(src) {
-    return Option::None
-  }
-  let on = reporting_on(src).unwrap_or(true)
-  Some((on, if on && counts { shown } else { "" }))
+/// Testers and replays have no trace exporter.
+pub fn reports_told(src : Source) -> Option[Bool] {
+  if core_traces(src) { reporting_on(src) } else { Option::None }
 }
 
 ///|

@@ -85,24 +85,14 @@
   as it was. Its native parts come from `station-natives-*`, which build only what neither the release
   `native-artifacts` (10 of a part, hours of main's) nor the store (`natives/`: main's `natives-store`, after its natives
   jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
-- Stable's apps and web are the pure-Pion app's (`stable.yml`'s `STILLFAIL_UI: pion`), as `.github/stable-plan.py`'s
-  `ui` resolves it for the release: a release with apps/mbui gone builds only it; one from before builds mbui's where
-  its checkout cannot build the pure-Pion one with no MoonBit (no `.github/actions/pion-ui`, #10057, or before #10130's
-  Node fallbacks), each job taking `needs.plan.outputs.ui`, never the top-level line. Every app is built from the
-  release's checkout with that checkout's own scripts (pion/app/scripts' where it has them, else apps/mbui/scripts'; a
-  release from before mbui's keeps `uses: ./.github/actions/mbui-moonbit`, which resolves in its own checkout: never
-  renamed in `stable.yml`) (Android and the Mac on Mini1 with `ensure-pionc.sh`'s pionc, Windows with
-  `actions/pion-ui`'s, whose CAS slots stable reads and never saves). Its web is the beta's own build, promoted byte for
-  byte: `.github/stable-plan.py` and `scripts/promote-web.py` (this workflow's, run over the release's checkout:
-  `STILLFAIL_REPO_ROOT`) take main's artifact of that UI (`cloud-web-pion-<sha>` for the pure-Pion one,
-  `cloud-web-<sha>` for mbui's; monoid's `monoid-` before it) when there is one, else stable builds its own
-  (`stable.yml`'s `mbui-web`, `web=build`). A pin read of the release's `pion/app/TOOLCHAIN` / `TOOLCHAIN_SEED` is held
-  inline as `check-toolchain.sh --read` holds it (exactly 40 bytes, or 41 ending in a single LF, bytewise); only a
-  release's old `manifest.toml` fallback may lack a seed commit.
+- Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Windows reads the beta's CAS
+  slots without saving. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.
+  Promote the beta web artifact (`cloud-web-pion-<sha>`, prefixed with `monoid-` for monoid) unchanged when present.
+  Use main's `scripts/promote-web.py` with `STILLFAIL_REPO_ROOT` set to the release checkout. Otherwise build it there.
 - Every beta and preview ships the pure-Pion app: `pipeline.yml`'s `mbui-web` (sparse checkout, `actions/node`,
   `pion/app/scripts/web-app.sh` with no MoonBit or pnpm), `desktop-build` (links it in its bundling step), `desktop-win`
   and `desktop-win-arm64` (no MoonBit installed; `setup-bare.exe` cached by exact source hash and shared with
-  `preview.yml`'s `windows`/`windows-arm64`, the posthog core.hbc saved, which `stable.yml` restores) and `android`,
+  `preview.yml`'s `windows`/`windows-arm64`, the shared core.hbc saved, which `stable.yml` restores) and `android`,
   `mbui-testflight.yml` (its `tests` `pion-ui.yml`'s jobs, called) and `preview.yml`'s Linux, Windows and iOS apps (the
   unsigned iOS app's CAS slot `preview-ios` seeds the TestFlight's `testflight-ios`). Their pionc, the lockfiles'
   checkouts and each job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the

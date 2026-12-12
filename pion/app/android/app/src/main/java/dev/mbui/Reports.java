@@ -1,10 +1,6 @@
 package dev.mbui;
 
-/**
- * What the MoonBit app tells still.fail's own host (src/stillfail/reports.mbt, through src/host/android_reports.c), on
- * the UI's (GL) thread: the account signed in, the core failing, what the UI could not do as asked, the bar's switches and the topics their pages subscribe, the window
- * thread's hangs.
- */
+/** Host preferences, pending failures and bar timing for the Pion app. */
 final class Reports {
     private static final String PREFS = "stillfail_ui", WORKSPACE_KEY = "last_workspace", LIST_QUERY_KEY = "last_list_query";
     private static boolean workspaceEnvPinned, listQueryEnvPinned;
@@ -12,7 +8,7 @@ final class Reports {
     private Reports() {}
 
     /**
-     * Restores the last active workspace into {@code MBUI_LAST_WORKSPACE} before MoonBit starts (app-side so
+     * Restores the last active workspace into {@code MBUI_LAST_WORKSPACE} before Pion starts (app-side so
      * {@code libs/ui} knows nothing about workspaces). Preserves an explicit process env override if already present.
      */
     static void restoreLastWorkspace(android.content.Context c) {
@@ -42,7 +38,7 @@ final class Reports {
     }
 
     /**
-     * Restores the last active chat list query into {@code MBUI_LAST_LIST_QUERY} before MoonBit starts. Preserves an
+     * Restores the last active chat list query into {@code MBUI_LAST_LIST_QUERY} before Pion starts. Preserves an
      * explicit process env override if already present.
      */
     static void restoreLastListQuery(android.content.Context c) {
@@ -79,42 +75,15 @@ final class Reports {
             // whether this host takes them
             case "hello":
                 return 1;
-            // whether usage statistics and error reports go out from this device: 1 yes, 0 turned off, -1 a build
-            // without PostHog's key, which sends nothing (the settings show no row then)
             case "reporting":
-                return !Crashes.hasKey() ? -1 : Crashes.reporting(app) ? 1 : 0;
+                return Crashes.reporting(app) ? 1 : 0;
             // turned on (n 1) or off (0) in the settings
             case "set_reporting":
                 Crashes.setReporting(app, n != 0);
                 return 0;
-            // the first account signed in (its `sub`): what crashed before this start goes as it (Crashes.report)
-            case "signed_in":
-                Crashes.report(app, a);
-                return 0;
             // bitmask of pending crash/ANR/MemoryRunaway diagnostics from the previous run (once per process)
             case "crash_pending":
                 return Crashes.pendingCrashMask(app);
-            // the core failed, its reason (Crashes.coreFailed: StillFailCore.onFailed's)
-            case "core_failed":
-                Crashes.coreFailed(app, a);
-                return 0;
-            // what the UI was asked that it could not do as asked (Crashes.uiFault: @view's fault_told)
-            case "ui_fault":
-                Crashes.uiFault(app, a);
-                return 0;
-            // the window thread's hang, as JSON (mbui's src/ui/journal.mbt; Crashes.hang)
-            case "hang":
-                Crashes.hang(app, a, "ui_hang");
-                return 0;
-            // what the app did while shown, as it is hidden: its hangs counted (Crashes.hang)
-            case "hang_summary":
-                Crashes.hang(app, a, "ui_hang_summary");
-                return 0;
-            // this build fell back from the pure-Pion core to Hermes as it started (stillfail_host_android.c's
-            // core_mode_fallback, JSON: its reason and build), told once (Crashes.hang sends it as its own event)
-            case "core_pion_fallback":
-                Crashes.hang(app, a, "core_pion_fallback");
-                return 0;
             // active core implementation for this process ("pion" or "ts", resolved after dual-core fallback)
             case "core_kind":
                 BarTiming.setCoreKind(a);

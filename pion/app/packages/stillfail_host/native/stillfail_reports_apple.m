@@ -1,22 +1,6 @@
 // Apple (macOS + iOS) crash, hang, MetricKit and preference reporting for pure-Pion `stillfail_host`
-// (`packages/stillfail`'s `host_tell`, set by `pion_stillfail_set_tell_fn`). A 1:1 port of
-// `apps/mbui/src/host/apple_reports.m` (same reports, state file, PostHog batches and preferences) whose entry,
-// `pion_sf_apple_tell`, takes the Pion strings as borrowed UTF-8 `(ptr, len)` straight into `NSString` instead of
-// round-tripping them through MoonBit's UTF-16. Change both together until `apps/mbui` is deleted.
-//
-// still.fail's own host's side of src/stillfail/reports.mbt on iOS and macOS (src/stillfail/core_engine.m includes it), what
-// Android's Crashes.java does: the app's crashes and hangs, to still.fail's PostHog project as
-// `$exception` events. iOS lets no app see its own end: MetricKit (MXMetricManager) gives the system's report of each
-// crash, and of each hang, as the app starts the next time. Each is kept in the app's files as it comes
-// (crashes/<id>.json: what MetricKit gave, its kind and when) and goes once an account is signed in, as it, in one
-// batch to /batch/; what fails to go goes at the next start. A report's frames are the system's, unsymbolicated: each
-// binary's name, UUID and offset into its text, for the build's dSYM ( says how).
-//
-// A build without PostHog's key (Info.plist's StillfailPosthogKey: scripts/ios-core.sh and, for still.fail's own Mac app,
-// scripts/mac-app.sh write it from the file STILLFAIL_POSTHOG names, the release's POSTHOG_JSON) sends nothing and keeps nothing, and answers `hello` 0:
-// the app then reports what it reports as on a host without its own (reports.mbt). Nor one whose person turned it off
-// (the settings' 「发送使用统计和错误报告」, this device's own, in reports.json beside the kept ones): everything goes
-// by `sf_send`, which looks first.
+// MetricKit and the watchdog keep reports locally. The app reads a summary at launch for Cloud Trace.
+// Bare test executables do not start collectors or read the device's reporting preference.
 //
 // SF_REPORTS_PURE (`stillfail_reports_apple_test.m`) leaves only the pure Foundation formatting and state-machine
 // logic so macOS unit tests can exercise it without AppKit/MetricKit/Metal.
@@ -27,17 +11,14 @@
 // `boot_ready` (`packages/stillfail`'s `run_app`, once the core answered `accounts` with no fatal) marks the app
 // ready for invar's macOS updater (`mb_host_update_mark_ready` in `invar/packages/host/native/mac_app.m`, what
 // `ui::update_mark_ready()` forwards to), so the trial build's first frame commits its health instead of being rolled
-// back after the helper's 20 s timeout. `apps/mbui/src/stillfail/core_engine.m` defines the same before including
-// `apple_reports.m`; iOS has no updater.
+// back after the helper's 20 s timeout. iOS has no updater.
 #if !TARGET_OS_IPHONE && !defined(SF_REPORTS_PURE)
 extern void mb_host_update_mark_ready(void);
 #define MB_SF_ON_BOOT_READY() mb_host_update_mark_ready()
 #endif
 
-/// What goes up of one report's frames, the crashing thread's (the `trace` property's lines, the `frames` property).
+/// Maximum frames to keep for a crash or watchdog hang.
 static const NSUInteger SF_FRAMES = 64;
-/// What goes up of one report's trace, as Android's (Crashes.LOGS).
-static const NSUInteger SF_TRACE = 60 * 1024;
 
 static NSString *sf_hex(const unsigned char *b, size_t n) {
   NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
@@ -46,7 +27,7 @@ static NSString *sf_hex(const unsigned char *b, size_t n) {
 }
 
 /// A report's id: its kind and what MetricKit said of it (its JSON, keys sorted: the same report given again, by
-/// pastDiagnosticPayloads or after a failed send, is the same id), hashed: the first 16 bytes of SHA-256, as hex. (None on
+/// pastDiagnosticPayloads or after an early exit, is the same id), hashed: the first 16 bytes of SHA-256, as hex. (None on
 /// macOS, which keeps no MetricKit report.)
 __attribute__((unused)) static NSString *sf_report_id(NSString *kind, NSDictionary *diagnostic) {
   NSData *json = [NSJSONSerialization dataWithJSONObject:diagnostic options:NSJSONWritingSortedKeys error:nil];
@@ -56,17 +37,6 @@ __attribute__((unused)) static NSString *sf_report_id(NSString *kind, NSDictiona
   unsigned char h[CC_SHA256_DIGEST_LENGTH];
   CC_SHA256(all.bytes, (CC_LONG)all.length, h);
   return sf_hex(h, 16);
-}
-
-/// The uuid a report's event goes with, from its id (32 hex digits): sent again (its answer lost), it is the same
-/// event, and PostHog keeps one. Its version digit 5 and its variant RFC 4122's, as a name's uuid is.
-static NSString *sf_report_uuid(NSString *rid) {
-  if (rid.length != 32) return nil;
-  NSString *s = rid.lowercaseString;
-  unichar variant = [@"89ab" characterAtIndex:(NSUInteger)(strtol([s substringWithRange:NSMakeRange(16, 1)].UTF8String, NULL, 16) & 3)];
-  return [NSString stringWithFormat:@"%@-%@-5%@-%C%@-%@", [s substringToIndex:8], [s substringWithRange:NSMakeRange(8, 4)],
-                                    [s substringWithRange:NSMakeRange(13, 3)], variant, [s substringWithRange:NSMakeRange(17, 3)],
-                                    [s substringFromIndex:20]];
 }
 
 static NSString *sf_iso(double ms) {
@@ -178,49 +148,6 @@ static NSArray<NSDictionary *> *sf_wd_frames(id raw) {
   return out;
 }
 
-/// Function-level frame key for watchdog fingerprinting (collapses PCs inside the same function so CPU-bound hangs do
-/// not shatter into singleton issues; falls back to exact offset when function start offset is unavailable).
-static NSString *sf_wd_frame_fp_text(NSDictionary *f) {
-  NSNumber *fo = [f[@"func_offset"] isKindOfClass:NSNumber.class] ? f[@"func_offset"] : f[@"offset"];
-  return [NSString stringWithFormat:@"%@ + 0x%llx", f[@"binary"], [fo unsignedLongLongValue]];
-}
-
-/// A frame as a crash log's line says it: its binary and its offset into it (where the dSYM is read).
-static NSString *sf_frame_text(NSDictionary *f) {
-  return [NSString stringWithFormat:@"%@ + 0x%llx", f[@"binary"], [f[@"offset"] unsignedLongLongValue]];
-}
-
-/// "iPhone OS 27.2 (24C101)" → "27.2".
-static NSString *sf_os_version(NSString *said) {
-  for (NSString *w in [said componentsSeparatedByString:@" "])
-    if (w.length && [NSCharacterSet.decimalDigitCharacterSet characterIsMember:[w characterAtIndex:0]]) return w;
-  return said;
-}
-
-static NSString *sf_platform_prefix(NSDictionary *here) {
-  NSString *app = sf_string(here[@"app"]);
-  if ([app hasPrefix:@"macos"]) return @"macos";
-  if ([app hasPrefix:@"ios"]) return @"ios";
-  NSString *os = sf_string(here[@"$os"]);
-  if (os && [os.lowercaseString hasPrefix:@"mac"]) return @"macos";
-#if TARGET_OS_IPHONE
-  return @"ios";
-#else
-  return @"macos";
-#endif
-}
-
-/// The event a `host_tell` of JSON goes up as at once (`sf_hang`, Android's Crashes.hang): the window thread's hang and
-/// its summary, the bar's switch, and an app carrying both cores falling back to Hermes (`core_pion_fallback`, its
-/// reason and build: `pion/app/packages/stillfail/src/core_mode.pion`); nil for anything else.
-static NSString *sf_said_event(NSString *what) {
-  if ([what isEqual:@"hang"]) return @"ui_hang";
-  if ([what isEqual:@"hang_summary"]) return @"ui_hang_summary";
-  if ([what isEqual:@"bar_switch"]) return @"bar_switch";
-  if ([what isEqual:@"core_pion_fallback"]) return @"core_pion_fallback";
-  return nil;
-}
-
 /// Pure main-thread watchdog state machine (tested under SF_REPORTS_PURE): fires once per stall when the app is
 /// foreground/active, at least 2 consecutive probes went unanswered, and awake uptime (CLOCK_UPTIME_RAW) elapsed
 /// >= 2000 ms; rate-limited to at most 5 reports per 10-minute sliding window.
@@ -280,148 +207,6 @@ static int sf_wd_tick(sf_wd_state *st, int active, uint64_t now_uptime_ms, uint6
     }
   }
   return 0;
-}
-
-/// A kept report as its `$exception` event, as `account` (the signed-in account's id), with `here`'s properties (the
-/// app and device now: what the report itself does not say) under what the report says of the build and device it
-/// came from. kept: {"kind": "crash" | "hang" | "watchdog_hang", "at": ms, "hang_ms": ms, "diagnostic": MetricKit's JSON;
-/// a watchdog hang's "frames", "app_version" and "app_build" instead of a diagnostic}.
-static NSDictionary *sf_report_event(NSDictionary *kept, NSString *rid, NSString *account, NSDictionary *here) {
-  NSString *kind = sf_string(kept[@"kind"]);
-  NSString *uuid = sf_report_uuid(rid);
-  if (!uuid || !account.length) return nil;
-  BOOL watchdog = [kind isEqual:@"watchdog_hang"];
-  BOOL crash = [kind isEqual:@"crash"];
-  BOOL hang = [kind isEqual:@"hang"];
-  if (!crash && !hang && !watchdog) return nil;
-  if (watchdog) {
-    double ms = [kept[@"hang_ms"] doubleValue];
-    if (ms <= 0) return nil;
-    NSMutableDictionary *p = [here mutableCopy] ?: [NSMutableDictionary dictionary];
-    p[@"reason"] = @"watchdog_hang";
-    p[@"hang_ms"] = @((long long)ms);
-    NSString *value = [NSString stringWithFormat:@"the main thread did not respond for %.1f s", ms / 1000.0];
-    NSArray<NSDictionary *> *frames = sf_wd_frames(kept[@"frames"]);
-    if (frames.count) {
-      NSMutableString *trace = [NSMutableString stringWithFormat:@"%@\nMain thread:\n", value];
-      NSMutableArray *top = [NSMutableArray array];
-      [frames enumerateObjectsUsingBlock:^(NSDictionary *f, NSUInteger i, BOOL *stop) {
-        (void)stop;
-        NSString *sym = sf_string(f[@"symbol"]);
-        if (sym) {
-          if ([f[@"symbol_offset"] isKindOfClass:NSNumber.class]) {
-            [trace appendFormat:@"%-3lu %@  0x%llx + %llu (%@) %@ + 0x%llx\n", (unsigned long)i, f[@"binary"],
-                                [f[@"address"] unsignedLongLongValue], [f[@"offset"] unsignedLongLongValue],
-                                f[@"uuid"] ?: @"?", sym, [f[@"symbol_offset"] unsignedLongLongValue]];
-          } else {
-            [trace appendFormat:@"%-3lu %@  0x%llx + %llu (%@) %@\n", (unsigned long)i, f[@"binary"],
-                                [f[@"address"] unsignedLongLongValue], [f[@"offset"] unsignedLongLongValue],
-                                f[@"uuid"] ?: @"?", sym];
-          }
-        } else {
-          [trace appendFormat:@"%-3lu %@  0x%llx + %llu (%@)\n", (unsigned long)i, f[@"binary"],
-                              [f[@"address"] unsignedLongLongValue], [f[@"offset"] unsignedLongLongValue],
-                              f[@"uuid"] ?: @"?"];
-        }
-        if (top.count < 4) [top addObject:sf_wd_frame_fp_text(f)];
-      }];
-      p[@"trace"] = trace.length > SF_TRACE ? [trace substringToIndex:SF_TRACE] : trace;
-      p[@"frames"] = frames;
-      p[@"$exception_fingerprint"] =
-          [NSString stringWithFormat:@"%@:MainThreadHang:%@", sf_platform_prefix(here), [top componentsJoinedByString:@"|"]];
-    } else {
-      p[@"$exception_fingerprint"] = [NSString stringWithFormat:@"%@:MainThreadHang:watchdog", sf_platform_prefix(here)];
-    }
-    p[@"$exception_list"] = @[ @{
-      @"type" : @"MainThreadHang",
-      @"value" : value,
-      @"mechanism" : @{@"handled" : @NO, @"synthetic" : @NO, @"type" : @"watchdog"},
-    } ];
-    p[@"$exception_level"] = @"error";
-    return @{
-      @"event" : @"$exception",
-      @"distinct_id" : account,
-      @"uuid" : uuid,
-      @"timestamp" : sf_iso([kept[@"at"] doubleValue]),
-      @"properties" : p,
-    };
-  }
-  NSDictionary *d = sf_dict(kept[@"diagnostic"]);
-  if (!d) return nil;
-  NSDictionary *meta = sf_dict(d[@"diagnosticMetaData"]) ?: @{};
-  NSArray<NSDictionary *> *frames = sf_frames(sf_dict(d[@"callStackTree"]));
-  NSMutableDictionary *p = [here mutableCopy] ?: [NSMutableDictionary dictionary];
-  p[@"reason"] = kind;
-  NSString *version = sf_string(meta[@"appVersion"]), *build = sf_string(meta[@"appBuildVersion"]);
-  if (version) {
-    // the version and the TestFlight build, as the release's workflow run names them: "0.1.0 (37)"
-    p[@"release"] = build ? [NSString stringWithFormat:@"%@ (%@)", version, build] : version;
-    p[@"$app_version"] = version;
-  }
-  if (build) p[@"$app_build"] = build;
-  if (sf_string(meta[@"osVersion"])) {
-    p[@"$os_version"] = sf_os_version(meta[@"osVersion"]);
-    p[@"os_build"] = meta[@"osVersion"];
-  }
-  if (sf_string(meta[@"deviceType"])) p[@"$device_model"] = meta[@"deviceType"];
-  if (sf_string(meta[@"platformArchitecture"])) p[@"arch"] = meta[@"platformArchitecture"];
-  if (sf_string(meta[@"bundleIdentifier"])) p[@"bundle"] = meta[@"bundleIdentifier"];
-  if ([meta[@"isTestFlightApp"] isKindOfClass:NSNumber.class]) p[@"testflight"] = meta[@"isTestFlightApp"];
-  if ([meta[@"lowPowerModeEnabled"] isKindOfClass:NSNumber.class]) p[@"low_power"] = meta[@"lowPowerModeEnabled"];
-  NSString *type, *value, *headline;
-  NSMutableArray *said = [NSMutableArray array];
-  if (crash) {
-    NSString *signal = [meta[@"signal"] isKindOfClass:NSNumber.class] ? sf_signal_name([meta[@"signal"] longValue]) : nil;
-    NSString *mach = [meta[@"exceptionType"] isKindOfClass:NSNumber.class] ? sf_mach_name([meta[@"exceptionType"] longValue]) : nil;
-    if (signal) p[@"signal"] = signal;
-    if (mach) p[@"exception_type"] = mach;
-    if ([meta[@"exceptionCode"] isKindOfClass:NSNumber.class]) p[@"exception_code"] = meta[@"exceptionCode"];
-    if (sf_string(meta[@"terminationReason"])) p[@"termination_reason"] = meta[@"terminationReason"];
-    if (sf_string(meta[@"virtualMemoryRegionInfo"])) p[@"vm_region"] = meta[@"virtualMemoryRegionInfo"];
-    // an Objective-C exception not caught (iOS 17's): its name and its message
-    NSDictionary *objc = sf_dict(meta[@"objectiveCexceptionReason"]) ?: sf_dict(meta[@"exceptionReason"]);
-    NSString *name = sf_string(objc[@"exceptionName"]) ?: sf_string(objc[@"className"]);
-    if (name) p[@"objc_exception"] = name;
-    headline = mach && signal ? [NSString stringWithFormat:@"%@ (%@)", mach, signal] : mach ?: signal ?: @"Crash";
-    type = name ?: signal ?: mach ?: @"Crash";
-    if (name) [said addObject:headline];
-    if (sf_string(objc[@"composedMessage"])) [said addObject:objc[@"composedMessage"]];
-    if (sf_string(meta[@"terminationReason"])) [said addObject:meta[@"terminationReason"]];
-    if (!name && mach && signal) [said insertObject:mach atIndex:0];
-  } else {
-    double ms = [kept[@"hang_ms"] doubleValue];
-    p[@"hang_ms"] = @((long long)ms);
-    headline = [NSString stringWithFormat:@"the main thread hung %.1f s", ms / 1000.0];
-    type = @"Hang";
-    [said addObject:headline];
-  }
-  value = [said componentsJoinedByString:@": "];
-  // the trace as a crash log has it: what it was, then the thread's frames (binary, its UUID, the offset)
-  NSMutableString *trace = [NSMutableString stringWithFormat:@"%@\n%@\n", headline, crash ? @"Crashed thread:" : @"Main thread:"];
-  NSMutableArray *top = [NSMutableArray array];
-  [frames enumerateObjectsUsingBlock:^(NSDictionary *f, NSUInteger i, BOOL *stop) {
-    [trace appendFormat:@"%-3lu %@  0x%llx + %llu (%@)\n", (unsigned long)i, f[@"binary"], [f[@"address"] unsignedLongLongValue],
-                        [f[@"offset"] unsignedLongLongValue], f[@"uuid"] ?: @"?"];
-    if (top.count < 6) [top addObject:sf_frame_text(f)];
-  }];
-  p[@"trace"] = trace.length > SF_TRACE ? [trace substringToIndex:SF_TRACE] : trace;
-  p[@"frames"] = frames;
-  // no frames PostHog reads (unsymbolicated): what makes two the same issue is where they happened
-  if (top.count) {
-    p[@"$exception_fingerprint"] = [NSString stringWithFormat:@"%@:%@:%@", sf_platform_prefix(here), type, [top componentsJoinedByString:@"|"]];
-  }
-  NSMutableDictionary *x = [@{@"type" : type,
-                              @"mechanism" : @{@"handled" : @NO, @"synthetic" : @NO, @"type" : crash ? @"signalhandler" : @"hang"}} mutableCopy];
-  if (value.length) x[@"value"] = value;
-  p[@"$exception_list"] = @[ x ];
-  p[@"$exception_level"] = crash ? @"fatal" : @"error";
-  return @{
-    @"event" : @"$exception",
-    @"distinct_id" : account,
-    @"uuid" : uuid,
-    @"timestamp" : sf_iso([kept[@"at"] doubleValue]),
-    @"properties" : p,
-  };
 }
 
 /// A Hermes `.cpuprofile` frame's short name (`name@funcLine:funcColumn`, stripping `(...)` suffix), matching Android's
@@ -499,109 +284,6 @@ __attribute__((unused)) static NSDictionary *sf_hottest_js(NSData *traceData) {
 }
 
 static NSDictionary *sf_native_mem_props(NSDictionary *before, NSDictionary *after, NSString **headline);
-
-/// Builds a PostHog `$exception` event for a macOS `MemoryRunaway` detection, aligned with Android's `MemoryWatch`.
-/// `nativeBefore` / `nativeAfter` are `sf_native_mem_snapshot`'s at the window's two ends: with `nativeAfter`, the
-/// event carries `native_mem` (where the footprint is, in MB) and its title names the native part that grew most;
-/// without it the event is as it was before they were taken.
-__attribute__((unused)) static NSDictionary *sf_memory_runaway_event_native(
-    uint64_t footprintBeforeBytes, uint64_t footprintAfterBytes, int64_t windowMs,
-    NSDictionary *statsBefore, NSDictionary *statsAfter, NSDictionary *jsHot,
-    NSString *account, NSDictionary *here, double atMs, NSString *uuid,
-    NSDictionary *nativeBefore, NSDictionary *nativeAfter) {
-  if (!account.length || !uuid.length) return nil;
-  int64_t ms = windowMs > 0 ? windowMs : 1;
-  int64_t footprintMb = (int64_t)(footprintAfterBytes / (1024ULL * 1024ULL));
-  int64_t diffBytes = (int64_t)footprintAfterBytes - (int64_t)footprintBeforeBytes;
-  int64_t grewBytesPerMin = (int64_t)(((__int128)diffBytes * 60000) / ms);
-  int64_t grewMbPerMin = grewBytesPerMin / (1024LL * 1024LL);
-  int64_t windowS = (ms + 500) / 1000;
-
-  NSDictionary *csBefore = sf_dict(statsBefore[@"calls"]);
-  NSDictionary *csAfter = sf_dict(statsAfter[@"calls"]);
-  NSMutableDictionary<NSString *, NSNumber *> *deltaMap = [NSMutableDictionary dictionary];
-  NSMutableDictionary<NSString *, NSNumber *> *totalMap = [NSMutableDictionary dictionary];
-  NSMutableDictionary<NSString *, NSNumber *> *unansMap = [NSMutableDictionary dictionary];
-  for (id rawOp in csAfter) {
-    NSString *op = sf_string(rawOp);
-    if (!op) continue;
-    NSArray *vAfter = sf_array(csAfter[rawOp]);
-    int64_t totalAfter = (vAfter.count > 0 && [vAfter[0] isKindOfClass:NSNumber.class]) ? [vAfter[0] longLongValue] : 0;
-    NSArray *vBefore = sf_array(csBefore[rawOp]);
-    int64_t totalBefore = (vBefore.count > 0 && [vBefore[0] isKindOfClass:NSNumber.class]) ? [vBefore[0] longLongValue] : 0;
-    int64_t d = totalAfter - totalBefore;
-    if (d > 0) deltaMap[op] = @(d);
-    totalMap[op] = @(totalAfter);
-    int64_t unans = (vAfter.count > 1 && [vAfter[1] isKindOfClass:NSNumber.class]) ? [vAfter[1] longLongValue] : 0;
-    if (unans > 0) unansMap[op] = @(unans);
-  }
-  NSArray<NSString *> *busiestKeys = [deltaMap.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-    NSComparisonResult c = [deltaMap[b] compare:deltaMap[a]];
-    return c != NSOrderedSame ? c : [a compare:b];
-  }];
-  NSMutableDictionary<NSString *, NSNumber *> *shellCalls = [NSMutableDictionary dictionary];
-  for (NSUInteger i = 0; i < busiestKeys.count && i < 15; i++) shellCalls[busiestKeys[i]] = deltaMap[busiestKeys[i]];
-
-  NSArray<NSString *> *totalKeys = [totalMap.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-    NSComparisonResult c = [totalMap[b] compare:totalMap[a]];
-    return c != NSOrderedSame ? c : [a compare:b];
-  }];
-  NSMutableDictionary<NSString *, NSNumber *> *shellCallsTotal = [NSMutableDictionary dictionary];
-  for (NSUInteger i = 0; i < totalKeys.count && i < 20; i++) shellCallsTotal[totalKeys[i]] = totalMap[totalKeys[i]];
-
-  NSArray<NSString *> *unansKeys = [unansMap.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-    NSComparisonResult c = [unansMap[b] compare:unansMap[a]];
-    return c != NSOrderedSame ? c : [a compare:b];
-  }];
-  NSMutableDictionary<NSString *, NSNumber *> *shellUnanswered = [NSMutableDictionary dictionary];
-  for (NSUInteger i = 0; i < unansKeys.count && i < 15; i++) shellUnanswered[unansKeys[i]] = unansMap[unansKeys[i]];
-
-  NSMutableString *top = [NSMutableString string];
-  for (NSUInteger i = 0; i < busiestKeys.count && i < 3; i++) {
-    if (i > 0) [top appendString:@", "];
-    [top appendFormat:@"%@ \u00d7%@", busiestKeys[i], deltaMap[busiestKeys[i]]];
-  }
-  NSString *value = [NSString stringWithFormat:@"footprint %lld MB, %+lld MB/min; shell: %@",
-                                               footprintMb, grewMbPerMin, top.length ? top : @"quiet"];
-
-  NSMutableDictionary *p = [here mutableCopy] ?: [NSMutableDictionary dictionary];
-  p[@"reason"] = @"memory_runaway";
-  p[@"footprint_mb"] = @(footprintMb);
-  p[@"footprint_grew_mb_per_min"] = @(grewMbPerMin);
-  p[@"window_s"] = @(windowS);
-  p[@"shell_calls"] = shellCalls;
-  p[@"shell_calls_total"] = shellCallsTotal;
-  p[@"shell_unanswered"] = shellUnanswered;
-  if (statsAfter[@"handles"] && statsAfter[@"handles"] != NSNull.null) p[@"shell_handles"] = statsAfter[@"handles"];
-  if (statsAfter[@"sqls"] && statsAfter[@"sqls"] != NSNull.null) p[@"shell_sqls"] = statsAfter[@"sqls"];
-  if (jsHot) p[@"js"] = jsHot;
-  if (nativeAfter) {
-    NSString *headline = nil;
-    p[@"native_mem"] = sf_native_mem_props(nativeBefore, nativeAfter, &headline);
-    if (headline) value = [value stringByAppendingFormat:@"; native: %@", headline];
-  }
-  p[@"$exception_level"] = @"error";
-  p[@"$exception_list"] = @[ @{
-    @"type" : @"MemoryRunaway",
-    @"value" : value,
-    @"mechanism" : @{@"handled" : @YES, @"synthetic" : @NO, @"type" : @"generic"},
-  } ];
-  return @{
-    @"event" : @"$exception",
-    @"distinct_id" : account,
-    @"uuid" : uuid,
-    @"timestamp" : sf_iso(atMs),
-    @"properties" : p,
-  };
-}
-
-__attribute__((unused)) static NSDictionary *sf_memory_runaway_event(
-    uint64_t footprintBeforeBytes, uint64_t footprintAfterBytes, int64_t windowMs,
-    NSDictionary *statsBefore, NSDictionary *statsAfter, NSDictionary *jsHot,
-    NSString *account, NSDictionary *here, double atMs, NSString *uuid) {
-  return sf_memory_runaway_event_native(footprintBeforeBytes, footprintAfterBytes, windowMs, statsBefore, statsAfter,
-                                        jsHot, account, here, atMs, uuid, nil, nil);
-}
 
 /// Truncates `s` to at most `maxChars` UTF-16 units without splitting a composed character sequence or surrogate pair.
 static NSString *sf_cap_text(NSString *s, NSUInteger maxChars) {
@@ -980,8 +662,7 @@ static int32_t sf_kept_bit(NSDictionary *kept) {
   return 0;
 }
 
-/// At most this many kept reports' ids remembered as told to Cloud Trace (reports.json's `mirrored`, as `sent`): far
-/// more than are ever kept at once (SF_MOST), so one is forgotten only long after its file went.
+/// Remember more ids than SF_MOST so repeated MetricKit payloads do not create new files.
 static const NSUInteger SF_MIRRORED = 200;
 
 /// What a start's `crash_pending` finds: its bits, the latest new crash's and watchdog hang's details, and the ids it
@@ -997,9 +678,7 @@ static const NSUInteger SF_MIRRORED = 200;
 @implementation SFPendingScan
 @end
 
-/// The kept reports (`{"id": its file's name, "kept": its JSON}`) not yet told (`mirrored`, reports.json's): each is
-/// told once, whether or not PostHog has it yet (its file stays until PostHog takes it, `report_kept`). Of each kind the
-/// latest's detail is said, as Windows' scan does.
+/// Return each new report once, with the latest detail of each kind.
 static SFPendingScan *sf_pending_scan(NSArray *reports, id mirrored) {
   SFPendingScan *out = [SFPendingScan new];
   NSMutableSet *seen = [NSMutableSet setWithArray:sf_array(mirrored) ?: @[]];
@@ -1648,27 +1327,16 @@ __attribute__((constructor)) static void sf_restore_last_list_query(void) {
 // (`invar/packages/host`'s drawing device, `native/apple.h`: declared here, its header carrying MoonBit's string ABI)
 id<MTLDevice> mb_render_device(void);
 
-/// At most this many reports kept, and sent each start: the newest.
+/// Keep the newest reports until the next launch.
 static const NSUInteger SF_MOST = 20;
 /// A hang reported from this long on (MetricKit gives shorter ones too: a hitch, not what a person waited through).
 static const double SF_HANG_MS = 2000;
-/// At most this many reports' ids remembered as sent (pastDiagnosticPayloads gives them again for a while).
-static const NSUInteger SF_SENT = 200;
-
-static NSString *posthog_host, *posthog_key;
-/// What is kept and what is sent run on it, one at a time.
 static dispatch_queue_t reports_queue;
-/// The account signed in this run (signed_in): reports that come after go at once.
-static NSString *signed_in;
 
-static BOOL sf_has_key(void) { return posthog_key.length > 0; }
-
-/// Who a report goes as before an account was ever signed in on this device.
-#if TARGET_OS_IPHONE
-static NSString *const sf_anonymous = @"ios-anonymous";
-#else
-static NSString *const sf_anonymous = @"macos-anonymous";
-#endif
+static BOOL sf_app_bundle(void) {
+  NSBundle *bundle = NSBundle.mainBundle;
+  return bundle.bundleIdentifier.length > 0 && [bundle.bundleURL.pathExtension isEqualToString:@"app"];
+}
 
 /// The app's files: Application Support/<bundle id>/, beside the core's (apple_engine.m core_data_dir).
 static NSString *sf_files_dir(void) {
@@ -1678,10 +1346,7 @@ static NSString *sf_files_dir(void) {
 
 static NSString *sf_kept_dir(void) { return [sf_files_dir() stringByAppendingPathComponent:@"crashes"]; }
 
-/// reports.json: {"reporting": false when turned off, "account": the last report's, "sent": ids, "mirrored": the kept
-/// reports' ids told to Cloud Trace (`sf_pending_scan`)}. A file of the app's
-/// own, not NSUserDefaults (one of Apple's required-reason APIs); read and changed under state_lock, from the UI's
-/// thread too (the settings' switch), never behind reports_queue (a send waits there).
+/// reports.json stores the reporting preference, mirrored ids and memory markers under state_lock.
 static NSObject *state_lock;
 static SFMemRunawayTracker *mem_tracker;
 static _Atomic int sf_crash_pending_read = 0;
@@ -1701,6 +1366,7 @@ static NSMutableDictionary *state_read(void) {
 static void state_change(void (^change)(NSMutableDictionary *state)) {
   @synchronized(state_lock) {
     NSMutableDictionary *state = state_read();
+    [state removeObjectsForKeys:@[ @"account", @"sent" ]];
     change(state);
     NSData *d = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
     [NSFileManager.defaultManager createDirectoryAtPath:sf_files_dir() withIntermediateDirectories:YES attributes:nil error:nil];
@@ -1721,68 +1387,6 @@ static BOOL sf_reporting(void) {
   }
 }
 
-/// still.fail's own app (fail.still.iphone, TestFlight's; monoid's build.monoid.iphone alike) or another build of it
-/// (still.fail preview's, a debug one): its reports not counted as the released app's, as Android's android-mbui.
-/// On macOS still.fail's own Mac app (fail.still.desktop, its beta fail.still.desktop.beta; monoid's build.monoid.desktop
-/// and build.monoid.desktop.beta alike) is `macos`, any other build
-/// `macos-mbui`; the device's model is the machine's (hw.model, "Mac16,1").
-static NSDictionary *sf_here(void) {
-  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-  NSString *version = sf_string(info[@"CFBundleShortVersionString"]) ?: @"", *build = sf_string(info[@"CFBundleVersion"]) ?: @"";
-  NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
-#if TARGET_OS_IPHONE
-  NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-  BOOL own = [bid isEqual:@"fail.still.iphone"] || [bid isEqual:@"build.monoid.iphone"];
-  const char *model = getenv("MBUI_DEVICE_MODEL");
-  NSString *device = model ? @(model) : @"";
-  NSString *app = own ? @"ios" : @"ios-mbui", *system = @"iOS", *lib = own ? @"stillfail-ios" : @"stillfail-mbui-ios";
-#else
-  NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-  BOOL own = [bid isEqual:@"fail.still.desktop"] || [bid isEqual:@"fail.still.desktop.beta"] ||
-             [bid isEqual:@"build.monoid.desktop"] || [bid isEqual:@"build.monoid.desktop.beta"];
-  char model[64] = {0};
-  size_t size = sizeof(model) - 1;
-  NSString *device = sysctlbyname("hw.model", model, &size, NULL, 0) == 0 ? @(model) : @"";
-  NSString *app = own ? @"macos" : @"macos-mbui", *system = @"macOS", *lib = own ? @"stillfail-macos" : @"stillfail-mbui-macos";
-#endif
-  return @{
-    @"release" : [NSString stringWithFormat:@"%@ (%@)", version, build],
-    @"app" : app,
-    @"$app_version" : version,
-    @"$app_build" : build,
-    @"$os" : system,
-    @"$os_version" : [NSString stringWithFormat:@"%ld.%ld", (long)os.majorVersion, (long)os.minorVersion],
-    @"$device_manufacturer" : @"Apple",
-    @"$device_model" : device,
-    @"$lib" : lib,
-  };
-}
-
-/// Everything the app sends to PostHog, on reports_queue: YES when it went, or when nothing is to go (turned off: what
-/// was to go is not kept for later, as Android's Crashes.send).
-static BOOL sf_send(NSArray<NSDictionary *> *batch) {
-  if (!sf_has_key()) return NO;
-  if (!sf_reporting() || !batch.count) return YES;
-  NSData *body = [NSJSONSerialization dataWithJSONObject:@{@"api_key" : posthog_key, @"batch" : batch} options:0 error:nil];
-  if (!body) return NO;
-  NSString *host = posthog_host;
-  while ([host hasSuffix:@"/"]) host = [host substringToIndex:host.length - 1];
-  NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[host stringByAppendingString:@"/batch/"]]];
-  r.HTTPMethod = @"POST";
-  r.HTTPBody = body;
-  r.timeoutInterval = 15;
-  [r setValue:@"application/json" forHTTPHeaderField:@"content-type"];
-  __block BOOL ok = NO;
-  dispatch_semaphore_t done = dispatch_semaphore_create(0);
-  [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *res, NSError *error) {
-    NSInteger status = [res isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)res).statusCode : 0;
-    ok = !error && status >= 200 && status <= 299;
-    dispatch_semaphore_signal(done);
-  }] resume];
-  dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
-  return ok;
-}
-
 /// The kept reports, oldest first: {id, at, path, kept}.
 static NSArray<NSDictionary *> *kept_reports(void) {
   NSMutableArray *out = [NSMutableArray array];
@@ -1795,35 +1399,13 @@ static NSArray<NSDictionary *> *kept_reports(void) {
       [NSFileManager.defaultManager removeItemAtPath:path error:nil];
       continue;
     }
-    [out addObject:@{@"id" : [name stringByDeletingPathExtension], @"at" : @([k[@"at"] doubleValue]), @"path" : path, @"kept" : k}];
+    [out addObject:@{@"id" : [name stringByDeletingPathExtension], @"at" : @([k[@"at"] isKindOfClass:NSNumber.class] ? [k[@"at"] doubleValue] : 0), @"path" : path, @"kept" : k}];
   }
   [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"at"] compare:b[@"at"]]; }];
   return out;
 }
 
-/// Sends what is kept as `signed_in`; what went (or was not to go) is forgotten and its id remembered as sent.
-static void report_kept(void) {
-  if (!signed_in || !sf_has_key()) return;
-  NSArray *all = kept_reports();
-  if (!all.count) return;
-  NSMutableArray *batch = [NSMutableArray array];
-  NSDictionary *now = sf_here();
-  for (NSDictionary *r in all) {
-    NSDictionary *e = sf_report_event(r[@"kept"], r[@"id"], signed_in, now);
-    if (e) [batch addObject:e];
-  }
-  if (!sf_send(batch)) return;
-  for (NSDictionary *r in all) [NSFileManager.defaultManager removeItemAtPath:r[@"path"] error:nil];
-  state_change(^(NSMutableDictionary *state) {
-    NSMutableArray *sent = [sf_array(state[@"sent"]) mutableCopy] ?: [NSMutableArray array];
-    for (NSDictionary *r in all)
-      if (![sent containsObject:r[@"id"]]) [sent addObject:r[@"id"]];
-    if (sent.count > SF_SENT) [sent removeObjectsInRange:NSMakeRange(0, sent.count - SF_SENT)];
-    state[@"sent"] = sent;
-  });
-}
-
-/// One report MetricKit gave kept, unless it was kept or sent already.
+/// Keep each MetricKit report once, including those in pastDiagnosticPayloads.
 static void sf_keep(NSString *kind, NSData *json, NSDate *at, double hang_ms, NSArray *sent) {
   NSDictionary *diagnostic = json ? sf_dict([NSJSONSerialization JSONObjectWithData:json options:0 error:nil]) : nil;
   NSString *rid = diagnostic ? sf_report_id(kind, diagnostic) : nil;
@@ -1836,12 +1418,10 @@ static void sf_keep(NSString *kind, NSData *json, NSDate *at, double hang_ms, NS
   [[NSJSONSerialization dataWithJSONObject:k options:0 error:nil] writeToFile:path atomically:YES];
 }
 
-/// What MetricKit gave kept (only while reports go: turned off, a crash is not kept for later), the newest SF_MOST,
-/// and sent at once when an account is signed in already.
 API_AVAILABLE(macos(12.0), ios(14.0))
 static void keep_payloads(NSArray<MXDiagnosticPayload *> *payloads) {
-  if (!sf_has_key() || !sf_reporting()) return;
-  NSArray *sent = sf_array(state_read()[@"sent"]) ?: @[];
+  if (!sf_app_bundle() || !sf_reporting()) return;
+  NSArray *sent = sf_array(state_read()[@"mirrored"]) ?: @[];
   for (MXDiagnosticPayload *payload in payloads) {
     for (MXCrashDiagnostic *c in payload.crashDiagnostics) sf_keep(@"crash", c.JSONRepresentation, payload.timeStampEnd, 0, sent);
     for (MXHangDiagnostic *h in payload.hangDiagnostics) {
@@ -1851,7 +1431,6 @@ static void keep_payloads(NSArray<MXDiagnosticPayload *> *payloads) {
   }
   NSArray *all = kept_reports();
   for (NSUInteger i = 0; i + SF_MOST < all.count; i++) [NSFileManager.defaultManager removeItemAtPath:all[i][@"path"] error:nil];
-  report_kept();
 }
 
 API_AVAILABLE(macos(12.0), ios(14.0))
@@ -1911,8 +1490,7 @@ static void sf_hang_local(NSString *line) {
   });
 }
 
-/// Persists a watchdog hang report first (so a force-kill during a deadlock still delivers it on next launch), then
-/// attempts immediate async delivery on `reports_queue` with the same deterministic UUID.
+/// Keep a hang marker for the next launch even if the app is force-quit during the deadlock.
 static void sf_watchdog_record(uint64_t hang_ms) {
   uintptr_t addrs[64];
   size_t cap = SF_FRAMES < 64 ? (size_t)SF_FRAMES : 64;
@@ -1935,7 +1513,7 @@ static void sf_watchdog_record(uint64_t hang_ms) {
   }
   // (said while it is still held: a hang that never ends, the app force-quit, leaves this line and no `hang` line after it)
   sf_hang_local(local);
-  if (!sf_has_key() || !sf_reporting()) return;
+  if (!sf_app_bundle() || !sf_reporting()) return;
   double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
   NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
   NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
@@ -1949,18 +1527,6 @@ static void sf_watchdog_record(uint64_t hang_ms) {
   NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
   if (data) [data writeToFile:path atomically:YES];
   dispatch_async(reports_queue, ^{
-    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return;
-    NSString *account = signed_in ?: sf_string(state_read()[@"account"]) ?: sf_anonymous;
-    NSDictionary *ev = sf_report_event(kept, rid, account, sf_here());
-    if (ev && sf_send(@[ ev ])) {
-      [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-      state_change(^(NSMutableDictionary *state) {
-        NSMutableArray *sent = [sf_array(state[@"sent"]) mutableCopy] ?: [NSMutableArray array];
-        if (![sent containsObject:rid]) [sent addObject:rid];
-        if (sent.count > SF_SENT) [sent removeObjectsInRange:NSMakeRange(0, sent.count - SF_SENT)];
-        state[@"sent"] = sent;
-      });
-    }
     NSArray *all = kept_reports();
     for (NSUInteger i = 0; i + SF_MOST < all.count; i++) [NSFileManager.defaultManager removeItemAtPath:all[i][@"path"] error:nil];
   });
@@ -2037,9 +1603,7 @@ static BOOL sf_render_metal_allocated(uint64_t *out) {
   return YES;
 }
 
-/// Checks `phys_footprint` every 30 s on a background serial queue; once >= 1.5 GiB, cancels itself and (if reporting
-/// is enabled) samples shell stats, Hermes JS and native memory (sf_native_mem_snapshot, at both ends) for 15 s before
-/// sending a `MemoryRunaway` `$exception` to PostHog.
+/// Sample shell, JS and native memory for the Cloud Trace summary when footprint reaches 1.5 GiB.
 static void sf_mem_watch_start(void) {
   sf_metal_allocated = sf_render_metal_allocated;
   dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0);
@@ -2092,33 +1656,17 @@ static void sf_mem_watch_start(void) {
         sf_mem_runaway_save_full(mem_tracker, state, fullDetail);
       });
     }
-    double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
-    dispatch_async(reports_queue, ^{
-      NSString *account = signed_in ?: sf_string(state_read()[@"account"]) ?: sf_anonymous;
-      NSDictionary *event = sf_memory_runaway_event_native(fpBefore, fpAfter, ms, statsBefore, statsAfter, jsHot,
-                                                           account, sf_here(), at,
-                                                           NSUUID.UUID.UUIDString.lowercaseString, nativeBefore,
-                                                           nativeAfter);
-      if (event) sf_send(@[ event ]);
-    });
   });
   dispatch_resume(mem_watch_timer);
 }
 #endif
 
-/// PostHog's project from the Info.plist; MetricKit asked for the reports once the app runs (its delivery comes on a
-/// queue of its own, soon after), and for those it gave before (a start that ended before it kept them).
 __attribute__((constructor)) static void reports_start(void) {
-  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-  posthog_host = sf_string(info[@"StillfailPosthogHost"]) ?: @"https://us.i.posthog.com";
-  posthog_key = sf_string(info[@"StillfailPosthogKey"]) ?: @"";
   reports_queue = dispatch_queue_create("stillfail-reports", DISPATCH_QUEUE_SERIAL);
   state_lock = [NSObject new];
   mem_tracker = [SFMemRunawayTracker new];
-  // Shipped macOS/iOS app bundles carry `StillfailPosthogKey` so `sf_mem_watch_start` and `sf_scan_crash_pending_mask`
-  // stay active, while bare Mach-O tests (`host_parity_test.pion`) omit the key and rely on this guard to stay silent.
-  // If `StillfailPosthogKey` is ever removed from release Info.plist, decouple mem watch + crash_pending here.
-  if (!sf_has_key()) return;
+  // A bare Mach-O host test must leave no files and start no collectors.
+  if (!sf_app_bundle()) return;
   dispatch_async(dispatch_get_main_queue(), ^{
     if (@available(macOS 12.0, iOS 14.0, *)) {
       if ([MXMetricManager class]) {
@@ -2167,60 +1715,15 @@ __attribute__((constructor)) static void reports_start(void) {
   });
 }
 
-/// An error the app got past, sent at once as `type` with `value` and `reason` (CoreFailed, UiFault: Android's
-/// Crashes.handled), as the account the last report went as, or ios-anonymous before one.
-static void sf_handled(NSString *type, NSString *value, NSString *reason) {
-  if (!sf_has_key()) return;
-  double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
-  dispatch_async(reports_queue, ^{
-    NSString *account = signed_in ?: sf_string(state_read()[@"account"]) ?: sf_anonymous;
-    NSMutableDictionary *p = [sf_here() mutableCopy];
-    p[@"reason"] = reason;
-    p[@"$exception_level"] = @"error";
-    p[@"$exception_list"] = @[ @{
-      @"type" : type,
-      @"value" : value.length > 1000 ? [value substringToIndex:1000] : value,
-      @"mechanism" : @{@"handled" : @YES, @"synthetic" : @NO, @"type" : @"generic"}
-    } ];
-    sf_send(@[ @{@"event" : @"$exception", @"distinct_id" : account, @"uuid" : NSUUID.UUID.UUIDString.lowercaseString,
-              @"timestamp" : sf_iso(at), @"properties" : p} ]);
-  });
-}
-
-/// What the window thread found (mbui's src/ui/journal.mbt): a hang, or what the app did while shown, sent at once as
-/// `name` with the JSON's fields as its properties (Android's Crashes.hang).
-static void sf_hang(NSString *json, NSString *name) {
-  if (!sf_has_key()) return;
-  double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
-  dispatch_async(reports_queue, ^{
-    NSDictionary *said = sf_dict([NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]);
-    if (!said) return;
-    NSString *account = signed_in ?: sf_string(state_read()[@"account"]) ?: sf_anonymous;
-    NSMutableDictionary *p = [sf_here() mutableCopy];
-    [p addEntriesFromDictionary:said];
-    sf_send(@[ @{@"event" : name, @"distinct_id" : account, @"uuid" : NSUUID.UUID.UUIDString.lowercaseString,
-              @"timestamp" : sf_iso(at), @"properties" : p} ]);
-  });
-}
-
 /// The latest new crash's and watchdog hang's Cloud Trace details `crash_pending` found, each taken once
 /// (`sf_take_detail`); under state_lock.
 static NSString *pending_crash_detail, *pending_hang_detail;
 
-/// Scans kept crash/watchdog/MetricKit hang files (read-only, without touching PostHog delivery) and any persisted
-/// MemoryRunaway marker, returning a bitmask once per process: 1=crash, 2=watchdog_hang, 4=memory_runaway, 8=metric_hang.
-/// A kept file counts once (`sf_pending_scan`), however long it waits for PostHog.
+/// Return the crash, watchdog, memory and MetricKit hang bits once per launch.
 static int32_t sf_scan_crash_pending_mask(void) {
-  if (!sf_has_key() || !sf_reporting()) return 0;
+  if (!sf_app_bundle() || !sf_reporting()) return 0;
   if (atomic_exchange(&sf_crash_pending_read, 1) != 0) return 0;
-  NSMutableArray *reports = [NSMutableArray array];
-  NSString *dir = sf_kept_dir();
-  for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
-    if (![name hasSuffix:@".json"]) continue;
-    NSData *d = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:name]];
-    NSDictionary *k = d ? sf_dict([NSJSONSerialization JSONObjectWithData:d options:0 error:nil]) : nil;
-    if (k) [reports addObject:@{@"id" : [name stringByDeletingPathExtension], @"kept" : k}];
-  }
+  NSArray *reports = kept_reports();
   SFPendingScan *scan;
   @synchronized(state_lock) {
     scan = sf_pending_scan(reports, state_read()[@"mirrored"]);
@@ -2228,16 +1731,18 @@ static int32_t sf_scan_crash_pending_mask(void) {
     pending_hang_detail = scan->hangDetail;
   }
   int32_t mask = scan->mask;
-  // (remembered as told once the app's spans had time to go, as `memory_runaway_live`'s clear: a start ended before
-  // that tells them again)
-  NSArray<NSString *> *fresh = scan->fresh;
-  if (fresh.count)
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SF_MEM_LIVE_CLEAR_DELAY_SEC * NSEC_PER_SEC),
-                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                     state_change(^(NSMutableDictionary *state) {
-                       sf_mirrored_add(state, fresh);
-                     });
-                   });
+  // Give the core time to export its spans. An earlier exit leaves the files for the next launch.
+  // Remove only the files in this scan. MetricKit can deliver new reports during the delay.
+  if (reports.count) {
+    NSArray *fresh = scan->fresh;
+    NSArray *paths = [reports valueForKey:@"path"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SF_MEM_LIVE_CLEAR_DELAY_SEC * NSEC_PER_SEC), reports_queue, ^{
+      state_change(^(NSMutableDictionary *state) {
+        sf_mirrored_add(state, fresh);
+      });
+      for (NSString *path in paths) [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    });
+  }
   __block BOOL hadPending = NO;
   @synchronized(state_lock) {
     if (mem_tracker->triggeredThisRun) {
@@ -2263,8 +1768,7 @@ static NSString *sf_ns_utf8(const void *p, int64_t len) {
 /// What the app tells (reports.mbt, as Android's Reports.tell): what it answers. The bar's timing is Android's alone
 /// (placed, built, followed, decoded: 0).
 static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
-  // whether this host takes them: a build with PostHog's key
-  if ([what isEqual:@"hello"]) return sf_has_key() ? 1 : 0;
+  if ([what isEqual:@"hello"]) return sf_app_bundle() ? 1 : 0;
   // app confirmed core started and normal first frame rendered (unblocks updater health commit on macOS)
   if ([what isEqual:@"boot_ready"]) {
 #ifdef MB_SF_ON_BOOT_READY
@@ -2272,41 +1776,17 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
 #endif
     return 1;
   }
-  // whether usage statistics and error reports go out from this device: 1 yes, 0 turned off, -1 a build without
-  // PostHog's key (no settings row)
   if ([what isEqual:@"reporting"]) {
-    if (!sf_has_key()) return -1;
+    if (!sf_app_bundle()) return -1;
     return sf_reporting() ? 1 : 0;
   }
   // turned on (n 1) or off (0) in the settings
   if ([what isEqual:@"set_reporting"]) {
+    if (!sf_app_bundle()) return 0;
     state_change(^(NSMutableDictionary *state) {
       state[@"reporting"] = @(n != 0);
       reporting_on = @(n != 0);
     });
-    return 0;
-  }
-  // the first account signed in (its `sub`): what was kept goes as it, and what comes after this run
-  if ([what isEqual:@"signed_in"]) {
-    NSString *account = a;
-    dispatch_async(reports_queue, ^{
-      signed_in = account;
-      if (![state_read()[@"account"] isEqual:account])
-        state_change(^(NSMutableDictionary *state) {
-          state[@"account"] = account;
-        });
-      report_kept();
-    });
-    return 0;
-  }
-  // the core failed and is started again, its reason (Android's Crashes.coreFailed)
-  if ([what isEqual:@"core_failed"]) {
-    sf_handled(@"CoreFailed", a, @"core_failed");
-    return 0;
-  }
-  // what the UI was asked that it could not do as asked, its category (Android's Crashes.uiFault)
-  if ([what isEqual:@"ui_fault"]) {
-    sf_handled(@"UiFault", a, @"ui_fault");
     return 0;
   }
   // a long hang as the journal says it, for this device's own log (never sent)
@@ -2314,14 +1794,7 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
     sf_hang_local([@"hang: " stringByAppendingString:a]);
     return 1;
   }
-  // the window thread's hang, what the app did while shown as it is hidden, the bar's switch, a fallback to Hermes, as
-  // JSON (sf_hang)
-  NSString *event = sf_said_event(what);
-  if (event) {
-    sf_hang(a, event);
-    return 0;
-  }
-  if ([what isEqual:@"bar_switch_ready"]) return sf_has_key() ? 1 : 0;
+  if ([what isEqual:@"bar_switch_ready"]) return sf_app_bundle() ? 1 : 0;
   if ([what isEqual:@"crash_pending"]) return sf_scan_crash_pending_mask();
   // what a hang summary says of the system (reports.pion's hang_summary_metric_params): its major version, and whether
   // Low Power Mode is on (which may hold the display at 60 Hz)
