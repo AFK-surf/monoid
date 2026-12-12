@@ -2175,6 +2175,10 @@ export interface PrefsView {
 	 * grounds in the colour theme's hue.
 	 */
 	groundTint?: string;
+	/** On this device, open a new chat window when a desktop chat notification is clicked unless set to `off`. */
+	noticeWindow?: string;
+	/** On this device, keep new chat windows opened from desktop notifications on top by default unless set to `off`. */
+	noticeWindowOnTop?: string;
 	/** The window's content size on this device, as a percentage; none means 100%. */
 	windowZoom?: string;
 	/** The remote terminal's font zoom on this device, as a percentage; none means 100%. */

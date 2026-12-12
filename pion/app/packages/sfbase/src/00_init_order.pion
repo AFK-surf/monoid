@@ -3816,7 +3816,7 @@ let sent_out_told_at : collections::OrderedMap[String, Double] = collections::or
 pub let sent_out_hold_ms : Double = 0.12 * flight_desk_ms
 
 // origin: fresh.mbt:32:5:82:89
-pub let fresh_composer_at : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
+pub let fresh_composer_at : ui::WindowSlot[Option[(Double, Double, Double, Double)]] = ui::WindowSlot::new(fn() { Option::None })
 
 /// The chat made for a new chat whose words did not go, its page the new chat again (new_chat.pion's
 /// return_to_new_chat): what coming back to it keeps (`fresh.made`, sent again there), its key; "" for none.
@@ -3829,7 +3829,7 @@ pub let fresh_composer_over : signals::Signal[Double] = signals::signal(0.0, sam
 pub let fresh_over_held : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
 
 // origin: fresh.mbt:51:5:84:91
-pub let composer_handoff_at : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
+pub let composer_handoff_at : ui::WindowSlot[Option[(Double, Double, Double, Double)]] = ui::WindowSlot::new(fn() { Option::None })
 
 // origin: fresh.mbt:57:5:53:53
 pub let fresh_fly_after : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
@@ -4267,7 +4267,7 @@ let columns_set_off_next : signals::Ref[Int] = signals::ref_new(0)
 let columns_set_off_said : signals::Signal[Int] = signals::signal(0)
 
 // origin: pages.mbt:554:5:74:81
-pub let chat_foot_dropped : signals::Signal[Option[(String, Double, Double)]] = signals::signal(Option::None)
+pub let chat_foot_dropped : ui::WindowSlot[Option[(String, Double, Double)]] = ui::WindowSlot::new(fn() { Option::None })
 
 /// What marks a side chat's pane (pages.pion in_side_pane).
 pub let side_pane_lent : view::Lent[Bool] = view::Lent::new()
@@ -8122,7 +8122,9 @@ let words_keys : String =
 "web-pages.chatWindow.inWindow\u{1e}" +
 "web-pages.chatWindow.open\u{1e}" +
 "web-pages.chatWindow.openTab\u{1e}" +
+"web-pages.chatWindow.pin\u{1e}" +
 "web-pages.chatWindow.title\u{1e}" +
+"web-pages.chatWindow.unpin\u{1e}" +
 "web-pages.cloud.inviteCode\u{1e}" +
 "web-pages.cloud.join\u{1e}" +
 "web-pages.cloud.joinFailed\u{1e}" +
@@ -13091,7 +13093,9 @@ let en_packed : String =
 "In its own window\u{1e}" +
 "Open chat in new window\u{1e}" +
 "Open in New Tab\u{1e}" +
+"Keep window on top\u{1e}" +
 "Chat\u{1e}" +
+"Stop keeping window on top\u{1e}" +
 "Invite code\u{1e}" +
 "Join\u{1e}" +
 "Couldn't join: {error}\u{1e}" +
@@ -18048,7 +18052,9 @@ let ja_packed : String =
 "別のウィンドウで表示中\u{1e}" +
 "チャットを新しいウィンドウで開く\u{1e}" +
 "新しいタブで開く\u{1e}" +
+"ウィンドウを常に最前面に表示\u{1e}" +
 "チャット\u{1e}" +
+"ウィンドウの最前面表示を解除\u{1e}" +
 "招待コード\u{1e}" +
 "参加\u{1e}" +
 "参加できませんでした：{error}\u{1e}" +
@@ -23005,7 +23011,9 @@ let ko_packed : String =
 "별도 창에서 열림\u{1e}" +
 "대화를 새 창에서 열기\u{1e}" +
 "새 탭에서 열기\u{1e}" +
+"창을 항상 위에 표시\u{1e}" +
 "대화\u{1e}" +
+"창을 항상 위에 표시 해제\u{1e}" +
 "초대 코드\u{1e}" +
 "참여\u{1e}" +
 "참여할 수 없음: {error}\u{1e}" +
@@ -27962,7 +27970,9 @@ let zh_packed : String =
 "在独立窗口中\u{1e}" +
 "在新窗口打开对话\u{1e}" +
 "在新标签页打开\u{1e}" +
+"窗口始终置顶\u{1e}" +
 "对话\u{1e}" +
+"取消窗口置顶\u{1e}" +
 "邀请码\u{1e}" +
 "加入\u{1e}" +
 "无法加入：{error}\u{1e}" +
@@ -32919,7 +32929,9 @@ let zh_tw_packed : String =
 "在獨立視窗中\u{1e}" +
 "在新視窗開啟對話\u{1e}" +
 "在新分頁開啟\u{1e}" +
+"視窗保持在最上層\u{1e}" +
 "對話\u{1e}" +
+"取消視窗置頂\u{1e}" +
 "邀請碼\u{1e}" +
 "加入\u{1e}" +
 "無法加入：{error}\u{1e}" +

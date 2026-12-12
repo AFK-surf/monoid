@@ -100,6 +100,13 @@ pub fn find_chat() -> String {
 }
 
 ///|
+/// Whether this window's find field is still taking an input method's composition.
+pub fn find_composing() -> Bool {
+  let field = findings.untracked().field
+  field.focused() && field.composing()
+}
+
+///|
 /// ⌘F's bar open in the chat `key` (opened again: its field takes the keyboard again, as it comes to hold it).
 pub fn find_open(key : String) -> Unit {
   let finding = findings.untracked()

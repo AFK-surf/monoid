@@ -1566,7 +1566,7 @@ let composing_node : ComposingNode = ComposingNode::{
 let composer_move_flight : view::Flight = motion::flight_scaled(fn(far) { if far <= 0.5 { 0.0 } else { ui::move_ms(far) } }, ease=.Move)
 
 // origin: composer_node.mbt:60:1:74:93
-let composer_departed : signals::Ref[Option[(Bool, (Double, Double, Double, Double))]] = signals::ref_new(Option::None)
+let composer_departed : ui::WindowSlot[signals::Ref[Option[(Bool, (Double, Double, Double, Double))]]] = ui::WindowSlot::new(fn() { signals::ref_new(Option::None) })
 
 let composer_badge_layer : view::Lent[view::View] = view::Lent::new()
 
@@ -1598,16 +1598,16 @@ let comment_rows_live : collections::OrderedMap[String, Int] = collections::orde
 let draft_sent_counts : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
 // origin: composer_node.mbt:3577:1:53:72
-let composer_sent_holds : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
+let composer_sent_holds : ui::WindowSlot[collections::OrderedMap[String, () -> Unit]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
 // origin: composer_node.mbt:3584:1:53:72
 let composer_sent_parts : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
 
 // origin: composer_node.mbt:4128:1:96:115
-let composer_nodes : collections::OrderedMap[String, (view::View, view::View, motion::NodeWay, motion::NodeWay)] = collections::ordered_map_new()
+let composer_nodes : ui::WindowSlot[collections::OrderedMap[String, (view::View, view::View, motion::NodeWay, motion::NodeWay)]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
 // origin: composer_node.mbt:4133:1:58:77
-let composer_extra_heights : collections::OrderedMap[String, () -> Double] = collections::ordered_map_new()
+let composer_extra_heights : ui::WindowSlot[collections::OrderedMap[String, () -> Double]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
 // origin: composer_recall.mbt:71:1:37:56
 let recalls : collections::OrderedMap[String, Recall] = collections::ordered_map_new()

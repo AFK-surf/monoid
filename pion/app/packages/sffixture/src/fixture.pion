@@ -32,6 +32,8 @@ pub struct Fixture {
   pub mut haptics : String
   pub mut swipe_archive : String
   pub mut ground_tint : String
+  pub mut notice_window : String
+  pub mut notice_window_on_top : String
   pub mut app_update : String
   pub mut send_key : String
   // (each account's built-in browser's store's name, the prefs' webPartitions: kept as the core's prefs.ts keeps a map)
@@ -1761,6 +1763,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       })])
       // the board's (board_fixture.mbt)
       board_prefs_into(o)
+      if f.notice_window != "" { o.set("noticeWindow", codec::Json::String(f.notice_window)) }
+      if f.notice_window_on_top != "" { o.set("noticeWindowOnTop", codec::Json::String(f.notice_window_on_top)) }
       let chosen_lang = f_language(f)
       if chosen_lang != "" {
         o.set("language", codec::Json::String(chosen_lang))
@@ -2545,6 +2549,8 @@ fn made_fixture(mode : String) -> Fixture {
     haptics: "",
     swipe_archive: "",
     ground_tint: "",
+    notice_window: "",
+    notice_window_on_top: "",
     app_update: "",
     send_key: "",
     web_partitions: collections::ordered_map_new(),
@@ -3135,6 +3141,16 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "groundTint") {
             Some(codec::Json::String(g)) => f.ground_tint = g
             Some(codec::Json::Null) => f.ground_tint = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "noticeWindow") {
+            Some(codec::Json::String(value)) => f.notice_window = value
+            Some(codec::Json::Null) => f.notice_window = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "noticeWindowOnTop") {
+            Some(codec::Json::String(value)) => f.notice_window_on_top = value
+            Some(codec::Json::Null) => f.notice_window_on_top = ""
             _ => ()
           }
           match settings::field(Some(params), "appUpdate") {

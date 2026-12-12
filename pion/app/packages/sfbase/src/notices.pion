@@ -221,7 +221,7 @@ pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Un
 }
 
 ///|
-/// Retry parsed taps once per workspace update, after ownership has been reconciled.
+/// Retry parsed taps after ownership has been reconciled or the device's preferences have arrived.
 /// The shell which received a tap may already have closed.
 pub fn notices_resume(src : Source) -> Unit {
   if notice_waiting.is_empty() { return }

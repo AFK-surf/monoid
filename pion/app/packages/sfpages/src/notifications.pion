@@ -155,23 +155,30 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.notifications") }, fn() {
     if notify() is None {
       ["waiting"]
-    } else if settings::items(notify(), "workspaces").length() > 1 {
-      ["preview", "ways", "kinds", "workspaces", "more"]
     } else {
-      ["preview", "ways", "kinds", "more"]
+      notify_blocks(settings::items(notify(), "workspaces").length() > 1)
     }
   }, fn(b, key) {
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) {
         let sample = fn() -> Option[codec::Json] { Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("permission", codec::Json::String("granted"))]))) }
-        for k in ["preview", "ways", "kinds", "more"] {
+        for k in notify_blocks(false) {
           notify_block_node(s, core.quiet(), here, sample, stint, page_w, k)
         }
       }, loc="src/sfpages/notifications.pion@stillfail")
       _ => notify_block_node(b, core, here, notify, stint, page_w, key)
     }
   }, on_back=on_back, frame=frame, said?=said, width?=width)
+}
+
+fn notify_blocks(workspaces : Bool) -> Array[String] {
+  let blocks = ["preview", "ways"]
+  if sfbase::notice_windows_here() { blocks.push("window") }
+  blocks.push("kinds")
+  if workspaces { blocks.push("workspaces") }
+  blocks.push("more")
+  blocks
 }
 
 ///|
@@ -189,6 +196,19 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
   let badge = fn(kind : String) { badge_kind(core, kind) }
   match key {
     "preview" => notify_preview_node(b, core, here, notify, on, page_w)
+    "window" =>
+    sf::section_node(b, fn() { sf::t("web-pages.notifications.window.title") }, fn(sec) {
+      sf::page_card_node(sec, fn(k) {
+        sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.open") }, fn() { settings::pref(core, "noticeWindow") != "off" }, fn(enabled) {
+          settings::set_pref(core, "noticeWindow", if enabled { "" } else { "off" })
+        }, note=fn() { sf::t("web-pages.notifications.window.reuse") }, in_words=true, loc="src/sfpages/notifications.pion@stillfail")
+        if ui::window_level_supported() {
+          sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.onTop") }, fn() { settings::pref(core, "noticeWindowOnTop") != "off" }, fn(enabled) {
+            settings::set_pref(core, "noticeWindowOnTop", if enabled { "" } else { "off" })
+          }, note=fn() { sf::t("web-pages.notifications.window.note") }, in_words=true, loc="src/sfpages/notifications.pion@stillfail")
+        }
+      }, loc="src/sfpages/notifications.pion@stillfail")
+    }, loc="src/sfpages/notifications.pion@stillfail")
     "ways" =>
     sf::section_node(b, fn() { sf::t("web-pages.notifications.ways.title") }, about=fn() { sf::t("web-pages.notifications.noteDevice") }, fn(sec) {
       sf::way_tiles_node(sec, fn(r) {

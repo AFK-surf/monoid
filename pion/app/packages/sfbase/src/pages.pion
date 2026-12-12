@@ -250,12 +250,18 @@ pub fn column_sets_off(chat : String, over? : Double, resize? : Bool) -> Unit {
 // kept across runs: the order the next one said is told in
 // moved to 00_init_order.pion: columns_set_off_next
 
+/// A separate window and a side pane both lay out their own chat even if the same chat is parked in the main pane.
+pub let standalone_chat_lent : view::Lent[Int] = view::Lent::new()
+
+fn in_main_column(n : view::View) -> Bool {
+  !in_side_pane(n) && n.lent(standalone_chat_lent) is None
+}
+
 ///|
 /// `f` done as any chat's column sets off on the page's way (column_sets_off), till node `n` goes: what a row's room over
 /// it, worked out of the width the column is laid out at, says then (its height's change made on its list's way).
 pub fn column_set_off_each(n : view::View, f : () -> Unit) -> Unit {
-  // (a side chat's (in_side_pane): its column never the page's that sets off)
-  guard !in_side_pane(n) else { return }
+  guard in_main_column(n) else { return }
   let k = columns_set_off_next.v
   columns_set_off_next.v = k + 1
   columns_set_off_each.set(k, f)
@@ -276,10 +282,10 @@ pub fn column_set_off_count() -> Int {
 
 ///|
 /// What chat `chat`'s list in node `n` does as its column sets off on the page's way (column_sets_off), till `n` goes;
-/// never a side chat's list (in_side_pane), which would take the main pane's place for the same chat and, let go of,
+/// never a side or standalone chat's list, which would take the main pane's place for the same chat and, let go of,
 /// leave it none.
 pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit {
-  guard !in_side_pane(n) else { return }
+  guard in_main_column(n) else { return }
   columns_set_off.set(chat, f)
   n.owns(fn() { if collections::ordered_map_get_mapkey(columns_set_off, chat) is Some(g) && physical_equal(g, f) { columns_set_off.remove(chat) } })
   |> ignore
@@ -295,7 +301,7 @@ pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit 
 /// side pane: in_side_pane) is none of the main pane's column, the same chat shown there or not: none.
 pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
   match collections::ordered_map_get_mapkey(columns_laid, chat) {
-    Some(f) if !in_side_pane(n) => f(n)
+    Some(f) if in_main_column(n) => f(n)
     _ => ColumnLaid::{ by: 0.0, across: 0.0, laid: 0.0, toward: 0.0, toward_by: 0.0 }
   }
 }
