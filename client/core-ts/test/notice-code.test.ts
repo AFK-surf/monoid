@@ -40,6 +40,11 @@ function stationText(code: NoticeCode, lang: Lang, quoted?: string, detail?: str
   return { text, code: out };
 }
 
+const CAP_CHOICES = new Map([
+  ["station.notice.accountCapChoice", "station.notice.accountCapPaused"],
+  ["station.notice.accountCapProtectionChoice", "station.notice.accountCapProtectionPaused"],
+]);
+
 const why = (key: string, args?: Record<string, NoticeArg>): NoticeCode => (args ? { key, args } : { key });
 
 /// A code of each key of the table with values like a station's, and the words it quotes after its own.
@@ -49,7 +54,7 @@ function samples(): { code: NoticeCode; quoted?: string }[] {
     active: 3, cap: 3, from: "parent chat", chat: "[Fix login](/c/9)", link: "/c/8", cwd: "/home/a/app", who: "Ann", place: "#dev",
     error: "channel_not_found",
   };
-  const FAILED = new Set(["station.notice.stopped", "station.notice.retryCanceled", "station.notice.compacted", "station.notice.codexUpdating", "station.notice.afresh", "station.notice.afreshCold", "station.notice.afreshRefused", "station.notice.cleared", "station.notice.accountCapPaused", "station.notice.accountCapProtectionPaused", "station.notice.overageCredits", "station.notice.overageCreditsUnlimited", "station.notice.overageBudget", "station.session.handedToPerson", "station.session.adoptedByAgent", "station.session.opened", "station.session.openedForPerson", "station.session.imported", "station.session.continued", "station.relay.opening", "station.relay.relayed", "station.cc.said"]);
+  const FAILED = new Set(["station.notice.stopped", "station.notice.retryCanceled", "station.notice.compacted", "station.notice.codexUpdating", "station.notice.afresh", "station.notice.afreshCold", "station.notice.afreshRefused", "station.notice.cleared", "station.notice.accountCapPaused", "station.notice.accountCapProtectionPaused", ...CAP_CHOICES.keys(), "station.notice.overageCredits", "station.notice.overageCreditsUnlimited", "station.notice.overageBudget", "station.session.handedToPerson", "station.session.adoptedByAgent", "station.session.opened", "station.session.openedForPerson", "station.session.imported", "station.session.continued", "station.relay.opening", "station.relay.relayed", "station.cc.said"]);
   const out: { code: NoticeCode; quoted?: string }[] = [];
   // (station.updates.codexMissingHostChat is a reason only: `why` of cannotStartWhy, below)
   for (const key of Object.keys(TABLE).filter((k) => k !== "station.updates.codexMissingHostChat")) {
@@ -81,7 +86,21 @@ function samples(): { code: NoticeCode; quoted?: string }[] {
 
 /// Notices no station sent before codes: notice.ts' text rules (frozen) never knew their words, so their class is their
 /// code's alone (client/i18n/notice-codes.json).
-const CODED_ONLY = new Set(["station.notice.networkRetrying"]);
+const CODED_ONLY = new Set(["station.notice.networkRetrying", "station.notice.accountCapChoiceUnavailable"]);
+
+test("queue choices keep the cap pill and expand to the station's offer in the reader's language", () => {
+  const args = { profile: "Work", active: 8, cap: 8 };
+  for (const [key, paused] of CAP_CHOICES) {
+    const { text, code } = stationText({ key, args }, "en");
+    for (const lang of LANGS) {
+      const { words, short } = noticeFromCode({ key: paused, args }, text, false, null, lang)!;
+      const line = render(code, lang).replace(/。$/u, "");
+      assert.deepEqual(noticeFromCode(code, text, false, null, lang), { failed: false, words, short, lines: [line] });
+      // An older core reads the station's text without the structured offer.
+      assert.deepEqual(noticeOf(render(code, lang), false), { failed: false, words: line });
+    }
+  }
+});
 
 test("every coded notice reads as its text reads where the reader's language is the station's", () => {
   for (const lang of ["zh", "en"] as Lang[]) {
@@ -90,7 +109,10 @@ test("every coded notice reads as its text reads where the reader's language is 
         const { text, code } = stationText(c, lang, quoted, c.failed ? "Error: boom\n  at x" : undefined);
         const what = `${lang} ${JSON.stringify(code)} profiled=${profiled}`;
         const coded = noticeFromCode(code, text, profiled, "Work", lang);
-        assert.deepEqual(coded, noticeOf(text, profiled, "Work"), what);
+        const plain = noticeOf(text, profiled, "Work");
+        // A choice only ever sent coded has a compact pill. Older cores show its expanded line instead.
+        if (CAP_CHOICES.has(code.key)) assert.deepEqual(coded?.lines, [plain.words], what);
+        else assert.deepEqual(coded, plain, what);
         const cls = noticeClassOf(code, profiled)!;
         const sw = !profiled && coded!.failed ? softwareNoticeTarget(coded!.words) : null;
         assert.deepEqual(cls.software, sw === null ? null : { runtime: sw.runtime, preferRepair: sw.preferRepair }, what);

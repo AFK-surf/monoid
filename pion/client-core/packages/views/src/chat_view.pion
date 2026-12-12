@@ -923,6 +923,8 @@ pub fn project_chat(
   }
   let kept : Map[Int, ShownMessage] = Map::new()
   let times_kept : Map[Int, MessageMade] = Map::new()
+  // A station offer is tied to the merged message, before blocked_under can remove rows. Never send its code.
+  let cap_choices : Array[Int64] = []
 
   for i in 0..<raw_entries.length() {
     let (n, raw) = raw_entries[i]
@@ -1205,6 +1207,11 @@ pub fn project_chat(
       }
       let code = if text == j_str(raw,"text") { own_code } else { None }
       put_notice_fields(mf, raw, text, notice_ctx, lang, code=code)
+      match code {
+        Some(c) if author_kind != "system" && is_cap_choice(c) && j_opt_str(raw, "ts").is_some() &&
+        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => cap_choices.push(n.to_int64())
+        _ => ()
+      }
     }
     let value = base_codec::json_obj(mf)
     messages.push(value)
@@ -1283,7 +1290,7 @@ pub fn project_chat(
   }
   cards_in_messages(messages, pending, sending, lang, pending_system=row_system)
   let under = blocked_under(messages)
-  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
+  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cap_choices=cap_choices)
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
   // run of notices is not folded across one.
   let own_thread = match thread_rec {
