@@ -214,7 +214,7 @@ fn ds_open_station(
     None => panic("db missing for " + id)
   }
   let _ = db.exec("PRAGMA synchronous=OFF")
-  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  let schedule = JobSchedule::new()
   let notices = InboxNotices::new()
   let jobs = station_jobs::JobManager::new(
     data,

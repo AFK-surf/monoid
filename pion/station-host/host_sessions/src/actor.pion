@@ -56,7 +56,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
-  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),pending_starts:[],next_check:0L,through:-1L,hooks:Some(engine.hooks)}
+  let schedule = JobSchedule::new(Some(engine.hooks))
   let notices = InboxNotices::new()
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
@@ -500,7 +500,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let turns = owner.active.length()
           let up_jobs = running_jobs(jobs)
           let working = !p.hub_sleep_enabled() || owner.waiting.length() > 0 ||
-          (turns == 0 && up_jobs == 0 && awake_needs_hold_on_db(db, turns, fn() -> Array[station_jobs::JobRecord] { jobs.list() }, now_tick).unwrap_or(true))
+          (turns == 0 && up_jobs == 0 && awake_needs_hold_on_db(db, turns, fn() -> Array[station_jobs::JobRecord] { jobs.up_jobs() }, now_tick).unwrap_or(true))
           p.busy_sessions(turns, up_jobs, working)
         }
         let cur_bgen = bindings_ready_gen()

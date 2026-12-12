@@ -30,13 +30,17 @@ enum PendingJobStart {
 // Child exits arrive through the native event queue. Only adopted processes,
 // stop deadlines and service restarts need a clock between those events.
 struct JobSchedule {
-  adopted : Map[String,Bool]
+  adopted : station_jobs::AdoptedJobs
   stop_waiters : Map[String,Array[(String,host_http::Pending)]]
   mut pending_starts : Array[PendingJobStart]
   mut next_check : Int64
   mut through : Int64
   // Where a job's end, once kept, is told to the plugins' hooks (plugin_hooks_door.pion).
   hooks : Option[HookFeed]
+}
+
+fn JobSchedule::new(hooks : Option[HookFeed] = None) -> JobSchedule {
+  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks }
 }
 
 fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64, on_adopted_ended : Option[() -> Unit] = None) -> Int64 {
@@ -290,14 +294,14 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
   jobs.resolve_fence = resolve_fence
   match hydrate_job_asks(db,jobs.asks) { Err(e) => io_eprintln(w,"jobs: what queued tasks asked of the machine not read: "+e); Ok(_) => () }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
-  for id in report.adopted { schedule.adopted.set(id,true) }
+  for id in report.adopted { schedule.adopted.add(id) }
   // (jobs the station before this one started, Node's at a handover, kept only in the store: followed as they run)
   match station_store::list_adoptable_jobs(db) {
     Ok(rows) => {
       for row in rows {
         let j = stored_job(row)
         if jobs.adopt_from_store(j,clock_now_ms(w)) {
-          if !j.queued { schedule.adopted.set(row.id,true); report.adopted.push(row.id) }
+          if !j.queued { schedule.adopted.add(row.id); report.adopted.push(row.id) }
           // Older Pion hosts left queued=1 after spawning a process.
           if row.queued == Some(1L) && row.pgid.is_some() { let _ = persist_job_state(db,schedule,j) }
         }
@@ -829,11 +833,9 @@ fn submit_job_upkeep(
 ) -> Bool {
   let rids : Array[String] = []
   let rlogs : Array[String] = []
-  for j in jobs.list(None) {
-    if station_jobs::job_state_is_up(j.state) {
-      rids.push(j.id)
-      rlogs.push(j.log_path)
-    }
+  for j in jobs.up_jobs() {
+    rids.push(j.id)
+    rlogs.push(j.log_path)
   }
   let job = JobUpkeepJob::{
     db_path: data + "/stillfail.db",

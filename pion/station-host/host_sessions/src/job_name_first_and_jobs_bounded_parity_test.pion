@@ -200,9 +200,7 @@ test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_st
       next_restart_at: None,
       stop_deadline_at: None,
     }
-    jm.jobs.set(id, rec)
-    jm.job_ids.push(id)
-    jm.token_to_job.set(tok, id)
+    let _ = jm.load_from_store(rec)
   }
   add_job("j1", "tok1")
   add_job("j2", "tok2")

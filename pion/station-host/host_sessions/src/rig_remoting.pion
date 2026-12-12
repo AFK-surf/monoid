@@ -9,6 +9,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "station_common"
+import "station_jobs"
 import "station_sessions_host"
 import "station_sys"
 
@@ -194,25 +195,41 @@ pub fn parse_remote_job_owner(owner_key : String) -> Option[(String, String, Str
 }
 
 fn Remoting::has_active_rig_jobs(self : Remoting) -> Bool {
-  for j in self.jobs.list(None) {
-    if (j.state is Running || j.state is Queued) && j.session.starts_with("remote:") {
-      return true
-    }
-  }
-  false
+  self.jobs.has_active_remote_jobs()
 }
 
-/// Derives active rig-workspace jobs directly from `self.jobs.list(None)` (covering adopted jobs after restart,
-/// zero overhead when no remote jobs are running/queued). Renews `idle` grants (`touch = true`, 1:1 with
-/// `station/src/rig/grants.ts:758`) while tasks are active, and stops only running/queued jobs on revocation,
-/// expiry, workspace leave, or unreadable `cloud.json` while preserving the work directory.
+/// Renew idle grants while tasks are active. The decision is shared only within
+/// this pass and only by jobs with the exact same remote owner.
 fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
-  let checked : Map[String, Bool] = Map::new()
   // Keep the workspace role for this pass only. Each session still needs its own grant.
   let roles : Map[String, WorkspaceRole] = Map::new()
-  for j in self.jobs.list(None) {
+  reconcile_rig_jobs(self.jobs, fn(ws : String, peer : String, session : String) -> Bool {
+    let role = match roles.get(ws) {
+      Some(r) => r
+      None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
+    }
+    match role {
+      WorkspaceRole::Full(_) => true
+      WorkspaceRole::Unknown(_) => false
+      WorkspaceRole::Rig(station_id) =>
+      check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true) is Ok(_)
+    }
+  }, fn(id : String) -> Unit {
+    let _ = hosts.jobs.stop(id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+  })
+}
+
+fn reconcile_rig_jobs(
+  jobs : station_jobs::JobManager,
+  allowed : (String, String, String) -> Bool,
+  stop : (String) -> Unit,
+) -> Unit {
+  let checked : Map[String, Bool] = Map::new()
+  for j in jobs.active_remote_jobs() {
+    // Stopping the previous job may already have ended or replaced this one.
     if !(j.state is Running || j.state is Queued) { continue }
+    match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
     let (ws, peer, session) = match parse_remote_job_owner(j.session) {
       Some(t) => t
       None => continue
@@ -220,23 +237,12 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
     let still_ok = match checked.get(j.session) {
       Some(v) => v
       None => {
-        let role = match roles.get(ws) {
-          Some(r) => r
-          None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
-        }
-        let ok = match role {
-          WorkspaceRole::Full(_) => true
-          WorkspaceRole::Unknown(_) => false
-          WorkspaceRole::Rig(station_id) =>
-          check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true) is Ok(_)
-        }
+        let ok = allowed(ws, peer, session)
         checked.set(j.session, ok)
         ok
       }
     }
-    if !still_ok {
-      let _ = hosts.jobs.stop(j.id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-    }
+    if !still_ok { stop(j.id) }
   }
 }
 
@@ -433,7 +439,7 @@ pub fn run_rig_remoting(
     None => { engine.close(); requests.release(w); dummy_admin.release(w); let _ = ready.send(false); return Err("rig database closed") }
   }
   let _ = devices.sync_rigs_from_cloud_json(data)
-  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  let schedule = JobSchedule::new()
   let notices = InboxNotices::new()
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w, data, mcp_port, db, schedule, notices, resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w, stop) }))
