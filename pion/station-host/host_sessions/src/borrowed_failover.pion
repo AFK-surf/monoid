@@ -135,12 +135,14 @@ fn resume_deferred_failover(
   owner.inbox_changed = true
 }
 
-// A host can fill its last place between selection and the claim. Try a different account in the
-// same pool. With none available, keep the turn until the host frees a slot or the cap expires.
+// An internal follow-up continuing an existing context must wait for that account's slot.
+// After a real failure, a new target with no context yet can still give way to another
+// account in the pool if the host filled its last slot between selection and the claim.
 fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, launch : PendingFailover, now : Int64) -> PendingFailover {
   let row = launch.row
   let profile = text_column(row, "profile")
   if row_flag(row, "profile_pinned").unwrap_or(true) || cap_admitted(db, key) == profile { return launch }
+  if cap_has_context(db, row, key, profile) { return launch }
   let tried : Array[String] = []
   for p in launch.tried { tried.push(p) }
   if !tried.contains(profile) { tried.push(profile) }

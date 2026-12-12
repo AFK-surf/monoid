@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -314,6 +315,53 @@ fn cap_answer(owner : TurnOwner, id : String, raw : String, now : Int64) -> Unit
   owner.borrow.slot_asking.set("chat", (id, ch))
   let _ = ch.send(Ok(raw))
   debug_assert(owner.borrow.drain_slots(now), "owner answer")
+}
+
+test "cap choice: a borrowed follow-up waits for its original account when the owner is full" {
+  let (store, owner) = cap_example(borrowed="cc")
+  let db = store.db
+  let _ = owner.active.remove("busy")
+  let engine = r2_test_engine(owner.data, owner.events)
+  r2_seed_turn(db, "chat", "follow", "cc", "nudge", 80L)
+  jno_must_run(db, "UPDATE sessions SET running=1 WHERE key='chat'", [])
+  let starts : Array[String] = []
+  let launch = PendingFailover::{
+    row: cap_row(db), turn: "follow", prompt: user_line(station_drivers::NUDGE), tried: [], pending: None,
+    thread_id: 1L, trigger_ts: "100.1", unsupported: false,
+    on_start: Some(fn(row, turn, prompt, tried) {
+      let id = text_column(row, "profile")
+      starts.push(prompt)
+      owner.borrow.take_slot("chat", id)?
+      let run = r2_make_run(id, turn, tried)
+      run.thread_id = 0L
+      owner.active.set("chat", run)
+      Ok(())
+    }),
+  }
+  debug_assert(begin_failover(None, None, engine, db, owner, "chat", launch, 80L), "nudge accepted")
+  cap_answer(owner, "cc", "{\"ok\":false,\"capped\":true}", 90L)
+  settle_borrowed_failover_waiters(None, None, engine, db, owner, 100L)
+  settle_borrowed_failover_waiters(None, None, engine, db, owner, 110L)
+  let row = cap_row(db)
+  let profile = text_column(row, "profile")
+  debug_assert(profile == "cc", "expected original profile cc, got " + profile)
+  debug_assert(text_column(row, "runtime_session_id") == "rs" && has_pending_delivery(db, "chat"), "context and delivery preserved")
+  debug_assert(starts.length() == 0 && !owner.active.contains("chat") && !owner.borrow.slot_held.contains("chat"), "no early start or slot")
+  let waiting = match owner.failover.pending_borrowed_failover.get("chat") { Some(p) => p; None => panic("lost nudge") }
+  debug_assert(waiting.turn == launch.turn && text_column(waiting.row, "profile") == "cc", "same nudge suspended")
+  cap_answer(owner, "cc", "{\"ok\":true}", 120L)
+  owner.borrow.lent.set(lend_key("cc", "W1"), Ok(""))
+  settle_borrowed_failover_waiters(None, None, engine, db, owner, 130L)
+  settle_borrowed_failover_waiters(None, None, engine, db, owner, 140L)
+  debug_assert(starts == [launch.prompt] && !has_suspended_turn(owner, "chat"), "original prompt started once")
+  let active = owner.active["chat"]
+  debug_assert(active.profile == "cc" && active.turn == launch.turn && owner.borrow.slot_held.get("chat") == Some("cc"), "same account, turn and slot")
+  debug_assert(active.thread_id == launch.thread_id && active.trigger_ts == launch.trigger_ts, "original thread and trigger")
+  debug_assert(has_pending_delivery(db, "chat") && text_column(cap_row(db), "runtime_session_id") == "rs", "nudge leaves the next message pending")
+  owner.borrow.release_slot("chat")
+  let _ = owner.active.remove("chat")
+  engine.close()
+  cap_close(store, owner)
 }
 
 test "cap choice: a remote rejection waits on the same account until its owner grants a retry" {
