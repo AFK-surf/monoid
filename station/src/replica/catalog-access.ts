@@ -1,7 +1,7 @@
 // The station keeps a pin for each physical fence. A local target name can change.
 // A pending deletion also binds the endpoint so a configuration change cannot redirect it.
 import { createHash, createHmac } from "node:crypto";
-import { CMFT_READY } from "../comma/retention.ts";
+import { CMFT_READY } from "../store/cmft-retention.ts";
 import { yieldLoop } from "../ops/walk.ts";
 import { type CatalogPending, saveCatalogUpkeep, markRetireOldGensInTx, type CloudDeleteItem, type CloudReceipt, type DeleteRoutes } from "../store/cloud-archive.ts";
 import type { Store } from "../store/store.ts";

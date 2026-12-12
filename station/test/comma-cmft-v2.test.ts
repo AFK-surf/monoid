@@ -26,7 +26,7 @@ import {
   strictUrlOrigin,
   validateConnectSessionMcp,
 } from "../src/comma/cmft.ts";
-import { shortLivedChats, CMFT_READY } from "../src/comma/retention.ts";
+import { shortLivedChats, CMFT_READY } from "../src/store/cmft-retention.ts";
 import { CommaSurface } from "../src/comma/surface.ts";
 import { CommaTasks } from "../src/comma/tasks.ts";
 import * as readStore from "../src/read/store.ts";

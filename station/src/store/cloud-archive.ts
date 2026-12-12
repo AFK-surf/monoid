@@ -5,7 +5,7 @@
 // `BEGIN IMMEDIATE` each, re-checking what they act on.
 import { dirname } from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { CMFT_READY } from "../comma/retention.ts";
+import { CMFT_READY } from "./cmft-retention.ts";
 import { type UploadTransfer, EVICTED_ATTACHMENTS_DDL, keepEvictedPaths } from "./attachment-paths.ts";
 import { OWNED_WS_SQL } from "./conversations.ts";
 

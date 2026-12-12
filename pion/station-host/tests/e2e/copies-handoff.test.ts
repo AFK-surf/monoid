@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { readBackupConfig } from "../../../../station/src/replica/backup-config.ts";
+import { deleteTargetScope } from "../../../../station/src/replica/catalog-access.ts";
 import { Catalog } from "../../../../station/src/replica/catalog.ts";
 import { asHead, BATCH } from "../../../../station/src/replica/format.ts";
 import { S3Client } from "../../../../station/src/replica/s3.ts";
@@ -169,27 +170,32 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
   const one = await chat(alpha.door, store(a.data), "cc", "the chat kept in S3", both);
   const key = Buffer.from(encryptionKey, "hex");
   const originTag = createHmac("sha256", key).update(`origin:${a.id}`).digest("hex").slice(0, 32);
-  const client = new S3Client(readBackupConfig(config).s3[0]!);
+  const target = readBackupConfig(config).s3[0]!;
+  const client = new S3Client(target);
   // Only the fence publishes a generation. An upload can leave a whole but uncommitted head behind.
-  const gen = await given("alpha's copy whole in S3", async () => {
+  const published = await given("alpha's copy whole in S3", async () => {
     const catalog = await Catalog.open(client, "w1", a.id, null);
     for await (const [name, path] of catalog.scan("h:")) {
       if (path === "-") continue;
       const g = name.slice(2);
       const enc = s3.objects.get(path);
       assert.ok(enc, "the published head exists");
-      const head = asHead(json(sfb1Open(key, { ws: "w1", origin: originTag, logicalPath: `head/${g}` }, enc)));
+      const headPlain = sfb1Open(key, { ws: "w1", origin: originTag, logicalPath: `head/${g}` }, enc);
+      const rawHead = json(headPlain);
+      const head = asHead(rawHead);
       assert.ok(head && head.v === 1 && head.origin === a.id && head.workspace === "w1" && head.gen === g);
       if (head.partial || !(head.chats >= 1 && head.messages >= 2 && head.batches.length >= 1)) continue;
-      for (const batch of head.batches) {
+      assert.ok(Array.isArray(rawHead.s3Logs) && rawHead.s3Logs.length === head.batches.length, "the published head lists s3Logs");
+      for (const [i, batch] of head.batches.entries()) {
         assert.ok(BATCH.test(batch));
-        const log = await catalog.get(`l:${g}/${batch}`);
-        const bytes = log && s3.objects.get(log);
+        const suffix = rawHead.s3Logs[i];
+        assert.equal(typeof suffix, "string");
+        const bytes = s3.objects.get(`${catalog.base}/objects/log/${suffix}.enc`);
         assert.ok(bytes, `the published batch ${batch} exists`);
         const plain = sfb1Open(key, { ws: "w1", origin: a.id, logicalPath: `log/${g}/${batch}` }, bytes);
         assert.equal(createHash("sha256").update(plain).digest("hex").slice(0, 8), batch.slice(22, 30));
       }
-      return g;
+      return { gen: g, key: path, digest: createHash("sha256").update(headPlain).digest("hex") };
     }
     return null;
   }, both, 90_000);
@@ -199,11 +205,17 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
   let again: Awaited<ReturnType<typeof start>> | null = null;
   try {
     const owner = await openAdminConn(ep, b.id, `127.0.0.1:${beta.meshPort()}`, signMemberJwt("w1", ep.id()));
-    const begun = await adminRaw(owner.conn, "POST", "/copies/restore", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ station: a.id, gen, from: { s3: "r2" } })));
+    const begun = await adminRaw(owner.conn, "POST", "/copies/restore", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ station: a.id, gen: published.gen, from: { s3: "r2" } })));
     assert.equal(begun.status, 202, begun.body.toString());
     const ready = await given("the copy brought from S3", () => readJson(join(b.data, "restore", "ready.json")), both, 60_000);
     assert.equal(Object.hasOwn(ready, "liveFilter"), false, "no local filter for an empty deletion log");
-    assert.deepEqual(ready, { origin: a.id, workspace: "w1", gen, name: "alpha", from: "s3:r2" });
+    assert.deepEqual(ready, {
+      origin: a.id, workspace: "w1", gen: published.gen, name: "alpha", from: "s3:r2",
+      liveSource: {
+        origin: a.id, owner: b.id, workspace: "w1", target: "r2", scope: deleteTargetScope(target),
+        gen: published.gen, key: published.key, digest: published.digest,
+      },
+    });
     await beta.stop();
     again = await start(1);
     const back = await given("alpha's chat taken back on beta from S3", async () => {

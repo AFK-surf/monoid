@@ -409,7 +409,7 @@ test("a copies setting, a restore and a retire refused say their codes through t
   let refuse: (() => never) | null = null;
   const copies = { restore: () => { throw new Error(notEmpty); } } as any;
   const retire = { again: async () => { if (refuse !== null) refuse(); } } as any;
-  const config = { raw: () => ({}), updateSoon: async () => {} } as any;
+  const config = { raw: () => ({}), updateSoon: async (fn: (raw: Record<string, unknown>) => void) => { fn({}); } } as any;
   const r = rig({ allRoutes: () => copiesRoutes({ copies, retire, starts: true, config }) });
   const json = (o: unknown) => Buffer.from(JSON.stringify(o));
   const target = { id: "a", name: "a", bucket: "bkt", accessKeyId: "k", secretAccessKey: "s", encryptionKey: "ab".repeat(32) };

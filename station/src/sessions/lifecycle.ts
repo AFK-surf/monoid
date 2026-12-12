@@ -31,7 +31,7 @@ import { transcriptPathsSoon, transcriptSourcesSoon } from "../read/transcript-s
 import { forgetMarksSoon, marksDir } from "../read/transcripts.ts";
 import { walkBounded, yieldLoop } from "../ops/walk.ts";
 import { ARCHIVED_WORKSPACE_BATCH, AUTO, type ArchivedWorkspace, type Attachment, IDLE_UNARCHIVED_BATCH, MANUAL, RUNTIME_SESSIONS_BATCH, type Quote, STILLFAIL_SURFACE, type ThreadRow, type WorkOf, type ArchiveLook, type SessionRow, recentConversations } from "../store/store.ts";
-import { CMFT_READY, shortLivedChats } from "../comma/retention.ts";
+import { CMFT_READY, shortLivedChats } from "../store/cmft-retention.ts";
 import { sessionBindingsReady } from "../store/session-bindings-index.ts";
 import { archiveMarksReady } from "../store/archive-mark-index.ts";
 import type { SessionChange } from "./accounts.ts";

@@ -2,7 +2,7 @@
 // S3/R2 target, let go of the disk only past `evictArchivedAfterDays` and only while the archive checks out ("没有在云端
 // 归档的，不删"), its chat, history and files brought back as they are read or the conversation is shown again.
 import { CmftConnectRuntime } from "../src/comma/cmft.ts";
-import { CMFT_READY } from "../src/comma/retention.ts";
+import { CMFT_READY } from "../src/store/cmft-retention.ts";
 import { Admin } from "../src/api/admin.ts";
 import { png4k } from "./cas-png.ts";
 import assert from "node:assert/strict";

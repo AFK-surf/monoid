@@ -5,7 +5,7 @@
 // validation, in-place Bearer token refresh, global server shadowing, and `_meta.source_message_ids`
 // provenance), inject persisted `system_instructions`, and emit `cmft.usage` / `cmft.draft`
 // JSON-RPC notifications over the owning Comma `/v1/connect` socket.
-import { CMFT_REGISTER, CMFT_RETENTION } from "./retention.ts";
+import { CMFT_REGISTER, CMFT_RETENTION } from "../store/cmft-retention.ts";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
