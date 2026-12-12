@@ -2103,6 +2103,7 @@ export class CloudSync {
     if (ownersChanged) {
       for (const [id, prev] of prevOwned) {
         if (owners.get(id) !== prev) {
+          core.views?.local.forgetMoves(prev, id);
           this.#skippedWorkspace.delete(id);
           this.#failedWorkspace.delete(id);
           this.#skippedFeedback.delete(id);

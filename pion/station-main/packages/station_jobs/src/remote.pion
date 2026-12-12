@@ -542,21 +542,10 @@ fn mirror_compound_key(room_id : String, mirror_name : String) -> String {
 }
 
 fn RemoteManager::path_has_live_remote_job(self : RemoteManager, dir : String) -> Bool {
-  for i in 0..<self.jobs.job_ids.length() {
-    match self.jobs.jobs.get(self.jobs.job_ids[i]) {
-      Some(j) => {
-        if job_state_is_up(j.state)
-        && (station_common::str_has_prefix(j.id, "remote_") || station_common::str_has_prefix(j.session, "remote:"))
-        && j.cwd.length() > 0
-        && path_is_within(self.fs.sep, j.cwd, dir)
-        {
-          return true
-        }
-      }
-      None => ()
-    }
-  }
-  false
+  self.jobs.activity.up.any_job(self.jobs.jobs, true, fn(j : JobRecord) -> Bool {
+    (station_common::str_has_prefix(j.id, "remote_") || station_common::str_has_prefix(j.session, "remote:"))
+    && j.cwd.length() > 0 && path_is_within(self.fs.sep, j.cwd, dir)
+  })
 }
 
 fn RemoteManager::room_has_live_job(self : RemoteManager, rid : String) -> Bool {

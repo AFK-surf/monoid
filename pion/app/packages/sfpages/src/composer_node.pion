@@ -255,10 +255,15 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
   let head = fn() { if made is Some(_) { None } else { sfbase::chat_view_now(src, r) } }
   // (a new chat's while nothing can run it; a chat's while it goes to another station: shut, saying so in its place)
-  let locked = fn() {
-    match made {
-      Some(m) => (m.locked)()
-      Option::None => collections::opt_map(head(), fn(h) { h.moving is Some(_) }).unwrap_or(false)
+  let locked : () -> Bool = match made {
+    Some(m) => m.locked
+    Option::None => {
+      // A message changes the chat's head. Only a change in whether it can be edited concerns the composer.
+      let moving = signals::computed(fn(_) {
+        sfbase::chat_move_asked(r.station, r.session) || collections::opt_map(head(), fn(h) { h.moving is Some(_) }).unwrap_or(false)
+      }, loc="src/sfpages/composer_node.pion@stillfail")
+      v.owns(fn() { moving.dispose() }) |> ignore
+      fn() { moving.get() }
     }
   }
   // (what it says before send: each thread it is copied to, as its head says)
@@ -362,6 +367,24 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       sf::dmax(0.0, (open_h - shut_h - b) * (1.0 - k))
     }
   }
+  // (the card a chat going to another station has in its place (chat_moving_node), while it shows: the round buttons
+  // over the foot stand over it too where it is taller than the room the composer keeps over itself)
+  let moving_card : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let moving_card_made = signals::signal(0)
+  let moving_lift = fn(u : view::View, st : Stand, slack : Double) -> Double {
+    moving_card_made.get() |> ignore
+    match moving_card.v {
+      Some(c) if c.alive() && !c.shown_nowhere() =>
+      match c.laid_size_told() {
+        Some((_, h)) => {
+          let one_line = sf::dmax(sf::theme().round.side, node_field_line(u.words_scale()))
+          sf::dmax(0.0, h - (one_line + 2.0 * st.place().capsule_pad) - slack)
+        }
+        Option::None => 0.0
+      }
+      _ => 0.0
+    }
+  }
   if made is Option::None {
     match v.lent(composer_floats_drop_lent) {
       Some((drop, drop_said)) => {
@@ -373,7 +396,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
             scale: fn() { u.words_scale() }, apart: fn() { apart() },
             pane: pane,
           }
-          over + slack_and_morph_at(u, st, wide) - sent_over.shown(u) + foot_shift.shown(u)
+          let slack = slack_and_morph_at(u, st, wide)
+          over + slack - sent_over.shown(u) + foot_shift.shown(u) + moving_lift(u, st, slack)
         }) }
         drop_said.set(drop_said.untracked() + 1, loc="src/sfpages/composer_node.pion@stillfail")
       }
@@ -553,6 +577,15 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       composer_backdrop_over
     }
     composer_foot_scrim_node(foot, roomy, made, backdrop_top, lift_backdrop_top, fn(u) { shared.morph.shown(u) }, fn(u) { shared.sent_over.shown(u) })
+    // (a chat going to another station: its whole foot one card saying so (chat_moving_node), what stands over its
+    // composer and the composer laid out nowhere meanwhile, kept as they are, its draft with them, till it is there)
+    let moving_now = fn() { made is None && locked() }
+    // (its field let go as it begins, so neither keys nor an input method go on writing in what is laid out nowhere)
+    foot.reacts(moving_now, fn(on) {
+      if on && w.field.focused() {
+        w.field.let_go()
+      }
+    })
     match made {
       Option::None =>
       match over_it {
@@ -573,8 +606,11 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
                 }
               }
             }), loc="src/sfpages/composer_node.pion@stillfail")
-            .in_use(view::Live::By(fn() { !field_menu_hides() }))
+            .in_use(view::Live::By(fn() { !field_menu_hides() && !locked() }))
             |> ignore
+            o.reacts(moving_now, fn(on) {
+              o.laid_nowhere(.Is(on), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+            })
             match over_in {
               Some(way) if from_at is None =>
               way.go(o, 1.0, motion::tween(140.0, ease=ui::Ease::Out, delay=100.0), loc="src/sfpages/composer_node.pion@stillfail")
@@ -596,12 +632,20 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       Some(_) => ()
       _ => panic("unreachable")
     }
+    if made is Option::None {
+      foot.show(moving_now, at_once=true, fn(o) {
+        moving_card.v = Some(o)
+        moving_card_made.set(moving_card_made.untracked() + 1)
+        let moving = fn() { sfbase::chat_move_shown(r.station, r.session, collections::opt_bind(head(), fn(h) { h.moving })) }
+        chat_moving_node(o, src, r, moving, fn() { stand.at(stand.composer_w) }, fn() { sf::composer_box_corner(stand.place().corner) })
+      }, loc="src/sfpages/composer_node.pion@stillfail")
+    }
     composer_box_node(foot, src, r, w, tips, head, note, locked, stand, foot_shift, fn(f) {
       drawn_top.v = f
       drawn_top_said.set(drawn_top_said.untracked() + 1)
     }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, shared=shared)
     // (what went wrong, under it)
-    foot.show(at_once=true, fn() { composer_wrong(w) != "" }, fn(e) {
+    foot.show(at_once=true, fn() { composer_wrong(w) != "" && !moving_now() }, fn(e) {
       sf::style_node(e, fn() { error_box() }, loc="src/sfpages/composer_node.pion@stillfail")
       sf::words_node(e, fn() { composer_wrong(w) }, fn() { composer_error_words }, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/composer_node.pion@stillfail")
@@ -787,12 +831,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Option::None => false
     }
   }
-  let locked = fn() {
-    match own {
-      Some(m) => (m.locked)()
-      Option::None => collections::opt_map(head(), fn(h) { h.moving is Some(_) }).unwrap_or(false)
-    }
-  }
+  let locked = no_files
   // (what send does: a chat's into it; a new chat's its own)
   let send = fn(w : sfbase::Writing) {
     match own {
@@ -1112,7 +1151,11 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       .hides(.By(m.away), loc="src/sfpages/composer_node.pion@stillfail")
       .in_use(.By(fn() { !(m.away)() }))
       |> ignore
-      Option::None => ()
+      Option::None =>
+      // Keep the draft mounted. Change layout and keyboard focus together as the move starts or ends.
+      box.reacts(locked, fn(on) {
+        box.laid_nowhere(.Is(on), loc="src/sfpages/composer_node.pion@stillfail").in_use(.Is(!on)) |> ignore
+      })
     }
     // (drawn off where it is laid out as its foot's room goes its way on the page's: chat_composer_node's foot_shift)
     box.offset(.By(fn() { (0.0, foot_shift.shown(box)) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
@@ -1579,7 +1622,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           if spec.chat {
             Some(fn() {
               match head() {
-                Option::Some(pos) if (match pos.moving { Some((_, said)) => true, _ => false }) => match pos.moving { Some((_, said)) => said, _ => panic("unreachable") }
+                // (going to another station: read only, its card at the list's foot saying where and how far)
+                Some(h) if h.moving is Some(_) => sf::t("web-main.composer.placeholderMoving")
                 Some(h) if h.updating => sf::t("web-main.composer.placeholderUpdating")
                 Some(h) if h.offline => sf::t("web-main.composer.placeholderOffline")
                 Some(h) if h.archived => sf::t("web-main.composer.placeholderArchived")
@@ -1904,7 +1948,8 @@ fn node_open_room(stand : Stand, wide : Double) -> Double {
 /// Whether chat `h`'s composer offers 抄送 (its agents' threads in Slack or Feishu: cc_chooser's).
 fn cc_shown(h : Option[sfbase::ChatView]) -> Bool {
   match h {
-    Option::Some(at) if ((match at.thread { Some(_) => true, _ => false })) && (match at.cc { cc => true, _ => false }) => match at.cc { cc => cc.length() > 0, _ => panic("unreachable") }
+    // (none while it goes to another station: read only)
+    Some(at) => at.thread is Some(_) && at.moving is Option::None && at.cc.length() > 0
     _ => false
   }
 }
@@ -2120,7 +2165,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
 /// Typing warms chat `r`'s agent's runtime, so a cold start overlaps the writing: the first time, then a minute after
 /// the last (warm's, at moment `at`).
 fn composer_warm(src : sfbase::Source, r : sfbase::ChatRef, at : Double) -> Unit {
-  guard sfbase::chat_view_now(src, r) is Some(h) && !h.archived && !h.offline && !src.read_only else { return }
+  guard sfbase::chat_view_now(src, r) is Some(h) && !h.archived && !h.offline && !src.read_only && h.moving is None && !sfbase::chat_move_asked(r.station, r.session) else { return }
   let (n, last) = collections::ordered_map_get_mapkey(composing_node.warmed, r.session).unwrap_or((0, dmath::neg_inf()))
   if n > 0 && at - last < warm_every_ms {
     return
@@ -2242,6 +2287,7 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
     let (cc, th) = to()
     collections::arr_map(cc, fn(o) {
       Some(sf::menu_item_of(o.place, chosen=o.on, fn() {
+        guard !sfbase::chat_moving_refused(src, r) else { return }
         (src.call)(
           "chat.cc",
           codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("to", codec::Json::Number(o.thread, Option::None)), ("on", (if (!o.on) { codec::Json::True } else { codec::Json::False }))])),
@@ -3116,8 +3162,7 @@ fn attach_open_node(plus : view::View, src : sfbase::Source, key : String) -> Un
 fn no_files_reason(src : sfbase::Source, r : sfbase::ChatRef) -> String {
   match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
     // (a chat going to another station: that, as its composer says it)
-    // (a chat going to another station: that, as its composer says it)
-    Option::Some(at) if (match at.moving { Some((_, said)) => true, _ => false }) => match at.moving { Some((_, said)) => said, _ => panic("unreachable") }
+    Some(at) if at.moving is Some(_) => sf::t("web-main.composer.placeholderMoving")
     _ => sf::t("web-main.composer.filesLocked")
   }
 }
@@ -3131,6 +3176,10 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : s
 
   let take = fn() {
     let off_files = signals::untracked(no_files)
+    if off_files && r.session != "" && sfbase::chat_moving(src, r) {
+      if !sfbase::draft_taken(w.key).is_empty() { sfbase::moving_refused_said() }
+      return
+    }
     let mut refused = false
     // (files let go on it together taken in as one drop, as the old composer takes them)
     let dropped : Array[sfbase::Dragged] = []
@@ -3257,6 +3306,7 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   ui::haptic(.KeyboardTap)
   let words = sent_words(w)
   let rk = r.station + "\u{1}" + r.session

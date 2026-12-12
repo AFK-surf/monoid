@@ -1123,8 +1123,8 @@ pub fn handle_l3_op(
     while sess.core.chat_find_turn() {}
     match answered {
       None => return Some(ok_resp(base_codec::json_null()))
-      Some((resp_json, _bytes)) => {
-        match base_codec::json_parse(resp_json) {
+      Some((resp_json, bytes)) => {
+        match parity_wire(resp_json, bytes) {
           base_codec::JsonParseResult::Ok(j) => return Some(ok_resp(j))
           base_codec::JsonParseResult::Err(e) => return Some(err_resp("bad wire json: " + e))
         }
@@ -1135,8 +1135,8 @@ pub fn handle_l3_op(
     let frames = sess.core.refresh_topic_wire(j_s(args, "topic"))
     let out : Array[base_codec::Json] = []
     for i in 0..<frames.length() {
-      let (s, _) = frames[i]
-      match base_codec::json_parse(s) {
+      let (s, bytes) = frames[i]
+      match parity_wire(s, bytes) {
         base_codec::JsonParseResult::Ok(j) => out.push(j)
         base_codec::JsonParseResult::Err(_) => ()
       }
@@ -1186,4 +1186,16 @@ pub fn handle_l3_op(
   }
 
   None
+}
+
+// Only the line-oriented test driver wraps binary preview frames. Keep the actual wire JSON too,
+// so parity tests can feed it to the app unchanged and count both parts before applying deltas.
+fn parity_wire(text : String, bytes : Option[Bytes]) -> base_codec::JsonParseResult {
+  let parsed = base_codec::json_parse(text)
+  if bytes is Some(b) && text.contains("\"inlinePreviews\"") && parsed is base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) {
+    fields.push(("previewBytes64", base_codec::json_str(base_codec::base64_encode(b))))
+    fields.push(("previewJsonBytes", base_codec::json_int(text.length())))
+    fields.push(("previewJson", base_codec::json_str(text)))
+  }
+  parsed
 }

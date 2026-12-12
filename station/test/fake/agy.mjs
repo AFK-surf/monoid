@@ -91,7 +91,7 @@ async function printUsage() {
   process.exit(0);
 }
 async function signIn() {
-  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME, remote: process.env.SSH_CONNECTION ?? null, key: process.env.GEMINI_API_KEY ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME, unifiedLogin: process.env.AGY_UNIFIED_LOGIN ?? null, remote: process.env.SSH_CONNECTION ?? null, key: process.env.GEMINI_API_KEY ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
   if (!process.stdin.isTTY) { process.stderr.write('not a terminal\n'); process.exit(1); }
   process.stdin.setRawMode(true);
   if (process.env.SSH_CLIENT) {

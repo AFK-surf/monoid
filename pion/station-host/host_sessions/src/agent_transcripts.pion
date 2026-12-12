@@ -17,6 +17,7 @@ fn transcript_dir(runtime : String) -> String {
     "claude" => "projects"
     "codex" => "sessions"
     "dsh" => "dsh-sessions"
+    "mar" => "mar"
     "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" => runtime + "/sessions"
     _ => "dsh-sessions"
   }

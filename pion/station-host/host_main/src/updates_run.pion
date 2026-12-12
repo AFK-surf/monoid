@@ -32,7 +32,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   let items : Map[String, Item] = Map::new()
   let kinds = ["station"]
   for k in station_drivers::runtime_kinds() {
-    if !(k is Acp) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
+    if !(k is Acp) && !(k is Mar) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
   }
   for k in kinds { items.set(k, empty_item()) }
   remove_own_node_links(env_get(w, "HOME").unwrap_or(""), data, station_sys::os_name())
@@ -147,6 +147,7 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, reply : 
     let kinds_here = move kinds
     scope(w, fn(inner : Scope) -> Unit {
       if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants_included)) }) }
+      spawn(inner, fn() -> Unit { works.put(door, Work::MarRead(probe_mar(w, stop, app))) })
       for entry in kinds_here {
         let (kind, gen) = entry
         spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, gen, read_runtime(w, stop, data, app, kind))) })
@@ -204,6 +205,13 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
     }
     // Match Node `updates.ts:707-711`: apply each runtime as it arrives without broadcasting per-runtime overview bursts;
     // `Checked` publishes once after all runtimes settle.
+    MarRead(version) => {
+      let item = empty_item()
+      item.installed = version is Some(_)
+      item.version = version
+      self.items.set("mar", item)
+      self.changed(w)
+    }
     RuntimeRead(kind, gen, seen) => self.apply_runtime_read(kind, gen, item_of(seen))
     Checked => {
       self.checking = false

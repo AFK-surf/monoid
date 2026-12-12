@@ -69,7 +69,7 @@ test "parity(accounts-kimi): Claude Code profile_env, keyFile, and cleared login
     access_login: true,
   }
   let rts = station_drivers::profile_runtimes(kprof)
-  debug_assert(rts.length() == 1 && station_drivers::runtime_kind_eq(rts[0], station_drivers::RuntimeKind::Claude), "kimi login runs claude only")
+  debug_assert(rts.length() == 2 && rts[0] is Claude && rts[1] is Mar, "Kimi login keeps Claude first and supports MAR")
   let kenv = station_drivers::profile_env(kprof, station_drivers::RuntimeKind::Claude, "/")
   debug_assert(ck_hdr(kenv, "ANTHROPIC_BASE_URL") == "https://api.kimi.com/coding", "kimi claude base URL")
   debug_assert(ck_hdr(kenv, "ANTHROPIC_AUTH_TOKEN") == "" && ck_hdr(kenv, "ANTHROPIC_API_KEY") == "", "no inline token when keyFile used")

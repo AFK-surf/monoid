@@ -90,6 +90,21 @@ function artifactsOf(args: string[]): boolean | undefined {
 /// processes on the same agents' door as identical.
 export const normalizeMcpUrl = (url: string): string => url.replace(/\/mcp\/core$/, "/mcp");
 
+/// The third-party MCP servers a process mounts apart from `stillfail` (`/mcp/core`), one a display, from the session's
+/// `[<display>=]<server>[@<station>]` (another station's server, its route pinned to that station for this process's
+/// life): Claude Code names each `sf-<display>`, Pi `piMountName(display)`.
+export function mcpMounts(baseMcpUrl: string, servers: readonly string[]): { display: string; url: string }[] {
+  const out: { display: string; url: string }[] = [];
+  const seen = new Set<string>();
+  for (const srv of servers) {
+    const display = srv.split("@")[0]!.split("=")[0]!;
+    if (!display || display === "stillfail" || seen.has(display)) continue;
+    seen.add(display);
+    out.push({ display, url: `${baseMcpUrl}/x/${encodeURIComponent(srv)}` });
+  }
+  return out;
+}
+
 /// The address of the station's tools a process was started with (its --mcp-config); null when it does not say.
 export function mcpUrlOf(args: string[]): string | null {
   try {
@@ -364,18 +379,9 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
       const authHeader = { Authorization: `Bearer \${${MCP_TOKEN_VAR}}` };
       const baseMcpUrl = normalizeMcpUrl(options.mcpUrl);
       mcpServersConfig.stillfail = { type: "http", url: `${baseMcpUrl}/core`, headers: authHeader };
-      const seenExtra = new Set<string>();
-      // (`[<display>=]<server>[@<station>]`: shown as `sf-<display>`; another station's server, its route pinned to
-      // that station for this process's life)
-      for (const srv of options.mcpServers ?? []) {
-        const name = srv.split("@")[0]!.split("=")[0]!;
-        if (!name || name === "stillfail" || seenExtra.has(name)) continue;
-        seenExtra.add(name);
-        mcpServersConfig[`sf-${name}`] = {
-          type: "http",
-          url: `${baseMcpUrl}/x/${encodeURIComponent(srv)}`,
-          headers: authHeader,
-        };
+      // (shown as `sf-<display>`)
+      for (const { display, url } of mcpMounts(baseMcpUrl, options.mcpServers ?? [])) {
+        mcpServersConfig[`sf-${display}`] = { type: "http", url, headers: authHeader };
       }
     }
     const mcpConfig = { mcpServers: mcpServersConfig };

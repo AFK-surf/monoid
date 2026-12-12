@@ -24,10 +24,10 @@ for (const file of tracked) {
 const AGENTS_MOST = 16_384;
 const OVER: Record<string, number> = {
   ".github/AGENTS.md": 16_847,
-  "pion/station/AGENTS.md": 26_202,
+  "pion/station/AGENTS.md": 26_181,
   "pion/station-main/AGENTS.md": 18_899,
   "station/src/agents/AGENTS.md": 19_287,
-  "station/src/move/AGENTS.md": 17_133,
+  "station/src/move/AGENTS.md": 17_033,
   "station/src/replica/AGENTS.md": 19_892,
   "station/src/sessions/AGENTS.md": 18_862,
 };

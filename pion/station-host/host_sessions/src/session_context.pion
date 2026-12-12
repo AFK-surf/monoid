@@ -425,7 +425,7 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:false,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
-  match warm_start(w,s,owner,row,bin,spec,owner.read_back.contains(key),WarmTurn::{input:input,prompt:"",warm_only:true}) {
+  match warm_start(w,s,owner,row,bin,spec,owner.read_back.contains(key),WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true}) {
     Err(e) => { inbox.release(w); Err(e) }
     Ok(_) => {
       match owner.warm.get(key) { Some(r) => r.idle_at = owner.mono_ms(); None => () }

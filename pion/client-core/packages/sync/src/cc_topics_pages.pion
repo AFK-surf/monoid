@@ -153,7 +153,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   let cid = topic_text(topic, "id")
   if st == "hub" {
     let value = if topic.name == "connectCandidates" {
-      base_codec::json_obj([("candidates", base_codec::json_arr([]))])
+      present::as_shaped("HubModelCandidates", self.hub_model_candidates(ws, cid, infos))
     } else {
       self.hub_connect_page(ws, cid)
     }

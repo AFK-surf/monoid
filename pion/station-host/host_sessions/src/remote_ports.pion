@@ -194,9 +194,9 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.remote_tree("treeBytes", path, reply)
     },
     workspace_size:fn(path : String, limit : Int64, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      let waits = self.place_waits
+      let pool = self.trees.pool
       reply(Ok(self.workspace_sizes.remote_size(path, limit, fn(job : host_upkeep::WorkspaceWalk) -> Bool {
-        match waits { Some(pool) => pool.submit(Job::WorkspaceWalk(job)); None => false }
+        pool.submit(Job::WorkspaceWalk(job))
       })))
     },
     bring_back:fn(entry : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {

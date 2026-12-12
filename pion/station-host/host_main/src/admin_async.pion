@@ -184,7 +184,7 @@ fn run_admin_task(
     }
     UpkeepPass(now, done) => {
       let _ = host_sessions::ask_job_upkeep(sessions)
-      let r = match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock) {
+      let r = match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock, upkeep.pass) {
         Ok(v) => upkeep_json_ok(v)
         Err(e) => upkeep_err(500, e)
       }

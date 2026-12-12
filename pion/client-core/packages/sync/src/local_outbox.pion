@@ -1133,7 +1133,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
             }
           } else if self.follow_moved_reply(rt, msg.station, reply, thread=Some(msg.thread), send=send) {
             // The same queued message will be sent to the destination.
-          } else {
+          } else if !self.keep_moving_refusal(rt, msg.station, msg.thread, msg.client_key, reply, send) {
             // Answered (a 4xx refusal, a 5xx): kept failed as the station said, never sent again by the link coming up.
             if reply.status == 409 {
               match self.send_reports { Some(r) => r.send_failed(send, rt.now()); None => () }

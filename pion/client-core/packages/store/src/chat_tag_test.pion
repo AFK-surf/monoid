@@ -51,7 +51,7 @@ test "open_account_db adds chat.project and the columns made of a record, chat_t
   let (_, writes, _, begun, _) = db.since(from)
   chat_tag_must(writes == 0 && begun == 0, "no write at an open with all of it there")
   // what the logs take, counted by triggers: made once, nothing written at the next open
-  chat_tag_must(db.room_tables && db.room_triggers.keys().length() == 8, "log_bytes, log_bytes_done and their eight triggers made")
+  chat_tag_must(db.room_tables && db.room_triggers.keys().length() == 15, "four accounting triggers per log and three to retire originals")
   let at = db.ran.length()
   match ensure_log_bytes(h.db) {
     sql::SqlResult::Ok(_) => ()

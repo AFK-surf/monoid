@@ -1,5 +1,6 @@
 // Thread entries, letters, session transcripts, log caches/spans/revisions, room eviction, and message search (account.ts).
 import type { SqlValue } from "../host.ts";
+import { publicEntry, splitEntry } from "../inline-previews.ts";
 import { lowerBound, upperBound } from "../ordered.ts";
 import { get } from "../util.ts";
 import { work } from "../work.ts";
@@ -66,6 +67,8 @@ export class ThingsSnapshot {
 }
 
 export class LogsStore {
+  /// Only after ensureLogBytes has made the table and its triggers. Otherwise the file reader has the attachment.
+  entryPreviews = false;
   readonly #env: DbEnv;
   readonly #slack: SlackSaidStore;
   /// Whether what was said can be found (`said` is there; it could not be made without room).
@@ -1093,7 +1096,12 @@ export class LogsStore {
         const held = new Map<number, SqlValue>();
         for (const r of this.#env.sql.all(`SELECT ${col}, json FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ?`, [station, k, lo, hi])) held.set(r[0] as number, r[1]);
         const toWrite: [number, string][] = [];
-        for (const [n, value] of items) {
+        const previews = table === "entry" && this.entryPreviews;
+        const metadataOnly = table === "entry" && !previews;
+        let originals: Map<number, string> | undefined;
+        for (const [n, item] of items) {
+          const split = previews ? splitEntry(item, n) : undefined;
+          const value = metadataOnly ? publicEntry(item) : split ? split[0] : item;
           const json = JSON.stringify(value);
           const was = held.get(n);
           if (was === json || (keep && was !== undefined)) continue;
@@ -1102,6 +1110,10 @@ export class LogsStore {
           // An import protects only rows held before the batch began.
           if (table === "entry" && !keep) held.set(n, json);
           toWrite.push([n, json]);
+          if (table === "entry") {
+            if (split?.[1]) (originals ??= new Map()).set(n, split[1]);
+            else originals?.delete(n);
+          }
           this.#logCache.delete(K(table, station, id, n));
           if (was === undefined) added.push(n);
           written.push([n, value]);
@@ -1114,6 +1126,16 @@ export class LogsStore {
           const params: SqlValue[] = [];
           for (const [n, json] of chunk) params.push(station, k, n, json);
           this.#env.sql.run(`INSERT OR REPLACE INTO ${table} (station, ${key}, ${col}, json) VALUES ${placeholders}`, params);
+        }
+        // Put only each number's last originals after all entry replacements have retired older ones.
+        if (originals?.size) {
+          const sources = [...originals];
+          for (let i = 0; i < sources.length; i += 200) {
+            const chunk = sources.slice(i, i + 200);
+            const params: SqlValue[] = [];
+            for (const [n, text] of chunk) params.push(station, k, n, text);
+            this.#env.sql.run("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES " + chunk.map(() => "(?, ?, ?, ?)").join(", "), params);
+          }
         }
       }
       if (cutAfter !== null) {

@@ -242,6 +242,11 @@ export type Platform = {
   /// Where that installer downloads build `url` before it checks it: ~/.cache/antigravity/staging (agy.tar.gz, or agy
   /// where it is not a tarball), %LOCALAPPDATA%\antigravity\staging\agy.exe on Windows.
   agyStaging: (env: Env, url: string) => string | null;
+  /// Whether this machine's libc is musl, as npm and the runtimes' installers tell it (by its loader's file).
+  muslSoon: () => Promise<boolean>;
+  /// Where Claude Code's own installer downloads build `build` (`linux-x64`, `linux-x64-musl`…) of `version`:
+  /// ~/.claude/downloads/claude-<version>-<build>, on Windows %USERPROFILE%\.claude\downloads\…-<build>.exe.
+  claudeDownload: (env: Env, version: string, build: string) => string | null;
   /// The kind of the installer a release carries for this machine: bin/install.<lang>.<this> (scripts/installers.ts).
   installerExt: "sh" | "ps1";
   /// Starts `script` (the installer the running release carries, scripts/release-sign.ts) apart from the station, run

@@ -174,8 +174,8 @@ fn AdminListChatsStatJob::run(self : AdminListChatsStatJob) -> Unit {
 fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, waits : WaitPool, done : host_http::Pending) -> Option[host_http::Reply] {
   // Precompute active watch jobs per session
   let watch_by_sess : Map[String, Array[station_jobs::JobRecord]] = Map::new()
-  for j in jobs.list() {
-    if j.watch && station_jobs::job_state_is_up(j.state) {
+  for j in jobs.up_jobs() {
+    if j.watch {
       let arr = watch_by_sess.get(j.session).unwrap_or([])
       arr.push(j)
       watch_by_sess.set(j.session, arr)

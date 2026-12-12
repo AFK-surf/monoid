@@ -335,7 +335,10 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
   v.push(("authorKind", readops_core::author_kind(readops_core::field(r, "author_kind"))))
   v.push(("author", readops_core::field(r, "author")))
   v.push(("text", readops_core::field(r, "text")))
-  v.push(("attachments", readops_core::json_list(readops_core::field(r, "attachments"), readops_core::parse_attachment)))
+  let attachments = readops_core::field(r, "attachments")
+  let post = !letter_log && !is_edit && (readops_core::field(r, "author_kind") is base_codec::Json::Str("agent")) &&
+  (readops_core::field(r, "letter") is base_codec::Json::Null)
+  v.push(("attachments", if post { readops_core::entry_attachments(attachments) } else { readops_core::json_list(attachments, readops_core::parse_attachment) }))
   v.push(
     (
       "quotes",

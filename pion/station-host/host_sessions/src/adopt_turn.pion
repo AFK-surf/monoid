@@ -167,7 +167,7 @@ fn adopt_cut_off_turns_with(
     match turn_left_under_way(db, key, handed.get(key)) {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
-      Some(turn) if auto_resume_cut_off || (crash_resume && crash_resumable(db, key)) => {
+      Some(turn) if (auto_resume_cut_off || (crash_resume && crash_resumable(db, key))) && session_runtime_of(db, key) != "mar" => {
         let tid = match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
           Ok(Some(r)) => int_column(r, "thread")
           _ => 0L
@@ -277,6 +277,7 @@ fn auto_resume_turn_with(
     Ok(Some(r)) => r
     _ => return
   }
+  if text_column(srow, "runtime") == "mar" { return }
   // (its place not held, it is not kept: resumed now, its login not at hand failing it as below)
   let keep = match park {
     Some(f) => f
@@ -451,7 +452,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let link = move link
     let planned = move planned
     let env = match left_agent_env(runners, id) { Some((_, e)) => e; None => [] }
-    let followed = WarmTurn::{ input: input, prompt: "", warm_only: false }
+    let followed = WarmTurn::{mar: None, input: input, prompt: "", warm_only: false }
     // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
     let agent = match planned {
       Some(spec) => {

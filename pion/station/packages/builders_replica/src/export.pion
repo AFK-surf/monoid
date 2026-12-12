@@ -3168,7 +3168,7 @@ fn Exporter::export_transcripts(
       }
     }
     if valid_sources.length() > 0 {
-      let (located, _) = finder.sources(self.data_dir, [], valid_sources, places, anywhere=true)
+      let (located, _) = finder.transfer_sources(self.data_dir, [], valid_sources, places, anywhere=true)
       let failed = finder.take_failed_dirs()
       for fi in 0..<failed.length() {
         let d = failed[fi]

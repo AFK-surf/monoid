@@ -415,6 +415,22 @@ export class SessionsThreadsStore {
     return row;
   }
 
+  /// The newest listed thread containing this session when its chat row is not held yet.
+  /// Drive the join from the session's own index entries, even on a station with a long history.
+  listedThreadForSession(station: string, session: string): number | null {
+    const rows = this.#env.sql.all(
+      "SELECT t.id, t.sort_at, t.created_at FROM thread_member AS m CROSS JOIN thread AS t " +
+      "WHERE m.station = ? AND m.session = ? AND t.station = m.station AND t.id = m.thread AND t.listed = 1",
+      [station, session],
+    );
+    let best = rows[0];
+    for (const row of rows) {
+      if (!best || Number(row[1]) > Number(best[1]) || (row[1] === best[1] &&
+        (Number(row[2]) > Number(best[2]) || (row[2] === best[2] && Number(row[0]) > Number(best[0]))))) best = row;
+    }
+    return best ? (best[0] as number) : null;
+  }
+
   /// The station's chat bound to an agent: the still.fail thread it started.
   threadOf(station: string, session: string): number | null {
     const r = this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ? AND surface IN (${OWN_IN}) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT 1`, [station, session])[0];

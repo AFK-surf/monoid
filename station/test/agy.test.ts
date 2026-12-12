@@ -2696,7 +2696,7 @@ test("which profiles run it, and none of the machine's Google accounts", (t) => 
 test("a Google account: signed in in its terminal interface (the way chosen, Google's page relayed, the code pasted back), in the profile's files; then checked, and its sessions run on it", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "google");
   const dump = join(data, "google-dump");
-  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, GEMINI_API_KEY: "machine-key", SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 22" } as Record<string, string>;
+  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, AGY_UNIFIED_LOGIN: "1", GEMINI_API_KEY: "machine-key", SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 22" } as Record<string, string>;
   const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
   const wait = async (state: LoginState) => until(() => logins.get("g")?.state === state);
   const check = () => checkProfile({ runtime: "agy", kind: "subscription", key: "", via: {}, home, env, machine: false, lang: "en" });
@@ -2706,6 +2706,7 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
     await wait("needs_code");
     assert.match(logins.get("g")!.url ?? "", /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?.*redirect_uri=https%3A%2F%2Fantigravity\.google%2Foauth-callback/);
     const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
+    assert.equal(run.unifiedLogin, "0");
     // Its HOME an empty directory of its own (its sign-in copied into the profile's agy/ once done), its sign-in kept in a
     // file there (AGY_FILE_TOKENS), its question to the terminal answered; none of the machine's keys.
     assert.deepEqual([run.args, run.home, run.remote, run.key, run.fileTokens, run.forceFileTokens], [[], run.home, null, null, AGY_FILE_TOKENS.SSH_CLIENT, AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE]);
@@ -2728,6 +2729,7 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
   const { options, driver } = setup();
   const signed = { ...options, profile: { ...options.profile, home, access: { kind: "subscription" } } };
   assert.equal(agyEnv(signed).GEMINI_API_KEY, undefined);
+  assert.equal(agyEnv({ ...signed, profile: { ...signed.profile, env: { AGY_UNIFIED_LOGIN: "1" } } }).AGY_UNIFIED_LOGIN, "1");
   const s = await driver.open(signed, () => {});
   await s.dispose();
 });
@@ -2735,13 +2737,15 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
 test("a company's Google account: signed in by Google Cloud's way, its licence chosen, not done on its first file with only a token", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "company");
   const dump = join(data, "company-dump");
-  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, FAKE_AGY_LICENSES: "1" } as Record<string, string>;
+  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, AGY_UNIFIED_LOGIN: "1", FAKE_AGY_LICENSES: "1" } as Record<string, string>;
   const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
   const wait = async (state: LoginState) => until(() => logins.get("c")?.state === state);
   try {
     await logins.start({ id: "c", runtime: "agy", home, enterprise: true }, "en");
     await wait("needs_code");
     assert.match(logins.get("c")!.url ?? "", /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/);
+    const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
+    assert.equal(run.unifiedLogin, "0");
     await logins.submitCode("c", "4/0Ab-company", "en");
     await wait("done");
     // Its second way (the arrow down, then Enter), Continue with Google Cloud, the code, then its licence.
@@ -3012,6 +3016,7 @@ test("signed in again over a sign-in there is (a person's and a company's): `agy
       await logins.start({ id: "a", runtime: "agy", home, ...(enterprise ? { enterprise } : {}) }, "en");
       await wait("needs_code");
       const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
+      assert.equal(run.unifiedLogin, "0");
       assert.equal(run.fileTokens, AGY_FILE_TOKENS.SSH_CLIENT);
       assert.equal(run.forceFileTokens, AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE);
       assert.ok(run.home.startsWith(join(data, "run", "agy-login")), run.home);
@@ -3231,7 +3236,7 @@ test("a Google account's sign-in: refused at once where there is no terminal; wi
   }
   const q = await checkQuota({ id: "p", runtime: "agy", home: join(data, "no-signin"), access: { kind: "subscription" } } as never, {}, undefined, undefined, "en");
   assert.deepEqual([q.state, q.detail], ["unavailable", tr("en", "station.quota.signInExpired")]);
-  assert.equal(loginCommand("agy", "/h"), `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=/h/agy agy`);
+  assert.equal(loginCommand("agy", "/h"), `AGY_UNIFIED_LOGIN=0 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=/h/agy agy`);
 });
 
 test("an Antigravity CLI account's Gemini and Claude / GPT windows weigh only on their own models in the pool", () => {

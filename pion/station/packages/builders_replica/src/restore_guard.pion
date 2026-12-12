@@ -232,6 +232,7 @@ fn add_restore_tr_entry(
   if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) {
     return
   }
+  if rt == "mar" { allowed_tr.push("mar-id:" + rid); return }
   if rt == "claude" {
     let ws_cands : Array[String] = []
     match files.session_room_dir_of(data_dir, skey) {

@@ -413,7 +413,7 @@ test "the logs' counts are made again once as they are first read where former r
   mt_must(core.maint_has("log.bytes"), "what waits on log.bytes waits on it")
   read_counts()
   mt_must(mt_counts(db) == mt_sums(db), "counted to their rows: " + mt_counts(db))
-  mt_must(mt_rows(db, "SELECT 1 FROM log_bytes_done WHERE station = ''").length() == 3 && marked(), "counted whole, marked")
+  mt_must(mt_rows(db, "SELECT 1 FROM log_bytes_done WHERE station = ''").length() == store::log_cursor_tables().length() && marked(), "counted whole, marked")
   // Once: short again after, nothing counted again.
   mt_run(db, "UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/b' AND id = 2")
   let after = mt_counts(db)

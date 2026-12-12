@@ -686,7 +686,10 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         }
       }
       if ticked {
-        at.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").gap(.Is(4.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+        // (on a card, as far over the buttons as they stand from its foot: concentric with its corner, the tray's own
+        // inset; under a post, close over them)
+        let over_buttons = if foot { sf::card_foot_in(sf::button_height()) } else { 4.0 }
+        at.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").gap(.Is(over_buttons), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
         sf::check_row_node(at, fn() { tr("android-settings.vault.scope.mine") }, mine_on, fn(on) {
           let r = signals::untracked(request)
           vault_picked.put(r + "#mine", if on { "1" } else { "0" })

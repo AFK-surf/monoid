@@ -27,7 +27,7 @@ fn proj_t(key : String, args? : Array[(String, String)]) -> String {
 /// Whether a chat's classification can be edited: gated strictly on the host station's `cv.projects_writable`
 /// (online + advertises `projects` + non-viewer), `!src.read_only`, and an existing thread.
 pub fn chat_project_can_edit(src : sfbase::Source, cv : sfbase::ChatView) -> Bool {
-  cv.projects_writable && !src.read_only && !cv.offline && cv.thread is Some(_)
+  cv.projects_writable && !src.read_only && !cv.offline && cv.moving is None && cv.thread is Some(_)
 }
 
 ///|
@@ -175,7 +175,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
     }
     let can_edit = fn() {
       match view() {
-        Some(cv) => chat_project_can_edit(src, cv)
+        Some(cv) => chat_project_can_edit(src, cv) && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }
@@ -270,7 +270,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
 /// Open the Linear-style single-responsibility project picker (`@sf.panel_nodes`, ~256px on wide, bottom sheet on small).
 /// Releases its `ProjectListChain` leases automatically on close or park via `chain.bind`.
 pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], from~ : sf::Anchor) -> Unit {
-  open_project_picker_of(src, r, class_of_view(src, view), from=from)
+  open_project_picker_of(src, r, class_of_view(src, r, view), from=from)
 }
 
 ///|
@@ -285,12 +285,12 @@ pub struct ChatClassOf {
 
 ///|
 /// A chat's page's view, as the pickers read it.
-fn class_of_view(src : sfbase::Source, view : () -> Option[sfbase::ChatView]) -> ChatClassOf {
+fn class_of_view(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> ChatClassOf {
   ChatClassOf::{
     project: fn() { collections::opt_bind(view(), fn(cv) { cv.project }) },
     tags: fn() { collections::opt_map(view(), fn(cv) { cv.tags }).unwrap_or([]) },
     thread: fn() { collections::opt_bind(view(), fn(cv) { cv.thread }) },
-    can_edit: fn() { collections::opt_map(view(), fn(cv) { chat_project_can_edit(src, cv) }).unwrap_or(false) },
+    can_edit: fn() { !sfbase::chat_move_asked(r.station, r.session) && collections::opt_map(view(), fn(cv) { chat_project_can_edit(src, cv) }).unwrap_or(false) },
   }
 }
 
@@ -305,7 +305,7 @@ fn class_of_row(src : sfbase::Source, item : sfbase::ChatItem) -> ChatClassOf {
     thread: fn() { now().thread },
     can_edit: fn() {
       let it = now()
-      !src.read_only && it.offline is None && it.thread is Some(_) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
+      !src.read_only && !row_moving(it) && it.offline is None && it.thread is Some(_) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
     },
   }
 }
@@ -456,7 +456,7 @@ fn proj_picker_action_row(parent : view::View, icon : String, label : () -> Stri
 /// Open the lightweight tag combobox (`@sf.panel_nodes`, ~256px on wide, bottom sheet on small).
 /// Releases its `TagListChain` leases automatically on close or park via `chain.bind`.
 pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], from~ : sf::Anchor) -> Unit {
-  open_tag_picker_of(src, r, class_of_view(src, view), from=from)
+  open_tag_picker_of(src, r, class_of_view(src, r, view), from=from)
 }
 
 ///|
@@ -608,7 +608,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
     }
     let can_edit = fn() {
       match view() {
-        Some(cv) => chat_project_can_edit(src, cv)
+        Some(cv) => chat_project_can_edit(src, cv) && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }
@@ -980,7 +980,7 @@ pub fn agent_proposal_node(b : view::View, src : sfbase::Source, here : MessageN
               sfbase::proposal_is_pending(here.station, thread_now(), open_m().seq)
             }
             let can_edit = fn() {
-              chat_project_can_edit(src, (here.view)())
+              !here_moving(here) && chat_project_can_edit(src, (here.view)())
             }
             sf::button_node(foot, fn() { proj_t("web-main.projects.proposal_create") }, fn() {
               guard signals::untracked(can_edit) else { return }

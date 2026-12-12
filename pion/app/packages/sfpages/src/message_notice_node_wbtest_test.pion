@@ -142,7 +142,7 @@ fn nt_view(offline? : Bool) -> sfbase::ChatView {
 ///|
 /// The notice as the nodes draw it in its row (notice_said_node), `m` as it changes, kept open in `opened`; what
 /// is presented over it drawn; `row`, the row's node and key as it is made.
-fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? : sf::LiveMap[String, Bool], copied? : sf::LiveMap[String, Double], view? : sfbase::ChatView, platform? : Int, row? : signals::Ref[Option[(view::View, String)]]) -> ui::Tester {
+fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? : sf::LiveMap[String, Bool], copied? : sf::LiveMap[String, Double], view? : sfbase::ChatView, live_view? : () -> sfbase::ChatView, platform? : Int, row? : signals::Ref[Option[(view::View, String)]]) -> ui::Tester {
   let opened = match opened { Some(x) => x, None => sf::LiveMap::new() }
   let copied = match copied { Some(x) => x, None => sf::LiveMap::new() }
   let view = match view { Some(x) => x, None => nt_view() }
@@ -160,7 +160,7 @@ fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? :
     let here : MessageNodeHere = MessageNodeHere::{
       station: "ws1/st1",
       session: "s1",
-      view: fn() { view },
+      view: match live_view { Some(read) => read, None => fn() { view } },
       width: fn() { w },
       tips: tips,
       stint: fn() { 0 },
@@ -931,6 +931,37 @@ test "queued notice disables both actions offline, read only or while either cal
       t.frame()
     }
     if !calls.is_empty() { panic("disabled action sent a call") }
+  }
+}
+
+///|
+test "queued notice refuses either press as a move starts, disables both actions and restores them after the move" {
+  let m = nt_msg(words="排队中", again=true, reassign=true)
+  let chat = nt_view()
+  let moving = sfbase::ChatView::{ ..chat, moving: Some(sfbase::ChatMoving::{ to: "Cedar", text: "Moving", held: false, detail: "", progress: Option::None }) }
+  for pair in [("重试", "session.retry"), ("换账号", "session.reassign")] {
+    let (label, call) = pair
+    let calls : Array[(String, codec::Json)] = []
+    let current = signals::signal(chat)
+    let t = nt_new(390.0, nt_src(Option::None, calls), fn() { m }, live_view=fn() { current.get() }, platform=2)
+    t.run_for(ui::move_most_ms)
+    let (x, y, w, h) = t.get(.Button, label=label).rect
+    t.press_at(x + w / 2.0, y + h / 2.0)
+    current.set(moving)
+    t.release(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !calls.is_empty() { panic("a press begun before the move sent \{call}") }
+    for action in ["重试", "换账号"] {
+      if !t.get(.Button, label=action).disabled { panic("expected disabled \{action} during the move") }
+      t.tap_text(action)
+      t.frame()
+    }
+    if !calls.is_empty() { panic("a disabled action sent a call during the move") }
+    current.set(chat)
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label=label).disabled { panic("expected enabled \{label} after the move") }
+    t.click(.Button, label=label)
+    if calls.length() != 1 || calls[0].0 != call { panic("expected only \{call} after the move") }
   }
 }
 

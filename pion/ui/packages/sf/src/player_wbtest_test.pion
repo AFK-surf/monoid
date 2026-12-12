@@ -53,7 +53,7 @@ fn film(name : String, kind? : String, facts? : FileFacts) -> ViewerFile {
 /// `subtitled`, a subtitle beside it the folder names (read as nothing); `keyed`: hosted in a node of the window's
 /// tree under the player's keymap (player_bindings), as the app hosts it, its keys its actions; else no keymap over it;
 /// `pin`, how it stands pinned from its first frame (as a fixture's).
-fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Array[String], backs : Array[Int], kind? : String, facts? : FileFacts, window? : (Double, Double, Int), subtitled? : Bool, keyed? : Bool, pin? : player::MediaStatus, dark? : Bool, use_sf_theme? : Bool, opening? : Bool) -> ui::Tester {
+fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Array[String], backs : Array[Int], kind? : String, facts? : FileFacts, window? : (Double, Double, Int), subtitled? : Bool, keyed? : Bool, pin? : player::MediaStatus, dark? : Bool, use_sf_theme? : Bool, opening? : Bool, copy_video? : () -> Unit) -> ui::Tester {
   let kind = match kind { Some(v) => v, None => "video" }
   let facts = match facts { Some(v) => v, None => no_facts }
   let subtitled = match subtitled { Some(v) => v, None => false }
@@ -90,7 +90,7 @@ fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Arra
     root.box(fn(n) {
       n.grow(.Is(1.0), loc="src/controls/player_wbtest.mbt:89:7-89:22@ui") |> ignore
       let m = player_opened(n, "k", file, fn() { siblings })
-      player_node(n, m, file, fn() { n.window() }, back_label=fn() { "影片" }, on_back=fn() { backs.push(1) }, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { playlist_for(file, siblings) }, on_go=fn(n) { gone.push(n) }, loc="src/controls/player_wbtest.mbt:91:7-104:8@ui")
+      player_node(n, m, file, fn() { n.window() }, copy_video?=copy_video, back_label=fn() { "影片" }, on_back=fn() { backs.push(1) }, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { playlist_for(file, siblings) }, on_go=fn(n) { gone.push(n) }, loc="src/controls/player_wbtest.mbt:91:7-104:8@ui")
       |> ignore
     }, loc="src/controls/player_wbtest.mbt:88:5-106:7@ui")
     |> ignore
@@ -663,4 +663,19 @@ test "player_node speed capsule: 1.0x keeps exact media_rate_h / phone_key_side;
   if !(hp3 > phone_key_side) { panic("assertion failed at player_wbtest.mbt:657: phone 3.0x speed height grew: \{dmath::format_double_shortest(hp3)}") }
   if !(collections::arr_filter(tp.fixed_outgrown(), fn(f) { f.contains("1×") }) == []) { panic("assert_eq failed at player_wbtest.mbt:658: phone 3.0x speed fixed_outgrown") }
   if !(collections::arr_filter(tp.squeeze_faults(), fn(f) { f.contains("1×") }) == []) { panic("assert_eq failed at player_wbtest.mbt:659: phone 3.0x speed squeeze_faults") }
+}
+
+test "copy video action is beside download on both desktop player layouts" {
+  for width in [320.0, 390.0, 640.0, 1280.0] {
+    let copies : Array[Int] = []
+    let t = player_tester(width < 640.0, "clip.mp4", [], [], [], window=(width, 640.0, 0), copy_video=fn() { copies.push(1) })
+    t.draw()
+    let label = "web-main.preview.copyVideo"
+    let copy = t.get(.Button, label=label).rect
+    let save = t.get(.Button, label="web-main.preview.download").rect
+    if copy.0 < 0.0 || copy.0 + copy.2 > save.0 || save.0 + save.2 > width { panic("misplaced copy or download") }
+    t.click(.Button, label=label)
+    if copies != [1] { panic("copy action not called once") }
+    t.dispose()
+  }
 }

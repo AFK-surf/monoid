@@ -19,14 +19,8 @@ import "ui"
 ///|
 /// The session whose workspace keeps a message's file: as the core says it, else the chat's first agent's (useKeeper).
 fn owner_of(here : MessageHere, a : sfbase::Attachment) -> String {
-  if a.owner != "" {
-    a.owner
-  } else {
-    match collections::arr_get(here.view.agents, 0) {
-      Some(ag) => ag.key
-      Option::None => here.session
-    }
-  }
+  let agent = collections::opt_map(collections::arr_get(here.view.agents, 0), fn(ag) { ag.key })
+  sfbase::attachment_owner(a, agent, here.session)
 }
 
 ///|

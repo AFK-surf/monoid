@@ -3,6 +3,7 @@
 import { conform, type Ty } from "./conform.ts";
 import * as format from "./format.ts";
 import { current as language, t } from "./i18n.ts";
+import { publicEntry } from "./inline-previews.ts";
 import { authorNameOf } from "./entries.ts";
 import { STATION_PARTS, type Topic } from "./protocol.ts";
 import * as brand from "./brand.ts";
@@ -428,6 +429,7 @@ export function shapeOf(topic: Topic): Ty | undefined {
     return ty === undefined ? undefined : typeof ty === "object" && "opt" in ty ? ty : { opt: ty };
   }
   if (topic.topic === "usage" && topic.prices === true) return "UsagePricesView";
+  if (topic.topic === "connectCandidates" && topic.station === "hub") return "HubModelCandidates";
   return TOPIC_SHAPES[topic.topic];
 }
 
@@ -1823,6 +1825,14 @@ export function decorateWith(topic: string, decorator: Decorator): void {
 /// What goes out of a topic, with what the clients show of it put in. Returns the (possibly new) value.
 export function decorate(topic: Topic, value: unknown, c: Clock): unknown {
   switch (topic.topic) {
+    case "thread":
+    case "letters": {
+      // The raw log topics have no output shape. Only the core's own readers get the source alongside the file.
+      if (!isObject(value)) return value;
+      const out: Record<string, unknown> = { ...value };
+      for (const key of ["entries", "letters"]) if (Array.isArray(value[key])) out[key] = value[key].map(publicEntry);
+      return out;
+    }
     case "host":
       return host(value);
     case "drive":
