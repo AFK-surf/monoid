@@ -184,3 +184,14 @@ export function markdownChunks(md: string, limit = MAX_CHUNK): { md: string; v2:
   }
   return out;
 }
+
+/// What goes out in place of a keyboard's chunk (the last of `chunks`) once Telegram refuses the keyboard: the numbered
+/// words (`numbered`, cut as `chunks` were) from that chunk on, each sent in order, so the options at their end are not
+/// lost and no part is sent twice. Where the earlier chunks differ from the numbered words' (they are cut from one
+/// prefix, so they do not), all of the numbered words, which say every option.
+export function fallbackChunks(chunks: readonly { md: string; v2: string }[], numbered: readonly { md: string; v2: string }[]): { md: string; v2: string }[] {
+  const keep = Math.max(0, chunks.length - 1);
+  const agree = chunks.slice(0, keep).every((c, i) => numbered[i]?.md === c.md && numbered[i]?.v2 === c.v2);
+  const rest = agree ? numbered.slice(keep) : numbered;
+  return rest.length > 0 ? [...rest] : [...numbered];
+}

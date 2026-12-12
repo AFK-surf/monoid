@@ -2570,6 +2570,19 @@
           ]
         },
         {
+          "assertion": "a long card whose keyboard Telegram refuses ends with every option numbered and no part sent twice, the message it is ended on is its last, and a long text card is ended on its last message",
+          "why": "Node's surface against a fake Bot API; the Pion station cuts the numbered words by the same `tg_fallback_chunks` over the shared vectors, and decides the message a card is ended on by `tg_card_is_asked`",
+          "node_tests": [
+            "a long options card whose keyboard is refused ends with every option numbered, never its first part again",
+            "a long text card is ended on its last message",
+            "says a refused keyboard's last message in numbered words as the vectors say"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: keyboard fallback vectors",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a text card's last message is the one it is ended on, as a question's with its keyboard is"
+          ]
+        },
+        {
           "assertion": "a person with no username named to the agent by their numeric id",
           "why": "the agent's prompt is made by Node's formatInbound; the binary's prompt for a person with a username is the black-box case's",
           "node_tests": [

@@ -16,7 +16,7 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
 import type { ChatEvent, Handler, InboundFile, ThreadRef } from "../sessions/chat.ts";
 import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, isPhoto } from "./client.ts";
-import { escapeV2, markdownChunks } from "./markdown.ts";
+import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
 import type { TelegramState } from "./state.ts";
 
 type Json = any;
@@ -586,7 +586,7 @@ export class TelegramSurface implements Connection {
   /// One text: as MarkdownV2, as plain words when Telegram cannot read its markup, as numbered words when it refuses its
   /// keyboard; to the supergroup a group became when Telegram says so. It answers under `replyTo` only where that is a
   /// message id: a button's answer is kept as `cb-<id>`, which Telegram refuses, and is posted plainly in the thread.
-  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string } | null, replyTo?: string): Promise<{ id: string; chat: number }> {
+  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string }[] | null, replyTo?: string): Promise<{ id: string; chat: number }> {
     const base: Json = { chat_id: address.chat, ...(address.topic !== null ? { message_thread_id: address.topic } : {}), ...(replyTo !== undefined && /^[1-9][0-9]*$/.test(replyTo) ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {}) };
     // (`words` are the ones `params.text` says, as markup and as plain: what a failed parse falls back to)
     const attempt = async (params: Json, words: { md: string; v2: string }): Promise<{ id: string; chat: number }> => {
@@ -599,9 +599,12 @@ export class TelegramSurface implements Connection {
           const { parse_mode: _, ...plain } = params;
           return attempt({ ...plain, text: words.md }, words);
         }
-        if (e.status === 400 && keyboard !== null && fallback !== null && params.reply_markup !== undefined && /button|reply markup|keyboard/i.test(e.description)) {
+        if (e.status === 400 && keyboard !== null && fallback !== null && fallback.length > 0 && params.reply_markup !== undefined && /button|reply markup|keyboard/i.test(e.description)) {
+          // the numbered words, every message of them in order (the options are at their end), the last one's id
           const { reply_markup: _, ...bare } = params;
-          return attempt({ ...bare, text: params.parse_mode !== undefined ? fallback.v2 : fallback.md }, fallback);
+          let sent = { id: "", chat: params.chat_id as number };
+          for (const part of fallback) sent = await attempt({ ...bare, chat_id: sent.chat, text: params.parse_mode !== undefined ? part.v2 : part.md }, part);
+          return sent;
         }
         if (e.migrateTo !== null && String(params.chat_id) !== e.migrateTo) {
           log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
@@ -630,7 +633,7 @@ export class TelegramSurface implements Connection {
     const { text, keyboard } = formatCard(message, card, lang);
     const chunks = markdownChunks(text);
     if (chunks.length === 0 && files.length === 0) throw new Error("nothing to post");
-    const fallback = keyboard !== null ? markdownChunks(numbered(message, card))[0] ?? null : null;
+    const fallback = keyboard !== null ? fallbackChunks(chunks, markdownChunks(numbered(message, card))) : null;
     let first: string | null = null;
     let asked: string | null = null;
     let chat = address.chat;
@@ -640,7 +643,8 @@ export class TelegramSurface implements Connection {
       const sent = await this.sendText({ ...address, chat }, chunk, last ? keyboard : null, last ? fallback : null, thread.replyTo);
       chat = sent.chat;
       first ??= sent.id;
-      if (last && keyboard !== null) asked = sent.id;
+      // (a text card has no keyboard, and is ended on this message too: its last)
+      if (last && (keyboard !== null || card?.type === "text" || card?.type === "options")) asked = sent.id;
     }
     for (const [i, f] of files.entries()) {
       this.assertActive();
