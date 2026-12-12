@@ -135,9 +135,21 @@ fn dec_policy_to_opts_json(opts : ImmArray[DecisionPolicyOpt]) -> Array[base_cod
   arr
 }
 
+fn dec_latest_policy(db : sql_db::Db, key : Option[String]) -> Result[Option[Map[String, base_codec::Json]], String] {
+  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let policy_sql = match station_store::has_legacy_archive_policy(db) {
+    Ok(true) => station_store::LEGACY_ARCHIVE_POLICY_SQL
+    Ok(false) => station_store::ARCHIVE_POLICY_SQL
+    Err(e) => return Err("failed to check legacy archive_policy: " + e.message)
+  }
+  match db.first(policy_sql, [ws_param]) {
+    Ok(row) => Ok(row)
+    Err(e) => Err("failed to read archive_policy: " + e.message)
+  }
+}
+
 fn dec_read_policy_for_key(db : sql_db::Db, key : Option[String]) -> Result[(Int64, DecisionPolicy, Option[(Int64, String, base_codec::Json)]), String] {
   ensure_archive_policy_table(db)
-  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let (def_text, def_opts_json) = default_policy_json()
   let parse_opts = fn(xs : Array[base_codec::Json]) -> ImmArray[DecisionPolicyOpt] {
     let out : Array[DecisionPolicyOpt] = []
@@ -150,13 +162,8 @@ fn dec_read_policy_for_key(db : sql_db::Db, key : Option[String]) -> Result[(Int
     }
     out.to_imm()
   }
-  let policy_sql = match station_store::has_legacy_archive_policy(db) {
-    Ok(true) => station_store::LEGACY_ARCHIVE_POLICY_SQL
-    Ok(false) => station_store::ARCHIVE_POLICY_SQL
-    Err(e) => return Err("failed to check legacy archive_policy: " + e.message)
-  }
-  match db.first(policy_sql, [ws_param]) {
-    Ok(Some(row)) => {
+  match dec_latest_policy(db, key)? {
+    Some(row) => {
       let id = match sql_db::row_val(row, "id") { Num(v, _) => v.to_int64(); _ => 0L }
       let at = match sql_db::row_val(row, "at") { Num(v, _) => v.to_int64(); _ => 0L }
       let summary = text_column(row, "summary")
@@ -170,8 +177,7 @@ fn dec_read_policy_for_key(db : sql_db::Db, key : Option[String]) -> Result[(Int
         Err(_) => ()
       }
     }
-    Ok(None) => ()
-    Err(e) => return Err("failed to read archive_policy: " + e.message)
+    None => ()
   }
   Ok((0L, DecisionPolicy::{ policy: def_text, options: parse_opts(def_opts_json) }, None))
 }
@@ -509,26 +515,22 @@ fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], 
   (recent, by_opt, checked, failed)
 }
 
-fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
-  let manages = match viewer { Some(v) => v.manages(); None => true }
-  if !manages {
-    return base_codec::json_obj([
-      ("canEdit", base_codec::json_bool(false)),
-      ("settings", base_codec::json_obj([])),
-      ("models", base_codec::json_arr([])),
-      ("recent", base_codec::json_arr([])),
-    ])
-  }
-  let sight = scope_of(viewer)
-  let ws = match viewer { Some(v) if !v.home => Some(v.workspace); _ => None }
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
+fn automatic_decisions_view(
+  db : sql_db::Db,
+  sight : Option[OverviewScope],
+  policy_key : Option[String],
+  cfg : base_codec::Json,
+  now : Int64,
+  models : () -> Array[base_codec::Json],
+  report : (String) -> Unit,
+) -> base_codec::Json {
   let comp = prop(prop(cfg, "automaticDecisions"), "completion")
   let enabled = prop(comp, "enabled") is Bool(true)
   let model = str_or_null(field(comp, "model"))
-  let (_, pol, change_opt) = match dec_read_policy_row(w, db, data, ws) {
+  let (_, pol, change_opt) = match dec_read_policy_for_key(db, policy_key) {
     Ok(row) => row
     Err(err) => {
-      io_eprintln(w, "automaticDecisions overview policy read error: " + err)
+      report("automaticDecisions overview policy read error: " + err)
       let (def_text, def_opts_json) = default_policy_json()
       let def_opts : Array[DecisionPolicyOpt] = []
       for item in def_opts_json {
@@ -541,7 +543,7 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
       (0L, DecisionPolicy::{ policy: def_text, options: def_opts.to_imm() }, None)
     }
   }
-  let since = clock_now_ms(w) - DEC_POLICY_DAYS.to_int64() * 86400000L
+  let since = now - DEC_POLICY_DAYS.to_int64() * 86400000L
   let (recent, by_opt, checked_count, failed) = dec_query_recent_and_summary(db, sight, since)
   let pol_opts : Array[base_codec::Json] = []
   for o in pol.options {
@@ -573,7 +575,7 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
     ("settings", base_codec::json_obj([
       ("completion", base_codec::json_obj([("enabled", base_codec::json_bool(enabled)), ("model", model)])),
     ])),
-    ("models", base_codec::json_arr(dec_models_list(w, db, data))),
+    ("models", base_codec::json_arr(models())),
     ("recent", base_codec::json_arr(recent)),
     ("policy", base_codec::json_obj([
       ("text", base_codec::json_str(pol.policy)),
