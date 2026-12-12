@@ -90,7 +90,7 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatB
       guard made().rows.get(k) is Some(row) && row.entry is .Said(m) else { return None }
       Some((m.seq, m.notice_last_seq))
     },
-    slices: fn(k) { collections::opt_map_or(collections::ordered_map_get_mapkey(made().rows, k), 1, fn(r) { r.slices }) },
+    slices: fn(k) { collections::opt_map_or(collections::ordered_map_get_mapkey(made().rows, k), 1, fn(r) { r.slices() }) },
     taken: fn() {
       made() |> ignore
       0
@@ -111,7 +111,7 @@ struct ChatBodyParts {
 
 ///|
 /// The rows message `m` is shown in, as chat_body_rows has them: the unread line over it where the chat's unread line
-/// (`unread`) is at it; its own (in as many slices as it is in pieces: chat_body_slices), by its key (chat_body_key's, what was sent from
+/// (`unread`) is at it; its own (in as many slices as it is in pieces: ChatBodyRow::slices), by its key (chat_body_key's, what was sent from
 /// here as as `kept` says); what went elsewhere after it. The first of them, where it is the list's first (`first`), with
 /// no room over it; the message's as it joins the one before or not; the rest apart. `followed` where what is sent from
 /// here after it goes close under it (sent_among's).
@@ -131,7 +131,7 @@ fn chat_body_parts_by(kept : ChatBodyKept, m : sfbase::Message, unread : Option[
   }
   if unread == Some(m.seq) {
     keys.push("line")
-    rows.set("line", ChatBodyRow::{ entry: sfbase::Entry::Line, gap: gap_of(false), slices: 1 })
+    rows.set("line", ChatBodyRow::new(sfbase::Entry::Line, gap_of(false)))
     lead = false
   }
   let e = sfbase::Entry::Said(m)
@@ -141,12 +141,12 @@ fn chat_body_parts_by(kept : ChatBodyKept, m : sfbase::Message, unread : Option[
   let k = chat_body_key(kept, e)
   let gap = gap_of(m.joined)
   lead = false
-  rows.set(k, ChatBodyRow::{ entry: e, gap: gap, slices: chat_body_slices(e) })
+  rows.set(k, ChatBodyRow::new(e, gap))
   keys.push(k)
   for s in m.elsewhere {
     let se = sfbase::Entry::Sent(s)
     let sk = se.id()
-    rows.set(sk, ChatBodyRow::{ entry: se, gap: .Apart, slices: 1 })
+    rows.set(sk, ChatBodyRow::new(se, .Apart))
     keys.push(sk)
   }
   ChatBodyParts::{ keys: keys, rows: rows }
@@ -187,7 +187,7 @@ fn chat_said_keys_raw(kept : ChatBodyKept, unread : Option[Double], j : codec::J
 }
 
 ///|
-/// How many slices message JSON `j`'s own row is drawn in (chat_body_slices' of it read as a Message), read of the few
+/// How many slices message JSON `j`'s own row is drawn in (ChatBodyRow::slices' of it read as a Message), read of the few
 /// fields that say it alone: an agent's words in as many as sf's markdown_pieces cuts them into, but where a card is
 /// drawn in their place (message_cards_node's in_place_of); 1 for any other. Never the message read whole.
 fn chat_said_slices_raw(j : codec::Json) -> Int {
@@ -216,7 +216,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
   // (the list's first row has no room over it: the first over the messages, or under them where nothing is over them)
   let put = fn(p : ChatBodyParts, e : sfbase::Entry, first : Bool) {
     let k = e.id()
-    p.rows.set(k, ChatBodyRow::{ entry: e, gap: if first { .NoGap } else { .Apart }, slices: 1 })
+    p.rows.set(k, ChatBodyRow::new(e, if first { .NoGap } else { .Apart }))
     p.keys.push(k)
   }
   if v.more {
@@ -234,7 +234,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
     let ck = "o:" + o.id
     let k = collections::ordered_map_get_mapkey(kept.sent_as, ck).unwrap_or(ck)
     let first = lone()
-    under.rows.set(k, ChatBodyRow::{ entry: sfbase::Entry::Out(o), gap: if first { .NoGap } else if o.joined { .Joined } else { .Apart }, slices: 1 })
+    under.rows.set(k, ChatBodyRow::new(sfbase::Entry::Out(o), if first { .NoGap } else if o.joined { .Joined } else { .Apart }))
     under.keys.push(k)
   }
   if v.newer {
@@ -250,7 +250,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
       match collections::ordered_map_get_mapkey(under.rows, pk) {
         Some(r) =>
         match r.entry {
-          sfbase::Entry::Out(o) if !o.followed => under.rows.set(pk, ChatBodyRow::{ ..r, entry: sfbase::Entry::Out(sfbase::Outgoing::{ ..o, followed: true }) })
+          sfbase::Entry::Out(o) if !o.followed => under.rows.set(pk, ChatBodyRow::new(.Out(sfbase::Outgoing::{ ..o, followed: true }), r.gap))
           _ => ()
         }
         Option::None => ()
@@ -534,7 +534,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
             None
           }
           match (answered, msgs.raw(mk)) {
-            (Some(m), _) => chat_body_slices(sfbase::Entry::Said(m))
+            (Some(m), _) => chat_body_slice_count(chat_body_pieces(.Said(m)))
             (None, Some(j)) => chat_said_slices_raw(j)
             (None, None) => 1
           }
