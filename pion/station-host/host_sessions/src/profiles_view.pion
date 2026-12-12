@@ -12,6 +12,7 @@ import "station_ops"
 // jobs are still decided for each viewer. Only the displayed email of each
 // unchanged account file can be reused on the next publish.
 struct OverviewBatch {
+  decisions : OverviewDecisions
   cfg : base_codec::Json
   cloud : base_codec::Json
   machines : Array[base_codec::Json]
