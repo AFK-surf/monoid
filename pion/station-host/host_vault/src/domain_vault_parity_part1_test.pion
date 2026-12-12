@@ -18,7 +18,7 @@ test "domain(vault-asks-bounded): functional same-timestamp pagination across LI
   let (st, _, dev_id, _) = test_make_signed_genesis("w", "alice", "alice@example.test", p_rep("11", 32), seed)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   let seen = P3Counter::{ count: 0 }
-  let port = p3_observed_port(db, "vault_asks", seen)
+  let port = p3_observed_port(db, "vault_ask_signers", seen)
   let store = match station_vault::VaultStore::new_with_port(port) { Ok(s) => s; Err(e) => panic(e) }
   let vid = "v_01HZZZZZZZZZZZZZZZZZZZZSA1"
   let bp = "x25519:" + p_rep("22", 32)
@@ -33,7 +33,7 @@ test "domain(vault-asks-bounded): functional same-timestamp pagination across LI
       let did = p_hex64("a", i)
       if i < 66 {
         let stale = "{\"v\":1,\"ws\":\"w\",\"vault\":\"" + vid + "\",\"device\":\"" + did + "\",\"box\":\"" + bp + "\",\"at\":9000,\"sig\":{\"key\":\"" + dev_rec.sign_key.unwrap_or("") + "\",\"alg\":\"Ed25519\",\"sig\":\"" + p_rep("0", 128) + "\"}}"
-        p3_ok_sql(db.run("INSERT INTO vault_asks(ws,vault,device,box,at,body) VALUES(?,?,?,?,?,?)", [text("w"), text(vid), text(did), text(bp), base_codec::json_int(9000), text(stale)]), "insert stale")
+        p3_ok_sql(db.run("INSERT INTO vault_ask_signers(ws,vault,device,signer,box,at,body) VALUES(?,?,?,json_extract(?6, '$.sig.key'),?4,?5,?6)", [text("w"), text(vid), text(did), text(bp), base_codec::json_int(9000), text(stale)]), "insert stale")
       } else {
         p3_ok_unit(store.put_ask(p_make_ask("w", vid, did, bp, 9000.0, seed)), "put valid ask")
       }
