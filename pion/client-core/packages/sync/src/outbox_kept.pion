@@ -59,18 +59,6 @@ pub fn outbox_set_aside_on(db : sql::Sql, station : String, thread : Int) -> sql
   outbox_set_aside_k(fn(q, ps) { db.all(q, params=ps) }, fn(q, ps) { db.run(q, params=ps) }, station, thread)
 }
 
-/// The messages held here for `station`'s `thread`, as its outbox row keeps them.
-fn encode_thread_outbox(msgs : Array[OutboxMessage], station : String, thread : Int) -> String {
-  let items : Array[base_codec::Json] = []
-  for i in 0..<msgs.length() {
-    let m = msgs[i]
-    if m.station == station && m.thread == thread {
-      items.push(encode_outbox_item(m))
-    }
-  }
-  base_codec::json_stringify(base_codec::json_arr(items))
-}
-
 /// `station`'s `thread` outbox as held here, written (or its row deleted where it holds none), its row read again
 /// first (`outbox_set_aside_in_burst`).
 fn LocalOutbox::write_thread_outbox_in_burst(
@@ -78,19 +66,19 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   b : sql::Burst,
   station : String,
   thread : Int,
+  omit~ : Option[OutboxMessage] = None,
 ) -> sql::SqlResult[Unit] {
   match outbox_set_aside_in_burst(b, station, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  let mut count = 0
-  for i in 0..<self.queued_messages.length() {
-    if self.queued_messages[i].station == station && self.queued_messages[i].thread == thread {
-      count += 1
-    }
-  }
+  let items : Array[base_codec::Json] = []
+  self.threads.each(thread_flight_key(station, thread), fn(m : OutboxMessage) -> Unit {
+    if omit is Some(skip) && physical_equal(skip, m) { return }
+    items.push(encode_outbox_item(m))
+  })
   let before_gen = b.db.table_generation("outbox")
-  if count == 0 {
+  if items.length() == 0 {
     match b.run(sql_outbox_delete(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
@@ -99,7 +87,7 @@ fn LocalOutbox::write_thread_outbox_in_burst(
       }
     }
   } else {
-    let raw = encode_thread_outbox(self.queued_messages, station, thread)
+    let raw = base_codec::json_stringify(base_codec::json_arr(items))
     match b.run(sql_outbox_put(), params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(raw)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
