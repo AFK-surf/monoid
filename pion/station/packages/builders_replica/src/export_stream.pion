@@ -251,10 +251,6 @@ fn ordered_attached_paths(cols : Array[(String, base_codec::Json)]) -> Array[Str
   out
 }
 
-fn ordered_preview_items(cols : Array[(String, base_codec::Json)]) -> Array[js_json::JValue] {
-  preview_items(ordered_col_str(cols, "attachments").unwrap_or(""))
-}
-
 fn preview_items(raw : String) -> Array[js_json::JValue] {
   // An escaped property name can also spell inlinePreview.
   if !raw.contains("inlinePreview") && !raw.contains("\\") { return [] }
@@ -284,21 +280,6 @@ fn scoped_preview_attachments(
     }
   }
   if changed { Some(js_json::stringify(jval_arr(scoped))) } else { None }
-}
-
-fn scoped_preview_row_line(
-  files : Files, data_dir : String, roots : Array[String], table : String,
-  cols : Array[(String, base_codec::Json)], line : String, items : Array[js_json::JValue],
-) -> String {
-  let attachments = match scoped_preview_attachments(files, data_dir, roots, items) {
-    Some(raw) => base_codec::json_str(raw)
-    None => return line
-  }
-  let row : Array[(String, base_codec::Json)] = []
-  for col in cols {
-    if col.0 == "attachments" { row.push((col.0, attachments)) } else { row.push(col) }
-  }
-  ordered_row_record_line(table, row)
 }
 
 fn record_export_attachments(

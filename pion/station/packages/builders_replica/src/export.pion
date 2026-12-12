@@ -1497,14 +1497,6 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   let files_said : Array[(String, Array[String])] = []
   let files_said_roots : Map[String, Array[String]] = Map::new()
   let thread_roots : Map[String, ExportThreadRoots] = Map::new()
-  let preview_roots : Map[String, Array[String]] = Map::new()
-  let preview_line = fn(ws : String, table : String, cols : Array[(String, base_codec::Json)],
-    line : String, items : Array[js_json::JValue]) -> Result[String, String] {
-    if items.length() == 0 { return Ok(line) }
-    let thread = ordered_col_num(cols, "thread")
-    let roots = self.preview_roots(preview_roots, thread, ws, home)?
-    Ok(scoped_preview_row_line(self.files, self.data_dir, roots, table, cols, line, items))
-  }
   let foreign_paths : Map[String, Map[String, Bool]] = Map::new()
   let resend : Map[String, Bool] = Map::new()
   let attached = fn(ws : String, cols : Array[(String, base_codec::Json)], historic : Bool) -> Unit {
@@ -1806,20 +1798,15 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       }
       let upto = field_num(e, "upto")
       let mut last_n = 0.0
-      let mut row_err : Option[String] = None
       let count = match self.db.each_ordered(
         sql,
         [sql_db::double_to_json(thread), sql_db::double_to_json(field_num(e, "after")), base_codec::json_int(PAGE_SIZE)],
         fn(r : Array[(String, base_codec::Json)]) -> Unit {
-          if row_err.is_some() { return }
           last_n = ordered_col_num(r, "n")
           if ordered_col_num(r, "_rowid") > upto {
             return
           }
-          match preview_line(ws, tbl, r, ordered_row_record_line(tbl, r), ordered_preview_items(r)) {
-            Ok(line) => say_line(ws, line)
-            Err(e) => { row_err = Some(e); return }
-          }
+          say_line(ws, ordered_row_record_line(tbl, r))
           attached(ws, r, true)
           count_message(ws, tbl, r)
         },
@@ -1827,7 +1814,6 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Ok(n) => n
         Err(err) => return Err(err.message)
       }
-      if let Some(e) = row_err { return Err(e) }
       self.read = self.read + count
       if count < PAGE_SIZE {
         match self.state.run("DELETE FROM entering WHERE ws = ? AND thread = ? AND tbl = ?", key) {
@@ -2213,13 +2199,9 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
               }
               if wss.length() > 0 {
                 let line = ordered_row_record_line(table, r)
-                let previews = ordered_preview_items(r)
                 for wi in 0..<wss.length() {
                   let ws = wss[wi]
-                  match preview_line(ws, table, r, line, previews) {
-                    Ok(scoped) => say_line(ws, scoped)
-                    Err(e) => { row_err = Some(e); return }
-                  }
+                  say_line(ws, line)
                   attached(ws, r, false)
                   count_message(ws, table, r)
                 }
@@ -2436,12 +2418,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Some(o) => o
       None => continue
     }
-    let (written, preview_more) = self.write_preview_pass(ws, out, foreign_paths.get(ws), thread_roots, home)?
-    if written { wrote = wrote + 1 }
-    if preview_more {
-      // The caller can offer each returned head to peers while more is true.
-      more = true
-      continue
+    if out.line_count > 0 {
+      match self.write(ws, out, foreign_paths.get(ws), thread_roots) {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+      wrote = wrote + 1
     }
     let ipc_head = if self.compact_heads {
       match self.compact_head(ws, out.head) {
@@ -2605,94 +2587,8 @@ fn Exporter::project_old_preview(
   }
 }
 
-enum PreviewScan {
-  Clean
-  Resume(String)
-  Dirty
-}
-
-fn Exporter::scan_old_previews(
-  self : Exporter, ws : String, head : js_json::JValue, checkpoint : String,
-  project : (String) -> Result[String, String],
-) -> Result[PreviewScan, String] {
-  let batches = strings_of(jval_get(head, "batches"))
-  let gen = text_or(jval_get(head, "gen"), "")
-  let log = self.files.join([self.gen_dir(ws, gen), "log"])
-  let mut start = 0
-  for i in 0..<batches.length() {
-    if checkpoint == gen + "\n" + batches[i] {
-      start = i + 1
-      break
-    }
-  }
-  let mut bytes = 0
-  for i in start..<batches.length() {
-    let mut dirty = false
-    each_batch_line(self.files, self.files.join([log, batches[i]]), fn(line : String) -> Result[Unit, String] {
-      bytes = bytes + line.length() + 1
-      if !dirty { dirty = project(line)? != line }
-      Ok(())
-    })?
-    if dirty { return Ok(PreviewScan::Dirty) }
-    if bytes >= self.most && i + 1 < batches.length() {
-      return Ok(PreviewScan::Resume(gen + "\n" + batches[i]))
-    }
-  }
-  Ok(PreviewScan::Clean)
-}
-
-fn Exporter::write_preview_pass(
-  self : Exporter, ws : String, out : Out, foreign : Option[Map[String, Bool]],
-  thread_roots : Map[String, ExportThreadRoots], home : String,
-) -> Result[(Bool, Bool), String] {
-  let key = "inline_preview_v1:" + ws
-  // An older writer can advance this generation while leaving our marker alone.
-  let done = fn() -> String {
-    "done:" + text_or(jval_get(out.head, "gen"), "") + ":" + num_of(jval_get(out.head, "to")).to_int64().to_string()
-  }
-  let checkpoint = self.meta(key)?.unwrap_or("")
-  let written = out.line_count > 0
-  if checkpoint == done() {
-    if written {
-      self.write(ws, out, foreign, thread_roots)?
-      self.set_meta(key, done())?
-    }
-    return Ok((written, false))
-  }
-  let cache : Map[String, Array[String]] = Map::new()
-  let project = fn(line : String) -> Result[String, String] {
-    self.project_old_preview(cache, ws, home, line)
-  }
-  // Scan and, if needed, fold against one ownership snapshot. Keep the checkpoint
-  // in export.db so a restarted writer can resume at an immutable batch boundary.
-  self.db.deferred_tx_err(
-    fn(e : sql_db::SqlError) -> String { e.message },
-    fn() -> Result[(Bool, Bool), String] {
-      match self.scan_old_previews(ws, out.head, checkpoint, project)? {
-        PreviewScan::Dirty => {
-          self.write(ws, out, foreign, thread_roots, project_preview=Some(project))?
-          self.set_meta(key, done())?
-          Ok((true, false))
-        }
-        PreviewScan::Clean => {
-          if written { self.write(ws, out, foreign, thread_roots)? }
-          self.set_meta(key, done())?
-          Ok((written, false))
-        }
-        PreviewScan::Resume(next) => {
-          if written { self.write(ws, out, foreign, thread_roots)? }
-          self.set_meta(key, next)?
-          Ok((written, true))
-        }
-      }
-    },
-  )
-}
-
 fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map[String,Bool]],
-  thread_roots : Map[String,ExportThreadRoots],
-  project_preview : Option[(String) -> Result[String, String]] = None,
-) -> Result[Unit, String] {
+  thread_roots : Map[String,ExportThreadRoots]) -> Result[Unit, String] {
   let head = out.head
   let gen = text_or(jval_get(head, "gen"), "")
   let dir = self.gen_dir(ws, gen)
@@ -2720,8 +2616,6 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
     Err(e) => return Err(e)
   }
   host_shim::malloc_trim()
-  // A cleanup-only fold still publishes a new revision of this generation.
-  if project_preview.is_some() && names.length() == 0 { n = first }
   let orig_runs = list_of(jval_get(head, "runs"))
   let last_run = if orig_runs.length() > 0 { text_of(jval_get(orig_runs[orig_runs.length() - 1], "run")) } else { None }
   let runs_list : Array[js_json::JValue] = []
@@ -2772,7 +2666,7 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   }
   next = jval_set(next, "chats", jval_num(chats))
   next = jval_set(next, "messages", jval_num(num_of(jval_get(head, "messages")) + out.messages))
-  match self.fold_gen(dir, next, out.gone || project_preview.is_some(), ws, foreign, thread_roots, project_preview) {
+  match self.fold_gen(dir, next, out.gone, ws, foreign, thread_roots) {
     Ok(h) => {
       out.head = h
       match self.save_committed_head_state(ws, h) {
@@ -2885,12 +2779,10 @@ fn Exporter::drop_foreign_files(self : Exporter, folded : Folded, ws : String, p
 }
 
 fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, everything : Bool, ws : String,
-  foreign : Option[Map[String,Bool]], thread_roots : Map[String,ExportThreadRoots],
-  project_preview : Option[(String) -> Result[String, String]],
-) -> Result[js_json::JValue, String] {
+  foreign : Option[Map[String,Bool]], thread_roots : Map[String,ExportThreadRoots]) -> Result[js_json::JValue, String] {
   let log = self.files.join([dir, "log"])
   let mut h = head
-  while self.fold || project_preview.is_some() {
+  while self.fold {
     let bs = strings_of(jval_get(h, "batches"))
     let take : Array[String] = []
     if everything {
@@ -2940,11 +2832,10 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
         Some(p) => p
         None => return Err("invalid batch name: " + take[0])
       }
-      let (_, last) = match batch_span(take[take.length() - 1]) {
+      let (_, to) = match batch_span(take[take.length() - 1]) {
         Some(p) => p
         None => return Err("invalid batch name: " + take[take.length() - 1])
       }
-      let to = if project_preview.is_some() { num_of(jval_get(cur_h, "to")).to_int64() } else { last }
       let whole = take.length() == bs.length()
       let names : Array[String] = []
       let gen = text_or(jval_get(cur_h, "gen"), "")
@@ -2960,11 +2851,13 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
       })
       if whole {
         if let Some(paths) = foreign { self.drop_foreign_files(folded,ws,paths,thread_roots)? }
+        // Deletion folds strip all previews from other workspaces, even on unrelated rows.
+        // New rows keep their previews until such a fold. We do not scan old batches separately.
+        let cache : Map[String, Array[String]] = Map::new()
+        let home = self.places.home.unwrap_or("")
         match folded.records(fn(line : String) -> Result[Unit, String] {
-          match project_preview {
-            Some(project) => runs.push(project(line)?)
-            None => runs.push(line)
-          }
+          if !everything { return runs.push(line) }
+          runs.push(self.project_old_preview(cache, ws, home, line)?)
         }) {
           Ok(()) => ()
           Err(e) => return Err(e)
