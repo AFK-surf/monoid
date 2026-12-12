@@ -19,7 +19,8 @@ import { runnersDir, startRunner } from "../src/agents/runner.ts";
 import { HostStart } from "../src/browser/farview.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { WINDOWS } from "../src/platform/index.ts";
-import { killGroupOf, signalledGroup } from "./kill-groups.ts";
+import { finishGroups, killGroupOf } from "./kill-groups.ts";
+import { requireTestFile } from "./left-running.ts";
 
 const UM = "/user.slice/user-1000.slice/user@1000.service";
 const STATION = `${UM}/app.slice/stillfail-station.service`;
@@ -509,7 +510,7 @@ describe("a runner started in a scope", { skip: WINDOWS ? "no POSIX shell" : fal
   test("a Farview host whose scope's shell never ran: started again only while wanted (its time not up)", async () => {
     const dir = scratch();
     await scopedBy(standIn(scratch(), false));
-    const h = new HostStart("/bin/sh", ["-c", "sleep 30"], dir, { PATH: process.env.PATH ?? "" });
+    const h = new HostStart("/bin/sh", ["-c", "sleep 30"], dir, { PATH: process.env.PATH ?? "", STILLFAIL_TEST_FILE: requireTestFile() });
     const first = h.pid;
     for (let waited = 0; h.ended === undefined; waited += 10) {
       assert.ok(waited < 10_000, "the stand-in ended");
@@ -534,16 +535,24 @@ test("the Pion station's scope shell and description are these, byte for byte", 
   assert.equal(literal("AGENTS_SLICE"), AGENTS_SLICE);
 });
 
-test("a test's clean up signals only a group that is one: never kill(0) or kill(-1) for a pid not had", () => {
+test("group cleanup verifies each member and never signals a group number", () => {
   const sent: [number, string][] = [];
-  const kill = (pid: number, signal: NodeJS.Signals) => void sent.push([pid, signal]);
-  for (const pid of [null, undefined, 0, 1, -1, -4321, 1.5, Number.NaN]) killGroupOf(pid as number | null | undefined, "SIGKILL", kill);
-  assert.deepEqual(sent, []);
-  killGroupOf(4321, "SIGKILL", kill);
-  assert.deepEqual(sent, [[-4321, "SIGKILL"]]);
-  assert.equal(signalledGroup("4321"), false);
-  // (a group gone already is none)
-  killGroupOf(4322, "SIGKILL", () => {
-    throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+  const row = { pid: 4323, ppid: 1, pgid: 4321, start: "123" };
+  let live = true;
+  const get = () => ({
+    self: 30, parent: 29, owns: () => true, list: () => live ? [row] : [],
+    read: () => live ? row : undefined,
+    kill: (pid: number, signal: NodeJS.Signals) => { sent.push([pid, signal]); live = false; },
   });
+  const fail = (e: unknown) => assert.fail(String(e));
+  finishGroups([null, undefined, 0, 1, -1, -4321, 1.5, Number.NaN, 2 ** 31, "4321" as never], 5000,
+    () => assert.fail("invalid group"), fail);
+  assert.deepEqual(sent, []);
+  finishGroups([4321, 4321], 5000, (id) => { assert.equal(id, 4321); return get(); }, fail);
+  assert.deepEqual(sent, [[4323, "SIGKILL"]]);
+  live = true;
+  finishGroups([4321], 5000, () => ({ ...get(), kill() {
+    live = false;
+    throw Object.assign(new Error("gone"), { code: "ESRCH" });
+  } }), fail);
 });
