@@ -557,7 +557,7 @@ fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(Strin
 
 fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
   if owner.rooms.held(key) { return Err(Held) }
-  if owner.active.get(key).is_some() || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) { return Err(Busy) }
+  if owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) { return Err(Busy) }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.archived_at IS NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
     Ok(Some(r)) => r
@@ -598,7 +598,7 @@ fn try_compact_to_cap(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
     _ => return false
   }
   if sql_db::row_val(row, "context_before") is Null { return false }
-  if owner.active.contains(key) || owner.waiting.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) {
+  if owner.active.contains(key) || owner.waiting.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return false
   }
   match compact_chat(w, s, e, db, owner, key, auto=true) {
@@ -647,7 +647,7 @@ fn retry_failed_preflight(db : sql_db::Db, owner : TurnOwner, key : String, raw_
     Ok(None) => return Err((404, "unknown session"))
     Err(err) => return Err((500, err.message))
   }
-  if owner.rooms.held(key) || owner.active.get(key).is_some() || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) {
+  if owner.rooms.held(key) || owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return Err((409, "session is busy"))
   }
   let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {

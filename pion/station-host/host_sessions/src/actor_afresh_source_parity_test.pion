@@ -235,6 +235,7 @@ test "parity(actor-afresh-source): production rate-limit failover carries Claude
     let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("no db") }
     let key = "chat:subagent-" + label
     aas_seed_session_and_thread(db, key, from_id)
+    r2_seed_turn(db, key, "turn-rl", "cc", "input", 1000L)
     if !delete_row {
       let rt = if set_codex { "codex" } else { "claude" }
       debug_assert(
