@@ -1,4 +1,5 @@
 import "sf"
+import "signals"
 import "view"
 
 // What a write said (toast_later, act.mbt), shown: mbui's headless toaster in the library's look (@sf.toaster_node),
@@ -10,6 +11,9 @@ import "view"
 /// action does its own (run as its button is pressed, once, and the toast goes), gone by itself (its time out, swiped
 /// away) only if it is still the one said; `bottom` over what the system's bars leave of the window's foot, the frame's to say as it changes. The node.
 pub fn toasts_node(parent : view::View, bottom : () -> Double) -> view::View {
+  let meta = toast_meta.v
+  let shown_n = signals::ref_new(-1)
+  let shown_at = signals::ref_new(0.0)
   // (the saying a toast is of, by its id)
   let of = fn(id : String) -> Option[ToastSaid] {
     let s = app.toast.untracked()
@@ -26,10 +30,31 @@ pub fn toasts_node(parent : view::View, bottom : () -> Double) -> view::View {
     } else {
       [sf::toast("t\{s.n}", sf::toast_said(s.words), action=s.action)]
     }
-  }, fn(to) { if to.action != "" { sf::toast_action_ms } else { sf::toast_ms } }, bottom, fn(id) {
+  }, fn(to) {
+    if to.action != "" {
+      return sf::toast_action_ms
+    }
+    let m = meta.get()
+    let s = app.toast.untracked()
+    if "t\{s.n}" == to.id && m.tag != "" {
+      let base = m.ms.unwrap_or(sf::toast_ms)
+      let now = parent.cause_at()
+      if shown_n.v != s.n {
+        shown_n.v = s.n
+        shown_at.v = now
+        base
+      } else {
+        let elapsed = if now > shown_at.v { now - shown_at.v } else { 0.0 }
+        elapsed + base
+      }
+    } else {
+      sf::toast_ms
+    }
+  }, bottom, fn(id) {
     // (pressed: what that saying's button does, once, and it goes; another said since not touched)
     match of(id) {
       Some(s) => {
+        meta.set(ToastMeta::{ tag: "", ms: Option::None, rev: signals::untracked(fn() { meta.get().rev }) })
         app.toast.set(ToastSaid::{ ..toast_none, n: s.n })
         (s.run)()
       }
@@ -37,7 +62,10 @@ pub fn toasts_node(parent : view::View, bottom : () -> Double) -> view::View {
     }
   }, fn(id) {
     match of(id) {
-      Some(s) => app.toast.set(ToastSaid::{ ..toast_none, n: s.n })
+      Some(s) => {
+        meta.set(ToastMeta::{ tag: "", ms: Option::None, rev: signals::untracked(fn() { meta.get().rev }) })
+        app.toast.set(ToastSaid::{ ..toast_none, n: s.n })
+      }
       Option::None => ()
     }
   }, w=sf::toast_max, loc="src/sfbase/toasts.pion@stillfail")

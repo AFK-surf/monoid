@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "motion"
 import "paint"
 import "settings"
 import "sf"
@@ -380,4 +381,56 @@ test "window zoom: focused remote screen key catcher keeps ⌘-/=/0 and ⌘W ins
   if !((t.ctx().window_size().0 - width0).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:364: expected true") }
   if !(named(calls, "prefs.set").length() == 0) { panic("assert_eq failed at window_zoom_wbtest.mbt:365") }
   if !(named(calls, "screen.input").length() > 0) { panic("assertion failed at window_zoom_wbtest.mbt:366: expected true") }
+}
+
+///|
+test "window zoom: shortcuts show current zoom ratio toast, update in place, extend timer, and dismiss" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  let t0 = t.time()
+  t.key(ui::key_of_char('='), mods=ui::mod_cmd)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  if !(t.all(.Status, label="缩放 110%").length() == 1) { panic("expected 缩放 110% toast after Cmd+=") }
+  // Repeated shortcut before expiry updates the same toast in place without stacking and extends its dismiss timer.
+  t.run_for(sfbase::zoom_toast_ms - motion::presence_in_ms - 100.0)
+  t.key(ui::key_of_char('='), mods=ui::mod_cmd)
+  t.frame()
+  let t1 = t.time()
+  let statuses = collections::arr_filter(t.semantics(), fn(s) { s.role == .Status && !s.hidden })
+  if !(statuses.length() == 1 && statuses[0].label == "缩放 125%") {
+    panic("expected single in-place 缩放 125% toast, got \{statuses.length()} status(es)")
+  }
+  // Past the first toast's original expiry, the updated toast must still be visible.
+  t.run_for(t0 + sfbase::zoom_toast_ms + motion::presence_out_ms + 50.0 - t.time())
+  if !(t.query(.Status, label="缩放 125%") is Some(_)) { panic("updated zoom toast expired before its extended timer") }
+  // Resetting to 100% updates the same toast in place.
+  t.key(ui::key_of_char('0'), mods=ui::mod_cmd)
+  t.frame()
+  let t2 = t.time()
+  if !(t.query(.Status, label="缩放 100%") is Some(_)) { panic("expected 缩放 100% toast after Cmd+0") }
+  // Wait for dismiss + leave animation: toast disappears cleanly.
+  t.run_for(t2 + sfbase::zoom_toast_ms + motion::presence_out_ms + 100.0 - t.time())
+  if !(t.query(.Status, label="缩放 100%") is Option::None) { panic("zoom toast did not dismiss after zoom_toast_ms") }
+  // Pressing at the minimum limit still reports the current 50% ratio.
+  for _ in 0..<5 {
+    t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
+  }
+  t.frame()
+  t.run_for(sfbase::zoom_toast_ms + motion::presence_out_ms + 100.0)
+  if !(t.query(.Status, label="缩放 50%") is Option::None) { panic("50% zoom toast did not dismiss") }
+  t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  if !(t.query(.Status, label="缩放 50%") is Some(_)) { panic("pressing Cmd+- at 50% limit should still show 缩放 50%") }
+  ignore(t1)
+}
+
+///|
+test "window zoom: zoom ratio toast uses localized label in English" {
+  let t = screen_in("chat", ("zoom-en", 1280.0, 800.0, 0, ""), "en", loc="src/sfapp/window_zoom_wbtest_test.pion@stillfail")
+  t.key(ui::key_of_char('='), mods=ui::mod_cmd)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  if !(t.query(.Status, label="Zoom 110%") is Some(_)) { panic("expected Zoom 110% toast in English locale") }
 }

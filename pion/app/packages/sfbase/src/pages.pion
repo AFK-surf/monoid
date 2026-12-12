@@ -1324,6 +1324,16 @@ pub struct ToastSaid {
 }
 
 ///|
+/// In-place replacement metadata for the active toast (`toast_replace`): `tag` groups updates that rewrite the live
+/// toast in place, `ms` overrides its dismiss duration, and `rev` bumps on each update so its timer resets.
+#derive(Eq)
+struct ToastMeta {
+  tag : String
+  ms : Option[Double]
+  rev : Int
+}
+
+///|
 /// No toast (none said, or the one said gone).
 // moved to 00_init_order.pion: toast_none
 
@@ -1333,6 +1343,11 @@ pub struct ToastSaid {
 ///|
 fn toast_said_new() -> signals::Signal[ToastSaid] {
   signals::signal_ref(toast_none)
+}
+
+///|
+fn toast_meta_new() -> signals::Signal[ToastMeta] {
+  signals::signal(toast_meta_none, same=fn(a, b) { a == b })
 }
 
 ///|
@@ -1744,6 +1759,7 @@ pub fn reset() -> Unit {
   app.held = 0
   app.held_long = false
   // (none said; which saying was last kept: the next a new one, as ever)
+  toast_meta.v.set(toast_meta_none)
   app.toast.set(ToastSaid::{ ..toast_none, n: signals::untracked(fn() { app.toast.get().n }) })
   left_pages_clear()
   kept_left_global_gen.v = 0

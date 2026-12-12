@@ -4296,6 +4296,10 @@ let handed_shown : collections::OrderedMap[String, Array[TopicLease]] = collecti
 // origin: pages.mbt:1299:5:34:34
 pub let toast_none : ToastSaid = ToastSaid::{ words: "", n: 0, action: "", run: fn() { } }
 
+let toast_meta_none : ToastMeta = ToastMeta::{ tag: "", ms: Option::None, rev: 0 }
+
+let toast_meta : signals::Ref[signals::Signal[ToastMeta]] = signals::ref_new(toast_meta_new())
+
 // origin: pages.mbt:1320:5:36:36
 pub let left_pages : Array[Page] = []
 
@@ -37631,6 +37635,7 @@ let init_window : Unit = {
     let held = app.toast
     fn() { app.toast = held }
   }, fn() { app.toast = toast_said_new() })
+  ui::window_kept_ref(toast_meta, toast_meta_new)
   ui::when_window_closed(window_here_gone)
 }
 

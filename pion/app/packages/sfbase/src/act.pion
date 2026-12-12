@@ -80,6 +80,10 @@ pub fn copy_out(text : String, said? : String) -> Unit {
 }
 
 ///|
+/// How long a zoom ratio toast stays after the last zoom step.
+pub let zoom_toast_ms : Double = 1500.0
+
+///|
 /// Says `words` in the toast from the next frame on (from a call's answer, between frames), with a button of
 /// `action`'s words on it doing `run` ("" none).
 pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit {
@@ -88,8 +92,28 @@ pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit 
 
   // (its words, which saying it is, its button and what that does said as one: what reads them never sees one without
   // the others)
+  let rev = signals::untracked(fn() { toast_meta.v.get().rev })
+  toast_meta.v.set(ToastMeta::{ tag: "", ms: Option::None, rev: rev })
   let n = signals::untracked(fn() { app.toast.get().n }) + 1
   app.toast.set(ToastSaid::{ words: words, n: n, action: action, run: run })
+}
+
+///|
+/// Says `words` in the toast, updating the live toast in place and resetting its dismiss timer while the active toast
+/// shares `tag` (so rapid zoom shortcuts update one indicator instead of stacking toasts).
+pub fn toast_replace(tag : String, words : String, ms? : Double) -> Unit {
+  let cur = signals::untracked(fn() { app.toast.get() })
+  let prev = signals::untracked(fn() { toast_meta.v.get() })
+  let same = tag != "" && cur.words != "" && prev.tag == tag && cur.action == ""
+  let n = if same { cur.n } else { cur.n + 1 }
+  toast_meta.v.set(ToastMeta::{ tag: tag, ms: ms, rev: prev.rev + 1 })
+  app.toast.set(ToastSaid::{ words: words, n: n, action: "", run: fn() { } })
+}
+
+///|
+/// Shows the current zoom ratio (`percent`, e.g. `"110%"`) in this window's toast, updating in place on repeated steps.
+pub fn zoom_toast(percent : String) -> Unit {
+  toast_replace("zoom", tr("desktop.menu.zoom") + " " + percent, ms=zoom_toast_ms)
 }
 
 ///|
