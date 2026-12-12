@@ -18,9 +18,9 @@
 # `trash/`/`pins`/`*.tmp.*` staging dropped before saving because pionc never touches mirrors once `checkouts/<rev>`
 # or sealed `sparse/<rev>` is present) is cached ONCE per lockfile scope across all slots instead of duplicated
 # inside every per-slot CAS archive:
-#   - `pion-station-git-v1-<lock-hash>` for station/station-main/station-test-harness slots
-#   - `pion-station-git-host-v1-<lock-hash>` for pion/station-host and `station-pion` slots (seeded from
-#     `pion-station-git-v1-` on a cold host cache)
+#   - `pion-station-git-v2-<lock-hash>` for station/station-main/station-test-harness slots
+#   - `pion-station-git-host-v2-<lock-hash>` for pion/station-host and `station-pion` slots (seeded from
+#     `pion-station-git-v2-` on a cold host cache)
 # To prevent a partial-rev job (such as a pion-reader-only or upkeep-only run) or a failed fetch from locking an
 # incomplete archive into that key, git save runs only when `job.status == 'success'` AND every `(rev, subdir)`
 # manifest named in that scope's lockfiles is present (`checkouts/<rev>/<subdir>/pion.toml`, or for non-empty
@@ -120,13 +120,13 @@ runs:
               tc="$host_rev"
             fi
           fi
-          echo "git_prefix=pion-station-git-host-v1-" >> "$GITHUB_OUTPUT"
-          echo "git_seed_prefix=pion-station-git-v1-" >> "$GITHUB_OUTPUT"
-          echo "git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS" >> "$GITHUB_OUTPUT"
+          echo "git_prefix=pion-station-git-host-v2-" >> "$GITHUB_OUTPUT"
+          echo "git_seed_prefix=pion-station-git-v2-" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS" >> "$GITHUB_OUTPUT"
         else
-          echo "git_prefix=pion-station-git-v1-" >> "$GITHUB_OUTPUT"
+          echo "git_prefix=pion-station-git-v2-" >> "$GITHUB_OUTPUT"
           echo "git_seed_prefix=" >> "$GITHUB_OUTPUT"
-          echo "git_key=pion-station-git-v1-$GIT_LOCKS" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-station-git-v2-$GIT_LOCKS" >> "$GITHUB_OUTPUT"
         fi
         echo "git_scope=$scope" >> "$GITHUB_OUTPUT"
         echo "prefix=pion-cas-v2-$SLOT-$tc-" >> "$GITHUB_OUTPUT"

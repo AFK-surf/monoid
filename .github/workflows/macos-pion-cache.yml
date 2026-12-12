@@ -1,5 +1,5 @@
 # Pre-warms and keeps alive main's hosted macos-26 Pion toolchain (`pion-station-host-toolchain-macOS-*`),
-# git checkouts (`pion-station-git-host-v1-*`), and per-slot CAS caches
+# git checkouts (`pion-station-git-host-v2-*`), and per-slot CAS caches
 # (`pion-cas-v2-pipeline-station-host-macos{,-sessions,-build}-*`) used by PR branches in `pipeline.yml`.
 # Since main's three `station-host-macos*` jobs run on self-hosted Mini1 (`macos-ci`, which skips Actions caches
 # and builds against a different macOS/Xcode SDK), without this background warmer hosted macos-26 caches freeze
@@ -66,7 +66,7 @@ jobs:
               tc="$host_rev"
             fi
           fi
-          echo "git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS" >> "$GITHUB_OUTPUT"
           echo "tc_key=pion-station-host-toolchain-macOS-$LOCK_HASH" >> "$GITHUB_OUTPUT"
           echo "cas_macos=pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
           echo "cas_sessions=pion-cas-v2-pipeline-station-host-macos-sessions-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"

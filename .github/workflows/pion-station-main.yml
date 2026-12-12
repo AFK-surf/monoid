@@ -290,6 +290,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host, seed: station-host-engines }
@@ -799,6 +800,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-e2e-faults-0, seed: station-host-engines }
@@ -1255,6 +1257,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-engines }
@@ -1380,6 +1383,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/pion-cas
         with: { mode: restore, slot: station-host-engines }
       - name: Restore pinned host compiler
@@ -1798,6 +1802,7 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
 
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
 
       - name: Cache pinned Pion toolchain
         if: env.RUN_HARNESS == 'true'
