@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { wall } from "../src/ops/fibers.ts";
+import { validCode } from "../src/ops/notice-code.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
@@ -15,7 +16,7 @@ import { installSaidState } from "./reference/backfill/said-state.ts";
 
 const binary = pionBinary();
 
-test("the sidebar skips routine station notices and keeps the unread boundary", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the sidebar skips routine station notices and keeps the unread boundary", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "said-past-station-"));
   writeFileSync(join(data, "config.json"), "{}");
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -76,15 +77,20 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
     for (const t of [burst, only]) say(t, "station", "station", "compacted", { notice: { key: "station.notice.compacted" } });
   }
   const routine = [
+    { key: "station.notice.stopped" },
+    { key: "station.notice.retryCanceled" },
+    { key: "station.session.imported", args: { runtime: "Antigravity CLI", link: "?history=only&entry=1" } },
+    { key: "station.session.continued", args: { runtime: "Claude Code", link: "?history=only&entry=1", cwd: "/w" } },
     { key: "station.notice.overageBudget", args: { profile: "home" } },
     { key: "station.notice.afreshRefused" },
     { key: "station.notice.codexUpdating" },
     { key: "station.session.adoptedByAgent", args: { from: "Assistant" } },
   ];
-  const stored = db.prepare("SELECT json_extract(notice, '$.key') AS key FROM entries WHERE thread = ? AND n = ?");
+  const stored = db.prepare("SELECT notice FROM entries WHERE thread = ? AND n = ?");
   for (const notice of routine) {
+    assert.ok(validCode(notice), notice.key);
     const n = say(only, "station", "station", notice.key, { notice });
-    assert.equal(stored.get(only, n)!.key, notice.key);
+    assert.deepEqual(JSON.parse(String(stored.get(only, n)!.notice)), notice);
   }
   const oldAuthors = ["ember", "stillfail"].map((kind) => {
     const id = chat("old-" + kind);
@@ -95,7 +101,7 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
   const plain = chat("plain");
   say(plain, "station", "station", "changed");
   db.prepare("UPDATE entries SET change = '{}' WHERE thread = ?").run(plain);
-  const kept = ["station.session.handedToPerson", "station.session.openedForPerson", "station.notice.limitShownAccount", "station.cc.said", "station.notice.runChanged"].map((key) => {
+  const kept = ["station.session.handedToPerson", "station.session.openedForPerson", "station.notice.limitShownAccount", "station.notice.accountCapPaused", "station.notice.accountCapProtectionPaused", "station.cc.said", "station.notice.runChanged"].map((key) => {
     const id = chat(key);
     const n = say(id, "station", "station", key === "station.notice.runChanged" ? "⚠️ warning" : "needs attention");
     db.prepare("UPDATE entries SET change = '{}', notice = ? WHERE thread = ?").run(JSON.stringify({ key }), id);
@@ -120,6 +126,50 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
   const rowsOf = (v: any) => new Map<number, any>((Array.isArray(v) ? v : v.rows).map((row: any) => [row.thread, row]));
   try {
     const at = (t: number, n: number) => db.prepare("SELECT at FROM entries WHERE thread = ? AND n = ?").get(t, n)!.at;
+    const viewer = { email: "p@x", workspace: "w", home: true };
+    const own = chat("own");
+    const other = say(own, "agent", "own", "ready");
+    const compact = (id: number) => say(id, "station", "station", "compacted", { notice: { key: "station.notice.compacted" } });
+    const notice = compact(own);
+    const latest = say(own, "person", "p@x", "done");
+    db.prepare("INSERT INTO reads (viewer,thread,n,at) VALUES ('p@x',?,?,1)").run(own, other);
+    const checkOwn = async (reader: Readers, reference: Readers, id: number, n: number, expected: number, unread: boolean) => {
+      for (const threads of [null, [id]]) {
+        const result = await shared(reader, threads);
+        assert.deepEqual(result, await shared(reference, threads));
+        assert.deepEqual(rowsOf(result).get(id).said, { n, authorKind: "person", author: "p@x", other: expected });
+        const op = threads === null ? "chats" : "chatRows";
+        const args = { viewer, sessions: [], threads, archived: false };
+        const visible = JSON.parse(await reader.read(op, args, "en"));
+        assert.deepEqual(visible, JSON.parse(await reference.read(op, args, "en")));
+        assert.equal(rowsOf(visible).get(id).unread, unread);
+      }
+    };
+    await t.test("a routine notice before my message never turns the dot on", async () => {
+      assert.equal(db.prepare("SELECT said_other_n FROM thread_state WHERE thread = ?").get(own)!.said_other_n, notice);
+      await checkOwn(program, worker, own, latest, other, false);
+      db.prepare("UPDATE thread_state SET said_other_known = 0 WHERE thread = ?").run(own);
+      await checkOwn(program, worker, own, latest, other, false);
+      compact(own);
+      await checkOwn(program, worker, own, latest, other, false);
+    });
+    const long = chat("long");
+    const peer = say(long, "person", "q@x", "please read");
+    for (let i = 0; i < 70; i++) compact(long);
+    let last = 0;
+    for (let i = 0; i < 70; i++) last = say(long, "person", "p@x", "mine");
+    await t.test("a maintained boundary skips the whole notice tail before a long run of my messages", async () => {
+      await checkOwn(program, worker, long, last, peer, true);
+    });
+    const alert = chat("alert");
+    const warning = say(alert, "station", "station", "failed");
+    db.prepare("UPDATE entries SET notice = ? WHERE thread = ? AND n = ?")
+      .run(JSON.stringify({ key: "station.notice.stopped", failed: true }), alert, warning);
+    compact(alert);
+    const sent = say(alert, "person", "p@x", "again");
+    await t.test("a failure before my message stays unread through an intervening notice", async () => {
+      await checkOwn(program, worker, alert, sent, warning, true);
+    });
     const groups = [[switched], [mine, plain, ...oldAuthors], [failing, relayed, bare, under],
       [burst, rival, only], [change, malformed, unknown, ...kept.map(([id]) => id)]];
     for (const threads of [null, ...groups]) {
@@ -175,6 +225,8 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
     const oldWorker = readersOf(data, null);
     const oldProgram = readersOf(data, binary);
     try {
+      await checkOwn(oldProgram, oldWorker, long, last, peer, true);
+      await checkOwn(oldProgram, oldWorker, alert, sent, warning, true);
       for (const threads of [null, [switched, mine, only]]) {
         const result = await shared(oldProgram, threads);
         assert.deepEqual(result, await shared(oldWorker, threads));

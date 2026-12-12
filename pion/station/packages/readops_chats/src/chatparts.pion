@@ -134,6 +134,18 @@ fn said_of_body(
       }
     }
   }
+  if person && !(other is base_codec::Json::Null) {
+    match readops_core::one(db, readops_core::SAID_OTHER_KIND_SQL, [thread, other]) {
+      Ok(Some(row)) => {
+        match listed_other(db, thread, other, readops_core::field(row, "author_kind"), r_author, legacy) {
+          Ok(v) => other = v
+          Err(e) => return Err(e)
+        }
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
   Ok(
     base_codec::json_obj([
       ("n", r_n),
@@ -165,6 +177,33 @@ fn station_choice(
     }
     Err(e) => Err(readops_core::map_sql_err(e))
   }
+}
+
+/// The maintained boundary skips a run of the same author, but may itself be a routine
+/// notice. Skip that tail before spending the 64-message budget on earlier words of theirs.
+fn listed_other(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  other : base_codec::Json,
+  kind : base_codec::Json,
+  author : base_codec::Json,
+  legacy : Bool,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  if !base_codec::json_eq(readops_core::author_kind(kind), base_codec::json_str("station")) {
+    return Ok(other)
+  }
+  let chosen = match station_choice(db, thread, other, base_codec::json_null()) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if base_codec::json_eq(readops_core::json_val_or_null(chosen, "authorKind"), base_codec::json_str("person")) &&
+  base_codec::json_eq(readops_core::json_val_or_null(chosen, "author"), author) {
+    return match said_past_station(db, thread, chosen, legacy=legacy) {
+      Ok(v) => Ok(readops_core::json_val_or_null(v, "other"))
+      Err(e) => Err(e)
+    }
+  }
+  Ok(readops_core::json_val_or_null(chosen, "n"))
 }
 
 /// Only look behind a person. The notice tail does not consume any of the 64 earlier messages.
@@ -271,6 +310,7 @@ pub fn said_of_batch(
       (false, base_codec::json_null())
     }
     let mut other = bother
+    let mut other_kind = readops_core::field(r, "other_kind")
     let mut skip = false
     if !bknown {
       let nearby = match db.all(readops_core::SAID_SCAN_SQL, [thread, r_n, base_codec::json_num(64.0)]) {
@@ -288,12 +328,19 @@ pub fn said_of_batch(
       }
       if found_idx >= 0 {
         other = readops_core::field(nearby[found_idx], "n")
+        other_kind = readops_core::field(nearby[found_idx], "author_kind")
       } else if nearby.length() == 64 {
         need.push(thread)
         skip = true
       }
     }
     if !skip {
+      if person && !(other is base_codec::Json::Null) {
+        match listed_other(db, thread, other, other_kind, r_author, false) {
+          Ok(v) => other = v
+          Err(e) => return Err(e)
+        }
+      }
       out.set(
         sql_db::stringify_json(thread),
         base_codec::json_obj([

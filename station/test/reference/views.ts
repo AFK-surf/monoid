@@ -887,6 +887,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (ms === undefined) { convOrder.push(anchor); convMembers.set(anchor, (ms = [])); }
     if (!ms.includes(key)) ms.push(key);
   }
+  const external: Json[] = [];
   for (const anchor of convOrder) {
     const rawMs = convMembers.get(anchor)!;
     const ms = [...rawMs].sort((a, b) => {
@@ -963,8 +964,10 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     row.named = named;
     row.mineOf = mineOf.filter((p) => p !== null);
     if (archived) row.archived = archivedOf(x);
-    rows.push(row);
+    external.push(row);
   }
+  external.sort((a, b) => b.lastActiveAt - a.lastActiveAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const row of external) rows.push(row);
   // A job uses only the name and agents; its chat's links and shares are not part of that answer.
   if (titlesOnly) return scope === null ? rows : rows.filter((row) => scope.rows.has(String(row.id)));
   // Of the items read alone (a change's), theirs alone.

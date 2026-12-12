@@ -372,6 +372,13 @@ pub fn scope_of(
   Ok(ChatScope::{ rows: rows, sessions: agents, threads: unique_ids([touched, theirs, ts2]) })
 }
 
+struct ExternalRow {
+  at : Double
+  id : String
+  row : base_codec::Json
+  members : Array[String]
+}
+
 struct Listed {
   thread : Map[String, base_codec::Json]
   sessions : Array[Map[String, base_codec::Json]]
@@ -1947,6 +1954,7 @@ pub fn shared_rows(
       }
     }
   }
+  let external : Array[ExternalRow] = []
   for i in 0..<conv_order.length() {
     let anchor = conv_order[i]
     let raw_ms = match conv_members.get(anchor) {
@@ -2137,6 +2145,7 @@ pub fn shared_rows(
     } else {
       ax_conn
     }
+    let at = source_at.unwrap_or(session_at)
     let row : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(anchor)),
       ("session", base_codec::json_str(anchor)),
@@ -2146,7 +2155,7 @@ pub fn shared_rows(
       ("last", base_codec::json_null()),
       ("unread", base_codec::json_bool(false)),
       ("mine", base_codec::json_bool(false)),
-      ("lastActiveAt", base_codec::json_num(source_at.unwrap_or(session_at))),
+      ("lastActiveAt", base_codec::json_num(at)),
       ("connect", connect_val),
       ("origin", origin),
       ("people", base_codec::json_arr(people_arr)),
@@ -2179,15 +2188,25 @@ pub fn shared_rows(
     if archived {
       row.push(("archived", archived_of(ax)))
     }
-    rows.push(base_codec::json_obj(row))
-    ids.push(anchor)
     let mkeys : Array[String] = [anchor]
     for j in 0..<ms.length() {
       if !host_shim::str_arr_contains(mkeys, ms[j]) {
         mkeys.push(ms[j])
       }
     }
-    row_members.push(mkeys)
+    external.push(ExternalRow::{ at: at, id: anchor, row: base_codec::json_obj(row), members: mkeys })
+  }
+  // A delivery can change the session order without changing the source activity.
+  let sorted = readops_core::stable_sort(external, fn(a : ExternalRow, b : ExternalRow) -> Int {
+    if a.at != b.at {
+      return if a.at > b.at { -1 } else { 1 }
+    }
+    js_json::js_compare(a.id, b.id)
+  })
+  for i in 0..<sorted.length() {
+    rows.push(sorted[i].row)
+    ids.push(sorted[i].id)
+    row_members.push(sorted[i].members)
   }
   let wanted : Option[Array[String]] = if has_scope || !archived {
     let ws : Array[String] = []

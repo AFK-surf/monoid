@@ -337,6 +337,9 @@ test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on st
       const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as [])) as { detail: string }[];
       const details = rows.map((r) => r.detail).join("\n");
       assert.ok(!/\bSCAN\s+entries\b/i.test(details), `[${label}] ${name} must not full-scan entries:\n${details}`);
+      if (name === "said_batch_sql") {
+        assert.match(details, /SEARCH o USING INDEX sqlite_autoindex_entries_1 \(thread=\? AND n=\?\)/);
+      }
       if (label === "standard") {
         assert.ok(
           !/\bSEARCH\s+\S+\s+USING\s+(?:COVERING\s+)?INDEX\s+sqlite_autoindex_entries_1\s*\(thread=\?\)/i.test(details),

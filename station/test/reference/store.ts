@@ -804,12 +804,16 @@ export class LegacySaidUnavailable extends Refused {
 }
 
 /// Count up to 64 messages before the selected person, regardless of the length of the notice tail.
+function otherBefore(s: Store, thread: number, p: Latest): number | null {
+  return all(s, s.legacySaid ? LEGACY_LISTED_OTHER : LISTED_OTHER, thread, p.n)
+    .find((q) => !q.routine && (q.author_kind !== "person" || q.author !== p.author))?.n ?? null;
+}
+
 function saidPastStation(s: Store, thread: number, head: Latest) {
   const p = stationChoice(s, thread, head);
   if (!p) return null;
   const kind = authorKind(p.author_kind);
-  const other = kind !== "person" ? p.n : all(s, s.legacySaid ? LEGACY_LISTED_OTHER : LISTED_OTHER, thread, p.n)
-    .find((q) => !q.routine && (q.author_kind !== "person" || q.author !== p.author))?.n ?? null;
+  const other = kind !== "person" ? p.n : otherBefore(s, thread, p);
   return { n: p.n, authorKind: kind, author: p.author, other };
 }
 
@@ -837,6 +841,15 @@ export function saidOf(s: Store, thread: number): { n: number; authorKind: strin
         const previous = nearby.find((p) => p.author_kind !== "person" || p.author !== r.author);
         if (previous) other = previous.n;
         else if (nearby.length === SAID_BATCH_SIZE) throw new SaidUnavailable([thread]);
+      }
+    }
+    if (r.author_kind === "person" && other !== null) {
+      const previous = one(s, "SELECT n, author_kind, author FROM entries WHERE thread = ? AND n = ?", thread, other);
+      if (previous && authorKind(previous.author_kind) === "station") {
+        const chosen = stationChoice(s, thread, previous);
+        other = chosen?.author_kind === "person" && chosen.author === r.author
+          ? otherBefore(s, thread, chosen)
+          : chosen?.n ?? null;
       }
     }
     return { n: r.n, authorKind: r.author_kind, author: r.author, other };
