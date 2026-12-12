@@ -124,6 +124,10 @@ export function dbName(sub: string): string {
 /// (`verified`: signatures checked on this device, vault/verified.ts; `keys`: this device's own keys' public halves as last read,
 /// shown while they are read again at start, views/lock.ts `KEYS_SHOWN`)
 export const DEVICE_TABLES = ["prefs", "changelog", "choice", "chat_ref", "drive_place", "verified", "keys", "auth"] as const;
+/// The record (by the approving account's sub) and the account document it is kept as: the new devices approved face to
+/// face whose approval did not finish (views/pair.ts).
+export const PAIR_PENDING_TABLE = "pairPending";
+export const PAIR_PENDING_DOC = "pair-pending-joins";
 export type DeviceTable = (typeof DEVICE_TABLES)[number];
 
 /// Compact immutable snapshot of the recovery-relevant fields read from disk `device/choice` before in-memory
@@ -1838,6 +1842,18 @@ export class Data {
     });
   }
 
+  /// Resolves ONLY once the account database for `sub` commits pending writes to SQLite; fails with `SqlError` on
+  /// rollback / disk full (or if no persistent database is open for `sub`).
+  writtenDurableForAccount(sub: string): Effect.Effect<void, SqlError> {
+    return Effect.suspend(() => {
+      const db = this.#dbs.get(sub);
+      if (db === undefined) return Effect.fail(new SqlError("account database unavailable", "other"));
+      // (one kept in memory alone, its file not opened, or read-only: nothing written to it outlives the app)
+      if (!this.isPersistentDb(db)) return Effect.fail(new SqlError("account database is not on disk", "other"));
+      return db.writtenDurable;
+    });
+  }
+
   // ── held topics ──
 
   /// A held topic's value, kept as it is (frozen: shared, the same object while it does not change); undefined while
@@ -2373,6 +2389,7 @@ export class Data {
     if (db === "device") return this.device.get(table, key);
     if (db === null) return undefined;
     if (table === "me") return db.accountDoc("me");
+    if (table === PAIR_PENDING_TABLE) return db.accountDoc(PAIR_PENDING_DOC);
     return db.workspacePref(k[0], k[1]);
   }
 
@@ -2382,6 +2399,7 @@ export class Data {
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
     if (table === "me") return void db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
+    if (table === PAIR_PENDING_TABLE) return void db.putAccountDoc(PAIR_PENDING_DOC, value, null, topic);
     // (where the device is in a station's events: in the write of what they changed, never one of its own)
     if (table === "heard" && value !== undefined) return db.putCursor(HEARD_FLUSH_MS, key, k[0], k[1], value, topic);
     db.putWorkspacePref(k[0], k[1], value, topic);
@@ -2393,17 +2411,22 @@ export class Data {
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
     if (table === "me") return db.dropAccountDoc("me", topic);
+    if (table === PAIR_PENDING_TABLE) return db.dropAccountDoc(PAIR_PENDING_DOC, topic);
     db.putWorkspacePref(k[0], k[1], undefined, topic);
   }
 
   #recordTopic(table: string, key: string, db: AccountDb | "device" | null, k: [string, string]): Topic {
     if (table === "me") return { topic: "$account-record", account: key, name: "me" };
+    if (table === PAIR_PENDING_TABLE) return { topic: "$account-record", account: key, name: PAIR_PENDING_DOC };
     if (db === "device") return { topic: "$device-record", table, key };
     return { topic: "$workspace-pref", workspace: k[0], key: k[1] };
   }
 
   #recordAt(table: string, key: string): [AccountDb | "device" | null, [string, string]] {
     if (table === "me") return [this.#dbs.get(key) ?? null, ["", ""]];
+    // The new devices a person here approved face to face whose approval did not finish (views/pair.ts `pending`): in
+    // the approving account's own, by its sub.
+    if (table === PAIR_PENDING_TABLE) return [this.#dbs.get(key) ?? null, ["", ""]];
     if (table === "choice" && key.startsWith("ws:")) {
       const at = key.indexOf(":", 3);
       const ws = at < 0 ? key.slice(3) : key.slice(3, at);
