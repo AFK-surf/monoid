@@ -78,9 +78,9 @@ import { profileFetch } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
-import { allowedIn } from "../sessions/config.ts";
+import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
-import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
+import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
 import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
 import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
@@ -150,9 +150,8 @@ export type ShareRole = "host" | "user";
 /// before, which refuses it).
 /// `allowAuto`: who may use it follows the workspace's whitelist, `allow` then the stations that makes now.
 /// `origin`: `pool` for a copy an account pool of another workspace lends (share/pool.ts), with that pool's workspace
-/// (`hostWorkspace`) and name (`poolName`): its host is no station of the viewer's workspace, and nothing of it is
-/// edited here.
-export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string };
+/// (`hostWorkspace`) and name (`poolName`). `poolSettings` lets eligible managers edit the copy's local run settings.
+export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string; poolSettings?: true; poolContextMax?: number; poolSessionMax?: number };
 export type ShareKind = "profile" | "skill";
 
 export type SharingDeps = {
@@ -289,7 +288,8 @@ const readsModelPolicy = (msg: Json): boolean => Array.isArray(msg?.caps) && msg
 const allowlistProfile = (p: Json): boolean => p?.modelPolicy === "allowlist";
 
 /// A borrower must use the current selection, even before share.changed reaches it.
-const policyFingerprint = (p: Json): string => allowlistProfile(p) ? hashOf(p.allowedModels ?? []) : "";
+const policyFingerprint = (p: Json): string =>
+  allowlistProfile(p) ? hashOf(p.share?.origin === "pool" && Array.isArray(p.upstreamAllowedModels) ? p.upstreamAllowedModels : (p.allowedModels ?? [])) : "";
 
 function profileForBorrower(p: Json, compatible: boolean): Json {
   if (compatible || !allowlistProfile(p)) return portable(p);
@@ -1740,7 +1740,7 @@ export class Sharing {
       const local = at >= 0 ? String(list[at].id) : fresh;
       const home = at >= 0 && typeof list[at].home === "string" ? list[at].home : `homes/${fresh}`;
       const made: Json = { ...portable(given), id: local, home, share: { id, borrowed: true, host: had.host } };
-      // Lent by an account pool of another workspace: said so (read-only here), serving the workspace it lends to
+      // Lent by an account pool of another workspace: said so, serving the workspaces it lends to
       // alone, with no environment of its host's.
       if (had.pool === true) {
         made.share.origin = "pool";
@@ -1762,7 +1762,19 @@ export class Sharing {
       if (typeof got.email === "string") made.share.email = got.email;
       // The workspaces it may serve here (none said: a host of before, as before).
       if (Array.isArray(got.workspaces)) made.share.workspaces = got.workspaces.filter((w: unknown) => typeof w === "string");
-      if (had.pool === true) made.share.workspaces = poolAses(had);
+      if (had.pool === true) {
+        made.share.workspaces = poolAses(had);
+        const prev = list[at];
+        if (
+          got.policyUpgrade !== true &&
+          isObject(given.access) &&
+          given.access.kind === "subscription" &&
+          samePoolCopy(prev, made) &&
+          isObject(prev.share.poolLocal)
+        ) {
+          made.share.poolLocal = structuredClone(prev.share.poolLocal);
+        }
+      }
       if (!isObject(made.env)) made.env = {};
       if (at >= 0) list[at] = made;
       else list.push(made);
@@ -1825,8 +1837,12 @@ export class Sharing {
   /// when it is next fetched.
   private async narrowPoolCopy(id: string, ases: string[]): Promise<void> {
     await this.updateOwnConfigDurable((raw) => {
-      raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).map((p: Json) =>
-        isObject(p?.share) && p.share.id === id && p.share.origin === "pool" ? { ...p, share: { ...p.share, workspaces: [...ases] } } : p);
+      raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).map((p: Json) => {
+        if (!isObject(p?.share) || p.share.id !== id || p.share.origin !== "pool") return p;
+        const nextShare = { ...p.share, workspaces: [...ases] };
+        if (!sameWorkspaceSet(p.share.workspaces, ases)) delete nextShare.poolLocal;
+        return { ...p, share: nextShare };
+      });
     });
   }
 
@@ -2643,6 +2659,8 @@ export class Sharing {
   needsRemoteSlot(profile: Json): boolean {
     if (profile?.share?.borrowed === true && allowlistProfile(profile)) return true;
     if (!this.borrowedSubscription(profile)) return false;
+    // Only an explicit unsupported reply permits local accounting. A new host epoch clears it.
+    if (this.slotUnsupportedHosts.has(profile.share.host)) return false;
     const shareId = typeof profile?.share?.id === "string" ? profile.share.id : null;
     if (shareId === null) return false;
     const cap = profile.maxConcurrentSessions;
@@ -4467,13 +4485,7 @@ export class Sharing {
     try {
       await this.poolSerial(async () => {
         const stale = given.revision < this.pool.revision;
-        const was = this.pool.role;
-        try {
-          await this.putPoolConfigNow(given);
-        } finally {
-          // (counted as the role is taken, whatever came of the rest: what is kept is what stands)
-          if (was === "pool" && this.pool.role !== "pool") this.poolLeftGen++;
-        }
+        await this.putPoolConfigNow(given);
         if (!stale) login = given.login;
         gen = this.poolLeftGen;
         pool = this.pool.role === "pool";
@@ -4580,6 +4592,10 @@ export class Sharing {
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
     this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    if (before.role === "pool" && this.pool.role !== "pool") {
+      this.poolLeftGen++;
+      this.poolLogins?.roleLost();
+    }
     if (kept) this.poolHostsChanged(recorded);
     // (no longer paused, no longer a pool, or a config written after one that was not: its workspace's pools asked at
     // once, whatever changed of their records)
@@ -4650,7 +4666,6 @@ export class Sharing {
   /// reads a customer's own accounts.
   async poolState(): Promise<Json> {
     if (this.pool.role === "pool") await this.notePoolLogins();
-    const c = this.deps.cloud.state as Json;
     const state = this.readState();
     const accounts: Json[] = [];
     const zoneSaid = new Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>();
@@ -4662,6 +4677,7 @@ export class Sharing {
         const refusal = this.poolRefusal(p);
         const health = this.deps.poolHealth?.(p.id) ?? { check: null, quota: null };
         const said = poolHealth(health.check, health.quota);
+        const plan = [health.quota?.plan, health.check?.plan].find((v) => typeof v === "string" && v.trim() !== "");
         let email: string | null = null;
         try {
           email = await this.emailOf(p);
@@ -4681,6 +4697,7 @@ export class Sharing {
           health: said,
           check_text: said !== "ok" && isObject(health.check) && typeof health.check.detail === "string" && health.check.detail !== "" ? clipped(health.check.detail, 500) : null,
           quota_summary: quotaSummary(health.quota),
+          ...(plan ? { plan: unitsCut(plan.trim(), 64) } : {}),
           active_targets: [] as SaidTarget[],
         });
         // (the stations it lends to: those named, and those of a whole workspace heard as targets, never "*", within
@@ -4708,16 +4725,21 @@ export class Sharing {
       if (typeof p?.runtime !== "string" || p.runtime === "") continue;
       borrowed.push({ share_id: id, host: had.host, host_workspace: had.hostWorkspace ?? null, runtime: clipped(p.runtime, 32), reachable: !this.unreachable.has(had.host) });
     }
+    const c = this.deps.cloud.state;
+    const workspace = typeof c?.workspace === "string" && c.workspace !== "" && c.removed_at === undefined ? c.workspace : null;
+    const name = workspace && typeof c?.workspace_name === "string" ? c.workspace_name.trim() : "";
     const out = {
       supported: true,
       // (this station borrows from a pool too; a Pion station says false)
       consumer_supported: true,
       // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
       workspace_targets_supported: true,
+      ...(this.pool.role === "pool" ? { browser_supported: true } : {}),
       revision: this.pool.revision,
       role: this.pool.role,
       station: typeof c?.station === "string" ? c.station : null,
-      workspace: typeof c?.workspace === "string" && c.removed_at === undefined ? c.workspace : null,
+      workspace,
+      ...(name ? { workspace_name: unitsCut(name, 200) } : {}),
       origin: typeof c?.origin === "string" ? c.origin : null,
       accounts: poolCapped(accounts, (a) => (a.active_targets.length > 0 ? 0 : a.lendable ? 1 : 2)),
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),

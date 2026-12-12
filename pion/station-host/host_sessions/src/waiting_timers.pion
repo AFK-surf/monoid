@@ -354,7 +354,7 @@ fn stop_wait_in_db(db : sql_db::Db, key : String) -> Bool {
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   cancel_waiting(owner, key)
   net_forget(owner, key)
-  let _ = owner.failover.cap_queue.remove(key)
+  if owner.failover.cap_queue.remove(key) { owner.borrow.release_slot(key) }
   stop_wait_in_db(db, key)
 }
 

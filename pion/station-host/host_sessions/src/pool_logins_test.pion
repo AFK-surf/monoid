@@ -14,7 +14,7 @@ import "station_sys"
 // but the public snapshot. All names, accounts and tokens are made up.
 
 let PLT_ACCESS : String = "sk-ant-oat01-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-let PLT_KEYS : String = "[\"id\",\"runtime\",\"profile_id\",\"state\",\"url\",\"user_code\",\"error\",\"started_at\",\"expires_at\",\"code_seq_applied\"]"
+let PLT_KEYS : String = "[\"id\",\"runtime\",\"profile_id\",\"state\",\"url\",\"user_code\",\"error\",\"started_at\",\"expires_at\",\"code_seq_applied\",\"browser_available\",\"browser_open\"]"
 
 fn plt_door(data : String) -> ProfileDoor {
   let stop = host_runtime::CancelToken::new()
@@ -700,5 +700,33 @@ test "pool logins: a config run whose role leaves while cancelling and persistin
   let said = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
   debug_assert(field(said, "id") == "plg_new_g1" && field(said, "state") == "failed" && field(said, "error") == host_upkeep::POOL_NOT_POOL, base_codec::json_stringify(said))
   match old.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool browser refuses a login from another role generation or outside the active profile" {
+  let root = plt_root("browser-guard")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  let left = q.pool_left_gen()
+  debug_assert(door.logins.pool_browser_access(q,"plg_1",left,true) is Err(_))
+  q.set_pool(true)
+  let p = plt_login("login-aa",true,root+"/homes/login-aa","needs_code",9001L)
+  door.logins.pending.set(p.id,p)
+  door.logins.pool_login = Some(plt_entry("plg_1",p))
+  match door.logins.pool_browser_access(q,"wrong",q.pool_left_gen(),true) {
+    Err(rep) => debug_assert(rep.status == 409 && field(plt_body(rep),"error") == "the pool login is not waiting for browser sign-in")
+    _ => panic("another login cannot open the browser")
+  }
+  match door.logins.pool_browser_access(q,"plg_1",q.pool_left_gen(),true) {
+    Err(rep) => debug_assert(rep.status == 409 && field(plt_body(rep),"error") == "the station browser is unavailable")
+    _ => panic("this fixture has no Chromium")
+  }
+  let generation = q.pool_left_gen()
+  q.set_pool(false)
+  q.set_pool(true)
+  match door.logins.pool_browser_access(q,"plg_1",generation,true) {
+    Err(rep) => debug_assert(rep.status == 409 && field(plt_body(rep),"error") == host_upkeep::POOL_NOT_POOL)
+    _ => panic("the prior role generation cannot open the browser")
+  }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

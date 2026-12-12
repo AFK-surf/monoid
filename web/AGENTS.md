@@ -11,7 +11,9 @@
   (`src/admin/`) is the one exception: it loads no core worker (no SQLite, iroh or whole catalog: `admin-build.ts`
   puts stand-ins in their place) and calls its origin's `/v1/admin/*` and `/v1/events` itself, keeping the core's
   accounts store, operation paths and views (`client/core-ts/src/views/admin.ts`), so a change to those is made there
-  and held by `test/admin-runtime.test.ts`.
+  and held by `test/admin-runtime.test.ts`. Where the cloud serves them it reads the first page's counts, the lists a
+  page at a time and an item alone (`src/admin/pages.ts`), which `cloud/src/directory/admin-pages.ts` filters, sorts and
+  searches as those views do: a change to them is made in both, held by `cloud/test/admin-scale.test.ts`.
 - `ui/` (`@stillfail/ui`) is the design system and stands alone: nothing of `src/` (its core, station, cloud,
   preferences); the app gives it what it needs through its setters. `ui/src/palette.ts` is the web's colours and
   `ui/src/tokens.ts` its type scale, lines and corners, the app's (`pion/ui`'s `sf` palette and tokens) kept the same by

@@ -628,7 +628,7 @@ export type Lead = { kind: "need" | "done" | "wait" | "watch" | "decision"; text
 /// (the chat's page, which shows the card itself).
 export function rowStateLine(row: J, cards = true, alreadySaid: (agent: J) => boolean = () => false): [string, number | null, string, Lead | null] | null {
   const thread = u64(get(row, "thread")) ?? null;
-  const p = cards ? decisions.pending(row) : null;
+  const p = cards ? decisions.readPending(row) : null;
   const lead = t("core-logic.decisions.line", { text: "" });
   const given = str(p?.text);
   const cardLine = p ? (given ?? decisions.line(str(get(p.message, "text")) ?? "")) : "";

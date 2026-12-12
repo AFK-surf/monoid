@@ -3657,6 +3657,61 @@ test("only the notice of a failed turn still where its agent stands offers 重�
   assert.equal(u.value.messages[2].notice.againSession, undefined);
 });
 
+test("only the current queued turn's coded account choice offers both retry and switching", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/st", 7));
+  const chat = thread(7, ["k"], t.host.nowMs());
+  t.set(workspace(), oneStation());
+  t.set(threads("ws/st"), [chat]);
+  const args = { profile: "Work", active: 8, cap: 8 };
+  const offer = { key: "station.notice.accountCapChoice", args };
+  const message = (n: number, noticeCode: J) => ({
+    ...entry(n, words(offer.key, args)), authorKind: "station", author: "station", noticeCode,
+  });
+  const entries = [
+    message(1, offer), message(2, offer),
+    message(3, { ...offer, key: "station.notice.accountCapProtectionChoice" }),
+    message(4, { ...offer, key: "station.notice.accountCapPaused" }),
+    message(5, { ...offer, key: "station.notice.accountCapProtectionPaused" }),
+    message(6, { ...offer, args: { profile: "Work", active: 8 } }),
+    message(7, undefined), { ...entry(8, "queued"), noticeCode: offer },
+    message(9, offer), { ...entry(10, "changed"), kind: "edit", target: 9 },
+    message(11, { key: "station.notice.accountCapChoiceUnavailable" }),
+  ];
+  t.set(pageOf("ws/st", 7), { first: 1, last: 11, entries, end: false, thread: chat });
+  const show = async (seq: number, patch: J = {}, state: J = {}) => {
+    const lastTurn = { kind: "input", outcome: "failed", declared: null, detail: "other: session_cap",
+      about: { thread: 7, seq, ts: `${seq}.0` }, startedAt: 10, endedAt: 11, ...patch };
+    t.set(sessionOf("ws/st", "k"), { session: fullSession("k", { lastTurn, ...state }), threads: [chat], turns: [] });
+    await t.read(u, 1);
+    const ms: J[] = u.value.messages;
+    for (const m of ms) {
+      assert.equal(m.noticeCode, undefined);
+      if (m.seq !== seq) assert.equal(m.notice?.reassignSession, undefined);
+    }
+    const m = ms.find((m) => m.seq === seq);
+    assert.equal(m.reportable, undefined);
+    return [m.notice?.againSession, m.notice?.reassignSession];
+  };
+  t.set(link("ws/st"), { state: "offline" });
+  assert.deepEqual(await show(2), ["k", "k"]);
+  assert.equal(u.value.offline, true);
+  assert.equal(u.value.messages[1].notice.short, "⏳ 排队中 · 并发已满（8/8）");
+  assert.match(u.value.messages[1].notice.lines[0], /补充消息会一起排队/);
+  t.set(link("ws/st"), { state: "online" });
+  assert.deepEqual(await show(2, {}, { pending: 2 }), ["k", "k"]);
+  assert.equal(u.value.offline, false);
+  assert.deepEqual(await show(3), ["k", "k"]);
+  for (const n of [4, 5, 6, 7, 9, 11]) assert.deepEqual(await show(n), ["k", undefined]);
+  assert.deepEqual(await show(8), [undefined, undefined]);
+  for (const about of [{ thread: 8, seq: 2, ts: "2.0" }, { thread: 7, seq: 1, ts: "2.0" }, { thread: 7, seq: 2, ts: "1.0" }]) {
+    assert.deepEqual(await show(2, { about }), [undefined, undefined]);
+  }
+  assert.deepEqual(await show(2, { detail: "other: different" }), ["k", undefined]);
+  assert.deepEqual(await show(2, {}, { process: "running" }), [undefined, undefined]);
+});
+
 test("chats view aggregates online stations' restart-interrupted summaries and omits the field when empty", async () => {
   const t = setup();
   const u = ui();
@@ -4761,7 +4816,7 @@ test("an_agent_only_in_slack_shows_what_was_said_there_on_its_page", async () =>
     [0, { at: "1970-01-01T00:00:01Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="Mia (U9)" ts="1.5">看看项目\n\nAttached files:\n- /ws/k/uploads/shot.png (shot.png, 13 bytes)</message>' }],
     [1, call("mcp__stillfail__chat_post", { to: "C0OPS/1.5", text: "*看了*" }, "1970-01-01T00:00:03Z", "c1")],
     [2, { at: "1970-01-01T00:00:03Z", kind: "tool_result", text: "posted", ok: true, callId: "c1" }],
-    [3, { at: "1970-01-01T00:00:04Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="GPT-Ember (<@UB2>)" ts="4.0">也看了\n\nAttached files:\n- /ws/j/uploads/pic.png (pic.png, 7 bytes)</message>' }],
+    [3, { at: "1970-01-01T00:00:04Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="GPT-Ember (<@UB2>)" ts="4.0">也看了\n\nAttached files:\n- /ws/j/uploads/pic.png (pic.png, 7 bytes)\n- /data/session-uploads/189f40034be7a199f1fa9891/pic.png (pic.png, 9 bytes)</message>' }],
     [4, { at: "1970-01-01T00:00:05Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="Mia (U9)" ts="5.0"><@UB2> 继续</message>' }],
     [5, { at: "1970-01-01T00:00:06Z", kind: "user", text: '<message via="slack" thread="C0OPS/1.5" from="Mia (U9)" ts="6.0">还有提醒\n\nUnfetched files (call chat_history with to="C0OPS/1.5" and fetch=["<id>"] to download what you need):\n- id=F0DEF1 (CleanShot.png, 107978 bytes)</message>' }],
   ]);
@@ -4787,7 +4842,10 @@ test("an_agent_only_in_slack_shows_what_was_said_there_on_its_page", async () =>
   assert.deepEqual(v.elsewhere.map((s: J) => s.attachments ?? []), [
     [{ name: "shot.png", path: "/ws/k/uploads/shot.png", size: 13, owner: "k" }],
     [],
-    [{ name: "pic.png", path: "/ws/j/uploads/pic.png", size: 7, owner: "j" }],
+    [
+      { name: "pic.png", path: "/ws/j/uploads/pic.png", size: 7, owner: "j" },
+      { name: "pic.png", path: "/data/session-uploads/189f40034be7a199f1fa9891/pic.png", size: 9, owner: "j" },
+    ],
     [],
     [{ name: "CleanShot.png", path: "F0DEF1-CleanShot.png", size: 107978, owner: "k" }],
   ]);

@@ -248,6 +248,7 @@ enum Job {
   CarrySubagents(CarrySubagentsJob)
   // A Claude login renewed before a turn starts on it (claude_handed.pion).
   ClaudeHanded(ClaudeHandedJob)
+  ShareUploads(SharedUploadJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
   StateWriteRetry(StateWriteRetryJob)
   // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
@@ -609,6 +610,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PrepareMessage(job)) => job.run(w)
           Some(CarrySubagents(job)) => job.run()
           Some(ClaudeHanded(job)) => job.run(w)
+          Some(ShareUploads(job)) => job.run(stop_tok)
           Some(DeleteSessionFiles(job)) => job.run()
           Some(StateWriteRetry(job)) => job.run(w)
           Some(RemoteJobsEnds(job)) => job.run()
@@ -757,6 +759,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PrepareMessage(j) => j.complete(Err("station stopping"))
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
+    ShareUploads(j) => j.finish(said(503,"station stopping"))
     DeleteSessionFiles(j) => j.refuse()
     StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
   }

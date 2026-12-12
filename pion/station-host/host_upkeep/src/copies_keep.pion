@@ -2,6 +2,7 @@ import "base_codec"
 import "host_mesh"
 import "station_common"
 import "station_replica"
+import "host_runtime"
 
 // One station brought level with this station's copy of a workspace (copies.ts `#level`, `levelNewest`, `#failedWhy`):
 // skipped where it holds this head already, gone on with a newer head where something the last named went meanwhile,
@@ -17,6 +18,9 @@ fn estimated_peer_head_bytes(h : station_replica::Head) -> Int {
   let tf_count = match h.transcript_files { Some(m) => m.length(); None => 0 }
   h.files.length() * 76 + tf_count * 76 + h.batches.length() * 48 + h.runs.length() * 48 + 256
 }
+
+// A fold can remove the last batch. The advanced sequence still replaces the old copy.
+fn publishable_head(h : station_replica::Head) -> Bool { h.batches.length() > 0 || h.to > 0L }
 
 fn head_said(h : station_replica::Head) -> String { h.gen + ":" + h.to.to_string() + ":" + h.made.to_string() }
 
@@ -36,10 +40,10 @@ fn Copies::sources(self : Copies, hashes : Array[String]) -> Result[Map[String,S
   export_sources(self.exports, fn() -> Bool { self.stop.load() != 0 }, hashes)
 }
 
-fn export_sources(exports : Channel[ExportAsk], stopped : () -> Bool, hashes : Array[String]) -> Result[Map[String,String],String] {
+fn export_sources(exports : host_runtime::BoundedChan[ExportAsk], stopped : () -> Bool, hashes : Array[String], until_us : Int64 = 0L) -> Result[Map[String,String],String] {
   let list : Array[base_codec::Json] = []
   for h in hashes { list.push(base_codec::json_str(h)) }
-  let got = ask_export(exports, stopped, base_codec::json_obj([("type",base_codec::json_str("sources")),("hashes",base_codec::json_arr(list))]))?
+  let got = ask_export(exports, stopped, base_codec::json_obj([("type",base_codec::json_str("sources")),("hashes",base_codec::json_arr(list))]), until_us=until_us)?
   let out : Map[String,String] = Map::new()
   match got { Obj(fields) => { for entry in fields { match entry.1 { Str(p) => out.set(entry.0,p); _ => () } } }; _ => () }
   Ok(out)
@@ -93,7 +97,7 @@ fn Copies::level_newest_on(
         if progressed { no_progress = 0 } else { no_progress += 1 }
         if retries >= STALE_HEADS_PROGRESS_MOST || !(progressed || no_progress <= STALE_HEADS_MOST) { return Err(f) }
         match pass_export() { Some(wss) => { for x in wss { self.relevel.set(x,true) } }; None => return Err(f) }
-        let next = match self.heads.get(ws) { Some(n) if n.batches.length() > 0 && head_said(n) != head_said(cur) => n; _ => return Err(f) }
+        let next = match self.heads.get(ws) { Some(n) if publishable_head(n) && head_said(n) != head_said(cur) => n; _ => return Err(f) }
         retries += 1
         known = match seen { Some(k) if k.gen == next.gen && (from_initial || next.to > k.to) => Some(k); _ => None }
         from_initial = false
@@ -154,6 +158,7 @@ fn Copies::level_on(
   pass_export : () -> Option[Array[String]],
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
 ) -> Unit {
+  if self.stop.load() != 0 { return }
   let key = ws + "\n" + peer
   let k = self.keeping_of(key)
   // (one level of a place at a time: asked again meanwhile, it goes again once this ends)
@@ -163,7 +168,7 @@ fn Copies::level_on(
   if !now && k.error is Some(_) && k.reason == "old" && self.old.contains(peer) { return }
   k.again_at = -1L
   k.again_fresh = true
-  let head = match self.heads.get(ws) { Some(h) if h.batches.length() > 0 => h; _ => return }
+  let head = match self.heads.get(ws) { Some(h) if publishable_head(h) => h; _ => return }
   if fresh { k.known = None }
   if k.known is Some(_) && k.head == head_said(head) && k.error is None { return }
   if !now && !fresh && k.error is None && k.known is Some(_) && k.at >= 0L && estimated_peer_head_bytes(head) >= PEER_LEVEL_COALESCE_BYTES {
@@ -237,6 +242,7 @@ fn Copies::level_once_on(
     _ => ()
   }
   match result {
+    Err(_) if self.stop.load() != 0 => ()
     Ok((h,Level(to,missing,known))) => {
       k.known = Some(known)
       k.head = head_said(h)

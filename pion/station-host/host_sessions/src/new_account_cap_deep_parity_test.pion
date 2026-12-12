@@ -299,7 +299,7 @@ fn nac_fake_running(prof : String, key : String, tid : Int64) -> Running {
   }
 }
 
-fn nac_run_deliver(db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Array[String] {
+fn nac_run_deliver(db : sql_db::Db, owner : TurnOwner, now_ms : Int64, prompts~ : Array[String] = []) -> Array[String] {
   let started : Array[String] = []
   let res = deliver_pending_with(
     db,
@@ -314,6 +314,7 @@ fn nac_run_deliver(db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Array[
     fn(_tids : Array[Int64]) -> Unit { () },
     fn(_b : InputBatch, row : Map[String, base_codec::Json], key : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pend : PendingInput, _nw : String) -> Result[Bool, String] {
       started.push(key)
+      prompts.push(_pr)
       let p = text_column(row, "profile")
       owner.active.set(key, nac_fake_running(p, key, 1L))
       let _ = db.run("DELETE FROM deliveries WHERE session=?1", [base_codec::json_str(key)])
@@ -423,7 +424,7 @@ test "parity(new-account-cap): real TurnOwner deliver_pending_with FIFO queue, s
   owner.active.set("s1", nac_fake_running("cc1", "s1", 1L))
   owner.active.set("s2", nac_fake_running("cc2", "s2", 2L))
   match cap_account_state(None, db, owner, cfg_shared_j, "cc2", "s3") {
-    Some((_, _, cap_o, act, _, acc_k)) => debug_assert(cap_o == Some(2) && act == 2 && acc_k.contains("acct-shared"), "shared accountKey aggregates min_cap=2 and active=2 across cc1+cc2")
+    Some((_, _, cap_o, act, _, acc_k, local)) => debug_assert(cap_o == Some(2) && act == 2 && local == 2 && acc_k.contains("acct-shared"), "shared accountKey aggregates min_cap=2 and active=2 across cc1+cc2")
     None => panic("expected shared account state")
   }
 

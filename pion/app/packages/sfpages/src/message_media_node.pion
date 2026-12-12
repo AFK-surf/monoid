@@ -29,8 +29,8 @@ import "view"
 /// concentric with its card: quote_picture_corner). What shows of it (its share of the box, what it is decoded for, where
 /// it is cut from) is bound to its data too: a message sent from here, made before the core said its picture's size and
 /// told it as the core's row takes it over, keeps the same nodes, its flight and how it came in. `flies`: made in the
-/// change in which it is sent, how its picture flies from where it stood in the composer then (sent_flies:
-/// image_reveal_node's `flies`).
+/// change in which it is sent, how its frame (picture and border together) flies from where it stood in the composer
+/// then (sent_flies).
 fn message_image_node(parent : view::View, src : sfbase::Source, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, w : () -> Double, h : () -> Double, corner? : Double, flies? : Option[(view::View) -> Unit]) -> Unit {
   let corner = match corner { Some(v2) => v2, None => sf::message_file_corner }
   let flies = match flies { Some(v2) => v2, None => Option::None }
@@ -122,6 +122,13 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       .then(ui::style(w=.Fixed(w()), h=.Fixed(h())))
       .then(frame_corner_node(corner))
     }, loc="src/sfpages/message_media_node.pion@stillfail")
+    if sf::comma_look_now() {
+      f.edge(.By(fn() { if sf::comma_look() { (1.0, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
+    }
+    match flies {
+      Some(fly) => fly(f)
+      Option::None => ()
+    }
     let open_menu = fn(x : Double, y : Double, finger : Bool) {
       let here = place.here()
       let a = a()
@@ -203,7 +210,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
           }, loc="src/sfpages/message_media_node.pion@stillfail")
           sf::breathe_node(s, waits=asked, low=image_breath_low, loc="src/sfpages/message_media_node.pion@stillfail")
           let picture = fn(v : view::View) {
-            sf::image_reveal_node(v, key, likeness, pw, ph, held=as_is, comes=place.said, start_crop=start_crop, decoded_for=decode_box, flies=flies, corner=corner, loc="src/sfpages/message_media_node.pion@stillfail")
+            sf::image_reveal_node(v, key, likeness, pw, ph, held=as_is, comes=place.said, start_crop=start_crop, decoded_for=decode_box, loc="src/sfpages/message_media_node.pion@stillfail")
             |> ignore
           }
           picture(s)
@@ -213,17 +220,6 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
     image_coming_node(f, src, place, a, id, asked, corner)
-    if sf::comma_look_now() {
-      f.box(fn(e) {
-        e
-        .over(.Is(true), loc="src/sfpages/message_media_node.pion@stillfail")
-        .points(.Is(false))
-        .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/message_media_node.pion@stillfail")
-        .edge(.By(fn() { if sf::comma_look() { (1.0, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/message_media_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/message_media_node.pion@stillfail")
-      |> ignore
-    }
   }, loc="src/sfpages/message_media_node.pion@stillfail")
   |> ignore
 }

@@ -155,3 +155,25 @@ test "sidebar hover: undo restores only the archived chat at its old position" {
   if held_ids(shown) != ["a", "b", "c"] { panic("undo changed other rows or put the restored chat at the end") }
   if !physical_equal(next, sfbase::held_order(key, next, false)) { panic("the latest order was lost after undo") }
 }
+
+///|
+test "sidebar hover: local pin/unpin and rollback release hold immediately, while later remote pins stay held" {
+  fresh_app()
+  let key = "held/local-pin"
+  let first = held_view(["a", "b"]).days
+  ignore(sfbase::held_order(key, first, false))
+  let b_row = sfbase::row_name(first[0].items[1])
+  let b_pinned = sfbase::ChatItem::{ ..first[0].items[1], pinned: Some(true) }
+  let today_a = held_view(["a"]).days[0]
+  let after_pin = [sfbase::ChatDay::{ ..today_a, key: "已固定", label: "已固定", items: [b_pinned] }, today_a]
+  // Local pin requested -> consume_pin_here returns true so hover does not freeze it
+  sfbase::pin_here_start(b_row, true)
+  if !sfbase::consume_pin_here(key, after_pin) { panic("local pin did not release hover hold") }
+  ignore(sfbase::held_order(key, after_pin, false))
+  // Rollback arriving while still in-flight also releases hover hold immediately
+  if !sfbase::consume_pin_here(key, first) { panic("in-flight rollback did not release hover hold") }
+  ignore(sfbase::held_order(key, first, false))
+  sfbase::pin_here_done(b_row, false, false)
+  // After settling, a remote pin on the same row stays held under hover
+  if sfbase::consume_pin_here(key, after_pin) { panic("remote pin unexpectedly bypassed hover hold") }
+}

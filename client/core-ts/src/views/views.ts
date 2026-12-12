@@ -29,6 +29,7 @@ import type { Host, SqlValue } from "../host.ts";
 import type { Runner } from "../runtime.ts";
 import type { Store } from "../store.ts";
 import type { Owner } from "../core/routing.ts";
+import { managedUploadOwner } from "./attachment-owner.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
 import { inlinePreviews, previewFiles, type PreviewChat, type PreviewRow } from "../inline-previews.ts";
@@ -1161,7 +1162,7 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
 
 import * as brand from "../brand.ts";
 import { isExternalFailure, noticeOf, softwareNoticeTarget } from "../notice.ts";
-import { codeWords, errorSaid, noticeClassOf, noticeShown } from "../notice-code.ts";
+import { codeWords, errorSaid, noticeClassOf, noticeShown, validCode } from "../notice-code.ts";
 import { runChangeOf } from "../run-change.ts";
 import { isOwnSurface, isStationAuthor, withoutMentions } from "../titles.ts";
 export { noticeOf, softwareNoticeTarget };
@@ -7121,16 +7122,16 @@ export class Views implements Owner {
       const key = str(get(session, "key"));
       const detail = str(get(turn, "detail")) ?? "";
       const outcome = get(turn, "outcome");
-      if (key === undefined || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
-      // Waiting to retry at capacity, or with its model not reached: 取消; else one that failed for the provider or the connection, or is queued at its
-      // account concurrency cap (`other: session_cap`, where `retryFailed` jumps the queue), or one the station stopped
-      // asking for a state (回复即可继续), or one cut off by a non-update station restart, and is still where the session
-      // stands: 重试, as a reply would (station actor.ts `retryable`).
+      if (!key || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
+      // A pending retry at capacity or on a lost connection offers cancellation. A provider or connection failure,
+      // a pause at the account cap, a missing final state or a restart interruption can offer another attempt.
+      // With an account choice only an explicit retry jumps the queue. Older notices also allow a reply to do so.
       const status = present.sessionStatus(session);
       const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
+      const capped = outcome === "failed" && status === "queued" && detail === "other: session_cap";
       const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
-        : outcome === "failed" && status === "queued" && detail === "other: session_cap" ? "againSession"
+        : capped ? "againSession"
         : canContinue && outcome === "failed" && status === "failed" && CONTINUE.some((reason) => detail.startsWith(`${reason}:`)) ? "continueSession"
         // Its allowance asked again showed a limit its words did not name: 重新分配账号 (actor.ts `LIMIT_SHOWN`).
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
@@ -7142,6 +7143,16 @@ export class Views implements Owner {
       const notice = messages[at];
       if (notice && isObject(notice.notice)) {
         const next: J = { ...notice, ...(mark !== null ? { notice: { ...notice.notice, [mark]: key } } : {}) };
+        // Only the station's offer on this very turn authorizes switching. Read the merged entry by identity:
+        // shownMessage drops its code, and blockedUnder can remove earlier rows.
+        if (capped && notice.ts && typeof notice.ts === "string") {
+          const raw = said.find((m) => m.seq === notice.seq && m.ts === notice.ts);
+          const code = raw?.noticeCode;
+          if (raw && (raw.thread === null || raw.thread === id) && validCode(code) && !code.failed && code.restAt === undefined &&
+              (code.key === "station.notice.accountCapChoice" || code.key === "station.notice.accountCapProtectionChoice")) {
+            next.notice.reassignSession = key;
+          }
+        }
         if (nonReportable && next.reportable !== undefined) delete next.reportable;
         messages[at] = next;
       }
@@ -8329,15 +8340,25 @@ export class Views implements Owner {
     // (pengxiao, 2026-11-16). The station's sessions read only once a file is not the hearer's.
     let others: J[] | null = null;
     let usedOthers = false;
-    const keeper = (path: string, hearer: J, key: string): string => {
-      if (!path.includes("/") && !path.includes("\\")) return key;
-      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
-      if (within(str(get(hearer, "workspace")))) return key;
+    const otherSessions = () => {
       if (others === null) {
         usedOthers = true;
         others = arr(this.ok({ topic: "sessions", station }));
       }
-      return str(get(others.find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
+      return others;
+    };
+    const knownOwner = managedUploadOwner(() => activeMeta.map((a) => a.key));
+    const otherOwner = managedUploadOwner(() => otherSessions().flatMap((s) => {
+      const key = str(get(s, "key"));
+      return key === null ? [] : [key];
+    }));
+    const keeper = (path: string, hearer: J, key: string): string => {
+      if (!path.includes("/") && !path.includes("\\")) return key;
+      const managed = knownOwner(path) ?? otherOwner(path);
+      if (managed !== undefined) return managed;
+      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
+      if (within(str(get(hearer, "workspace")))) return key;
+      return str(get(otherSessions().find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
     };
     let validLen = 0;
     let monotonic = true;
@@ -8891,9 +8912,12 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
   const view = { ...(out.ok as J) };
   const agents = arr(view.agents);
   const keys = new Set(agents.map((a) => str(get(a.session, "key"))).filter((k): k is string => k !== null));
+  const uploadOwner = managedUploadOwner(() => keys);
   // An agent's message's files are its own session's even when the chat's agents leave it out (its detail not had):
   // asked of another agent's session they answered 404, shown as 暂时无法预览 for good (左子健, 2026-11-08).
   const owner = (path: unknown, author: string | null) => {
+    const managed = typeof path === "string" ? uploadOwner(path) : undefined;
+    if (managed !== undefined) return managed;
     const by = typeof path === "string" ? agents.find((a) => path.startsWith(`${str(get(a.session, "workspace")) ?? "\0"}/`)) : undefined;
     return str(get(by?.session, "key")) ?? author ?? str(get(agents[0]?.session, "key"));
   };
@@ -8911,7 +8935,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
       // One sent from here before it was up: its picture is still here, under its upload's id.
       const upload = uploadOf(get(f, "path"));
       const path = str(get(f, "path")) ?? "";
-      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(path.lastIndexOf("/") + 1));
+      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1));
       parts.push(key, upload, kept);
     }
     return parts;

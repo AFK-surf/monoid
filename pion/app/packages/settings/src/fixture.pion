@@ -1016,6 +1016,11 @@ pub fn fixture_page(mode : String) -> String {
         fixture_open.desk = "copies-s3-form"
       }
     }
+    "settings-backup-compact" => {
+      let copies = fixture_copies_config()
+      let backup = field(Some(copies), "backup").unwrap_or(obj([]))
+      fx.copies = Some(set_field(copies, "backup", set_field(backup, "canCompact", codec::Json::True)))
+    }
     "settings-backup-restore-s3" => fx.copies = Some(fixture_copies_restore_s3())
     "settings-station-copies-config" | "settings-station-copies-s3-form" => {
       fx.copies = Some(fixture_copies_config())
@@ -1638,7 +1643,7 @@ pub fn fixture_page(mode : String) -> String {
     // member and with Willow away)
     "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
     "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
@@ -3918,6 +3923,9 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
   }
   if name == "copies.history" {
     return Some(Ok(fixture_copies_history()))
+  }
+  if name == "copies.compact" && flag(field(fx.copies, "backup"), "canCompact") && text(p, "station") == "ws1/st1" {
+    return Some(Ok(obj([("accepted", codec::Json::True)])))
   }
   match move_fixture_call(name, p) {
     Some(r) => return Some(r)

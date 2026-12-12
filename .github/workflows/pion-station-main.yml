@@ -1137,11 +1137,20 @@ jobs:
             set -euo pipefail
             upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
             bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
-              bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
+            # Both suites share the executable and use separate temporary roots.
+            (
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
+            ) & p_integration=$!
+            (
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
+                bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
+            ) & p_heap=$!
+            rc_up=0
+            wait "$p_integration" || rc_up=1
+            wait "$p_heap" || rc_up=1
+            exit "$rc_up"
           ) & p_up=$!
           (
             set -euo pipefail
@@ -1493,7 +1502,7 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          python3 pion/station-main/scripts/test_ci_plan_pion_station_main.py
+          python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"

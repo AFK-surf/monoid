@@ -180,9 +180,15 @@ fn cmft_home_thread_in(t : sql_db::Db, key : String, title : String, author : St
 // A new session (`row`, made as store.ts `insertSession` makes one where none of its key is there yet: cmft.ts
 // `dispatch`) and its home thread, made in one transaction: a failure makes neither, so a retry makes both and its
 // `chat.created` is told then.
-fn cmft_session_made(db : sql_db::Db, row : station_store::NewSession, title : String, author : String, now : Int64) -> Result[Int64, String] {
+fn cmft_session_made(db : sql_db::Db, row : station_store::NewSession, title : String, author : String, now : Int64, grant : Array[base_codec::Json] = []) -> Result[Int64, String] {
   let made = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-    if t.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(row.key)])?.is_none() { station_store::insert_session_in(t, row)? }
+    if t.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(row.key)])?.is_none() {
+      station_store::insert_session_in(t, row)?
+      if grant.length() > 0 {
+        t.exec(CMFT_RETENTION)?
+        let _ = t.run(CMFT_REGISTER,grant)?
+      }
+    }
     cmft_home_thread_in(t, row.key, title, author, now)
   })
   match made { Ok(v) => Ok(v); Err(e) => Err(e.message) }
@@ -274,7 +280,9 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
         ..station_store::new_session(key, "channel", "all", p.runtime, p.profile, room, token, now, told_now()),
         title: Some(title), created_by: Some(author), model: p.model, effort: effort, ws: ws_opt,
         profiles: Some(match p.profiles { Some(ps) => ps; None => [] }), profile_pinned: Some(p.pinned),
-      }, title, author, now)?)
+      }, title, author, now, grant=if worker && msg.outbound_mode == "mcp_only" && msg.attachments.length() == 0 {
+        [k, base_codec::json_str(msg.id), base_codec::json_str(base_codec::json_stringify(msg.metadata)), base_codec::json_str(msg.thread_key)]
+      } else { [] })?)
     }
   }
   let tid = match made_tid {

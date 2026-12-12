@@ -146,6 +146,20 @@ fn handle_stateful_op(op : String, args : base_codec::Json, sess : ParityCoreSes
       None => Some(err_resp("no such station"))
     }
   }
+  if op == "stateful.sends" {
+    // (how each send said since ended, as its `chat.send.e2e` span says it: its outcome, where it failed, failed or not)
+    let out : Array[base_codec::Json] = []
+    for span in sess.core.take_client_spans() {
+      if j_s(span, "name") != "chat.send.e2e" { continue }
+      let attrs = match base_codec::json_get(span, "attrs") { Some(a) => a; None => base_codec::Json::Null }
+      out.push(base_codec::json_obj([
+        ("outcome", base_codec::json_str(j_s(attrs, "stillfail.outcome"))),
+        ("why", match base_codec::json_get(attrs, "error.type") { Some(w) => w; None => base_codec::json_null() }),
+        ("failed", base_codec::json_bool(j_i(span, "status_code") == 2)),
+      ]))
+    }
+    return Some(ok_resp(base_codec::json_arr(out)))
+  }
   if op == "stateful.down" {
     // (the station gone, its stream ended; or back: reached again)
     match STATEFUL_STATIONS.get(j_s(args, "station")) {

@@ -76,7 +76,7 @@ pub fn DoingTracker::count(self : DoingTracker) -> Int {
 fn doing_private(k : String) -> Bool {
   match k {
     "password" | "masterPassword" | "clientSecret" | "pin" | "value" | "privateKey" | "twoFactorToken" |
-    "newDeviceOtp" | "refreshToken" | "accessToken" | "secret" => true
+    "newDeviceOtp" | "refreshToken" | "accessToken" | "forceRemoveToken" | "secret" => true
     _ => false
   }
 }
