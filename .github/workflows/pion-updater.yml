@@ -96,7 +96,7 @@ jobs:
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
           restore-keys: |
             pion-updater-git-v1-
-            pion-station-git-v1-
+            pion-station-git-v2-
 
       - name: Configure git auth for private Pion packages
         env:
@@ -217,7 +217,7 @@ jobs:
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
           restore-keys: |
             pion-updater-git-v1-
-            pion-station-git-v1-
+            pion-station-git-v2-
 
       - name: Configure git auth for private Pion packages
         env:

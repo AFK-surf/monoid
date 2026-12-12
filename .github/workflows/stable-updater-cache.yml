@@ -41,7 +41,7 @@ jobs:
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
           restore-keys: |
             pion-updater-git-v1-
-            pion-station-git-v1-
+            pion-station-git-v2-
       - name: Build stillfail-updater (win32-${{ matrix.arch }})
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}

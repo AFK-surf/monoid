@@ -54,6 +54,7 @@ pub struct SoftwareLine {
   updatable : Bool
   uninstallable : Bool
   repairable : Bool
+  unusable : Bool
   note : Option[Said]
   state : String
   progress : Option[Said]
@@ -176,6 +177,15 @@ pub fn UpdatesDoor::view(self : UpdatesDoor, w : World, data : String, lang : St
   for l in lines { out.push(l.json(words)) }
   self.lines.unlock()
   base_codec::json_arr(out)
+}
+
+/// Snapshot of the current software lines without requiring a World/language lookup.
+pub fn UpdatesDoor::lines_snapshot(self : UpdatesDoor) -> Array[SoftwareLine] {
+  let lines = self.lines.lock()
+  let out : Array[SoftwareLine] = []
+  for l in lines { out.push(l) }
+  self.lines.unlock()
+  out
 }
 
 /// The actor's: the lines as they are now, and the overview told once.
