@@ -2,7 +2,8 @@
 // JSON over HTTPS to one fixed origin with the bot's token in the URL path, as the API wants it. So no error, log line
 // or status text ever carries a URL: an error says the method, Telegram's status and its own description, and
 // anything a failed request says is scrubbed of the token. Tests point the origin at a local server with
-// STILLFAIL_TELEGRAM_API_URL (the one thing that moves it).
+// STILLFAIL_TELEGRAM_API_URL (the one thing that moves it), taken for a loopback address alone: the env can never send
+// a real token to another host (anything else is ignored and the real origin stands).
 
 import "base_codec"
 import "host_runtime"
@@ -26,15 +27,44 @@ pub fn TgApiError::text(self : TgApiError) -> String {
   "Telegram " + self.method + ": " + self.status.to_string() + " " + self.description
 }
 
+/// The override `v` names, with no trailing `/`, only where it is `http(s)` to a loopback host (`127.0.0.1`, `localhost`,
+/// `[::1]`, any port, any path) with no userinfo: the token is in every URL, so no other address may be named. The
+/// origin is read as the WeChat stand-in is (`wx_url_origin_with_port`: a scheme in any case, a host lowered, an `@`,
+/// a space or a control byte refused), so `http://127.0.0.1@evil.example` and `http://127.0.0.1.evil.example` are none.
+pub fn tg_api_override(v : String) -> Option[String] {
+  let s = v.trim()
+  let origin = match wx_url_origin_with_port(s) {
+    Some(o) => o
+    None => return None
+  }
+  let auth = origin.slice(origin.index_of("://") + 3, origin.length())
+  let mut loopback = false
+  for h in ["127.0.0.1", "localhost", "[::1]"] {
+    if auth == h { loopback = true }
+    if auth.starts_with(h + ":") {
+      let port = auth.slice(h.length() + 1, auth.length()).to_bytes()
+      let mut digits = port.length() > 0
+      for i in 0..<port.length() {
+        let c = port[i].to_int() & 0xFF
+        if c < 48 || c > 57 { digits = false }
+      }
+      if digits { loopback = true }
+    }
+  }
+  if !loopback { return None }
+  let mut end = s.length()
+  while end > 0 && s.slice(end - 1, end) == "/" { end = end - 1 }
+  Some(s.slice(0, end))
+}
+
+/// The origin every call goes to: Telegram's, or a loopback `STILLFAIL_TELEGRAM_API_URL` (`tg_api_override`).
 pub fn telegram_api_base() -> String {
   match station_sys::env_get("STILLFAIL_TELEGRAM_API_URL") {
-    Some(v) if v.trim() != "" => {
-      let s = v.trim()
-      let mut end = s.length()
-      while end > 0 && s.slice(end - 1, end) == "/" { end = end - 1 }
-      s.slice(0, end)
+    Some(v) => match tg_api_override(v) {
+      Some(u) => u
+      None => station_connects::TG_API_ORIGIN
     }
-    _ => station_connects::TG_API_ORIGIN
+    None => station_connects::TG_API_ORIGIN
   }
 }
 

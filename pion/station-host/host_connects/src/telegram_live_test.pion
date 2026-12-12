@@ -139,6 +139,30 @@ test "telegram errors never carry the token" {
   debug_assert(limited.contains("45"), "rate limit words: " + limited)
 }
 
+test "telegram API override is taken for loopback addresses alone" {
+  debug_assert(tg_api_override("http://127.0.0.1:8081") == Some("http://127.0.0.1:8081"), "ipv4 loopback with port")
+  debug_assert(tg_api_override(" http://127.0.0.1:8081/ ") == Some("http://127.0.0.1:8081"), "trimmed, trailing slash dropped")
+  debug_assert(tg_api_override("http://localhost:9000/fake/api") == Some("http://localhost:9000/fake/api"), "localhost with a path")
+  debug_assert(tg_api_override("HTTP://LocalHost:9000") == Some("HTTP://LocalHost:9000"), "scheme and host in any case")
+  debug_assert(tg_api_override("http://[::1]:8081") == Some("http://[::1]:8081"), "ipv6 loopback with port")
+  debug_assert(tg_api_override("https://127.0.0.1") == Some("https://127.0.0.1"), "https, no port")
+  debug_assert(tg_api_override("http://localhost") == Some("http://localhost"), "no port, no path")
+  debug_assert(tg_api_override("https://api.example.org") == None, "external host")
+  debug_assert(tg_api_override("https://api.telegram.org") == None, "the real host is not an override")
+  debug_assert(tg_api_override("http://127.0.0.1@evil.example") == None, "userinfo trick")
+  debug_assert(tg_api_override("http://127.0.0.1:80@evil.example") == None, "userinfo trick with port")
+  debug_assert(tg_api_override("http://user@127.0.0.1:8081") == None, "any userinfo")
+  debug_assert(tg_api_override("http://127.0.0.1.evil.com") == None, "loopback as a prefix of a name")
+  debug_assert(tg_api_override("http://localhost.evil.com:8081") == None, "localhost as a prefix of a name")
+  debug_assert(tg_api_override("http://evil.com/127.0.0.1") == None, "loopback only in the path")
+  debug_assert(tg_api_override("http://127.0.0.1:port") == None, "port not digits")
+  debug_assert(tg_api_override("http://127.0.0.1:") == None, "empty port")
+  debug_assert(tg_api_override("ftp://127.0.0.1:8081") == None, "other scheme")
+  debug_assert(tg_api_override("127.0.0.1:8081") == None, "no scheme")
+  debug_assert(tg_api_override("") == None, "empty")
+  debug_assert(tg_api_override("   ") == None, "blank")
+}
+
 test "telegram uploads say sizes as Telegram people read them" {
   debug_assert(tg_size_text(52428801L) == "50.0 MB", "50 MB: " + tg_size_text(52428801L))
   debug_assert(tg_size_text(73400320L) == "70.0 MB", "70 MB: " + tg_size_text(73400320L))
