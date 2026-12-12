@@ -28,7 +28,8 @@ struct RefField {
   mut cached_text : String
   mut cached_spans : Array[ui::AtomicSpan]
   mut cached_styles : Array[(Int, Int, Int)]
-  paste_watchers : Array[() -> Unit]
+  paste_watchers : collections::OrderedMap[Int, () -> Unit]
+  mut stop_follow : () -> Unit
   mut paste_seq : Int
 }
 
@@ -44,13 +45,31 @@ struct RefField {
 // moved to 00_init_order.pion: paste_bound_asked
 
 ///|
-pub fn refs_reset() -> Unit {
-  let vals = collections::ordered_map_values_iter(ref_fields).collect()
-  for f in vals {
-    for stop in f.paste_watchers {
-      stop()
+fn refs_release(f : RefField) -> Unit {
+  (f.stop_follow)()
+  f.stop_follow = fn() { }
+  f.input = Option::None
+  for stop in collections::ordered_map_values_iter(f.paste_watchers).collect() {
+    stop()
+  }
+  f.span_links.clear()
+}
+
+///|
+pub fn refs_drop(key : String) -> Unit {
+  match collections::ordered_map_get_mapkey(ref_fields, key) {
+    Some(f) => {
+      ref_fields.remove(key)
+      refs_release(f)
     }
-    f.paste_watchers.clear()
+    Option::None => ()
+  }
+}
+
+///|
+pub fn refs_reset() -> Unit {
+  for f in collections::ordered_map_values_iter(ref_fields).collect() {
+    refs_release(f)
   }
   ref_fields.clear()
   paste_bound.set(0)
@@ -73,7 +92,8 @@ fn ref_field(key : String) -> RefField {
         cached_text: "",
         cached_spans: [],
         cached_styles: [],
-        paste_watchers: [],
+        paste_watchers: collections::ordered_map_new(),
+        stop_follow: fn() { },
         paste_seq: 0,
       }
       ref_fields.set(key, f)
@@ -264,6 +284,8 @@ fn refs_styles_mapped(f : RefField, text : String, spans : Array[ui::AtomicSpan]
   let (ser, plain_map) = refs_serialize_with_map(f, text, spans)
   let raw_styles = words::words_styles_of(ser, marks=false)
   let mapped : Array[(Int, Int, Int)] = []
+  // words_styles_of returns ordered disjoint stretches, as does plain_map.
+  let mut segment = 0
   for ws in raw_styles {
     let mut bits = 0
     for fl in ws.flags {
@@ -281,13 +303,16 @@ fn refs_styles_mapped(f : RefField, text : String, spans : Array[ui::AtomicSpan]
     if bits == 0 {
       continue
     }
-    for seg in plain_map {
-      let (sa, sb, ea) = seg
+    while segment < plain_map.length() {
+      let (sa, sb, ea) = plain_map[segment]
+      if sa >= ws.end { break }
       let a = if ws.start > sa { ws.start } else { sa }
       let b = if ws.end < sb { ws.end } else { sb }
       if b > a {
         mapped.push((a - sa + ea, b - sa + ea, bits))
       }
+      if sb > ws.end { break }
+      segment += 1
     }
   }
   f.cached_text = text
@@ -299,14 +324,15 @@ fn refs_styles_mapped(f : RefField, text : String, spans : Array[ui::AtomicSpan]
 ///|
 /// Attaches mention styling (`Field::sets`), copy serialization (`Field::on_copy`), and closed-menu cleanup to
 /// draft `key`'s field. Zero core RPCs.
-fn refs_follow(_src : Source, key : String, input : ui::Field) -> Unit {
+pub fn refs_follow(_src : Source, key : String, input : ui::Field) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
   input.sets(refs_sets_by(key, fn() { sf::alpha(sf::theme().p.subtle, mark_ink_share) }))
   input.on_copy(fn(selected, rel_spans) {
     words::serialize_mentions(refs_shown_of(f, selected, rel_spans))
   })
-  signals::effect(fn() {
+  (f.stop_follow)()
+  f.stop_follow = signals::effect(fn() {
     let now = input.text()
     signals::untracked(fn() {
       let closed = f.closed.get()
@@ -315,7 +341,6 @@ fn refs_follow(_src : Source, key : String, input : ui::Field) -> Unit {
       }
     })
   }, loc="src/sfbase/refs.pion@stillfail")
-  |> ignore
 }
 
 ///|
@@ -427,6 +452,23 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   }
   let (start, took, put) = e.span()
   refs_reopen_from(f, start)
+  let spans = input.spans()
+  let ranges = if now.contains("`") && (!spans.is_empty() || put - start > 1) {
+    words::code_ranges_in(now)
+  } else {
+    []
+  }
+  if !ranges.is_empty() && !spans.is_empty() {
+    let kept : Array[ui::AtomicSpan] = []
+    let mut i = 0
+    for sp in spans {
+      while i < ranges.length() && ranges[i].1 <= sp.start { i += 1 }
+      if i == ranges.length() || ranges[i].0 >= sp.end { kept.push(sp) }
+    }
+    if kept.length() != spans.length() {
+      input.set_spans(kept, record_undo=false)
+    }
+  }
 
   // Local list continuation on Enter (`\n`), preserving atomic spans outside the touched line.
   if put == start + 1 && took == start && anchor == caret && utf16::code_unit_at(now, start).to_int() == 10 && refs_line_may_be_item(now, start) {
@@ -445,7 +487,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   // Local paste handling:
   // 1) `[title](chat_link)` -> parsed directly into `@title` + atomic spans.
   // 2) Bare chat URLs -> look up title via indexed `chatRow` topic and replace with atomic span preserving full href.
-  if put - start > 1 && !locked {
+  if put - start > 1 && !locked && !collections::arr_iter(ranges).any(fn(r) { r.0 < start && start < r.1 }) {
     let pasted = utf16::clamped_view(now, start=start, end=put)
     let parsed = words::parse_mentions(pasted, origin=cloud_origin())
     if !parsed.mentions.is_empty() {
@@ -480,7 +522,8 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
   for item in bare {
     let (a, _b, full_url, cid) = item
     f.paste_seq += 1
-    let scope_ = "ref-paste/" + key + "/" + f.paste_seq.to_string()
+    let seq = f.paste_seq
+    let scope_ = "ref-paste/" + key + "/" + seq.to_string()
     let sub = hold(src, scope_, "chatRow", whole_params(cid.station, cid.id))
     let stopped = signals::ref_new(false)
     let dispose : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -489,6 +532,7 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
         return
       }
       stopped.v = true
+      f.paste_watchers.remove(seq)
       match dispose.v {
         Some(off) => {
           dispose.v = Option::None
@@ -498,7 +542,7 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
       }
       let_go(src, scope_)
     }
-    f.paste_watchers.push(stop)
+    f.paste_watchers.set(seq, stop)
     let off = signals::effect(fn() {
       if stopped.v {
         return
@@ -530,6 +574,7 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
           }
           match pos {
             Some(p) => {
+              if cur.contains("`") && collections::arr_iter(words::code_ranges_in(cur)).any(fn(r) { r.0 <= p && p < r.1 }) { return }
               let shown_title = words::ref_title(sf::language(), title)
               let display = "@" + shown_title
               let span = refs_alloc_span(f, 0, utf16::len(display), full_url)
@@ -632,10 +677,10 @@ pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64)
       made.v = Some((s, spans, ink, acc, []))
       return []
     }
-    let set : Array[ui::WordsSet] = []
+    let styles : Array[ui::WordsSet] = []
     for x in md_styles {
       let (from, to, bits) = x
-      set.push(ui::WordsSet::{
+      styles.push(ui::WordsSet::{
         from: from,
         to: to,
         weight: if (bits & 1) != 0 { 700 } else { 0 },
@@ -647,23 +692,22 @@ pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64)
       })
     }
     let len = utf16::len(s)
+    let set : Array[ui::WordsSet] = []
+    let mut i = 0
     for sp in spans {
       if sp.start >= 0 && sp.end > sp.start && sp.end <= len && collections::ordered_map_contains_mapkey(f.span_links, sp.id) {
+        while i < styles.length() && styles[i].from <= sp.start {
+          set.push(styles[i])
+          i += 1
+        }
         for ms in ref_mention_sets(sp.start, sp.end, acc) {
           set.push(ms)
         }
       }
     }
-    // Keep sets ordered by `from` (insertion sort; both sources are already sorted).
-    let n = set.length()
-    for i in 1..<n {
-      let v = set[i]
-      let mut j = i - 1
-      while j >= 0 && set[j].from > v.from {
-        set[j + 1] = set[j]
-        j -= 1
-      }
-      set[j + 1] = v
+    while i < styles.length() {
+      set.push(styles[i])
+      i += 1
     }
     made.v = Some((s, spans, ink, acc, set))
     set

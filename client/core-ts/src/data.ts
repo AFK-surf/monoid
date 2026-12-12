@@ -3514,6 +3514,7 @@ export class Data {
     if (targets.length === 0) return out;
     if (opts?.columnsOnly === true) {
       const linked = this.chatLinkedMany(targets);
+      if (opts.includeAgent !== true) return linked;
       for (const [k, v] of linked) out.set(k, v);
     } else {
       const named = this.chatNamedMany(targets, { archivedRecords: opts?.archivedRecords ?? false });

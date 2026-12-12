@@ -161,3 +161,20 @@ test "parse_mentions, mention_links_in, and bare_chat_links_in honor origin for 
   mn_must(mention_links_in("[D1](" + bad_link + ")", origin=self_origin).length() == 0, "bad host rejected")
   mn_must(bare_chat_links_in("see " + self_link, origin=self_origin).length() == 1, "self-hosted bare link detected")
 }
+
+test "words: odd and even escapes agree with parse_mentions" {
+  let token = "[title](https://app.still.fail/w/ws1/s/st1/chats/c2)"
+  for prefix in ["\\", "\\\\", "\\\\\\"] {
+    let s = prefix + token
+    let runs = words_runs_of(s)
+    let mut refs = 0
+    let output : Array[String] = []
+    for r in runs {
+      if r.ref_ { refs += 1 }
+      output.push(r.text)
+    }
+    let even = prefix.length() == 2
+    mn_must(refs == parse_mentions(s).mentions.length() && refs == (if even { 1 } else { 0 }), "escaped reference")
+    mn_must(output.join("") == (if even { prefix + "title" } else { s }), "escaped text")
+  }
+}

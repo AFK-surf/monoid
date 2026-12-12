@@ -3,7 +3,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
-import "utf16"
+import "words"
 
 // What a composer is, apart from how a view draws it: whether it is opened (a box, its words over its row) or a
 // capsule of one line, whether what is written can go, and what pressing send (or Enter) does with it. Read alike by
@@ -38,9 +38,9 @@ fn composer_ready(w : sfbase::Writing, locked~ : Bool) -> Bool {
   if recall_shown(w.key).on {
     return !locked &&
     !w.starting.get() &&
-    (w.field.composed_said().trim() != "" || w.files.get().length() > 0 || w.quotes.get().length() > 0)
+    (words::js_space_trim(w.field.composed_said()) != "" || w.files.get().length() > 0 || w.quotes.get().length() > 0)
   }
-  (w.ready.get() || (w.field.composed_said().trim() != "" && !w.starting.get())) && !locked
+  (w.ready.get() || (words::js_space_trim(w.field.composed_said()) != "" && !w.starting.get())) && !locked
 }
 
 ///|
@@ -89,7 +89,7 @@ fn composer_submit(src : sfbase::Source, w : sfbase::Writing, station : String, 
   if recall_on(w.key) {
     w.field.commit_composing() |> ignore
     let words = sfbase::refs_serialized(w.key, w.field)
-    let trimmed = utf16::trim(words, chars=" \n\t")
+    let trimmed = words::js_space_trim(words)
     recall_edited(src, w, words) |> ignore
     sfbase::send_sharing(src, w.key, station, trimmed, fn(confirmed_words) {
       recall_sending.set(w.key, confirmed_words)
@@ -104,6 +104,6 @@ fn composer_submit(src : sfbase::Source, w : sfbase::Writing, station : String, 
   if words != signals::untracked(fn() { w.text.get() }) {
     sfbase::writing_text(src, w, words)
   }
-  sfbase::send_sharing(src, w.key, station, utf16::trim(words, chars=" \n\t"), fn(_) { send(w) }, arm_take=arm_take)
+  sfbase::send_sharing(src, w.key, station, words::js_space_trim(words), fn(_) { send(w) }, arm_take=arm_take)
   true
 }

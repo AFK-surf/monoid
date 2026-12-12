@@ -220,3 +220,15 @@ test("self-hosted /o/ links work with matching origin while mdForOrigin leaves c
   assert.equal(JSON.stringify(onSelf).includes(`"href":"${selfLink}","to":{"chat":true}`), true);
   assert.equal(JSON.stringify(onSelf).includes(`"href":"${cloudLink}","to":{"chat":true}`), false);
 });
+
+test("odd and even escapes agree with parseMentions", () => {
+  const token = "[title](https://app.still.fail/w/ws1/s/st1/chats/c2)";
+  for (const prefix of ["\\", "\\\\", "\\\\\\"]) {
+    const text = prefix + token;
+    const runs = personWords(text);
+    const count = prefix.length === 2 ? 1 : 0;
+    assert.equal(runs.filter((r) => r.ref).length, count);
+    assert.equal(parseMentions(text).mentions.length, count);
+    assert.equal(runs.map((r) => r.text).join(""), count ? prefix + "title" : text);
+  }
+});

@@ -10,6 +10,7 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
+import "words"
 
 // A chat's composer made as nodes of the window's tree (composer.mbt's chat_composer, made once): its page made
 // as nodes, in its messages' list's foot (chat_page_made's `foot_node`). What it holds
@@ -1246,7 +1247,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       // (words or quotes going: files alone leave it where it is, as the old flight's, flight_hint_away)
       let has_quotes = signals::untracked(fn() { w.quotes.get().length() > 0 })
       let words_go = signals::untracked(fn() {
-        utf16::trim(w.text.get(), chars=" \n\t") != ""
+        words::js_space_trim(w.text.get()) != ""
       }) || has_quotes
       if words_go {
         sfbase::sent_out_told(draft, at)
@@ -3737,7 +3738,7 @@ pub fn composer_node_shown(at : Double) -> Option[(Double, Double, Double, Doubl
 /// file named by its path is; so the row sent from here says at once what the core's says of it.
 fn sent_words(w : sfbase::Writing) -> String {
   let parts : Array[String] = []
-  let written = utf16::trim(recall_written(w), chars=" \n\t")
+  let written = words::js_space_trim(recall_written(w))
   if written != "" {
     parts.push(written)
   }

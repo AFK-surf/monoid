@@ -3,7 +3,6 @@ import "collections"
 import "settings"
 import "sf"
 import "signals"
-import "utf16"
 import "words"
 
 // Cross-workspace mention sharing before sending:
@@ -75,8 +74,8 @@ fn outside_is_stale(s : OutsideAsk) -> Bool {
       if s.draft_id != "" && (w.state.draft_id != s.draft_id || w.state.content_rev != s.content_rev) {
         return true
       }
-      let cur_ser = utf16::trim(refs_serialized(s.key, w.field), chars=" \n\t")
-      let want = utf16::trim(s.words, chars=" \n\t")
+      let cur_ser = words::js_space_trim(refs_serialized(s.key, w.field))
+      let want = words::js_space_trim(s.words)
       if want != "" && cur_ser != want {
         return true
       }
@@ -114,24 +113,24 @@ fn has_outside_mention(station : String, words : String) -> Bool {
 ///|
 /// Sends what draft `key` holds (`words`, serialized `[title](href)` form, written on `station`) by `send`, once
 /// cross-workspace mentions (if any) are checked/shared. Local-only or no-mention drafts send immediately with 0 RPCs.
-pub fn send_sharing(src : Source, key : String, station : String, words : String, send : (String) -> Unit, arm_take? : Bool) -> Unit {
+pub fn send_sharing(src : Source, key : String, station : String, words : String, send : (String) -> Unit, arm_take? : Bool, recheck~ : Bool = false) -> Unit {
   let arm_take = match arm_take { Some(v) => v, None => true }
   let has_outside = !src.read_only && station.contains("/") && has_outside_mention(station, words)
-  if !src.read_only && station.contains("/") && (arm_take || has_outside) {
+  if has_outside {
     match collections::ordered_map_get_mapkey(writings, key) {
-      Some(w) if w.state.in_flight_text > 0 && w.state.draft_id != "" && w.state.content_rev >= 0.0 => {
-        let want = utf16::trim(words, chars=" \n\t")
+      Some(w) if w.state.in_flight_text > 0 => {
+        let want = words::js_space_trim(words)
         let was_recalled = collections::ordered_set_contains_mapkey(writing_recalled, key)
         let seq = w.state.local_content_seq
         w.state.on_text_settled = Some(fn() {
-          let cur_words = utf16::trim(refs_serialized(key, w.field), chars=" \n\t")
+          let cur_words = words::js_space_trim(refs_serialized(key, w.field))
           if collections::ordered_set_contains_mapkey(writing_recalled, key) != was_recalled ||
           w.state.local_content_seq != seq ||
           cur_words != want {
             return
           }
           if cur_words != "" || !w.state.files.untracked().is_empty() || !w.state.quotes.untracked().is_empty() {
-            send_sharing(src, key, station, cur_words, send, arm_take=arm_take)
+            send_sharing(src, key, station, cur_words, send, arm_take=arm_take, recheck~)
           }
         })
         return
@@ -140,9 +139,13 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     }
   }
   if !has_outside {
+    if recheck {
+      toast_later(sf::t("web-main.outside.changed"))
+      return
+    }
     if arm_take && !src.read_only && station.contains("/") {
       match collections::ordered_map_get_mapkey(writings, key) {
-        Some(w) if w.state.draft_id != "" && w.state.content_rev >= 0.0 =>
+        Some(w) if w.state.in_flight_text == 0 && w.pending.untracked() == 0 =>
         outside_arm_take_expect_for(key, w.state.draft_id, w.state.content_rev)
         _ => ()
       }
@@ -191,6 +194,11 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
       Err(_) => []
     }
     if chats.length() == 0 {
+      if recheck {
+        outside_abort(s)
+        toast_later(sf::t("web-main.outside.changed"))
+        return
+      }
       outside_arm_take_expect(s)
       signals::start_batch()
       outside_ask.set(Option::None)
@@ -282,14 +290,25 @@ pub fn outside_sharable(s : OutsideAsk) -> Bool {
 }
 
 ///|
+/// Only a fresh explicit confirmation can send a changed draft, even when the new check finds nothing.
+fn outside_recheck(src : Source, s : OutsideAsk) -> Unit {
+  if !outside_is(s) { return }
+  outside_abort(s)
+  match collections::ordered_map_get_mapkey(writings, s.key) {
+    Some(w) => send_sharing(src, s.key, s.station, words::js_space_trim(refs_serialized(s.key, w.field)), s.send, arm_take=s.arm_take, recheck=true)
+    Option::None => toast_later(sf::t("web-main.outside.changed"))
+  }
+}
+
+///|
 /// The asking's yes (分享并发送, or 仍然发送 with none to share): verifies draft revision first; if changed,
 /// discards and re-checks; else shares via `chat.outsideShare { serialized: true, draftKey, draftId, contentRev }`.
 pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
-  if s.busy.get() {
+  if !outside_is(s) || !s.open.get() || s.busy.get() {
     return
   }
   if outside_is_stale(s) {
-    outside_abort(s)
+    outside_recheck(src, s)
     return
   }
   if !outside_sharable(s) {
@@ -313,14 +332,14 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
     match res {
       Ok(_) => {
         if outside_is_stale(s) {
-          outside_abort(s)
+          outside_recheck(src, s)
         } else {
           outside_goes(s)
         }
       }
       Err(e) => {
         if settings::text(Some(e), "code") == "draft_changed" {
-          outside_abort(s)
+          outside_recheck(src, s)
         } else {
           s.error.set(sf::t("web-main.outside.failed", args=[("error", error_words(e))]))
         }

@@ -440,3 +440,19 @@ pub fn in_code_at(text : String, pos : Int) -> Bool {
   }
   false
 }
+
+/// Half-open UTF-16 ranges including the delimiters, in the order read by parse_mentions.
+pub fn code_ranges_in(s : String) -> Array[(Int, Int)] {
+  let ranges : Array[(Int, Int)] = []
+  let u = words_units(s)
+  for block in wr_cut(2, u, 0, u.length()) {
+    if block.m.is_some() {
+      ranges.push((block.at, block.end))
+    } else {
+      for part in wr_cut(3, u, block.at, block.end) {
+        if part.m.is_some() { ranges.push((part.at, part.end)) }
+      }
+    }
+  }
+  ranges
+}
