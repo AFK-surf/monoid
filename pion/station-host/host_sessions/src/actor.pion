@@ -104,7 +104,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     prepare_actor_startup(w, owner, data, connects)
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     reconcile_claimed_handover(db, handed)
-    match take_up_left(w,db,owner,grace,handed.agents,handed_turns=if handed.has_snapshot { Some(handed.turns) } else { None }) {
+    match take_up_left(w,db,owner,grace,handed.agents,runtimes=handed.runtimes,handed_turns=if handed.has_snapshot { Some(handed.turns) } else { None }) {
       Ok(_) => match status_procs { Some(sp) => { sp.sync_runners(owner.active, owner.warm, owner.left); sp.mark_taken_up() }; None => () }
       Err(e) => {
         io_eprintln(w, "take_up_left failed: " + e)
@@ -212,7 +212,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       seed_cut_off_kept(db,owner,owner.wall_ms(w))
       // (a restart no update made: what it cut off taken up by itself where the station is set to, once: hub.ts `recover`)
       let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
-      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume,stop_requested=handed.stop_requested,has_snapshot=handed.has_snapshot)
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume,stop_requested=handed.stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
@@ -1320,6 +1320,20 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
   req
 }
 
+// A switch asks the old turn to stop, but it can finish first. Keep its declared result
+// and its wait, just as on_turn_ended_notices_k does. A person's stop removes switching.
+fn settle_completed_switch(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, error : Option[String]) -> Unit {
+  if error.is_some() || owner.switching.get(key) != Some(turn) || owner.stopping.get(key) != Some(turn) { return }
+  if owner.suspending.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, _)) => t == turn; None => false }) { return }
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND kind!='compact' AND declared!=''", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(Some(_)) => {
+      let _ = owner.switching.remove(key)
+      let _ = owner.stopping.remove(key)
+    }
+    _ => ()
+  }
+}
+
 fn actor_handle_ended_with(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -1350,6 +1364,7 @@ fn actor_handle_ended_with(
   let _ = owner.active.remove(key)
   wake_turn_waiters(owner, key)
   let _ = owner.active_progress.remove(key)
+  settle_completed_switch(db, owner, key, turn, error)
   let user_or_suspend = owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn)
   // Trailing auth or silent-stall cleanup after a turn already declared its state (`actor_run_turn.pion`):
   // close the stale/hung process and preserve the declared state as `completed` instead of posting a false disconnect.

@@ -539,7 +539,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   "      fi\n" +
   "      ;;\n" +
   "    *'\"method\":\"turn/interrupt\"'*)\n" +
-  "      printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-fresh\",\"turn\":{\"id\":\"t-cancel-4\",\"status\":\"completed\"}}}'\n" +
+  "      printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-fresh\",\"turn\":{\"id\":\"t-cancel-4\",\"status\":\"interrupted\"}}}'\n" +
   "      ;;\n" +
   "  esac\n" +
   "done\n"
