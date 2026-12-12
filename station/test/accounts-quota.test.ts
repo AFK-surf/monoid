@@ -515,12 +515,11 @@ describe("allowances and renewing", { concurrency: true }, () => {
       return { status: 404, body: {} };
     });
     try {
-      // Not turned on (the default), nothing is asked of Google's API, and the CLI's refusal (of the free tier alone, paid
-      // accounts get it too) is said as what it means and where to look, not as a region problem (#9040).
+      // Not turned on (the default), nothing is asked of Google's API, and the CLI's location refusal is reported concisely.
       const refused = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
       assert.equal(refused.state, "unavailable");
-      assert.equal(refused.detail, tr("zh", "station.quota.agyLocation"));
-      assert.ok(refused.detail?.includes("https://one.google.com") && !refused.detail.includes("not currently available"));
+      assert.equal(refused.detail, tr("zh", "station.quota.agyLocationUnavailable"));
+      assert.ok(!refused.detail?.includes("https://") && !refused.detail?.includes("not currently available"));
       assert.equal(agyApi.asked.length, 0);
 
       const fallbackQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
@@ -576,9 +575,9 @@ describe("allowances and renewing", { concurrency: true }, () => {
       assert.ok(otherQ.detail?.includes("Your administrator has turned it off"));
       const otherOffQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: otherErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
       assert.ok(otherOffQ.detail?.includes("Your administrator has turned it off"));
-      // Google's API not answering: no plan can be told, the CLI's refusal said as what it means.
+      // Google's API not answering: fall back to the concise location refusal.
       const unreadQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: "http://127.0.0.1:9" }, "zh");
-      assert.equal(unreadQ.detail, tr("zh", "station.quota.agyLocation"));
+      assert.equal(unreadQ.detail, tr("zh", "station.quota.agyLocationUnavailable"));
     } finally {
       await agyApi.close();
     }

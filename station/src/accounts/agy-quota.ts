@@ -465,9 +465,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
     const read = await agyDirectQuota(home, urls, lang, location);
     if (read !== null) return read;
   }
-  // Google's words are of the account's free tier alone and come for paid accounts too, so they would send people
-  // to the wrong cause: said as what they mean and where to look.
-  if (location) throw new Said(noticeCode("station.quota.agyLocation"), lang);
+  if (location) throw new Said(noticeCode("station.quota.agyLocationUnavailable"), lang);
   const detail = clipKeepingLinks(said, 300);
   if (authFailure(detail)) {
     throw new RenewRefused(401, noticeCode("station.quota.signInExpired"), lang);

@@ -382,7 +382,7 @@ pub fn agy_quota_of_output(stdout : String, stderr : String, words : host_upkeep
         None => ()
       }
       if agy_location_ineligible(said) {
-        return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyLocation", [])), now))
+        return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyLocationUnavailable", [])), now))
       }
       let detail = clip_keeping_links(said, 300)
       if agy_auth_failure(detail) {
