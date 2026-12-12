@@ -2676,13 +2676,14 @@ pub fn radius_between(x : Double) -> ui::Radius {
 // moved to 00_init_order.pion: mark_red
 
 ///|
-/// At work's ink, as the theme is now: #f2b01e at night; by day the amber #e08a00, as #f2b01e on the light sidebar
-/// is too faint to see (about 1.6:1).
+/// At work's ink, as the theme is now: #f2b01e at night; by day the deeper amber #c77700, as #f2b01e on the light
+/// sidebar is too faint to see (about 1.6:1) and #e08a00 was 2.5:1 on a light list, a mark not seen from across it
+/// (#c77700: 3.2:1 on Comma's, 3.3:1 on still.fail's).
 pub fn mark_yellow() -> Int64 {
   if theme().dark {
     0xF2B01EFFL
   } else {
-    0xE08A00FFL
+    0xC77700FFL
   }
 }
 

@@ -290,7 +290,7 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
           .cuts(.Is(true), loc="src/sfpages/projects_page.pion@stillfail")
           .allow_ellipsis(.Is(true), loc="src/sfpages/projects_page.pion@stillfail")
           |> ignore
-          // Status marks matching chat_mark_node & collapsed sidebar headers: busy = yellow spokes (a breathing yellow ring
+          // Status marks matching chat_mark_node & collapsed sidebar headers: busy = the turning ring (busy_mark_node; a breathing yellow ring
           // while every running chat waits), alert = red dot, wait/unread = blue dot.
           row.show(fn() {
             collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(r) { r.name == pname }), false, fn(r) { r.running_count > 0 })
@@ -302,7 +302,7 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
               if waits {
                 waiting_ring_node(k, 6.0, proj_mark_ring)
               } else {
-                sf::spokes_node(k, 10.0, sf::mark_yellow, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+                busy_mark_node(k, mark_busy_side)
               }
             }, loc="src/sfpages/projects_page.pion@stillfail")
           }, loc="src/sfpages/projects_page.pion@stillfail")
@@ -686,7 +686,7 @@ pub fn project_detail_page_node(v : view::View, src : sfbase::Source, core : set
             if waits {
               waiting_ring_node(k, 6.0, proj_mark_ring)
             } else {
-              sf::spokes_node(k, 10.0, sf::mark_yellow, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+              busy_mark_node(k, mark_busy_side)
             }
           }, loc="src/sfpages/projects_page.pion@stillfail")
           sf::words_node(run_box, fn() { sf::t("web-pages.projects.running_count", args=[("n", detail().running_count.to_string())]) }, fn() { proj_summary_words }, loc="src/sfpages/projects_page.pion@stillfail")

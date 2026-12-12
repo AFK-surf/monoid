@@ -17,18 +17,18 @@ test "spokes as nodes: turning step by step, each step woken for; held at the fi
 }
 
 ///|
-test "at work's ink as nodes: the amber #e08a00 by day, #f2b01e at night, following the theme as it changes" {
+test "at work's ink as nodes: the amber #c77700 by day, #f2b01e at night, following the theme as it changes" {
   set_dark(Some(false))
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=200.0, h=200.0, platform=2, loc="src/controls/marks_node_wbtest.mbt:16:11-16:86@ui")
   ui::set_view_app(fn(root) { spokes_node(root, 10.0, mark_yellow, loc="src/controls/marks_node_wbtest.mbt:17:31-17:67@ui") |> ignore })
   t.draw()
   let inks = fn() { collections::arr_map(t.drawn_lines(), fn(l) { l.5 }) }
-  if !(inks().contains(0xE08A00FFL)) { panic("assertion failed at marks_node_wbtest.mbt:20: by day: \{repr_array(collections::arr_map(inks(), fn(x) { (x).to_string() }))}") }
+  if !(inks().contains(0xC77700FFL)) { panic("assertion failed at marks_node_wbtest.mbt:20: by day: \{repr_array(collections::arr_map(inks(), fn(x) { (x).to_string() }))}") }
   if !(!inks().contains(0xF2B01EFFL)) { panic("assertion failed at marks_node_wbtest.mbt:21: expected true") }
   set_dark(Some(true))
   t.draw()
   if !(inks().contains(0xF2B01EFFL)) { panic("assertion failed at marks_node_wbtest.mbt:24: at night: \{repr_array(collections::arr_map(inks(), fn(x) { (x).to_string() }))}") }
-  if !(!inks().contains(0xE08A00FFL)) { panic("assertion failed at marks_node_wbtest.mbt:25: expected true") }
+  if !(!inks().contains(0xC77700FFL)) { panic("assertion failed at marks_node_wbtest.mbt:25: expected true") }
   set_dark(Option::None)
 }
 

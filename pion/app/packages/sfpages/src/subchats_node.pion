@@ -222,7 +222,7 @@ pub fn subchats_search_results(src : Option[sfbase::Source], chat : Option[sfbas
 ///|
 /// Summary status mark on a chat's sub-chats composer pill (`chat_bar_wide_node`, Small `chat_bar_node`), matching
 /// `chat_mark_node`, collapsed sidebar headers, and project rows: `"fail"` -> red dot, `"need"` -> blue dot,
-/// `"run"` -> yellow spokes, `"waiting"` -> breathing yellow ring, `""` -> nothing.
+/// `"run"` -> the turning ring (busy_mark_node), `"waiting"` -> breathing yellow ring, `""` -> nothing.
 pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> Unit {
   parent.show(at_once=true, fn() { tone() != "" }, fn(m) {
     m.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/subchats_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
@@ -245,8 +245,7 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
         .shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail")
         |> ignore
         3 => {
-          d.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
-          sf::spokes_node(d, 10.0, sf::mark_yellow, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+          busy_mark_node(d, mark_busy_side)
         }
         4 => waiting_ring_node(d, 6.0, proj_mark_ring)
         _ => ()
@@ -654,7 +653,7 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
 
 ///|
 /// What a sub-chat's row says, as a chat list's row (chat_row_node's) where its list stands (`at`), in `row`: its mark
-/// (opened_tone's: at work its yellow spokes, asking or waiting a blue dot, failed a red one; none ended or archived)
+/// (opened_tone's: at work its turning ring, asking or waiting a blue dot, failed a red one; none ended or archived)
 /// before its title (muted archived), its station's mark at its first line's end (its name its tip); its second line
 /// the message's words a search matched (`found`), else where it stands (subchat_row_state_text, its lead a mark of its
 /// own), else its last message; its agents' marks in its foot's end corner (their models their tip). As high as a chat's

@@ -1,0 +1,48 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "ui"
+
+// A chat row's title says whether it is settled: a step back from the muted grey, the archive box leading its line,
+// what stands at its end quieter. One at work is as heavy as one at rest (its mark says it is at work); only an
+// unread one is heavier.
+
+///|
+test "a row at work has a quiet one's title, an unread one is heavier, a settled one its words a step back" {
+  for platform in [0, 2] {
+    sfbase::reset()
+    sf::set_words(sfbase::fill)
+    let base = sample_chat(0)
+    let items = [
+      sfbase::ChatItem::{ ..base, id: "a", session: "a", title: "At work", tone: "busy", unread: false },
+      sfbase::ChatItem::{ ..base, id: "b", session: "b", title: "At rest", tone: "", unread: false },
+      sfbase::ChatItem::{ ..base, id: "d", session: "d", title: "Unread", tone: "done", unread: true },
+      sfbase::ChatItem::{ ..base, id: "c", session: "c", title: "Settled", tone: "", unread: false, settled: true, state_lead: "done", last: Some("All done") },
+    ]
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=360.0, h=400.0, platform=platform, loc="src/sfpages/chat_row_tiers_wbtest_test.pion:20@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_tiers_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_tiers_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      for it in items {
+        chat_row_node(root, sfbase::sample_source, tips, fn() { it }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+      }
+    })
+    t.draw()
+    let boxes = t.boxes_held()
+    let one = fn(text : String) {
+      let found = collections::arr_filter(boxes, fn(b) { b.text == text })
+      if !(found.length() == 1) { panic("platform \{platform}: one \{text}, got \{found.length()}") }
+      found[0]
+    }
+    let work = one("At work")
+    let rest = one("At rest")
+    let settled = one("Settled")
+    if !(work.weight == rest.weight && work.color == rest.color) { panic("platform \{platform}: at work, a quiet one's title: \{work.weight} against \{rest.weight}") }
+    if !(one("Unread").weight > rest.weight) { panic("platform \{platform}: unread heavier than the rest") }
+    if !(settled.weight == rest.weight && settled.color != rest.color) { panic("platform \{platform}: settled, at rest's weight in another ink") }
+    let ink = settled_ink(sf::theme().p)
+    if !(settled.color == ink) { panic("platform \{platform}: settled in settled_ink") }
+    if !(one("All done").color == ink) { panic("platform \{platform}: a settled row's line in settled_ink") }
+  }
+}

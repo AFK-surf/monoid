@@ -196,12 +196,28 @@ pub fn sample_chat(i : Int) -> sfbase::ChatItem {
 // moved to 00_init_order.pion: mark_slot
 
 ///|
-/// The title of a chat settled (all its work done or dropped) or of an offline station's, stepped back: in the muted
-/// grey (navSession[data-settled], [data-offline]); a settled one says so by the archive box leading its second line
-/// (@sfbase.row_lead), its words going no lighter. Not faded: half its ink was 2.7 to 1 on the sidebar, too faint to read
-/// for a row that still opens (mbui ui/contrast.mbt).
+/// The title of an offline station's chat, stepped back: in the muted grey (navSession[data-offline]). Not faded: half
+/// its ink was 2.7 to 1 on the sidebar, too faint to read for a row that still opens (mbui ui/contrast.mbt).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: title_dim
+
+///|
+/// The ink of a settled chat's row (all its work done or dropped, the archive box leading its second line:
+/// @sfbase.row_lead), its title and its second line alike: the words' own ink at settled_share, a step under the muted
+/// grey (some palettes' muted is all but the words' own, so a settled row read as a live one) and still over 4.5 to 1
+/// on every list's ground and on the row chosen (5.7 to 1 on Comma's light list).
+pub fn settled_ink(p : sf::Palette) -> Int64 {
+  sf::alpha(p.text, settled_share)
+}
+
+///|
+/// How much of the words' ink a settled row's words keep (settled_ink).
+// moved to 00_init_order.pion: settled_share
+
+///|
+/// How seen what stands at a settled row's end is (where it came from, its station, its agents and people): there to be
+/// found, quieter than a live row's.
+// moved to 00_init_order.pion: settled_marks
 
 ///|
 /// (its state line where the core says one: the words pressed for the message it is about)
