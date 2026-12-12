@@ -2923,9 +2923,15 @@ test "a chat's 待处理, 对话目录 and the way back to the newest, on 小屏
               let sh = sf::glass_control_shadow()
               let one = ((want.blur, want.tint, want.bezel, want.refraction, want.adaptive), Some((sh.0, sh.1, sh.2)))
               if !((at, collections::arr_map([ga, gs], fn(a) { float_glass_make(t, a) })) == (at, [one, one])) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:2639") }
-              // 3. their right edge
+              // 3. 2 in from the composer's right edge (with 子会话 sitting on the left beside the agent capsule)
               let right = fn(a : Array[Double]) { a[0] + a[2] }
-              if !((right(ga) - right(gs)).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2642: \{at}: right edges capsule \{dmath::format_double_shortest(right(ga))}, 子会话 \{dmath::format_double_shortest(right(gs))}") }
+              match composer_glass_drawn(t) {
+                Some(((cx, _, cw, _), _, _, _, _)) => {
+                  let want_right = cx + cw - 2.0
+                  if !((right(ga) - want_right).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2642: \{at}: right edges capsule \{dmath::format_double_shortest(right(ga))}, composer-2 \{dmath::format_double_shortest(want_right)}") }
+                }
+                _ => { panic("abort: fail at chat_page_nodes_wbtest.mbt:2642: \{at}: composer glass missing") }
+              }
               // 4. 8 over the composer's capsules, the composer closed or not
               let gap = gs[1] - (ga[1] + ga[3])
               if !((gap - 8.0).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2645: \{at}: capsule to 子会话 \{dmath::format_double_shortest(gap)}") }
@@ -3266,8 +3272,14 @@ test "a chat opened already away from its end with unread messages, on 小屏 an
                       (Some(go), Some(gl), Some(gs)) => {
 
                         let right = fn(a : Array[Double]) { a[0] + a[2] }
-                        if !((right(gl) - right(gs)).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2948: \{at} \{phase}: right edges unread \{dmath::format_double_shortest(right(gl))}, 子会话 \{dmath::format_double_shortest(right(gs))}") }
-                        if !((right(go) - right(gs)).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2949: \{at} \{phase}: right edges outline \{dmath::format_double_shortest(right(go))}, 子会话 \{dmath::format_double_shortest(right(gs))}") }
+                        match composer_glass_drawn(t) {
+                          Some(((cx, _, cw, _), _, _, _, _)) => {
+                            let want_right = cx + cw - 2.0
+                            if !((right(gl) - want_right).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2948: \{at} \{phase}: right edges unread \{dmath::format_double_shortest(right(gl))}, composer-2 \{dmath::format_double_shortest(want_right)}") }
+                            if !((right(go) - want_right).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2949: \{at} \{phase}: right edges outline \{dmath::format_double_shortest(right(go))}, composer-2 \{dmath::format_double_shortest(want_right)}") }
+                          }
+                          _ => { panic("abort: fail at chat_page_nodes_wbtest.mbt:2948: \{at} \{phase}: composer glass missing") }
+                        }
                         let gap_to_bar = gs[1] - (gl[1] + gl[3])
                         if !((gap_to_bar - 8.0).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2951: \{at} \{phase}: unread pill to 子会话 \{dmath::format_double_shortest(gap_to_bar)}") }
                         let gap_between = gl[1] - (go[1] + go[3])

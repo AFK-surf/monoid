@@ -551,7 +551,7 @@ export function Sparks(props: IconProps) {
 }
 
 export function Spawned(props: IconProps) {
-  return <Svg {...props}><circle cx="6.5" cy="6" r="2" /><circle cx="6.5" cy="18" r="2" /><circle cx="17.5" cy="6" r="2" /><path d="M6.5 8V16" /><path d="M17.5 8V10C17.5 11.1046 16.6046 12 15.5 12H8.5C7.39543 12 6.5 12.8954 6.5 14V16" /></Svg>;
+  return <Svg {...props}><path d="M5 4V15.5C5 16.6046 5.89543 17.5 7 17.5H14" /><path d="M14 9.5H7C5.89543 9.5 5 8.60457 5 7.5V4" /><circle cx="16.5" cy="17.5" r="2.5" /><circle cx="16.5" cy="9.5" r="2.5" /></Svg>;
 }
 
 export function Square(props: IconProps) {

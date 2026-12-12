@@ -67,7 +67,7 @@ fn chat_jobs_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatR
     }
     side_tab_open(src, r, "jobs")
   }
-  chat_pop_node(host, own_.jobs_open, own, jobs_pop_w, fn() { pops_.jobs }, fn(s) { pops_.jobs = s }, side=if own is Some(_) { view::Side::Top } else { .Bottom }, fn(v) {
+  chat_pop_node(host, own_.jobs_open, own, jobs_pop_w, fn() { pops_.jobs }, fn(s) { pops_.jobs = s }, side=if own is Some(_) { view::Side::Top } else { .Bottom }, along=if own is Some(_) { view::Along::Start } else { .End }, fn(v) {
     // (a service's own tab is not here yet: it opens in 任务 too)
     jobs_pop_node(v, src, r.station, fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }, fn() { jobs_summary(src, r) }, open, open, services_only=true)
   })
@@ -79,7 +79,7 @@ fn chat_jobs_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatR
 fn chat_subchats_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], own : Option[view::View]) -> Unit {
   let own_ = own_here()
   let pops_ = pops_here()
-  chat_pop_node(host, own_.subchats_open, own, subchats_pop_w, fn() { pops_.subchats }, fn(s) { pops_.subchats = s }, side=if own is Some(_) { view::Side::Top } else { .Bottom }, fn(v) {
+  chat_pop_node(host, own_.subchats_open, own, subchats_pop_w, fn() { pops_.subchats }, fn(s) { pops_.subchats = s }, side=if own is Some(_) { view::Side::Top } else { .Bottom }, along=if own is Some(_) { view::Along::Start } else { .End }, fn(v) {
     // (worked out once as it opens: the window turned closes it, and it opens again where it then stands)
     let room = subchats_pop_room(host, own)
     sfpages::subchats_list_node(v, fn() {
@@ -115,11 +115,13 @@ fn subchats_pop_room(host : view::View, own : Option[view::View]) -> Double {
 
 ///|
 /// One of the bar's popovers presented from `host` as `open` comes to say so: a panel of nodes `w` wide holding `body`,
-/// beside `own` (the bar's button) on `side` (`Bottom` for top-bar buttons, `Top` for composer-bar pills), its end at
-/// the button's, or the system's bars' mark (bar_anchor_node's); none of it where there is nothing to stand beside.
-fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[view::View], w : Double, was : () -> Int, keep : (Int) -> Unit, body : (view::View) -> Unit, side? : view::Side) -> Unit {
+/// beside `own` (the bar's button) on `side` (`Bottom` for top-bar buttons, `Top` for composer-bar pills), lined up
+/// `along` it (`End` by default, `Start` for left-aligned composer-bar pills), or the system's bars' mark
+/// (`bar_anchor_node`'s); none of it where there is nothing to stand beside.
+fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[view::View], w : Double, was : () -> Int, keep : (Int) -> Unit, body : (view::View) -> Unit, side? : view::Side, along? : view::Along) -> Unit {
   let pops_ = pops_here()
   let side = match side { Some(x) => x, None => .Bottom }
+  let along = match along { Some(x) => x, None => .End }
 
   let gone = signals::ref_new(false)
   let mine = signals::ref_new(0)
@@ -132,7 +134,7 @@ fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[v
       return
     }
     guard !sf::presented_open_of(was()) else { return }
-    guard bar_anchor_node(own, side, .End) is Some((from, side, along)) else { return }
+    guard bar_anchor_node(own, side, along) is Some((from, side, along)) else { return }
     sf::panel_nodes("", fn(v, _) { body(v) }, from=from, w=w, side=side, along=along, gone=fn() { if !gone.v { open.set(false) } })
     mine.v = sf::last_presented()
     keep(mine.v)

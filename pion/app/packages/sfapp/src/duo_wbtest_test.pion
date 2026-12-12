@@ -2084,9 +2084,7 @@ test "an iPhone Duo upright or on its side: sub-chats stays on the composer caps
         if !(dialogs.length() > 0) { panic("assertion failed at duo_wbtest.mbt:1985: \{at}: expected subchats popover dialog") }
         let d = dialogs[dialogs.length() - 1].rect
         if !(d.1 >= 0.0 && d.1 < pill.rect.1 && d.1 + d.3 <= pill.rect.1 + pill.rect.3 + 1.0 && d.1 + d.3 >= pill.rect.1 - 12.0) { panic("assertion failed at duo_wbtest.mbt:1987: \{at}: subchats popover must stand upward in-place from its capsule: \{repr_tuple([dmath::format_double_shortest(d.0), dmath::format_double_shortest(d.1), dmath::format_double_shortest(d.2), dmath::format_double_shortest(d.3)])} vs \{repr_tuple([dmath::format_double_shortest(pill.rect.0), dmath::format_double_shortest(pill.rect.1), dmath::format_double_shortest(pill.rect.2), dmath::format_double_shortest(pill.rect.3)])}") }
-        let pill_end = pill.rect.0 + pill.rect.2
-        let pop_end = d.0 + d.2
-        if !((pop_end - pill_end).abs() <= 2.0) { panic("assertion failed at duo_wbtest.mbt:1993: \{at}: subchats popover right edge must align with its capsule: \{repr_tuple([dmath::format_double_shortest(d.0), dmath::format_double_shortest(d.1), dmath::format_double_shortest(d.2), dmath::format_double_shortest(d.3)])} vs \{repr_tuple([dmath::format_double_shortest(pill.rect.0), dmath::format_double_shortest(pill.rect.1), dmath::format_double_shortest(pill.rect.2), dmath::format_double_shortest(pill.rect.3)])}") }
+        if !((d.0 - pill.rect.0).abs() <= 2.0) { panic("assertion failed at duo_wbtest.mbt:1993: \{at}: subchats popover left edge must align with its capsule: \{repr_tuple([dmath::format_double_shortest(d.0), dmath::format_double_shortest(d.1), dmath::format_double_shortest(d.2), dmath::format_double_shortest(d.3)])} vs \{repr_tuple([dmath::format_double_shortest(pill.rect.0), dmath::format_double_shortest(pill.rect.1), dmath::format_double_shortest(pill.rect.2), dmath::format_double_shortest(pill.rect.3)])}") }
         if !(collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") }) == []) { panic("assert_eq failed at duo_wbtest.mbt:1997: " + at) }
       }
       _ => {
