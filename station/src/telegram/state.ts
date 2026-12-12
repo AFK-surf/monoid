@@ -22,6 +22,11 @@ export class TelegramState {
   readonly path: string;
   private readonly file: PrivateFile;
   private kept: Kept = { v: 1, bots: {}, pairings: [] };
+  /// The file is there but cannot be read, parsed or is not this version's: it is never written over, and what is kept
+  /// (offsets) stays in memory (the Pion station's `tg_kept_read` / `TgOffsetMem`).
+  #blocked = false;
+  /// The last write failed.
+  #writeFailed = false;
 
   constructor(path: string) {
     this.path = path;
@@ -30,18 +35,34 @@ export class TelegramState {
       const v = JSON.parse(readFileSync(path, "utf8")); // sync: read once, before the station serves
       if (v !== null && typeof v === "object" && !Array.isArray(v) && v.v === 1) {
         this.kept = { v: 1, bots: v.bots !== null && typeof v.bots === "object" ? v.bots : {}, pairings: Array.isArray(v.pairings) ? v.pairings : [] };
+      } else {
+        this.#blocked = true;
+        log.warn("telegram", "telegram state file is not this version's; left as it is", { path });
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        log.warn("telegram", "telegram state file unreadable; starting empty", { error: (error as Error).message });
+        this.#blocked = true;
+        log.warn("telegram", "telegram state file unreadable; left as it is", { error: (error as Error).message });
       }
     }
   }
 
   private save() {
-    this.file.write(JSON.stringify(this.kept)).catch((error) => {
-      log.warn("telegram", "telegram state not kept", { error: (error as Error).message });
-    });
+    if (this.#blocked) return;
+    this.file.write(JSON.stringify(this.kept)).then(
+      () => {
+        this.#writeFailed = false;
+      },
+      (error) => {
+        this.#writeFailed = true;
+        log.warn("telegram", "telegram state not kept", { error: (error as Error).message });
+      },
+    );
+  }
+
+  /// The file cannot be kept (unreadable, or its last write failed): offsets are held in memory, and codes are refused.
+  unwritable(): boolean {
+    return this.#blocked || this.#writeFailed;
   }
 
   /// Resolves once all pending writes have completed.
@@ -68,6 +89,7 @@ export class TelegramState {
 
   /// Keeps `p` as the only code its member has for its connect; the expired ones go.
   addPairing(p: Pairing, now: number) {
+    if (this.#blocked) throw new Error("the pairing code could not be kept");
     this.kept.pairings = [...this.pairings(now).filter((q) => !(q.connect === p.connect && q.by === p.by)), p];
     this.save();
   }

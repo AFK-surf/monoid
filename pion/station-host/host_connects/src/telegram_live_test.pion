@@ -260,3 +260,33 @@ test "telegram download: a stop given asks Telegram nothing and is said as stopp
     Ok(_) => panic("a stopped download must not give bytes")
   }
 }
+
+test "telegram status comes back to open once the state file can be written again" {
+  let data = make_temp_dir("tg_status")
+  let key = "ws|1|bot"
+  let path = telegram_state_path(data)
+  debug_assert(station_sys::write_file_atomic(path, "not json".to_bytes(), mode=384), "an unreadable state file")
+  let mem = TgOffsetMem::new()
+  let ok = fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) }
+  let first_was = mem.unwritten
+  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":100}]"), mem, ok)
+  debug_assert(telegram_batch_status(first_was, mem.unwritten) is Unwritable, "the first batch says the file cannot be kept")
+  let again_was = mem.unwritten
+  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":101}]"), mem, ok)
+  debug_assert(telegram_batch_status(again_was, mem.unwritten) is Same, "a batch as unwritable as the one before says nothing more")
+  // the file is mended: the next batch keeps its offset, and the connect is open again
+  debug_assert(station_sys::unlink(path), "the bad file removed")
+  let mended_was = mem.unwritten
+  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":102}]"), mem, ok)
+  debug_assert(telegram_batch_status(mended_was, mem.unwritten) is Writable, "the offset is kept again: open")
+  debug_assert(telegram_state_offset(data, key) == Some(103L), "the file has the offset")
+  let steady_was = mem.unwritten
+  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":103}]"), mem, ok)
+  debug_assert(telegram_batch_status(steady_was, mem.unwritten) is Same, "a batch kept as the one before says nothing more")
+}
+
+test "telegram status says the station cannot keep messages after three failed batches in a row, once" {
+  debug_assert(!telegram_not_kept(1) && !telegram_not_kept(2), "the first failures are what a busy station does")
+  debug_assert(telegram_not_kept(3), "the third is said")
+  debug_assert(!telegram_not_kept(4) && !telegram_not_kept(0), "said once, and not before any failed")
+}

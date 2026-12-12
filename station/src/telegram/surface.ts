@@ -435,6 +435,7 @@ export class TelegramSurface implements Connection {
     return Effect.gen(function* () {
       let waitMs = self.backoffMs;
       let failures = 0;
+      let batchFailures = 0;
       while (!self.stopped) {
         const ac = new AbortController();
         self.pollAbort = ac;
@@ -468,7 +469,7 @@ export class TelegramSurface implements Connection {
           continue;
         }
         failures = 0;
-        self.setStatus(true, null);
+        if (batchFailures < QUIET_FAILURES && !self.state.unwritable()) self.setStatus(true, null);
         let batchFailed = false;
         for (const update of res.success) {
           if (self.stopped) return;
@@ -481,11 +482,20 @@ export class TelegramSurface implements Connection {
           self.state.setOffset(self.stateKey, Number(update.update_id) + 1);
         }
         if (batchFailed) {
+          // (the station cannot take its messages: said once it keeps failing, and until a batch is taken)
+          batchFailures++;
+          if (batchFailures >= QUIET_FAILURES) self.setStatus(false, tr(stationLang(), "station.telegram.notKept"));
           // timer: retry after a failure; Telegram's Bot API has no push to an outbound client
           yield* Effect.sleep(waitMs);
           waitMs = Math.min(waitMs * 2, MAX_BACKOFF_MS);
           continue;
         }
+        batchFailures = 0;
+        // (a state file that cannot be kept is said as the connect's error until a write is kept again)
+        yield* Effect.promise(() => self.state.written());
+        if (self.stopped) return;
+        if (self.state.unwritable()) self.setStatus(false, tr(stationLang(), "station.telegram.stateUnwritable"));
+        else self.setStatus(true, null);
         waitMs = self.backoffMs;
       }
     });
