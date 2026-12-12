@@ -55,11 +55,20 @@ fn telegram_peer_post(w : World, data : String, connect_id : String, stop : host
   host_connects::telegram_post(w, stop, host_upkeep::config_lang(w, data), cfg.telegram_bot_token, channel, thread_ts, if reply_to != "" { Some(reply_to) } else { None }, text, card, out)
 }
 
-/// A peer's `working` of a Telegram connect: "typing" once (`host_connects::telegram_working`, best effort). A connect with
-/// no token here, or a chat with no address, says nothing.
-fn telegram_peer_working(data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+/// The token a peer's `working` of a Telegram connect is sent with: none for a connect with no token here, a blank status,
+/// or a chat with no address, which say nothing.
+fn telegram_peer_working_token(data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Option[String] {
+  if status.trim() == "" || station_connects::tg_address_of(channel, thread_ts).is_none() { return None }
   match telegram_config_of(data, connect_id) {
-    Some(cfg) => host_connects::telegram_working(cfg.telegram_bot_token, channel, thread_ts, status)
+    Some(cfg) => Some(cfg.telegram_bot_token)
+    None => None
+  }
+}
+
+/// A peer's `working` of a Telegram connect: "typing" once (`host_connects::telegram_working`, best effort).
+fn telegram_peer_working(data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+  match telegram_peer_working_token(data, connect_id, channel, thread_ts, status) {
+    Some(token) => host_connects::telegram_working(token, channel, thread_ts, status)
     None => ()
   }
 }
