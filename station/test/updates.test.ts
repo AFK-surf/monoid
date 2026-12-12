@@ -1357,17 +1357,11 @@ describe("the station's update by a delta", { skip: WINDOWS && "install.sh is ma
   });
 
   test("a delta that cannot be used is a line in the log, and the installer downloads the release as without one", shInstaller, async (t) => {
+    // Changing a compressed byte can leave the inflated bytes unchanged. Remove the required end chunk.
+    const corrupt = (r: ReturnType<typeof nextRelease>) => r.delta.subarray(0, -8);
     const cases: [string, (r: ReturnType<typeof nextRelease>) => object, ((r: ReturnType<typeof nextRelease>) => Said)?, ((data: string) => void)?][] = [
-      // Its bytes broken after it was made, the feed saying their hash: it does not apply.
-      ["a corrupt delta", (r) => {
-        const bad = Buffer.from(r.delta);
-        bad[bad.length - 20] = bad[bad.length - 20]! ^ 0xff;
-        return withDeltas(feedOf(1310, r.build), [r.entry(1300, "station/next.delta", bad)]);
-      }, (r) => {
-        const bad = Buffer.from(r.delta);
-        bad[bad.length - 20] = bad[bad.length - 20]! ^ 0xff;
-        return { type: "application/octet-stream", body: bad };
-      }],
+      ["a corrupt delta", (r) => withDeltas(feedOf(1310, r.build), [r.entry(1300, "station/next.delta", corrupt(r))]),
+        (r) => ({ type: "application/octet-stream", body: corrupt(r) })],
       ["a delta whose hash is not the feed's", (r) => withDeltas(feedOf(1310, r.build), [{ ...r.entry(1300), sha256: SHA_A }])],
       ["a delta of another size than the feed says", (r) => withDeltas(feedOf(1310, r.build), [{ ...r.entry(1300), size: r.delta.length - 1 }])],
       ["a delta not found", (r) => withDeltas(feedOf(1310, r.build), [r.entry(1300, "station/gone.delta")])],

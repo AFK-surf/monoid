@@ -260,6 +260,8 @@ pub struct Actor {
   pub mut paused_cap : Bool
   pub mut force_session_cap : Bool
   pub mut cap_wait_notified : Bool
+  pub mut cap_account : String
+  pub mut cap_choice : Bool
   pub mut opening_rpc : Option[Int]
   /// Plain IDs of in-flight non-open RPCs for this actor (value-only; zero RC cycles).
   pub rpc_ids : Array[Int]
@@ -833,6 +835,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         paused_cap: false,
         force_session_cap: false,
         cap_wait_notified: false,
+        cap_account: "",
+        cap_choice: false,
         opening_rpc: None,
         rpc_ids: [],
         timers: Map::new(),
@@ -1403,8 +1407,37 @@ pub fn ActorsGen::remove_cap_wait(self : ActorsGen, key : String) -> Unit {
   }
 }
 
-/// Serially drain `cap_wait_queue` in strict FIFO order, skipping runtimes already known full
-/// in this pass (`actors.mbt:679-734`).
+/// Upper bound on earlier waiters that could take this account's slots. A pool-wide
+/// waiter on the same runtime might take one, so honor the explicit switch if unsure.
+/// Before recovery a saved choice may have no queue position and a drain cannot resume it.
+fn ActorsGen::cap_wait_ahead(self : ActorsGen, a : Actor) -> Int {
+  if a.cap_account == "" {
+    return -1
+  }
+  let q = self.gen.resources.cap_wait_queue
+  let mut ahead = 0
+  for i in 0..<q.length() {
+    if q[i] == a.key {
+      return ahead
+    }
+    match self.actors.get(q[i]) {
+      Some(other) => {
+        // A drain clears paused_cap before the wake has claimed a slot. Keep its place until a turn exists.
+        let waiting = other.paused_cap || other.cap_wait_notified
+        let pool_waiter = other.cap_account == "" && other.runtime == a.runtime
+        let may_claim = other.cap_account == a.cap_account || pool_waiter
+        if may_claim && waiting && other.phase != "closed" && !is_some(other.turn) {
+          ahead = ahead + 1
+        }
+      }
+      None => ()
+    }
+  }
+  -1
+}
+
+/// Drain in FIFO order. A returning chat can only speak for its own account. A start that tried
+/// the whole pool can block other such starts, but never a chat waiting for a specific account.
 pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
   let gen = self.gen
   if gen.counters.sealed || gen.resources.cap_wait_queue.length() == 0 {
@@ -1416,7 +1449,7 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
   }
   gen.counters.draining_cap = true
   self.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    let blocked_runtimes : Array[String] = []
+    let blocked : Array[String] = []
     let mut idx = 0
     let mut saw_interrupted = false
     sessions_core::iter_sync_k(
@@ -1442,7 +1475,8 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
               sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
               return
             }
-            if array_contains_str(blocked_runtimes, actor.runtime) {
+            let group = if actor.cap_account == "" { actor.runtime } else { actor.cap_account }
+            if array_contains_str(blocked, group) {
               idx = idx + 1
               sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
               return
@@ -1458,8 +1492,9 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
                 _ => ()
               }
               if actor.paused_cap {
-                if !array_contains_str(blocked_runtimes, actor.runtime) {
-                  blocked_runtimes.push(actor.runtime)
+                let full = if actor.cap_account == "" { actor.runtime } else { actor.cap_account }
+                if !array_contains_str(blocked, full) {
+                  blocked.push(full)
                 }
                 match array_index_of_str(gen.resources.cap_wait_queue, key) {
                   Some(pos) => idx = pos + 1

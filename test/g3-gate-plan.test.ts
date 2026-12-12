@@ -127,6 +127,16 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.match(check, /if part station && \[ -n "\$g3_host" \] && touches_but "\$g3_paths" "\$g3_paths_but"; then/);
 });
 
+test("check-base waits for G3 before starting the four cloud workers", () => {
+  const g3 = /^ *remembered "tests: Pion station sessions host \(G3\)" .+$/m.exec(check);
+  assert.ok(g3, "check.sh runs G3");
+  assert.match(g3[0], /" after station sh -c /, "G3 is a light step");
+  const cloud = /&& part cloud-tests .*; then\n([\s\S]*?)\nfi\b/.exec(check);
+  assert.ok(cloud, "check.sh has a named cloud-tests part");
+  assert.match(cloud[1]!, /remembered "tests: cloud" "\$cloud_inputs" after cloud heavy env STILLFAIL_NODE_TEST_JOBS=4 /);
+  assert.ok(g3.index < cloud.index, "heavy steps wait for earlier light steps");
+});
+
 test("each writable pionc CAS slot has one bounded save step after its restore", () => {
   for (const file of ["pipeline.yml", "pion-station-main.yml"]) {
     const yml = readFileSync(join(root, ".github/workflows", file), "utf8");

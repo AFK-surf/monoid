@@ -884,3 +884,132 @@ test "wide Sides notice pill wraps tightly around both sides with no trailing de
   let npill = tn.get(.Button, label=sided.notice_words).rect
   if !(npill.0 >= 0.0 && npill.0 + npill.2 <= 220.0) { panic("assertion failed at message_notice_node_wbtest.mbt:1031: narrow Sides pill stays in [0, 220]") }
 }
+
+///|
+test "queued notice offers retry and switch only together for the same session and acts on the latest fold" {
+  let m = nt_msg(words="排队中", again=true, reassign=true, count=3, last=11)
+  for pair in [("重试", "session.retry"), ("换账号", "session.reassign")] {
+    let (label, call) = pair
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[() -> Unit] = []
+    let base = nt_src(Option::None, calls)
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      held.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_new()))) })
+    } }
+    let t = nt_new(390.0, src, fn() { m }, platform=2)
+    t.run_for(ui::move_most_ms)
+    if !calls.is_empty() { panic("waiting should not send a call") }
+    t.click(.Button, label=label)
+    t.frame()
+    for action in ["重试", "换账号"] {
+      if !t.get(.Button, label=action).disabled { panic("both actions must wait for the pending call") }
+      t.tap_text(action)
+    }
+    if calls.length() != 1 || calls[0].0 != call { panic("expected only \{call}") }
+    let params = Some(calls[0].1)
+    if settings::text(params, "station") != "ws1/st1" || settings::text(params, "key") != "s-c1" || settings::number(params, "thread") != 7.0 || settings::number(params, "seq") != 11.0 { panic("wrong notice target") }
+    (held[0])()
+  }
+  for single in [nt_msg(again=true), sfbase::Message::{ ..m, notice_reassign_session: "other" }] {
+    let t = nt_new(390.0, nt_src(Option::None, []), fn() { single })
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="换账号") is Some(_) || t.query(.Button, label="重试") is Option::None { panic("expected only retry") }
+  }
+}
+
+///|
+test "queued notice disables both actions offline, read only or while either call runs" {
+  for c in [(true, false, Option::None), (false, true, Option::None), (false, false, Some(nt_doing("session.retry"))), (false, false, Some(nt_doing("session.reassign")))] {
+    let (ro, off, doing) = c
+    let calls : Array[(String, codec::Json)] = []
+    let t = nt_new(390.0, nt_src(doing, calls, read_only=ro), fn() { nt_msg(words="排队中", again=true, reassign=true) }, view=nt_view(offline=off))
+    t.run_for(ui::move_most_ms)
+    for label in ["重试", "换账号"] {
+      if !t.get(.Button, label=label).disabled { panic("expected disabled \{label}") }
+      t.tap_text(label)
+      t.frame()
+    }
+    if !calls.is_empty() { panic("disabled action sent a call") }
+  }
+}
+
+///|
+test "queued notice changed under a press ignores the stale switch" {
+  for keep in [true, false] {
+    let calls : Array[(String, codec::Json)] = []
+    let changed = signals::signal(false)
+    let t = nt_new(390.0, nt_src(Option::None, calls), fn() {
+      nt_msg(words="排队中", again=true, reassign=keep || !changed.get(), count=2, last=if changed.get() { 12 } else { 11 })
+    }, platform=2)
+    t.run_for(ui::move_most_ms)
+    let (x, y, w, h) = t.get(.Button, label="换账号").rect
+    t.press_at(x + w / 2.0, y + h / 2.0)
+    changed.set(true)
+    t.frame()
+    t.release(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !calls.is_empty() { panic("a stale press sent a call") }
+    if keep {
+      t.click(.Button, label="换账号")
+      if calls.length() != 1 || settings::number(Some(calls[0].1), "seq") != 12.0 { panic("a fresh press must target the latest notice") }
+    } else if t.query(.Button, label="换账号") is Some(_) {
+      panic("switch must disappear once withdrawn")
+    }
+  }
+}
+
+///|
+test "queued notice keeps both actions visible on a narrow screen with larger text and on desktop" {
+  for c in [(320.0, 1.3, "en"), (320.0, 1.3, "zh"), (390.0, 1.0, "zh"), (760.0, 1.0, "en")] {
+    let (width, scale, lang) = c
+    let words = if lang == "en" { "⏳ Queued · “very.long.account.name@example.com” in protection (8/8)" } else { "⏳ 排队中 · 「very.long.account.name@example.com」并发已满（8/8）" }
+    let short = if lang == "en" { "⏳ Queued · protection (8/8)" } else { "⏳ 排队中 · 并发已满（8/8）" }
+    let m = nt_msg(words=words, short=short, lines=[words], again=true, reassign=true)
+    let t = nt_new(width, nt_src(Option::None, []), fn() { m })
+    sf::set_language(Some(lang))
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    let retry = if lang == "en" { "Retry" } else { "重试" }
+    let switch_label = if lang == "en" { "Switch account" } else { "换账号" }
+    for open in [false, true] {
+      if open {
+        t.click(.Button, label=words)
+        t.run_for(ui::move_most_ms)
+      }
+      let pill = t.get(.Button, label=words).rect
+      if pill.0 < 0.0 || pill.0 + pill.2 > width { panic("notice outside the viewport: \{lang}") }
+      let (x, y, w, _) = nt_word(t, retry)
+      let (sx, sy, sw, _) = nt_word(t, switch_label)
+      if x < pill.0 || x + w > sx || sx + sw > pill.0 + pill.2 || y != sy { panic("notice actions should fit side by side inside the pill: \{lang}") }
+      let text_y = t.words()[0].2
+      if width == 320.0 {
+        if y <= text_y + 5.0 || (!open && t.find(short) is Option::None) { panic("narrow notice must keep the short words above the actions: \{lang}") }
+      } else if (y - text_y).abs() > 5.0 {
+        panic("wide notice must keep the actions on the first line")
+      }
+    }
+    sf::set_language(Option::None)
+  }
+}
+
+///|
+test "queued notice stacks and wraps long actions when the pair alone cannot fit" {
+  let words = "Queued"
+  let m = nt_msg(words=words, short=words, lines=[words], again=true, reassign=true)
+  let calls : Array[(String, codec::Json)] = []
+  let t = nt_new(170.0, nt_src(Option::None, calls), fn() { m })
+  sf::set_language(Some("en"))
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  for open in [false, true] {
+    if open { nt_open(t) }
+    let (x, y, w, h) = t.get(.Button, label=words).rect
+    let (a, top, aw, ah) = t.get(.Button, label="Retry").rect
+    let (b, next, bw, bh) = t.get(.Button, label="Switch account").rect
+    if x < 0.0 || x + w > 170.0 || a < x || a + aw > x + w || b < x || b + bw > x + w || top + ah > next || next + bh > y + h || t.find("·") is Some(_) { panic("stacked actions must fit the pill without separators") }
+  }
+  t.click(.Button, label="Switch account")
+  if calls.length() != 1 || calls[0].0 != "session.reassign" { panic("wrapped action must remain clickable") }
+  sf::set_language(Option::None)
+}

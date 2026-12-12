@@ -568,7 +568,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["failed", "bool", { doc: "It says something failed (the station began it with ⚠️): drawn in red." }],
     ["words", "String", { said: true, doc: "What it says, ⚠️ and a closing 。 left out." }],
     ["retrySession", opt("String"), { doc: "The session waiting to retry at capacity, while this exact notice can cancel its retry." }],
-    ["reassignSession", opt("String"), { doc: "The session whose turn failed where its allowance, asked again, showed a limit, while this exact notice can move it\nto another account (重新分配账号: `session.reassign`)." }],
+    ["reassignSession", opt("String"), { doc: "The session this notice can move to another account (`session.reassign`). When `againSession` names the same\nsession, it is queued at its account’s concurrency cap and can retry there or switch. Otherwise its allowance ran out." }],
     ["againSession", opt("String"), { doc: "The session whose turn failed for the provider or the connection, is queued at its account concurrency cap, or\nthat the station stopped asking for a state, while this exact notice can try it again (Retry: `session.retry`)." }],
     ["continueSession", opt("String"), { doc: "The session whose turn failed for a known external limit, context or refusal (`rate_limit`, `blocked`, `denied`,\n`context`), while this exact notice can resume it now (继续: `session.retry`)." }],
     ["linkAt", opt("i64"), { client: opt("I54"), doc: "One about a profile: where in `words` (UTF-16 units) what went wrong begins, after its ：: the link to that\nprofile's page. Absent otherwise." }],

@@ -347,9 +347,9 @@ fn handoff_open(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEv
   let (key, thread) = match existing {
     Some(p) => p
     None => {
-      let profile = match select_profile(w, db, owner, pick.0, pick.1, ws, [], [], false) {
+      let profile = match select_profile(w, db, owner, pick.0, pick.1, ws, [], [], false, new_chat=true) {
         Ok(p) => Ok((p, pick.1))
-        Err(e) => if pick.1.is_some() { match select_profile(w, db, owner, pick.0, None, ws, [], [], false) { Ok(p) => Ok((p, None)); Err(e2) => Err(e2) } } else { Err(e) }
+        Err(e) => if pick.1.is_some() { match select_profile(w, db, owner, pick.0, None, ws, [], [], false, new_chat=true) { Ok(p) => Ok((p, None)); Err(e2) => Err(e2) } } else { Err(e) }
       }
       let (prof, model) = match profile { Ok(p) => p; Err(e) => return fail(0, e) }
       let model_j = match model { Some(m) => base_codec::json_str(m); None => match prof.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }

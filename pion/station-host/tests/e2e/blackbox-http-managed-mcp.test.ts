@@ -349,9 +349,9 @@ process.stdin.on("data", (d) => {
 
       // Removing liveHttp sends HTTP DELETE with Mcp-Session-Id and the station client must abort/close the hanging DELETE
       // on its close timeout (before finally closes server sockets): its 2 s waited for beside what follows.
+      const rmHttp = await ask(owner, "PUT", "/mcp-servers", { servers: { liveHttp: null } });
+      assert.equal(rmHttp.status, 200, rmHttp.text);
       const removed = (async () => {
-        const rmHttp = await ask(owner, "PUT", "/mcp-servers", { servers: { liveHttp: null } });
-        assert.equal(rmHttp.status, 200, rmHttp.text);
         await given("HTTP DELETE sent with Mcp-Session-Id on server close", () => seenHttpDeletes.includes("sess-blackbox-close-1"), station.err);
         await given("hanging HTTP DELETE aborted/closed by station client timeout", () => deleteClosedByClient, station.err, 6000);
       })();
@@ -367,12 +367,31 @@ process.stdin.on("data", (d) => {
       const longB = "extremely_verbose_upstream_tool_name_version_two";
       const srvTools = ["a.b", "a_b", longA, longB, "plain"];
       const lab = (kind: string, more: object = {}) => ({ command: process.execPath, args: [labScript], env: { KIND: kind, ...more } });
-      assert.equal((await ask(owner, "PUT", "/mcp-servers", { servers: { jira: lab("jira"), srv: lab("srv", { TOOLS: srvTools.join(",") }), lab: lab("lab"), big: lab("big") } })).status, 200);
-      const readyAll = (names: string[]) => given(`${names} ready`, async () => {
-        const list = ((await ask(owner, "GET", "/mcp-servers")).json?.servers ?? []) as any[];
-        return names.every((n) => list.find((x) => x.name === n)?.status === "ready") || null;
-      }, station.err);
-      await readyAll(["jira", "srv", "lab", "big"]);
+      // These four name and content fixtures need not start together. Share one budget for setup and readiness.
+      const fixtures = { jira: lab("jira"), srv: lab("srv", { TOOLS: srvTools.join(",") }), lab: lab("lab"), big: lab("big") };
+      const names: string[] = [];
+      const deadline = Date.now() + 20_000;
+      for (const [name, config] of Object.entries(fixtures)) {
+        names.push(name);
+        let getStatus: number | undefined;
+        let statuses: string[] = names.map(() => "missing");
+        const detail = () => `GET /mcp-servers ${getStatus ?? "missing"}: ${names.map((n, i) => `${n}=${statuses[i]}`).join(", ")}\n${station.err()}`;
+        const remaining = () => {
+          const ms = deadline - Date.now();
+          if (ms <= 0) throw new Error(`never came: ${names} ready; ${detail()}`);
+          return ms;
+        };
+        remaining();
+        assert.equal((await ask(owner, "PUT", "/mcp-servers", { servers: { [name]: config } })).status, 200);
+        await given(`${names} ready`, async () => {
+          const g = await ask(owner, "GET", "/mcp-servers");
+          getStatus = g.status;
+          const list = (g.json?.servers ?? []) as any[];
+          statuses = names.map((n) => list.find((s) => s.name === n)?.status ?? "missing");
+          return statuses.every((status) => status === "ready") || null;
+        }, detail, remaining());
+        remaining();
+      }
       // (images past their share: some 12 MiB each way, asked of a server of its own at once, looked at last)
       const tooBigAsked = mcpCall(54, "tools/call", { name: "big__toobig", arguments: {} });
       const exported = async (server: string) => {

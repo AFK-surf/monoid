@@ -168,6 +168,21 @@ export const WAITING_FOR_PERSON_OF = `SELECT s.key AS key, s.title, t.need, t.en
   WHERE s.key = ?1 AND s.archived_at IS NULL AND t.ended_at >= ?2 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision')
     AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL)
   LIMIT 1`;
+/// An import can have just its id. An interrupted first open records that id without a profile.
+/// Local prewarms record a profile, and a later unknown id cannot inherit an earlier transcript.
+export const HAS_RUN_IN_CONTEXT = `SELECT 1 FROM sessions s
+  LEFT JOIN runtime_sessions r ON r.session_key = s.key AND r.id = ?2
+  WHERE s.key = ?1 AND s.runtime_session_id = ?2 AND s.runtime = ?3 AND s.profile = ?4
+    AND (r.runtime IS NULL OR r.runtime = ?3) AND (r.profile IS NULL OR r.profile = ?4)
+    AND (COALESCE(s.cwd, '') <> '' OR r.id IS NULL
+      OR (r.profile IS NULL AND NOT EXISTS (
+        SELECT 1 FROM runtime_sessions prior WHERE prior.session_key = s.key AND prior.id <> r.id
+      ))
+      OR EXISTS (
+        SELECT 1 FROM turns t INDEXED BY turns_by_end
+        WHERE t.session_key = s.key AND t.ended_at >= COALESCE(r.at, 0) AND t.detail IS NOT 'other: session_cap'
+          AND (t.profile = ?4 OR (t.profile IS NULL AND r.profile = ?4 AND t.outcome = 'completed'))
+      )) LIMIT 1`;
 /// The closest failure in a notice's time window, breaking ties in listTurns' order.
 export const FAILED_TURN_NEAR = `SELECT * FROM turns INDEXED BY turns_by_end
   WHERE session_key = ?1 AND ended_at >= ?2 AND ended_at <= ?3 AND outcome = 'failed'
@@ -5962,6 +5977,14 @@ export class Store {
 
   // ── turns ──
 
+  /// An open in progress and a synthetic queue failure say nothing about where the conversation ran.
+  /// Search only this runtime session's interval (turns_by_end). Before turns recorded their own profile,
+  /// a completed turn on a transcript known to be this profile's is enough.
+  hasRunInContext(row: SessionRow): boolean {
+    if (!row.runtimeSessionId) return false;
+    return this.#one(HAS_RUN_IN_CONTEXT, row.key, row.runtimeSessionId, row.runtime, row.profile) !== undefined;
+  }
+
   /// Whether the session has had a turn.
   hasTurns(session: string): boolean {
     return this.#one("SELECT EXISTS (SELECT 1 FROM turns WHERE session_key = ?) AS e", session).e !== 0;
@@ -6116,8 +6139,14 @@ export class Store {
 
   /// The session's latest turn with its id (as `listTurns` lists them), by the index of its turns: none before it read.
   latestTurn(session: string): TurnRow | null {
+    const turn = this.latestTurnWithProfile(session);
+    return turn && { id: turn.id, summary: turn.summary };
+  }
+
+  /// A queued turn keeps the profile whose context it is waiting for. Never match an account by its display name.
+  latestTurnWithProfile(session: string): (TurnRow & { profile: string | null }) | null {
     const r = this.#one("SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1", session);
-    return r ? { id: r.id, summary: toTurnSummary(r) } : null;
+    return r ? { id: r.id, profile: r.profile ?? null, summary: toTurnSummary(r) } : null;
   }
 
   /// The session's latest turn.

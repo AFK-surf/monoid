@@ -9,6 +9,12 @@ import "host_upkeep"
 
 let LENT_KEPT_MS : Int64 = 60000L
 
+struct SlotDenial {
+  profile : String
+  at : Int64
+  answer : base_codec::Json
+}
+
 struct Borrowing {
   share : Option[host_upkeep::ShareHandle]
   replies : host_mesh::ReplyQueue
@@ -33,7 +39,7 @@ struct Borrowing {
   slot_asking : Map[String,(String,Channel[Result[String,String]])]
   slot_ready : Map[String,(String,Result[String,String])]
   slot_held : Map[String,String]
-  slot_capped : Map[String,(String,Int64)]
+  slot_capped : Map[String,SlotDenial]
   // Local Claude logins being read on the wait pool, by profile, under which login generation (claude_handed.pion).
   handing : Map[String,Int64]
   // What the wait pool last read of each local Claude login, by profile (claude_handed.pion).
@@ -122,13 +128,16 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 // Returns true while the claim is in flight or the account is capped (waits until slot_freed or SLOT_CAPPED_TTL_MS).
 fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool) -> Bool {
   if !borrowed_profile(w,owner.data,profile,for_slot=true) { return false }
+  self.waits_slot_at(session, profile, force, clock_now_ms(w))
+}
+
+fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String, force : Bool, now : Int64) -> Bool {
   if self.slot_held.get(session) == Some(profile) { return false }
-  let now = clock_now_ms(w)
   if force {
     let _ = self.slot_capped.remove(session)
   } else {
     match self.slot_capped.get(session) {
-      Some((p, at)) if p == profile && now - at < SLOT_CAPPED_TTL_MS => return true
+      Some(d) if d.profile == profile && now - d.at < SLOT_CAPPED_TTL_MS => return true
       Some(_) => { let _ = self.slot_capped.remove(session) }
       None => ()
     }
@@ -148,10 +157,37 @@ fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session
   true
 }
 
-fn Borrowing::is_slot_capped(self : Borrowing, w : World, session : String, profile : String) -> Bool {
+fn Borrowing::is_slot_capped(self : Borrowing, now : Int64, session : String, profile : String) -> Bool {
   match self.slot_capped.get(session) {
-    Some((p, at)) => p == profile && clock_now_ms(w) - at < SLOT_CAPPED_TTL_MS
+    Some(d) => d.profile == profile && now - d.at < SLOT_CAPPED_TTL_MS
     None => false
+  }
+}
+
+enum CapSlot {
+  SlotWaiting
+  SlotGranted
+  SlotRefused
+}
+
+// A queued chat or a choice needs a grant unless the owner explicitly lacks slot RPCs. The ordinary
+// borrow path may fall back locally on timeout or when talking to an older station.
+fn Borrowing::cap_slot(self : Borrowing, now : Int64, key : String, profile : String) -> CapSlot {
+  if self.is_slot_capped(now, key, profile) { return SlotRefused }
+  if self.waits_slot_at(key, profile, false, now) { return SlotWaiting }
+  if self.confirmed_slot(key, profile) { return SlotGranted }
+  self.release_slot(key)
+  self.slot_capped.set(key, SlotDenial::{ profile, at: now, answer: base_codec::json_null() })
+  SlotRefused
+}
+
+fn Borrowing::confirmed_slot(self : Borrowing, key : String, profile : String) -> Bool {
+  match self.slot_ready.get(key) {
+    Some((id, Ok(raw))) if id == profile => match base_codec::json_parse(raw) {
+      Ok(j) => prop(j, "ok") is Bool(true) && (!(prop(j, "fallback") is Bool(true)) || prop(j, "unsupported") is Bool(true))
+      _ => false
+    }
+    _ => false
   }
 }
 
@@ -301,6 +337,11 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
     }
   }
   for k in done_copilot { let _ = self.copilot_asking.remove(k) }
+  self.drain_slots(now) || any
+}
+
+fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
+  let mut any = false
   let done_slots : Array[String] = []
   for sess in self.slot_asking.keys() {
     let (prof, ch) = self.slot_asking[sess]
@@ -309,12 +350,9 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
         done_slots.push(sess)
         match res {
           Ok(raw) => {
-            let capped = match base_codec::json_parse(raw) {
-              Ok(j) => (prop(j, "ok") is Bool(false)) && (prop(j, "capped") is Bool(true))
-              _ => false
-            }
-            if capped {
-              self.slot_capped.set(sess, (prof, now))
+            let j = match base_codec::json_parse(raw) { Ok(v) => v; _ => base_codec::json_null() }
+            if prop(j, "ok") is Bool(false) && prop(j, "capped") is Bool(true) {
+              self.slot_capped.set(sess, SlotDenial::{ profile: prof, at: now, answer: j })
               any = true
             } else {
               let _ = self.slot_capped.remove(sess)

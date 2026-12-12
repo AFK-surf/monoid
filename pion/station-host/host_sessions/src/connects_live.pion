@@ -462,7 +462,7 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
       ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() }),
     ])
     match w {
-      Some(world) => match tier_pick(world, db, owner, cfg, ws, explicit_bind) {
+      Some(world) => match tier_pick(world, db, owner, cfg, ws, explicit_bind, new_chat=true) {
         Some(r) => Some(r)
         None => Some(tier_run(data, explicit_bind))
       }
@@ -471,7 +471,7 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
   } else {
     match auto {
       Some(a) => match w {
-        Some(world) => tier_pick(world, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null()))
+        Some(world) => tier_pick(world, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null()), new_chat=true)
         None => None
       }
       None => match local_connect_bind(cfg, ev.connect_id) {

@@ -46,6 +46,7 @@ Narrower rules:
 
 ## Core invariants
 
+- Keep chats with context (including machine imports before the first station turn) queued on their account at its concurrency cap, since switching loses the prompt cache. Resume there when a slot opens unless the person chooses an eligible alternative from the current queue notice.
 - Subagents never speak in a chat; agent plain text is never forwarded; turns end with a state; bug-report replies never reach agents by themselves (`station/src/agents/AGENTS.md`, `station/src/sessions/AGENTS.md`).
 - Workspace `MEMORY.md` and team skills sync to all stations by `--builder memory` 3-way merges. Every reader and builder is `stillfail-pion` (`station/src/read/mb-reader.ts` `readerBinary`: `STILLFAIL_PION_READER`, beside `main.js`, or what `pion/station/scripts/build.sh` built in a checkout); `config.json` `readers` and `STILLFAIL_READER_*` choose nothing any more. Each person's devices carry presets and starred models (`station/src/share/AGENTS.md`).
 - Relays: kept on stations, added by agents without approval after a probe; disabled ones apply to stations too (`station/src/mesh/AGENTS.md`).

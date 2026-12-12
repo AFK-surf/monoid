@@ -9,7 +9,7 @@
 // five hours out together (2026-10-19: a dozen sessions moved from one account to the next, emptying each in turn).
 // Even, the one picked least recently. A session keeps its profile while it is usable (on another it starts afresh and
 // reads back what it needs: afresh.ts); a nearly full one alone never moves it (sessions bounced between accounts each
-// time one filled and another cleared), only one used up or at its session cap does (sessions/accounts.ts `runOn`).
+// time one filled and another cleared), one at its session cap waits (sessions/accounts.ts `runOn`).
 // Also the reasoning levels a model offers, which the pool's accounts decide.
 import { agyBaseModel } from "../agents/agy.ts";
 import { splitDevinFusion } from "../agents/devin.ts";
@@ -25,6 +25,8 @@ export type ProfileHealth = { check?: Json | null; quota?: Json | null; account?
 
 export type PoolSignals = {
   health(id: string): ProfileHealth;
+  /// New chats only. An alternative must be able to take this model and runtime now.
+  preferSpare?(profile: Profile, first: Profile): boolean;
   /// Sessions with a live process on this profile (running + warm).
   load(id: string): number;
   /// Sessions actively running a turn on this profile (processState === "running"); falls back to `load` when omitted.
@@ -304,7 +306,21 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
     const [overA, overB] = [!withinWindows(rank[a]![1].quota, now), !withinWindows(rank[b]![1].quota, now)];
     return Number(overA) - Number(overB) || Number(ua.crowded) - Number(ub.crowded) || share(a) - share(b) || signals.lastPicked(pa.id) - signals.lastPicked(pb.id);
   });
-  return rank[pool[0]!]![0];
+  const first = rank[pool[0]!]![0];
+  // Keep the last seat for returning chats only when the ordinary ranking has a healthy alternative. An
+  // idle one-seat account must still take new work. Never change the ordering within either group.
+  if (signals.preferSpare && pool === paidHealthyUncapped && lastSeat(capOf(first), activeOf(first.id))) {
+    for (const i of pool) {
+      const [p, health] = rank[i]!;
+      if (!lastSeat(capOf(p), activeOf(p.id)) && !urgencies.get(i)!.crowded && serves(p, model ?? first.model) && signals.preferSpare(p, first) &&
+          hasHeadroom(health.quota, now) && roomToMove(health.quota, signals.load(p.id), now)) return p;
+    }
+  }
+  return first;
+}
+
+export function lastSeat(cap: number | null | undefined, active: number): boolean {
+  return active > 0 && cap === active + 1;
 }
 
 // ── reasoning levels (client/core-ts/src/shapes/reasoning.ts) ──

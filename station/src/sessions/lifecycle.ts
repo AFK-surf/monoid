@@ -325,7 +325,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (!options.presetCopy && preset !== null && bound === null) throw new NoPreset(preset);
   const pick = (pool: Profile[]) => {
     try {
-      return hub.accounts.pick(pool, model, true);
+      return hub.accounts.pick(pool, model, true, { newChat: runtime });
     } catch (e) {
       if ((e as Error)?.message === NO_MODEL_ENABLED) throw withCode(NO_MODEL_ENABLED, code("station.refused.profile.noModelEnabled", { runtime: runtimeTitle(runtime) }));
       throw e;

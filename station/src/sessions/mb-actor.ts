@@ -568,6 +568,7 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
         active: (error as any).active,
         cap: (error as any).cap,
         protection: Boolean((error as any).protection),
+        wait: (error as any).wait && { ...(error as any).wait, profileId: (error as any).profileId },
       }
     : {};
   return {
@@ -631,6 +632,11 @@ export class MbActor {
   #draining = false;
   #onHandoverOpenAborted: (() => void) | null = null;
   #warming = 0;
+  // A stop can already be waiting in the actor's queue while its current task awaits a borrowed slot.
+  #interrupts = 0;
+  acceptsCapMove(): boolean {
+    return !this.#closed && !this.#draining && this.#interrupts === 0;
+  }
   #compacting = 0;
   /// What is being read and formatted for it (`pendingAndFormat`): given up at once on a stop or a suspension.
   #formatAbort: AbortController | null = null;
@@ -667,7 +673,10 @@ export class MbActor {
   #call(method: string, args: Json[] = []): Promise<Json> {
     if (this.#closed) return Promise.resolve(null);
     this.#sent++;
-    return this.#program.call(this.key, method, args, this);
+    const result = this.#program.call(this.key, method, args, this);
+    if (method !== "stop" && method !== "stopFromSlack" && method !== "suspend" && method !== "dispose") return result;
+    this.#interrupts++;
+    return result.finally(() => { this.#interrupts--; });
   }
 
   /// What it had been given that its model had not read, read as its model is asked (`requesting`): so at once here,

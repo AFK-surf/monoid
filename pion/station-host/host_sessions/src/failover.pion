@@ -280,6 +280,11 @@ fn select_profile_with_config(
   // candidate before their health; where none of them runs it the chat is refused, "no profile has <model> enabled",
   // never begun on one that does not)
   serving_first~ : Bool = false,
+  new_chat~ : Bool = false,
+  // A concurrency queue choice must be a different account with headroom.
+  cap_from~ : String = "",
+  cap_failed~ : Option[Map[String, Bool]] = None,
+  keep_default~ : Bool = false,
   // (a session moved off its account: only to one with room for it, the sessions there counted, `pool.ts` `roomToMove`
   // as accounts.ts `runOn`, `spend` and `takeAcross` ask it; none has: none, and it waits for its own refill)
   moving~ : Bool = false,
@@ -306,7 +311,11 @@ fn select_profile_with_config(
   // Reading them again for each candidate can mix different caps, loads and workspaces.
   let slots = owner.borrow.slots_snapshot()
   let elsewhere : Map[String, Int] = Map::new()
-  let moving_loads : Map[String, Int] = if moving { account_loads(db, cfg, owner.data, active, slots) } else { Map::new() }
+  let limits : Map[String, Int] = Map::new()
+  let count_caps = cap_from != "" || (new_chat && !uncapped && cap_any_configured(slots, cfg))
+  let moving_loads : Map[String, Int] = if moving || count_caps {
+    account_loads(db, cfg, owner.data, active, slots, caps=if count_caps { Some(limits) } else { None })
+  } else { Map::new() }
   let eligible = fn(entry : base_codec::Json) -> Option[station_drivers::Profile] {
     let id = field(entry, "id")
     if id == "" || has_name(tried, id) || (listed.length() > 0 && !has_name(listed, id)) { return None }
@@ -397,8 +406,18 @@ fn select_profile_with_config(
   }
   let shared = station_drivers::share_account_signals(candidates, fn(id : String) -> Option[String] { accounts.get(id) }, base_signals)
   let shared_health_fn = shared.health_fn
+  // Count even aliases excluded by this chat's allowed list. The policy and the
+  // ordinary pick must see the same free places, counted once per account.
+  let counted = fn(id : String) -> String { account_of(runtime, accounts.get(id).unwrap_or(id)) }
+  let counted_signals = if count_caps {
+    let total = fn(id : String) -> Int { moving_loads.get(counted(id)).unwrap_or(0) }
+    station_drivers::PoolSignals::{
+      ..shared, load_fn: total, local_active_fn: total, remote_active_fn: fn(_ : String) -> Int { 0 },
+      max_sessions_fn: fn(id : String) -> Option[Int] { limits.get(counted(id)) },
+    }
+  } else { shared }
   let signals = station_drivers::PoolSignals::{
-    ..shared,
+    ..counted_signals,
     health_fn: fn(id : String) -> station_drivers::ProfileHealth {
       let h = shared_health_fn(id)
       let acc = accounts.get(id).unwrap_or("")
@@ -406,10 +425,26 @@ fn select_profile_with_config(
       if unsup && !h.spent { station_drivers::ProfileHealth::{ ..h, spent: true } } else { h }
     },
   }
-  let loads = fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, slots) }
+  let fit : Array[station_drivers::Profile] = []
+  if cap_from != "" {
+    for p in candidates {
+      if keep_default && !station_drivers::keeps_default_model(p, model) { continue }
+      let acc = accounts.get(p.id).unwrap_or(p.id)
+      let of = account_of(runtime, acc)
+      let load = moving_loads.get(of).unwrap_or(0)
+      let needed = if new_chat && load > 0 { load + 1 } else { load }
+      if cap_failed is Some(failed) && failed.contains(acc) { continue }
+      if acc == cap_from || station_drivers::is_session_capped(p, limits.get(of), needed) { continue }
+      let health = (signals.health_fn)(p.id)
+      let quota = station_drivers::quota_for_model(health.quota, optional(eff_models.get(p.id).unwrap_or("")))
+      if health.spent || health.host_unreachable || !station_drivers::room_for_cap_move(quota, load, now_ms) { continue }
+      fit.push(p)
+    }
+  }
+  let loads = fn() -> Map[String, Int] { if moving || count_caps { moving_loads } else { account_loads(db, cfg, owner.data, active, slots) } }
   let of = match ws { Some(id) => id; None => home.unwrap_or("") }
   // (none running it, and asked strictly: the pick says so of those left)
-  pick_among(db, owner.data, cfg, of, raw, candidates, runtime, model, strict || serving_first, signals, down, accounts, loads, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), circuits~)
+  pick_among(db, owner.data, cfg, of, raw, if cap_from == "" { candidates } else { fit }, runtime, model, strict || serving_first, signals, down, accounts, loads, new_chat=new_chat && !allow_unhealthy_fallback, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), circuits~)
 }
 
 // The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
@@ -422,7 +457,7 @@ fn select_profile_with_config(
 // sessions taken as none. `admit`: a new chat's, whose placement's rule says first which of them it may run on.
 // `circuits`: the candidates' circuits (none given: closed). One that is open is never picked: a policy reads it, so a
 // rule spills over on `circuit_open`, and is told why it was refused.
-fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, soft~ : Array[host_plugins::SoftTaint] = [], circuits~ : Map[String, AccountCircuit] = Map::new()) -> Result[station_drivers::Profile, String] {
+fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], new_chat~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, soft~ : Array[host_plugins::SoftTaint] = [], circuits~ : Map[String, AccountCircuit] = Map::new()) -> Result[station_drivers::Profile, String] {
   let open = fn(id : String) -> Bool { match circuits.get(id) { Some(c) => c.open(); None => false } }
   let routed = match sched_route_policy(db, ws) {
     Ok(Some(r)) => r
@@ -430,7 +465,7 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
       // (the policy `admit` was read of is in force no more: the full ones it was to judge are no candidates either)
       let free : Array[station_drivers::Profile] = []
       for p in candidates { if !open(p.id) && (admit.is_none() || !station_drivers::is_session_capped(p, (signals.max_sessions_fn)(p.id), (signals.load_fn)(p.id))) { free.push(p) } }
-      return station_drivers::pick_profile(free, model, signals, strict)
+      return station_drivers::pick_profile(free, model, signals, strict, new_chat~)
     }
     Err(e) => return Err(e)
   }
@@ -449,7 +484,7 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   match admit { Some(a) => known = a.admitted(here, raw, known, runtime, model, strict, judged, down, circuits~)?; None => () }
   let fit : Array[station_drivers::Profile] = []
   for p in known { if !open(p.id) { fit.push(p) } }
-  let picked = station_drivers::pick_profile(fit, model, judged, strict)
+  let picked = station_drivers::pick_profile(fit, model, judged, strict, new_chat~)
   if picked.is_err() && fit.length() == known.length() { return picked }
   let request = sched_route_request(here, runtime, model)
   // (a plugin's live signal on this station or a candidate makes the pick the policy's too, so the signal is read)
@@ -459,14 +494,14 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms, soft~, circuits~)
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, moving~ : Bool = false) -> Result[station_drivers::Profile, String] {
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, moving~ : Bool = false) -> Result[station_drivers::Profile, String] {
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, moving~)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, moving~)
 }
 
-fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
-  select_profile_at(Some(w), db, owner, runtime, model, ws, listed, tried, strict, owner.wall_ms(w), allow_unhealthy_fallback=allow_unhealthy_fallback, admit=admit)
+fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
+  select_profile_at(Some(w), db, owner, runtime, model, ws, listed, tried, strict, owner.wall_ms(w), new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, admit=admit)
 }
 
 fn select_profile_across_with_config(
@@ -570,9 +605,11 @@ fn maybe_failover_before_turn_with_config(
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
-  match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws) {
-    Some(back_id) => return (rt, back_id)
-    None => ()
+  if !owner.failover.cap_queue.is_queued(key) {
+    match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws) {
+      Some(back_id) => return (rt, back_id)
+      None => ()
+    }
   }
   let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home)
   if !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~) {

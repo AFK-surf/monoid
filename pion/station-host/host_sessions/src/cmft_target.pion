@@ -229,9 +229,9 @@ fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accoun
 
 /// `pickRuntimeAndProfile`: the target's runtime on an account that runs its model, else one that runs the runtime
 /// (its model dropped), else the first account's first runtime; among the accounts it binds where it binds any.
-fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]]) -> Result[CmftPick, String] {
+fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], new_chat~ : Bool = true) -> Result[CmftPick, String] {
   cmft_pick_with(db, cfg, owner.data, accounts, runtime, model, bound, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
-    match select_profile(w, db, owner, rt, m, ws, listed, [], false) { Ok(p) => p.id; Err(_) => listed[0] }
+    match select_profile(w, db, owner, rt, m, ws, listed, [], false, new_chat~) { Ok(p) => p.id; Err(_) => listed[0] }
   })
 }
 

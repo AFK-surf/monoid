@@ -256,7 +256,7 @@ fn local_bind_pick(
     bound_fits[0]
   } else {
     match w {
-      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false) { Ok(p) => p.id; Err(_) => pool[0] }
+      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false, new_chat=true) { Ok(p) => p.id; Err(_) => pool[0] }
       None => pool[0]
     }
   }
@@ -320,12 +320,12 @@ fn bound_of(bind : base_codec::Json) -> Array[String] {
 /// A tier's run as the actor picks it (hub.ts `createSession`: the accounts it keeps to that run its model in the
 /// connect's workspace, one of them by load, `cmft_pick` as a dispatch's non-automatic target is picked; pinned
 /// where it keeps to one), its accounts kept whole; none of them usable here: the account a turn finds.
-fn tier_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], bind : base_codec::Json) -> Option[InboundRun] {
+fn tier_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], bind : base_codec::Json, new_chat~ : Bool = false) -> Option[InboundRun] {
   if field(bind,"runtime") == "acp" { return local_bind_pick(Some(w),db,owner,cfg,ws,home_workspace(w,owner.data),bind,"acp") }
   let listed = bound_of(bind)
   let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
   let model = optional(field(bind, "model"))
-  let p = match cmft_pick(w, db, owner, cfg, ws, accounts, field(bind, "runtime"), model, if listed.length() > 0 { Some(listed) } else { None }) { Ok(p) => p; Err(_) => return None }
+  let p = match cmft_pick(w, db, owner, cfg, ws, accounts, field(bind, "runtime"), model, if listed.length() > 0 { Some(listed) } else { None }, new_chat~) { Ok(p) => p; Err(_) => return None }
   Some(InboundRun::{ runtime: p.runtime, profile: p.profile, profiles: cmft_profiles_json(p.profiles), pinned: p.pinned, model: p.model, effort: prop(bind, "effort") })
 }
 

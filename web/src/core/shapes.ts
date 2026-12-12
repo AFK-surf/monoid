@@ -2554,8 +2554,8 @@ export interface NoticeShown {
 	/** The session waiting to retry at capacity, while this exact notice can cancel its retry. */
 	retrySession?: string;
 	/**
-	 * The session whose turn failed where its allowance, asked again, showed a limit, while this exact notice can move it
-	 * to another account (重新分配账号: `session.reassign`).
+	 * The session this notice can move to another account (`session.reassign`). When `againSession` names the same
+	 * session, it is queued at its account’s concurrency cap and can retry there or switch. Otherwise its allowance ran out.
 	 */
 	reassignSession?: string;
 	/**

@@ -89,19 +89,26 @@ fn is_viz(name : String) -> Bool {
 }
 
 ///|
-/// What a notice's action after its pill does: 取消 the capacity retry it announced while that waits (`session.cancelRetry`),
-/// or 重试 the failed turn it is about while that is where its agent stands (`session.retry`, as a reply would), or 继续
-/// on a known external limit/refusal (`session.retry`), or 重新分配账号 where that turn's allowance showed a limit
-/// (`session.reassign`: on to another account); as (the agent's session, the action's words, the call), None for none.
-fn notice_after(m : sfbase::Message) -> Option[(String, String, String)] {
+#derive(Eq)
+struct NoticeAction {
+  session : String
+  label : String
+  call : String
+  switch_account : Bool
+}
+
+///|
+/// Only a queue offering both actions for the same session can switch accounts.
+/// A quota notice offering reassign alone keeps its original action.
+fn notice_after(m : sfbase::Message) -> Option[NoticeAction] {
   if m.notice_retry_session != "" {
-    Some((m.notice_retry_session, sf::t("common.cancel"), "session.cancelRetry"))
+    Some(NoticeAction::{ session: m.notice_retry_session, label: sf::t("common.cancel"), call: "session.cancelRetry", switch_account: false })
   } else if m.notice_again_session != "" {
-    Some((m.notice_again_session, sf::t("common.retry"), "session.retry"))
+    Some(NoticeAction::{ session: m.notice_again_session, label: sf::t("common.retry"), call: "session.retry", switch_account: m.notice_again_session == m.notice_reassign_session })
   } else if m.notice_continue_session != "" {
-    Some((m.notice_continue_session, sf::t("common.continue"), "session.retry"))
+    Some(NoticeAction::{ session: m.notice_continue_session, label: sf::t("common.continue"), call: "session.retry", switch_account: false })
   } else if m.notice_reassign_session != "" {
-    Some((m.notice_reassign_session, sf::t("common.reassignAccount"), "session.reassign"))
+    Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.reassignAccount"), call: "session.reassign", switch_account: false })
   } else {
     Option::None
   }

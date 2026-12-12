@@ -266,6 +266,12 @@ pub fn room_to_move(quota : Option[ProfileQuota], load : Int, now_ms : Int64) ->
   (100 - quota_used_max(quota, now_ms)).to_double() / sharing.to_double() >= MOVE_LEAST_LEFT_PERCENT.to_double()
 }
 
+// An optional move for concurrency alone must not push work to a crowded short
+// window or a subscription near exhaustion, even if it has overage credits.
+pub fn room_for_cap_move(quota : Option[ProfileQuota], load : Int, now_ms : Int64) -> Bool {
+  quota_has_headroom(quota, now_ms) && room_to_move(quota, load, now_ms) && !urgency(quota, now_ms).crowded
+}
+
 pub fn urgency(quota : Option[ProfileQuota], now_ms : Int64) -> Urgency {
   let ws = fresh_windows(quota, now_ms)
   let long_w : Array[QuotaWindow] = []
@@ -472,6 +478,7 @@ pub fn pick_profile(
   model : Option[String],
   signals : PoolSignals,
   strict : Bool,
+  new_chat~ : Bool = false,
 ) -> Result[Profile, String] {
   if candidates.length() == 0 {
     return Err("no profile to run on")
@@ -600,6 +607,27 @@ pub fn pick_profile(
     let idx = pool[k]
     if rank_better(candidates, healths, signals, idx, best_idx) {
       best_idx = idx
+    }
+  }
+  // A new chat need not take the last place a returning chat may need. Keep the ordinary
+  // winner unless another healthy subscription has both concurrency and allowance to spare.
+  if new_chat && paid_healthy_uncapped.length() > 1 && profile_serves_model(candidates[best_idx], model) {
+    let last_place = fn(i : Int) -> Bool {
+      let p = candidates[i]
+      let cap = match (signals.max_sessions_fn)(p.id) { Some(n) => Some(n); None => p.max_concurrent_sessions }
+      let active = (signals.local_active_fn)(p.id) + (signals.remote_active_fn)(p.id)
+      active > 0 && is_session_capped(p, cap, active + 1)
+    }
+    if last_place(best_idx) {
+      let mut spare = -1
+      for i in paid_healthy_uncapped {
+        if last_place(i) || !profile_serves_model(candidates[i], model) { continue }
+        if model.unwrap_or("") == "" && !keeps_default_model(candidates[i], candidates[best_idx].model) { continue }
+        let q = healths[i].quota
+        if !room_for_cap_move(q, (signals.load_fn)(candidates[i].id), now) { continue }
+        if spare < 0 || rank_better(candidates, healths, signals, i, spare) { spare = i }
+      }
+      if spare >= 0 { best_idx = spare }
     }
   }
   Ok(candidates[best_idx])

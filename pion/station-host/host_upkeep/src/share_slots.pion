@@ -647,6 +647,10 @@ fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String) -> Unit
   self.ask(host, None, req, SlotRenewed(host))
 }
 
+// Internal reply to the sessions actor. Only explicit lack of slot support allows
+// an already queued chat to rely solely on local admission.
+let SLOT_LEGACY : String = "{\"ok\":true,\"fallback\":true,\"unsupported\":true}"
+
 fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, force : Bool, reply : Channel[Result[String, String]]) -> Unit {
   let (host, share_id, policy) = match profile_by_id_disk(self.data, profile_id) {
     Some(p) if borrowed_profile(p) && (subscription(p) || jstr(p,"modelPolicy") == "allowlist") => {
@@ -658,8 +662,9 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
     _ => { let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}")); self.wake_sessions(); return }
   }
   let closed = policy != ""
-  if self.slots.unsupported_hosts.contains(host) || self.is_host_unreachable_now(host) {
-    let _ = reply.send(if closed { Err(HOST_DISABLED) } else { Ok("{\"ok\":true,\"fallback\":true}") })
+  let legacy = self.slots.unsupported_hosts.contains(host)
+  if legacy || self.is_host_unreachable_now(host) {
+    let _ = reply.send(if closed { Err(HOST_DISABLED) } else if legacy { Ok(SLOT_LEGACY) } else { Ok("{\"ok\":true,\"fallback\":true}") })
     self.wake_sessions()
     return
   }
@@ -776,10 +781,10 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
     Err(e) if p.closed => {
       if !late { let _ = p.reply.send(Err(e)); self.wake_sessions() }
     }
-    Err(e) if e.contains("unknown share request") => {
+    Err(e) if !unreached && e.contains("unknown share request") => {
       self.slots.unsupported_hosts.set(p.host, true)
       if !late {
-        let _ = p.reply.send(Ok("{\"ok\":true,\"fallback\":true}"))
+        let _ = p.reply.send(Ok(SLOT_LEGACY))
         self.wake_sessions()
       }
     }
