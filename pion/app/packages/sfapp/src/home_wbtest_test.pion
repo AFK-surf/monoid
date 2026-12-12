@@ -2219,3 +2219,89 @@ test "sidebar hover: a pin can change a date heading without moving its row" {
   if t.get(.Link, label=ci).rect.1 != top || !home_moving(t).is_empty() { panic("the heading moved its row") }
   sffixture::fix_clock.v = Option::None
 }
+
+///|
+test "sidebar hover: right-click pin and unpin move the row immediately while pointer stays over sidebar" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let pinned_id : signals::Signal[String] = signals::signal("")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      let pid = pinned_id.get()
+      match (name, got.value) {
+        ("chats", Some(v)) if pid != "" => {
+          let days = settings::items(Some(v), "days")
+          let mut found : Option[codec::Json] = Option::None
+          let kept_days : Array[codec::Json] = []
+          for d in days {
+            let mut rest : Array[codec::Json] = []
+            for row in settings::items(Some(d), "items") {
+              if settings::text(Some(row), "session") == pid || settings::text(Some(row), "id") == pid {
+                found = Some(neighbour_field(row, "pinned", codec::Json::True))
+              } else {
+                rest.push(row)
+              }
+            }
+            if !rest.is_empty() {
+              kept_days.push(neighbour_field(d, "items", codec::Json::Array(rest)))
+            }
+          }
+          match found {
+            Some(row) => {
+              let pin_day = codec::Json::Object(collections::ordered_map_from_array([
+                ("daysAgo", codec::Json::Number(-1.0, Option::None)),
+                ("label", codec::Json::String("已固定")),
+                ("items", codec::Json::Array([row])),
+              ]))
+              let out_days : Array[codec::Json] = [pin_day]
+              for d in kept_days { out_days.push(d) }
+              sfbase::Topic::{ ..got, value: Some(neighbour_field(v, "days", codec::Json::Array(out_days))) }
+            }
+            Option::None => got
+          }
+        }
+        ("chatRow", Some(v)) => {
+          let s = settings::text(Some(v), "session")
+          if s != "" {
+            sfbase::Topic::{ ..got, value: Some(neighbour_field(v, "pinned", if s == pid { codec::Json::True } else { codec::Json::False })) }
+          } else {
+            got
+          }
+        }
+        _ => got
+      }
+    },
+    call: fn(name, params, cb) {
+      if name == "chat.pin" {
+        let sess = settings::text(Some(params), "session")
+        let on = settings::flag(Some(params), "pinned")
+        pinned_id.set(if on { sess } else { "" })
+        cb(Ok(codec::Json::Object(collections::ordered_map_from_array([("pinned", if on { codec::Json::True } else { codec::Json::False })]))))
+      } else {
+        (base.call)(name, params, cb)
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/home_wbtest_test.pion:2284@stillfail")
+  let target = "夜里的构建又失败了"
+  let (x, y0) = collections::opt_unwrap(t.find(target))
+  t.move_to(x, y0)
+  t.frame()
+  t.right_click(x, y0)
+  t.tap_text("固定")
+  t.run_for(ui::row_size_ms + ui::move_most_ms)
+  // Pointer is still inside the sidebar, yet the row must already be under 已固定.
+  if t.find("已固定") is None { panic("已固定 heading did not appear while pointer stayed over sidebar") }
+  let y_pinned = t.get(.Link, label=target).rect.1
+  if !(y_pinned < y0) { panic("pinned row did not move up while pointer stayed over sidebar") }
+  // Now right-click the pinned row and unpin it while keeping the pointer over the sidebar.
+  let (px, py) = collections::opt_unwrap(t.find(target))
+  t.right_click(px, py)
+  t.tap_text("取消固定")
+  t.run_for(ui::row_size_ms + ui::move_most_ms)
+  if t.find("已固定") is Some(_) { panic("已固定 heading did not disappear after unpin while pointer stayed over sidebar") }
+  let y_unpinned = t.get(.Link, label=target).rect.1
+  if !(y_unpinned > y_pinned) { panic("unpinned row did not move back while pointer stayed over sidebar") }
+}

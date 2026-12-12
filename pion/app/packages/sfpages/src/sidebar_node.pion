@@ -367,7 +367,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   }, fn(at) {
     let days = seen.v
     let hover = at.5
-    let hold = hover || (at.1 && !sfbase::viewer_moved(key, days))
+    let pinned_here = sfbase::consume_pin_here(key, days)
+    let hold_hover = hover && !pinned_here
+    let hold = !pinned_here && (hover || (at.1 && !sfbase::viewer_moved(key, days)))
     // A hold only affects incoming changes. On release, restore the order only if we published while held.
     if at.0 == said_stamp.v &&
     (hold || !said_hold.v) &&
@@ -380,8 +382,8 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     // put in place quietly, no row seen to run off and back for the hand leaving; what comes while it is away, as ever)
     let let_go = at.0 == said_stamp.v && said_hold.v && !hold
     // A new pane starts with its current query, even if the mouse never left the sidebar.
-    let undo = if hover { motion.undo_slot() } else { None }
-    let shown = sfbase::held_order(key, days, hold && said_stamp.v >= 0, hover=hover, undo?=undo)
+    let undo = if hold_hover { motion.undo_slot() } else { None }
+    let shown = sfbase::held_order(key, days, hold && said_stamp.v >= 0, hover=hold_hover, undo?=undo)
     said_stamp.v = at.0
     said_hold.v = hold
     let by_name : collections::OrderedMap[String, sfbase::ChatItem] = collections::ordered_map_new()
@@ -395,7 +397,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         by_name.set(name, item)
       }
     }
-    let lines = if hover && pane_grouped && !day_lines.untracked().is_empty() {
+    let lines = if hold_hover && pane_grouped && !day_lines.untracked().is_empty() {
       day_keys(shown, held=day_lines.untracked())
     } else {
       day_keys(shown)
@@ -406,7 +408,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
     curtain_plan.v = Option::None
     // A date heading replaced in place must not animate out and push its rows down.
-    let quiet = let_go || (hover && physical_equal(shown, days))
+    let quiet = let_go || (hold_hover && physical_equal(shown, days))
     motion.said(v, lines, by_name, signals::untracked(current), signals::untracked(current) && signals::untracked(frame.watched) && !quiet, at.2, sfbase::chats_window_asked_query(id, signals::untracked(query)), at.3, at.4)
     let apply = fn() {
       ordered.set(shown)

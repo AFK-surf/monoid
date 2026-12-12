@@ -5056,6 +5056,8 @@ pub let shown_days : collections::OrderedMap[String, Array[ChatDay]] = collectio
 // origin: rows.mbt:566:1:47:66
 let held_from : collections::OrderedMap[String, Array[ChatDay]] = collections::ordered_map_new()
 
+let pin_here : collections::OrderedMap[String, PinHere] = collections::ordered_map_new()
+
 // origin: rows.mbt:838:1:62:62
 let stations_glance_kept : Kept[(sf::GlyphCounts, String)] = Kept::new()
 
