@@ -627,7 +627,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
 /// to close it. `named` (true unless said): its file's name in its bar; a chat's attachment's says none, its name a
 /// stored file's and seldom of use to who looks at it (a song's still in its middle). The node.
 
-pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], named? : Bool, loc~ : String = "") -> view::View {
+pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], copy_video? : () -> Unit, named? : Bool, loc~ : String = "") -> view::View {
   let back_to_main = match back_to_main { Some(v2) => v2, None => Option::None }
   let title = match named { Some(false) => "", _ => file.name }
   // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
@@ -686,10 +686,10 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
     n.pick(at_once=true, fn() { layout(stage().0) is Layout::Small }, fn(k, small) {
       k.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       if small {
-        phone_player_node(k, pn, file, title, stage, on_back, still, flying, going, back_to_main, loc="src/controls/player_node.pion@ui")
+        phone_player_node(k, pn, file, title, stage, on_back, still, flying, going, back_to_main, copy_video, loc="src/controls/player_node.pion@ui")
         play_list_sheet_node(k, pn, loc="src/controls/player_node.pion@ui")
       } else {
-        desk_player_node(k, pn, file, title, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, loc="src/controls/player_node.pion@ui")
+        desk_player_node(k, pn, file, title, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, copy_video, loc="src/controls/player_node.pion@ui")
       }
     }, loc="src/controls/player_node.pion@ui")
   }, loc="src/controls/player_node.pion@ui")
@@ -1765,7 +1765,7 @@ fn PlayerNode::keys(self : PlayerNode, n : view::View, on_back : () -> Unit, fly
 /// moves what is zoomed in) and its picture; what lies in its middle; the bar along the top (beside the system's bars,
 /// theirs); the controls over its foot; the pointer along the top or over the foot keeping them while it is there.
 
-fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
+fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     let z = pn.v.zoom
     let picture = fn() { !pn.audio(pn.status()) }
@@ -1917,6 +1917,11 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
             }
           }, tip=tips, loc="src/controls/player_node.pion@ui"))
         }, loc="src/controls/player_node.pion@ui")
+        if copy_video is Some(copy) {
+          row.show(at_once=true, picture, fn(r) {
+            pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "copy", label: t("web-main.preview.copyVideo"), on: false, disabled: false } }, bar_ink, corner, copy, tip=tips, loc="src/controls/player_node.pion@ui"))
+          }, loc="src/controls/player_node.pion@ui")
+        }
         pn.watch_focus(tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, bar_ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/player_node.pion@ui"))
         // (none where the window's own buttons are the app's: 移回主窗口 is among them, window_keys_node's `dock`)
         match back_to_main {
@@ -2348,7 +2353,7 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
 /// at the top (back, its name, 下载: beside the system's bars, theirs); the controls at the foot. Its bar and controls
 /// away while a finger takes it down, once it was taken down, and as it goes.
 
-fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
+fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     let picture = fn() { !pn.audio(pn.status()) }
     let ink = fn() { media_ink(picture()) }
@@ -2526,7 +2531,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                 |> ignore
               }
             }, loc="src/controls/player_node.pion@ui")
-            left.show(at_once=true, fn() { pn.pl.many() }, fn(bal) {
+            left.show(at_once=true, fn() { pn.pl.many() || (copy_video is Some(_) && picture()) }, fn(bal) {
               bal.width(.Is(Some(phone_top_pill_extra)), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
             }, loc="src/controls/player_node.pion@ui")
           }, loc="src/controls/player_node.pion@ui")
@@ -2589,7 +2594,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
             }, loc="src/controls/player_node.pion@ui")
           }, loc="src/controls/player_node.pion@ui")
           |> ignore
-          // right: standalone liquid glass button (下载) or 2-key capsule (选集 + 下载)
+          // right: standalone liquid glass button (下载) or a capsule with 选集 or 复制视频 beside 下载
           row.box(fn(pill) {
             glass_pill(pill)
             pill.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
@@ -2597,6 +2602,11 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
               media_key_node(k, fn() { "list" }, fn() { t("web-pages.drive.player.list") }, live, ink, fn() { pn.list_open(true) }, side=phone_key_side, faint=false, ripples=true, lit=fn() { pn.listing.get() }, focus_pn=pn, loc="src/controls/player_node.pion@ui")
               |> ignore
             }, loc="src/controls/player_node.pion@ui")
+            if copy_video is Some(copy) {
+              pill.show(at_once=true, picture, fn(k) {
+                media_key_node(k, fn() { "copy" }, fn() { t("web-main.preview.copyVideo") }, live, ink, copy, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui") |> ignore
+              }, loc="src/controls/player_node.pion@ui")
+            }
             // 下载, as every file opened has it
             media_key_node(pill, fn() { "download" }, fn() { t("web-main.preview.download") }, live, ink, fn() { (file.save)() }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
             |> ignore

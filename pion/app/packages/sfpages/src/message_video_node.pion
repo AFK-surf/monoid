@@ -99,6 +99,11 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           items.push(x)
         }
       }
+      if sfbase::video_copy_offered(here.station, owner, name, a) {
+        items.push(Some(sf::menu_item_of(sf::t("web-main.preview.copyVideo"), fn() {
+          sfbase::copy_video(src, here.station, owner, name, a, download_from(here, a))
+        }, icon="copy")))
+      }
       with_reveal(src, here, a, owner, fn(reveal) {
         if reveal is Some(_) {
           items.push(reveal)

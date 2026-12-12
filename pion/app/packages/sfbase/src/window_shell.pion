@@ -280,6 +280,9 @@ fn window_shell_gone(wid : Int) -> Unit {
   match collections::ordered_map_get_mapkey(window_shells, wid) {
     Some(sid) if sid == wid => {
       let back = if shell_in.v == sid { 0 } else { shell_in.v }
+      if video_copy_window() is Some(owner) && owner.shell == sid {
+        video_copy_clear()
+      }
       shell_use(sid)
       close_now()
       shells_open.remove(sid)
