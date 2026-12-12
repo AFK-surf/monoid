@@ -448,10 +448,14 @@ test("a message's deferred files are told after the message is committed, once, 
   store.insertMessage(newMessage(thread, "1.1", "person", "u", "see"), undefined, undefined, files);
   assert.equal(committed(), 1);
   assert.equal(seen.length, before, "nothing is told of what did not change");
-  // a message that rolls back leaves no file, and tells nothing of it
+  // a message that rolls back after its files were written (the second file's row fails, as a full disk or a busy
+  // database in a handover would, as a trigger says it) leaves no file, and tells nothing of it
   seen.length = 0;
-  assert.throws(() => store.insertMessage(newMessage(thread, "1.2", "person", "u", "again"), undefined, () => { throw new Error("no"); }, files), /no/);
-  assert.equal(committed(), 1, "no file of the rolled back message");
+  const db = (store as unknown as { db: { exec(sql: string): void } }).db;
+  db.exec("CREATE TEMP TRIGGER deferred_boom AFTER INSERT ON main.deferred_files WHEN NEW.file_id = 'F3' BEGIN SELECT RAISE(ABORT, 'no'); END");
+  const two = [{ id: "F2", name: "b.png", size: 3, url: "https://files.example/b.png" }, { id: "F3", name: "c.png", size: 3, url: "https://files.example/c.png" }];
+  assert.throws(() => store.insertMessage(newMessage(thread, "1.2", "person", "u", "again"), undefined, undefined, two), /no/);
+  assert.equal(committed(), 1, "no file of the rolled back message, though the first of its files was written");
   assert.deepEqual(seen.filter((c) => c !== 1), [], "nothing told of it either");
   assert.equal(store.messageNumberAt(thread, "1.2"), null);
   stop();
