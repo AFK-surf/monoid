@@ -134,9 +134,10 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.station_usage.drop_workspace(ws, stations)
   self.usage_memo.drop_workspace(ws, stations)
   self.composers.clear_station(ws)
+  // The workspace drop transaction deletes the overview tags for all its stations.
   if self.events.workspace == ws {
     self.events.stop()
-    self.events.reset_state()
+    self.events.reset_state(clear_disk=false)
     let off = core_offline_transport()
     self.events.set_transport(off)
     self.sync.bump_epoch()
@@ -153,7 +154,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       match self.extra_events.get(st) {
         Some(ev) => {
           ev.stop()
-          ev.reset_state()
+          ev.reset_state(clear_disk=false)
           ev.dispose()
         }
         None => ()
