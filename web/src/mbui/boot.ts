@@ -106,19 +106,30 @@ function groundOff(): void {
   setTimeout(() => b.remove(), 160);
 }
 
-/** A script's bytes fetched ahead (a preload, which the script of the same address then takes as it is added), so that
- *  all the waiting for the network is done while the mark shows, never once the mark has gone; done when it came or
- *  did not (the script added then says which). */
-export function fetchedAhead(src: string): Promise<void> {
-  return new Promise((done) => {
-    const l = document.createElement("link");
-    l.rel = "preload";
-    l.as = "script";
-    l.href = src;
-    l.onload = () => done();
-    l.onerror = () => done();
-    document.head.appendChild(l);
-  });
+declare const __MBUI_VERSION__: string;
+
+export function appFile(name: string): string {
+  return `/mbui/${name}?b=${__MBUI_VERSION__}`;
+}
+
+/** Start downloads only after the gate selects the app. The ordinary loads handle any failures. */
+export function preloadApp(doc = document): void {
+  function hint(name: string, as?: "fetch" | "script"): void {
+    const link = doc.createElement("link");
+    link.rel = as ? "preload" : "modulepreload";
+    if (as) link.as = as;
+    if (as === "fetch") link.crossOrigin = "anonymous";
+    link.href = appFile(name);
+    doc.head.appendChild(link);
+  }
+  try {
+    hint("stillfail_web.wasm", "fetch");
+    hint("host.js", "script");
+    hint("app.js", "script");
+    hint("stillfail_web.mjs");
+  } catch {
+    // The browser can refuse resource hints.
+  }
 }
 
 /** Read an optional app asset. Use the app's fallback if the fetch or the body read fails. */

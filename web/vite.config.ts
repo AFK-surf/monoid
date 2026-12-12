@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appPackage, packWeb } from "./build-assets.ts";
 import { uiAlias } from "./ui/alias.ts";
 import { defineConfig } from "vite";
 
@@ -32,8 +33,10 @@ function posthog(): { host: string; key: string } | undefined {
 // console (admin/index.html), at / on its own host, into dist/cloud-admin (stillfail-admin's). A station serves no page.
 // The pages are Preact's (its compat layer stands in for React where a library asks for it: Radix).
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const consoleBuild = mode === "cloud-admin";
+  const builtAt = Date.now();
+  const app = command === "build" && !consoleBuild ? appPackage(here("public/mbui")) : undefined;
   const build = buildNumber();
   const revision = build ? execFileSync("git", ["rev-parse", "HEAD"], { cwd: here("."), encoding: "utf8" }).trim() : null;
   return {
@@ -58,18 +61,24 @@ export default defineConfig(({ mode }) => {
       {
         name: "stillfail-app-page",
         apply: "build",
-        writeBundle(options) {
+        transformIndexHtml(_html, ctx) {
+          if (ctx.path !== "/mbui.html" || !app || !Object.keys(app.imports).length) return;
+          return [{ tag: "script", attrs: { type: "importmap" }, children: JSON.stringify({ imports: app.imports }), injectTo: "head-prepend" }];
+        },
+        async writeBundle(options) {
           if (!options.dir) return;
           // (the operator's console runs no app: the app's files public/ carries, public/mbui, stay out of its build)
           if (consoleBuild) return rmSync(join(options.dir, "mbui"), { recursive: true, force: true });
           renameSync(join(options.dir, "index.html"), join(options.dir, "web.html"));
           renameSync(join(options.dir, "mbui.html"), join(options.dir, "index.html"));
+          await packWeb(options.dir);
         },
       },
     ],
     define: {
       // When this build was made: the core's worker of a newer build takes over from an older one (src/core/worker.ts).
-      __BUILT_AT__: JSON.stringify(Date.now()),
+      __BUILT_AT__: JSON.stringify(builtAt),
+      __MBUI_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
       // Which build it is, as the app a message was sent from (src/api.ts).
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.

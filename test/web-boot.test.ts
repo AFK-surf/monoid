@@ -3,6 +3,7 @@
 // let `core.ts` continue to register the Service Worker `stillfailShowing` handler on a dead page.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -216,4 +217,83 @@ test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity o
     if (prevRaf === undefined) delete (globalThis as Record<string, unknown>).requestAnimationFrame;
     else (globalThis as Record<string, unknown>).requestAnimationFrame = prevRaf;
   }
+});
+
+test("only the app path hints the four boot files and never waits for a link event", async (t) => {
+  Object.assign(globalThis, { __MBUI_VERSION__: "abc" });
+  t.after(() => { Reflect.deleteProperty(globalThis, "__MBUI_VERSION__"); });
+  const { preloadApp, appFile } = await import("../web/src/mbui/boot.ts");
+  const start = readFileSync(new URL("../web/src/mbui/start.ts", import.meta.url), "utf8");
+  assert.equal(start.match(/preloadApp\(/g)?.length, 1);
+  assert.match(start, /function app\(\)[^}]*preloadApp\(\);\s*import\("\.\/core.ts"\)/);
+  assert.equal(appFile("app.js"), "/mbui/app.js?b=abc");
+  const links: unknown[] = [];
+  const doc = {
+    createElement(tag: string) { return { tag }; },
+    head: { appendChild(link: unknown) { links.push(link); } },
+  };
+  assert.equal(preloadApp(doc as unknown as Document), undefined);
+  assert.deepEqual(links, [
+    { tag: "link", rel: "preload", as: "fetch", crossOrigin: "anonymous", href: appFile("stillfail_web.wasm") },
+    { tag: "link", rel: "preload", as: "script", href: appFile("host.js") },
+    { tag: "link", rel: "preload", as: "script", href: appFile("app.js") },
+    { tag: "link", rel: "modulepreload", href: appFile("stillfail_web.mjs") },
+  ]);
+  doc.head.appendChild = () => { throw new Error("no resource hints"); };
+  assert.doesNotThrow(() => preloadApp(doc as unknown as Document));
+});
+
+// Run the page from its first font request through the app script, with a separate promise for each wait.
+function startPage(standalone = false) {
+  const start = CORE_TS.indexOf("const starting = fetchCarried(");
+  const end = CORE_TS.indexOf("for (const name of [", start);
+  assert.ok(start > 0 && end > start);
+  const font = Promise.withResolvers<void>(), accounts = Promise.withResolvers<void>(), fade = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const hooks: { __mbBeforeRun?: () => Promise<void>; __mbappBoot?: (p: Promise<unknown>) => void } = {};
+  const boot = vm.runInNewContext(stripTypeScriptTypes(`(async () => { ${CORE_TS.slice(start, end)} })()`), {
+    globalThis: hooks, interLatin: "font", fetchCarried: () => font.promise, appFile: (name: string) => name,
+    host: () => ({}), bootGoesWithFirstFrame() {}, PREVIEW_ORIGIN: "", takeShare() {},
+    cores: { get handOver() { calls.push("accounts"); return accounts.promise; } },
+    referral: { want() { calls.push("claim"); } },
+    bootMarkOut: () => { calls.push("fade"); return fade.promise; },
+    bootWaits: () => calls.push("wait"),
+    load(name: string) {
+      calls.push(name);
+      if (name !== "app.js" || standalone) return;
+      const before = hooks.__mbBeforeRun!();
+      assert.equal(hooks.__mbBeforeRun!(), before);
+      hooks.__mbappBoot!(before.then(() => calls.push("main")));
+    },
+  }) as Promise<void>;
+  return { font, accounts, fade, calls, boot, hooks };
+}
+
+test("the app starts to load before the font and accounts arrive, but main waits for both and the mark", async () => {
+  const settled = () => new Promise<void>((done) => setImmediate(done));
+  for (const standalone of [false, true]) {
+    const page = startPage(standalone);
+    await settled();
+    assert.deepEqual(page.calls, ["host.js", "app.js"]);
+    page.font.resolve();
+    await settled();
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
+    page.accounts.resolve();
+    await settled();
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "claim", "fade"]);
+    page.fade.resolve();
+    await page.boot;
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "claim", "fade", "wait", ...(standalone ? [] : ["main"])]);
+    assert.deepEqual(page.hooks, {});
+  }
+});
+
+test("a failed handover rejects boot and removes the hooks before main", async () => {
+  const page = startPage();
+  page.font.resolve();
+  await new Promise<void>((done) => setImmediate(done));
+  page.accounts.reject(new Error("handover failed"));
+  await assert.rejects(page.boot, /handover failed/);
+  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
+  assert.deepEqual(page.hooks, {});
 });
