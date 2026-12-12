@@ -84,11 +84,12 @@ fn login_refused(status : Int, words : String) -> host_http::Reply {
   }
   let listening = "the login command does not listen on port "
   if status == 409 && words.starts_with(listening) {
-    let rest = words.slice(listening.length(), words.length())
-    let digits = rest.split(" ")
-    match base_codec::parse_int64_str(digits[0]) {
-      Some(n) => return coded(409, words, "station.refused.login.notListening", args=[("port", base_codec::json_int(n.to_int()))])
-      None => ()
+    let rest = words.slice(listening.length(), words.length()) // cap: fixed literal prefix strip
+    let ended = " (it has ended)"
+    let port_str = if rest.ends_with(ended) { rest.slice(0, rest.length() - ended.length()) } else { rest } // cap: fixed literal suffix strip
+    match base_codec::parse_int64_str(port_str) {
+      Some(n) if n > 0L => return coded(409, words, "station.refused.login.notListening", args=[("port", base_codec::json_int(n.to_int()))])
+      _ => ()
     }
   }
   said(status, words)

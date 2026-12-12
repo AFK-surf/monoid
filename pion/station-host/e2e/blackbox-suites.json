@@ -2027,7 +2027,19 @@
           "what a view asks is checked",
           "shell OSC 7 and OSC 9;9 keep a terminal's folder live across chunks"
         ]
-      }
+      },
+      "node_internal": [
+        {
+          "assertion": "terminal refusal errorCode (gone/tooMany) and uncoded stream failure wording",
+          "why": "exercises in-process hub start failure and refusal wire payloads; Pion's twin is tested in terminal_refusal_test.pion and blackbox-http-refusals.test.ts",
+          "pion_refs": [
+            "pion/station-host/host_connects/src/terminal_refusal_test.pion::a terminal that is gone and the most terminals open carry their codes beside the hub's words"
+          ],
+          "node_tests": [
+            "a terminal that could not start says its words alone, and other refusals of the stream keep their bytes"
+          ]
+        }
+      ]
     },
     {
       "ts_file": "station/test/updates-routes.test.ts",

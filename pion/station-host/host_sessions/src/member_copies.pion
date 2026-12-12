@@ -71,7 +71,7 @@ fn copies_refusal_key(text : String) -> Option[String] {
   if !text.starts_with("backup.s3[") { return None }
   let parts = text.split("].")
   if parts.length() != 2 { return None }
-  let index = parts[0].slice(10, parts[0].length())
+  let index = parts[0].slice(10, parts[0].length()) // cap: fixed "backup.s3[" prefix (10 bytes)
   if index.length() == 0 { return None }
   for i in 0..<index.length() {
     let c = index.code_unit_at(i)
