@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { Admin } from "../src/api/admin.ts";
 import { routes as copiesRoutes } from "../src/api/routes/copies.ts";
+import { routes as diagnosticsRoutes } from "../src/api/routes/diagnostics.ts";
 import { routes as driveRoutes } from "../src/api/routes/drive.ts";
 import { Drive } from "../src/drive/drive.ts";
 import { Refused } from "../src/mesh/bus.ts";
@@ -244,8 +245,8 @@ test("an agent's variables, the MCP servers and the device tools' access refused
   same(await drive(toolsRoutes({ config }), "PUT", "/tools/access", { access: "off" }), scenario("tool.managersOnly"));
 });
 
-test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S54, each body with its code right after its error", () => {
-  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", ...Array.from({ length: 37 }, (_, i) => `S${i + 18}`)]);
+test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S62, each body with its code right after its error", () => {
+  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", ...Array.from({ length: 45 }, (_, i) => `S${i + 18}`)]);
   for (const s of scenarios) {
     const body = JSON.parse(s.body) as Record<string, unknown>;
     assert.equal(JSON.stringify(body), s.body, `${s.name}: body is compact JSON`);
@@ -254,6 +255,11 @@ test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S54, each
     assert.equal(s.same || typeof s.pionBody === "string" || s.pionBody === null, true, `${s.name}: a difference names Pion's body`);
     assert.ok(!("errorCode" in (JSON.parse(s.before) as object)), `${s.name}: main had no code`);
   }
+});
+
+test("the diagnostics switch refused to a member says its code in the asker's words (S62)", async () => {
+  const config = { raw: () => ({}), updateSoon: async () => {} } as any;
+  same(await drive(diagnosticsRoutes({ config }), "PUT", "/diagnostics/settings", { logs: false }), scenario("diagnostics.managersOnly"));
 });
 
 test("a git place that cannot be read is no vanished file: a missing git binary stays uncoded (N1)", async () => {
@@ -338,7 +344,7 @@ test("a chat shared that no chat goes by says it with a code; an error that is n
   }
 });
 
-test("a git identity refusal says its code: nothing to set, a bad email, another member's (S29 to S31)", async () => {
+test("a git identity refusal says its code: nothing to set, a bad email, another member's, an email too long (S29 to S31, S61)", async () => {
   const data = mkdtempSync(join(tmpdir(), "rr-git-"));
   try {
     const routes = gitIdentityRoutes(data, () => {}, () => "w");
@@ -346,6 +352,9 @@ test("a git identity refusal says its code: nothing to set, a bad email, another
     same(await drive(routes, "PUT", "/git-identities", {}, me), scenario("git.nothing"));
     same(await drive(routes, "PUT", "/git-identities", { gitEmail: "nope" }, me), scenario("git.badEmail"));
     same(await drive(routes, "PUT", "/git-identities", { email: "b@example.com", gitName: "x" }, me), scenario("git.managersOnly"));
+    same(await drive(routes, "PUT", "/git-identities", { gitEmail: `${"a".repeat(253)}@b.c` }, me), scenario("git.emailLine"));
+    // (a line break is the same refusal; a short one in a bad shape is badEmail, as Pion tells them apart too)
+    assert.deepEqual(JSON.parse((await drive(routes, "PUT", "/git-identities", { gitEmail: "a@b.c\nd" }, me)).body).errorCode, { key: "station.refused.git.emailLine", args: { limit: 256 } });
     // (the other words of the same route keep none: a line too long carries its own, a read-only member's has none)
     const long = await drive(routes, "PUT", "/git-identities", { gitName: "n".repeat(300) }, me);
     assert.deepEqual(JSON.parse(long.body).errorCode, { key: "station.refused.git.nameLine", args: { limit: 256 } });

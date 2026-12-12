@@ -445,7 +445,7 @@ fn cloud_attachment_reply(
       }
       (200, hdrs, out)
     }
-    Ok(None) => (404, [("content-type", "application/json")], "{\"error\":\"station.files.notFound\",\"code\":\"station.files.notFound\"}")
+    Ok(None) => (404, [("content-type", "application/json")], coded_body("station.files.notFound", "station.files.notFound"))
     Err(why) => (502, [("content-type", "application/json")], base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))])))
   }
 }

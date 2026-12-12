@@ -34,6 +34,10 @@ static void *request(const char *method, const char *url, const char *headers, c
     rs.body = NULL;
     *len = (int32_t)rs.body_len;
     if (head) { *head = rs.head; *head_len = (int32_t)rs.head_len; rs.head = NULL; }
+  } else if (!ok && head && rs.error && rs.error[0]) {
+    *head = rs.error;
+    *head_len = (int32_t)strlen(rs.error);
+    rs.error = NULL;
   }
   hn_response_free(&rs);
   return out;

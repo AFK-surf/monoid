@@ -12,13 +12,13 @@ import { Admin } from "../src/api/admin.ts";
 import type { Request } from "../src/api/request.ts";
 import { routes as searchRoutes } from "../src/api/routes/search.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
-import { type Lang, tr } from "../src/ops/i18n.ts";
+import { type Lang, setStationLang, stationLang, tr } from "../src/ops/i18n.ts";
 import { render, validCode } from "../src/ops/notice-code.ts";
 import { Readers } from "../src/read/pool.ts";
 import { type Profile, hubConfig, noProfileHere, noProfileHereCode } from "../src/sessions/config.ts";
 import { Hub } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
-import { Store } from "../src/store/store.ts";
+import { Store, newMessage } from "../src/store/store.ts";
 import { FakeDriver } from "./hub-fakes.ts";
 
 type Scenario = { name: string; status: number; body: string };
@@ -51,7 +51,7 @@ function rig(raw: Record<string, unknown>, catalog?: (id: string) => readonly st
     store.close();
     rmSync(data, { recursive: true, force: true });
   };
-  return { hub, ask, close };
+  return { hub, store, ask, close };
 }
 
 const cc = { id: "cc", runtime: "claude", home: "homes/cc", models: ["opus"] };
@@ -184,5 +184,50 @@ test("a chat started where every model of every profile is off says it by the co
     const a = await r.ask("POST", "/sessions", { runtime: "claude" });
     assert.equal(a.status, 400);
     assert.equal(a.body, '{"error":"no profile has any model enabled; enable a model on a profile first","errorCode":{"key":"station.refused.profile.noModelEnabled","args":{"runtime":"Claude Code"}}}');
+  } finally { await r.close(); }
+});
+
+test("S55 to S60: a message with nothing in it, an attachment not in uploads, a chat archived by hand, a bad read mark and a card closed badly say their codes (tier A)", async () => {
+  const r = rig({ profiles: [cc] });
+  try {
+    const made = JSON.parse((await r.ask("POST", "/sessions", { runtime: "claude" })).body);
+    const thread = made.thread.id;
+    const same = (a: { status: number; body: string }, name: string, status?: number) => {
+      const fixed = scenario(name);
+      assert.deepEqual([a.status, a.body], [status ?? fixed.status, fixed.body], name);
+      assert.ok(validCode(JSON.parse(a.body).errorCode), name);
+    };
+    same(await r.ask("POST", `/threads/${thread}/messages`, { text: "" }), "message.empty");
+    same(await r.ask("POST", `/threads/${thread}/messages`, { text: " ", attachments: [] }), "message.empty");
+    same(await r.ask("POST", `/threads/${thread}/messages`, { text: "x", attachments: [{ path: "/nowhere/ghost.txt" }] }), "message.notUploaded");
+    same(await r.ask("PUT", `/threads/${thread}/read`, { n: "x" }), "read.badN");
+    same(await r.ask("PUT", `/threads/${thread}/closed-card`, { n: 0, option: "x" }), "card.badN");
+    same(await r.ask("PUT", `/threads/${thread}/closed-card`, { n: 1 }), "card.badOption");
+    // (a chat archived by hand: Node answers 500 for a `Said` thrown behind a hub route, Pion 409, one body)
+    assert.equal((await r.ask("POST", `/sessions/${encodeURIComponent(made.key)}/archive`)).status, 200);
+    // (in the station's own words, not the asker's: the fixture's are English, as its config.json says)
+    const was = stationLang();
+    setStationLang("en");
+    try { same(await r.ask("POST", `/threads/${thread}/messages`, { text: "hello" }, "zh"), "message.archived"); } finally { setStationLang(was); }
+  } finally { await r.close(); }
+});
+
+test("S17, S21: a retry with messages to deliver, or with no failed turn to retry, is 200 on Node (Pion says 409 and a code): Node's actual answers", async () => {
+  const r = rig({ profiles: [cc] });
+  try {
+    const made = JSON.parse((await r.ask("POST", "/sessions", { runtime: "claude" })).body);
+    const key = encodeURIComponent(made.key);
+    const thread = made.thread.id;
+    // (no failed turn at all)
+    assert.deepEqual(await r.ask("POST", `/sessions/${key}/retry`, { thread, seq: 1 }), { status: 200, body: '{"ok":true}' });
+    // (a failed turn and a message of the chat still to be delivered)
+    const [seq] = r.store.insertMessage(newMessage(thread, "2.0", "station", "station", "oops"));
+    r.store.startTurn("lost", made.key, "input");
+    r.store.setAbout("lost", [thread, seq, "2.0"]);
+    r.store.endTurn("lost", "failed", "network: fetch failed", null, null);
+    const [pn] = r.store.insertMessage(newMessage(thread, "3.0", "person", "a@x", "again"));
+    r.store.db.prepare("INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?, ?, ?)").run(thread, pn, made.key);
+    assert.equal(r.store.hasPending(made.key), true);
+    assert.deepEqual(await r.ask("POST", `/sessions/${key}/retry`, { thread, seq }), { status: 200, body: '{"ok":true}' });
   } finally { await r.close(); }
 });

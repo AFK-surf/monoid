@@ -480,13 +480,13 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       chat_made(owner,key,owner.wall_ms(w))
       reply(200,OpenedSession::{key:key,thread:ThreadId::{id:tid}}.to_json())
     }
-    Err(e) => reply(500,e.message)
+    Err(e) => said(500,e.message)
   }
 }
 
 fn entries(db : sql_db::Db, thread : String) -> host_http::Reply {
-  let id = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => sql_db::int64_to_json(n); _ => return reply(400,"invalid thread") }
-  let xs = match db.all("SELECT * FROM (SELECT n,kind,ts,author,author_kind AS authorKind,text FROM entries WHERE thread=? ORDER BY n DESC LIMIT 100) ORDER BY n",[id]) { Ok(rows) => rows; Err(e) => return reply(500,e.message) }
+  let id = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => sql_db::int64_to_json(n); _ => return said(400,"invalid thread") }
+  let xs = match db.all("SELECT * FROM (SELECT n,kind,ts,author,author_kind AS authorKind,text FROM entries WHERE thread=? ORDER BY n DESC LIMIT 100) ORDER BY n",[id]) { Ok(rows) => rows; Err(e) => return said(500,e.message) }
   let items : Array[base_codec::Json] = []
   for row in xs {
     let fields : Array[(String,base_codec::Json)] = []

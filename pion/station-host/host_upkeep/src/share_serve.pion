@@ -358,6 +358,7 @@ fn share_refused_reply(p : base_codec::Json) -> Option[host_http::Reply] {
     Some((why, NotYet(name))) => Some(refused_coded(409,why,"station.refused.share.notYet",args=[("name",base_codec::json_str(name))]))
     Some((why, ServedStays)) => Some(refused_coded(409,why,"station.refused.share.servedStays"))
     Some((why, ServiceStays)) => Some(refused_coded(409,why,"station.refused.share.serviceStays"))
+    Some((why, ServiceNamedStays(name))) => Some(refused_coded(409,why,"station.refused.share.serviceNamedStays",args=[("service",base_codec::json_str(station_ops::notice_quote(name)))]))
   }
 }
 

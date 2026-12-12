@@ -14,6 +14,7 @@ struct Picker {
   run : (String,Option[String],String) -> Result[station_drivers::Profile,sql_db::SqlError]
   repick_in : (String,Option[String],Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError]
   runtimes : (String) -> Array[String]
+  check_runtime_models : (String,Option[String]) -> Result[Unit,sql_db::SqlError]
 }
 
 // Health- and quota-aware picker for configure / repick: explicit `named` pins validate via `peer_profile_at`,
@@ -40,8 +41,39 @@ fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
         }
       },
       runtimes:fn(model : String) -> Array[String] { model_runtimes_at(w_opt,db,data,ws,home,model) },
+      check_runtime_models:fn(runtime : String, model : Option[String]) -> Result[Unit,sql_db::SqlError] {
+        runtime_models_check_at(w_opt,db,data,ws,home,runtime,model)
+      },
     }
   }
+}
+
+// Mirrors Node `accounts.ts` runtime-switch pre-check: if the workspace has at least one profile for `runtime`
+// and none serves `model` (omitted / `None`), refuse with `NO_MODEL_ENABLED_WORDS` before picking a profile.
+fn runtime_models_check_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : String, home : String, runtime : String, model : Option[String]) -> Result[Unit,sql_db::SqlError] {
+  let cfg = match failover_disk_json(w_opt,data + "/config.json") { Ok(c) => c; Err(_) => return Ok(()) }
+  let kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k; None => return Ok(()) }
+  if station_drivers::is_runtime_disabled(kind,string_items(prop(cfg,"disabledRuntimes"))) { return Ok(()) }
+  let mut any_ws = false
+  let mut any_serving = false
+  for raw in values(prop(cfg,"profiles")) {
+    let id = field(raw,"id")
+    if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
+    match parse_profile_config(cfg,data,id,runtime) {
+      Ok(p) => {
+        any_ws = true
+        if station_drivers::profile_serves_model(live_catalog(db,p),model) {
+          any_serving = true
+          break
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  if any_ws && !any_serving && model is None {
+    return Err(reject(NO_MODEL_ENABLED_WORDS))
+  }
+  Ok(())
 }
 
 // The runtimes of the logins workspace `ws` may run on that run `model` (`hub.profilesIn(ws)` `runs`, each login as the
@@ -334,6 +366,10 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     }
   }
   if moved || acp_switch {
+    if moved {
+      let asked_model = match base_codec::json_get(change,"model") { Some(Str(m)) => optional(m); _ => None }
+      (pick.check_runtime_models)(runtime,asked_model)?
+    }
     let profile = choose(false)?
     let rsid = text_column(row,"runtime_session_id")
     if rsid != "" { let _ = station_store::ran_in(t,key,rsid,optional(text_column(row,"profile")),now)? }

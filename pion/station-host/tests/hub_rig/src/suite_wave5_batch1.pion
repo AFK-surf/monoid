@@ -212,13 +212,13 @@ fn suite_updates_routes_live(w : World) -> Unit {
                 let cur = seen.lock()
                 cur.push("update:" + id)
                 seen.unlock()
-                if id == "" { let _ = reply.send(Err((400, "id is required"))) } else { let _ = reply.send(Ok(())) }
+                if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
               }
               UninstallOne(id, _, reply) => {
                 let cur = seen.lock()
                 cur.push("uninstall:" + id)
                 seen.unlock()
-                if id == "" { let _ = reply.send(Err((400, "id is required"))) } else { let _ = reply.send(Ok(())) }
+                if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
               }
               Hup | Woken | ReleaseOut => ()
             }

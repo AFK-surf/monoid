@@ -60,6 +60,7 @@ test "parity(multi-account): configure persists profile subset, preserves subset
     },
     repick_in: fn(_rt : String, _model : Option[String], _pool : Array[String]) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("fallback")) },
     runtimes: fn(_model : String) -> Array[String] { ["claude"] },
+    check_runtime_models: fn(_rt : String, _model : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) },
   }
 
   // 1a) Repick ALONE on unpinned multi-account session preserves existing `profiles` subset and repicks within it.
