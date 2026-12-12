@@ -416,7 +416,7 @@ export const CHAT_CREATE = {
       "runtime": {
         "type": "string",
         "enum": RUNTIME_KINDS,
-        "description": "Its agent's runtime (dsh: DeepSeek Harness, grok: Grok Build, cursor: Cursor, devin: Devin, hermes: Hermes Agent, agy: Antigravity CLI, pi: Pi, copilot: GitHub Copilot, kiro: Kiro, fx: Vercel's fx). With a model and no runtime: the opener's runtime."
+        "description": "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, mar: Monoid Agent Runtime). Model alone uses opener's runtime."
       },
       "profile": { "type": "string", "description": "Profile ID or unique name." },
       "model": {
@@ -425,7 +425,7 @@ export const CHAT_CREATE = {
       },
       "effort": {
         "type": "string",
-        "description": "Its agent's reasoning effort. Default: the one that person has opened most chats with on that runtime and model there lately, else its model's."
+        "description": "Reasoning effort. Defaults to the person's most used lately for this station, runtime and model, else the model's default."
       },
       "speed": {
         "type": "string",

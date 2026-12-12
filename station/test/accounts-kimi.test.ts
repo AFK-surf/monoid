@@ -117,7 +117,7 @@ test("a profile signed in to Kimi runs Claude Code on a token renewed in its hom
     // No token in config.json: it is in the profile's home.
     assert.deepEqual(raw(made), { id: made, name: "Kimi Code", access: { kind: "api-provider", provider: "kimi-code", login: true }, home: "homes/kimi-code", env: {}, maxConcurrentSessions: 8, newAccountProtection: true });
     const profile = accounts.profiles().find((p) => p.id === made)!;
-    assert.deepEqual(profileRuntimes(profile), ["claude"]);
+    assert.deepEqual(profileRuntimes(profile), ["claude", "mar"]);
     assert.deepEqual([view(made)!.access.login, view(made)!.loginCommand], [true, ""]);
     const home = join(data, "homes", made);
     assert.equal((await accounts.check(made, "zh")).state, "ok");

@@ -134,7 +134,7 @@ fn bridge_exchange(p : BridgeProcess, spec : station_drivers::DriverLaunchSpec, 
 }
 
 fn is_bridge_wire_runtime(rt : String) -> Bool {
-  rt == "dsh" || rt == "cursor" || rt == "copilot" || rt == "pi"
+  rt == "dsh" || rt == "cursor" || rt == "copilot" || rt == "pi" || rt == "mar"
 }
 
 fn is_valid_bridge_session_id(id : String) -> Bool {

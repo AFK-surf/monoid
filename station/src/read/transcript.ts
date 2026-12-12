@@ -52,7 +52,7 @@ function* stored(path: string): Looking<boolean> {
 /// dsh-sessions/ as dsh.ts sets it, Grok Build's grok/sessions/, Cursor's and Devin's cursor/sessions/ and devin/sessions/
 /// as cursor.ts and devin.ts keep them, Pi's pi/sessions/ as pi.ts names them, Copilot's copilot/sessions/ as copilot.ts keeps them, Kiro's and fx's kiro/sessions/ and fx/sessions/ as kiro.ts and fx.ts keep them. In a home the station keeps it is a link
 /// to the runtime's shared place (`sharedTranscripts`, sessions/agent-home.ts `linkTranscripts`).
-export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : runtime === "acp" ? "acp/sessions" : "dsh-sessions");
+export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : runtime === "mar" ? "mar" : runtime === "acp" ? "acp/sessions" : "dsh-sessions");
 
 /// The one place a runtime's transcripts are kept on the station, whichever account's home wrote them.
 export const sharedTranscripts = (dataDir: string, runtime: string) => join(dataDir, "transcripts", runtime);
@@ -228,6 +228,20 @@ export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, h
   // Each directory once, however it is reached (a home's that links to the shared place is that place), the homes' made
   // out only once one is to be looked in: nearly every transcript is in the shared place, the first.
   const shared = sharedTranscripts(dataDir, runtime);
+  if (runtime === "mar") {
+    const paths: string[] = [];
+    let current = false;
+    for (const id of ids) {
+      current = false;
+      if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) continue;
+      const dir = join(shared, id, "segments");
+      const names = (yield* entriesOf(dir)) ?? [];
+      const parts = new Set(names.filter(name => /^\d{16}\.jsonl(?:\.zst)?$/.test(name)).map(name => name.slice(0, 22)));
+      for (const part of [...parts].sort()) paths.push(join(dir, part));
+      current = parts.size > 0;
+    }
+    return { paths, current };
+  }
   const ways = homes.map((home) => join(home, transcriptDir(runtime)));
   const saidDirs = runtime === "codex" ? [shared, ...ways] : [];
   let seen: Set<string> | null = null;
@@ -281,7 +295,7 @@ export function* transcriptSourcesLooking(dataDir: string, profiles: readonly { 
     const runtime = runtimeKind(source.runtime);
     const found = runtime ? yield* transcriptPathsLooking(runtime, dataDir, homesFirst(profiles, source.profile), [source.id], places, options) : null;
     current = found?.current === true;
-    if (runtime && found?.paths[0]) paths.push({ path: found.paths[0], runtime });
+    if (runtime && found) for (const path of found.paths) paths.push({ path, runtime });
   }
   return { paths, current };
 }

@@ -1786,7 +1786,7 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const resume = (snap.runtime === "mar" || (snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp"))) && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
         const rawListener = actor.listener(generation);
         const listener = (event: RuntimeEvent) => {
           if (event.type === "turnEnded") queuedTurnEnd = true;
@@ -2592,7 +2592,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
+      if (row.runtime === "mar" || (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key)))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;

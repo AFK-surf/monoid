@@ -39,7 +39,7 @@ fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String,
       model,
       effort,
       if runtime == "codex" || runtime == "claude" { row_flag(row, "fast") } else { None },
-      if runtime == "claude" || runtime == "codex" || runtime == "agy" { row_whole(row, "context") } else { None },
+      if runtime == "claude" || runtime == "codex" || runtime == "agy" || runtime == "mar" { row_whole(row, "context") } else { None },
       profiles=Some(None),
       from=from,
     )?

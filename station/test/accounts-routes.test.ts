@@ -445,13 +445,13 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.equal(status, 200, JSON.stringify(body));
     assert.equal(body.id, "groq");
     const groq = t.profile("groq")!;
-    assert.deepEqual([(groq.access as any).kind, (groq.access as any).provider, groq.runtimes, groq.name], ["api-provider", "groq", ["dsh", "pi"], "Groq"]);
+    assert.deepEqual([(groq.access as any).kind, (groq.access as any).provider, groq.runtimes, groq.name], ["api-provider", "groq", ["dsh", "pi", "mar"], "Groq"]);
     assert.equal(profileEnv(groq, "dsh").STILLFAIL_DSH_KEY, "gsk-123456");
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "jev", key: "jev-key-1" } }))[0], 200);
     assert.deepEqual(t.profile("jev")!.runtimes, []);
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "opencode", key: "oc-key-1" } }))[0], 200);
     const zen = t.profile("opencode")!;
-    assert.deepEqual(zen.runtimes, ["claude", "codex", "dsh", "pi"]);
+    assert.deepEqual(zen.runtimes, ["claude", "codex", "dsh", "pi", "mar"]);
     assert.equal(profileEnv(zen, "claude").ANTHROPIC_BASE_URL, "https://opencode.ai/zen");
     assert.equal(profileEnv(zen, "claude").ANTHROPIC_CUSTOM_HEADERS, "x-opencode-session: {route}");
     assert.equal(profileEnv(zen, "codex").STILLFAIL_API_KEY, "oc-key-1");
@@ -462,7 +462,7 @@ describe("the accounts routes", { concurrency: true }, () => {
       const [made, said] = await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: id, key: `${id}-key-1` } });
       assert.equal(made, 200, JSON.stringify(said));
       const gateway = t.profile(id)!;
-      assert.deepEqual([(gateway.access as any).provider, gateway.runtimes, gateway.name], [id, ["claude", "codex", "dsh", "pi"], name]);
+      assert.deepEqual([(gateway.access as any).provider, gateway.runtimes, gateway.name], [id, ["claude", "codex", "dsh", "pi", "mar"], name]);
       assert.equal(profileEnv(gateway, "claude").ANTHROPIC_BASE_URL, root);
       assert.equal(profileEnv(gateway, "claude").ANTHROPIC_AUTH_TOKEN, `${id}-key-1`);
       assert.equal(profileEnv(gateway, "claude").ANTHROPIC_CUSTOM_HEADERS, undefined);
@@ -475,7 +475,7 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "azure-openai", key: "k" } }))[0], 400);
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "custom", endpoint: "http://127.0.0.1:4000/v1", protocol: "anthropic" } }))[0], 200);
     const custom = t.profile("custom")!;
-    assert.deepEqual([(custom.access as any).key, (custom.access as any).endpoint, custom.runtimes], [undefined, "http://127.0.0.1:4000/v1", ["claude", "dsh", "pi"]]);
+    assert.deepEqual([(custom.access as any).key, (custom.access as any).endpoint, custom.runtimes], [undefined, "http://127.0.0.1:4000/v1", ["claude", "dsh", "pi", "mar"]]);
     // Claude Code adds /v1/messages itself: the address is taken at the root above the /v1 given.
     assert.equal(profileEnv(custom, "claude").ANTHROPIC_BASE_URL, "http://127.0.0.1:4000");
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "groq" } }))[0], 400, "a key is needed");
@@ -1685,24 +1685,24 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "nope", enabled: false }), [400, { error: "runtime 开关参数不正确" }]);
     assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "codex", enabled: "no" }), [400, { error: "runtime 开关参数不正确" }]);
 
-    // Add a multi-runtime API provider (groq -> dsh + pi)
+    // Add a multi-runtime API provider (groq -> dsh + pi + mar)
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "groq", key: "gsk-123456" } }))[0], 200);
-    assert.deepEqual(t.profile("groq")!.runtimes, ["dsh", "pi"]);
+    assert.deepEqual(t.profile("groq")!.runtimes, ["dsh", "pi", "mar"]);
 
     // Disable dsh and codex
     assert.equal((await t.call("PUT", "/runtimes", { runtime: "dsh", enabled: false }))[0], 200);
     assert.equal((await t.call("PUT", "/runtimes", { runtime: "codex", enabled: false }))[0], 200);
     assert.deepEqual(t.config.raw().disabledRuntimes, ["codex", "dsh"]);
-    // Multi-runtime profile keeps remaining enabled runtime; single-runtime keeps runtime metadata but empty runtimes
-    assert.deepEqual(t.profile("groq")!.runtimes, ["pi"]);
-    assert.deepEqual(t.view("groq")!.runtimes, ["pi"]);
+    // Only the API profile keeps MAR. The legacy env profile retains its runtime metadata.
+    assert.deepEqual(t.profile("groq")!.runtimes, ["pi", "mar"]);
+    assert.deepEqual(t.view("groq")!.runtimes, ["pi", "mar"]);
     assert.deepEqual(t.profile("cx")!.runtimes, []);
     assert.equal(t.profile("cx")!.runtime, "codex");
 
     // Re-enable both removes disabledRuntimes from config.json
     assert.equal((await t.call("PUT", "/runtimes", { runtime: "dsh", enabled: true }))[0], 200);
     assert.deepEqual(t.config.raw().disabledRuntimes, ["codex"]);
-    assert.deepEqual(t.profile("groq")!.runtimes, ["dsh", "pi"]);
+    assert.deepEqual(t.profile("groq")!.runtimes, ["dsh", "pi", "mar"]);
     assert.equal((await t.call("PUT", "/runtimes", { runtime: "codex", enabled: true }))[0], 200);
     assert.equal(t.config.raw().disabledRuntimes, undefined);
     assert.deepEqual(t.profile("cx")!.runtimes, ["codex"]);

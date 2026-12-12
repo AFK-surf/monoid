@@ -141,7 +141,7 @@ fn remove_own_node_links(home : String, data : String, os : String) -> Unit {
   let own_prefix = own_node_home_for(data, os) + sep
   let names : Array[String] = ["node", "npm", "npx"]
   for k in station_drivers::runtime_kinds() {
-    if !(k is Acp) { names.push(kind_command(station_drivers::runtime_kind_to_str(k))) }
+    if !(k is Acp) && !(k is Mar) { names.push(kind_command(station_drivers::runtime_kind_to_str(k))) }
   }
   for name in names {
     let link = path_join_os(sep, bin, name)

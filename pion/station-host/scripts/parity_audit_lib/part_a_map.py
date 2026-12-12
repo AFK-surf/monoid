@@ -59,6 +59,9 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station/packages/parse_codex/src/",
             "pion/station/packages/parse_cursor/src/",
             "pion/station/packages/parse_pi/src/",
+            "pion/station/packages/parse_mar/src/",
+            "pion/station-host/host_sessions/src/mar.pion",
+            "pion/station-host/host_sessions/src/mar_setup.pion",
             "pion/station/packages/parse_acp/src/",
             "pion/station/packages/parse_dsh/src/",
             "pion/station-main/packages/station_drivers/src/",
@@ -81,7 +84,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/sandbox_bridge.pion",
             "pion/station-host/host_upkeep/src/machine_logins.pion",
         ],
-        "reason": "All 13 runtime drivers, 6 parsers, warm handover, instructions/migrations/repo-rules/rules-folder, AGY PostToolUse/PostInvocation/Stop hooks, no-keychain, model servers, and sandboxes ported in pion/station, station_drivers, host_sessions, and host_upkeep.",
+        "reason": "All 14 runtime drivers, 7 parsers, warm handover, instructions/migrations/repo-rules/rules-folder, AGY PostToolUse/PostInvocation/Stop hooks, no-keychain, model servers, and sandboxes ported in pion/station, station_drivers, host_sessions, and host_upkeep.",
     },
     "api": {
         "counterparts": [

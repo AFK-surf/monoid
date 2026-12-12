@@ -512,27 +512,27 @@ export function endpoints(source: Source, endpoint: string | null | undefined, p
   return at;
 }
 
-export type Uses = { claude: boolean; codex: boolean; dsh: boolean; grok: boolean; agy: boolean; pi: boolean; decision: boolean };
+export type Uses = { claude: boolean; codex: boolean; dsh: boolean; grok: boolean; agy: boolean; pi: boolean; mar: boolean; decision: boolean };
 
 /// Claude Code speaks Anthropic's protocol, Codex the Responses API; DeepSeek Harness and Pi speak all three, chat completions
 /// too; Grok Build runs on xAI's own API alone, the Antigravity CLI on a Gemini key alone (`source`: the provider's id).
 export function uses(e: Endpoints, source?: string): Uses {
-  // (a server the station starts itself runs Claude Code alone where only Anthropic is declared; Splash speaks all three)
+  // (a server the station starts itself runs Claude Code and MAR where only Anthropic is declared; Splash speaks all three)
   const found = source === undefined ? undefined : find(source);
   if (found?.served === true) {
     const protos = found.protocols ?? ["anthropic"];
     if (protos.length === 1 && protos[0] === "anthropic") {
-      return { claude: e.anthropic !== null, codex: false, dsh: false, grok: false, agy: false, pi: false, decision: false };
+      return { claude: e.anthropic !== null, codex: false, dsh: false, grok: false, agy: false, pi: false, mar: e.anthropic !== null, decision: false };
     }
     const dsh = e.chat !== null || e.responses !== null || e.anthropic !== null;
-    return { claude: e.anthropic !== null, codex: e.responses !== null, dsh, grok: false, agy: false, pi: dsh, decision: false };
+    return { claude: e.anthropic !== null, codex: e.responses !== null, dsh, grok: false, agy: false, pi: dsh, mar: dsh, decision: false };
   }
   const dsh = e.chat !== null || e.responses !== null || e.anthropic !== null;
   const grok = source === "xai" && e.responses !== null;
   const agy = (source === "google" && e.chat !== null) || source === "google-vertex";
-  return { claude: e.anthropic !== null, codex: e.responses !== null, dsh, grok, agy, pi: dsh, decision: e.chat !== null || e.decision !== null };
+  return { claude: e.anthropic !== null, codex: e.responses !== null, dsh, grok, agy, pi: dsh, mar: dsh, decision: e.chat !== null || e.decision !== null };
 }
 
 export function runtimes(u: Uses): string[] {
-  return [u.claude ? "claude" : null, u.codex ? "codex" : null, u.dsh ? "dsh" : null, u.grok ? "grok" : null, u.agy ? "agy" : null, u.pi ? "pi" : null].filter((r): r is string => r !== null);
+  return [u.claude ? "claude" : null, u.codex ? "codex" : null, u.dsh ? "dsh" : null, u.grok ? "grok" : null, u.agy ? "agy" : null, u.pi ? "pi" : null, u.mar ? "mar" : null].filter((r): r is string => r !== null);
 }

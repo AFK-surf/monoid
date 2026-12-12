@@ -10,6 +10,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { MAR_WIRE } from "../../../../station/test/runtime-cases.ts";
 import { Station, Twins, mcp, script, skip, until, type Made } from "./cross-engine-harness.ts";
 
 /// What every fake shares (CommonJS: a fake SDK, an ES module, makes `require` first): its lines logged in
@@ -23,9 +24,9 @@ const log = (name, s) => fs.appendFileSync(out + "/" + name + ".log", s + "\\n")
 function call(url, token, name, args) {
   if (!url || !token) return Promise.resolve();
   return new Promise((resolve) => {
-    const u = new URL(url);
+    const u = new URL(typeof url === "string" ? url : "http://localhost/mcp");
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
-    const req = http.request({ hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST", timeout: 10000,
+    const req = http.request({ ...(url.unix_sock ? {socketPath:url.unix_sock} : {}), hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST", timeout: 10000,
       headers: { "content-type": "application/json", authorization: "Bearer " + token, "content-length": Buffer.byteLength(body) } },
       (res) => { res.resume(); res.on("end", resolve); });
     req.on("error", resolve);
@@ -229,7 +230,7 @@ function sdk(data: string, rt: string, name: string, entry: string, body: string
 /// A fake's body with where it logs written in (a runtime's environment is cleaned of the test's variables).
 const outIn = (s: Station, body: string) => body.replace("process.env.FAKE_OUT", JSON.stringify(s.out));
 
-const RUNTIMES = ["codex", "hermes", "kiro", "cursor", "copilot", "pi", "acp"] as const;
+const RUNTIMES = ["codex", "hermes", "kiro", "cursor", "copilot", "pi", "acp", "mar"] as const;
 type Runtime = (typeof RUNTIMES)[number];
 
 /// The station of `twins`, its profiles of every runtime beside Claude Code's and their fakes laid out, then launched.
@@ -239,6 +240,9 @@ async function station(twins: Twins): Promise<Station> {
     writeFileSync(join(s.bin, name), `#!${process.execPath}\n${outIn(s, body)}`);
     chmodSync(join(s.bin, name), 0o755);
   }
+  const mar = join(s.bin, "agent-runtime");
+  writeFileSync(mar, "#!" + process.execPath + "\n" + outIn(s, agentCommon.slice(0, agentCommon.indexOf("if (process.argv.includes")) + MAR_WIRE), { mode: 0o755 });
+  twins.env.STILLFAIL_MAR_BIN = mar;
   if (!existsSync(join(s.bin, "node"))) copyFileSync(process.execPath, join(s.bin, "node"));
   chmodSync(join(s.bin, "node"), 0o755);
   sdk(s.data, "cursor", "@cursor/sdk", "dist/esm/index.js", outIn(s, fakeCursorSdk));
@@ -257,6 +261,7 @@ async function station(twins: Twins): Promise<Station> {
     { id: "pkiro", runtime: "kiro", home: "homes/pkiro" },
     { id: "pcur", runtime: "cursor", home: "homes/pcur", key: "crsr_fake" },
     { id: "pcop", runtime: "copilot", home: "homes/pcop" },
+    { id: "pmar", home: "homes/pmar", model: "local", access: { kind: "api-provider", provider: "ollama", endpoint: "http://127.0.0.1:19111" } },
     { id: "ppi", runtime: "pi", home: "homes/ppi" },
     { id: "pacp", runtime: "acp", home: "homes/pacp", access: { kind: "env" }, acp: { command: join(s.bin, "custom-acp"), args: [] } },
   );
@@ -317,7 +322,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
     const s = await station(twins);
     const made = new Map<Runtime | "claude", Made>();
     for (const rt of [...RUNTIMES, "claude" as const]) {
-      const profile = rt === "claude" ? "cc" : { codex: "pcx", hermes: "pher", kiro: "pkiro", cursor: "pcur", copilot: "pcop", pi: "ppi", acp: "pacp" }[rt];
+      const profile = rt === "claude" ? "cc" : { codex: "pcx", hermes: "pher", kiro: "pkiro", cursor: "pcur", copilot: "pcop", pi: "ppi", acp: "pacp", mar: "pmar" }[rt];
       const said = await s.ask("POST", "/sessions", { runtime: rt, profile });
       assert.equal(said.status, 200, `${rt}: ${said.text}`);
       made.set(rt, { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id });
@@ -451,7 +456,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
       await until(`after: ${rt}'s turn ended with its state`, () => turnsOf(s, m.key).length > before.get(rt)! && settledAll(rt), s.tail, 60_000, s.exited);
       const last = turnsOf(s, m.key).at(-1)!;
       assert.deepEqual({ outcome: last.outcome, declared: last.declared }, { outcome: "completed", declared: "all_done" }, `after: ${rt}: ${JSON.stringify(last)}`);
-      if (rt === "cursor" || rt === "copilot" || rt === "pi" || rt === "codex" || rt === "acp") assert.equal(runtimeSession(s, m.key), sessionIds.get(rt), `after: ${rt}: its runtime's conversation kept through the hops`);
+      if (rt === "cursor" || rt === "copilot" || rt === "pi" || rt === "codex" || rt === "acp" || rt === "mar") assert.equal(runtimeSession(s, m.key), sessionIds.get(rt), `after: ${rt}: its runtime's conversation kept through the hops`);
     }
     assert.match(sessionIds.get("acp") ?? "", /^acp1:[^:]+:pacp:b64:YTovLi4vMQ$/);
     // (an app-server is what is asked `initialize`: a station's probe of the CLI is not one)
