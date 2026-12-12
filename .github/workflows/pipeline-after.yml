@@ -40,7 +40,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { sparse-checkout: "scripts/ci-time.ts\n.node-version\n.github/actions/node", sparse-checkout-cone-mode: false }
       - uses: ./.github/actions/node
       - env:
@@ -67,7 +67,7 @@ jobs:
       released: ${{ steps.read.outputs.released }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { sparse-checkout: "scripts/ci-time.ts\n.node-version\n.github/actions/node", sparse-checkout-cone-mode: false }
       - uses: ./.github/actions/node
       - id: read
@@ -89,7 +89,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             /scripts/

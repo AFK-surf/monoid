@@ -43,7 +43,7 @@ jobs:
       ui: ${{ steps.plan.outputs.ui }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: bash scripts/git-history.sh --tags main 'release/*'
       - uses: ./.github/actions/setup
       - id: plan
@@ -89,7 +89,7 @@ jobs:
     steps:
       # (when the job is cut, less its setting up: monoid's below ends before it)
       - run: echo "JOB_END=$(( $(date +%s) + 10 * 60 - 15 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
@@ -192,7 +192,7 @@ jobs:
       HANDED: ${{ needs.android.outputs.hand }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             /scripts/
@@ -233,7 +233,7 @@ jobs:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
       STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
@@ -328,7 +328,7 @@ jobs:
       HANDED: ${{ needs.desktop-build.outputs.hand }}
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
       - uses: ./.github/actions/setup
@@ -390,7 +390,7 @@ jobs:
       matrix:
         arch: [x64, arm64]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           sparse-checkout: |
@@ -399,7 +399,7 @@ jobs:
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
       - id: updater-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             out/win-updater
@@ -407,12 +407,12 @@ jobs:
           key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
           restore-keys: mbui-win-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
       - if: steps.updater-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
@@ -439,7 +439,7 @@ jobs:
             bash pion/updater/scripts/build.sh win32-${{ matrix.arch }} "$out.tmp"
             mv "$out.tmp" "$out"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: stable-updater-win-${{ matrix.arch }}-${{ needs.plan.outputs.sha }}
           path: out/win-updater/stillfail-updater-win32-${{ matrix.arch }}.exe
@@ -488,7 +488,7 @@ jobs:
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
       - id: node
@@ -498,9 +498,9 @@ jobs:
           cygpath -w "$d" >> "$GITHUB_PATH"
           echo "kept=true" >> "$GITHUB_OUTPUT"
       - if: steps.node.outputs.kept != 'true'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with: { node-version-file: .node-version, package-manager-cache: false }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: stable-updater-win-x64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
@@ -515,7 +515,7 @@ jobs:
       - name: The Windows natives' keys
         id: native-keys
         run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -526,7 +526,7 @@ jobs:
           node scripts/native.ts fetch ghostty-vt win32-x64 || echo "(ghostty-vt not fetched: win.sh gets it)"
       # (main's build and units, the pipeline's and preview.yml's; read here, never saved; mbui's alone)
       - if: env.STILLFAIL_UI != 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             libs/ui/_build
@@ -534,7 +534,7 @@ jobs:
           key: mbui-win-build-mono-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-build-mono-
       - if: env.STILLFAIL_UI != 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .ci/mbc-store
           key: mbui-win-store-m-${{ needs.plan.outputs.sha }}
@@ -561,7 +561,7 @@ jobs:
           { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           "$LLVM/clang.exe" --version | head -n 1
       # (the pipeline's desktop-win's, with PostHog's project in it as this one's; preview.yml's, without, for monoid's)
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: .ci/hbc
           key: mbui-win-posthog-hbc-${{ needs.plan.outputs.sha }}
@@ -611,7 +611,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: "release-desktop-win-stable", path: "${{ runner.temp }}/release", retention-days: 1 }
       # monoid's (build.monoid.desktop): the same program, linked again with its own resources (its id, name and
       # environment: pion/app/scripts/win.sh), nothing compiled again; put by monoid-desktop-win.
@@ -626,7 +626,7 @@ jobs:
           sh scripts/release.sh --product monoid desktop-win
       - if: steps.monoid-build.outcome == 'success'
         id: monoid-upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         timeout-minutes: 1
         with: { name: "monoid-desktop-win-stable", path: "${{ runner.temp }}/monoid", if-no-files-found: error, retention-days: 1 }
@@ -641,9 +641,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: "release-desktop-win-stable", path: "${{ runner.temp }}/release" }
       - name: Its deltas, then its feeds
         env:
@@ -700,7 +700,7 @@ jobs:
           } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
       - id: made
@@ -719,12 +719,12 @@ jobs:
         id: native-keys
         run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
       - if: steps.made.outputs.made == '1'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
       - if: steps.made.outputs.made == '1'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: stable-updater-win-arm64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
@@ -738,7 +738,7 @@ jobs:
           node scripts/native.ts fetch ghostty-vt win32-arm64
           node scripts/native.ts fetch engine win32-x64
       - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI != 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             libs/ui/out/win-arm64
@@ -747,7 +747,7 @@ jobs:
           key: mbui-win-arm64-build-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-arm64-build-
       - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI != 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .ci/mbc-store
           key: mbui-win-arm64-store-m-${{ needs.plan.outputs.sha }}
@@ -774,7 +774,7 @@ jobs:
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
       - if: steps.made.outputs.made == '1'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .ci/hbc
           key: mbui-win-posthog-hbc-${{ needs.plan.outputs.sha }}
@@ -820,7 +820,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
       - if: steps.made.outputs.made == '1'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: "release-desktop-win-arm64-stable", path: "${{ runner.temp }}/release", retention-days: 1 }
       - name: Pack and sign monoid's stable Windows app for ARM64 from the same build
         if: steps.made.outputs.made == '1'
@@ -834,7 +834,7 @@ jobs:
           sh scripts/release.sh --product monoid desktop-win-arm64
       - if: steps.monoid-build.outcome == 'success'
         id: monoid-upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         timeout-minutes: 1
         with: { name: "monoid-desktop-win-arm64-stable", path: "${{ runner.temp }}/monoid", if-no-files-found: error, retention-days: 1 }
@@ -848,9 +848,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: "release-desktop-win-arm64-stable", path: "${{ runner.temp }}/release" }
       - name: Its deltas, then its feed
         env:
@@ -868,9 +868,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: "monoid-desktop-win-arm64-stable", path: "${{ runner.temp }}/monoid" }
       - name: Put it in monoid's bucket (its files and deltas, then its feed)
         env:
@@ -891,7 +891,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - name: Put it in monoid's bucket (its files and deltas, then its feed)
         env:
@@ -917,7 +917,7 @@ jobs:
       MBUI_FRESH: 1
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
       - uses: ./.github/actions/setup
@@ -942,9 +942,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: "monoid-desktop-win-stable", path: "${{ runner.temp }}/monoid" }
       - name: Put it in monoid's bucket (its files and deltas, then its feed)
         env:
@@ -968,7 +968,7 @@ jobs:
       PION_CACHE_MAX_MB: "1024"
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - if: env.STILLFAIL_UI == 'pion'
         uses: ./.github/actions/node
@@ -1017,12 +1017,12 @@ jobs:
           # (the seed stands in for the stage-2 build only where one is said and is the very commit pinned)
           if [ -n "$seed_sha" ] && [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
       - if: env.STILLFAIL_UI == 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
       - if: env.STILLFAIL_UI == 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
           key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
@@ -1084,7 +1084,7 @@ jobs:
           "$PREFIX/bin/pionc" --version
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
       - if: env.STILLFAIL_UI == 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
@@ -1092,7 +1092,7 @@ jobs:
             pion-ui-git-v7-
             pion-ui-git-v6-
       - if: env.STILLFAIL_UI == 'pion'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
@@ -1117,7 +1117,7 @@ jobs:
             echo "::error::$wasm is $size bytes: over 20 MiB, wasm-opt did not run on it (PION_WASM_OPT=${PION_WASM_OPT:-})"
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui, retention-days: 1 }
 
   web:
@@ -1131,7 +1131,7 @@ jobs:
       STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
@@ -1139,7 +1139,7 @@ jobs:
       # web=build: built from the release's revision as the pipeline's static job builds main's (deploy.py, with the
       # same PostHog key), then deployed to app.still.fail as an artifact would be.
       - if: needs.plan.outputs.web == 'build'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui }
       - name: Build the release's web app and deploy it
         if: needs.plan.outputs.web == 'build'
@@ -1219,7 +1219,7 @@ jobs:
         mesh:win32-x64 runner:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:linux-x64 cli:win32-x64
     steps: &station-natives-linux-steps
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: "${{ needs.plan.outputs.sha }}" }
       - uses: ./.github/actions/node
       - &station-natives-missing
@@ -1256,7 +1256,7 @@ jobs:
         uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc' }
       - if: steps.missing.outputs.list != ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: "${{ github.sha }}"
           path: .ci-workflow
@@ -1266,7 +1266,7 @@ jobs:
         uses: ./.ci-workflow/.github/actions/setup-native-linux
         with: { parts: "${{ steps.missing.outputs.list }}" }
       - if: contains(steps.missing.outputs.list, 'pion-reader:') || contains(steps.missing.outputs.list, 'station-pion:') || contains(steps.missing.outputs.list, 'cli:')
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
@@ -1342,7 +1342,7 @@ jobs:
     env:
       WANT: reader:darwin-arm64 pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64 cli:darwin-arm64
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: '${{ needs.plan.outputs.sha }}'
           fetch-depth: 0
@@ -1387,14 +1387,14 @@ jobs:
       hand: ${{ steps.hand.outputs.key }}
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
       # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages
       # made of them)
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/Library/Caches/stillfail-build/station-ts/node
           key: station-node-dist-${{ hashFiles('.node-version') }}
@@ -1447,7 +1447,7 @@ jobs:
       HANDED: ${{ needs.station.outputs.hand }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             /scripts/
@@ -1471,7 +1471,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: sh scripts/release-put.sh --files "$RUNNER_TEMP/deltas"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: "deltas-station-stable-${{ matrix.platform }}-${{ needs.plan.outputs.sha }}", path: "${{ runner.temp }}/deltas", if-no-files-found: ignore, retention-days: 1 }
 
   # The stable station out: its staged files taken back, its platforms' deltas merged into station.json, then the four
@@ -1486,7 +1486,7 @@ jobs:
       HANDED: ${{ needs.station.outputs.hand }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             /scripts/
@@ -1502,7 +1502,7 @@ jobs:
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
       # (each platform's deltas, its job's; none, and the feed goes out as it was handed)
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with: { pattern: "deltas-station-stable-*-${{ needs.plan.outputs.sha }}", path: "${{ runner.temp }}/release", merge-multiple: true }
       - name: The station's deltas in its feed
@@ -1524,7 +1524,7 @@ jobs:
     environment: production
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - name: Deploy still.fail
@@ -1552,7 +1552,7 @@ jobs:
       TUI_COMMIT: ${{ needs.plan.outputs.sha }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
@@ -1580,7 +1580,7 @@ jobs:
               "$RUNNER_TEMP/$target/monoid-tui" "$RUNNER_TEMP/tui-release" "$RUNNER_TEMP/tui-meta"
           done
           sh scripts/release-put.sh --files "$RUNNER_TEMP/tui-release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: 'tui-meta-linux-${{ needs.plan.outputs.sha }}', path: '${{ runner.temp }}/tui-meta/*.json', if-no-files-found: error, retention-days: 1 }
 
   tui-mac:
@@ -1593,7 +1593,7 @@ jobs:
       TUI_BUILD: ${{ needs.plan.outputs.build }}
       TUI_COMMIT: ${{ needs.plan.outputs.sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: ./.github/actions/node
       - id: pion-ui
@@ -1622,7 +1622,7 @@ jobs:
           node scripts/tui-release.ts archive "$TUI_BUILD" "$TUI_COMMIT" darwin-arm64 \
             "$RUNNER_TEMP/monoid-tui" "$RUNNER_TEMP/tui-release" "$RUNNER_TEMP/tui-meta"
           sh scripts/release-put.sh --files "$RUNNER_TEMP/tui-release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: 'tui-meta-mac-${{ needs.plan.outputs.sha }}', path: '${{ runner.temp }}/tui-meta/*.json', if-no-files-found: error, retention-days: 1 }
 
   tui-put:
@@ -1636,12 +1636,12 @@ jobs:
       TUI_COMMIT: ${{ needs.plan.outputs.sha }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: ./.github/actions/node
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: 'tui-meta-linux-${{ needs.plan.outputs.sha }}', path: '${{ runner.temp }}/tui-meta/linux' }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: 'tui-meta-mac-${{ needs.plan.outputs.sha }}', path: '${{ runner.temp }}/tui-meta/mac' }
       - name: Sign and publish the stable TUI feed
         env:
@@ -1661,7 +1661,7 @@ jobs:
       contents: write
       id-token: write # the clouds believe it as it tells them a release is out (scripts/release-told.sh)
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with: { persist-credentials: false, ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - name: Record the fully published stable revision
         env:

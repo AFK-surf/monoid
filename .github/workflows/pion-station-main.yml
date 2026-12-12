@@ -284,7 +284,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -295,7 +295,7 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host, seed: station-host-engines }
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -501,7 +501,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -511,7 +511,7 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-sessions, seed: station-host }
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -640,7 +640,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - if: matrix.target != 'linux-x64'
@@ -650,7 +650,7 @@ jobs:
         with:
           pnpm-save: 'false'
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -659,7 +659,7 @@ jobs:
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Restore shared Zig 0.16.0 toolchain
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
@@ -671,7 +671,7 @@ jobs:
             mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
           fi
       - name: Restore Zig sysroot cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: pion-station-zig-sysroot-v1-${{ matrix.target }}-0.16.0
@@ -794,7 +794,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -805,7 +805,7 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-e2e-faults-0, seed: station-host-engines }
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -922,7 +922,7 @@ jobs:
         if: always() && !cancelled() && matrix.mode == 'blackbox'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blackbox-results-${{ matrix.shard }}
           path: |
@@ -966,7 +966,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -976,7 +976,7 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-token, seed: station-host-engines }
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1080,7 +1080,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -1095,7 +1095,7 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-upkeep, seed: station-host }
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1251,7 +1251,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -1262,7 +1262,7 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-engines }
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1377,7 +1377,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -1387,7 +1387,7 @@ jobs:
       - uses: ./.github/actions/pion-cas
         with: { mode: restore, slot: station-host-engines }
       - name: Restore pinned host compiler
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1485,7 +1485,7 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
 
@@ -1579,7 +1579,7 @@ jobs:
 
       - name: Cache pinned Pion toolchain
         if: steps.plan.outputs.main_unit == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -1665,7 +1665,7 @@ jobs:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
 
@@ -1707,7 +1707,7 @@ jobs:
         shell: bash
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
 
@@ -1746,7 +1746,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - uses: ./.github/actions/node
@@ -1797,7 +1797,7 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
 
@@ -1806,14 +1806,14 @@ jobs:
 
       - name: Cache pinned Pion toolchain
         if: env.RUN_HARNESS == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
       - name: Restore shared Zig 0.16.0 toolchain
         if: env.RUN_HARNESS == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
@@ -1830,7 +1830,7 @@ jobs:
       - name: Restore Zig sysroot cache (linux-x64)
         if: env.RUN_HARNESS == 'true'
         id: zig-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: pion-station-zig-sysroot-v1-linux-x64-0.16.0

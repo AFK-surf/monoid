@@ -10,7 +10,7 @@ runs:
   using: composite
   steps:
     # The newest release put in, looked up only: nothing downloaded yet
-    - uses: actions/cache/restore@v4
+    - uses: actions/cache/restore@v6
       id: newest
       with:
         # (in the runner's own tool cache: two runners on one machine (macos-ci's) shared ~/.moon-ci, and one's restore wrote
@@ -45,7 +45,7 @@ runs:
         t="$RUNNER_TOOL_CACHE"; [ "${{ runner.os }}" != Windows ] || t=$(cygpath -u "$t")
         rm -f "$t/moon-ci.key"
     - if: steps.newest.outputs.cache-matched-key != '' && steps.kept.outputs.kept != 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       id: moon
       with:
         path: ${{ runner.environment == 'self-hosted' && 'moon-ci-put' || format('{0}/moon-ci', runner.tool_cache) }}
