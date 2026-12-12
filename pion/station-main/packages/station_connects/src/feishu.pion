@@ -1267,7 +1267,6 @@ pub struct FeishuStatusCard {
   pub message_id : Option[String]
   pub mut sequence : Int
   pub started_at_ms : Int64
-  pub mut said : Bool
   pub mut no_entity : Bool
 }
 
@@ -1287,8 +1286,6 @@ pub struct FeishuConnector {
   pub mut last_event_create_time_ms : Int64
   mut status_cards : Map[String, FeishuStatusCard]
   mut status_cards_order : Array[String]
-  mut spoke_threads : Map[String, Bool]
-  mut spoke_threads_order : Array[String]
   mut person_cache : Map[String, (String, String)]
   mut person_cache_order : Array[String]
   mut chat_topics : Map[String, Bool]
@@ -1331,8 +1328,6 @@ pub fn FeishuConnector::new(
       last_event_create_time_ms: 0.to_int64(),
       status_cards: Map::new(),
       status_cards_order: [],
-      spoke_threads: Map::new(),
-      spoke_threads_order: [],
       person_cache: Map::new(),
       person_cache_order: [],
       chat_topics: Map::new(),
@@ -3269,37 +3264,14 @@ fn FeishuConnector::store_status_card(self : FeishuConnector, key : String, card
       }
       self.status_cards_order = rest
       self.status_cards.remove(oldest)
-      self.spoke_threads.remove(oldest)
     }
   }
   self.status_cards.set(key, card)
 }
 
-pub fn FeishuConnector::mark_status_spoke(self : FeishuConnector, thread : ThreadRef) -> Unit {
-  let key = thread.channel + "/" + thread.thread_ts
-  match self.status_cards.get(key) {
-    Some(sc) => {
-      sc.said = true
-      if !self.spoke_threads.contains(key) {
-        self.spoke_threads_order.push(key)
-        if self.spoke_threads_order.length() > 500 {
-          let oldest = self.spoke_threads_order[0]
-          let rest : Array[String] = []
-          for i in 1..<self.spoke_threads_order.length() {
-            rest.push(self.spoke_threads_order[i])
-          }
-          self.spoke_threads_order = rest
-          self.spoke_threads.remove(oldest)
-        }
-      }
-      self.spoke_threads.set(key, true)
-    }
-    None => ()
-  }
-}
-
 /// Opens, updates, or finishes a Feishu CardKit status card for `thread`, falling back to
 /// inline `PATCH /open-apis/im/v1/messages/<id>` per-thread if `cardkit:card:write` is unavailable.
+/// Cards are never recalled via `DELETE` (FB-145); ending a turn always updates the card to Done.
 pub fn FeishuConnector::update_status_card(
   self : FeishuConnector,
   transport : ConnectTransport,
@@ -3312,23 +3284,10 @@ pub fn FeishuConnector::update_status_card(
 ) -> Result[Unit, String] {
   let key = thread.channel + "/" + thread.thread_ts
   if status == "" {
-    let spoke_before = self.spoke_threads.contains(key)
-    self.spoke_threads.remove(key)
     match self.status_cards.get(key) {
       None => return Ok(())
       Some(sc) => {
         self.status_cards.remove(key)
-        if !sc.said && !spoke_before {
-          match sc.message_id {
-            Some(mid) => {
-              match self.call_api_parsed(transport, "DELETE", "/open-apis/im/v1/messages/" + mid, "", base_codec::json_null()) {
-                Ok(_) => return Ok(())
-                Err(_) => ()
-              }
-            }
-            None => ()
-          }
-        }
         let elapsed = if now_ms > sc.started_at_ms { now_ms - sc.started_at_ms } else { 1000.to_int64() }
         let done_json = feishu_done_card_json(elapsed, page_url=page_url)
         match sc.card_id {
@@ -3414,9 +3373,6 @@ pub fn FeishuConnector::update_status_card(
       if !called && (!has_msg || !heard || is_idle) {
         return Ok(())
       }
-      // Fresh turn status card: clear any stale spoke flag from a prior turn.
-      self.spoke_threads.remove(key)
-      let already_spoke = false
       let reply_root = self.resolve_reply_root(thread.thread_ts, thread.reply_to)
       let create_body = base_codec::json_obj([
         ("type", base_codec::json_str("card_json")),
@@ -3438,7 +3394,6 @@ pub fn FeishuConnector::update_status_card(
                     message_id: Some(mid),
                     sequence: 0,
                     started_at_ms: now_ms,
-                    said: already_spoke,
                     no_entity: false,
                   },
                 )
@@ -3459,7 +3414,6 @@ pub fn FeishuConnector::update_status_card(
               message_id: Some(mid),
               sequence: 0,
               started_at_ms: now_ms,
-              said: already_spoke,
               no_entity: true,
             },
           )

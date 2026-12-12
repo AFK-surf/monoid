@@ -550,10 +550,12 @@ test("surface: outside thread mode a group's thread is the group's conversation,
   }
 });
 
-test("surface: a turn for a message that called nobody shows no card until the agent does something, and one that says nothing takes its card back", async () => {
+test("surface: a turn for a message that called nobody shows no card until the agent does something, and a card is never taken back: it ends saying the turn is done (FB-145)", async () => {
   const r = await surfaceRig();
   try {
     const cards = () => r.fake.calls("POST", "/open-apis/im/v1/messages").length;
+    const recalls = () => r.fake.calls("DELETE", /^\/open-apis\/im\/v1\/messages\//).length;
+    const done = () => r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length;
     const here = { channel: "oc_g", threadTs: "om_a" };
     r.fake.message({ id: "om_a", text: "看看", at: true });
     r.fake.message({ id: "om_b", text: "闲聊" });
@@ -568,14 +570,16 @@ test("surface: a turn for a message that called nobody shows no card until the a
     r.surface.working(here, "om_b", "", null);
     await settle();
     assert.equal(cards(), 0);
-    // It went to work, then said nothing: the card went up, and comes down.
+    // It went to work, then said nothing: the card went up, and stays, saying the turn is over (Feishu leaves
+    // 「撤回了一条消息」 in the chat for each one taken back).
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "正在运行命令…", null);
     await r.fake.until("card made", () => cards() === 1);
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "", null);
-    await r.fake.until("recalled", () => r.fake.calls("DELETE", /^\/open-apis\/im\/v1\/messages\//).length === 1);
-    assert.equal(r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length, 0);
+    await r.fake.until("said done", () => done() === 1);
+    assert.equal(recalls(), 0, "never taken back");
+    assert.equal(JSON.stringify(r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//)[0]!.body).includes("完成"), true, "the card says the turn is done");
     // It said something: no card for thinking, and none left to change.
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "正在思考…", null);
@@ -584,17 +588,17 @@ test("surface: a turn for a message that called nobody shows no card until the a
     await r.t.adjust(1000);
     r.surface.working(here, "om_b", "", null);
     await settle();
-    assert.equal(r.fake.calls("DELETE", /^\/open-apis\/im\/v1\/messages\//).length, 1);
+    assert.equal(done(), 1);
     assert.equal(cards(), 2, "the card before, and what it said");
-    // Called by an @: the card at once; kept saying the turn is over when Feishu will not recall it.
+    // Called by an @: the card at once; it ends saying the turn is over, though the agent said nothing.
     await r.t.adjust(1000);
     r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_at" } });
     r.surface.working(here, "om_a", "正在思考…", null);
     await r.fake.until("card at once", () => cards() === 3);
-    r.fake.answer("DELETE /open-apis/im/v1/messages/om_at", { code: 230_000, msg: "too old" });
     await r.t.adjust(1000);
     r.surface.working(here, "om_a", "", null);
-    await r.fake.until("kept as done", () => r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length === 1);
+    await r.fake.until("said done again", () => done() === 2);
+    assert.equal(recalls(), 0, "never taken back");
   } finally {
     await r.close();
   }
@@ -664,7 +668,7 @@ test("surface: turns woken by no one's message here (a letter, a notice), after 
   }
 });
 
-test("surface: a station notice is not the agent's answer: a turn the account's cap queued takes its card back, never says it done (FB-149)", async () => {
+test("surface: a card whose turn got only a station notice ends saying done too, never taken back (FB-145)", async () => {
   const r = await surfaceRig();
   try {
     const cards = () => r.fake.calls("POST", "/open-apis/im/v1/messages").length;
@@ -673,17 +677,17 @@ test("surface: a station notice is not the agent's answer: a turn the account's 
     const here = { channel: "oc_g", threadTs: "om_a" };
     r.fake.message({ id: "om_a", text: "看看", at: true });
     await r.fake.until("heard", () => r.events.length === 1);
-    // Called by an @: its card at once; the station queues it on its account's cap and says so, and the try ends.
+    // Called by an @: its card at once; the station posts a notice of its own (a failure, a switch) and the turn ends.
+    // (A start its account's cap queues says nothing of working, so it opens no card at all: sessions_actors `say`.)
     r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_card" } });
     r.surface.working(here, "om_a", "正在思考…", null);
     await r.fake.until("card at once", () => cards() === 1);
-    await r.surface.post(here, markNotice("⏳ 排队中：账号处于新号保护期（8/8），有空位后自动启动"), []);
+    await r.surface.post(here, markNotice("⚠️ 已切换账号"), []);
     await r.t.adjust(1000);
     r.surface.working(here, "om_a", "", null);
-    await r.fake.until("its end shown", () => recalls() + done() > 0);
-    assert.equal(done(), 0, "a turn that only got the station's notice is never said 完成");
-    assert.equal(recalls(), 1, "its card taken back");
-    // Its turn runs once a slot frees, and the agent answers: that card ends saying it is done.
+    await r.fake.until("its end shown", () => done() === 1);
+    assert.equal(recalls(), 0, "never taken back");
+    // The next turn's card, the agent answering, ends the same.
     await r.t.adjust(1000);
     r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_card2" } });
     r.surface.working(here, "om_a", "正在思考…", null);
@@ -691,8 +695,8 @@ test("surface: a station notice is not the agent's answer: a turn the account's 
     await r.surface.post(here, "好了", []);
     await r.t.adjust(1000);
     r.surface.working(here, "om_a", "", null);
-    await r.fake.until("done", () => done() === 1);
-    assert.equal(recalls(), 1);
+    await r.fake.until("done", () => done() === 2);
+    assert.equal(recalls(), 0);
   } finally {
     await r.close();
   }
