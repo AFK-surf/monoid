@@ -25,6 +25,13 @@ fn ct_body(call : HeldCall) -> base_codec::Json {
   }
 }
 
+fn ct_num(j : base_codec::Json) -> Double {
+  match j {
+    base_codec::Json::Num(d, _) => d
+    _ => -1.0
+  }
+}
+
 fn ct_get(j : base_codec::Json, name : String) -> base_codec::Json {
   base_codec::json_get(j, name).unwrap_or(base_codec::Json::Null)
 }
@@ -90,12 +97,13 @@ test "client telemetry exports wake and redacted UI errors after the app consent
   let batch = ct_body(fetch)
   let resource = ct_get(ct_array(ct_get(batch, "resourceSpans"))[0], "resource")
   ct_must(ct_get(ct_attribute(resource, "service.version"), "stringValue") is base_codec::Json::Str("0.1.2420"), "export carries the app's current build")
+  ct_must(ct_get(ct_attribute(resource, "stillfail.core_kind"), "stringValue") is base_codec::Json::Str("pion"), "export tags Pion core batches")
   ct_must(base_codec::json_stringify(ct_get(ct_scope(batch), "scope")) == "{\"name\":\"stillfail-core\"}", "OTLP scope")
   let wake = ct_named(batch, "client.wake")
   ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("60000"), "wake duration encoded as an OTLP integer")
   ct_must(ct_get(ct_attribute(wake, "stillfail.reset"), "boolValue") is base_codec::Json::Bool(true), "wake reset")
   let err = ct_named(batch, "client.error")
-  ct_must(ct_get(ct_get(err, "status"), "code") is base_codec::Json::Num(_, "2"), "UI fault exports ERROR status")
+  ct_must(ct_num(ct_get(ct_get(err, "status"), "code")) == 2.0, "UI fault exports ERROR status")
   ct_must(ct_get(ct_attribute(err, "exception.message"), "stringValue") is base_codec::Json::Str("UI fault"), "UI diagnostic text is reduced to its category")
   ct_must(!base_codec::json_stringify(batch).contains("secret.txt"), "raw fault detail never leaves the app")
   h.reply(fetch, 200, "{}")
@@ -459,9 +467,9 @@ test "client telemetry station open and initial reads share the exported trace" 
   ct_must(ct_get(read, "name") is base_codec::Json::Str("station.read"), "threads parent is station.read")
   ct_must(base_codec::json_stringify(ct_get(open, "parentSpanId")) == base_codec::json_stringify(ct_get(connect, "spanId")), "the stream belongs to its opening")
   ct_must(base_codec::json_stringify(ct_get(threads, "parentSpanId")) == base_codec::json_stringify(ct_get(read, "spanId")), "the list belongs to the initial read")
-  ct_must(ct_get(ct_named(batch, "GET /admin/api/memory"), "kind") is base_codec::Json::Num(_, "3"), "station operation exports a client span")
+  ct_must(ct_num(ct_get(ct_named(batch, "GET /admin/api/memory"), "kind")) == 3.0, "station operation exports a client span")
   let memory = ct_named(batch, "memory.get")
-  ct_must(ct_get(memory, "kind") is base_codec::Json::Num(_, "1"), "station operation exports its initiating call")
+  ct_must(ct_num(ct_get(memory, "kind")) == 1.0, "station operation exports its initiating call")
   let http = ct_named(batch, "GET /admin/api/memory")
   ct_must(opt_str_param(http, "parentSpanId") == opt_str_param(memory, "spanId"), "forked Station HTTP span belongs to its call")
 }

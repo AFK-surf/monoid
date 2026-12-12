@@ -61,6 +61,27 @@ const genesisAs = (sub: string) => `personal-lock-genesis-${hex(utf8(sub))}`;
 /// found lost after it is told still.
 const statedAs = (sub: string) => `personal-lock-stated-${hex(utf8(sub))}`;
 const STATED_KEPT = 64;
+/// Write-ahead log for an atomic 24-word recovery lock replacement (`[genesis, seq1RecoverySucceeds]`): persisted
+/// BEFORE Cloud CAS (carrying ZERO raw entropy or words) so a lost Cloud response or crash replays the exact same
+/// target root and batch without creating orphan roots.
+const recoveryWalAs = (sub: string) => `personal-lock-recovery-wal-${hex(utf8(sub))}`;
+export type RecoveryWal = {
+  v: 1;
+  sub: string;
+  ws: string;
+  oldRoot: string;
+  cloudReplaceTarget?: string;
+  newRoot: string;
+  entries: Entry[];
+  retiredChain?: Entry[];
+  retiredOldRoot?: string;
+  stage: "prepared" | "cas_sent" | "retire_pending";
+};
+
+/// Persisted unverified foreign Cloud CAS head (`nonCasHead`, P2-1): survives offline restart so a downgraded device
+/// never briefly reverts to "Unlocked" before the next Cloud sync.
+const nonCasHeadAs = (sub: string) => `personal-lock-non-cas-head-${hex(utf8(sub))}`;
+
 /// The roots (genesis hashes) of the chains this device left behind when it began the lock anew, kept beside it.
 const leftAs = (sub: string) => `personal-lock-left-${hex(utf8(sub))}`;
 /// The stations this device heard say they keep the lock pinned (`#seenBeside`), kept beside it with its root and when
@@ -100,6 +121,19 @@ const REJECTED_TOFU_MAX = 32;
 /// Kept as one record, written whole (`#putNotMine`): the list, the last press's batch (`NotMineBatch`) and the number of
 /// the last press ever made (`seq`), so none is ever written without the others.
 const notMineAs = (sub: string) => `personal-elsewhere-not-mine-${hex(utf8(sub))}`;
+/// What a device on the person's own lock said of that lock's root, on a connection where it proved it knows the code
+/// it showed (views/pair.ts `tryOne`, the MAC checked), kept before this device's confirmation goes (`noteJoinRoot`):
+/// the device that signs this one on may do it minutes later (its person found, their phone unlocked), long after the
+/// new device stopped waiting on the line. A chain of that root with this device's key on it under this device's id, and
+/// with one of the devices that said it on it, is taken as it lands, from the stations or the cloud (`#joinable`): it is
+/// what `recoverJoined` takes within the try, for as long as JOIN_ROOT_SECS. Let go of once anything is pinned
+/// (`#pin`), and by `forget`.
+const joinRootsAs = (sub: string) => `personal-join-roots-${hex(utf8(sub))}`;
+const JOIN_ROOT_SECS = 7 * 86400;
+/// How many roots said are kept (one a device that took the code, a try at a time): the newest past it.
+const JOIN_ROOTS_MOST = 8;
+type JoinRoot = { root: string; by: string; at: number };
+type JoinRoots = { v: 1; key: string; device: string; roots: JoinRoot[] };
 /// How many of those are kept, the oldest let go past it: many times what one read tells (CANDIDATE_ROOTS_MAX), so
 /// that a station saying ever new geneses of its own wears out none dismissed within a thousand.
 const NOT_MINE_MAX = 1024;
@@ -190,12 +224,13 @@ const verifies = (id: string, sig: string, bytes: Uint8Array) => {
 
 /// `sign_key`: the key the device signs workspaces' locks with, as its entry on the chain says it (the rules' fold reads
 /// only key, id and label: `signKeys` reads it of the entries).
-export type Device = { key: string; id: string; label: string; sign_key?: string };
+export type Device = { key: string; id: string; label: string; sign_key?: string; sign_keys?: readonly string[] };
 export type PersonSucceed = { root: string; at: number };
 export type Chain = {
   readonly devices: ReadonlyMap<string, Device>;
   readonly hash: string | null;
   readonly genesis?: string;
+  readonly genesisRecoveryPub?: string;
   readonly recoveryPubs?: Readonly<Record<string, string>>;
   readonly recoverySucceeds?: Readonly<Record<string, readonly PersonSucceed[]>>;
   readonly retired?: boolean;
@@ -279,6 +314,7 @@ export function checkChain(entries: readonly Entry[], sub: string): Chain | null
         devices: new Map((out.devices as Device[]).map((d) => [d.key, d])),
         hash: out.head,
         genesis: out.genesis,
+        ...(typeof out.genesis_recovery_pub === "string" ? { genesisRecoveryPub: out.genesis_recovery_pub } : {}),
         ...(out.recovery_pubs !== undefined ? { recoveryPubs: out.recovery_pubs as Record<string, string> } : {}),
         ...(out.recovery_succeeds !== undefined ? { recoverySucceeds: out.recovery_succeeds as Record<string, PersonSucceed[]> } : {}),
         ...(out.retired === true ? { retired: true } : {}),
@@ -366,7 +402,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub), genesisAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub), genesisAs(sub), joinRootsAs(sub), nonCasHeadAs(sub), recoveryWalAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -563,6 +599,16 @@ function subjectOf(e: Entry): string | null {
 
 const PATH = "/v1/me/personal-lock";
 
+const HASH_HEX = /^[0-9a-f]{64}$/;
+
+/// The roots said on a proved connection as kept (`joinRootsAs`), or null where what is kept is none or not of that shape.
+function joinRootsOf(kept: Uint8Array | null): JoinRoots | null {
+  const j = parseJson(kept) as J;
+  if (!isObject(j) || j.v !== 1 || typeof j.key !== "string" || typeof j.device !== "string" || !Array.isArray(j.roots)) return null;
+  const roots = (j.roots as unknown[]).filter((r): r is JoinRoot => isObject(r) && typeof r.root === "string" && HASH_HEX.test(r.root) && typeof r.by === "string" && typeof r.at === "number" && Number.isFinite(r.at));
+  return roots.length === 0 ? null : { v: 1, key: j.key, device: j.device, roots: roots.slice(-JOIN_ROOTS_MOST) };
+}
+
 export class PersonalLock {
   readonly #env: PersonalEnv;
   /// The chain pinned here, each person's; what the cloud has where this is not it.
@@ -673,6 +719,19 @@ export class PersonalLock {
   readonly #cloudSeen = new Map<string, Entry[]>();
   /// Per-account coalescing state for `/v1/events` `personal_lock` push syncs (`cloudNotified`).
   readonly #cloudPulling = new Map<string, { again: boolean }>();
+  /// Whether Cloud advertised `"person-retire"` in `GET /v1/me/personal-lock` `serves` for each account (Phase 2 gate).
+  readonly #cloudRetireServed = new Map<string, boolean>();
+  /// Deterministic non-CAS-head downgrade state (Opus P0-1 / Astra #5): when Cloud's verified active CAS head differs
+  /// from this device's pinned root with NO verified `recovery_succeeds` or `chain.retire { by: "recovery" }`, we NEVER
+  /// auto-forget the pinned root (keeping existing local vaults read-only) and instead mark `nonCasHead` so the Vault
+  /// UI deterministically shows Locked with a passive account-security notice.
+  readonly #nonCasHead = new Map<string, { cloudRoot: string; verifiedSuccession: boolean }>();
+  /// In-memory mirror of persisted `recoveryWalAs(sub)` for crash-safe atomic `[genesis, recovery_succeeds]` CAS.
+  readonly #recoveryWal = new Map<string, RecoveryWal>();
+  /// Guards single-flight background draining of `stage: "retire_pending"` WAL entries per `sub`.
+  readonly #drainingRetire = new Set<string>();
+  /// The roots said on a connection proved by a code, by account (`joinRootsAs`, `noteJoinRoot`).
+  readonly #joinRoots = new Map<string, JoinRoots>();
   /// This device's key made and handed out one at a time (`#madeKey`): the key is one for all accounts here.
   readonly #keying = Semaphore.makeUnsafe(1);
   /// The key `beginQuietly` made, while nothing else took it up (`#madeKey` gave it out again): only such a key is
@@ -710,6 +769,130 @@ export class PersonalLock {
     return this.#pinned.get(sub) ?? EMPTY_PINNED;
   }
 
+  /// Last verified chain seen from stations or Cloud for `sub` (read only, used by recovery unlock parity with Pion).
+  seenOf(sub: string): readonly Entry[] {
+    return this.#seen.get(sub) ?? EMPTY_PINNED;
+  }
+
+  /// Last verified Cloud chain seen for `sub` (read only, used by recovery unlock parity with Pion).
+  cloudSeenOf(sub: string): readonly Entry[] {
+    return this.#cloudSeen.get(sub) ?? EMPTY_PINNED;
+  }
+
+  /// Whether Cloud advertised `"person-retire"` in `serves` for `sub` (Phase 2 rolling floor gate).
+  personRetireServed(sub: string): boolean {
+    return this.#cloudRetireServed.get(sub) === true;
+  }
+
+  /// Deterministic non-CAS-head downgrade state (Opus P0-1 / Astra #5): non-null when Cloud's verified active CAS head
+  /// differs from this device's pinned root with no verified recovery succession or `chain.retire { by: "recovery" }`.
+  nonCasHead(sub: string): { cloudRoot: string; verifiedSuccession: boolean } | null {
+    const pinned = this.#pinned.get(sub);
+    if (!pinned || pinned.length === 0) return null;
+    const info = this.#nonCasHead.get(sub);
+    if (info === undefined || info.cloudRoot === rootOf(pinned)) return null;
+    return info;
+  }
+
+  /// Active devices on the foreign Cloud CAS head when downgraded via `nonCasHead`, for `adb.personalJoin` (`laterHello`).
+  nonCasHeadApprovers(sub: string): Device[] {
+    const info = this.nonCasHead(sub);
+    if (!info) return [];
+    const seen = this.#cloudSeen.get(sub);
+    if (!seen || seen.length === 0 || rootOf(seen) !== info.cloudRoot) return [];
+    const ch = checkChain(seen, sub);
+    if (ch === null || ch.retired === true) return [];
+    const myKey = this.#keyOf(sub);
+    return [...ch.devices.values()].filter((d) => d.key !== myKey);
+  }
+
+  /// Ensures `nonCasHeadApprovers(sub)` is populated even after a cold restart where `#cloudSeen` is empty:
+  /// fetches `GET /v1/me/personal-lock` via `#syncFromCloud(sub)` before returning the foreign Cloud head's devices.
+  refreshNonCasHeadApprovers(sub: string): Effect.Effect<Device[]> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.nonCasHead(sub) === null) return [];
+      const cached = this.nonCasHeadApprovers(sub);
+      if (cached.length > 0) return cached;
+      yield* Effect.ignore(this.#syncFromCloud(sub), { log: "Unhandled", message: "personal lock refresh nonCasHead approvers" });
+      return this.nonCasHeadApprovers(sub);
+    });
+  }
+
+  /// Drains a persisted `stage: "retire_pending"` Recovery WAL by retrying the pre-signed Phase 2
+  /// `chain.retire { by: "recovery", successor }` POST to Cloud (`root: oldRoot, reconcile: true`) and stations.
+  #drainPendingRetire(sub: string): Effect.Effect<void> {
+    if (this.#drainingRetire.has(sub)) return Effect.void;
+    const wal = this.#recoveryWal.get(sub);
+    if (!wal || wal.stage !== "retire_pending" || !Array.isArray(wal.retiredChain) || wal.retiredChain.length === 0) {
+      return Effect.void;
+    }
+    this.#drainingRetire.add(sub);
+    const retiredChain = wal.retiredChain;
+    const retRoot = wal.retiredOldRoot ?? entryHash(retiredChain[0]!);
+    return Effect.ensuring(
+      Effect.gen({ self: this }, function* () {
+        const res = yield* Effect.result(
+          Effect.flatMap(
+            Effect.timeoutOption(
+              this.#env.cloud(sub, "POST", PATH, { entries: retiredChain, cas: true, root: retRoot, reconcile: true }),
+              CLOUD_WRITE_MS,
+            ),
+            (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent())),
+          ),
+        );
+        this.#env.stations?.carry?.(sub, retiredChain);
+        if (res._tag === "Success" || res.failure.code === "lock_refused") {
+          const cur = this.#recoveryWal.get(sub);
+          if (cur?.stage === "retire_pending" && cur.newRoot === wal.newRoot) {
+            this.#recoveryWal.delete(sub);
+            yield* Effect.ignore(this.#write(recoveryWalAs(sub), null));
+          }
+        }
+      }),
+      Effect.sync(() => void this.#drainingRetire.delete(sub)),
+    );
+  }
+
+  #setNonCasHead(sub: string, info: { cloudRoot: string; verifiedSuccession: boolean }): boolean {
+    const prev = this.#nonCasHead.get(sub);
+    if (prev?.cloudRoot === info.cloudRoot && prev.verifiedSuccession === info.verifiedSuccession) return false;
+    this.#nonCasHead.set(sub, info);
+    this.#env.runner.fork(Effect.ignore(this.#write(nonCasHeadAs(sub), utf8(JSON.stringify(info)))));
+    return true;
+  }
+
+  #clearNonCasHead(sub: string): boolean {
+    const had = this.#nonCasHead.delete(sub);
+    if (had) this.#env.runner.fork(Effect.ignore(this.#write(nonCasHeadAs(sub), null)));
+    return had;
+  }
+
+  #noteCloudServes(sub: string, got: { serves?: unknown } | null | undefined): void {
+    if (Array.isArray(got?.serves) && got.serves.includes("person-retire")) {
+      this.#cloudRetireServed.set(sub, true);
+    }
+  }
+
+  #hasVerifiedSuccession(
+    pinnedChain: Chain | null,
+    pinnedRoot: string,
+    cloudChain: Chain | null,
+    cloudRoot: string,
+    archivedOldChain: Chain | null,
+  ): boolean {
+    if (archivedOldChain?.retired === true && archivedOldChain.retiredBy === "recovery" && archivedOldChain.successor === cloudRoot) {
+      return true;
+    }
+    if (pinnedChain?.recoveryPubs && cloudChain?.recoveryPubs && cloudChain?.recoverySucceeds) {
+      for (const [wsTag, pub] of Object.entries(pinnedChain.recoveryPubs)) {
+        if (cloudChain.recoveryPubs[wsTag] === pub && (cloudChain.recoverySucceeds[wsTag] ?? []).some((s) => s.root === pinnedRoot)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /// The chain pinned here as read so far, what it says.
   chain(sub: string): Chain | null {
     return checkChain(this.#pinned.get(sub) ?? [], sub);
@@ -734,8 +917,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept, genesisKept] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub)), read(genesisAs(sub))],
+        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept, genesisKept, joinRootsKept, nonCasKept, recWalKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub)), read(genesisAs(sub)), read(joinRootsAs(sub)), read(nonCasHeadAs(sub)), read(recoveryWalAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -748,6 +931,10 @@ export class PersonalLock {
             // (one on the chain now, written before the chain was, is not aside)
             const on = new Set(said.map(hashOf));
             if (Array.isArray(aside)) this.#aside.set(sub, (aside as Entry[]).filter((e) => typeof e === "object" && e !== null && !on.has(hashOf(e))));
+            const nc = parseJson(nonCasKept) as J;
+            if (isObject(nc) && typeof nc.cloudRoot === "string" && /^[0-9a-f]{64}$/.test(nc.cloudRoot) && nc.cloudRoot !== rootOf(said)) {
+              this.#nonCasHead.set(sub, { cloudRoot: nc.cloudRoot, verifiedSuccession: nc.verifiedSuccession === true });
+            }
           }
           this.#left.set(sub, left);
           const pending = parseJson(pendingKept) as unknown;
@@ -897,6 +1084,27 @@ export class PersonalLock {
           } else if (genesisKept !== null && pinnedRoot !== null) {
             this.#env.runner.fork(Effect.ignore(this.#write(genesisAs(sub), null)));
           }
+          // (roots said on a proved connection: kept only while nothing is pinned, `#pin` letting them go)
+          const joinSaid = joinRootsOf(joinRootsKept);
+          if (joinSaid !== null && (this.#pinned.get(sub)?.length ?? 0) === 0) this.#joinRoots.set(sub, joinSaid);
+          else if (joinRootsKept !== null) this.#env.runner.fork(Effect.ignore(this.#write(joinRootsAs(sub), null)));
+          const rwal = parseJson(recWalKept) as J;
+          if (
+            isObject(rwal)
+            && rwal.v === 1
+            && rwal.sub === sub
+            && typeof rwal.ws === "string"
+            && typeof rwal.oldRoot === "string"
+            && typeof rwal.newRoot === "string"
+            && Array.isArray(rwal.entries)
+            && (rwal.stage === "prepared" || rwal.stage === "cas_sent" || rwal.stage === "retire_pending")
+          ) {
+            const loadedRecWal = rwal as unknown as RecoveryWal;
+            this.#recoveryWal.set(sub, loadedRecWal);
+            if (loadedRecWal.stage === "retire_pending" && Array.isArray(loadedRecWal.retiredChain) && loadedRecWal.retiredChain.length > 0) {
+              this.#env.runner.fork(this.#drainPendingRetire(sub));
+            }
+          }
           this.#loaded.add(sub);
           const waiting = this.#loads.get(sub);
           if (waiting !== undefined) {
@@ -979,7 +1187,9 @@ export class PersonalLock {
       if (this.#cloudHintsChecked.has(sub)) return Effect.void;
       this.#cloudHintsChecked.add(sub);
       const again = Effect.sync(() => void this.#cloudHintsChecked.delete(sub));
-      if ((this.#pinned.get(sub)?.length ?? 0) > 0) return Effect.catch(this.#syncFromCloud(sub), () => again);
+      // (a root said on a proved connection waits for that lock: the cloud's chain read and taken where it is that one,
+      // `#syncFromCloud`, not only noted)
+      if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.#joinRoots.has(sub)) return Effect.catch(this.#syncFromCloud(sub), () => again);
       return Effect.gen({ self: this }, function* () {
         const got = yield* this.#env.cloud(sub, "GET", PATH, null) as Effect.Effect<{ entries?: unknown[] } | null, CoreError>;
         // (a lock pinned or heard meanwhile: the cloud's word is behind what is known)
@@ -1048,7 +1258,8 @@ export class PersonalLock {
                 yield* this.#heard(sub, lateBest, lateMore, { chains: lateChains, n: this.#nextHeard(sub), no });
                 made = this.#heardOf(sub, no, merged, false, reached, this.#othersIn(sub, merged), unanswered);
               } else if (cloudRes._tag === "Success" && cloudRes.success._tag === "Some") {
-                const said = cloudRes.success.value as { entries?: Entry[] } | null;
+                const said = cloudRes.success.value as { entries?: Entry[]; serves?: unknown } | null;
+                this.#noteCloudServes(sub, said);
                 if (Array.isArray(said?.entries)) {
                   const entries = said.entries;
                   if (entries.length === 0) {
@@ -1102,13 +1313,16 @@ export class PersonalLock {
         }
         return chains !== null;
       }));
+      if (this.#recoveryWal.get(sub)?.stage === "retire_pending") {
+        this.#env.runner.fork(this.#drainPendingRetire(sub));
+      }
       if (kept !== false || !cloudFallback) return made;
       yield* step(Effect.gen({ self: this }, function* () {
         const unanswered = stations?.unanswered?.(sub) ?? [];
         const unaskedNow = stations?.unasked?.(sub) ?? [];
         const fgCorroborate = corroborate && (this.#pinned.get(sub)?.length ?? 0) === 0;
         const fallbackToFailClosed = fgCorroborate && (unanswered.length > 0 || unaskedNow.length > 0);
-        let said: { entries?: Entry[] } | null;
+        let said: { entries?: Entry[]; serves?: unknown } | null;
         if (fgCorroborate) {
           const cloudRes = yield* Effect.result(
             Effect.timeoutOption(env.cloud(sub, "GET", PATH, null), CLOUD_WRITE_MS), // timer: a deadline on a cloud personal-lock corroboration read
@@ -1135,10 +1349,11 @@ export class PersonalLock {
             if (cloudRes._tag === "Failure") return yield* Effect.fail(cloudRes.failure);
             return yield* Effect.fail(cloudSilent());
           }
-          said = cloudRes.success.value as { entries?: Entry[] } | null;
+          said = cloudRes.success.value as { entries?: Entry[]; serves?: unknown } | null;
         } else {
-          said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
+          said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[]; serves?: unknown } | null;
         }
+        this.#noteCloudServes(sub, said);
         const entriesExplicit = Array.isArray(said?.entries);
         let entries: Entry[] = Array.isArray(said?.entries) ? said.entries : [];
         const pinned = this.#pinned.get(sub) ?? [];
@@ -1650,6 +1865,9 @@ export class PersonalLock {
       // elsewhere: taken for one, the person was warned their devices had been set anew, by one station's being late.
       const behind = entries.length > 0 && entries.length < pinned.length && entries.every((e, i) => entryHash(e) === entryHash(pinned[i]!));
       const ofPinned = pinned.length > 0 && entries.length > 0 && entryHash(entries[0]!) === entryHash(pinned[0]!);
+      // (nothing pinned, a root said on a proved connection waited for: looked for among every chain heard, each root's
+      // put together, not the one `#best` picked alone, so a retirement told or a root read beside another counts)
+      const joinChain = pinned.length === 0 && this.#joinRoots.has(sub) ? yield* this.#joinCandidate(sub, [entries, ...stationChains]) : null;
       if ((ofPinned && !grows && !behind) || (pinned.length > 0 && more.length > 0)) {
         const t = this.#chosen(sub, [...(ofPinned ? entries : []), ...more]);
         if (t !== null && t.changed) yield* this.#pin(sub, t.kept.entries, t.kept.aside);
@@ -1780,6 +1998,14 @@ export class PersonalLock {
           );
         if ((stations || noStations) && (this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
           yield* this.#pin(sub, entries);
+          this.#putSeen(sub, null);
+          this.#candidates.delete(sub);
+        }
+      } else if (joinChain !== null) {
+        // (a device whose code was typed here said this root, and put this device on it after the try had ended: the
+        // stations' word or the cloud's alike, as `recoverJoined` takes it, neither forging the signatures that decide)
+        if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
+          yield* this.#pin(sub, joinChain);
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
         }
@@ -2013,6 +2239,8 @@ export class PersonalLock {
   /// read less what is on the chain).
   #pin(sub: string, entries: Entry[], aside?: Entry[]): Effect.Effect<void, CoreError> {
     this.#unheldOf.delete(sub);
+    // (pinned: what a root said waited for is done with, whichever way the lock came)
+    if (entries.length > 0 && this.#joinRoots.delete(sub)) this.#env.runner.fork(Effect.ignore(this.#write(joinRootsAs(sub), null)));
     const was = this.#pinned.get(sub) ?? [];
     const same = was[0] !== undefined && entries[0] !== undefined && entryHash(was[0]) === entryHash(entries[0]);
     const on = new Set(entries.map(hashOf));
@@ -2022,6 +2250,9 @@ export class PersonalLock {
     this.#aside.set(sub, off);
     this.#cloudSeen.delete(sub);
     const pinnedRoot = entries[0] === undefined ? null : entryHash(entries[0]);
+    if (pinnedRoot !== null && this.#nonCasHead.get(sub)?.cloudRoot === pinnedRoot) {
+      this.#clearNonCasHead(sub);
+    }
     const activeWal = this.#tofuWal.get(sub);
     if (activeWal !== undefined && pinnedRoot !== null && activeWal.root !== pinnedRoot) {
       this.#env.runner.fork(this.retireTofuWal(sub));
@@ -2213,6 +2444,283 @@ export class PersonalLock {
         yield* this.#addApproved(sub, seed, within);
       }
       return pending === null ? null : { pending: pendingRow(pending, this.#env.stations?.names?.(sub) ?? []) };
+    });
+  }
+
+  /// Replace `sub`'s personal lock via 24-word recovery using ONE atomic Cloud CAS `replace` batch
+  /// (`[genesis, seq1RecoverySucceeds]`) with a crash-safe WAL (`recoveryWalAs(sub)`) persisted BEFORE Cloud CAS
+  /// (Opus P1-1 / Astra #4). Never persists raw recovery entropy or words. Replays the exact WAL batch on lost Cloud
+  /// response so no orphan root is ever created.
+  replaceWithRecoveryBatch(
+    sub: string,
+    reason: string,
+    opts: {
+      ws: string;
+      oldRoot: string;
+      cloudReplaceTarget?: string;
+      wsTag: string;
+      recoveryPub: string;
+      recoverySeed: Uint8Array;
+      succeedsRoots: readonly string[];
+      oldChain?: readonly Entry[];
+      retireReason?: string;
+      signGenesis: (deviceKey: string) => { pub: string; sig: string };
+      signPub: (newGenesis: string) => string;
+      signSucceed: (prevRoot: string, newGenesis: string) => string;
+    },
+  ): Effect.Effect<{ newRoot: string; entries: Entry[]; retiredDelivered: boolean }, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const replaceTarget = opts.cloudReplaceTarget ?? opts.oldRoot;
+      const buildRetiredChain = (oldChain: readonly Entry[] | undefined, successorRoot: string): Entry[] | undefined => {
+        if (!this.personRetireServed(sub) || !oldChain || oldChain.length === 0) return undefined;
+        const foldedOld = checkChain(oldChain, sub);
+        if (foldedOld === null || foldedOld.retired === true || foldedOld.genesisRecoveryPub !== opts.recoveryPub) return undefined;
+        const oRoot = entryHash(oldChain[0]!);
+        if (!/^[0-9a-f]{64}$/.test(successorRoot) || successorRoot === oRoot) return undefined;
+        const last = oldChain[oldChain.length - 1]!;
+        const body: Record<string, unknown> = {
+          by: "recovery",
+          successor: successorRoot,
+          ...(opts.retireReason ? { reason: opts.retireReason.slice(0, 120) } : {}),
+        };
+        const base = {
+          v: 1 as const,
+          ws: personOf(sub),
+          seq: last.seq + 1,
+          prev: entryHash(last),
+          at: Math.max(Math.floor(this.#env.host.nowMs() / 1000), last.at),
+          kind: "chain.retire",
+          body,
+        };
+        const retireEntry: Entry = {
+          ...base,
+          sig: { key: opts.recoveryPub, alg: "Ed25519", sig: hex(ed25519.sign(signedBytes(entryHash(base)), opts.recoverySeed)) },
+        };
+        const retiredChain = [...oldChain, retireEntry];
+        return checkChain(retiredChain, sub)?.retired === true ? retiredChain : undefined;
+      };
+      // Check for an existing persisted RecoveryWal for this exact (oldRoot, replaceTarget, ws) to replay idempotently
+      // after a crash or lost Cloud response (no duplicate root created; zero raw entropy persisted).
+      let wal = this.#recoveryWal.get(sub) ?? null;
+      if (wal === null) {
+        const raw = yield* Effect.orElseSucceed(this.#read(recoveryWalAs(sub)), () => null);
+        if (raw !== null) {
+          try {
+            const parsed = JSON.parse(fromUtf8(raw)) as RecoveryWal;
+            if (parsed && parsed.v === 1 && parsed.sub === sub && Array.isArray(parsed.entries) && parsed.entries.length >= 1) {
+              wal = parsed;
+              this.#recoveryWal.set(sub, wal);
+            }
+          } catch {
+            // Corrupt WAL ignored; fresh batch will be built.
+          }
+        }
+      }
+      let batchEntries: Entry[];
+      let newRoot: string;
+      let retiredChain: Entry[] | undefined;
+      if (
+        wal !== null
+        && wal.oldRoot === opts.oldRoot
+        && (wal.cloudReplaceTarget ?? wal.oldRoot) === replaceTarget
+        && wal.ws === opts.ws
+        && checkChain(wal.entries, sub) !== null
+      ) {
+        batchEntries = wal.entries;
+        newRoot = wal.newRoot;
+        retiredChain = wal.retiredChain ?? buildRetiredChain(opts.oldChain, newRoot);
+      } else {
+        const { id: key, seed: made } = yield* this.#madeKey(reason);
+        const id = yield* this.#env.device();
+        const seed = made ?? (yield* this.#unsealKey(KEY, reason));
+        try {
+          if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
+          const signKey = this.#mySignKey();
+          const label = this.#env.label();
+          const deviceBody: Record<string, unknown> = {
+            key,
+            id,
+            label,
+            ...(signKey !== null && SIGN_KEY.test(signKey) ? { sign_key: signKey } : {}),
+          };
+          const genesisBody: Record<string, unknown> = {
+            sub,
+            device: deviceBody,
+            ...(this.personRetireServed(sub) ? { recovery_pub: opts.signGenesis(key) } : {}),
+          };
+          const genesis = this.#entry(sub, seed, key, "genesis", genesisBody, []);
+          newRoot = entryHash(genesis);
+          const uniqueRoots = [...new Set([opts.oldRoot, ...opts.succeedsRoots].filter((r) => /^[0-9a-f]{64}$/.test(r) && r !== newRoot))].slice(0, 8);
+          const seq1Body: Record<string, unknown> = {
+            key,
+            id,
+            label,
+            ...(signKey !== null && SIGN_KEY.test(signKey) ? { sign_key: signKey } : {}),
+            recovery_pub: { t: opts.wsTag, pub: opts.recoveryPub, sig: opts.signPub(newRoot) },
+            ...(uniqueRoots.length > 0
+              ? {
+                  recovery_succeeds: {
+                    t: opts.wsTag,
+                    roots: uniqueRoots.map((r) => ({ root: r, sig: opts.signSucceed(r, newRoot) })),
+                  },
+                }
+              : {}),
+          };
+          const seq1 = this.#entry(sub, seed, key, "device", seq1Body, [genesis]);
+          batchEntries = [genesis, seq1];
+        } finally {
+          seed.fill(0);
+        }
+        retiredChain = buildRetiredChain(opts.oldChain, newRoot);
+        wal = {
+          v: 1,
+          sub,
+          ws: opts.ws,
+          oldRoot: opts.oldRoot,
+          cloudReplaceTarget: replaceTarget,
+          newRoot,
+          entries: batchEntries,
+          ...(retiredChain !== undefined ? { retiredChain, retiredOldRoot: opts.oldRoot } : {}),
+          stage: "prepared",
+        };
+        // Persist WAL (including pre-signed `retiredChain`, zero raw entropy) BEFORE Cloud CAS (fail closed on storage error).
+        yield* Effect.mapError(this.#write(recoveryWalAs(sub), utf8(JSON.stringify(wal))), asCoreError);
+        this.#recoveryWal.set(sub, wal);
+      }
+      // Submit ONE atomic `replace` batch `[genesis, seq1]` to Cloud Account DO (skip if WAL already reached `retire_pending`).
+      if (wal.stage !== "retire_pending") {
+        const casRes = yield* Effect.result(
+          Effect.flatMap(
+            Effect.timeoutOption(
+              this.#env.cloud(sub, "POST", PATH, { entries: batchEntries, cas: true, replace: replaceTarget }),
+              CLOUD_WRITE_MS, // timer: bounded deadline on atomic recovery replace CAS
+            ),
+            (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent())),
+          ),
+        );
+        if (casRes._tag === "Failure") {
+          // On uncertain transport error, verify via Cloud GET whether our exact batch committed before failing.
+          if (isUncertainCloudTransport(casRes.failure)) {
+            const got = yield* Effect.orElseSucceed(
+              Effect.timeoutOption(this.#env.cloud(sub, "GET", PATH, null), 3_000),
+              () => ({ _tag: "None" as const }),
+            );
+            const cloudEntries = got._tag === "Some" && Array.isArray((got.value as J)?.entries) ? ((got.value as J).entries as Entry[]) : [];
+            if (cloudEntries.length >= batchEntries.length && rootOf(cloudEntries) === newRoot && checkChain(cloudEntries, sub) !== null) {
+              batchEntries = cloudEntries;
+            } else {
+              return yield* Effect.fail(casRes.failure);
+            }
+          } else {
+            // Definitive Cloud refusal (e.g. 409 lock_exists because active root changed): clear WAL so caller retries cleanly.
+            if (casRes.failure.code === "lock_exists" || casRes.failure.code === "lock_conflict" || casRes.failure.code === "lock_refused") {
+              this.#recoveryWal.delete(sub);
+              yield* Effect.ignore(this.#write(recoveryWalAs(sub), null));
+            }
+            return yield* Effect.fail(casRes.failure);
+          }
+        }
+      }
+      // Cloud CAS confirmed: pin locally, clear nonCasHead, leave old root(s).
+      this.#clearNonCasHead(sub);
+      yield* this.#pin(sub, batchEntries);
+      const leaveRoots = replaceTarget !== opts.oldRoot ? [opts.oldRoot, replaceTarget] : [opts.oldRoot];
+      yield* this.#leave(sub, leaveRoots);
+      this.#putSeen(sub, null);
+      // P1-3: Reliably deliver pre-signed `retiredChain` to Cloud (`root: oldRoot, reconcile: true`) + stations before
+      // clearing WAL; if Cloud fails transiently, persist `stage: "retire_pending"` so subsequent retries complete it.
+      let retiredDelivered = false;
+      if (retiredChain !== undefined && retiredChain.length > 0) {
+        const retRoot = entryHash(retiredChain[0]!);
+        const retireRes = yield* Effect.result(
+          Effect.flatMap(
+            Effect.timeoutOption(
+              this.#env.cloud(sub, "POST", PATH, { entries: retiredChain, cas: true, root: retRoot, reconcile: true }),
+              CLOUD_WRITE_MS,
+            ),
+            (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent())),
+          ),
+        );
+        this.#env.stations?.carry?.(sub, retiredChain);
+        if (retireRes._tag === "Success") {
+          retiredDelivered = true;
+          this.#recoveryWal.delete(sub);
+          yield* Effect.ignore(this.#write(recoveryWalAs(sub), null));
+        } else {
+          const pendingWal: RecoveryWal = { ...wal, retiredChain, retiredOldRoot: retRoot, stage: "retire_pending" };
+          this.#recoveryWal.set(sub, pendingWal);
+          yield* Effect.ignore(this.#write(recoveryWalAs(sub), utf8(JSON.stringify(pendingWal))));
+        }
+      } else {
+        this.#recoveryWal.delete(sub);
+        yield* Effect.ignore(this.#write(recoveryWalAs(sub), null));
+      }
+      // P1-4: Wait with a bounded timeout for `bring` to deliver the new root to reachable stations BEFORE returning
+      // so the immediately following `PUT /vault/boxes` does not race ahead of station lock delivery.
+      if (this.#env.stations?.bring) {
+        yield* Effect.ignore(
+          Effect.timeoutOption(this.#env.stations.bring(sub, batchEntries, this.asked()), 3_000),
+          { log: "Unhandled", message: "personal lock bring after recovery batch" },
+        );
+      } else {
+        this.#env.stations?.carry?.(sub, batchEntries);
+      }
+      this.#env.changed();
+      return { newRoot, entries: batchEntries, retiredDelivered };
+    }));
+  }
+
+  /// Phase 2 `chain.retire { by: "recovery", successor }` writer (#11352): signs a terminal retirement entry on
+  /// `oldChain` using the immutable genesis recovery key (`genesis_recovery_pub`), submits it to Cloud
+  /// (`root: oldRoot, reconcile: true`) and forwards to reachable stations. Requires `personRetireServed(sub)` and
+  /// `oldChain`'s `genesisRecoveryPub === recoveryPub`.
+  retireOldRootByRecovery(
+    sub: string,
+    oldChain: readonly Entry[],
+    recoverySeed: Uint8Array,
+    recoveryPub: string,
+    successorRoot: string,
+    reason?: string,
+  ): Effect.Effect<boolean, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      if (!this.personRetireServed(sub) || oldChain.length === 0) return false;
+      const foldedOld = checkChain(oldChain, sub);
+      if (foldedOld === null || foldedOld.retired === true) return false;
+      if (foldedOld.genesisRecoveryPub !== recoveryPub) return false;
+      const oldRoot = entryHash(oldChain[0]!);
+      if (!/^[0-9a-f]{64}$/.test(successorRoot) || successorRoot === oldRoot) return false;
+      const last = oldChain[oldChain.length - 1]!;
+      const body: Record<string, unknown> = {
+        by: "recovery",
+        successor: successorRoot,
+        ...(reason ? { reason: reason.slice(0, 120) } : {}),
+      };
+      const base = {
+        v: 1 as const,
+        ws: personOf(sub),
+        seq: last.seq + 1,
+        prev: entryHash(last),
+        at: Math.max(Math.floor(this.#env.host.nowMs() / 1000), last.at),
+        kind: "chain.retire",
+        body,
+      };
+      const retireEntry: Entry = {
+        ...base,
+        sig: { key: recoveryPub, alg: "Ed25519", sig: hex(ed25519.sign(signedBytes(entryHash(base)), recoverySeed)) },
+      };
+      const retiredChain = [...oldChain, retireEntry];
+      if (checkChain(retiredChain, sub)?.retired !== true) return false;
+      // Submit to Cloud (`root: oldRoot, reconcile: true`) — works whether `oldRoot` is archived or still active.
+      yield* Effect.ignore(
+        Effect.timeoutOption(
+          this.#env.cloud(sub, "POST", PATH, { entries: retiredChain, cas: true, root: oldRoot, reconcile: true }),
+          CLOUD_WRITE_MS, // timer: bounded deadline on chain.retire Cloud submit
+        ),
+        { log: "Unhandled", message: "personal lock chain.retire cloud submit" },
+      );
+      // Fast-path forward to reachable stations.
+      this.#env.stations?.carry?.(sub, retiredChain);
+      return true;
     });
   }
 
@@ -2982,7 +3490,8 @@ export class PersonalLock {
           state.again = false;
           // (none pinned, the person's stations behind a Hub: the cloud's word noted, no station dialed for it, read as
           // a decision wants it: `verifyHint`)
-          const hintOnly = !this.#pinned.get(sub)?.length && this.#env.stations?.usesHub?.(sub) === true;
+          // (a root said on a proved connection waits for that lock: read as told, as a try would read it)
+          const hintOnly = !this.#pinned.get(sub)?.length && this.#env.stations?.usesHub?.(sub) === true && !this.#joinRoots.has(sub);
           if (hintOnly) {
             if (isObject(head)) this.#hinted(sub);
             continue;
@@ -2996,23 +3505,69 @@ export class PersonalLock {
 
   #syncFromCloud(sub: string): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      const got = (yield* this.#env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null | undefined;
+      if (this.#recoveryWal.get(sub)?.stage === "retire_pending") {
+        this.#env.runner.fork(this.#drainPendingRetire(sub));
+      }
+      const got = (yield* this.#env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[]; serves?: unknown } | null | undefined;
+      this.#noteCloudServes(sub, got);
       if (this.#beginning.has(sub)) return;
-      let entries = Array.isArray(got?.entries) ? got.entries : [];
+      const cloudEntries = Array.isArray(got?.entries) ? got.entries : [];
+      let entries = cloudEntries;
       const pinned = this.#pinned.get(sub) ?? [];
-      if (pinned.length > 0 && entries.length > 0 && rootOf(entries) !== rootOf(pinned)) {
+      let cloudHeadDiffers = false;
+      let cloudVerified: Chain | null = null;
+      if (pinned.length > 0 && cloudEntries.length > 0 && rootOf(cloudEntries) !== rootOf(pinned)) {
+        cloudHeadDiffers = true;
+        cloudVerified = checkChain(cloudEntries, sub);
         // Active Cloud root differs from our pinned root: pull our pinned root's archived linear history (`?root=`)
-        // so `device.remove` revocations committed on `oldRoot` reach other `oldRoot` devices via `/v1/events` push.
+        // so `device.remove` revocations and `chain.retire { by: "recovery" }` committed on `oldRoot` reach other
+        // `oldRoot` devices via `/v1/events` push.
         const oldGot = (yield* Effect.orElseSucceed(
           this.#env.cloud(sub, "GET", `${PATH}?root=${encodeURIComponent(rootOf(pinned))}`, null),
           () => null,
         )) as { entries?: Entry[] } | null | undefined;
         entries = Array.isArray(oldGot?.entries) ? oldGot.entries : [];
+      } else if (pinned.length > 0 && cloudEntries.length > 0 && rootOf(cloudEntries) === rootOf(pinned)) {
+        if (this.#clearNonCasHead(sub)) this.#env.changed();
       }
       if (this.#beginning.has(sub)) return;
       // Re-read the live local pin AFTER all async Cloud GET awaits so a delayed response (e.g. N+1 arriving after
       // another path already pinned N+2) can NEVER roll back a newer local pin or overwrite a confirmed revocation.
       const latest = this.#pinned.get(sub) ?? [];
+      if (cloudHeadDiffers && latest.length > 0 && cloudVerified !== null && !this.#isLeft(sub, cloudEntries)) {
+        const pinnedRoot = rootOf(latest);
+        const cloudRoot = rootOf(cloudEntries);
+        const archivedVerified = entries.length > 0 && rootOf(entries) === pinnedRoot ? checkChain(entries, sub) : null;
+        if (archivedVerified !== null) {
+          if ((yield* this.#advanceSameRoot(sub, entries)) === "advanced") {
+            this.#env.stations?.carry?.(sub, this.#pinned.get(sub) ?? []);
+          }
+        }
+        const livePinned = this.#pinned.get(sub) ?? [];
+        const livePinnedChain = livePinned.length > 0 ? checkChain(livePinned, sub) : null;
+        if (this.#hasVerifiedSuccession(livePinnedChain, pinnedRoot, cloudVerified, cloudRoot, archivedVerified ?? livePinnedChain)) {
+          // Verified `recovery_succeeds` or `chain.retire { by: "recovery", successor: cloudRoot }`:
+          // cleanly retire this old device's pin and switch to `outside` on the verified successor root (no security alert).
+          this.#clearNonCasHead(sub);
+          this.#pinned.delete(sub);
+          this.#aside.delete(sub);
+          yield* Effect.ignore(this.#write(keptAs(sub), null));
+          yield* Effect.ignore(this.#write(asideAs(sub), null));
+          this.#recordCandidates(sub, [cloudEntries], false);
+          this.#cloudSeen.set(sub, cloudEntries);
+          this.#putSeen(sub, cloudEntries);
+          this.#env.changed();
+          return;
+        }
+        // Unverified foreign CAS head (Opus P0-1 / P1-4 / Astra #5): NEVER auto-forget the pinned root; keep local
+        // vaults readable read-only and deterministically downgrade to Locked with a passive account-security notice.
+        // Retain `cloudEntries` in `#cloudSeen` so `adb.personalJoin` can dial the active Cloud root via `laterHello`.
+        this.#cloudSeen.set(sub, cloudEntries);
+        if (this.#setNonCasHead(sub, { cloudRoot, verifiedSuccession: false })) {
+          this.#env.changed();
+        }
+        return;
+      }
       if (entries.length === 0) {
         if (latest.length === 0 && this.#cloudSeen.delete(sub)) {
           this.#putSeen(sub, null);
@@ -3030,6 +3585,15 @@ export class PersonalLock {
         return;
       }
       if (entries.length === 1 && this.#myKey !== null && entries[0]!.sig?.key === this.#myKey && verified.devices.has(this.#myKey)) {
+        return;
+      }
+      // (put on the lock whose root a device whose code was typed here said, after the try ended: taken as it is told)
+      if (yield* this.#joinable(sub, entries)) {
+        if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.#beginning.has(sub)) return;
+        yield* this.#pin(sub, entries);
+        this.#putSeen(sub, null);
+        this.#candidates.delete(sub);
+        this.#env.changed();
         return;
       }
       this.#recordCandidates(sub, [entries], false);
@@ -3447,7 +4011,7 @@ export class PersonalLock {
   /// Like `begin`, also reading `extraKeys` in the same single biometric prompt (`#unsealWith`) when the personal
   /// signer key already exists (`made === null`), or reading `extraKeys` as the single prompt when generating it anew.
   /// `over`: the root of the lock pinned it is begun in place of (`restart`), none for one begun where none is.
-  #beginWith(sub: string, reason: string, extraKeys: readonly string[], over: string | null, decidedOn: number | null): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
+  #beginWith(sub: string, reason: string, extraKeys: readonly string[], over: string | null, decidedOn: number | null, signGenesisRecovery?: (deviceKey: string) => { pub: string; sig: string }): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
     const { host } = this.#env;
     return Effect.gen({ self: this }, function* () {
       // (the lock seen as it was asked for, before the person is: one heard while they were asked is one begun meanwhile.
@@ -3456,8 +4020,9 @@ export class PersonalLock {
       if (decidedOn !== null && seenAt !== undefined && this.root(sub) === null) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       const seen = seenAt === undefined ? null : rootOf(seenAt);
       // Snapshot the exact root the person sees BEFORE the biometric prompt so a concurrent root arriving while the
-      // prompt is open can never be silently overwritten by `replace`.
-      const confirmedReplace = decidedOn === null ? (seen ?? over) : null;
+      // prompt is open can never be silently overwritten by `replace` (under `nonCasHead`, target the foreign Cloud root).
+      const nonCasRoot = this.#nonCasHead.get(sub)?.cloudRoot ?? null;
+      const confirmedReplace = decidedOn === null ? (nonCasRoot ?? seen ?? over) : null;
       const hasExtraRead = extraKeys.length > 0 && (host.secureGetMany !== undefined || host.secureGet !== undefined);
       const { id: key, seed: made } = yield* this.#madeKey(hasExtraRead ? null : reason);
       const id = yield* this.#env.device();
@@ -3478,7 +4043,7 @@ export class PersonalLock {
       // The chains it leaves behind: the one pinned, and one seen where this device was outside it (a station that
       // refused this device keeps it still, and is to be brought the new one, not taken for a lock begun elsewhere).
       // (the one pinned let go of as the genesis lands: `#landed`)
-      const leaving = [over, seen].filter((r): r is string => r !== null);
+      const leaving = [...new Set([over, seen, nonCasRoot].filter((r): r is string => r !== null))];
       // (its signer said in the genesis, made now where it has none: a lock begun anew on a new app, before it asked to
       // be let in anywhere, said none, and its device signed nothing of a workspace after, no `#restate` coming unasked;
       // a newcomer's says it, its signer made as it asks, round 24 of apps/mbui/e2e/locks-moved.ts, 2026-11-14)
@@ -3489,7 +4054,8 @@ export class PersonalLock {
         : null;
       // (its wait made after the key's prompt: its time begins at the stations)
       this.#seenAsLanded.delete(sub);
-      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, over, decidedOn, this.asked(), confirmedReplace));
+      const genesisRecovery = signGenesisRecovery !== undefined && this.personRetireServed(sub) ? signGenesisRecovery(key) : undefined;
+      const begun = yield* Effect.result(this.#beginHere(sub, seed, { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) }, ...(genesisRecovery !== undefined ? { recovery_pub: genesisRecovery } : {}) }, over, decidedOn, this.asked(), confirmedReplace));
       if (begun._tag === "Failure") {
         // (begun meanwhile by another ask of this device's, by the same key: that lock is the one asked for, its seed in
         // hand; another pinned meanwhile is told as the refusal says)
@@ -3597,12 +4163,12 @@ export class PersonalLock {
   }
 
   /// Turned on here, where the person has no lock yet (its stations heard from: not knowing is not none, `heardNone`).
-  open(sub: string, reason: string): Effect.Effect<null, CoreError> {
+  open(sub: string, reason: string, signGenesisRecovery?: (deviceKey: string) => { pub: string; sig: string }): Effect.Effect<null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const read = yield* this.refresh(sub, undefined, this.asked(), false, true);
       if (this.standing(sub) !== "none") return null;
       if (!this.heardNone(sub, false, read)) return yield* Effect.fail(this.notKnownNone(read));
-      yield* this.begin(sub, reason, read);
+      yield* this.#beginWith(sub, reason, [], null, this.#decidedOn(sub, read), signGenesisRecovery);
       return null;
     });
   }
@@ -4090,6 +4656,82 @@ export class PersonalLock {
     });
   }
 
+  /// `root`, said of `sub`'s own lock by device `by` on a connection where it proved it knows the code it showed (views/
+  /// pair.ts `tryOne`), kept before this device's confirmation goes: that device may sign this one on after the try ends,
+  /// and the lock is then taken as it is told (`#joinable`). Kept only where nothing is pinned here and this device has
+  /// its key; a write that fails fails, so the confirmation is not sent on what is not kept. Whether it was kept: only
+  /// then is the person told the device joins by itself (views/pair.ts `signLater`).
+  noteJoinRoot(sub: string, root: string, by: string): Effect.Effect<boolean, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      // (what is kept beside the lock not read yet: whether one is pinned is not known, so nothing is kept)
+      if (!this.#loaded.has(sub)) return false;
+      if (!HASH_HEX.test(root) || (this.#pinned.get(sub)?.length ?? 0) > 0) return false;
+      const slot = this.#prereg.get(sub);
+      const key = this.#myKey ?? (slot?.claimed === true ? slot.key : null);
+      if (key === null) return false;
+      const device = yield* this.#env.device();
+      const now = Math.floor(this.#env.host.nowMs() / 1000);
+      const had = this.#joinRoots.get(sub);
+      const kept = had !== undefined && had.key === key && had.device === device ? had.roots.filter((r) => now - r.at < JOIN_ROOT_SECS && !(r.root === root && r.by === by)) : [];
+      const next: JoinRoots = { v: 1, key, device, roots: [...kept, { root, by, at: now }].slice(-JOIN_ROOTS_MOST) };
+      yield* Effect.mapError(this.#write(joinRootsAs(sub), utf8(JSON.stringify(next))), asCoreError);
+      this.#joinRoots.set(sub, next);
+      return true;
+    });
+  }
+
+  /// Whether `entries` is the lock a root said on a proved connection waits for (`noteJoinRoot`): of that root, holding by
+  /// its signatures and not retired (a retired one lets that root go, its successor never followed), this device's key
+  /// on it under this device's id, and one of the devices that said that root on it, within JOIN_ROOT_SECS of its saying
+  /// it. What `recoverJoined` takes.
+  #joinable(sub: string, entries: readonly Entry[]): Effect.Effect<boolean> {
+    return Effect.gen({ self: this }, function* () {
+      const said = this.#joinRoots.get(sub);
+      if (said === undefined || entries.length === 0 || this.#isLeft(sub, entries)) return false;
+      const now = Math.floor(this.#env.host.nowMs() / 1000);
+      const root = entryHash(entries[0]!);
+      const by = new Set(said.roots.filter((r) => r.root === root && now - r.at < JOIN_ROOT_SECS).map((r) => r.by));
+      if (by.size === 0) return false;
+      const c = checkChain(entries, sub);
+      if (c === null) return false;
+      if (c.retired === true) {
+        // (that root retired by its own signatures: what was said of it is done with, a copy from before its retirement
+        // never taken after, its successor never followed)
+        const rest = said.roots.filter((r) => r.root !== root);
+        if (rest.length === 0) this.#joinRoots.delete(sub);
+        else this.#joinRoots.set(sub, { ...said, roots: rest });
+        yield* Effect.ignore(this.#write(joinRootsAs(sub), rest.length === 0 ? null : utf8(JSON.stringify({ ...said, roots: rest }))));
+        return false;
+      }
+      const slot = this.#prereg.get(sub);
+      const keys = [this.#myKey, slot?.claimed === true ? slot.key : null].filter((k): k is string => k !== null && k === said.key);
+      const id = yield* Effect.orElseSucceed(this.#env.device(), () => null);
+      if (id === null || id !== said.device || !keys.some((k) => c.devices.get(k)?.id === id)) return false;
+      return [...c.devices.values()].some((d) => by.has(d.id));
+    });
+  }
+
+  /// Of `chains` (a read's, each a station's or the cloud's), the one a root said on a proved connection waits for
+  /// (`#joinable`): each such root's chains put together by the rules' fork choice (`#mergeSameRoot`), so a retirement
+  /// one of them tells lets that root go whatever another serves; null where none is.
+  #joinCandidate(sub: string, chains: readonly Entry[][]): Effect.Effect<Entry[] | null> {
+    return Effect.gen({ self: this }, function* () {
+      const said = this.#joinRoots.get(sub);
+      if (said === undefined) return null;
+      const roots = new Set(said.roots.map((r) => r.root));
+      const byRoot = new Map<string, Entry[]>();
+      for (const c of chains) {
+        if (c.length === 0 || this.#isLeft(sub, c) || checkChain(c, sub) === null) continue;
+        const r = entryHash(c[0]!);
+        if (!roots.has(r)) continue;
+        const had = byRoot.get(r);
+        byRoot.set(r, had === undefined ? [...c] : this.#mergeSameRoot(sub, r, had, c));
+      }
+      for (const c of byRoot.values()) if (yield* this.#joinable(sub, c)) return c;
+      return null;
+    });
+  }
+
   /// The lock a device that let this one in put it on, read where that device's answer (`joined`'s chain) was lost on
   /// the way back (views/pair.ts `signedAnyway`): pinned as `joined` pins it, and given, or null where none is found.
   /// Taken only of a root that device said (`trustedRoots`, said on the connection to it once it proved it knows the
@@ -4151,6 +4793,9 @@ export class PersonalLock {
         this.#aside.delete(sub);
         this.#cloudGenesis.delete(sub);
         this.#cloudSeen.delete(sub);
+        this.#clearNonCasHead(sub);
+        this.#recoveryWal.delete(sub);
+        yield* Effect.ignore(this.#write(recoveryWalAs(sub), null));
         if (this.#freshSeed !== null && ![...this.#cloudGenesis.values()].some((g) => g.entry.sig?.key === this.#freshSeed!.key)) {
           this.#clearFreshSeed();
         }
@@ -4163,6 +4808,8 @@ export class PersonalLock {
         yield* Effect.ignore(this.#write(asideAs(sub), null));
         yield* Effect.ignore(this.#write(genesisAs(sub), null));
         yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
+        this.#joinRoots.delete(sub);
+        yield* Effect.ignore(this.#write(joinRootsAs(sub), null));
         this.#env.changed();
       }));
       return null;
@@ -4176,6 +4823,7 @@ export class PersonalLock {
   restart(sub: string, reason: string): Effect.Effect<null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       yield* this.#beginWith(sub, reason, [], this.root(sub), null);
+      this.#clearNonCasHead(sub);
       this.#prereg.delete(sub);
       yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
       yield* this.retireTofuWal(sub);
@@ -4890,6 +5538,7 @@ export class PersonalLock {
       beforeSign?: () => Effect.Effect<void, CoreError>;
       beforeResumePublish?: (selected: readonly TofuWalSelected[]) => Effect.Effect<void, CoreError>;
       isCapValid?: () => boolean;
+      signGenesisRecovery?: (deviceKey: string) => { pub: string; sig: string };
     },
   ): Effect.Effect<{ chain: Entry[]; root: string; chainStations: string[]; walWs: string; certs: Record<string, unknown> }, CoreError> {
     return this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
@@ -5086,7 +5735,11 @@ export class PersonalLock {
             seed,
             key,
             "genesis",
-            { sub, device: { key, id: base, label: this.#env.label(), sign_key: signKey, ...(baseSig !== null ? { base_sig: baseSig } : {}) } },
+            {
+              sub,
+              device: { key, id: base, label: this.#env.label(), sign_key: signKey, ...(baseSig !== null ? { base_sig: baseSig } : {}) },
+              ...(this.personRetireServed(sub) && opts.signGenesisRecovery !== undefined ? { recovery_pub: opts.signGenesisRecovery(key) } : {}),
+            },
             [],
           );
           const chain: Entry[] = [g];

@@ -463,6 +463,7 @@ export class Served {
       // (a device's reads say no words: the client says them, read/pool.ts `WORDED`; what it is refused writing is said)
       updateApp: tr(lang, "station.admin.updateApp"), badN: tr(lang, "station.admin.badN"),
       postOnlyStillfail: tr(lang, "station.admin.postOnlyStillfail"), emptyMessage: tr(lang, "station.admin.emptyMessage"),
+      tooManyQuotes: tr(lang, "station.admin.tooManyQuotes"),
       renameOnlyStillfail: tr(lang, "station.admin.renameOnlyStillfail"), nothingWaiting: tr(lang, "station.admin.nothingWaiting"), updateClientForOption: tr(lang, "station.admin.updateClientForOption"),
       // (a write to a chat handed to another station: seen.ts `went`)
       movedThere: tr(lang, "station.move.movedThere"),

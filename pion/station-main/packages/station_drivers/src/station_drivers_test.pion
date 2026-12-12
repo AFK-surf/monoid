@@ -50,6 +50,7 @@ fn make_profile(
   Profile::{
     id: id,
     runtime: rt,
+    acp: None,
     home: home,
     enabled: enabled,
     machine: false,
@@ -57,6 +58,7 @@ fn make_profile(
     model: model,
     models: [],
     disabled_models: [],
+    allowed_models: None,
     access_kind: access_kind,
     access_key: access_key,
     access_provider: access_provider,
@@ -786,7 +788,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 91, "all 91 notes 121..211 present")
+  expect(notes.length() == 92, "all 92 notes 121..212 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -806,7 +808,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[88].0 == 209 && station_common::str_contains(notes[88].1, "for all the chats they start on this station"), "note 209 present")
   expect(notes[89].0 == 210 && station_common::str_contains(notes[89].1, "sf-<server>"), "note 210 present")
   expect(notes[90].0 == 211 && station_common::str_contains(notes[90].1, "mine: true"), "note 211 present")
-  expect(latest_told(true) == 211, "latest_told(true) == 211")
+  expect(notes[91].0 == 212 && station_common::str_contains(notes[91].1, "local profile"), "note 212 present")
+  expect(latest_told(true) == 212, "latest_told(true) == 212")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -2927,6 +2930,7 @@ pub fn runtime_package(kind : RuntimeKind) -> String {
     RuntimeKind::Copilot => "@microsoft/copilot-sdk"
     RuntimeKind::Kiro => "kiro-cli"
     RuntimeKind::Fx => "fx"
+    RuntimeKind::Acp => ""
   }
 }
 

@@ -17,7 +17,7 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, type DriveCall } from "./drive-held.ts";
-import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset, fetchedAhead } from "./boot.ts";
+import { appFile, bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
@@ -249,7 +249,7 @@ function load(src: string): Promise<void> {
 
 /// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
 /// (handover.ts), once the accounts are handed (below).
-const referral = new ReferralClaimer(kept, handedOn(), (message) => cores.current?.postMessage(message), () => Date.now());
+const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 startWorker();
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
@@ -261,17 +261,12 @@ startWorker();
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
 const assets: Record<string, Uint8Array> = {};
 (globalThis as { __mbassets?: Record<string, Uint8Array> }).__mbassets = assets;
-const fetchCarried = async (name: string, url = `/mbui/assets/${name}?b=${BUILT_AT}`) => {
+const fetchCarried = async (name: string, url = appFile(`assets/${name}`)) => {
   const bytes = await fetchOptionalAsset(url);
   if (bytes !== null) assets[name] = bytes;
 };
 const starting = fetchCarried("inter.woff2", interLatin);
-// the app's script fetched beside the host's, run only once the mark has gone (boot.ts)
-const appScript = `/mbui/app.js?b=${BUILT_AT}`;
-const appFetched = fetchedAhead(appScript);
-
-// (named by this build: a page of a newer build never runs an older app's script from the browser's cache)
-await load(`/mbui/host.js?b=${BUILT_AT}`);
+await load(appFile("host.js"));
 // mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
 let firstFrameDrawn = false;
 bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
@@ -282,33 +277,28 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
   const h = host() as { openUrl?(url: string): boolean } | undefined;
   if (h) h.openUrl = open;
 });
-await starting;
-await cores.handOver;
-referral.want();
-await appFetched;
-// Keep the boot mark visible and `bootWaits()` armed while `app.js` downloads and instantiates the Pion Wasm module,
-// fade the mark right before Wasm `main()` runs, and await full async boot so failures reject into `start.ts`'s
-// `bootFailed()` instead of hanging or registering the Service Worker `stillfailShowing` handler on a dead page.
-let markOut: Promise<void> | null = null;
-const fadeMark = () => (markOut ??= bootMarkOut());
+// Compile Wasm while the font and accounts arrive. Only main needs both. The script and the fallback share one wait.
+async function prepareMain(): Promise<void> {
+  await starting;
+  await cores.handOver;
+  referral.want();
+  await bootMarkOut();
+  bootWaits();
+}
+let ready: Promise<void> | undefined;
+const beforeRun = () => (ready ??= prepareMain());
 let appBoot: Promise<unknown> | null = null;
 const bootGlobal = globalThis as {
   __mbappBoot?: (p: Promise<unknown>) => void;
   __mbBeforeRun?: () => Promise<void>;
 };
 bootGlobal.__mbappBoot = (p) => { appBoot = p; };
-bootGlobal.__mbBeforeRun = async () => {
-  await fadeMark();
-  bootWaits();
-};
+bootGlobal.__mbBeforeRun = beforeRun;
 try {
-  await load(appScript);
-  if (appBoot !== null) {
-    await appBoot;
-  } else {
-    await fadeMark();
-    bootWaits();
-  }
+  await load(appFile("app.js"));
+  // A failed boot must reach start.ts before this page answers the service worker.
+  if (appBoot !== null) await appBoot;
+  else await beforeRun();
 } finally {
   delete bootGlobal.__mbappBoot;
   delete bootGlobal.__mbBeforeRun;

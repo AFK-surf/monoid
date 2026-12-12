@@ -180,6 +180,7 @@ fn cmft_infer_runtime(db : sql_db::Db, cfg : base_codec::Json, data : String, ac
   for a in accounts {
     if a.runtimes.length() == 0 { continue }
     let first = a.runtimes[0]
+    if first == "acp" { continue }
     if cmft_serves(db, cfg, data, a, first, Some(model)) { return first }
   }
   preferred
@@ -187,6 +188,16 @@ fn cmft_infer_runtime(db : sql_db::Db, cfg : base_codec::Json, data : String, ac
 
 fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], choose : (String, Option[String], Array[String]) -> String) -> Result[CmftPick, String] {
   let bound_ids = bound.unwrap_or([])
+  if runtime == "acp" {
+    if bound_ids.length() == 1 {
+      for account in accounts {
+        if account.id == bound_ids[0] && cmft_serves(db,cfg,data,account,runtime,model) {
+          return Ok(CmftPick::{runtime:runtime,profile:account.id,model:model,pinned:true,profiles:Some(bound_ids)})
+        }
+      }
+    }
+    return Err("The ACP connect must bind one enabled profile that serves its model in the home workspace")
+  }
   let pick_from = fn(rt : String, pool : Array[CmftAccount], m : Option[String]) -> CmftPick {
     let fits : Array[String] = []
     for a in pool { if bound_ids.contains(a.id) { fits.push(a.id) } }
@@ -208,6 +219,7 @@ fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accoun
   for a in accounts {
     if a.runtimes.length() == 0 { continue }
     let rt = a.runtimes[0]
+    if rt == "acp" { continue }
     let fits : Array[CmftAccount] = []
     for c in accounts { if c.runtimes.contains(rt) { fits.push(c) } }
     return Ok(pick_from(rt, fits, None))

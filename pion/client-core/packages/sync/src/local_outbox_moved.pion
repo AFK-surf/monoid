@@ -12,7 +12,7 @@ fn moved_operation(name : String) -> Bool {
   name == "decision.dismiss" || name == "decision.close"
 }
 
-fn keep_changing_overlay(b : sql::Burst, ov : ChangingOverlay) -> sql::SqlResult[Unit] {
+fn keep_changing_overlay(w : ChangingWrites, ov : ChangingOverlay) -> sql::SqlResult[Unit] {
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_int(ov.op_id)),
     ("station", base_codec::json_str(ov.station)),
@@ -53,10 +53,7 @@ fn keep_changing_overlay(b : sql::Burst, ov : ChangingOverlay) -> sql::SqlResult
   }
   let raw = base_codec::json_stringify(base_codec::json_obj(fields))
   ov.raw_json = raw
-  match b.run(sql_changing_put(), params=[base_codec::json_str(ov.station), base_codec::json_int(ov.op_id), base_codec::json_str(raw)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-  }
+  w.write(ov.station, ov.op_id, Some(raw))
 }
 
 fn LocalOutbox::current_overlay(self : LocalOutbox, prior : ChangingOverlay) -> ChangingOverlay {
@@ -136,6 +133,7 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     restore_guard: ov.restore_guard,
     raw_json: ov.raw_json,
     done_rev: if restore_message_key(ov).is_some() { None } else { ov.done_rev },
+    decision_seq: ov.decision_seq,
     held: ov.held,
     releasing: false,
     on_done: ov.on_done,
@@ -193,7 +191,8 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   for item in messages {
     self.queued_messages[item.0] = item.2
   }
-  let write = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[(FirstChatSends, FirstChatSends)]] {
+  let write = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Option[(FirstChatSends, FirstChatSends)]] {
+    let b = w.burst
     if let Some(to) = route {
       match store::put_moved_in_burst(b, station, session, Some(to)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -214,11 +213,11 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
       _ => ()
     }
     for item in overlays {
-      match b.run(sql_changing_delete(), params=[base_codec::json_str(station), base_codec::json_int(item.1.op_id)]) {
+      match w.write(station, item.1.op_id, None) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      match keep_changing_overlay(b, item.2) {
+      match keep_changing_overlay(w, item.2) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -481,20 +480,17 @@ fn LocalOutbox::acknowledge_rename(self : LocalOutbox, ov : ChangingOverlay) -> 
   }
   ov.done = keep
   ov.done_rev = None
-  match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
     for old in older {
-      match b.run(sql_changing_delete(), params=[base_codec::json_str(old.station), base_codec::json_int(old.op_id)]) {
+      match w.write(old.station, old.op_id, None) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
     }
     if keep {
-      keep_changing_overlay(b, ov)
+      keep_changing_overlay(w, ov)
     } else {
-      match b.run(sql_changing_delete(), params=[base_codec::json_str(ov.station), base_codec::json_int(ov.op_id)]) {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-      }
+      w.write(ov.station, ov.op_id, None)
     }
   }) {
     sql::SqlResult::Ok(_) => {
@@ -565,7 +561,7 @@ fn LocalOutbox::retire_renamed_rows(self : LocalOutbox, st : String, rows : Arra
     }
   }
   for ov in ready {
-    match self.db.run(sql_changing_delete(), params=[base_codec::json_str(st), base_codec::json_int(ov.op_id)]) {
+    match self.write_changing(st, ov.op_id, None) {
       sql::SqlResult::Ok(_) => { let _ = self.remove_queued_overlay(st, ov.op_id) }
       _ => ()
     }

@@ -190,7 +190,8 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
 /// A piece of what a markdown_node draws (markdown_node's `piece`): its blocks from `from` up to (not) `upto`; where
 /// it is some rows of a table or some items of a list (`rows`: from, up to, not; a table's head's row its 0), that
 /// table or list alone, `from` its block, `table` whether they are a table's rows (else a list's items); `last`,
-/// whether it is the last piece.
+/// whether it is the last piece; `kind`, the block's markdown kind (0: p, 1: h, 2: quote, 3: list, 4: pre, 5: math,
+/// 6: hr, 7: table).
 
 #derive(Eq)
 pub struct MdPiece {
@@ -199,6 +200,7 @@ pub struct MdPiece {
   pub rows : Option[(Int, Int)]
   pub table : Bool
   pub last : Bool
+  pub kind : Int
 }
 
 ///|
@@ -225,9 +227,14 @@ pub fn markdown_pieces(text : String, tree : Option[codec::Json]) -> Option[Arra
       let at = signals::ref_new(0)
       for b in blocks_of(text, tree) {
         match b {
-          MdBlock::Table(t) => md_pieces_put(out, at, t.rows.length() + 1, md_table_piece_rows, table=true)
-          .List(l) => md_pieces_put(out, at, l.items.length(), md_list_piece_items)
-          _ => md_pieces_put(out, at, 1, 1)
+          MdBlock::Table(t) => md_pieces_put(out, at, t.rows.length() + 1, md_table_piece_rows, table=true, kind=7)
+          .List(l) => md_pieces_put(out, at, l.items.length(), md_list_piece_items, kind=3)
+          .Paragraph(_) => md_pieces_put(out, at, 1, 1, kind=0)
+          MdBlock::Heading(_, _) => md_pieces_put(out, at, 1, 1, kind=1)
+          MdBlock::Quote(_) => md_pieces_put(out, at, 1, 1, kind=2)
+          .CodeBlock(_, _, _) => md_pieces_put(out, at, 1, 1, kind=4)
+          .MathBlock(_, _) => md_pieces_put(out, at, 1, 1, kind=5)
+          MdBlock::Rule => md_pieces_put(out, at, 1, 1, kind=6)
         }
       }
     }
@@ -514,7 +521,7 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
     let here = MdNode::{ ..md, before: fn() { (md.before)() + md_found_in(md, blocks(), i) }, block_at: i }
     let kind_sig = signals::computed(fn(_) { collections::opt_map(block(), fn(x) { md_block_kind(md, x) }).unwrap_or(-1) }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
     slot.pick(fn() { kind_sig.get() }, fn(p, kind) {
-      md_block_node(p, here, kind, block, tight, loc="src/controls/markdown_node.pion@ui")
+      md_block_node(slot, p, here, kind, block, tight, loc="src/controls/markdown_node.pion@ui")
     }, loc="src/controls/markdown_node.pion@ui")
   }
   // (a piece of one block, as a long message's pieces each are (markdown_pieces): that block alone in a box of its own,
@@ -553,7 +560,7 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
         // the list's, @view.View::reused_bool's)
         slot.pick(fn() { kind_sig.get() }, fn(p, kind) {
           let here = MdNode::{ ..md, before: fn() { (md.before)() + md_found_in(md, blocks(), at()) }, block_at: signals::untracked(at) }
-          md_block_node(p, here, kind, fn() { block.get() }, tight, loc="src/controls/markdown_node.pion@ui")
+          md_block_node(slot, p, here, kind, fn() { block.get() }, tight, loc="src/controls/markdown_node.pion@ui")
         }, loc="src/controls/markdown_node.pion@ui")
       }
       return
@@ -589,7 +596,7 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
           (kind, if kind == 7 { (md.across_of)(at()).serial() } else { -1 })
         }, fn(p, made) {
           let here = MdNode::{ ..md, before: fn() { (md.before)() + md_found_in(md, blocks(), at()) }, block_at: signals::untracked(at) }
-          md_block_node(p, here, made.0, fn() { block.get() }, tight, loc="src/controls/markdown_node.pion@ui")
+          md_block_node(slot, p, here, made.0, fn() { block.get() }, tight, loc="src/controls/markdown_node.pion@ui")
         }, loc="src/controls/markdown_node.pion@ui")
       }
       return
@@ -774,16 +781,16 @@ fn md_node_margins(md : MdNode, b : MdBlock, tight : Bool) -> (Double, Double) {
 ///|
 /// A block of kind `kind` (md_block_kind) in `p`, as `block` says it now (Md::piece's).
 
-fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[MdBlock], tight : Bool, loc~ : String = "") -> Unit {
+fn md_block_node(slot : view::View, p : view::View, md : MdNode, kind : Int, block : () -> Option[MdBlock], tight : Bool, loc~ : String = "") -> Unit {
   let s = md.size
   match kind {
     0 =>
-    md_words_node(p, md, fn() {
+    md_words_node(slot, md, fn() {
       match block() {
         Some(.Paragraph(xs)) => xs
         _ => []
       }
-    }, s, 0, loc="src/controls/markdown_node.pion@ui")
+    }, s, 0, branch=p, loc="src/controls/markdown_node.pion@ui")
     level if level >= 11 && level <= 16 => {
       let level = level - 10
       // (copied as a heading of its level: @ui.picked_html)
@@ -797,12 +804,12 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
       } else {
         1.0
       }
-      md_words_node(p, md, fn() {
+      md_words_node(slot, md, fn() {
         match block() {
           Some(MdBlock::Heading(_, xs)) => xs
           _ => []
         }
-      }, fn() { s() * em }, 700, loc="src/controls/markdown_node.pion@ui")
+      }, fn() { s() * em }, 700, branch=p, loc="src/controls/markdown_node.pion@ui")
     }
     2 => {
       // beside a 2 bar of line_strong, in the web's muted, its tables in its column
@@ -1089,7 +1096,7 @@ fn md_inlines_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink? 
 /// Markdown's lines, in the block's ink; links in blue pressed where they lead, code in its ink at 0.9; a bare link to
 /// a chat its title; words found in bold.
 
-fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size : () -> Double, weight : Int, wrap? : Bool, cut? : Bool, one_line? : () -> Bool, loc~ : String = "") -> Unit {
+fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size : () -> Double, weight : Int, branch? : view::View, wrap? : Bool, cut? : Bool, one_line? : () -> Bool, loc~ : String = "") -> Unit {
   let wrap = match wrap { Some(v) => v, None => true }
   let cut = match cut { Some(v) => v, None => false }
 
@@ -1109,7 +1116,7 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
     }
     view::WordsLook::{ size: size, weight: if weight > 0 { weight } else { 400 }, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
   }
-  let words = p.box(made_for=loc, fn(w) {
+  let set = fn(w : view::View) {
     // (how they are set, all from the theme and their size: one binding for the three)
     w
     .words_runs(.By(runs), loc="src/controls/markdown_node.pion@ui")
@@ -1162,7 +1169,15 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
         w.cuts(.Is(true), loc="src/controls/markdown_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/markdown_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/markdown_node.pion@ui") |> ignore
       }
     }
-  }, loc="src/controls/markdown_node.pion@ui")
+  }
+  // A paragraph or heading fills its pick branch. Keep overlays outside it so flex measures it as a text leaf.
+  let words = match branch {
+    Some(w) => {
+      set(w)
+      w
+    }
+    Option::None => p.box(made_for=loc, set, loc="src/controls/markdown_node.pion@ui")
+  }
   // (its links pressed and their cards, made once it has one: words_links_node)
   let told = md.on_link_shown is Some(_) || md.link_cards is Some(_)
   words_links_node(p, words, runs, md.on_link, hold=md.on_link_hold, cards=md.link_cards, shown=if told {
@@ -1276,19 +1291,7 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
   }, loc="src/controls/markdown_node.pion@ui")
   let marker_w = fn() { marker_w_now.get() }
   // (whether any of its items is a task, as nearly no list's is: what each item's box is shown by asks it first)
-  let has_task = signals::computed(fn(_) {
-
-    collections::opt_map(list(), fn(l) {
-      let items = l.items
-      for i in 0..<items.length() {
-        if items[i].task is Some(_) {
-          return true
-        }
-      }
-      false
-    })
-    .unwrap_or(false)
-  }, loc="src/controls/markdown_node.pion@ui")
+  let has_task = signals::computed(fn(_) { collections::opt_map(list(), fn(l) { l.has_task }).unwrap_or(false) }, loc="src/controls/markdown_node.pion@ui")
   // (all its items, or those of them its piece draws (`items`), each by its place among all)
   // (those its piece draws as it is now, where it is told so (`items_by`): more items may be added when the list is
   // edited in place, and a page's list's block taken for another message's piece of a list draws that one's)
@@ -1434,7 +1437,7 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
               }
             }, depth + 1)
           } else {
-            md_block_node(q, inner_md, kind, b, signals::untracked(tight), loc="src/controls/markdown_node.pion@ui")
+            md_block_node(slot, q, inner_md, kind, b, signals::untracked(tight), loc="src/controls/markdown_node.pion@ui")
           }
         }, loc="src/controls/markdown_node.pion@ui")
       }, loc="src/controls/markdown_node.pion@ui")

@@ -3469,6 +3469,9 @@ pub fn ActorsGen::begin_turn_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   a.queued_retry = None
+  // A lost turn end must not pass a stop or switch to the next turn.
+  a.stop_requested = false
+  a.switch_after = None
   self.cancel_tools_retry(a)
   self.cancel_mid_wait(a)
   if kind == "input" {
@@ -6324,10 +6327,11 @@ fn ActorsGen::on_turn_ended_notices_k(
   too_old : Bool,
   finish : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  // (a turn a person's change of its run stopped, `changed` with `now`: not said stopped, and taken up again on the new
-  // run once it is done with, unless something else (a message waiting, a notice) started the next turn)
-  let switching = match (a.switch_after, recorded) {
-    (Some(t), Some(id)) => t == id && stop_requested && kind == "aborted"
+  // An interrupt can arrive after completion. Respect a declared state and let queued input go first.
+  let switching = match (a.switch_after, recorded, turn) {
+    (Some(target), Some(id), Some(t)) if target == id && stop_requested => {
+      kind == "aborted" || (kind == "completed" && !is_some(t.declared))
+    }
     _ => false
   }
   let after_outcome_notice = fn(ex_on : effect::Exit[Unit]) -> Unit {
@@ -6351,6 +6355,7 @@ fn ActorsGen::on_turn_ended_notices_k(
             kind,
             message,
             stop_requested,
+            switching,
             kept_wait,
             warm,
             retry,
@@ -7172,6 +7177,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
   kind : String,
   message : String,
   stop_requested : Bool,
+  switching : Bool,
   kept_wait : Option[Double],
   warm : Bool,
   retry : Option[base_codec::Json],
@@ -7329,7 +7335,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
                               Some(seconds) => self.wait_ms(a, seconds, seconds * 1000.0)
                               None => ()
                             }
-                            if kind != "completed" || is_some(declared) {
+                            if switching || kind != "completed" || is_some(declared) {
                               a.nudges = 0
                               let finish_stale = fn() -> Unit {
                                 if a.stale {
@@ -7338,7 +7344,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
                                   finish(effect::Exit::Succeeded(()))
                                 }
                               }
-                              if kind == "completed" {
+                              if kind == "completed" && !switching {
                                 self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
                                   match ex_h {
                                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)

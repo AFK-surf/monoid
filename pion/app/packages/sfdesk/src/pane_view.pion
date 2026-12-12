@@ -218,11 +218,12 @@ fn pane_top() -> Double {
 }
 
 ///|
-/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar / soft keyboard):
-/// the page's stack, the sidebar's drag edge, and the full-height sidebar's inner content each clear it, while the
-/// window and sidebar grounds extend edge to edge behind it (the pane's room's `foot`).
+/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar, as much of it as
+/// the soft keyboard leaves under the window: sf::bars_foot): the page's stack, the sidebar's drag edge, and the
+/// full-height sidebar's inner content each clear it, while the window and sidebar grounds extend edge to edge behind
+/// it (the pane's room's `foot`).
 fn pane_foot() -> Double {
-  if sf::native_side() { cards_foot } else { ui::system_bars().bottom }
+  if sf::native_side() { cards_foot } else { sf::bars_foot() }
 }
 
 ///|
@@ -603,7 +604,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   })
   |> ignore
   // what the page's pane shows as the page on top changes, at its cause's moment (page_wait.mbt)
-  pane_page_wait.follow(v, fn(p) { (fold_goes.ready)(p) }, fn() { fold_goes.most }, immediate=sfbase::take_notice_immediate_stay)
+  pane_page_wait.follow(v, fn(p) { (fold_goes.ready)(p) }, fn() { fold_goes.most }, immediate=sfbase::take_notice_immediate_stay, untold=fn(p) { sfbase::page_untold(src, p, true) })
   // the sidebar as it was left (side_take), once the prefs are read, as the tape takes it: not as the frame after it is
   // built, so what follows it before then (its place pressed again) finds it so
   v.reacts(fn() {

@@ -27,17 +27,14 @@ pub struct Sql {
   mut any_table_gen : Int64
   table_gens : Map[String, Int64]
   pub row_caches : Map[String, (Int64, Map[String, (Option[Int64], String)])]
+  pub list_caches : Map[String, (Int64, Array[(String, Option[Int64], String)])]
   mut occupied : Option[Int64]
+  mut bin_supported : Bool
   mut closed : Bool
   mut soon_open : Bool
   mut soon_ready : Option[Array[Bool]]
   mut soon_losses : Int64
   mut cancel_soon : Option[() -> Unit]
-  /// Statements asked of the shell (`exec`, `run`, `all`, budgeted or not) and, with `clock_us`, the µs spent asking
-  /// them, their answers read back included: what a caller times its own work by says how much of it was SQL.
-  pub mut statements : Int64
-  pub mut statement_us : Int64
-  pub mut clock_us : Option[() -> Int64]
   /// Held read-only (a database another, newer program wrote): every `exec` and `run` is answered as done and never
   /// sent, so nothing is written through this handle; reads go as ever.
   mut read_only : Bool
@@ -60,7 +57,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None, statements: 0L, statement_us: 0L, clock_us: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -81,7 +78,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None, statements: 0L, statement_us: 0L, clock_us: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -214,10 +211,16 @@ pub fn Sql::is_closed(self : Sql) -> Bool {
 pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
   if read_only { let _ = self.flush_soon() }
   if self.read_only != read_only {
-    self.any_table_gen += 1L
-    self.row_caches.clear()
+    self.invalidate_caches()
   }
   self.read_only = read_only
+}
+
+/// Bump `any_table_gen` and drop all derived row/list caches (e.g. after an external test-harness write).
+pub fn Sql::invalidate_caches(self : Sql) -> Unit {
+  self.any_table_gen += 1L
+  self.row_caches.clear()
+  self.list_caches.clear()
 }
 
 pub fn Sql::is_read_only(self : Sql) -> Bool {
@@ -292,7 +295,7 @@ fn Sql::exec_now(self : Sql, sql : String) -> SqlResult[Unit] {
     self.page_bytes = 0L
   }
   let args = base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str(sql))])
-  match self.asked("sql.exec", args) {
+  match self.shell.ask("sql.exec", args) {
     shell::AskResult::Err(e) => self.failed(e)
     shell::AskResult::Ok(_) => {
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
@@ -328,7 +331,7 @@ fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> S
     ("sql", base_codec::json_str(sql)),
     ("params", base_codec::json_arr(params)),
   ])
-  match self.asked("sql.run", args) {
+  match self.shell.ask("sql.run", args) {
     shell::AskResult::Err(e) => self.failed(e)
     shell::AskResult::Ok(ans) =>
     match ans {
@@ -392,22 +395,38 @@ pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = [])
     ("sql", base_codec::json_str(self.as_built(sql))),
     ("params", base_codec::json_arr(params)),
   ])
-  match self.asked("sql.all", args) {
-    shell::AskResult::Err(e) => self.failed(e)
-    shell::AskResult::Ok(ans) =>
-    match ans {
-      base_codec::Json::Arr(rows) => {
-        let out : Array[Array[base_codec::Json]] = []
-        for i in 0..<rows.length() {
-          match rows[i] {
-            base_codec::Json::Arr(cols) => out.push(cols)
-            _ => out.push([])
-          }
-        }
-        SqlResult::Ok(out)
+  match self.read_rows(args) {
+    SqlResult::Err(e) => self.failed(e)
+    SqlResult::Ok(rows) => SqlResult::Ok(rows)
+  }
+}
+
+/// Both kinds of read use the same transport. Only an old host's unknown operation can be retried:
+/// a statement that failed or returned a malformed frame may already have run.
+fn Sql::read_rows(self : Sql, args : base_codec::Json) -> SqlResult[Array[Array[base_codec::Json]]] {
+  if self.bin_supported {
+    match self.shell.ask_bin("sql.all.bin", args) {
+      Some(shell::AskBinResult::Ok(raw)) => return decode_rows(raw)
+      Some(shell::AskBinResult::Err(e)) => {
+        if !e.message.contains("no operation sql.all.bin") { return SqlResult::Err(e) }
+        self.bin_supported = false
       }
-      _ => SqlResult::Err(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
+      None => self.bin_supported = false
     }
+  }
+  match self.shell.ask("sql.all", args) {
+    shell::AskResult::Err(e) => SqlResult::Err(e)
+    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
+      let out : Array[Array[base_codec::Json]] = []
+      for r in rows {
+        match r {
+          base_codec::Json::Arr(cols) => out.push(cols)
+          _ => out.push([])
+        }
+      }
+      SqlResult::Ok(out)
+    }
+    shell::AskResult::Ok(ans) => SqlResult::Err(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
   }
 }
 
@@ -444,6 +463,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   self.on_failure = None
   self.on_write = None
   self.row_caches.clear()
+  self.list_caches.clear()
   let _ = self.shell.ask("sql.close", base_codec::json_obj([("id", base_codec::json_int(self.id))]))
 }
 
@@ -550,19 +570,5 @@ pub fn col_bool(row : Array[base_codec::Json], i : Int) -> Bool {
     base_codec::Json::Num(n, _) => n != 0.0
     base_codec::Json::Bool(true) => true
     _ => false
-  }
-}
-
-/// A statement asked of the shell, counted (`statements`, `statement_us`).
-fn Sql::asked(self : Sql, op : String, args : base_codec::Json) -> shell::AskResult {
-  self.statements += 1L
-  match self.clock_us {
-    Some(now) => {
-      let from = now()
-      let out = self.shell.ask(op, args)
-      self.statement_us += now() - from
-      out
-    }
-    None => self.shell.ask(op, args)
   }
 }

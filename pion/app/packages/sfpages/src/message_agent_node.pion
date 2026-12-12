@@ -40,16 +40,23 @@ fn agent_card_kind(m : sfbase::Message) -> String {
 
 ///|
 /// A station's screens' cards in what message `m` says (screen_links_node), each one's preview by the message and its
-/// link, as the old view's (message.mbt's screen_links): by the message it is as each card is made (a block put by and
-/// taken for another row's message: View::scrolls_window's `reused`).
+/// link, as the old view's (message.mbt's screen_links): keyed by `m().ts` for live screen cards so a block put by and
+/// taken for another row's message (View::scrolls_window's `reused`) with the same screen link rebinds its Peek to the
+/// new message's key instead of sharing the prior message's preview lifecycle.
 fn agent_screens(src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> sf::ScreensNode {
-  let of = fn() {
-    sfbase::screen_links_node(src, message=here.station + "/" + here.session + "/" + signals::untracked(m).ts)
+  let of = fn(ts : String) {
+    sfbase::screen_links_node(src, message=here.station + "/" + here.session + "/" + ts)
   }
   sf::ScreensNode::{
-    card: fn(v, href, to, words) { (of().card)(v, href, to, words) },
-    title: fn(href, to) { (of().title)(href, to) },
-    service: fn(href, to) { (of().service)(href, to) },
+    card: fn(v, href, to, words) {
+      if to.card == "screen" {
+        v.pick(fn() { m().ts }, fn(b, ts) { (of(ts).card)(b, href, to, words) }, loc="src/sfpages/message_agent_node.pion@stillfail")
+      } else {
+        (of(signals::untracked(m).ts).card)(v, href, to, words)
+      }
+    },
+    title: fn(href, to) { (of("").title)(href, to) },
+    service: fn(href, to) { (of("").service)(href, to) },
   }
 }
 
@@ -255,7 +262,7 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
 /// they change (what a card over one is drawn by). `piece`: which of its blocks it draws as it is made; `piece_by`, as
 /// it is now (markdown_node's). `reveal`: coming out of its agent's picture, its words revealed from that moment by that
 /// salt (View::spatial_reveal), across all the slices of its message as one (View::list_item_span).
-fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, reveal? : Option[(Double, Int)], piece? : Option[sf::MdPiece], piece_by? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], files_too? : Bool, in_poke? : Bool, preview? : Bool, share? : Option[MessageShare]) -> Unit {
+fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, reveal? : Option[(Double, Int)], piece? : Option[sf::MdPiece], piece_by? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], files_too? : Bool, share? : Option[MessageShare]) -> Unit {
   let found = match found { Some(x) => x, None => fn() { [] } }
   let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
   let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
@@ -265,10 +272,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   let across_of = match across_of { Some(x) => x, None => fn(_) { view::Scroll::across() } }
   let tracks_of = match tracks_of { Some(x) => x, None => fn(_) { Option::None } }
   let files_too = match files_too { Some(x) => x, None => true }
-  let in_poke = match in_poke { Some(x) => x, None => false }
-  let preview = match preview { Some(x) => x, None => false }
   let share = match share { Some(x) => x, None => Option::None }
-  let poke_margin = v.lent(intent_note_gutter) is Some(_)
 
   let place = message_files_at(here, fn() { m().said }, share=fn() { share })
   let at = fn() { message_place(m()) + "/f" }
@@ -327,9 +331,9 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       Some((at, salt)) => w.spatial_reveal(.Is(at), salt=.Is(salt), span=fn() { w.list_item_span() }, loc="src/sfpages/message_agent_node.pion@stillfail") |> ignore
       Option::None => ()
     }
-    sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { if in_poke { sf::theme().t.meta } else { body_size } }, one_line=preview, ink=fn() { if preview { sf::theme().p.muted } else { sf::theme().p.text } }, typography=fn() {
+    sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { body_size }, ink=fn() { sf::theme().p.text }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
-    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if in_poke || poke_margin || here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
+    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
       // (what it places as it is now: a file sent from here told its size, its upload taken over by the core's row,
       // the same nodes reading it; as it was made where it is placed no more)
       let current = fn(a : sfbase::Attachment) { fn() { placed(name).unwrap_or(a) } }

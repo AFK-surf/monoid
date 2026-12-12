@@ -60,6 +60,8 @@ pub struct Asked {
   pub save_plain : Bool
   /// The station offers one approval shared by the chats its owner starts there (VaultAsk / VaultRequest `mine`).
   pub mine : Bool
+  /// So offered, its item not shared so yet (VaultAsk / VaultRequest `mineAsk`): the card's row starts unticked.
+  pub mine_ask : Bool
 }
 
 ///|
@@ -574,15 +576,14 @@ fn vaults_of(core : Core, ws : String) -> Option[codec::Json] {
 /// vault_timeout_minutes), not pressed while what is typed is out of bounds. What it holds nodes of the window's tree,
 /// made once as it opens (@sf.panel_nodes), its choices signals of its own: what it shows as 完成 closes it is what it
 /// shows on its way out.
-fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_ : String, mine? : Bool) -> Unit {
-  let mine = match mine { Some(v) => v, None => false }
+fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_ : String) -> Unit {
   let same = fn(a : String, b : String) { a == b }
   let unit = signals::signal(if minutes % 60 == 0 { "hours" } else { "minutes" }, same=same)
   let field = ui::Field::new(text=(if minutes % 60 == 0 { minutes / 60 } else { minutes }).to_string())
   // (what the field holds, as it is typed and as it is put in it here: what binds reads this)
   let typed = signals::signal(field.text(), same=same)
   let chosen = signals::signal(if scope_ == "fixed" { "fixed" } else { "idle" }, same=same)
-  let duration = signals::signal(if scope_ == "once" || scope_ == "mine" { scope_ } else { minutes.to_string() }, same=same)
+  let duration = signals::signal(if scope_ == "once" { "once" } else { minutes.to_string() }, same=same)
   let duration_words = fn(n : Int) -> String {
     let days = n % 1440 == 0
     let hours = n % 60 == 0
@@ -595,10 +596,6 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
   let options = [("once", tr("android-settings.vault.scope.once"))]
   for n in values {
     options.push((n.to_string(), duration_words(n)))
-  }
-  // (where the station offers it: for all the chats its owner starts there, the request's own timeout)
-  if mine {
-    options.push(("mine", tr("android-settings.vault.scope.mine")))
   }
   options.push(("custom", tr("android-settings.vault.timeout.custom")))
   // (what is typed in minutes, as the unit it is in says: none where it is longer than five figures)
@@ -632,7 +629,7 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
           |> ignore
         }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
       }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
-      b.show(fn() { duration.get() != "once" && duration.get() != "mine" }, fn(s) {
+      b.show(fn() { duration.get() != "once" }, fn(s) {
         sf::field_node(s, fn() { tr("android-settings.vault.timeout.method") }, fn(f) {
           let method_row = fn(k : String) {
             sf::choice_row_node(f, fn() { tr("android-settings.vault.timeout." + k) }, fn() { chosen.get() == k }, note=fn() { tr("android-settings.vault.timeout.detail." + k) }, press=fn() { chosen.set(k) }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
@@ -645,11 +642,15 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
     |> ignore
   }, foot=fn(v, close) {
     let n = fn() { if duration.get() == "custom" { typed_minutes(typed.get(), unit.get()) } else { int_of(duration.get(), 0) } }
-    let once = fn() { duration.get() == "once" || duration.get() == "mine" }
+    let once = fn() { duration.get() == "once" }
     sf::button_node(v, fn() { tr("android-settings.vault.timeout.done") }, fn() {
-      let d = duration.untracked()
-      vault_picked.put(request, if d == "once" || d == "mine" { d } else { chosen.untracked() })
-      if !signals::untracked(once) {
+      let o = signals::untracked(once)
+      vault_picked.put(request, if o { "once" } else { chosen.untracked() })
+      // (one use is no grant to share: the card's row for all the person's chats unticked with it)
+      if o {
+        vault_picked.put(request + "#mine", "0")
+      }
+      if !o {
         vault_timeout_minutes.put(request, signals::untracked(n))
       }
       close()

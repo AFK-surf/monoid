@@ -8,8 +8,9 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { parseCall } from "../src/core/calls.ts";
+import { TRACES } from "../src/route.ts";
 import { SEND_TRACE_TIMEOUT_MS, SendTrace } from "../src/station/send-trace.ts";
-import { EXPORT_MS, QUIET_MS, Tracer } from "../src/trace.ts";
+import { EXPORT_MS, Kind, QUIET_MS, Tracer } from "../src/trace.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
 import { parseJson } from "../src/util.ts";
@@ -320,6 +321,12 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           worst_note: "paint glyphs",
           worst_note_ms: 6.25,
           worst_glyph_ms: 6.25,
+          true_gpu_ms: 2881.01,
+          timed_true_gpu_ms: 192.5,
+          timed_true_gpu_frames: 30,
+          worst_vol_switches: 3,
+          worst_invol_switches: 12,
+          worst_major_faults: 0,
           chat_title: "must-be-dropped",
         },
       },
@@ -336,6 +343,9 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     // till its words show, its parts timed apart, each told.
     core.receive(ui, { kind: "call", id: 34, call: "client.metric", params: { kind: "first_page_ready", duration_ms: 2310.6, attrs: { in_view_ms: 2040, core_kind: "ts" } } });
     core.receive(ui, { kind: "call", id: 35, call: "client.metric", params: { kind: "chat_open", duration_ms: 812.2, attrs: { cold_start: true, wait_core_ms: 640, wait_ws_ms: 790, waiting_seen: true, cancelled: false, core_kind: "ts", title: "secret" } } });
+    // interaction: one that waited for the core till every wait it began was over, each told, its page by kind alone.
+    core.receive(ui, { kind: "call", id: 36, call: "client.metric", params: { kind: "interaction", duration_ms: 1000.4, attrs: { page: "Place stations", via: "press+stack", cut: true, cancelled: false, untold: "usage", core_kind: "ts", title: "secret" } } });
+    core.receive(ui, { kind: "call", id: 37, call: "client.metric", params: { kind: "interaction", duration_ms: 42, attrs: { page: "Setting Usage", via: "stack", cut: false, cancelled: false } } });
 
     await host.time.pass(EXPORT_MS + 50, 50);
 
@@ -349,6 +359,12 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.deepEqual(
       [o["stillfail.duration_ms"], o["stillfail.cold_start"], o["stillfail.wait_core_ms"], o["stillfail.wait_ws_ms"], o["stillfail.waiting_seen"], o["stillfail.cancelled"], o["stillfail.core_kind"], o["stillfail.title"], Number(o["stillfail.since_core_ms"])],
       [812, true, 640, 790, true, false, "ts", undefined, sinceCore],
+    );
+    const interactions = all.filter((s) => s.name === "ui.interaction").map(attrsOf);
+    assert.deepEqual(
+      interactions.map((i) => [i["stillfail.duration_ms"], i["stillfail.page"], i["stillfail.via"], i["stillfail.cut"], i["stillfail.untold"], i["stillfail.title"]]),
+      [[1000, "Place stations", "press+stack", true, "usage", undefined], [42, "Setting Usage", "stack", false, undefined, undefined]],
+      "each interaction told, fast ones too, nothing past the allowed attributes",
     );
     const firstPage = all.filter((s) => s.name === "app.first_page");
     assert.equal(firstPage.length, 1);
@@ -406,6 +422,11 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.deepEqual(
       ["gpu_stage_frames", "gpu_stage_every", "gpu_main_ms", "gpu_main_max_ms", "gpu_capture_ms", "gpu_capture_max_ms", "gpu_blur_ms", "gpu_blur_max_ms", "gpu_adaptive_ms", "gpu_adaptive_max_ms", "gpu_layer_ms", "gpu_layer_max_ms", "gpu_other_ms", "gpu_other_max_ms", "gpu_swap_ms", "gpu_swap_max_ms", "gpu_stage_total_ms", "gpu_stage_total_max_ms", "gpu_passes", "gpu_passes_max", "gpu_glass_mpx", "gpu_other_mpx", "worst_cpu_ms", "worst_note", "worst_note_ms", "worst_glyph_ms"].map((k) => hang0[`stillfail.${k}`]),
       [12, 16, 60.5, 7.25, 3.5, 0.5, 9.75, 1.25, 1.5, 0.25, 0, 0, 0.75, 0.125, 12.5, 2.5, 88.5, 10.5, 96, 9, 14.2, 31.6, 11.5, "paint glyphs", 6.25, 6.25],
+    );
+    // the true GPU time summed (and of the frames timed by stage apart) and the worst frame's thread's switches and faults, allowed
+    assert.deepEqual(
+      ["true_gpu_ms", "timed_true_gpu_ms", "timed_true_gpu_frames", "worst_vol_switches", "worst_invol_switches", "worst_major_faults"].map((k) => hang0[`stillfail.${k}`]),
+      [2881.01, 192.5, 30, 3, 12, 0],
     );
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);
@@ -593,4 +614,29 @@ test("chat.send integration emits chat.send.e2e when live event arrives on stati
   } finally {
     await s.core.close();
   }
+});
+
+test("Tracer.flush emits resource attributes from TraceNames (TRACES tags stillfail.core_kind=ts, non-client omits it)", async () => {
+  const flushWith = async (names: ConstructorParameters<typeof Tracer>[3]) => {
+    const host = new FakeHost();
+    const runner = new Runner(host.time.clock);
+    const tracer = new Tracer(host, runner, 1, names);
+    const bodies: unknown[] = [];
+    tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+    try {
+      const span = tracer.root("client.wake", Kind.Internal);
+      span.end();
+      await host.time.pass(EXPORT_MS + 50, 50);
+      assert.equal(bodies.length, 1);
+      const resAttrs = (bodies[0] as { resourceSpans: { resource: { attributes: Attr[] } }[] }).resourceSpans[0]!.resource.attributes;
+      return Object.fromEntries(resAttrs.map((a) => [a.key, a.value.stringValue]));
+    } finally {
+      runner.shutdown();
+    }
+  };
+
+  assert.equal((await flushWith(TRACES))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ ...TRACES, service: { name: "stillfail-web", os: "browser" } }))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ scope: "station", own: "", service: { name: "stillfail-station", os: "linux" } }))["stillfail.core_kind"], undefined);
+  assert.equal((await flushWith(undefined))["stillfail.core_kind"], undefined);
 });

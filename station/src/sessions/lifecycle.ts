@@ -8,7 +8,8 @@ import { COPY as PRESET_COPY_FILE, NoPreset, type PresetCopy, keepCopy, presetRe
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { agyConversations } from "../agents/agy.ts";
+import { AGY_ID, agyHomes, agyKept, agyLetGo, withAgyLock } from "../agents/agy-kept.ts";
+import { acpSessions, parseAcpSessionId } from "../agents/generic-acp-id.ts";
 import { fxForget, fxSessionStore } from "../agents/fx.ts";
 import { withAgyMachineFiles } from "./agy-machine.ts";
 import { cloneFile } from "../ops/clone.ts";
@@ -18,7 +19,7 @@ import { log } from "../ops/log.ts";
 import { Said, type Lang, stationLang } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, render } from "../ops/notice-code.ts";
 import { clean, inside, samePath, within } from "../ops/paths.ts";
-import { RELIEVE_FULL_EVERY_MS, pruneRepoWorktrees, relieveOrphanTranscripts, treeBytes } from "../ops/storage.ts";
+import { RELIEVE_FULL_EVERY_MS, pruneRepoWorktrees, relieveAgyOrphans, relieveOrphanTranscripts, treeBytes } from "../ops/storage.ts";
 import { IDLE_MEASURED_MAX, emptyUpkeepState, patchUpkeepState } from "../ops/upkeep-state.ts";
 import { REPO_GIT_TIMEOUT_MS, type RepoGitRun, isProcessFile, listSharedClones, pruneRepoBranchesIn, runRepoGit } from "../ops/repo-branches.ts";
 import { checkContext } from "./context-cap.ts";
@@ -38,6 +39,9 @@ import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeReg
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
 import { roomOfSoon } from "./footprint.ts";
+import { isExternalWorkspace, isStationUploadName, sessionUploadSearchDirs, sessionUploadsDir } from "./uploads-dir.ts";
+import { dir as thumbsDir, idOf as thumbIdOf } from "../drive/thumbs.ts";
+import { hash as remoteHash } from "../jobs/remote.ts";
 import { noProfileHereCode, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
 import { serves } from "./pool.ts";
 import { billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
@@ -295,7 +299,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   const all = config.profiles.filter((p) => p.runtimes.includes(runtime));
   if (all.length === 0) throw withCode(`no ${runtime} profile configured`, code("station.refused.profile.noneForRuntime", { runtime: runtimeTitle(runtime) }));
   const rawList = Array.isArray(options.profiles) ? [...new Set(options.profiles.map((x) => x.trim()).filter((x) => x !== ""))] : [];
-  const wantedProfiles = rawList.length > 0 ? rawList : options.profile ? [options.profile] : null;
+  let wantedProfiles = rawList.length > 0 ? rawList : options.profile ? [options.profile] : null;
   if (wantedProfiles !== null) {
     for (const id of wantedProfiles) {
       const requested = all.find((p) => p.id === id);
@@ -306,6 +310,13 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   const profiles = all.filter((p) => here.has(p.id));
   if (profiles.length === 0) throw new Said(noProfileHereCode(runtime, all), lang);
   const model = trimmed(options.model);
+  if (runtime === "acp") {
+    const choices = profiles.filter((p) => p.enabled !== false && serves(p, model));
+    if (wantedProfiles === null && choices.length === 1) wantedProfiles = [choices[0]!.id];
+    if (wantedProfiles?.length !== 1 || (options.profile && options.profile !== wantedProfiles[0])) {
+      throw new Said(code("station.profile.acpProfileRequired", { profiles: choices.map((p) => `${p.name} (${p.id})`).join(", ") }), lang);
+    }
+  }
   // (what its preset binds it to, held here too: an app from before or another way in changes none of it)
   const bound = options.presetCopy ?? (preset !== null ? await hub.presets.get(options.ws ?? hub.workspaces()[0] ?? null, preset) : null);
   const refused = bound === null ? null : presetRefusal(bound, hub.station(), { runtime, model }, lang);
@@ -367,7 +378,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     profile: profile.id,
     profilePinned: wantedProfiles?.length === 1,
     profiles: wantedProfiles,
-    model: model ?? profile.model ?? null,
+    model: runtime === "acp" ? model : model ?? profile.model ?? null,
     effort,
     fast: FAST_RUNTIMES.includes(runtime) ? (options.speed ? options.speed !== "standard" : options.fast ?? null) : null,
     tui: runtime === "claude" && options.tui === true,
@@ -420,15 +431,16 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
       && serves(p, model) && hub.accounts.supportsUltrafast(p, model)));
   const speed = change.speed !== undefined ? change.speed : change.fast !== undefined || runtime !== row.runtime || (row.speed === "ultrafast" && !supportsUltrafast) ? null : row.speed ?? null;
   checkSpeed(runtime, speed, supportsUltrafast, lang);
-  const movedRuntime = runtime !== row.runtime && typeof profile === "string";
+  const switchedAcp = runtime === "acp" && row.runtime === "acp" && typeof profile === "string" && profile !== row.profile;
+  const movedRuntime = typeof profile === "string" && (runtime !== row.runtime || switchedAcp);
   const recapped = change.context !== undefined && change.context !== row.context;
   // Its runtime compacts on its own only some calls into a new process: what it holds over a lower most is compacted
   // once this turn is over, not sent whole again first.
   const over = !movedRuntime && typeof change.context === "number" && (usageNow(hub.store, key)?.contextTokens ?? 0) > change.context;
   if (movedRuntime) {
     if (row.runtimeSessionId) hub.store.ranIn(key, row.runtimeSessionId, row.profile);
-    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, change.context ?? null, profiles ?? null);
-    hub.store.setSessionContextBefore(key, null);
+    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, change.context ?? null, profiles ?? null, switchedAcp);
+    if (!switchedAcp) hub.store.setSessionContextBefore(key, null);
   } else {
     const leftPool = profiles !== undefined && profiles !== null && profiles.length > 1 && !profiles.includes(row.profile);
     if (profiles !== undefined) hub.store.setSessionProfile(key, profile ?? row.profile, profile !== null, profiles);
@@ -457,8 +469,8 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   // Another most context is what its process starts with (Claude Code's settings, a Codex thread's config): only a new
   // one takes it.
   // (a turn stopped for the change is said changed first, before the turn that goes on after it can start)
-  const switching = now && ranAnew && hub.processState(key) === "running";
-  if (switching && after && shown) await hub.actor(after).runChanged(shown);
+  const switching = now && (ranAnew || switchedAcp) && hub.processState(key) === "running";
+  if (switching && ranAnew && after && shown) await hub.actor(after).runChanged(shown);
   await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
   if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
@@ -806,7 +818,8 @@ export async function cleanIdleRebuildable(
 export const LEFT_PACK_PAGES_PER_ROUND = 8;
 export const LEFT_PACK_MAX_PER_ROUND = 16;
 
-/// Packs the transcripts of runtime sessions that unarchived sessions went on from (another account: afresh.ts), a few
+/// Packs the transcripts of runtime sessions that unarchived sessions went on from (another account: afresh.ts), and lets
+/// go of the Antigravity conversations any session went on from (cold.ts `dropLeftAgy`), a few
 /// pages of every session's runtime sessions a round, going on from where the last round stopped (`leftPackCursor`).
 /// Each is packed once nothing of it was written for a while (cold.ts `packLeft`), and its temporary files let go a while
 /// after it was left (`dropLeftTmp`). Returns the bytes let go.
@@ -828,9 +841,11 @@ export async function packLeftSegments(
     }
     for (const r of rows) {
       hub.leftPackCursor = { key: r.key, id: r.id };
-      if (r.archivedAt !== null || r.current === null || r.current === r.id) continue;
+      if (r.current === null || r.current === r.id) continue;
+      // (an Antigravity conversation left goes whether the session is archived or not: cold.ts `dropLeftAgy`)
+      if (r.archivedAt !== null && r.runtime !== "agy") continue;
       try {
-        const bytes = (await cold.packLeft(r.key, r.id, now)) + ((await cold.dropLeftTmp?.(r.key, r.id, now)) ?? 0);
+        const bytes = r.runtime === "agy" ? ((await cold.dropLeftAgy?.(r.key, r.id, now)) ?? 0) : (await cold.packLeft(r.key, r.id, now)) + ((await cold.dropLeftTmp?.(r.key, r.id, now)) ?? 0);
         if (bytes > 0) {
           packed++;
           freed += bytes;
@@ -877,6 +892,19 @@ export async function runArchiveUpkeepIfDue(
     await cleanIdleRebuildable(hub, now, { persist: false });
   } catch (error) {
     log.warn("hub", "cleaning rebuildable files of idle sessions failed", { error: (error as Error).message });
+  }
+  // Antigravity conversations no session names, a few a round (a text-only run's killed before it let go; one a
+  // deletion left as the lock was held): ops/storage.ts `relieveAgyOrphans`.
+  try {
+    await relieveAgyOrphans(hub.config().dataDir, now, hub.store);
+  } catch (error) {
+    log.warn("hub", "letting go of Antigravity conversations no session names failed", { error: (error as Error).message });
+  }
+  // Members' keyed messages a Pion station kept in the store past their ten minutes (store.ts \`dropKeptSendsPast\`).
+  try {
+    hub.store.dropKeptSendsPast(now);
+  } catch (error) {
+    log.warn("hub", "letting go of kept sends past their time failed", { error: (error as Error).message });
   }
   // Archived conversations sealed into their cloud archive, and those archived long enough let go of the disk
   // (replica/cloud-archive.ts), each round bounded.
@@ -1528,9 +1556,11 @@ export async function deleteSession(hub: Hub, key: string) {
   // Collect exclusive transcript files and Claude session directories under `<data>` before removing the session row.
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
+  const acpAliases = new Set<string>();
   const exclusiveDirs: string[] = [];
   const fxStores: { home: string; id: string }[] = [];
   const exclusiveAgy = new Map<string, string[]>();
+  const agyHomesOf = new Map<string, string[]>();
   const addAgyExclusive = (id: string, path: string) => {
     const list = exclusiveAgy.get(id);
     if (list) list.push(path);
@@ -1541,6 +1571,21 @@ export async function deleteSession(hub: Hub, key: string) {
       if (hub.store.transcriptReferenced(source.runtime, source.id, key)) continue;
       const runtime = runtimeNamed(source.runtime);
       if (!runtime) continue;
+      if (runtime === "acp") {
+        const parsed = parseAcpSessionId(source.id);
+        if (parsed === null) continue;
+        const profile = profiles.find((p) => p.id === parsed.profile);
+        const home = profile?.home ?? join(dataDir, "homes", parsed.profile);
+        for (const dir of [acpSessions(home), sharedTranscripts(dataDir, "acp")]) {
+          const parent = await realpath(dir).catch(() => null);
+          if (parent !== null && within(parent, realData)) {
+            const file = join(parent, `${parsed.uuid}.jsonl`);
+            exclusiveFiles.push(file, join(parent, `${parsed.uuid}.instructions`));
+            if (dir === sharedTranscripts(dataDir, "acp")) acpAliases.add(file);
+          }
+        }
+        continue;
+      }
       const found = (await transcriptPathsSoon(runtime, dataDir, homesFirst(profiles, source.profile), [source.id], places)).paths[0];
       if (found !== undefined) {
         const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
@@ -1565,19 +1610,24 @@ export async function deleteSession(hub: Hub, key: string) {
           if (store !== null && within(store, realData)) fxStores.push({ home, id: source.id });
         }
       }
-      if (runtime === "agy" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(source.id)) {
-        for (const home of homesFirst(profiles, source.profile)) {
-          const convDir = await realpath(agyConversations(home)).catch(() => null);
-          if (convDir === null || !within(convDir, realData)) continue;
-          for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-            addAgyExclusive(source.id, join(convDir, `${source.id}.db${suffix}`));
-          }
-        }
+      // (what its CLI keeps of it goes too, in every home of the station that keeps it: agents/agy-kept.ts `agyHomes`,
+      // a profile's removed since included; let go below as its station transcript is)
+      if (runtime === "agy" && AGY_ID.test(source.id)) {
+        if (!exclusiveAgy.has(source.id)) exclusiveAgy.set(source.id, []);
+        for (const home of await agyHomes(dataDir, homesFirst(profiles, source.profile))) agyHomesOf.set(source.id, [...(agyHomesOf.get(source.id) ?? []), home]);
       }
     }
   }
   hub.clearProjectsTold(key);
-  hub.store.deleteSession(key);
+  const anchor = hub.store.conversationOf(key);
+  const removedAttachments = hub.store.exclusiveThreadAttachmentPaths(key);
+  await hub.cloudArchive?.cancelConversation(anchor);
+  try {
+    hub.store.deleteSession(key);
+  } finally {
+    hub.cloudArchive?.releaseConversation(anchor);
+  }
+  hub.cloudArchive?.kick(hub.now());
   hub.closed(key);
   await rm(transcriptCopy(hub, key), { force: true });
   await forgetMarksSoon(marksDir(dataDir), transcripts);
@@ -1585,9 +1635,13 @@ export async function deleteSession(hub: Hub, key: string) {
     const removeExclusive = async (logical: string) => {
       for (const candidate of [logical, packed(logical)]) {
         const st = await lstat(candidate).catch(() => null);
-        if (st === null || st.isSymbolicLink()) continue;
-        const realPath = await realpath(candidate).catch(() => null);
-        if (realPath === null || !within(realPath, realData)) continue;
+        if (st === null) continue;
+        if (st.isSymbolicLink()) {
+          if (!acpAliases.has(logical)) continue;
+        } else {
+          const realPath = await realpath(candidate).catch(() => null);
+          if (realPath === null || !within(realPath, realData)) continue;
+        }
         await rm(candidate, { force: true }).catch((error) => log.warn("hub", "exclusive transcript not removed", { session: key, path: candidate, error: (error as Error).message }));
       }
     };
@@ -1595,12 +1649,14 @@ export async function deleteSession(hub: Hub, key: string) {
       await removeExclusive(logical);
     }
     if (exclusiveAgy.size > 0) {
-      const agyLockDir = sharedTranscripts(dataDir, "agy");
-      await mkdir(agyLockDir, { recursive: true });
-      await withLock(agyLockDir, async () => {
+      await withAgyLock(dataDir, async () => {
         for (const [agyId, paths] of exclusiveAgy) {
           if (hub.store.sessionOfRuntime("agy", agyId) !== null) continue;
           for (const logical of new Set(paths)) await removeExclusive(logical);
+          for (const home of agyHomesOf.get(agyId) ?? []) {
+            const kept = agyKept(home, agyId);
+            if (kept !== null) await agyLetGo(kept, realData).catch((error) => log.warn("hub", "an Antigravity conversation not let go with its session", { session: key, id: agyId, error: (error as Error).message }));
+          }
         }
       });
     }
@@ -1613,6 +1669,20 @@ export async function deleteSession(hub: Hub, key: string) {
       const realDir = await realpath(dir).catch(() => null);
       if (realDir === null || !within(realDir, realData) || samePath(realDir, realData)) continue;
       await rm(dir, { recursive: true, force: true }).catch((error) => log.warn("hub", "exclusive transcript directory not removed", { session: key, path: dir, error: (error as Error).message }));
+    }
+  }
+  // An agent can record the real upload path and a member the named one. Resolve only the
+  // session's upload directories, before the workspace or managed uploads disappear.
+  const posterAliases = new Map<string, string>();
+  if (realData !== null && removedAttachments.length > 0 && row.workspace !== "") {
+    const workspaceUploads = clean(join(row.workspace, "uploads"));
+    for (const named of sessionUploadSearchDirs(dataDir, key, row.workspace)) {
+      if (!(await lstat(named).catch(() => null))?.isDirectory()) continue;
+      const actual = await realpath(named).catch(() => null);
+      if (actual === null || actual === named) continue;
+      if (named !== workspaceUploads && !samePath(actual, join(realData, "session-uploads", basename(named)))) continue;
+      posterAliases.set(named, actual);
+      posterAliases.set(actual, named);
     }
   }
   // Sessions made by the station keep their workspace in a directory of their own under `<data>/sessions`.
@@ -1638,7 +1708,133 @@ export async function deleteSession(hub: Hub, key: string) {
       log.warn("hub", "not removing session workspace outside station sessions directory", { session: key, workspace: row.workspace });
     }
   }
+  // External workspaces store new uploads under `<data>/session-uploads/<hash24>/`, and may have legacy
+  // station-generated files under `<repo>/uploads/` referenced by removedThreads. Clean both safely plus caches.
+  if (realData !== null) {
+    if (await isExternalWorkspace(dataDir, row.workspace)) {
+      const managedDir = sessionUploadsDir(dataDir, key, row.workspace);
+      const st = await lstat(managedDir).catch(() => null);
+      if (st !== null && st.isDirectory() && !st.isSymbolicLink()) {
+        const realManaged = await realpath(managedDir).catch(() => null);
+        if (realManaged !== null && within(realManaged, realData) && !samePath(realManaged, realData)) {
+          await rm(realManaged, { recursive: true, force: true }).catch((error) =>
+            log.warn("hub", "external session uploads dir not removed", { session: key, path: realManaged, error: (error as Error).message }),
+          );
+        }
+      }
+      await cleanLegacyExternalUploads(hub, dataDir, key, row.workspace, removedAttachments);
+    }
+    await cleanAttachmentDerivativeCaches(realData, removedAttachments, posterAliases);
+  }
   log.info("hub", "session deleted", { session: key });
+}
+
+/// Checks whether `realPath` inside `realWs` is tracked by git (`git ls-files --error-unmatch`).
+/// Fails closed (returns `true`) on unexpected errors inside a git repository so user files are never deleted.
+async function isGitTrackedOrUnsafe(realWs: string, realPath: string): Promise<boolean> {
+  const rel = relative(realWs, realPath);
+  if (rel === "" || rel.startsWith("..")) return true;
+  const res = await runRepoGit(realWs, ["ls-files", "--error-unmatch", "--", rel], REPO_GIT_TIMEOUT_MS);
+  if (res.code === 0) return true; // tracked by git
+  if (res.code === 1) return false; // untracked in git repo
+  if (res.code === 128 && (res.stderr ?? "").toLowerCase().includes("not a git repository")) return false;
+  return true; // fail closed on timeout, missing git, or unexpected error
+}
+
+async function workspaceAttachmentReferencedAsync(
+  hub: Hub,
+  dataDir: string,
+  realData: string,
+  realWs: string,
+  realFile: string,
+  exceptKey: string,
+): Promise<boolean> {
+  const { sessions, truncated } = hub.store.externalSiblingSessions(dataDir, exceptKey, realData);
+  if (truncated) return true;
+  if (sessions.length === 0) return false;
+  const wsRealCache = new Map<string, string | null>();
+  const matchingKeys: string[] = [];
+  for (const s of sessions) {
+    let candReal = wsRealCache.get(s.workspace);
+    if (candReal === undefined) {
+      candReal = await realpath(s.workspace).catch(() => null);
+      wsRealCache.set(s.workspace, candReal);
+    }
+    if (candReal !== null && samePath(candReal, realWs)) {
+      if (s.cloudEvictedAt !== null) return true;
+      matchingKeys.push(s.key);
+      if (matchingKeys.length > 64) return true;
+    }
+  }
+  if (matchingKeys.length === 0) return false;
+  const { paths, truncated: threadsTruncated } = hub.store.attachmentPathsForSessions(matchingKeys);
+  if (threadsTruncated) return true;
+  for (const p of paths) {
+    const resolved = await realpath(p).catch(() => clean(p));
+    if (samePath(resolved, realFile)) return true;
+  }
+  return false;
+}
+
+/// Removes legacy station-generated attachment files from an external repository's `<repo>/uploads/`
+/// ONLY when all 4 safety gates pass:
+///   1. `lstat` regular file (not symlink) and `realpath` strictly within `realpath(<repo>/uploads/)` (not symlinked dir)
+///   2. No other surviving session sharing the workspace (including via symlink aliases) references the file
+///   3. Not tracked by `git ls-files`
+///   4. Basename matches station-generated upload naming (`isStationUploadName`)
+async function cleanLegacyExternalUploads(hub: Hub, dataDir: string, key: string, workspace: string, attachmentPaths: readonly string[]): Promise<void> {
+  if (attachmentPaths.length === 0) return;
+  const rawUploads = clean(join(workspace, "uploads"));
+  const upSt = await lstat(rawUploads).catch(() => null);
+  if (upSt === null || !upSt.isDirectory() || upSt.isSymbolicLink()) return;
+  const realUploads = await realpath(rawUploads).catch(() => null);
+  const realWs = await realpath(workspace).catch(() => null);
+  const realData = await realpath(dataDir).catch(() => null);
+  if (realUploads === null || realWs === null || realData === null) return;
+  if (within(realWs, realData) || samePath(realWs, realData)) return;
+  for (const rawPath of new Set(attachmentPaths)) {
+    const st = await lstat(rawPath).catch(() => null);
+    if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
+    const realFile = await realpath(rawPath).catch(() => null);
+    if (realFile === null || !within(realFile, realUploads) || samePath(realFile, realUploads)) continue;
+    const base = basename(realFile);
+    if (!isStationUploadName(base)) continue;
+    if (await workspaceAttachmentReferencedAsync(hub, dataDir, realData, realWs, realFile, key)) continue;
+    if (await isGitTrackedOrUnsafe(realWs, realFile)) continue;
+    await rm(realFile, { force: true }).catch((error) =>
+      log.warn("hub", "legacy external upload not removed", { session: key, path: realFile, error: (error as Error).message }),
+    );
+  }
+}
+
+/// Removes derived thumbnail (`<data>/thumbs/`) and remote-served (`<data>/remote/served/`) cache entries
+/// for deleted attachment paths.
+async function cleanAttachmentDerivativeCaches(realData: string, attachmentPaths: readonly string[], posterAliases: ReadonlyMap<string, string>): Promise<void> {
+  if (attachmentPaths.length === 0) return;
+  const thumbsRoot = await realpath(thumbsDir(realData)).catch(() => null);
+  const servedRoot = await realpath(join(realData, "remote", "served")).catch(() => null);
+  const thumbExts = [".jpg", ".png", ".webp", ".p.jpg", ".p.png", ".p.webp", ".b.jpg", ".b.png", ".b.webp"];
+  for (const rawPath of new Set(attachmentPaths)) {
+    const variants = rawPath === clean(rawPath) ? [rawPath] : [rawPath, clean(rawPath)];
+    for (const p of variants) {
+      if (thumbsRoot !== null && within(thumbsRoot, realData)) {
+        const id = thumbIdOf(p);
+        // Pion uses 16 hex digits and Node uses 32. Only posters have keys under both paths.
+        const alias = posterAliases.get(dirname(p));
+        for (const hash of alias === undefined ? [id] : [id, thumbIdOf(join(alias, basename(p)))]) {
+          for (const length of [16, 32]) {
+            await rm(join(thumbsRoot, `${hash.slice(0, length)}.poster.jpg`), { force: true }).catch(() => undefined);
+          }
+        }
+        for (const ext of thumbExts) {
+          await rm(join(thumbsRoot, `${id}${ext}`), { force: true }).catch(() => undefined);
+        }
+      }
+      if (servedRoot !== null && within(servedRoot, realData)) {
+        await rm(join(servedRoot, remoteHash([p])), { force: true }).catch(() => undefined);
+      }
+    }
+  }
 }
 
 /// Copies a machine session's transcript to where the station's runtimes keep theirs (`shared`:

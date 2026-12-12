@@ -1138,7 +1138,7 @@ pub fn Session::line_with(
   let meth = live_wire::field(m, "method")
   if live_wire::is_str(meth, "session/update") {
     self.update_with(live_wire::field(m, "params"), now, events, fmt_num)
-    return Said::{ events: events, node: self.flavor == "kiro" && kiro_tunes(m) }
+    return Said::{ events: events, node: (self.flavor == "kiro" || self.flavor == "acp") && kiro_tunes(m) }
   }
   match meth {
     Some(_) => {

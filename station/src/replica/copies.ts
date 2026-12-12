@@ -179,6 +179,9 @@ export type CopiesDeps = {
   traces?: () => Traces | null;
   /// Optional startup disk-tier probe so a station starting under low disk refuses copies immediately.
   diskTier?: () => Promise<DiskTier>;
+  /// Persistent privacy-delete watermark per `(ws, targetId)`: when > 0, retire old S3 generations once synced.
+  retireOldGensNeeded?: (ws: string, targetId: string) => number;
+  clearRetireOldGens?: (ws: string, targetId: string, retiredAt: number) => void;
   chatBinary?: string;
 };
 
@@ -367,6 +370,10 @@ export class Copies {
   readonly #old = new Set<string>();
   /// Whether each peer accepts copies of other stations (from `replica.hello`; absent means true).
   readonly #peerAccepts = new Map<string, boolean>();
+  /// `replica.hello`s asked so far, and for each station how many had been asked as it last refused copies: an answer
+  /// to one asked by then says nothing newer than that refusal, so it never takes the station for accepting again.
+  #hellosAsked = 0;
+  readonly #refusedAt = new Map<string, number>();
   /// When each station was last found not reached directly on the local network (mesh/bus.ts `NotLan`): copies go
   /// only on a direct path of the local network, never through a relay or across the internet.
   readonly #notLan = new Map<string, { until: number; tries: number }>();
@@ -876,16 +883,26 @@ export class Copies {
     });
   }
 
+  /// What a station answered to the `asked`th `replica.hello` says of its taking copies (`#hellosAsked`).
+  #heardAccepts(peer: string, asked: number, accepts: boolean): void {
+    // (asked before the station's last accepted status update: ignore stale replies in either direction)
+    if (asked > (this.#refusedAt.get(peer) ?? 0)) {
+      this.#peerAccepts.set(peer, accepts);
+      this.#refusedAt.set(peer, asked);
+    }
+  }
+
   #sayHello(ws: string, peer: string, formerly = this.#was, acceptCopies = this.#acceptingCopies()): Promise<"up" | "old" | "away"> {
+    const asked = ++this.#hellosAsked;
     return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] }).then(
       (answer) => {
         this.#old.delete(peer);
         this.#online.add(peer);
         this.#peerZstd.set(peer, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
         this.#peerPatch.set(peer, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
-        const accepts = answer?.acceptCopies !== false;
         const prev = this.#peerAccepts.get(peer);
-        this.#peerAccepts.set(peer, accepts);
+        this.#heardAccepts(peer, asked, answer?.acceptCopies !== false);
+        const accepts = this.#peerAccepts.get(peer);
         this.#heardFormerly(ws, peer, Array.isArray(answer?.formerly) ? answer.formerly : []);
         if (prev !== accepts) {
           this.#changed(0);
@@ -932,6 +949,7 @@ export class Copies {
     if (heads !== undefined) this.#peerPatch.set(peer, heads.includes("patch"));
     const prev = this.#peerAccepts.get(peer);
     this.#peerAccepts.set(peer, acceptCopies);
+    this.#refusedAt.set(peer, this.#hellosAsked);
     if (prev !== acceptCopies) this.#changed(0);
     // (it is up: what it holds asked of it again, and brought level where it is one of those that keep this one's)
     const k = this.#keeping.get(`${ws}\n${peer}`);
@@ -987,13 +1005,14 @@ export class Copies {
   /// Whether `station` answers now: it says so to `replica.hello`, or refuses it as one from before copies does (it is
   /// up all the same). One that does not answer may still run, cut off: nothing here takes it for gone.
   async answering(ws: string, station: string): Promise<boolean> {
+    const asked = ++this.#hellosAsked;
     try {
       const answer = await this.#d.ask(station, { method: "replica.hello", workspace: ws, formerly: this.#was, acceptCopies: this.#acceptingCopies(), encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] });
       this.#old.delete(station);
       this.#online.add(station);
       this.#peerZstd.set(station, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
       this.#peerPatch.set(station, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
-      this.#peerAccepts.set(station, answer?.acceptCopies !== false);
+      this.#heardAccepts(station, asked, answer?.acceptCopies !== false);
       this.#heardFormerly(ws, station, Array.isArray(answer?.formerly) ? answer.formerly : []);
       return true;
     } catch (e) {
@@ -1306,7 +1325,10 @@ export class Copies {
       } catch (e) {
         const refusedCopies = e instanceof Refused && /not accepting copies|disk is low/i.test(e.message);
         const wasAccepting = this.#peerAccepts.get(peer) !== false;
-        if (refusedCopies) this.#peerAccepts.set(peer, false);
+        if (refusedCopies) {
+          this.#peerAccepts.set(peer, false);
+          this.#refusedAt.set(peer, this.#hellosAsked);
+        }
         const { reason, answers } = await this.#failedWhy(ws, peer, e, wasError !== null && prevReason === "offline");
         if (span && traces) {
           const msg = ((e as Error).message ?? "").toLowerCase();
@@ -1419,8 +1441,10 @@ export class Copies {
       const span = traces?.startRoot() ?? null;
       try {
         const place = this.#s3Place(target);
+        const retireWatermark = this.#d.retireOldGensNeeded?.(ws, target.id) ?? 0;
         const opts = {
           includeTranscripts: target.includeTranscripts,
+          retireOlderGens: retireWatermark > 0,
           onPruneError: (err: unknown) => {
             log.warn("copies", "S3 orphan cleanup failed", { ws, target: target.id, error: err instanceof Error ? err.message : String(err) });
           },
@@ -1431,7 +1455,9 @@ export class Copies {
           (cur) => this.#newestHead(ws, cur),
           (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...opts, onProgress }),
         );
+        let rolledBack = false;
         if (done.behind) {
+          rolledBack = true;
           let begun = this.#begun.get(ws);
           if (begun === undefined || begun.from !== syncedHead.gen) {
             const fromGen = syncedHead.gen;
@@ -1453,9 +1479,12 @@ export class Copies {
             next,
             null,
             (cur) => this.#newestHead(ws, cur),
-            (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...opts, onProgress }),
+            (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...opts, retireOlderGens: false, onProgress }),
           ));
           if (done.behind) throw new Error("that S3 target keeps more of this station's than it has");
+        }
+        if (!rolledBack && retireWatermark > 0 && done.missing === 0 && !done.known.hasUnverifiedHead) {
+          this.#d.clearRetireOldGens?.(ws, target.id, retireWatermark);
         }
         if (this.#configSeq === startConfigSeq) {
           keeping.known = done.known;
@@ -1996,11 +2025,12 @@ export class Copies {
     const acceptCopies = this.#acceptingCopies();
     await Promise.all([
       ...roster.filter((s) => s.id !== here).map(async (s) => {
+        const asked = ++this.#hellosAsked;
         try {
           const answer = await this.#d.ask(s.id, { method: "replica.hello", workspace: ws, formerly: this.#was, acceptCopies });
           there.add(s.id);
           this.#online.add(s.id);
-          this.#peerAccepts.set(s.id, answer?.acceptCopies !== false);
+          this.#heardAccepts(s.id, asked, answer?.acceptCopies !== false);
           const said = Array.isArray(answer?.formerly) ? answer.formerly.filter((f: unknown): f is string => typeof f === "string") : [];
           this.#heardFormerly(ws, s.id, said);
           for (const f of said) taken.add(f);

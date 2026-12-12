@@ -1,0 +1,93 @@
+// The chats jobs name, read together for one view (`client/core-ts/src/data.ts` `chatOfJob` for each): the one a key
+// names (`store::chat_named_many`, its id before its session, listed before archived), else the first listed it is
+// among the agents of (`store::chat_agent_many`); its id, title, whether it is archived and the viewer's own, of their
+// columns, no record read. The TypeScript core reads each by `named` and `agent` and keeps each read till a chat they
+// name changes (`chatFound`); this core keeps no read, so a view asks for all it will name first and reads them in two
+// statements at most however many jobs and stations there are.
+
+import "sql"
+import "store"
+
+/// The chats one view's jobs name (each its id, its title where the column holds one, whether it is archived, the
+/// viewer's own): each `(station, key)` asked (`want`) and read together (`read`), each found or not.
+struct JobChats {
+  db : sql::Sql
+  wanted : Array[(String, String)]
+  asked : Map[String, Bool]
+  found : Map[String, Option[(String, Option[String], Bool, Bool)]]
+}
+
+fn job_chat_key(station : String, key : String) -> String {
+  station + "\u{1}" + key
+}
+
+fn ClientCore::job_chats(self : ClientCore) -> JobChats {
+  JobChats::{ db: self.db, wanted: [], asked: Map::new(), found: Map::new() }
+}
+
+/// Asks for the chat `key` names on `station`, read with the others at the next `read`.
+fn JobChats::want(self : JobChats, station : String, key : String) -> Unit {
+  if key.length() == 0 {
+    return
+  }
+  let k = job_chat_key(station, key)
+  if self.asked.contains(k) {
+    return
+  }
+  self.asked.set(k, true)
+  self.wanted.push((station, key))
+}
+
+/// Reads every chat asked for and not read yet: one statement for those named, one for those found among the agents
+/// of a chat of the rest. A read that fails finds none, as each of these read alone found none where it failed.
+fn JobChats::read(self : JobChats) -> Unit {
+  if self.wanted.length() == 0 {
+    return
+  }
+  let asked : Array[(String, String)] = []
+  for w in self.wanted {
+    asked.push(w)
+  }
+  self.wanted.clear()
+  let named = match store::chat_named_many(self.db, asked, false, columns_only=true) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => Map::new()
+  }
+  let rest : Array[(String, String)] = []
+  for a in asked {
+    let k = job_chat_key(a.0, a.1)
+    match named.get(k) {
+      Some(c) => self.found.set(k, Some((c.id, c.title, c.archived, c.mine)))
+      None => rest.push(a)
+    }
+  }
+  let agents = match store::chat_agent_many(self.db, rest) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => Map::new()
+  }
+  for a in rest {
+    let k = job_chat_key(a.0, a.1)
+    match agents.get(k) {
+      Some(c) => self.found.set(k, Some((c.id, c.title, c.archived, c.mine)))
+      None => self.found.set(k, None)
+    }
+  }
+}
+
+/// The chat `key` names on `station`; one not asked for before is read now, alone.
+fn JobChats::of(self : JobChats, station : String, key : String) -> Option[(String, Option[String], Bool, Bool)] {
+  if key.length() == 0 {
+    return None
+  }
+  let k = job_chat_key(station, key)
+  match self.found.get(k) {
+    Some(f) => return f
+    None => ()
+  }
+  self.want(station, key)
+  self.read()
+  match self.found.get(k) {
+    Some(f) => f
+    None => None
+  }
+}

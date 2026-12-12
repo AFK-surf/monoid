@@ -12,7 +12,6 @@ type J = any;
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const trimmed = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
-const lines = (text: string): string[] => text.split("\n").map((l) => l.replace(/\r$/, "").trim());
 
 /// Which of the station's own approval cards `card` is (an MCP server change, a station's retirement, moving all of a
 /// station), or null: their options are the station's words, said again here in the viewer's language.
@@ -84,6 +83,31 @@ export function optionsShown(options: J, card?: J): J[] {
     all.push(shown);
   }
   return [...all.filter((o) => o.recommended === undefined), ...all.filter((o) => o.recommended !== undefined)];
+}
+
+/// The most answers, and the longest one, a card may have to be answered in 待处理's row (`quickOptions`).
+export const QUICK_MOST = 4;
+export const QUICK_LONGEST = 24;
+/// How many of a workspace's 待处理 carry their answers, the first as it lists them: what a page of it shows, the rest
+/// answered as they come up or in their chat, so the marks the app holds whole keep to their bar.
+export const QUICK_ITEMS = 8;
+
+/// A card's answers as 待处理 offers them in its row (`MarkItem.options`), or null where it is answered in its chat: an
+/// agent's own options card (none of a station's approvals, nor an ask of a vault item, a password, a sign-in, a phone,
+/// a rig or a plugin) of 1 to `QUICK_MOST` labelled answers each at most `QUICK_LONGEST` long and none saying more of
+/// itself (a `detail`: what it would do is read on the card, in its chat), as its chat shows them (`optionsShown`: the
+/// recommended last).
+export function quickOptions(card: J): string[] | null {
+  if (kind(card) !== "options" || systemCardKind(card) !== null) return null;
+  for (const ask of ["vault", "password", "signin", "adb", "rig", "plugin"]) if (isObject(get(card, ask))) return null;
+  const shown = optionsShown(get(card, "options"));
+  if (shown.length === 0 || shown.length > QUICK_MOST) return null;
+  const labels: string[] = [];
+  for (const o of shown) {
+    if (o.label.length > QUICK_LONGEST || o.detail !== undefined) return null;
+    labels.push(o.label);
+  }
+  return labels;
 }
 
 export function kind(card: J): string {
@@ -216,8 +240,12 @@ function vaultAsk(v: J): J | null {
   }
   const command = trimmed(get(v, "command"));
   if (command !== null) out.command = command;
-  // The station offers sharing the grant with its owner's other chats there (a use only).
-  if (get(v, "mine") === true && get(v, "save") === undefined && get(v, "describe") === undefined && get(v, "remove") === undefined && get(v, "browse") === undefined && get(v, "cross") === undefined) out.mine = true;
+  // The station offers sharing the grant with its owner's other chats there (a use only): `mineAsk` where its item is
+  // not shared so yet (approving so shares it first).
+  if ((get(v, "mine") === true || get(v, "mineAsk") === true) && get(v, "save") === undefined && get(v, "describe") === undefined && get(v, "remove") === undefined && get(v, "browse") === undefined && get(v, "cross") === undefined) {
+    out.mine = true;
+    if (get(v, "mine") !== true) out.mineAsk = true;
+  }
   // Another station its commands run on (or a secret to keep was read on), by name.
   const station = trimmed(get(v, "station"));
   if (station !== null) out.station = station;
@@ -443,14 +471,16 @@ export function line(text: string): string {
 }
 
 function firstLine(text: string): string {
-  const first = lines(text).find((l) => l !== "") ?? "";
-  const clean = format.cleanText(first).replaceAll("**", "").replaceAll("__", "").replaceAll("`", "");
-  return clean.replace(/^[#>\-* ]+/, "").trim();
+  // Choose the source line before removing marks. An empty heading or list item still needs its trailing space.
+  const start = text.trimStart();
+  const end = start.indexOf("\n");
+  const first = (end < 0 ? start : start.slice(0, end)).replace(/\r$/, "");
+  return format.cleanText(format.plainText(first));
 }
 
 export function question(text: string): string {
   const first = firstLine(text);
-  return first === "" ? line(text) : first;
+  return first === "" ? t("core-logic.decisions.line.empty") : first;
 }
 
 /// The card a row waits on, as its station gives it.

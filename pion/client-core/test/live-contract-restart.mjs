@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
 import { formerAccountCases } from "./former-account-cases.mjs";
 
-export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD }) {
+export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD }) {
   test("offline restart shows the kept workspace list and station roster", { timeout: 30_000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-offline-workspaces-"));
     const cloud = await new Loopback().listen();
@@ -26,12 +26,11 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       return core;
     };
     const first = await start();
+    first.send({ id: 4, subscribe: { topic: "workspaces" } });
+    await first.waitFor(m => m.id === 4 && Array.isArray(viewOf(first, 4)) && viewOf(first, 4).find(group => group.account?.sub === "u-live")?.loaded === true);
     await settle(first, cloud);
     const synced = await first.call(1, "cloud.sync", { workspace: WS });
     assert.equal(synced.ok?.stations, 1, JSON.stringify(synced));
-    first.send({ id: 4, subscribe: { topic: "workspaces" } });
-    const online = (await first.waitFor(m => m.id === 4 && m.value)).value;
-    assert.equal(online.find(group => group.account.sub === "u-live")?.loaded, true);
     first.proc.stdin.end();
     await first.exited;
     cloud.cloudDown = true;
@@ -104,7 +103,11 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       return core;
     };
     const first = await start();
-    await untilFile(keysPath, text => JSON.parse(text).box === box, first);
+    // At startup, the core writes the box and signer separately, in either order.
+    await untilFile(keysPath, text => {
+      const keys = JSON.parse(text);
+      return keys.box === box && keys.signer === null;
+    }, first);
     first.proc.stdin.end();
     await first.exited;
     assert.deepEqual(JSON.parse(fs.readFileSync(keysPath, "utf8")), { extraField: true, box, signer: null });
@@ -125,6 +128,8 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
     const core = new Core(dir,cloud.origin);
     t.after(async () => { await core.stop(); await cloud.close(); fs.rmSync(dir,{recursive:true,force:true}); });
     assert.ok((await core.waitFor(m => m.auth || m.fatal)).auth);
+    core.send({ id: 4, subscribe: { topic: "workspaces" } });
+    await core.waitFor(m => m.id === 4 && Array.isArray(viewOf(core, 4)) && viewOf(core, 4).find(group => group.account?.sub === "u-live")?.loaded === true);
     await settle(core, cloud);
     assert.equal((await core.call(1, "cloud.sync")).ok?.email, "lin@example.com");
     const name = encodeURIComponent("credential/u-live/" + WS);
@@ -226,10 +231,15 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       check(opening.value, 110);
       await commit(seqs(112, 149), 99);
       await commit([111], 100);
-      // A round trip lets the runtime drain the commit before we inspect the active subscription.
-      await core.call(callId++, "prefs.get");
-      const active = core.messages.slice(core.messages.indexOf(opening) + 1).filter(m => m.id === 10)
-        .reduce((value, frame) => frame.value ?? applyKeyed(value, frame.delta), opening.value);
+      // Wait for the active subscription itself to receive the gap-closing update (since #11600,
+      // an unrelated call runs only its own work and does not drain a wake's queued refreshes).
+      let active = opening.value;
+      let cursor = core.messages.indexOf(opening) + 1;
+      while (active.messages.at(-1)?.seq !== 149) {
+        const frame = await core.waitFor(m => m.id === 10 && core.messages.indexOf(m) >= cursor, "active subscription fills gap");
+        cursor = core.messages.indexOf(frame) + 1;
+        active = frame.value ?? applyKeyed(active, frame.delta);
+      }
       check(active, 149);
       subscribe(11);
       check((await core.waitFor(m => m.id === 11 && m.value)).value, 149);

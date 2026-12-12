@@ -156,6 +156,8 @@ fn image_ratio(a : sfbase::Attachment) -> Option[Double] {
 fn own_size(a : sfbase::Attachment) -> Option[(Double, Double)] {
   if a.width > 0.0 && a.height > 0.0 {
     Some((a.width, a.height))
+  } else if a.thumbhash == "" || (file_kind(a.name) == "video" && !sfbase::video_hash_valid(a.thumbhash)) {
+    Option::None
   } else {
     collections::opt_map(thumb_ratio(a.thumbhash), fn(r) { (dmath::round_half_up((box_unknown_h * r)), box_unknown_h) })
   }

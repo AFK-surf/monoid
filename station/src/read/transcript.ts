@@ -1,3 +1,4 @@
+import { parseAcpSessionId } from "../agents/generic-acp-id.ts";
 // Where a runtime's own session transcripts are (each runtime's place in a home, the shared place, a session's places
 // and what was learned of where its files went), the shape of an entry of a timeline, and times as transcripts write
 // them. Reading a transcript into entries is the reader's (stillfail-pion: the readers' pages, the live view's
@@ -51,7 +52,7 @@ function* stored(path: string): Looking<boolean> {
 /// dsh-sessions/ as dsh.ts sets it, Grok Build's grok/sessions/, Cursor's and Devin's cursor/sessions/ and devin/sessions/
 /// as cursor.ts and devin.ts keep them, Pi's pi/sessions/ as pi.ts names them, Copilot's copilot/sessions/ as copilot.ts keeps them, Kiro's and fx's kiro/sessions/ and fx/sessions/ as kiro.ts and fx.ts keep them. In a home the station keeps it is a link
 /// to the runtime's shared place (`sharedTranscripts`, sessions/agent-home.ts `linkTranscripts`).
-export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : "dsh-sessions");
+export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : runtime === "acp" ? "acp/sessions" : "dsh-sessions");
 
 /// The one place a runtime's transcripts are kept on the station, whichever account's home wrote them.
 export const sharedTranscripts = (dataDir: string, runtime: string) => join(dataDir, "transcripts", runtime);
@@ -116,6 +117,12 @@ export function resetTranscriptLocateCache(): void {
 /// place), if it is there. `placed`: a Claude one was looked for in its session's places first. `anywhere`: one not
 /// found there yet is looked for in every project of the directory (read/transcript-soon.ts `transcriptPathsSoon`).
 export function* transcriptInLooking(runtime: RuntimeKind, dir: string, id: string, placed = false, anywhere = true): Looking<string | null> {
+  if (runtime === "acp") {
+    const parts = parseAcpSessionId(id);
+    if (parts === null) return null;
+    const path = join(dir, `${parts.uuid}.jsonl`);
+    return (yield* stored(path)) ? path : null;
+  }
   if (runtime === "dsh") return yield* dshTranscript(dir, id);
   if (runtime === "grok") return yield* grokTranscript(dir, id);
   if (runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "agy" || runtime === "pi" || runtime === "copilot" || runtime === "kiro" || runtime === "fx") {

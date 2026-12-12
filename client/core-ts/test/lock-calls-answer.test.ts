@@ -180,7 +180,7 @@ for (const cond of CONDITIONS) {
     let first: unknown;
     inner.runner.fork(Effect.map(Effect.andThen(phone.send(hello), phone.next()), (m) => { first = m; }));
     await until(r, () => first !== undefined);
-    assert.deepEqual(first, { t: "code", workspaces: ["ws"] });
+    assert.deepEqual(first, { t: "code", workspaces: ["ws"], v: 2 });
     const shown = (await prompts()).pairing;
     assert.equal(shown.length, 1);
     cloudAs(r, cond.mode);

@@ -178,7 +178,7 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     await badJson(s.member, "POST", `/threads/${thread}/sessions`);
     await badJson(s.member, "POST", "/machine-sessions");
     await badJson(s.member, "PUT", "/preset-projects");
-    const bigProjects = await s.ask(s.member, "PUT", "/preset-projects", Buffer.alloc(262_145, 0x20));
+    const bigProjects = await s.ask(s.member, "PUT", "/preset-projects", Buffer.alloc(1_048_577, 0x20));
     seen.push(bigProjects.text);
     assert.deepEqual([bigProjects.status, bigProjects.json.errorCode], [413, { key: "station.refused.tooLarge" }]);
     const badN = await s.ask(s.member, "POST", `/threads/${thread}/report`, { n: "x" });

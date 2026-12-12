@@ -30,6 +30,10 @@ test("the app's and the core's sources cold start them together on a branch", ()
   assert.equal(plan("pion/app/packages/sfbase/src/sign_in.pion").cold_start, "true");
   assert.equal(plan("client/core-ts/src/core.ts").cold_start, "true");
   assert.equal(plan("pion/app/scripts/cold-start-web.mjs").cold_start, "true");
+  assert.equal(plan("pion/client-core/packages/sync/src/client.pion").cold_start, "true");
+  assert.equal(plan("pion/client-core/pion.toml").cold_start, "true");
+  assert.equal(plan("pion/client-core/pion.lock").cold_start, "true");
+  assert.equal(plan("pion/client-core/test/parity-stateful.test.mjs").cold_start, "false");
   assert.equal(plan("docs/development.md").cold_start, "false");
 });
 
@@ -48,6 +52,7 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
     "station/test/ui-live.test.ts",
     "pion/station-host/tests/windows_lifecycle.mjs",
     "pion/station-host/host_upkeep/native/command_win_test.c",
+    "pion/station-host/host_upkeep/native/memory_watch_win_test.c",
     "pion/station-host/host_runtime/native/tree_win_test.c",
     "pion/station-host/host_main/native/identity_win_test.c",
   ]) {
@@ -57,4 +62,10 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
   }
   assert.equal(plan("pion/station-host/tests/lifecycle.mjs").station_windows_test, "false");
   assert.equal(plan("station/test/runner.test.ts").station_windows_test, "false");
+});
+
+test("the web beta includes changes to the static build, the packer and its file list", () => {
+  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin preview");
+  assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
+  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta");
 });

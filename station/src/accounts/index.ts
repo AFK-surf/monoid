@@ -24,8 +24,10 @@ import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classif
 import { agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
 import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
-import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
+import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
 import type { Clock } from "effect";
+import { acpEnvValid, acpSpec } from "../agents/generic-acp-profile.ts";
+import type { AcpProbe } from "../agents/generic-acp.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { access as accessFile, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -42,7 +44,8 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
+import { allowedIn, concreteModelKey, hubConfig, modelDisabled, type HubConfig, type ModelPolicy, type Profile } from "../sessions/config.ts";
+import { key as modelKey } from "../../../client/core-ts/src/shapes/model-key.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import { profileQuotaHour, type Store } from "../store/store.ts";
@@ -63,13 +66,13 @@ import { catalog, facts } from "./catalog.ts";
 import { uncheckOutdated } from "./models.ts";
 import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claude-token.ts";
-import { ULTRA_PLAN, ultraOf } from "./ultra.ts";
+import { ULTRA_PLAN, noteUltraAccount, resolveUltraAccount, ultraAccountFile, ultraHarness, ultraOf } from "./ultra.ts";
 import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
 import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUsage } from "./quota.ts";
 import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
 import { claudeResetWith } from "./claude-reset.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
-import { Refused as Refusal } from "../api/request.ts";
+import { Refused as Refusal, saidRefusal } from "../api/request.ts";
 
 /// How long GET /profiles/pace goes on the last two hours' spending read again each minute before it reads all
 /// PACE_HOURS of the spending and the allowances again: what lands in an older hour (the calls from before taken in,
@@ -311,6 +314,7 @@ export type AccountsDeps = {
   /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
   kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
   /// fx says the models it offers, and the levels of each it sets, in ACP session/new (no model turn).
+  acp?: () => { probe(profile: RuntimeProfile): Promise<AcpProbe> } | undefined;
   fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
@@ -381,13 +385,17 @@ export type AccountsDeps = {
 /// `access`: an OpenCode Go profile signed in to the OpenCode Console, or a Kimi Code one to Kimi (absent: the runtime's
 /// subscription). `kiro`: how a Kiro one signs in.
 /// `plan`: a subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's), kept in the profile made.
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null };
+/// `committing`: its profile being made (its home moved, the profile saved): not to be dropped then.
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean };
 
 /// `login.new`'s `access` for each way a Kiro account is signed in to.
 const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
 
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const manages = managesStation;
+export function isHomeManager(viewer: Viewer, homeWorkspace: string | null): boolean {
+  return manages(viewer) && viewer.home !== false && (homeWorkspace === null || viewer.workspace === homeWorkspace);
+}
 const runtimeOf = (v: unknown): Runtime | undefined => runtimeKind(v);
 const ACCESS_KINDS: AccessKind[] = ["subscription", "opencode-go", "anthropic-api", "env", "api-provider", "service"];
 const accessKindOf = (v: unknown): AccessKind | undefined => (ACCESS_KINDS.includes(v as AccessKind) ? (v as AccessKind) : undefined);
@@ -640,6 +648,11 @@ export class Accounts {
           this.background.spawn(async () => {
             // An OpenCode sign-in of a profile there is: its token is its key from now on, before it is checked.
             if (job.provider === "opencode" && (await this.signedInConsole(id, job.startedAt))) this.changed();
+            const existing = this.profile(id);
+            const ultra = existing !== undefined ? ultraOf(existing.runtime, existing.access) : undefined;
+            if (ultra !== undefined && existing !== undefined) {
+              await noteUltraAccount(ultra, existing.home, { signedInAt: this.background.now() }).catch(() => {});
+            }
             this.afterSignIn(id, job.startedAt);
           });
       }),
@@ -881,6 +894,7 @@ export class Accounts {
     try {
       await this.deps.config.updateSoon(edit);
     } catch (e) {
+      if (e instanceof Refusal) throw e;
       throw new Refusal(400, (e as Error).message);
     }
     log.info("accounts", "config changed from the admin page", { what, by: viewer.email });
@@ -891,6 +905,13 @@ export class Accounts {
   /// those who manage the station only; applies to profiles owned by this station. Legacy `workspaces`: the
   /// joined workspaces whose sessions may run on it ([] or null: the home one's only), preserved for older clients.
   async putProfile(id: string, given: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    const checkAcpEdit = (profile: Json | undefined) => {
+      if ((given.acp !== undefined || profile?.runtime === "acp" || given.runtime === "acp") &&
+          !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+        throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
+      }
+    };
+    checkAcpEdit(this.rawProfile(id));
     if (given.enabled !== undefined && typeof given.enabled !== "boolean") throw new Refusal(400, "enabled must be a boolean");
     const givenWorkspaces = given.workspaces;
     const givenWithheld = given.withheld;
@@ -917,6 +938,8 @@ export class Accounts {
         const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
         const existing = list.find((p) => p?.id === id);
         if (!existing) return;
+        checkAcpEdit(existing);
+        if (!borrowed(existing)) throw new Refusal(409, "The shared profile changed. Retry the edit");
         // Disabled by its host: said so (`hostOff`, share/index.ts placeProfile), or disabled with no pause here, as a
         // copy placed before `hostOff` was written has it (only its host disabled one then).
         const hostOff = existing.share.hostOff === true || (existing.enabled === false && existing.share.paused !== true);
@@ -947,12 +970,15 @@ export class Accounts {
     await this.save(viewer, `profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
       const existing: Json | undefined = list.find((p) => p?.id === id);
+      checkAcpEdit(existing);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
-      const env: Record<string, string> = isObject(existing?.env) ? { ...existing.env } : {};
+      const env: Record<string, string> = Object.assign(Object.create(null), isObject(existing?.env) ? existing.env : {});
       const givenEnv = get("env");
+      const futureRuntime = runtimeOf(get("runtime")) ?? runtimeOf(existing?.runtime);
+      if (futureRuntime === "acp" && !acpEnvValid(givenEnv, true)) throw saidRefusal(lang, 400, "station.profile.acpInvalidEnv");
       if (isObject(givenEnv)) {
         for (const [key, value] of Object.entries(givenEnv)) {
           if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`invalid environment variable name ${key}`);
@@ -985,45 +1011,10 @@ export class Accounts {
       const givenModel = get("model");
       let model = typeof givenModel === "string" ? givenModel.trim() : givenModel !== undefined ? undefined : typeof existing?.model === "string" ? existing.model : undefined;
       if (model === "") model = undefined;
-      const givenModels = get("models");
-      let models: string[] | undefined;
-      if (Array.isArray(givenModels)) {
-        const seen = new Set<string>();
-        models = givenModels
-          .map((m) => (typeof m === "string" ? m : JSON.stringify(m)).trim())
-          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
-          .slice(0, 200);
-      } else if (givenModels === undefined && Array.isArray(existing?.models)) {
-        models = [...existing.models];
-      }
-      if (models !== undefined && models.length === 0) models = undefined;
-      // One model named by hand (a provider that does not list its models): added to those enabled.
-      const added = get("addModel");
-      const addedOne = typeof added === "string" && added.trim() !== "" ? [...added.trim()].slice(0, 200).join("") : undefined;
-      if (addedOne !== undefined) {
-        models ??= [];
-        if (!models.includes(addedOne)) models.push(addedOne);
-      }
-      const givenDisabled = get("disabledModels");
-      let disabledModels: string[] | undefined;
-      if (givenDisabled === null) {
-        disabledModels = undefined;
-      } else if (Array.isArray(givenDisabled)) {
-        if (!givenDisabled.every((m) => typeof m === "string")) throw new Refusal(400, "disabledModels must be an array of strings");
-        const seen = new Set<string>();
-        disabledModels = givenDisabled
-          .map((m) => m.trim())
-          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
-          .slice(0, 200);
-      } else if (givenDisabled !== undefined) {
-        throw new Refusal(400, "disabledModels must be an array of strings");
-      } else if (Array.isArray(existing?.disabledModels)) {
-        disabledModels = [...existing.disabledModels];
-      }
-      if (addedOne !== undefined && disabledModels !== undefined) {
-        disabledModels = disabledModels.filter((m) => !sameModel(m, addedOne));
-      }
-      if (disabledModels !== undefined && disabledModels.length === 0) disabledModels = undefined;
+      const catalog = this.checks.get(id)?.models ?? [];
+      const policy = profileModelPolicyPatch(existing, get, catalog, this.allowedModels(id) ?? catalog);
+      const { models, disabledModels, allowedModels } = profileModelPatch(policy.base, get, policy.mode);
+      if (borrowed(existing)) throw new Refusal(409, "The shared profile changed. Retry the edit");
       const givenFast = get("fast");
       let fast: boolean | undefined;
       if (typeof givenFast === "boolean") fast = givenFast;
@@ -1126,9 +1117,21 @@ export class Accounts {
       if (name !== undefined && name !== "") next.name = name;
       const runtime = runtimeOf(get("runtime")) ?? runtimeOf(existing?.runtime);
       if (kind !== "service" && runtime !== undefined) next.runtime = runtime;
+      if (runtime === "acp") {
+        if (kind !== "env" || machine || existing?.share !== undefined || (access !== undefined && (!isObject(access) || access.kind !== "env"))) {
+          throw new Refusal(400, tr(lang, "station.profile.acpInvalidCommand"));
+        }
+        const said = get("acp") === undefined ? existing?.acp : get("acp");
+        const spec = acpSpec(said);
+        if (spec === null) throw new Refusal(400, tr(lang, said === undefined ? "station.profile.acpCommandRequired" : "station.profile.acpInvalidCommand"));
+        if (!acpEnvValid(env)) throw new Refusal(400, tr(lang, "station.profile.acpInvalidEnv"));
+        next.acp = spec;
+      } else if (given.acp !== undefined) {
+        throw new Refusal(400, tr(lang, "station.profile.acpInvalidCommand"));
+      }
       if (kind !== undefined) {
         next.access = { kind };
-        if (key !== undefined) next.access.key = key;
+        if (key !== undefined && runtime !== "acp") next.access.key = key;
         if (api && provider !== undefined) next.access.provider = provider;
         if (api && endpoint !== undefined) next.access.endpoint = endpoint;
         if (api && protocol !== undefined) next.access.protocol = protocol;
@@ -1141,7 +1144,10 @@ export class Accounts {
       next.env = env;
       if (model !== undefined) next.model = model;
       if (models !== undefined) next.models = models;
-      if (disabledModels !== undefined) next.disabledModels = disabledModels;
+      if (policy.mode === "allowlist") {
+        next.modelPolicy = policy.mode;
+        next.allowedModels = allowedModels;
+      } else if (disabledModels !== undefined) next.disabledModels = disabledModels;
       if (machine) next.machine = true;
       // Shared with other stations: still (share/index.ts keeps this).
       if (isObject(existing?.share)) next.share = existing.share;
@@ -1286,11 +1292,19 @@ export class Accounts {
   /// DELETE /profiles/:id. Its home stays. Taken even while sessions or connects use it (the pages say so first): its
   /// sessions go on on another profile of their runtime, or stop when there is none.
   async deleteProfile(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    const checkAcpDelete = (profile: Json | undefined) => {
+      if (profile?.runtime === "acp" && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+        throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
+      }
+    };
+    checkAcpDelete(this.rawProfile(id));
     this.own(id, lang);
     const gone = this.profile(id);
     await this.save(viewer, `delete profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
-      if (!list.some((p) => p?.id === id)) throw new Error(`unknown profile ${id}`);
+      const profile = list.find((p) => p?.id === id);
+      if (!profile) throw new Error(`unknown profile ${id}`);
+      checkAcpDelete(profile);
       raw.profiles = list.filter((p) => p?.id !== id);
     });
     if (gone?.runtime === "kiro") {
@@ -1306,8 +1320,17 @@ export class Accounts {
   /// POST /profiles: a new keyed profile, made only once its key is checked and works. Its id.
   async newKeyedProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
+    const acp = input.runtime === "acp";
+    if ((acp || input.acp !== undefined) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+      throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
+    }
+    const spec = acpSpec(input.acp);
+    if (acp && spec === null) throw new Refusal(400, t(input.acp === undefined ? "station.profile.acpCommandRequired" : "station.profile.acpInvalidCommand"));
+    if (!acp && input.acp !== undefined) throw new Refusal(400, t("station.profile.acpInvalidCommand"));
+    if (acp && !acpEnvValid(input.env)) throw saidRefusal(lang, 400, "station.profile.acpInvalidEnv");
     const access = isObject(input.access) ? input.access : undefined;
     const kind = accessKindOf(access?.kind);
+    if (acp && kind !== "env") throw new Refusal(400, t("station.profile.acpInvalidCommand"));
     if (kind === undefined) throw new Refusal(400, `unknown access ${access?.kind === undefined ? "" : JSON.stringify(access.kind)}`);
     if (kind === "subscription") throw new Refusal(400, t("station.profile.subscriptionBySignIn"));
     const field = (k: string) => (typeof access?.[k] === "string" && access[k].trim() !== "" ? (access[k].trim() as string) : undefined);
@@ -1334,15 +1357,16 @@ export class Accounts {
     const runtimes: Runtime[] = source ? runtimesFor({ kind, provider: source.id, endpoint, protocol }, undefined) : runtimesOf(kind, runtimeOf(input.runtime));
     if ((runtimes.length === 0 && !source) || !runtimes.every((r) => accessKinds(r).includes(kind))) throw new Refusal(400, `unknown access ${kind}`);
     const runtime = runtimes[0] ?? "claude";
-    const key = served === undefined && typeof access?.key === "string" ? access.key.trim() : "";
+    const key = !acp && served === undefined && typeof access?.key === "string" ? access.key.trim() : "";
     if (needsKey(kind, source?.id) && key === "") throw new Refusal(400, t("station.profile.keyRequired"));
     const homes = join(this.deps.data, "homes");
     const trial = join(homes, `new-${randomBytes(4).toString("hex")}`);
-    await mkdir(trial, { recursive: true });
+    await mkdir(trial, { recursive: true, ...(acp ? { mode: 0o700 } : {}) });
     // (a person adds it: the server is started this once to read the models it has, used until they are read, then
     // ends as any nobody uses)
     const asked = (at: string | undefined) => this.checkFn({ runtime, kind, key, via: { provider: source?.id, endpoint: served === undefined ? endpoint : at, protocol }, home: trial, machine: false }, lang);
-    const check = served === undefined ? await asked(undefined) : await this.deps.modelServers!.use(served, asked).catch(async (error) => {
+    const probe = acp ? await this.probeAcp({ id: "trial", home: trial, runtime, access: { kind }, acp: spec!, env: input.env }, lang) : null;
+    const check = probe !== null ? probe.check : served === undefined ? await asked(undefined) : await this.deps.modelServers!.use(served, asked).catch(async (error) => {
       await rm(trial, { recursive: true, force: true });
       throw new Refusal(400, (error as Error).message);
     });
@@ -1352,12 +1376,13 @@ export class Accounts {
       throw new Refusal(400, check.state !== "ok" || check.models === null ? t("station.modelServer.listFailed", { name: source!.name, detail: check.detail }) : t(noModelsKey(served), { name: source!.name }));
     }
     // A provider with no model list leaves its key unchecked (state unknown); a refused key is what stops it.
-    const refused = source ? check.state === "failed" : check.state !== "ok" && keyed(kind);
+    const refused = source ? check.state === "failed" : check.state !== "ok" && (acp || keyed(kind));
     if (refused) {
       await rm(trial, { recursive: true, force: true });
       throw new Refusal(400, t("station.profile.checkFailed", { detail: check.detail }));
     }
-    const label = source
+    const askedName = typeof input.name === "string" ? input.name.trim() : "";
+    const label = probe !== null ? askedName || probe.name : source
       ? source.name
       : kind === "opencode-go"
         ? "OpenCode Go"
@@ -1386,7 +1411,8 @@ export class Accounts {
         if (protocol !== undefined) made.access.protocol = protocol;
         // (the models its server listed are the account's, the first what a chat that names none runs)
         if (served !== undefined && check.models !== null && check.models.length > 0) Object.assign(made, { model: check.models[0], models: check.models });
-        Object.assign(made, { home: `homes/${id}`, env: {} });
+        Object.assign(made, { home: `homes/${id}`, env: acp ? input.env ?? {} : {} });
+        if (acp) made.acp = spec;
         raw.profiles = [...(Array.isArray(raw.profiles) ? raw.profiles : []), made];
       });
     } finally {
@@ -1398,7 +1424,7 @@ export class Accounts {
     // those models to the runtime's usual ones.
     const profile = this.profile(id);
     if (profile?.runtime === "hermes") this.afterSignIn(id);
-    else if (profile) this.background.spawn(() => this.check(id, lang).catch(() => undefined));
+    else if (profile && !acp) this.background.spawn(() => this.check(id, lang).catch(() => undefined));
     return id;
   }
 
@@ -1457,7 +1483,7 @@ export class Accounts {
   }
 
   /// POST /profiles/:id/login: a subscription profile signed in (again).
-  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<LoginJob> {
+  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     const kind = accessKind(profile);
@@ -1479,13 +1505,13 @@ export class Accounts {
     if (kind === "opencode-go") return this.logins.startConsole({ id, home: profile.home }, lang);
     if (kimi) return this.logins.startKimi({ id, home: profile.home }, lang);
     if (profile.runtime === "cursor") return this.logins.startCursor({ id, home: profile.home }, lang);
-    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home }, lang);
+    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home, pool }, lang);
     let email: string | null = null;
     // A company's Google account signs in again the way it did (as it was made, or as its sign-in's file says).
     if (profile.runtime === "agy") {
       const access = profile.access as { enterprise?: unknown } | undefined;
       const enterprise = access?.enterprise === true || agyCompany(await readFile(agyToken(profile.home), "utf8").catch(() => ""));
-      return this.logins.start({ id, runtime: "agy", home: profile.home, ...(enterprise ? { enterprise } : {}) }, lang);
+      return this.logins.start({ id, runtime: "agy", home: profile.home, pool, ...(enterprise ? { enterprise } : {}) }, lang);
     }
     if (profile.runtime === "claude") {
       const fromHome = await accountEmailSoon("claude", profile.home);
@@ -1498,7 +1524,7 @@ export class Accounts {
     if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
     // (one on the Google AI Ultra plan signs in to it again: ultra.ts)
     const plan = (profile.access as Json)?.plan;
-    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}) }, lang);
+    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, pool, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}) }, lang);
   }
 
   /// POST /logins: signing a subscription in before there is a profile; the profile is made once it succeeds.
@@ -1508,7 +1534,7 @@ export class Accounts {
   /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID). `plan:
   /// "google-ai-ultra"`: the runtime's harness signed in to the Google AI Ultra plan (ultra.ts; a runtime whose only
   /// subscription here is that plan's is signed in to it with none named, as cores before `plan` send).
-  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<{ id: string; job: LoginJob }> {
+  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<{ id: string; job: LoginJob }> {
     const id = `login-${randomBytes(4).toString("hex")}`;
     const home = join(this.deps.data, "homes", id);
     if (typeof input.service === "string" && input.service !== "") {
@@ -1529,9 +1555,9 @@ export class Accounts {
       return { id, job: await this.logins.startKimi({ id, home }, lang) };
     }
     if (input.access === "agy-enterprise") {
-      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null });
+      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null, ...(pool === true ? { pool: true } : {}) });
       log.info("accounts", "company Google sign-in for a new profile started", { login: id, by: viewer.email });
-      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true }, lang) };
+      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true, pool }, lang) };
     }
     const kiro = typeof input.access === "string" ? KIRO_ACCESS[input.access] : undefined;
     if (kiro !== undefined) {
@@ -1544,11 +1570,20 @@ export class Accounts {
     const given = input.plan === undefined || input.plan === null ? undefined : input.plan;
     const ultra = ultraOf(runtime, { kind: "subscription", plan: given });
     if (given !== undefined && ultra === undefined) throw new Refusal(400, `unknown plan ${text(given)} for ${runtime}`);
+    if (ultra === undefined && !["claude", "codex", "grok", "cursor", "devin", "copilot", "kiro", "agy"].includes(runtime)) throw new Refusal(400, `unknown runtime ${runtime}`);
     const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
-    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}) });
+    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}), ...(pool === true ? { pool: true } : {}) });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });
-    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home }, lang) : await this.logins.start({ id, runtime, home, ...(plan !== undefined ? { plan } : {}) }, lang);
+    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home, pool }, lang) : await this.logins.start({ id, runtime, home, pool, ...(plan !== undefined ? { plan } : {}) }, lang);
     return { id, job };
+  }
+
+  /// The sign-in under `id` as a member is shown it (the profile's page, `GET /profiles/:id/login`): none where the
+  /// pool's console runs it (share/pool-login.ts), which a member never sees, cancels or gives a code.
+  memberJob(id: string): LoginJob | null {
+    if (this.pending.get(id)?.pool === true) return null;
+    const job = this.logins.get(id);
+    return job?.pool === true ? null : job;
   }
 
   /// Whether a sign-in for a new profile is under that id.
@@ -1556,15 +1591,24 @@ export class Accounts {
     return this.pending.has(id);
   }
 
+  /// What came of a sign-in for a new profile (null: none under that id): the profile it made, or why none was.
+  pendingOf(id: string): { created: string | null; error: string | null } | null {
+    const p = this.pending.get(id);
+    return p === undefined ? null : { created: p.created, error: p.error };
+  }
+
   /// A sign-in for a new profile, dropped (DELETE /logins/:id): its command stopped, its home removed unless it made one.
   /// Gone from the list at once; a profile being made of it meanwhile takes its home away itself (`pendingSettled`).
-  async dropLogin(id: string): Promise<void> {
+  /// Whether it was dropped (one not known too): not one making its profile now (`committing`), nor one its command is
+  /// writing its sign-in for, which end as that does.
+  async dropLogin(id: string): Promise<boolean> {
     const pending = this.pending.get(id);
-    if (!pending) return;
+    if (!pending) return true;
+    if (pending.committing === true || !this.logins.cancel(id)) return false;
     this.pending.delete(id);
-    this.logins.cancel(id);
     this.changed();
     if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
+    return true;
   }
 
   /// POST /profiles/claude-token: a Claude subscription made of a token `claude setup-token` made (claude-token.ts),
@@ -1603,7 +1647,8 @@ export class Accounts {
     } finally {
       this.making.delete(id);
     }
-    if (typeof input.login === "string" && this.pending.has(input.login)) await this.dropLogin(input.login);
+    // (a sign-in the pool's console runs is none of a member's to drop)
+    if (typeof input.login === "string" && this.pending.has(input.login) && this.memberJob(input.login) !== null) await this.dropLogin(input.login);
     this.afterSignIn(id);
     return id;
   }
@@ -1695,6 +1740,13 @@ export class Accounts {
       if (gone()) return;
       if (who?.parsed.loggedIn) kiroEmail = who.parsed.email;
     }
+    let ultraEmail: string | null = null;
+    const ultra = p.runtime !== undefined ? ultraOf(p.runtime, { kind: "subscription", plan: p.plan }) : undefined;
+    if (ultra !== undefined) {
+      const acct = await resolveUltraAccount(ultra, p.home, { signedInAt: this.background.now(), userinfoUrl: this.deps.urls?.googleUserinfo }).catch(() => null);
+      if (gone()) return;
+      if (acct !== null) ultraEmail = acct.email;
+    }
     const email = signedIn
       ? signedIn.email
       : kimi
@@ -1702,7 +1754,7 @@ export class Accounts {
         : p.service !== undefined
           ? ((await this.services.get(p.service)?.identity(p.home)) ?? null)
           : p.runtime !== undefined
-            ? (kiroEmail ?? (await accountEmailSoon(p.runtime, p.home)))
+            ? (kiroEmail ?? ultraEmail ?? (await accountEmailSoon(p.runtime, p.home)))
             : null;
     if (gone()) return;
     const base = signedIn
@@ -1727,6 +1779,17 @@ export class Accounts {
 
   /// `pendingSettled`'s profile `profileId` made of sign-in `id`: its home moved to `target`, the profile saved.
   private async madeOfLogin(id: string, p: Pending, profileId: string, target: string, signedIn: ConsoleLogin | null, kimi: boolean, email: string | null, lang: Lang, gone: () => boolean) {
+    if (gone()) return;
+    // (one profile or none: a drop meanwhile is refused, never said over a profile that then lands)
+    p.committing = true;
+    try {
+      await this.makeOfLogin(id, p, profileId, target, signedIn, kimi, email, lang, gone);
+    } finally {
+      p.committing = false;
+    }
+  }
+
+  private async makeOfLogin(id: string, p: Pending, profileId: string, target: string, signedIn: ConsoleLogin | null, kimi: boolean, email: string | null, lang: Lang, gone: () => boolean) {
     try {
       await rename(p.home, target);
     } catch (e) {
@@ -1779,7 +1842,8 @@ export class Accounts {
       });
     } catch (e) {
       log.warn("accounts", "the signed-in profile was not saved", { login: id, error: (e as Error).message });
-      await rename(target, p.home).catch(() => {});
+      // (its home, no profile's, removed wherever it is: where it was moved to, and where it was)
+      for (const at of [target, p.home]) await rm(at, { recursive: true, force: true }).catch((err) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: at, error: (err as Error).message }));
       return this.pendingFailed(id, tr(lang, "station.login.saveFailed", { error: (e as Error).message }));
     }
     p.created = profileId;
@@ -1789,9 +1853,13 @@ export class Accounts {
     this.background.after(PENDING_KEPT_MS, () => void this.dropLogin(id));
   }
 
+  /// A sign-in for a new profile that made none: why kept for its page, its home (no profile's) removed.
   private pendingFailed(id: string, error: string) {
     const p = this.pending.get(id);
-    if (p) p.error = error;
+    if (p) {
+      p.error = error;
+      void rm(p.home, { recursive: true, force: true }).catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
+    }
     this.changed();
   }
 
@@ -2141,8 +2209,9 @@ export class Accounts {
 
   /// A borrowed profile's host could not lend a sign-in (share/index.ts `notLent`): mark it unavailable right away
   /// so sessions fail over to another profile without
-  /// revoking the login or alerting managers. Cleared once the host answers again.
-  markBorrowUnavailable(id: string) {
+  /// revoking the login or alerting managers. Cleared once the host answers again. `notRenewed`: the host answered
+  /// that its login runs out soon and could not be renewed for now, which its check says rather than that it is away.
+  markBorrowUnavailable(id: string, notRenewed = false) {
     const profile = this.profile(id);
     if (!profile || !borrowed(profile)) return;
     const order = this.checkOrder(id);
@@ -2153,7 +2222,7 @@ export class Accounts {
     const previous = this.checks.get(id);
     const check: ProfileCheck = {
       state: "failed",
-      detail: tr(stationLang(), "station.share.hostOffline", { host }),
+      detail: notRenewed ? tr(stationLang(), "station.share.notRenewed") : tr(stationLang(), "station.share.hostOffline", { host }),
       models: null,
       checkedAt: 0,
     };
@@ -2281,14 +2350,17 @@ export class Accounts {
   /// for it; what the station asks by itself never starts one.
   /// `anew`: a person's, so its answer is stamped as checked now even when it says what the last one did (`keepCheck`);
   /// it joins no check under way that would not be.
-  async askedCheck(id: string, lang: Lang = stationLang(), byPerson = false, anew = byPerson): Promise<ProfileCheck> {
+  async askedCheck(id: string, lang: Lang = stationLang(), byPerson = false, anew = byPerson, viewer?: Viewer): Promise<ProfileCheck> {
+    if (viewer !== undefined && this.rawProfile(id)?.runtime === "acp" && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+      throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
+    }
     const profile = this.profile(id);
     if (!profile || profile.enabled === false) return this.check(id, lang);
     const served = byPerson ? servedBy(profile) : undefined;
     if (served !== undefined && this.deps.modelServers !== undefined) {
       // (started for it and used until it is read; one that does not start says why on its row, `serving`, and the
       // check then asks nothing of it)
-      return this.deps.modelServers.use(served, () => this.askedCheck(id, lang, false, anew)).catch(() => this.askedCheck(id, lang, false, anew));
+      return this.deps.modelServers.use(served, () => this.askedCheck(id, lang, false, anew, viewer)).catch(() => this.askedCheck(id, lang, false, anew, viewer));
     }
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
@@ -2310,6 +2382,19 @@ export class Accounts {
       return done;
     } finally {
       if (this.checksAsked.get(key) === now) this.checksAsked.delete(key);
+    }
+  }
+
+  private async probeAcp(profile: RuntimeProfile, lang: Lang): Promise<{ name: string; check: ProfileCheck }> {
+    const checkedAt = this.background.now();
+    try {
+      const driver = this.deps.acp?.();
+      if (driver === undefined) throw new Error("ACP unavailable");
+      const { name, models, efforts } = await driver.probe(profile);
+      return { name, check: { state: "ok", detail: tr(lang, "station.profile.works", { n: models.length }), models, modelEfforts: { acp: efforts }, checkedAt } };
+    } catch {
+      // A harness may echo its environment on startup. A check never sends those bytes to the overview.
+      return { name: "ACP", check: { state: "failed", detail: tr(lang, "station.profile.acpInvalidCommand"), models: null, checkedAt } };
     }
   }
 
@@ -2345,7 +2430,7 @@ export class Accounts {
     // does not (profiles.ts `servedCold`): a check never starts it. The models it listed while it ran are kept.
     const served = servedBy(profile);
     const servedAddress = served === undefined ? undefined : this.deps.modelServers?.running(served);
-    const check = await this.checkFn(
+    const check = profile.runtime === "acp" ? (await this.probeAcp(profile, lang)).check : await this.checkFn(
       { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: served === undefined ? profileVia(profile) : { ...profileVia(profile), endpoint: servedAddress }, service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
       lang,
     );
@@ -2496,7 +2581,7 @@ export class Accounts {
         log.warn("accounts", "could not list fx models", { profile: id, error: (e as Error).message });
       }
     }
-    if (kind !== "service") check.decision = await this.decisionOf(profile, check, rediscover);
+    if (kind !== "service" && profile.runtime !== "acp") check.decision = await this.decisionOf(profile, check, rediscover);
     // A profile edited during the probe does not inherit the previous account's capabilities.
     const now = this.profile(id);
     if (!now || fingerprint(now) !== fingerprint(profile)) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
@@ -2538,9 +2623,13 @@ export class Accounts {
       this.quotas.set(id, probedQuota);
       this.#keepQuota(id, probedQuota);
     }
-    // Checks for Kiro, Devin and Agy note `<home>/<runtime>/account.json`: refresh the cached home email now
+    // Checks for Kiro, Devin, Agy and Google AI Ultra note `account.json`: refresh the cached home email now
     // (and upgrade an untouched default placeholder name to that email) instead of waiting for HOMES_EVERY_MS.
-    if (kind === "subscription" && !borrowed(profile) && (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy")) {
+    if (
+      kind === "subscription" &&
+      !borrowed(profile) &&
+      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || ultraOf(profile.runtime, profile.access) !== undefined)
+    ) {
       this.invalidateHome(id);
       await this.homeRead(profile, true);
     }
@@ -3369,7 +3458,8 @@ export class Accounts {
     const viewerWs = viewer?.workspace ?? home;
     const visible = viewer === undefined
       ? config.profiles
-      : config.profiles.filter((p) => !borrowed(p) || allowedIn(p, joined, home ?? viewer.workspace));
+      : config.profiles.filter((p) => (viewer.home !== false || p.runtime !== "acp") &&
+        (!borrowed(p) || allowedIn(p, joined, home ?? viewer.workspace)));
     this.readHomesSoon(visible);
     const views = visible.map((p) => {
       const says = this.homeSays(p);
@@ -3379,7 +3469,7 @@ export class Accounts {
       const custom: Record<string, string> = isObject(p.env) ? (p.env as Record<string, string>) : {};
       const env = Object.keys(custom)
         .sort()
-        .map((key) => ({ key, secret: secretKey(key), value: secretKey(key) ? mask(custom[key]!) : custom[key] }));
+        .map((key) => ({ key, secret: p.runtime === "acp" || secretKey(key), value: p.runtime === "acp" ? "••••" : secretKey(key) ? mask(custom[key]!) : custom[key] }));
       const check = this.checks.get(p.id);
       let checkView: Json = null;
       if (check) {
@@ -3397,6 +3487,7 @@ export class Accounts {
       const name = email !== null && email !== "" && !borrowed(p) && p.machine !== true && isDefaultSubscriptionName(p) ? email : p.name;
       return {
         id: p.id, name, runtime: p.runtime ?? null, service: p.service ?? null, runtimes: p.runtimes,
+        ...(p.runtime === "acp" && p.acp !== undefined ? { acp: p.acp } : {}),
         email,
         // A provider's key says `env` where an older core reads it; the provider next to it tells a newer core it is not.
         access: {
@@ -3410,7 +3501,8 @@ export class Accounts {
         // What it runs, and of those what config.json names (by hand where its provider lists none: those can be taken off),
         // plus any models explicitly disabled on this profile.
         models: p.models, named: p.named,
-        ...(p.disabledModels && p.disabledModels.length > 0 ? { disabledModels: p.disabledModels } : {}),
+        ...(p.modelPolicy === "allowlist" ? { modelPolicy: p.modelPolicy } : {}),
+        ...((p.excludedModels ?? p.disabledModels)?.length ? { disabledModels: p.excludedModels ?? p.disabledModels } : {}),
         env,
         // Connects whose sessions can run on it: of its runtime, its models, and allowed in its workspace.
         usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model) && allowedIn(p, c.workspace ?? null, home)).map((c) => c.id),
@@ -3431,10 +3523,11 @@ export class Accounts {
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).
         ...(servedBy(p) !== undefined ? { serving: this.deps.modelServers?.view(servedBy(p)!) ?? { state: "cold" } } : {}),
-        login: this.logins.get(p.id),
+        login: viewer !== undefined ? this.memberJob(p.id) : this.logins.get(p.id),
         quota: this.quotaSeen(p.id, viewer),
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
         share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
+        ...(isObject(p.share) && p.share.policyUpgrade === true ? { sharePolicyUpgrade: true } : {}),
         // Whether its login can be lent to the workspace's other stations (share/index.ts shareRefusal): its page says
         // so where it cannot, rather than a switch that is refused.
         shareable: shareRefusal(p, this.services) === null,
@@ -3959,8 +4052,8 @@ export class Accounts {
   }
 
   /// The overview's `logins`: sign-ins for new profiles.
-  loginsView(_viewer?: Viewer): Json[] {
-    return [...this.pending.entries()].map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
+  loginsView(viewer?: Viewer): Json[] {
+    return [...this.pending.entries()].filter(([id, p]) => viewer === undefined || (p.pool !== true && this.logins.get(id)?.pool !== true)).map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
   }
 
   /// The overview's `machineLogins`.
@@ -4034,6 +4127,8 @@ function accountFiles(runtime: Runtime, home: string): AccountFile[] {
   if (runtime === "devin") return [{ path: devinAccountFile(home), email: devinNotedIn }];
   if (runtime === "agy") return [{ path: agyToken(home), email: agyEmailIn }, { path: agyAccountFile(home), email: devinNotedIn }];
   if (runtime === "kiro") return [{ path: kiroAccountFile(home), email: devinNotedIn }];
+  const ultra = ultraHarness(runtime);
+  if (ultra !== undefined) return [{ path: ultraAccountFile(ultra, home), email: devinNotedIn }];
   if (runtime === "codex") {
     const email = (text: string) => {
       const claims = codexClaimsIn(text);
@@ -4102,6 +4197,132 @@ const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "st
 const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
 
 /// Whether two lists of found models are the same, in order (`Accounts.found`).
+const PROFILE_MODELS_MOST = 4096;
+const PROFILE_MODEL_UNITS = 200;
+
+function profileModelName(value: unknown, field: string): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (name === "" || name.length > PROFILE_MODEL_UNITS) {
+    throw new Refusal(400, field + " needs non-empty model names of at most 200 characters");
+  }
+  return name;
+}
+
+function profileModelList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) throw new Refusal(400, field + " must be an array of strings");
+  if (value.length > PROFILE_MODELS_MOST) throw new Refusal(400, field + " allows at most 4096 models");
+  return [...new Set(value.map((m) => profileModelName(m, field)))];
+}
+
+/// Snapshot against the current catalog under the same config lock as the edit.
+function profileModelPolicyPatch(existing: Json | undefined, get: (field: string) => unknown, listed: readonly string[], offered: readonly string[]) {
+  const current: ModelPolicy = existing?.modelPolicy === "allowlist" ? "allowlist" : "blocklist";
+  const asked = get("modelPolicy");
+  const expected = get("expectedPolicy");
+  for (const value of [asked, expected]) {
+    if (value !== undefined && value !== "blocklist" && value !== "allowlist") {
+      throw new Refusal(400, "modelPolicy and expectedPolicy must be blocklist or allowlist");
+    }
+  }
+  if (expected !== undefined && current !== expected) {
+    throw new Refusal(409, "The account's model policy changed. Refresh and retry the edit.");
+  }
+  const mode: ModelPolicy = asked === "blocklist" || asked === "allowlist" ? asked : current;
+  if (current === "allowlist" && asked === undefined && get("disabledModels") !== undefined) {
+    throw new Refusal(409, "Upgrade the app to edit an account in allowlist mode.");
+  }
+  if (get("allowedModels") !== undefined && mode !== "allowlist") {
+    throw new Refusal(400, "allowedModels requires allowlist mode");
+  }
+  if (mode === "allowlist" && get("disabledModels") !== undefined && get("disabledModels") !== null) {
+    profileModelList(get("disabledModels"), "disabledModels");
+  }
+  if (mode === current) return { mode, base: existing };
+  const raw = existing ?? {};
+  const catalog = new Map<string, string>();
+  for (const m of [...(Array.isArray(raw.models) ? raw.models : []), ...offered]) {
+    if (typeof m !== "string" || m.trim() === "") continue;
+    const key = concreteModelKey(m);
+    if (!catalog.has(key)) catalog.set(key, m.trim());
+  }
+  const profile = hubConfig({ profiles: [raw] }, "", () => listed, () => offered).profiles[0]!;
+  const snapshot = [...catalog.values()];
+  if (mode === "allowlist") {
+    const allowedModels = profileModelList(snapshot.filter((m) => !modelDisabled(profile, m)), "allowedModels");
+    return { mode, base: { ...raw, disabledModels: undefined, allowedModels } };
+  }
+  const allowed = snapshot.filter((m) => !modelDisabled(profile, m));
+  const disabledModels = snapshot.filter((m) => modelDisabled(profile, m));
+  const blocklist = { ...profile, modelPolicy: undefined, disabledModels };
+  if (allowed.some((m) => modelDisabled(blocklist, m))) {
+    throw new Refusal(409, "The blocklist cannot preserve different selections for model providers or versions. Align those selections first.");
+  }
+  return { mode, base: { ...raw, allowedModels: undefined, disabledModels: profileModelList(disabledModels, "disabledModels") } };
+}
+
+/// Applies instructions to the latest config. Untouched entries keep their original spelling and order.
+function profileModelPatch(existing: Json | undefined, get: (field: string) => unknown, mode: ModelPolicy) {
+  const keyOf = mode === "allowlist" ? concreteModelKey : modelKey;
+  const legacy = (field: string): string[] => {
+    const value = get(field);
+    if (value === undefined) return Array.isArray(existing?.[field]) ? existing[field] : [];
+    return value === null && field !== "allowedModels" ? [] : profileModelList(value, field);
+  };
+  const delta = (field: string) => {
+    const value = get(field);
+    return value === undefined ? [] : profileModelList(value, field);
+  };
+  const add = delta("addModels");
+  const remove = new Set(delta("removeModels").map(keyOf));
+  const enabled = delta("enableModels");
+  const enable = new Set(enabled.map(keyOf));
+  const disable = delta("disableModels");
+  if (disable.some((m) => enable.has(keyOf(m)))) {
+    throw new Refusal(400, "enableModels and disableModels overlap");
+  }
+  const single = get("addModel");
+  if (single !== undefined) {
+    const model = profileModelName(single, "addModel");
+    add.unshift(model);
+    enable.add(keyOf(model));
+  }
+  const apply = (base: string[], additions: string[], removed: Set<string>) => {
+    if (mode === "blocklist" && additions.length === 0 && removed.size === 0) return base.length === 0 ? undefined : base;
+    const result = base.filter((m) => typeof m !== "string" || !removed.has(keyOf(m)));
+    const seen = new Set<string>();
+    if (mode === "allowlist") {
+      for (let i = 0; i < result.length;) {
+        const m = result[i];
+        if (typeof m !== "string" || seen.has(keyOf(m))) result.splice(i, 1);
+        else { seen.add(keyOf(m)); i++; }
+      }
+    } else for (const m of result) if (typeof m === "string") seen.add(keyOf(m));
+    for (const model of additions) {
+      const key = keyOf(model);
+      if (seen.has(key) || removed.has(key)) continue;
+      seen.add(key);
+      result.push(model);
+    }
+    return result.length === 0 ? undefined : result;
+  };
+  const models = apply(legacy("models"), add, remove);
+  // Explicit delta disable takes precedence over the implicit enable from legacy addModel.
+  const disabled = new Set(disable.map(keyOf));
+  for (const key of disabled) enable.delete(key);
+  for (const key of remove) enable.add(key);
+  const disabledModels = mode === "blocklist" ? apply(legacy("disabledModels"), disable, enable) : undefined;
+  const allowedModels = mode === "allowlist"
+    ? profileModelList(apply(legacy("allowedModels"), [...add, ...enabled], new Set([...disabled, ...remove])) ?? [], "allowedModels")
+    : undefined;
+  if (add.length > 0 && (models?.length ?? 0) > PROFILE_MODELS_MOST) {
+    throw new Refusal(400, "models allows at most 4096 models");
+  }
+  if (disable.length > 0 && (disabledModels?.length ?? 0) > PROFILE_MODELS_MOST) {
+    throw new Refusal(400, "disabledModels allows at most 4096 models");
+  }
+  return { models, disabledModels, allowedModels };
+}
+
 function sameModels(a: readonly string[] | null, b: readonly string[] | null): boolean {
   if (a === b) return true;
   if (a === null || b === null || a.length !== b.length) return false;

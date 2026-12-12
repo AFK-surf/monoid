@@ -1,6 +1,5 @@
 import "collections"
 import "dmath"
-import "motion"
 import "paint"
 import "signals"
 import "ui"
@@ -22,8 +21,8 @@ pub fn spokes_node(parent : view::View, size : Double, color : () -> Int64, box?
     .width(.Is(Some(box)), loc="src/controls/marks_node.pion@ui")
     .height(.Is(Some(box)), loc="src/controls/marks_node.pion@ui")
     .lines(.By(fn() { spokes_lines(size, box, color()) }), loc="src/controls/marks_node.pion@ui")
-    .turn(.By(fn() { spokes_turn(v) }), drawn=true, loc="src/controls/marks_node.pion@ui")
     |> ignore
+    spokes_look(v)
   }, loc="src/controls/marks_node.pion@ui")
   |> ignore
   collections::opt_unwrap(made.v)
@@ -47,14 +46,9 @@ pub fn spokes_lines(size : Double, box : Double, ink : Int64) -> Array[paint::Li
 }
 
 ///|
-/// How far node `v`'s spokes are turned as it is drawn (spokes_node's): once round every eight steps (spoke_turn's),
-/// held at its first step while motion is reduced, as spoke_turn's: nothing woken for it.
-pub fn spokes_turn(v : view::View) -> Double {
-  if ui::reduced_motion() {
-    0.0
-  } else {
-    motion::resident_cycle(v, 8.0 * spoke_step_ms) * 2.0 * 3.141592653589793
-  }
+/// Apply the eight resident-clock steps to the marks this node draws.
+pub fn spokes_look(v : view::View) -> Unit {
+  ui::cycle_look(v, 8.0 * spoke_step_ms, fn(p) { ui::look(rot=p * 2.0 * 3.141592653589793) }, resident=true, held=true, loc="src/controls/marks_node.pion@ui")
 }
 
 ///|
@@ -131,6 +125,9 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
 
 pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, loc~ : String = "") -> view::View {
   let id = maker_of(maker, runtime)
+  if id == "acp" && !has_drawable("maker_acp") {
+    return icon_node(parent, "terminal", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")
+  }
   let mono = mono_makers.contains(id)
   drawable_node(loc=loc, parent, "maker_" + id.replace("-", "_"), size, tint=fn() {
     if mono {
@@ -211,6 +208,7 @@ fn maker_of(maker : String, runtime : String) -> String {
       "copilot" => "github"
       "kiro" => "kiro"
       "fx" => "fx"
+      "acp" => "acp"
       _ => "anthropic"
     }
   }
@@ -282,14 +280,13 @@ pub fn updating_mark_node(parent : view::View, size : Double, color : () -> Int6
           }
           lines
         }), loc="src/controls/marks_node.pion@ui")
-        .offset(.By(fn() {
-          let f = a.cycle(updating_rise_ms)
+        |> ignore
+        ui::cycle_look(a, updating_rise_ms, fn(f) {
           let g = if f <= updating_stand { 0.0 } else { (f - updating_stand) / (1.0 - updating_stand) }
           let h = 2.0 - 2.0 * g
           let eased = if g < 0.5 { 4.0 * g * g * g } else { 1.0 - h * h * h / 2.0 }
-          (0.0, -eased * pitch)
-        }), loc="src/controls/marks_node.pion@ui")
-        |> ignore
+          ui::look(dy=-eased * pitch)
+        }, held=false, loc="src/controls/marks_node.pion@ui")
       }, loc="src/controls/marks_node.pion@ui")
       |> ignore
     }, loc="src/controls/marks_node.pion@ui")
@@ -346,6 +343,7 @@ fn provider_maker(runtime : String, kind : String, mark : String) -> String {
       "copilot" => "github"
       "kiro" => "kiro"
       "fx" => "fx"
+      "acp" => "acp"
       _ => ""
     }
   }
@@ -367,6 +365,9 @@ pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, 
       }, loc="src/controls/marks_node.pion@ui")
       |> ignore
     }, loc="src/controls/marks_node.pion@ui")
+  }
+  if runtime == "acp" || mark == "acp" {
+    return icon_node(parent, "terminal", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")
   }
   if kind == "env" {
     return icon_node(parent, "sliders", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")

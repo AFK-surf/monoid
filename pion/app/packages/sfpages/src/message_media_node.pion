@@ -295,7 +295,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
         } else {
           fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
           shown.set(false)
-          due.v = parent.at_moment(from, fn() {
+          due.v = parent.at_moment_active(from, fn() {
             fade.go_ms(parent, 1.0, coming_in_ms, ease=.Linear, loc="src/sfpages/message_media_node.pion@stillfail")
             shown.set(true)
           }, loc="src/sfpages/message_media_node.pion@stillfail")

@@ -74,7 +74,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
       .height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
       signals::untracked(fn() { scrim.pointed() }) |> ignore
-      sf::scroll_edge_fill_decorate(scrim, fn() { at().ground }, active=scrim_active) |> ignore
+      scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
     }, loc="src/sfdesk/lists.pion@stillfail")
     |> ignore
     band.show(at_once=true, fn() { trouble() is Some(_) }, fn(k) {
@@ -178,7 +178,7 @@ fn archive_delete(src : sfbase::Source, it : codec::Json) -> Unit {
 }
 
 ///|
-/// Put back in the list (`chat.archive` with archived false), said once done.
+/// Put back in the list (`chat.archive` with archived false), said done as it is asked: the core shows it back at once.
 fn archive_restore(src : sfbase::Source, it : codec::Json) -> Unit {
   let v = Some(it)
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("session", codec::Json::String(settings::text(v, "session"))), ("archived", codec::Json::False)])
@@ -186,7 +186,7 @@ fn archive_restore(src : sfbase::Source, it : codec::Json) -> Unit {
     Option::Some(n) if (match n { codec::Json::Number(_, _) => true, _ => false }) => p.set("thread", n)
     _ => ()
   }
-  sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", codec::Json::Object(p), done=sf::t("web-pages.archive.restored"))
+  sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", codec::Json::Object(p), done=sf::t("web-pages.archive.restored"), at_once=true)
 }
 
 ///|
@@ -257,6 +257,23 @@ fn archive_doing(src : sfbase::Source, station : String, session : String) -> Bo
 ///|
 /// How many are in 待处理 in every workspace (the core's marks' items), less those let go in its panel.
 fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
+  if attention.panels_open.get() <= 0 {
+    let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
+    let mut n = 0
+    match settings::field(marks, "workspaces") {
+      Some(codec::Json::Object(by)) => {
+        let it = collections::ordered_map_iter_lazy(by)
+        while true {
+          match (it.next)() {
+            Some((_, mark)) => n += attention_mark_count(Some(mark))
+            Option::None => break
+          }
+        }
+      }
+      _ => ()
+    }
+    return n
+  }
   collections::arr_fold(attention_groups(src, w, true), 0, fn(n, g) { n + g.2.length() })
 }
 

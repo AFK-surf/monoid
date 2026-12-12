@@ -24,6 +24,9 @@ pub struct Shell {
   pub bring : () -> Unit
   pub notice_on_board : (ChatRef) -> Bool
   pub edit_rail : () -> Unit
+  /// Whether its pages are a phone's stack, one shown at a time (a chat shown is the page on top: a notification's
+  /// chat of its workspace comes over it, open_links.pion's notice_over_chat).
+  pub stacked : Bool
 }
 
 ///|
@@ -49,6 +52,7 @@ pub fn bare_shell() -> Shell {
     bring: fn() { },
     notice_on_board: fn(_) { false },
     edit_rail: fn() { },
+    stacked: true,
   }
 }
 

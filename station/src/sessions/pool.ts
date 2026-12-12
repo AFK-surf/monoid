@@ -46,6 +46,11 @@ const CROWDED_PERCENT = 80;
 /// Usage at or above this percent leaves too little headroom (< 5%) to clear a post-rate-limit cooldown on a quota
 /// poll or to pull a session back off a billed-per-use fallback onto a nearly spent subscription.
 export const NEAR_EXHAUSTED_PERCENT = 96;
+/// What a session moved off its account must find left of another's tightest window, shared with the sessions already
+/// there (it among them): less, and moving there loses its context for a few turns before both run into that limit
+/// together, so it stays and waits for its own refill instead (2026-12-11: a chat moved onto an account with 5% left
+/// that another chat was running on).
+export const MOVE_LEAST_LEFT_PERCENT = 5;
 /// The least weight: a profile with nothing to lose still takes a session when every other is busier.
 const MIN_WEIGHT = 0.01;
 
@@ -173,6 +178,14 @@ export function overageCredits(quota: Json | null | undefined): boolean {
   return Number.isFinite(n) && n > 0;
 }
 
+/// Whether a session moved off its account has room on one whose allowance reads `quota`, `load` other sessions running
+/// there: what is left of its tightest window over them and it is at least MOVE_LEAST_LEFT_PERCENT. One with usable
+/// overage credits, or no window known (an API key, an allowance not read), has.
+export function roomToMove(quota: Json | null | undefined, load: number, now: number): boolean {
+  if (overageCredits(quota) || freshWindows(quota, now).length === 0) return true;
+  return (100 - used(quota, now)) / (Math.max(0, load) + 1) >= MOVE_LEAST_LEFT_PERCENT;
+}
+
 /// Whether a profile can run now: it signs in, its key was not rejected, either none of its windows is used up or it has
 /// usable overage credits, and no turn ran into its allowance since. `now`: a used-up window whose refill is due by then
 /// no longer counts (the allowance is read every few minutes: a session woken at the refill would find its account still full).
@@ -193,7 +206,8 @@ const namesNoModel = (profile: Profile): boolean => servedBy(profile) !== undefi
 /// before models were enabled). A profile that explicitly disabled `model` (or disabled every model when none was
 /// chosen) never takes that fallback.
 export const fitsModel = (candidates: readonly Profile[], profile: Profile, model: string | null | undefined): boolean =>
-  !refusesModel(profile, model) && (serves(profile, model) || !candidates.some((p) => serves(p, model)));
+  profile.modelPolicy === "allowlist" ? serves(profile, model)
+    : !refusesModel(profile, model) && (serves(profile, model) || !candidates.some((p) => serves(p, model)));
 
 function shortRoom(quota: Json | null | undefined, now: number): number {
   const windows = freshWindows(quota, now).filter((w) => typeof w.minutes === "number" && w.minutes > 0);
@@ -215,7 +229,7 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
         ? `no profile has ${model} enabled; enable it on a profile first`
         : "no profile has any model enabled; enable a model on a profile first";
     if (strict) throw new Error(missing());
-    serving = rank.map((_, i) => i).filter((i) => !refusesModel(rank[i]![0], model));
+    serving = rank.map((_, i) => i).filter((i) => rank[i]![0].modelPolicy !== "allowlist" && !refusesModel(rank[i]![0], model));
     if (serving.length === 0) throw new Error(missing());
   }
   const now = signals.now();
@@ -303,7 +317,7 @@ export function fallbackEfforts(runtime: string): string[] {
   // Grok Build's models offer these (grok.ts); a model's own list comes with it.
   if (runtime === "grok") return ["low", "medium", "high", "xhigh"];
   // Cursor's models say their effort in the model's own name (id[reasoning=…], agents/cursor.ts): none apart.
-  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy" || runtime === "kiro" || runtime === "fx") return [];
+  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy" || runtime === "kiro" || runtime === "fx" || runtime === "acp") return [];
   // Devin's are its models' thinking levels (agents/devin.ts); a model's own list comes with it.
   if (runtime === "devin") return ["low", "medium", "high", "xhigh", "max"];
   // Pi's thinking levels (agents/pi.ts): it clamps one to what the model offers.

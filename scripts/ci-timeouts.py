@@ -42,8 +42,8 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
     "pion-station.yml": 10,       # 8 static + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 19,  # 17 static + 2 dynamic (station-host-portable)
-    "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3) + 1 branch plan + 3 Windows
+    "pion-station-main.yml": 20,  # 18 static (incl. temporary cutover gate station-host-rows-parity; drop back to 19 with check-station when Node is removed) + 2 dynamic (station-host-portable)
+    "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3) + 1 plan + 3 Windows
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around
 # 540 s, repeatedly cancelled at 10 minutes across three branches on 2026-11-20; 15 minutes approved by the user), and
@@ -74,6 +74,8 @@ LONGER = {
     ("prebuild.yml", "again"): 10,
     ("mbui-testflight.yml", "release"): 10,
     ("side.yml", "side"): 10,
+    # The scale gate at ten times (daily schedule and manual dispatch only; blocks no PR or push).
+    ("scale-daily.yml", "daily"): 10,
     ("side.yml", "side-mac"): 10,
     ("stable.yml", "desktop-win"): 10,
     ("stable.yml", "desktop-win-arm64"): 10,

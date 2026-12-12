@@ -51,3 +51,25 @@
 - fx's `<id>.instructions` beside its kept transcript, written by both engines (`acp_runtimes.pion` `fx_note`, fx.ts
   `#noteGiven`), is a cache: one missing, unreadable or not a hash says the station's instructions again with the next
   prompt, and it is written only after that prompt went. Never let it fail an opening or a turn.
+- A member's read of the routes the door hands on (`route_read`, `changed_read`, the batch's lines) never runs on the
+  sessions actor: it goes on the read lane (`member_read_lane.pion`), whose threads each keep a `query_only` connection
+  of their own, behind what the actor must do first on its own thread (`member_refused` with its `unseen` gate,
+  `once`, `record_owner_active`, the workload's flush, `drain_archived`). Only the gate and the routes the actor
+  answers itself read on its connection, and GET /status says what they ran there by the meter (`actorGate`,
+  `actorReads`), never a count of its own. Reads take a `ReadConn`, made in that file
+  alone (`scripts/check.sh`), so a read on the actor's connection does not compile; one the actor's code makes is kept
+  (`read_later`) and handed on by whoever answers its ask, after what it changed was told. The only writes beside the
+  actor's and `ReadIndexBuilder`'s are what a read lacks and brings on itself (`bring_on`): small steps, at most
+  `BRING_STEPS` and `BRING_MS` a read, the rest the builder's, only a `shown` read's ahead of the builder's background
+  work. Add none: give the builder the entry instead. A read's result for the actor goes back as a `Request` with one
+  `wake()` for each send: the actor takes one request a wake. Both of a lane thread's connections are stopped on the
+  lane's word (`sql_db::Db::stop_on`), said as it closes before its queues: no statement starts after it, the one
+  running and any wait for a lock end at SQLite's next look, and what was read then is answered as the station
+  stopping, never as read.
+- `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
+  holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
+- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
+  `message`, host_mesh `member_once_store.pion`): a keep that fails rolls the message back. The actor reads the table
+  before any member is served (`OnceBook::recover`) and takes no message's key while it cannot; Node's
+  `<data>/run/kept-sends.json` is written once as it hands over, before handover.json, never as a message is kept: a file
+  written later would be taken up again by the next process after it removed the first.

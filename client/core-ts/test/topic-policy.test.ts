@@ -99,10 +99,9 @@ const EXPECTED_B2B_POLICY_GATED = [
 ];
 
 describe("topic-policy SSOT", () => {
-  it("matches TOPICS bidirectionally across all 139 protocol topics", () => {
+  it("matches TOPICS bidirectionally across all protocol topics", () => {
     const protocolKeys = Object.keys(TOPICS).sort();
     const policyKeys = Object.keys(TOPIC_POLICY).sort();
-    assert.equal(protocolKeys.length, 139);
     assert.deepEqual(policyKeys, protocolKeys);
     assert.deepEqual([...TOPIC_NAMES].sort(), protocolKeys);
     for (const name of protocolKeys) {
@@ -258,6 +257,16 @@ describe("topic-policy SSOT", () => {
     assert.equal(chat.showKept, false);
     assert.equal(chat.keep, 8);
     assert.equal(chat.keepBeforeViews, 4);
+
+    // Home's own small reads, let go of as a page rests over Home and asked again: kept for `same`, never shown kept.
+    for (const [name, params, keep] of [["status", {}, 8], ["status", { workspace: "w" }, 8], ["doing", {}, 1]] as const) {
+      const p = evaluateTopicPolicy(name, params);
+      assert.equal(p.retention, "delta", name);
+      assert.equal(p.showKept, false, name);
+      assert.equal(p.keep, keep, name);
+      assert.equal(p.keepBeforeViews, keep, name);
+    }
+    assert.equal(evaluateTopicPolicy("lock", { workspace: "w" }).keep, 0);
 
     // No lasting or showKept topic declares a `query` param in TOPICS (only `q` is used on cached lists).
     for (const name of [...EXPECTED_LASTING, ...Object.keys(EXPECTED_VIEWS_KEPT)] as TopicName[]) {

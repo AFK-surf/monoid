@@ -311,6 +311,30 @@ pub fn put_cloud_receipt_if(db : sql_db::Db, r : CloudReceipt, check : (CloudCon
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let conv = cloud_conversation(t, r.conversation_key)?
     if !check(conv) { return Ok(false) }
+    match t.first(
+      "SELECT target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256 FROM cloud_archives WHERE conversation_key = ?1 AND target_id = ?2",
+      [base_codec::json_str(r.conversation_key), base_codec::json_str(r.target_id)],
+    )? {
+      Some(prev) => {
+        let prev_aid = text_of(prev, "archive_id")
+        if prev_aid != "" && prev_aid != r.archive_id {
+          cloud_delete_queue_enqueue_one(
+            t,
+            text_of(prev, "target_id"),
+            text_of(prev, "ws"),
+            text_of(prev, "origin"),
+            text_of(prev, "conversation_key"),
+            prev_aid,
+            text_of(prev, "manifest_key"),
+            text_of(prev, "manifest_sha256"),
+            "",
+            "",
+            r.uploaded_at,
+          )?
+        }
+      }
+      None => ()
+    }
     let _ = t.run(
       "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, " +
       "max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, touched_at, bytes_chat, bytes_transcripts, bytes_uploads, origin) " +
@@ -410,9 +434,8 @@ pub fn cloud_rows(db : sql_db::Db, conv : CloudConversation, emit : (Array[Cloud
       }
     }
     for table in THREAD_SIDE_TABLES {
-      let exists = match db.first("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?1", [base_codec::json_str(table)]) {
-        Ok(Some(_)) => true
-        Ok(None) => false
+      let exists = match db.has_schema("table", table) {
+        Ok(b) => b
         Err(e) => return Err(e.message)
       }
       if !exists { continue }
@@ -601,13 +624,21 @@ pub fn cloud_archived_sessions(db : sql_db::Db, after : Option[CloudCursor], thr
   Ok(out)
 }
 
-/// Workspaces with cloud-evicted sessions lacking any receipt (`store.ts` `cloudUnreceiptedWs`, indexed by `sessions_cloud_evicted`).
-pub fn cloud_unreceipted_ws(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-  let rows = db.all(
-    "SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL " +
-    "AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT 64",
-    [],
-  )?
+/// Workspaces with cloud-evicted sessions lacking a receipt (optionally scoped to `target_id`).
+pub fn cloud_unreceipted_ws(db : sql_db::Db, target_id : String = "") -> Result[Array[String], sql_db::SqlError] {
+  let rows = if target_id != "" {
+    db.all(
+      "SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL " +
+      "AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key) AND c.target_id = ?1) LIMIT 64",
+      [base_codec::json_str(target_id)],
+    )?
+  } else {
+    db.all(
+      "SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL " +
+      "AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT 64",
+      [],
+    )?
+  }
   let out : Array[String] = []
   for r in rows { out.push(text_of(r, "ws")) }
   Ok(out)

@@ -531,3 +531,15 @@ test "equal notices keep their actions and stop at an elsewhere message or a cha
   nc_must(fold_notices([input[0], with_install, short]).length() == 3, "an install or run change stays on its own")
   nc_must(fold_notices([input[0], problem(2, "额度已用完", "")]).length() == 2, "different errors stay apart")
 }
+
+test "is_chat_link, parse_md_ast, and drawn_words validate cloud hosts on /o/ links" {
+  let cloud_link = "HTTPS://APP.YOUDID.WTF/o/w/s/k"
+  let bad_link = "https://app.stillfail/o/w/s/k"
+  nc_must(is_chat_link(cloud_link), "cloud host /o/ link accepted")
+  nc_must(!is_chat_link(bad_link), "non-cloud host /o/ link rejected")
+  nc_must(!is_chat_link("https://app.still.fail/o/a?next=evil.com/b/c"), "query slash rejected")
+  nc_must(base_codec::json_stringify(parse_md_ast("[c](" + cloud_link + ")")).contains("\"chat\":true"), "cloud md marks chat:true")
+  nc_must(!base_codec::json_stringify(parse_md_ast("[bad](" + bad_link + ")")).contains("\"chat\":true"), "bad md omits chat:true")
+  let words = base_codec::json_stringify(drawn_words(words_units("[D1](" + bad_link + ") [c](" + cloud_link + ")"), false))
+  nc_must(words.contains("\"text\":\"[D1](\"") && words.contains("\"text\":\"c\"") && words.contains("\"ref\":true"), "bad ref falls back to plain while cloud ref folds")
+}

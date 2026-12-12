@@ -24,6 +24,9 @@ struct FrameRefresh {
   touched_threads : Option[Map[String, Bool]]
   unresolved_chat_ids : Option[Map[Int64, Bool]]
   focus_targets : Option[Array[(String, Option[Int], Option[String])]]
+  /// Only the subscriptions a hidden app left behind (`flush_unseen_runtime_topics`).
+  deferred_only : Bool
+  dirty_pages : Bool
 }
 
 /// The topics the frames drained said again, in the order they were said, under the account they were said of: each
@@ -70,6 +73,8 @@ fn refresh_later(
   touched_threads : Option[Map[String, Bool]] = None,
   unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
   focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
+  deferred_only : Bool = false,
+  dirty_pages : Bool = false,
 ) -> Unit {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch {
@@ -77,7 +82,24 @@ fn refresh_later(
     q.let_go()
     q.epoch = sess.core.account_epoch
   }
-  q.waiting.push(FrameRefresh::{ name, only, changed_keys, header_only, touched_threads, unresolved_chat_ids, focus_targets })
+  if dirty_pages {
+    // The name represents all its live dirty readers at execution time.
+    // Ordinary refreshes still carry their individual predicates in order.
+    for i in q.head..<q.waiting.length() {
+      if q.waiting[i].dirty_pages && q.waiting[i].name == name { return }
+    }
+  }
+  q.waiting.push(FrameRefresh::{
+    name,
+    only,
+    changed_keys,
+    header_only,
+    touched_threads,
+    unresolved_chat_ids,
+    focus_targets,
+    deferred_only,
+    dirty_pages,
+  })
 }
 
 /// Every topic `cause` reads again (`sync::topics_for_refresh`), in its order, each in its turn.
@@ -117,6 +139,8 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
       focus_targets=r.focus_targets,
       unresolved_chat_ids=r.unresolved_chat_ids,
       only=r.only,
+      deferred_only=r.deferred_only,
+      dirty_pages=r.dirty_pages,
     )
     sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
     // (its account moved on while it was made: what waits is of the one before)
@@ -168,6 +192,8 @@ fn run_own_refreshes(sess : RuntimeSession) -> Bool {
       focus_targets=r.focus_targets,
       unresolved_chat_ids=r.unresolved_chat_ids,
       only=r.only,
+      deferred_only=r.deferred_only,
+      dirty_pages=r.dirty_pages,
     )
     sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
     if q.epoch != sess.core.account_epoch {
@@ -202,7 +228,7 @@ fn frame_refreshes_may(sess : RuntimeSession) -> Bool {
 /// Whether a slot's frame left topics to say again in a later turn.
 fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
   for s in slots {
-    if !s.stopped && s.refreshes.left() > 0 && s.refreshes.epoch == s.core.account_epoch && frame_refreshes_may(s) {
+    if !s.stopped && ((s.refreshes.left() > 0 && s.refreshes.epoch == s.core.account_epoch) || s.core.has_dirty_pages()) && frame_refreshes_may(s) {
       return true
     }
   }
@@ -318,6 +344,9 @@ fn tick_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
       } else {
         steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
       }
+    } else {
+      // (a held turn counts it all the same, unnamed: `turn_note`)
+      steps.turn_note(if route.length() > 0 { "answer" } else { "task" }, "<1ms", from[0], now)
     }
     from[0] = now
     !app_waits()
@@ -340,6 +369,8 @@ fn run_tasks_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
       } else {
         steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
       }
+    } else {
+      steps.turn_note(if route.length() > 0 { "answer" } else { "task" }, "<1ms", from[0], now)
     }
     from[0] = now
     !app_waits()
@@ -375,6 +406,11 @@ fn earlier_due(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
 /// One slot's frame after the shell's turn: its core's events forwarded and the topics they touch told again. False
 /// where its account moved on (or is signed out) since `captured_epoch`: its frame let go of unsent.
 fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
+  // (the pages the app left behind as it was hidden, shown again by a message other than `client.focus`, which says
+  // them itself as it ends: each in its turn, or at once where no frame says anything, `refresh_unseen_later`)
+  if sess.refreshes.own_from < 0 {
+    refresh_unseen_later(sess)
+  }
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     // (and what its earlier frames left to say: none of it is said now, nor waited for)
@@ -541,6 +577,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
     let (name, only) = told
     refresh_later(sess, name, only=only)
   }
+  for name in sess.core.dirty_page_names() { refresh_later(sess, name, dirty_pages=true) }
   // a workspace renamed from here, shown at once or let go of (`cc_ws_renames.pion`): its page, and every account's list
   // of workspaces (the primary's, which puts the others' in: `wire_workspaces_merge`)
   if sess.core.take_ws_renames_touched() {

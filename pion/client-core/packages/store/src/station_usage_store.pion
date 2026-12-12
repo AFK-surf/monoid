@@ -1,0 +1,221 @@
+// Station usage sync-tag CAS, confirmed touch, and rollup backfill queries (extracted from chat_list.pion).
+
+import "base_codec"
+import "sql"
+
+/// List station addresses after `after` that have `station(kind='usage')` but lack `usage_rollup` for `key`.
+pub fn list_stations_missing_usage_rollup(db : sql::Sql, key : String, after : String, limit : Int) -> sql::SqlResult[Array[String]] {
+  if !db.verified_tables.contains("usage_rollup") {
+    return sql::SqlResult::Ok([])
+  }
+  let stmt = "SELECT s.address FROM station s LEFT JOIN usage_rollup r ON r.address = s.address AND r.key = ? WHERE s.kind = 'usage' AND s.address > ? AND r.address IS NULL ORDER BY s.address LIMIT ?"
+  match db.all(stmt, params=[base_codec::json_str(key), base_codec::json_str(after), base_codec::json_int(limit)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[String] = []
+      for i in 0..<rows.length() {
+        out.push(sql::col_text(rows[i], 0))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Batch read conditional validators `(etag, scope)` from `sync_tag` for multiple stations in 1 statement.
+pub fn list_sync_tags_for_stations(db : sql::Sql, stations : Array[String], kind : String) -> sql::SqlResult[Map[String, (String, String)]] {
+  let out : Map[String, (String, String)] = Map::new()
+  if !db.verified_tables.contains("sync_tag") || stations.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  match db.all("SELECT station, etag, scope FROM sync_tag WHERE kind = ? AND station IN (SELECT value FROM json_each(?))", params=[base_codec::json_str(kind), base_codec::json_str(json_str_array(stations))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        let st = sql::col_text(rows[i], 0)
+        let etag = sql::col_text(rows[i], 1)
+        let tag_scope = sql::col_text(rows[i], 2)
+        if st.length() > 0 && etag.length() > 0 && tag_scope.length() > 0 {
+          out.set(st, (etag, tag_scope))
+        }
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Read a conditional validator `(etag, scope)` from `sync_tag` (`docs.ts` `syncTag`).
+pub fn get_sync_tag(db : sql::Sql, station : String, kind : String) -> sql::SqlResult[Option[(String, String)]] {
+  if !db.verified_tables.contains("sync_tag") {
+    return sql::SqlResult::Ok(None)
+  }
+  match db.all("SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", params=[base_codec::json_str(station), base_codec::json_str(kind)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 {
+        let etag = sql::col_text(rows[0], 0)
+        let tag_scope = sql::col_text(rows[0], 1)
+        if etag.length() > 0 && tag_scope.length() > 0 {
+          sql::SqlResult::Ok(Some((etag, tag_scope)))
+        } else {
+          sql::SqlResult::Ok(None)
+        }
+      } else {
+        sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
+/// Write a conditional validator `(etag, scope)` to `sync_tag`.
+pub fn set_sync_tag(db : sql::Sql, station : String, kind : String, etag : String, tag_scope : String) -> sql::SqlResult[Unit] {
+  if !db.verified_tables.contains("sync_tag") {
+    return sql::SqlResult::Ok(())
+  }
+  match db.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
+    base_codec::json_str(station),
+    base_codec::json_str(kind),
+    base_codec::json_str(etag),
+    base_codec::json_str(tag_scope),
+  ]) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Remove a conditional validator from `sync_tag` (`docs.ts` `clearSyncTag`).
+pub fn clear_sync_tag(db : sql::Sql, station : String, kind : String) -> sql::SqlResult[Unit] {
+  if !db.verified_tables.contains("sync_tag") {
+    return sql::SqlResult::Ok(())
+  }
+  match db.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[base_codec::json_str(station), base_codec::json_str(kind)]) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Three-state result of conditional `304 Not Modified` `sync_tag` CAS.
+pub enum TagConfirmResult {
+  Matched
+  Mismatch
+  Failed(String)
+}
+
+/// Atomically update `confirmed` on a `304 Not Modified` ONLY if `sync_tag` still matches `(sent_etag, sent_scope)`
+/// in the same SQLite write transaction (zero access to `station.json`).
+/// On read-only DBs where `sync_tag` matches, returns `Matched` without writing (no infinite refetch loop).
+pub fn touch_station_confirmed_if_tag_matches(
+  db : sql::Sql,
+  address : String,
+  kind : String,
+  confirmed : Int64,
+  sent_etag : String,
+  sent_scope : String,
+) -> TagConfirmResult {
+  if !db.verified_tables.contains("sync_tag") {
+    return TagConfirmResult::Mismatch
+  }
+  match db.all("SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", params=[
+    base_codec::json_str(address),
+    base_codec::json_str(kind),
+  ]) {
+    sql::SqlResult::Err(e) => return TagConfirmResult::Failed(e.message)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 || sql::col_text(rows[0], 0) != sent_etag || sql::col_text(rows[0], 1) != sent_scope {
+        return TagConfirmResult::Mismatch
+      }
+    }
+  }
+  if db.is_read_only() {
+    return TagConfirmResult::Matched
+  }
+  let before_gen = db.table_generation("station")
+  let outcome : Array[TagConfirmResult] = [TagConfirmResult::Mismatch]
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    match db.all("SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", params=[
+      base_codec::json_str(address),
+      base_codec::json_str(kind),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        if rows.length() == 0 || sql::col_text(rows[0], 0) != sent_etag || sql::col_text(rows[0], 1) != sent_scope {
+          outcome[0] = TagConfirmResult::Mismatch
+          return sql::SqlResult::Ok(0)
+        }
+      }
+    }
+    match b.run("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", params=[
+      base_codec::json_int64(confirmed),
+      base_codec::json_str(address),
+      base_codec::json_str(kind),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        outcome[0] = TagConfirmResult::Matched
+        sql::SqlResult::Ok(1)
+      }
+    }
+  })
+  match res {
+    sql::SqlResult::Err(e) => TagConfirmResult::Failed(e.message)
+    sql::SqlResult::Ok(_) => {
+      match outcome[0] {
+        TagConfirmResult::Matched => {
+          if kind != "overview" {
+            station_brief_cache_preserved(db, before_gen)
+            station_overview_row_preserved(db, before_gen)
+          }
+          if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
+          station_usage_cache_preserved(db, before_gen)
+        }
+        _ => ()
+      }
+      outcome[0]
+    }
+  }
+}
+
+/// Update only `confirmed` (and optional `sync_tag`) on a `304 Not Modified`, leaving `json` and `usage_rollup` intact.
+pub fn touch_station_confirmed(
+  db : sql::Sql,
+  address : String,
+  kind : String,
+  confirmed : Int64,
+  tag : Option[(String, String)] = None,
+) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("station")
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    match b.run("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", params=[
+      base_codec::json_int64(confirmed),
+      base_codec::json_str(address),
+      base_codec::json_str(kind),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if db.verified_tables.contains("sync_tag") {
+      match tag {
+        Some((etag, tag_scope)) => b.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
+          base_codec::json_str(address),
+          base_codec::json_str(kind),
+          base_codec::json_str(etag),
+          base_codec::json_str(tag_scope),
+        ])
+        None => sql::SqlResult::Ok(0)
+      }
+    } else {
+      sql::SqlResult::Ok(0)
+    }
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if kind != "overview" {
+        station_brief_cache_preserved(db, before_gen)
+        station_overview_row_preserved(db, before_gen)
+      }
+      if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
+      station_usage_cache_preserved(db, before_gen)
+      sql::SqlResult::Ok(())
+    }
+  }
+}

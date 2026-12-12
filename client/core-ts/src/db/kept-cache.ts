@@ -1,8 +1,8 @@
 // Kept small files (`file_kept`), parsed Markdown trees (`md_kept`), log byte counts (`log_bytes`), and cache usage (account.ts).
-import type { SqlRow, SqlValue } from "../host.ts";
+import type { Sql, SqlRow, SqlValue } from "../host.ts";
 import { TITLED } from "../titles.ts";
 import { type DbEnv, type J, type MdPut, parse } from "./collection.ts";
-import { type SchemaSnapshot, dropLogCountCursor, ensureFilesKept, ensureLogBytes, ensureMdKept, LOG_COUNT_CURSOR, LOG_CURSOR_TABLES, LOG_TABLES, logCountCursorTriggers } from "./schema.ts";
+import { type SchemaSnapshot, dropLogCountCursor, ensureFilesKept, ensureLogBytes, ensureMdKept, LOG_COUNT_CURSOR, LOG_CURSOR_TABLES, logCountCursorTriggers, logSize, logsToRecount, MD_COUNTED, recountLogs } from "./schema.ts";
 
 /// What chats show small, kept (`file_kept`, in characters of base64): at most this much, let go to FILES_KEPT_TO of it
 /// past that; one larger than FILE_KEPT_MOST is not kept (a thumbnail is a few dozen KB). When one was shown is noted
@@ -17,6 +17,8 @@ const FILE_SHOWN_EVERY = 86_400_000;
 /// to MD_KEPT_TO of it past that, when one was shown noted at most once in MD_SHOWN_EVERY.
 const MD_KEPT = 32 * 1024 * 1024;
 const MD_KEPT_TO = 0.8;
+/// Maximum rows evicted from `md_kept` per cooperative flush turn.
+const MD_EVICT_PAGE = 128;
 /// How many trees one statement reads (`keptMdMany`): under SQLite's bound on a statement's parameters.
 const MD_MANY = 200;
 
@@ -39,7 +41,9 @@ export class KeptCacheStore {
   readonly #keptOf = new Map<string, Set<string>>();
   /// Whether `md_kept` is there (made as the first tree is kept), and what its trees take (counted at the first kept).
   #mdKept = false;
+  #mdKeptEver = false;
   #mdSize: number | null = null;
+  #mdEvicting = false;
   /// Whether `log_bytes` is kept (schema.ts ensureLogBytes).
   #logBytes = false;
   /// The tables whose every station's logs are counted in `log_bytes` (`countLogsStep`), as far as this core knows.
@@ -65,12 +69,15 @@ export class KeptCacheStore {
     // Made as the first file is kept: a database that keeps none has no room taken for it.
     this.#filesKept = snapshot ? snapshot.tables.has("file_kept") : this.#env.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_kept'").length > 0;
     this.#mdKept = snapshot ? snapshot.tables.has("md_kept") : this.#env.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'md_kept'").length > 0;
+    this.#mdKeptEver = this.#mdKept;
   }
 
   onRollback(): void {
     this.#keptOf.clear();
     // (what was counted in it is not either)
     this.#logsCounted.clear();
+    this.#mdSize = null;
+    this.#mdEvicting = false;
   }
 
   forgetStation(station: string): void {
@@ -81,6 +88,7 @@ export class KeptCacheStore {
     if (this.#mdKept) {
       this.#env.sql.run("DELETE FROM md_kept WHERE station = ?", [station]);
       this.#mdSize = null;
+      this.#mdEvicting = false;
     }
   }
 
@@ -129,6 +137,16 @@ export class KeptCacheStore {
     else names.delete(`${String(name)}\u0001${String(kind)}`);
   }
 
+  dropKeptFile(station: string, session: string, name: string, kind: string): void {
+    if (this.#env.readOnly || !this.#filesKept) return;
+    this.#env.write(() => this.#dropFile(station, session, name, kind));
+  }
+
+  #dropFile(station: SqlValue, session: SqlValue, name: SqlValue, kind: SqlValue): void {
+    this.#env.sql.run("DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?", [station, session, name, kind]);
+    this.#keptFileTold(station, session, name, kind, false);
+  }
+
   /// Keeps what a chat shows small as its station sent it; past FILES_KEPT, the least lately shown go.
   keepFile(station: string, session: string, name: string, kind: string, type: string, bytes: string, at: number): void {
     if (this.#env.readOnly || bytes.length > FILE_KEPT_MOST) return;
@@ -143,8 +161,7 @@ export class KeptCacheStore {
       if (total <= FILES_KEPT) return;
       for (const r of this.#env.sql.all("SELECT station, session, name, kind, size FROM file_kept ORDER BY used")) {
         if (total <= FILES_KEPT * FILES_KEPT_TO) break;
-        this.#env.sql.run("DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?", [r[0], r[1], r[2], r[3]]);
-        this.#keptFileTold(r[0], r[1], r[2], r[3], false);
+        this.#dropFile(r[0], r[1], r[2], r[3]);
         total -= Number(r[4] ?? 0);
       }
     });
@@ -253,21 +270,38 @@ export class KeptCacheStore {
     this.flushMd(station, [{ of, key, json, at, ...(replaces === undefined ? {} : { replaces }) }], []);
   }
 
+  /// Whether `md_kept` still has cooperative eviction pages left to run in subsequent turns.
+  mdEvicting(): boolean {
+    return this.#mdEvicting;
+  }
+
   /// What was read and shown of a station's trees since the last flush, written in one transaction: the trees read
   /// (`puts`, each in place of the one it `replaces`), those shown again (`touches`: when, for MD_SHOWN_EVERY's
-  /// order of what goes past MD_KEPT); past MD_KEPT, the least lately shown go, once at its end.
-  flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[]): void {
-    if (this.#env.readOnly || (puts.length === 0 && touches.length === 0)) return;
+  /// order of what goes past MD_KEPT); past MD_KEPT, evicts at most one bounded page (`MD_EVICT_PAGE`) per turn
+  /// when `allowEvict` is true and returns whether further cooperative eviction turns remain.
+  flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[], allowEvict = true): boolean {
+    if (this.#env.readOnly || this.#env.full() || this.#env.failed()) {
+      this.#mdEvicting = false;
+      return false;
+    }
+    const doEvict = allowEvict && this.#mdEvicting;
+    if (puts.length === 0 && touches.length === 0 && !doEvict) return false;
+    let completed = false;
     this.#env.write(() => {
-      if (!this.#mdKept) {
-        ensureMdKept(this.#env.sql);
+      if (!this.#mdKept && (puts.length > 0 || touches.length > 0)) {
+        ensureMdKept(this.#env.sql, this.#logBytes, !this.#mdKeptEver);
         this.#mdKept = true;
+        this.#mdKeptEver = true;
       }
       const put = new Set(puts.map((p) => p.key));
       for (const t of touches) if (!put.has(t.key)) this.#env.sql.run("UPDATE md_kept SET used = ? WHERE station = ? AND key = ?", [t.at, station, t.key]);
-      if (puts.length === 0) return;
+      if (puts.length === 0 && !doEvict) {
+        completed = true;
+        return;
+      }
       // (what all of them take, counted once and then kept count of: a tree is kept with each reply read)
-      this.#mdSize ??= Number(this.#env.sql.all("SELECT coalesce(sum(size), 0) FROM md_kept")[0]?.[0] ?? 0);
+      // (of their counts where every station's are kept, `log_bytes`: a row a chat or agent, not every tree read whole)
+      this.#mdSize ??= Number(this.#env.sql.all(this.#mdCounted() ? "SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'md_kept'" : "SELECT coalesce(sum(size), 0) FROM md_kept")[0]?.[0] ?? 0);
       for (const p of puts) {
         const was = Number(this.#env.sql.all("SELECT size FROM md_kept WHERE station = ? AND key = ?", [station, p.key])[0]?.[0] ?? 0);
         if (p.replaces !== undefined && p.replaces !== p.key) {
@@ -278,13 +312,48 @@ export class KeptCacheStore {
         this.#env.sql.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?)", [station, p.key, p.of, p.json.length, p.at, p.json]);
         this.#mdSize += p.json.length - was;
       }
-      if (this.#mdSize <= MD_KEPT) return;
-      for (const r of this.#env.sql.all("SELECT station, key, size FROM md_kept ORDER BY used")) {
-        if (this.#mdSize <= MD_KEPT * MD_KEPT_TO) break;
-        this.#env.sql.run("DELETE FROM md_kept WHERE station = ? AND key = ?", [r[0], r[1]]);
-        this.#mdSize -= Number(r[2] ?? 0);
+      if (this.#mdSize > MD_KEPT) this.#mdEvicting = true;
+      if (allowEvict && this.#mdEvicting) {
+        const target = MD_KEPT * MD_KEPT_TO;
+        if (this.#mdSize <= target) {
+          this.#mdEvicting = false;
+        } else {
+          const rows = this.#env.sql.all("SELECT station, key, size FROM md_kept WHERE used >= -9007199254740991 ORDER BY used LIMIT ?", [MD_EVICT_PAGE]);
+          const byStation = new Map<string, string[]>();
+          let evicted = 0;
+          for (const r of rows) {
+            if (this.#mdSize <= target) break;
+            const evSt = String(r[0]);
+            const evKey = String(r[1]);
+            this.#mdSize -= Number(r[2] ?? 0);
+            evicted += 1;
+            let ks = byStation.get(evSt);
+            if (ks === undefined) {
+              ks = [];
+              byStation.set(evSt, ks);
+            }
+            ks.push(evKey);
+          }
+          for (const [evSt, keys] of byStation) {
+            for (let off = 0; off < keys.length; off += 200) {
+              const chunk = keys.slice(off, off + 200);
+              const ph = chunk.map(() => "?").join(", ");
+              this.#env.sql.run(`DELETE FROM md_kept WHERE station = ? AND key IN (${ph})`, [evSt, ...chunk]);
+            }
+          }
+          if (this.#mdSize <= target || rows.length < MD_EVICT_PAGE || evicted === 0) {
+            this.#mdEvicting = false;
+          }
+        }
       }
+      completed = true;
     });
+    if (!completed || this.#env.full() || this.#env.failed()) {
+      this.#mdSize = null;
+      this.#mdEvicting = false;
+      return false;
+    }
+    return this.#mdEvicting;
   }
 
   // ── cache usage and per-chat eviction ──
@@ -293,12 +362,27 @@ export class KeptCacheStore {
   /// wrote) or cannot be written (no room, a write of this burst that failed).
   logsToCount(): boolean {
     if (!this.#logBytes || this.#env.readOnly || this.#env.full() || this.#env.failed()) return false;
-    for (const table of Object.keys(LOG_TABLES)) {
-      if (this.#logsCounted.has(table)) continue;
+    for (const [table] of LOG_CURSOR_TABLES) {
+      if (this.#logsCounted.has(table) || (table === MD_COUNTED && !this.#mdKept)) continue;
       if (this.#env.sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", [table]).length > 0) this.#logsCounted.add(table);
       else return true;
     }
     return false;
+  }
+
+  /// Whether the logs' counts are yet to be made again once (schema.ts `recountLogs`): never where they are not kept or
+  /// cannot be written, as `logsToCount`.
+  logsToRecount(): boolean {
+    if (!this.#logBytes || this.#env.readOnly || this.#env.full() || this.#env.failed()) return false;
+    return logsToRecount(this.#env.sql);
+  }
+
+  /// The logs' counts made again once (schema.ts `recountLogs`), in a step of the caller's own (account.ts
+  /// `logRecountTask`): what this core knew counted known no more.
+  recountLogs(): void {
+    recountLogs(this.#env.sql);
+    this.#logsCounted.clear();
+    this.#transcripts = undefined;
   }
 
   /// One step of counting the logs not counted yet (schema.ts ensureLogBytes: each station's of a table, once), in a
@@ -311,7 +395,8 @@ export class KeptCacheStore {
     const sql = this.#env.sql;
     const limit = Math.max(1, Math.floor(rows));
     for (const [table, key, num] of LOG_CURSOR_TABLES) {
-      if (this.#logsCounted.has(table)) continue;
+      // (the trees where none is kept yet: none to count, and those kept from now on counted as they are kept)
+      if (this.#logsCounted.has(table) || (table === MD_COUNTED && !this.#mdKept)) continue;
       if (sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", [table]).length > 0) {
         this.#logsCounted.add(table);
         continue;
@@ -352,8 +437,8 @@ export class KeptCacheStore {
       }
       const got =
         at === null
-          ? sql.all(`SELECT ${key}, ${num}, length(json) FROM ${table} WHERE station = ? ORDER BY ${key}, ${num} LIMIT ?`, [station, limit])
-          : sql.all(`SELECT ${key}, ${num}, length(json) FROM ${table} WHERE station = ? AND (${key}, ${num}) > (?, ?) ORDER BY ${key}, ${num} LIMIT ?`, [station, at[1], at[2], limit]);
+          ? sql.all(`SELECT ${key}, ${num}, ${logSize(table)} FROM ${table} WHERE station = ? ORDER BY ${key}, ${num} LIMIT ?`, [station, limit])
+          : sql.all(`SELECT ${key}, ${num}, ${logSize(table)} FROM ${table} WHERE station = ? AND (${key}, ${num}) > (?, ?) ORDER BY ${key}, ${num} LIMIT ?`, [station, at[1], at[2], limit]);
       // (each log's rows next to each other, in the key's order: one count put a log)
       for (let i = 0; i < got.length; ) {
         const id = got[i]![0];
@@ -384,6 +469,13 @@ export class KeptCacheStore {
     return this.#logsCounted.has("transcript");
   }
 
+  /// Whether every station's trees are counted in `log_bytes` (`countLogsStep`).
+  #mdCounted(): boolean {
+    if (!this.#logBytes || this.#env.readOnly) return false;
+    if (!this.#logsCounted.has(MD_COUNTED) && this.#env.sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'md_kept' AND station = ''").length > 0) this.#logsCounted.add(MD_COUNTED);
+    return this.#logsCounted.has(MD_COUNTED);
+  }
+
   /// What the agents' transcripts take, in characters of their JSON (`length(json)`, as `log_bytes` counts every log,
   /// `cacheUsage` and `md_kept` too: near enough their bytes), of their counts, never of their rows; null until every
   /// station's are counted (`countLogsStep`), or where they cannot be. Kept till anything is written (`invalidate`).
@@ -408,66 +500,20 @@ export class KeptCacheStore {
   /// What this database keeps of each chat (a thread): its entries, its sessions' transcripts and what it shows small, in
   /// characters of their JSON (near enough their bytes), with its sessions and what of its row says what it is called
   /// (`view`: format.ts chatTitle's fields, null when no row is held); what a session has counted with its first
-  /// thread. For the device's page of what it keeps (`cache.usage`). Its logs are read of what they are counted at
-  /// (`log_bytes`, counted first where they are not: `countLogsStep`), never of their rows.
-  cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] {
-    const out = new Map<string, { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }>();
-    const of = (station: string, thread: number) => {
-      const k = `${station}\0${thread}`;
-      let row = out.get(k);
-      if (row === undefined) out.set(k, (row = { station, thread, view: null, sessions: [], bytes: 0 }));
-      return row;
-    };
-    // (never of the rows: where a log is not counted yet (its count could not be written), what is counted of it)
-    const logs = this.#logBytes ? this.#env.sql.all("SELECT tbl, station, id, bytes FROM log_bytes") : [];
-    for (const r of logs) if (r[0] === "entry") of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
-    const firstThread = new Map<string, number>();
-    for (const r of this.#env.sql.all("SELECT station, session, thread FROM thread_member ORDER BY station, session, thread")) {
-      const [station, session, thread] = [r[0] as string, r[1] as string, r[2] as number];
-      of(station, thread).sessions.push(session);
-      if (!firstThread.has(`${station}\0${session}`)) firstThread.set(`${station}\0${session}`, thread);
-    }
-    for (const r of logs) {
-      if (r[0] !== "transcript") continue;
-      const thread = firstThread.get(`${r[1] as string}\0${r[2] as string}`);
-      if (thread !== undefined) of(r[1] as string, thread).bytes += Number(r[3] ?? 0);
-    }
-    if (this.#filesKept) {
-      for (const r of this.#env.sql.all("SELECT station, session, sum(size) FROM file_kept GROUP BY station, session")) {
-        const thread = firstThread.get(`${r[0] as string}\0${r[1] as string}`);
-        if (thread !== undefined) of(r[0] as string, thread).bytes += Number(r[2] ?? 0);
-      }
-    }
-    if (this.#mdKept) {
-      for (const r of this.#env.sql.all("SELECT station, of, sum(size) FROM md_kept GROUP BY station, of")) {
-        const [station, at] = [r[0] as string, r[1] as string];
-        const thread = at.startsWith("t:") ? Number(at.slice(2)) : firstThread.get(`${station}\0${at.slice(2)}`);
-        if (thread !== undefined && Number.isInteger(thread)) of(station, thread).bytes += Number(r[2] ?? 0);
-      }
-    }
-    const shown = [...out.values()].filter((r) => r.bytes > 0);
-    // (each row's fields its title is made of, by SQLite, in one statement: neither a statement nor a whole row parsed
-    // here a chat)
-    if (shown.length > 0) {
-      const keys = JSON.stringify(shown.map((r) => [r.station, r.thread]));
-      const rows = this.#env.sql.all(
-        `SELECT t.station, t.id, json_type(t.json), ${TITLED.map((k) => `CASE json_type(t.json, '$.${k}') WHEN 'text' THEN json_extract(t.json, '$.${k}') END`).join(", ")}
-         FROM json_each(?) AS k JOIN thread AS t ON t.station = k.value ->> 0 AND t.id = k.value ->> 1`,
-        [keys],
-      );
-      // (each a text, or not there: what is not a text is nothing to chatTitle; a record that is JSON's null, none)
-      for (const r of rows) {
-        const row = out.get(`${r[0] as string}\0${r[1] as number}`);
-        if (row === undefined || r[2] === "null") continue;
-        const view: Record<string, string> = {};
-        TITLED.forEach((k, i) => {
-          const v = r[3 + i];
-          if (typeof v === "string") view[k] = v;
-        });
-        row.view = view;
-      }
-    }
-    return shown;
+  /// thread. For the device's page of what it keeps (`cache.usage`), read a step at a time (`CacheUsageRead`). Its logs
+  /// and trees are read of what they are counted at (`log_bytes`, counted first where they are not: `countLogsStep`),
+  /// never of their rows.
+  cacheUsageRead(): CacheUsageRead {
+    return new CacheUsageRead(this.#env.sql, this.#logBytes, this.#filesKept);
+  }
+
+  /// `cacheUsageRead` read whole at once, each chat's title read with it (a test's, the parity driver's).
+  cacheUsage(): CacheChat[] {
+    const read = this.cacheUsageRead();
+    while (!read.step()) continue;
+    const chats = read.chats();
+    for (let at = 0; at < chats.length; at += CACHE_TITLES_STEP) cacheTitles(this.#env.sql, chats, at, CACHE_TITLES_STEP);
+    return chats;
   }
 
   /// Forgets what is kept of a chat: its entries, its sessions' transcripts and what it shows small (read again from its
@@ -485,7 +531,164 @@ export class KeptCacheStore {
       if (this.#mdKept) {
         for (const of of [`t:${thread}`, ...sessions.map((s) => `s:${s}`)]) this.#env.sql.run("DELETE FROM md_kept WHERE station = ? AND of = ?", [station, of]);
         this.#mdSize = null;
+        this.#mdEvicting = false;
       }
     });
+  }
+}
+
+/// A chat as the device's page of what it keeps counts it (`cacheUsage`).
+export type CacheChat = { station: string; thread: number; view: J | null; sessions: string[]; bytes: number };
+
+/// The most rows one step of `CacheUsageRead` reads, and the most chats one step of `cacheTitles` reads the titles of:
+/// each a statement seeking by its table's primary key, so a step's work stays bounded (a few milliseconds of a
+/// phone's) however many chats a database keeps. 1:1 with pion/client-core store's cache_usage.pion.
+export const CACHE_ROWS_STEP = 1024;
+export const CACHE_TITLES_STEP = 32;
+/// The chats `cache.usage` answers with their titles where it is not told how many: those the device's page of what it
+/// keeps shows until all are asked for (pion/app settings' `kept_first`).
+export const CACHE_FIRST = 8;
+
+/// What a database keeps of each chat (`cacheUsage`), read a step at a time (`step`, till it says it is done): the
+/// counts (`log_bytes`), the sessions of each chat (`thread_member`) and what each session shows small (`file_kept`),
+/// each read by its primary key a page at a time after the last row read. Each row is read once: one written meanwhile
+/// is counted where the read has not passed it yet, and the next read counts the rest (what it keeps is as it is asked,
+/// near enough); on a database nothing writes, what reading all of it at once says. The chats keep the order they
+/// came in: those of a thread's entries counted, then those of a session, of a session's transcript, of what it shows
+/// small, of the trees read for them.
+export class CacheUsageRead {
+  readonly #sql: Sql;
+  readonly #files: boolean;
+  #phase: 0 | 1 | 2 | 3;
+  /// The last row read of the table read now (its primary key), none before its first.
+  #at: SqlValue[] | null = null;
+  readonly #out = new Map<string, CacheChat>();
+  readonly #firstThread = new Map<string, number>();
+  /// What sessions' transcripts and trees take, as counted: told to their chats once the chats' sessions are read.
+  readonly #transcripts: [string, string, number][] = [];
+  readonly #trees: [string, string, number][] = [];
+  /// The session whose files are summed now (`station␀session`), and what they take so far.
+  #filesOf: string | null = null;
+  #filesSum = 0;
+
+  constructor(sql: Sql, logBytes: boolean, filesKept: boolean) {
+    this.#sql = sql;
+    this.#files = filesKept;
+    // (never of the rows: where the counts are not kept, what is counted of it: nothing)
+    this.#phase = logBytes ? 0 : 1;
+  }
+
+  #of(station: string, thread: number): CacheChat {
+    const k = `${station}\0${thread}`;
+    let row = this.#out.get(k);
+    if (row === undefined) this.#out.set(k, (row = { station, thread, view: null, sessions: [], bytes: 0 }));
+    return row;
+  }
+
+  /// One page read: whether all of it is.
+  step(): boolean {
+    const sql = this.#sql;
+    const at = this.#at;
+    if (this.#phase === 0) {
+      const rows = at === null
+        ? sql.all("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id LIMIT ?", [CACHE_ROWS_STEP])
+        : sql.all("SELECT tbl, station, id, bytes FROM log_bytes WHERE (tbl, station, id) > (?, ?, ?) ORDER BY tbl, station, id LIMIT ?", [...at, CACHE_ROWS_STEP]);
+      for (const r of rows) {
+        if (r[0] === "entry") this.#of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
+        else if (r[0] === "transcript") this.#transcripts.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
+        else if (r[0] === MD_COUNTED) this.#trees.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
+      }
+      return this.#next(rows, 3, 1);
+    }
+    if (this.#phase === 1) {
+      const rows = at === null
+        ? sql.all("SELECT station, session, thread FROM thread_member ORDER BY station, session, thread LIMIT ?", [CACHE_ROWS_STEP])
+        : sql.all("SELECT station, session, thread FROM thread_member WHERE (station, session, thread) > (?, ?, ?) ORDER BY station, session, thread LIMIT ?", [...at, CACHE_ROWS_STEP]);
+      for (const r of rows) {
+        const [station, session, thread] = [r[0] as string, r[1] as string, r[2] as number];
+        this.#of(station, thread).sessions.push(session);
+        if (!this.#firstThread.has(`${station}\0${session}`)) this.#firstThread.set(`${station}\0${session}`, thread);
+      }
+      if (rows.length === CACHE_ROWS_STEP) return this.#next(rows, 3, 1);
+      for (const [station, session, bytes] of this.#transcripts) {
+        const thread = this.#firstThread.get(`${station}\0${session}`);
+        if (thread !== undefined) this.#of(station, thread).bytes += bytes;
+      }
+      return this.#next(rows, 3, this.#files ? 2 : 3);
+    }
+    if (this.#phase === 2) {
+      const rows = at === null
+        ? sql.all("SELECT station, session, name, kind, size FROM file_kept ORDER BY station, session, name, kind LIMIT ?", [CACHE_ROWS_STEP])
+        : sql.all("SELECT station, session, name, kind, size FROM file_kept WHERE (station, session, name, kind) > (?, ?, ?, ?) ORDER BY station, session, name, kind LIMIT ?", [...at, CACHE_ROWS_STEP]);
+      for (const r of rows) {
+        const of = `${r[0] as string}\0${r[1] as string}`;
+        if (of !== this.#filesOf) this.#filesTold();
+        this.#filesOf = of;
+        this.#filesSum += Number(r[4] ?? 0);
+      }
+      if (rows.length < CACHE_ROWS_STEP) this.#filesTold();
+      return this.#next(rows, 4, 3);
+    }
+    return true;
+  }
+
+  /// What the session summed now keeps of the files it shows small told to its first chat.
+  #filesTold(): void {
+    if (this.#filesOf !== null) {
+      const thread = this.#firstThread.get(this.#filesOf);
+      const [station] = this.#filesOf.split("\0");
+      if (thread !== undefined) this.#of(station!, thread).bytes += this.#filesSum;
+    }
+    this.#filesOf = null;
+    this.#filesSum = 0;
+  }
+
+  /// After a page of `keys` columns of primary key: the next page after its last row, or the next table where it was the
+  /// last (`then`); whether all is read.
+  #next(rows: SqlRow[], keys: number, then: 0 | 1 | 2 | 3): boolean {
+    if (rows.length === CACHE_ROWS_STEP) {
+      this.#at = rows[rows.length - 1]!.slice(0, keys);
+      return false;
+    }
+    this.#at = null;
+    this.#phase = then;
+    if (then !== 3) return false;
+    // (the trees last, each told to its chat, or to its session's first: as they were read of `md_kept`)
+    for (const [station, at, bytes] of this.#trees) {
+      const thread = at.startsWith("t:") ? Number(at.slice(2)) : this.#firstThread.get(`${station}\0${at.slice(2)}`);
+      if (thread !== undefined && Number.isInteger(thread)) this.#of(station, thread).bytes += bytes;
+    }
+    this.#trees.length = 0;
+    return true;
+  }
+
+  /// The chats keeping anything, in the order they came in (their titles not read: `cacheTitles`).
+  chats(): CacheChat[] {
+    return [...this.#out.values()].filter((r) => r.bytes > 0);
+  }
+}
+
+/// The titles of `chats[from, from + most)` read (`view`): each row's fields its title is made of, by SQLite, in one
+/// statement, its record parsed once (neither a statement nor a whole row parsed here a chat).
+export function cacheTitles(sql: Sql, chats: readonly CacheChat[], from: number, most: number): void {
+  const some = chats.slice(from, from + most);
+  if (some.length === 0) return;
+  const by = new Map(some.map((c) => [`${c.station}\0${c.thread}`, c]));
+  const rows = sql.all(
+    `SELECT t.station, t.id, json_type(t.json), json_extract(t.json, ${TITLED.map((k) => `'$.${k}'`).join(", ")})
+     FROM json_each(?) AS k JOIN thread AS t ON t.station = k.value ->> 0 AND t.id = k.value ->> 1`,
+    [JSON.stringify(some.map((c) => [c.station, c.thread]))],
+  );
+  // (each a text, or not there: what is not a text is nothing to chatTitle; a record that is JSON's null, none)
+  for (const r of rows) {
+    const chat = by.get(`${r[0] as string}\0${r[1] as number}`);
+    if (chat === undefined || r[2] === "null") continue;
+    const values = JSON.parse(String(r[3])) as unknown[];
+    const view: Record<string, string> = {};
+    TITLED.forEach((k, i) => {
+      const v = values[i];
+      if (typeof v === "string") view[k] = v;
+    });
+    chat.view = view;
   }
 }

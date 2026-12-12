@@ -136,41 +136,35 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "")).status, 400);
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "# comment\ngarbage\n")).status, 400);
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "a 1\n".repeat(70_000))).status, 413);
-    // Multi-byte UTF-8 without content-length: JS string length < 256 KiB (100k chars) but UTF-8 byte length > 256 KiB (300k bytes)
-    const utf8Oversized = `# ${"中".repeat(100_000)}\nrelayserver_bytes_sent_total 1\n`;
-    const utf8Bytes = new TextEncoder().encode(utf8Oversized);
-    assert.ok(utf8Oversized.length < 256 * 1024 && utf8Bytes.byteLength > 256 * 1024);
-    const utf8Stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue(utf8Bytes.subarray(0, 150_000));
-        controller.enqueue(utf8Bytes.subarray(150_000));
-        controller.close();
-      },
-    });
-    const utf8Res = await h.fetch("/v1/relays/load", {
-      method: "POST",
-      headers: { authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A },
-      body: utf8Stream,
-      duplex: "half",
-    } as RequestInit);
-    assert.equal(utf8Res.status, 413);
-    // Streaming body without content-length exceeding 256 KiB must fail 413 without side effects
-    const chunk = new TextEncoder().encode("relayserver_bytes_sent_total 1\n".repeat(4000));
-    const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue(chunk);
-        controller.enqueue(chunk);
-        controller.enqueue(chunk);
-        controller.close();
-      },
-    });
-    const streamRes = await h.fetch("/v1/relays/load", {
-      method: "POST",
-      headers: { authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A },
-      body: stream,
-      duplex: "half",
-    } as RequestInit);
-    assert.equal(streamRes.status, 413);
+    const loads: any = await h.mf.getDurableObjectNamespace("RELAY_LOAD", "api");
+    const loadDo = loads.get(loads.idFromName("primary"));
+    // End each stream on the first excess byte. Otherwise cancellation can race the remaining writes.
+    const limit = 256 * 1024;
+    const encoder = new TextEncoder();
+    for (const padding of ["中".repeat(80_000), ""]) {
+      const prefix = `relayserver_bytes_sent_total 1\n# ${padding}`;
+      const text = prefix + " ".repeat(limit - encoder.encode(prefix).byteLength) + "\n";
+      const bytes = encoder.encode(text);
+      assert.equal(bytes.byteLength, limit + 1);
+      if (padding) assert.ok(text.length < limit);
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, limit / 2));
+          controller.enqueue(bytes.subarray(limit / 2));
+          controller.close();
+        },
+      });
+      const response = await h.fetch("/v1/relays/load", {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A },
+        body: stream,
+        duplex: "half",
+      } as RequestInit);
+      assert.equal(response.status, 413);
+      assert.deepEqual(await response.json(), { error: "too_large" });
+      assert.equal(await loadDo.lastSampled(URL_A), null);
+      assert.deepEqual(await events.take(), []);
+    }
 
     // M3: Managed row without x-stillfail-relay-now -> 409 relay_now_required
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "cf-connecting-ip": IP_A })).status, 409);
@@ -199,8 +193,6 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     // Advance clock past quiet window (150s) and quarantine URL_A first to verify move clears quarantine too
     const dirs: any = await h.mf.getDurableObjectNamespace("DIRECTORY", "api");
     const dir = dirs.get(dirs.idFromName("primary"));
-    const loads: any = await h.mf.getDurableObjectNamespace("RELAY_LOAD", "api");
-    const loadDo = loads.get(loads.idFromName("primary"));
     await dir.relaySetQuarantined([{ url: URL_A, quarantined_at: h.now() }]);
     await events.take();
     await dir.advanceClock(RELAY_MOVE_QUIET_SEC + 10);

@@ -165,12 +165,13 @@ fn new_worker_root() -> WorkerRoot {
   }
 }
 
-// Read-only sentinel used only to seed the 1-slot local transfer array before C overwrites it.
-let s_empty_worker_root : WorkerRoot = new_worker_root()
-
 fn worker_root_opt() -> Option[WorkerRoot] {
   if pion_core_worker_root_has() != 0 {
-    let slot : Array[WorkerRoot] = [s_empty_worker_root]
+    // Seed the 1-slot local transfer array with a worker-owned placeholder rather than a top-level
+    // main-thread `let`: in `STILLFAIL_CORE=dual`, a non-immortal main-thread global would be
+    // cross-thread `pion_rc_inc`/`pion_rc_dec`'d by `pion_core_worker_root_read_into`, triggering
+    // premature destruction and double-free on the worker thread's slab freelist.
+    let slot : Array[WorkerRoot] = [new_worker_root()]
     let ok = pion_core_worker_root_read_into(array_data_ptr(slot))
     if ok != 0 { Some(slot[0]) } else { None }
   } else {
@@ -292,17 +293,26 @@ fn is_loopback_http_url(url : String) -> Bool {
   url.starts_with("http://[::1]/")
 }
 
-fn flush_session_md_stores(sess : RuntimeSession) -> Unit {
+fn flush_session_md_stores(sess : RuntimeSession) -> Bool {
   sess.core.flush_all_md_stores()
   sess.core.rows_memo.flush_listed(sess.core.db)
-  sess.core.router.flush_md_stores()
+  // `sess.core.router.md_stores` shares the same `MdStores` instance as `sess.core.md_stores`:
+  // pass `allow_evict=false` so one flush turn never evicts two pages back-to-back.
+  sess.core.router.flush_md_stores(allow_evict=false)
+  let mut more = sess.core.md_evicting()
   let ks = sess.md_stores.keys()
   for i in 0..<ks.length() {
     match sess.md_stores.get(ks[i]) {
-      Some(ms) => { let _ = ms.flush_turn() }
+      Some(ms) => {
+        let _ = ms.flush_turn()
+        if ms.evicting() {
+          more = true
+        }
+      }
       None => ()
     }
   }
+  more
 }
 
 fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {
@@ -567,6 +577,8 @@ fn new_runtime_session(
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new(dir=dir)
   pool.adopt(core.db_account_sub, db, checked=checked_db)
+  // (what a hidden page left behind, said again a topic a step as the app is shown again: `refresh_unseen_later`)
+  core.router.set_unseen_later(true)
   let sess = RuntimeSession::{
     device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },
     dir: dir,

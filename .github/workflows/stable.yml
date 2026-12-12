@@ -1110,7 +1110,7 @@ jobs:
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
           wasm=web/public/mbui/stillfail_web.wasm
           size=$(stat -c %s "$wasm")
-          ( cd web/public/mbui && for f in stillfail_web.wasm *.js *.mjs; do
+          ( cd web/public/mbui && for f in *.wasm *.js *.mjs; do
               printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
             done )
           if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
@@ -1209,6 +1209,7 @@ jobs:
   station-natives-linux:
     needs: plan
     runs-on: ubuntu-24.04
+    environment: production
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
@@ -1270,11 +1271,16 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
+      # (into the store, whose station-pion and readers stay 14 days (scripts/release-prune.ts), never the release
+      # native-artifacts, where main's newer builds leave only the newest 10 of a part: a station job re-run hours
+      # after found none of 0.1.13991's Linux and Windows station-pion, and its Mac has no zig to build them,
+      # 2026-12-11)
       - &station-natives-ensure
         name: Build and publish what neither has
         if: steps.missing.outputs.list != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MISSING: ${{ steps.missing.outputs.list }}
         run: |
           # (the MoonBit readers side by side share the cores, as the pipeline's natives)
@@ -1282,13 +1288,18 @@ jobs:
           [ "$r" -ge 1 ] || r=1
           [ "$r" -le 3 ] || r=3
           # shellcheck disable=SC2086 # part:target words
-          STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish $MISSING
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish-store $MISSING
+          else
+            STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish $MISSING
+          fi
 
   # The arm64 parts apart, as Windows' reader: a release's readers are in main's store only where main built the same
   # revision's, never for one with fixes picked onto it, and two cold readers in one job were more than its 5 minutes.
   station-natives-linux-arm64:
     needs: plan
     runs-on: ubuntu-24.04
+    environment: production
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
@@ -1299,6 +1310,7 @@ jobs:
   station-natives-win:
     needs: plan
     runs-on: ubuntu-24.04
+    environment: production
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
@@ -1310,6 +1322,7 @@ jobs:
   station-natives-win-arm64:
     needs: plan
     runs-on: ubuntu-24.04
+    environment: production
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets

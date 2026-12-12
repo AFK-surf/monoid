@@ -1303,7 +1303,13 @@ fn ClientCore::bring_lock_k(
                   ])
                 }
               }
-              effect::Exit::Failed(e) => base_codec::json_obj([("error", base_codec::json_str(effect_error_text(e)))])
+              effect::Exit::Failed(e) => {
+                let msg = match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+                  Some(ce) => ce.message
+                  None => effect_error_text(e)
+                }
+                base_codec::json_obj([("error", base_codec::json_str(msg))])
+              }
               effect::Exit::Interrupted => base_codec::json_obj([("error", base_codec::json_str("interrupted"))])
             }
             once(v)

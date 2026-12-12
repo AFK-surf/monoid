@@ -127,11 +127,58 @@ fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json
   write_private(marked,base_codec::json_stringify(agy_marked(had)))?
   let args : Array[String] = ["env"]
   for name in AGY_SCRUBBED { args.push("-u"); args.push(name) }
-  for a in ["HOME=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,"AGY_CLI_DISABLE_AUTO_UPDATE=1","AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
-  let _ = command(w,t,args,AGY_RENEW_MS)?
-  let fresh = read_json(w,marked)?
-  if agy_expiry(fresh) <= clock_now_ms(w) { return Err("agy did not renew the sign-in") }
+  for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,"AGY_CLI_DISABLE_AUTO_UPDATE=1","AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
+  let ran = command(w,t,args,AGY_RENEW_MS)
+  let fresh = match ran { Ok(_) => read_json(w,marked)?; Err(_) => base_codec::json_null() }
+  if ran.is_err() || agy_expiry(fresh) <= clock_now_ms(w) {
+    // (`agy models` says "Please sign in" alike for a refresh token Google refused and for a network it could not
+    // reach; only its log tells them apart, so the login over here is known as such)
+    let refused = agy_refusal_in(agy_logs_in(gemini))
+    if refused != "" { return Err(AGY_RENEW_REFUSED + refused) }
+    return match ran { Err(e) => Err(e); Ok(_) => Err("agy did not renew the sign-in") }
+  }
   write_private(file,base_codec::json_stringify(agy_merged(had,fresh)))
+}
+
+// What a renewal `agy` was refused says (agy.ts `AGY_RENEW_REFUSED`): its login over here (share_lend.pion `over_here`).
+pub let AGY_RENEW_REFUSED : String = "the Antigravity CLI sign-in's renewal was refused: "
+// How much of a renewal's log is read: one `agy models` writes some 50 lines.
+let AGY_RENEW_LOG_MOST : Int = 262144
+
+// What `agy` logged of a refresh token its provider refused, the last said ("": none; agy.ts `agyRefusalIn`): one it
+// could not ask for a network (`token validation failed due to network error`) is not that.
+pub fn agy_refusal_in(log : String) -> String {
+  let mark = "saved token invalid: "
+  let mut said = ""
+  for line in log.split("\n") {
+    let i = line.index_of(mark)
+    if i >= 0 {
+      let rest = station_common::trim_ascii(line.slice(i + mark.length(),line.length()))
+      said = if rest == "" { "invalid" } else { rest }
+    }
+  }
+  said
+}
+
+// The logs `agy` wrote under a `--gemini-dir` (its `antigravity-cli/log/*.log`), together, AGY_RENEW_LOG_MOST of each at
+// most (agy.ts `agyLogsIn`).
+fn agy_logs_in(gemini : String) -> String {
+  let dir = gemini + "/antigravity-cli/log"
+  let names : Array[String] = []
+  for n in station_sys::read_dir(dir).unwrap_or([]) { if n.ends_with(".log") { names.push(n) } }
+  names.sort()
+  let sb = StringBuilder()
+  for n in names {
+    match station_sys::read_file_strict(dir + "/" + n) {
+      Ok(b) => {
+        let text = b.to_string()
+        sb.write_string(if text.length() > AGY_RENEW_LOG_MOST { text.slice(text.length() - AGY_RENEW_LOG_MOST,text.length()) } else { text })
+        sb.write_string("\n")
+      }
+      Err(_) => ()
+    }
+  }
+  sb.to_string()
 }
 
 // The renewals asked of the share actor's renewer: (the profile, its home). Each runs on a thread of its own, one a

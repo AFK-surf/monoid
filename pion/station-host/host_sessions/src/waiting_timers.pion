@@ -246,7 +246,7 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, 
                 Some(r) => wait_over_prompt(mw.seconds) + "\n\n" + r
                 None => wait_over_prompt(mw.seconds)
               }
-              if run.input.send(user_line(body)) {
+              if run.steer(user_line(body), eff_wall) {
                 if reminder.is_some() {
                   owner.progress_reminded.set(key, eff_wall)
                 }
@@ -386,7 +386,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
 // (including `watch: true`, which defaults to `WATCH_WAIT_SECONDS` when `wait_seconds` is omitted).
 fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt~ : Option[World] = None, now_wall_ms~ : Int64 = 0L) -> Unit {
   cancel_waiting(owner, key)
-  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
     Ok(Some(_)) => ()
@@ -436,7 +436,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
 //    snapshot), clamping already-elapsed waits to 0 ms so they fire immediately rather than being dropped.
 fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
   for key in handed_waiting.keys() {
-    if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { continue }
+    if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     let (ms, secs) = handed_waiting[key]
     let k = base_codec::json_str(key)
     match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
@@ -479,7 +479,7 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
   }
   for row in rows {
     let key = text_column(row, "key")
-    if key == "" || owner.waiting.contains(key) || owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { continue }
+    if key == "" || owner.waiting.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     if !wait_outcome_eligible(row) { continue }
     if is_rate_limit_refill(row) {
       let secs = wait_seconds_of(row)
@@ -667,7 +667,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if owner.rooms.held(key) { continue }
     // Fire-once: clear before starting the follow-up turn so it can never repeat.
     let _ = owner.waiting.remove(key)
-    if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { continue }
+    if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     let k = base_codec::json_str(key)
     let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
       Ok(Some(r)) => r
@@ -707,7 +707,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     let prof_now = text_column(srow, "profile")
-    let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
+    let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned || cap_admitted(db, key) == prof_now) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
     // (a local Claude login being read is waited for by its start, its place held: deferred here, it would hold none)
     if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
       continue
@@ -723,13 +723,12 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let turn = new_id(w)
     if turn == "" { continue }
     let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
-    e.app.gen().counters.now = owner.wall_ms(w).to_double()
     let _ = owner.nudging.remove(key)
     let turn_kind = match refill_spec {
       Some((k_kind, _)) => k_kind
       None => if retrying { "resume" } else { "nudge" }
     }
-    match e.store("startTurnFor", [base_codec::json_str(turn), k, base_codec::json_str(turn_kind), by]) {
+    match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by) {
       Err(err) => { io_eprintln(w, err); continue }
       _ => ()
     }

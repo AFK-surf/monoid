@@ -274,18 +274,19 @@ test "a chat opened again takes its Markdown trees read this run by their text: 
   co_must(base_codec::json_eq(read[1], again[1]), "the same tree read of what was kept")
 }
 
-test "a workspace's record is read once while a chat's page is made, and anew for the next" {
+test "a workspace's record is read and parsed once, for every chat's page, till its table is written" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = co_open(rt, s, "acct-ws", 0)
   let from = s.ran.length()
+  let parsed = core.station_searches.workspace_parses
   let seven = co_chat(core, 7)
   let first = co_ran(s, from, store::sql_workspace_one())
   let at8 = s.ran.length()
   let eight = co_chat(core, 8)
-  co_must(first == 1, "its record read once for the first chat's page, whoever reads it: " + first.to_string())
-  co_must(co_ran(s, at8, store::sql_workspace_one()) == 1, "and once again for the next page: " + co_ran(s, at8, store::sql_workspace_one()).to_string())
-  co_must(core.station_searches.workspace_docs.length() == 0, "nothing of it kept once a page is made")
+  co_must(first <= 1 && core.station_searches.workspace_parses - parsed <= 1L, "its record read and parsed once at most for the first chat's page, whoever reads it: " + first.to_string())
+  co_must(co_ran(s, at8, store::sql_workspace_one()) == 0, "not read again for the next page, its table not written: " + co_ran(s, at8, store::sql_workspace_one()).to_string())
+  co_must(core.station_searches.workspace_docs.length() == 1, "kept past its page")
   let named = fn(v : base_codec::Json) -> Int {
     let mut n = 0
     match base_codec::json_get(v, "opened") {
@@ -300,8 +301,10 @@ test "a workspace's record is read once while a chat's page is made, and anew fo
   // (the record written: read again, its new name shown)
   let _ = store::upsert_workspace(core.db, CO_WS, co_workspace().replace("Station A", "东京"), confirmed=Some(2000L))
   let at = s.ran.length()
+  let parsed_before = core.station_searches.workspace_parses
   let renamed = co_chat(core, 7)
-  co_must(co_ran(s, at, store::sql_workspace_one()) == 1, "read again once written")
+  // (`store::upsert_workspace` writes through `db.row_caches`, so the re-read hits memory with 0 SQL while still re-parsing.)
+  co_must(co_ran(s, at, store::sql_workspace_one()) == 0 && core.station_searches.workspace_parses == parsed_before + 1L, "parsed again via write-through row cache once written")
   let mut tokyo = 0
   match base_codec::json_get(renamed, "opened") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -312,7 +315,7 @@ test "a workspace's record is read once while a chat's page is made, and anew fo
   co_must(tokyo == 16, "its station's new name shown: " + tokyo.to_string())
 }
 
-test "within a page being made, the workspace record is read once and again only once it is written" {
+test "the workspace record is read once and again only once it is written, within a page being made or not" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = co_open(rt, s, "acct-held", 0)
@@ -322,14 +325,59 @@ test "within a page being made, the workspace record is read once and again only
   core.workspace_docs_while(fn() -> Unit {
     let from = s.ran.length()
     co_must(role() == Some("owner") && role() == Some("owner"), "read as kept")
-    co_must(co_ran(s, from, store::sql_workspace_one()) == 1, "read once for both")
+    let both = co_ran(s, from, store::sql_workspace_one())
+    co_must(both <= 1, "read once at most for both: " + both.to_string())
     let _ = store::upsert_workspace(core.db, CO_WS, co_workspace().replace("\"role\":\"owner\"", "\"role\":\"viewer\""), confirmed=Some(2000L))
-    co_must(role() == Some("viewer"), "a write of the table within it reads it again")
-    co_must(co_ran(s, from, store::sql_workspace_one()) == 2, "once more for that write")
+    co_must(role() == Some("viewer"), "a write of the table within it updates the cached record")
+    co_must(co_ran(s, from, store::sql_workspace_one()) == both, "write-through row cache serves the updated record with 0 extra SQL")
   })
   let at = s.ran.length()
   co_must(role() == Some("viewer") && role() == Some("viewer"), "outside a page being made")
-  co_must(co_ran(s, at, store::sql_workspace_one()) == 2, "it is read each time")
+  co_must(co_ran(s, at, store::sql_workspace_one()) == 0, "not read again, its table not written: " + co_ran(s, at, store::sql_workspace_one()).to_string())
+  // (a handle not trusted to have written every change (a database a newer program keeps): read each time, its text
+  // compared, parsed only where it differs)
+  core.db.verified_tables.remove("station_fit")
+  let parsed = core.station_searches.workspace_parses
+  let at2 = s.ran.length()
+  co_must(role() == Some("viewer") && role() == Some("viewer"), "read each time")
+  co_must(co_ran(s, at2, store::sql_workspace_one()) == 2 && core.station_searches.workspace_parses == parsed, "read each time, parsed not again: " + co_ran(s, at2, store::sql_workspace_one()).to_string())
+}
+
+test "a handle not trusted takes no record it read before a page as read there: another handle may have written it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-other", 0)
+  // (a handle not trusted to have written every change: a database a newer program keeps)
+  core.db.verified_tables.remove("station_fit")
+  let role = fn() -> Option[String] {
+    match core.workspace_doc_or_none(CO_WS) { Some(j) => present::hw_str(j, "role"); None => None }
+  }
+  co_must(role() == Some("owner"), "read outside a page: owner")
+  // (another handle of the same database writes its record: this handle's generation of the table does not move)
+  let other = match store::open_account_db(s.sh, "acct-other") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("chat open cost: other handle: " + e.message)
+  }
+  let _ = store::upsert_workspace(other, CO_WS, co_workspace().replace("\"role\":\"owner\"", "\"role\":\"viewer\""), confirmed=Some(2000L))
+  let parsed = core.station_searches.workspace_parses
+  core.workspace_docs_while(fn() -> Unit {
+    let at = s.ran.length()
+    co_must(role() == Some("viewer"), "the other handle's write read within the page")
+    co_must(co_ran(s, at, store::sql_workspace_one()) == 1, "read once there: " + co_ran(s, at, store::sql_workspace_one()).to_string())
+    let at2 = s.ran.length()
+    co_must(role() == Some("viewer"), "then as read")
+    co_must(co_ran(s, at2, store::sql_workspace_one()) == 0, "not read again within the page: " + co_ran(s, at2, store::sql_workspace_one()).to_string())
+  })
+  co_must(core.station_searches.workspace_parses == parsed + 1L, "parsed once, its text changed")
+  // (no write since: read once as the next page begins, its text the same, parsed not again)
+  let parsed2 = core.station_searches.workspace_parses
+  core.workspace_docs_while(fn() -> Unit {
+    let at = s.ran.length()
+    co_must(role() == Some("viewer") && role() == Some("viewer"), "as kept")
+    co_must(co_ran(s, at, store::sql_workspace_one()) == 1, "read once as the page begins: " + co_ran(s, at, store::sql_workspace_one()).to_string())
+  })
+  co_must(core.station_searches.workspace_parses == parsed2, "its text the same: not parsed again")
+  let _ = other.close()
 }
 
 test "the workspace record read through workspace_doc follows its writes: replaced, rolled back, dropped" {

@@ -70,6 +70,7 @@ struct SettingsFixture {
   mut fable_used : Bool
   models_added : Array[String]
   models_disabled : collections::OrderedMap[String, Array[String]]
+  models_allowlist : collections::OrderedMap[String, Bool]
   profiles_withheld : collections::OrderedMap[String, Array[String]]
   mut key_enabled : Bool
   mut cc_enabled : Bool
@@ -83,6 +84,11 @@ struct SettingsFixture {
   mut pairing_code : String
   mut pairing_more : Bool
   mut pairing_clarity : Bool
+  mut pending_approval : Bool
+  mut pending_approval_ended : String
+  mut pending_approval_id : String
+  // its approval let in where it could and refused in the other (`failed`), still offered for what failed
+  mut pending_partial : Bool
   mut protecting : Bool
   pending : Array[String]
   mut upgrade : String
@@ -438,6 +444,7 @@ fn fixture_reset() -> Unit {
   fx.fable_used = false
   fx.models_added.clear()
   fx.models_disabled.clear()
+  fx.models_allowlist.clear()
   fx.profiles_withheld.clear()
   fx.key_enabled = true
   fx.cc_enabled = true
@@ -502,6 +509,10 @@ fn fixture_reset() -> Unit {
   fx.pairing_code = "482915"
   fx.pairing_more = false
   fx.pairing_clarity = false
+  fx.pending_approval = false
+  fx.pending_approval_ended = ""
+  fx.pending_approval_id = ""
+  fx.pending_partial = false
   fx.protecting = false
   fx.pending.clear()
   fx.upgrade = ""
@@ -564,9 +575,11 @@ fn fixture_reset() -> Unit {
   fx_api_credits.v = false
   fx_claude_max.v = false
   fx_colab_profiles.v = false
+  fx_acp_profile.v = false
   fx_colab_login.v = false
   fx_colab_chat.v = false
   fx_long_name.v = false
+  fx_cards.v = false
   fx_connects_waiting.v = false
 }
 
@@ -691,6 +704,18 @@ pub fn fixture_draft_followed() -> Unit {
 /// How the new device's prompt went (`lockPrompt.deny` "deny", `lockPrompt.hide` "hide"; "" while it is up).
 pub fn fixture_pair_ended() -> String {
   fx.pair_ended
+}
+
+///|
+/// How a persisted pending approval prompt went (`lockPrompt.approvePending` "approve", `lockPrompt.dismissPending` "dismiss"; "" while up).
+pub fn fixture_pending_approval_ended() -> String {
+  fx.pending_approval_ended
+}
+
+///|
+/// The id passed to the last `lockPrompt.approvePending` or `lockPrompt.dismissPending` call.
+pub fn fixture_pending_approval_id() -> String {
+  fx.pending_approval_id
 }
 
 ///|
@@ -1144,6 +1169,8 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-model-catalog" => { fx_newest_models.v = "catalog" }
+    "settings-profile-model-catalog-large-series" => { fx_newest_models.v = "catalog-large-series" }
     "settings-profile-newest" | "settings-profile-newest-agy" => {
       fx_newest_models.v = if m == "settings-profile-newest-agy" { "agy" } else { "claude" }
       up("", "settings/profile/ws1/st1/cc", 0)
@@ -1252,6 +1279,7 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-profile-codex-pro" => fx_api_credits.v = true
     "settings-profiles-colab" | "settings-profile-colab" => fx_colab_profiles.v = true
+    "settings-profile-acp" | "settings-new-profile-acp" => fx_acp_profile.v = true
     "settings-profile-colab-chat" => {
       fx_colab_profiles.v = true
       fx_colab_chat.v = true
@@ -1284,6 +1312,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-quota-login" => fx.trouble = "quota-login"
     "settings-profile-quota-expiry" => fx.reset_expiry = true
     "settings-profiles-long-name" => fx_long_name.v = true
+    "settings-profiles-cards" => fx_cards.v = true
     "settings-profile-quota-kinds" => fx.reset_kinds = true
     "settings-profile-blocked" => fx.trouble = "blocked"
     "settings-profile-signin" => fx.trouble = "login"
@@ -1354,6 +1383,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_own = "outside"
       fx_adb.v = "lock-outside"
     }
+    "settings-vault-own-non-cas-head" => {
+      fx.vault_own = "non-cas-head"
+      fx_adb.v = "lock-outside"
+    }
     "settings-vault-own-finding" => {
       fx.vault_own = "outside"
       fx_adb.v = "lock-finding"
@@ -1415,6 +1448,11 @@ pub fn fixture_page(mode : String) -> String {
     "settings-lock-prompt-role" => {
       fx.pairing = true
       fx.lock_case = "role"
+    }
+    "settings-pending-approval" | "settings-pending-approval-other" | "settings-security-pending-approval" => fx.pending_approval = true
+    "settings-security-pending-approval-partial" => {
+      fx.pending_approval = true
+      fx.pending_partial = true
     }
     // 密钥 before the library, this device not signing: verified once by a press, or what it waits for
     // 密钥 before the library, this device not signing: verified once by a press, or what it waits for
@@ -1608,7 +1646,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
     "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
+    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     // (a down station's connect, as the stations up know it: its page, and taking it over)
     "settings-connect-offline" => "connect:ws1/st2#k-off"
@@ -1619,7 +1657,7 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
     "settings-decisions" => "decisions-settings"
@@ -1637,7 +1675,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connects-motion" => "connects"
     "settings-vault-motion" => "vault-items"
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
-    "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
+    "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-pending-approval" | "settings-security-pending-approval-partial" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
     m if m.starts_with("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     m if m.starts_with("settings-scheduling") => {
@@ -1648,7 +1686,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
-    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
+    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-pending-approval" | "settings-pending-approval-other" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
     "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     // (the notifications' page; the system having refused them: its banner's way to allow them)
@@ -1661,9 +1699,10 @@ pub fn fixture_page(mode : String) -> String {
     "settings-memory-copies" => "memory:ws1/st1"
     "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
-    "settings-profile" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
+    "settings-profile-acp" => "profile:ws1/st1#acp1"
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
     "settings-profile-codex-pro" => "profile:ws1/st1#cx"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
@@ -1688,7 +1727,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
-    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
+    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" | "settings-profiles-cards" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
@@ -1768,6 +1807,9 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
   // (settings-profile-newest…: its models a real account's, by series as the core lists them, for 只选最新)
   if id == "cc" && fx_newest_models.v != "" {
     let series = fx_newest_series(fx_newest_models.v)
+    if fx_newest_models.v.starts_with("catalog") {
+      p.set("name", str("OpenRouter"))
+    }
     let ids : Array[String] = []
     let names : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
     for s in series {
@@ -1782,7 +1824,10 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
     p.set("available", codec::Json::Array(collections::arr_map(ids, str)))
     p.set("names", codec::Json::Object(names))
     p.set("series", codec::Json::Array(collections::arr_map(series, fn(s) { obj([("name", str(s.0)), ("models", codec::Json::Array(collections::arr_map(s.1, fn(m) { str(m.0) })))]) })))
-    p.set("modelsText", str(if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" }))
+    if fx.models_allowlist.get(id).unwrap_or(false) {
+      p.set("modelPolicy", str("allowlist"))
+      p.set("modelsText", str("仅已选 " + en.length().to_string() + " / " + ids.length().to_string() + " 个模型")) // non-ui: fixture
+    } else { p.set("modelsText", str(if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" })) }
   }
   // (the core's words of it: present.ts profile, as it is after `more`)
   let pv = Some(codec::Json::Object(p))
@@ -1865,6 +1910,9 @@ fn fx_profiles() -> Array[codec::Json] {
   if fx_colab_profiles.v {
     profiles.push(fx_profile("gp-colab", "lin@gmail.example", "subscription", "green", "可用", "agy", "Google", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str("lin@gmail.example")), ("planText", str("Ultra 5x")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini")]))]))]))
     profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([fx_colab_first_machine(), obj([("id", str("gpu-g4-s-c3d4")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB · 不是这台 station 启动的")), ("usage", str("12.35 CU/h"))])])), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
+  }
+  if fx_acp_profile.v {
+    profiles.push(fx_profile("acp1", "Internal ACP", "env", "green", "可用", "acp", "自定义 ACP Harness", [("runtime", str("acp")), ("runtimes", codec::Json::Array([str("acp")])), ("access", obj([("kind", str("env")), ("key", str("")), ("login", codec::Json::False)])), ("acp", obj([("command", str("/usr/local/bin/custom-acp")), ("args", codec::Json::Array([str("--acp"), str("--stdio")]))])), ("env", codec::Json::Array([obj([("key", str("ACP_API_KEY")), ("secret", codec::Json::True), ("value", str("••••"))]), obj([("key", str("ACP_ENDPOINT")), ("secret", codec::Json::False), ("value", str("••••"))])])), ("kindText", str("自定义 ACP Harness")), ("usesText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::True), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已就绪 · Internal ACP v1.2")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
   }
   if fx.copy_shown {
     // Maple's Claude subscription borrowed here (share role user): its station pauses it (`enabled`), edits nothing else.
@@ -2519,7 +2567,7 @@ fn fx_station(address : String) -> codec::Json {
       obj([("path", str("东京中继")), ("via", str("relay")), ("rtt", obj([("text", str("42 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str("")), ("downTotal", str("212 MB")), ("upTotal", str("9.6 MB"))])
     } else {
       obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("38 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("1.4 MB/s")), ("up", str("96 KB/s")), ("total", str("")), ("downTotal", str("212 MB")), ("upTotal", str("9.6 MB"))])
-    })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
+    })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); if fx_acp_profile.v { joined.push(("canManageAcp", codec::Json::True)) }; joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
       ("logins", if fx_colab_login.v {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))])])
       } else if fx_google_login.v != "" {
@@ -3424,6 +3472,37 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       }])
     } else {
       codec::Json::Array([])
+    }), ("pendingApprovals", if fx.pending_approval {
+      let other = mode == "settings-pending-approval-other"
+      let remaining = fx.pending_partial && fx.pending_approval_ended == "approve"
+      let places = pairing_places()
+      let fields = [
+        ("id", str("pend-1")),
+        ("device", str("d-new")),
+        ("name", str(if other { "梅" } else { "林" })),
+        ("email", str(if other { "mei@example.com" } else { "lin@example.com" })),
+        ("kind", str("app")),
+        ("label", str("Pixel 9")),
+        ("deviceText", str("Pixel 9")),
+        ("deviceCode", str("K7M-4PX")),
+        ("ownRequest", if other { codec::Json::False } else { codec::Json::True }),
+        ("willSign", codec::Json::True),
+        ("workspaces", codec::Json::Array(if remaining { [places[1]] } else { places })),
+        ("created_at", codec::Json::Number(0.0, Option::None)),
+        ("expiresAt", codec::Json::Number(86400000.0, Option::None)),
+        ("untilText", str("12月12日 14:05 前有效")),
+      ]
+      if other {
+        fields.push(("roleText", str("「星火工作室」：批准后以管理员身份加入")))
+      } else if !remaining {
+        fields.push(("handoverVaults", codec::Json::Array([
+          obj([("id", str("v1")), ("name", str("林的库")), ("scope", str("personal")), ("items", codec::Json::Number(5.0, Option::None)), ("workspace", str("ws1")), ("workspaceName", str("星火工作室"))]),
+          obj([("id", str("v-ws")), ("name", str("Workspace 密钥库")), ("scope", str("workspace")), ("items", codec::Json::Number(3.0, Option::None)), ("workspace", str("ws1")), ("workspaceName", str("星火工作室"))]),
+        ])))
+      }
+      codec::Json::Array([obj(fields)])
+    } else {
+      codec::Json::Array([])
     })]),)
     // (远程's Maple, online beside Willow: its display, its browser to make a tab of)
     // (远程's Maple, online beside Willow: its display, its browser to make a tab of)
@@ -3474,6 +3553,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       }
       Some(obj(({ let out : Array[(String, codec::Json)] = []; out.push(("manages", codec::Json::True)); out.push(("loading", codec::Json::False)); out.push(("canJoin", (if (!is_rig) { codec::Json::True } else { codec::Json::False }))); out.push(("workspaces", ws_items)); let src : Array[(String, codec::Json)] = station_ws_items; for item in src { out.push(item) }; out })),)
     }
+    "profileFlow" if mode == "settings-new-profile-acp" => Some(fx_profile_flow_acp())
     "profileFlow" if fx_colab_login.v => Some(fx_profile_flow_colab_login())
     "profileFlow" if mode == "settings-new-profile-google-colab-ways" => Some(fx_profile_flow_google_colab_ways())
     "profileFlow" if mode == "settings-new-profile-google-vertex-ways" => Some(fx_profile_flow_google_vertex_ways())
@@ -3483,7 +3563,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     Some(fx_profile_flow_anthropic_ways(fx.claude_token))
     "profileFlow" if fx.new_login => Some(fx_profile_flow_plan())
     "profileFlow" if fx.new_key => Some(fx_profile_flow_key())
-    "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab"))
+    "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab", acp=mode == "settings-new-profile-acp-pick"))
     "pick" if text(Some(codec::Json::Object(params)), "of").starts_with("session:") => Some(fx_session_pick())
     "connectFlow" if fx_connect_step.v == "commaBind" => Some(fx_comma_flow())
     "connectFlow" if fx_connect_step.v == "platformGroup" => Some(fx_group_flow("platform", mode))
@@ -3593,16 +3673,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }
     "vaults" =>
     Some(obj(collections::arr_concat(({ let out : Array[(String, codec::Json)] = []; out.push(("available", codec::Json::True)); out.push(// (no safe mode: the vault its person's own all the same, `locked` saying only safe mode's off)
-      ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); let src : Array[(String, codec::Json)] = (if fx.vault_told {
-      collections::arr_concat([("elsewhereText", str(fx_told_words)), ("elsewhereNoteText", str("选错了也没关系：之后可以在这一页选「撤销」，这些设备会重新出现在这里")), ("elsewhereRoots", codec::Json::Array([str(utf16::str_repeat("ab", 32))]))], (if fx.vault_told_setup { [("elsewhereSetup", codec::Json::True)] } else { [] }))
-
-    } else {
-      []
-    }); for item in src { out.push(item) }; let rest : Array[(String, codec::Json)] = (if fx.vault_undo {
-      [("elsewhereUndoText", str("你已将另一组设备标为不是你的。选「撤销」可以取消这个标记")), ("elsewhereUndoBatch", codec::Json::Number(1.0, Option::None))]
-    } else {
-      []
-    }); for x2 in rest { out.push(x2) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
+      ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && fx.vault_own != "non-cas-head" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); if fx.vault_own == "non-cas-head" { out.push(("securityNoticeText", str("另一台设备重置并新建了空密钥库（它无法读取你原有的密钥）。如非本人操作，请检查账号安全。"))); out.push(("lockedReason", str("unverified_new_root"))) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
       if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
         codec::Json::Array([])
       } else if fx.vault_workspace == "has" {
@@ -3648,6 +3719,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 
     "vaultItems" =>
     Some(fx_moved(obj([("vault", str("v1")), ("name", str("林的库")), ("open", codec::Json::False), ("items", codec::Json::Array([obj([("id", str("it1")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("GitHub token")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("lastUse", obj([("at", stamp_of("昨天")), ("session", str("s-c1")), ("chatTitle", str("修 CI")), ("mode", str("proxy")), ("hosts", codec::Json::Array([]))])), ("kindText", str("Token")), ("shut", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · 代理 · api.github.com")), ("lineText", str("代理 · api.github.com · 昨天在「修 CI」用过")), ("howText", str("代理 · 限 api.github.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it2")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("部署机")), ("kind", str("ssh_key")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("ssh")])), ("hosts", codec::Json::Array([])), ("kindText", str("SSH 密钥")), ("shut", codec::Json::Array([obj([("key", str("private_key")), ("label", str("私钥")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · ssh-agent")), ("lineText", str("ssh-agent")), ("howText", str("ssh-agent")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it3")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("kind", str("login")), ("listed", codec::Json::False), ("modes", codec::Json::Array([])), ("hosts", codec::Json::Array([])), ("kindText", str("登录")), ("shut", codec::Json::Array([obj([("key", str("username")), ("label", str("用户名")), ("value", str("••••••••••")), ("secret", codec::Json::False), ("mono", codec::Json::False)]), obj([("key", str("password")), ("label", str("密码")), ("value", str("••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("仅自己可见")), ("lineText", str("仅自己可见")), ("howText", str("")), ("lastsText", str("跟随默认 · 直到对话归档"))])]))]), obj([("id", str("it4")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("OpenAI key")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.openai.com")])), ("kindText", str("Token")), ("shut", codec::Json::Array([])), ("agentText", str("允许 agent 申请 · 代理 · api.openai.com")), ("lineText", str("代理 · api.openai.com")), ("howText", str("代理 · 限 api.openai.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), fn(x) { text(Some(x), "id") == "it1" }),)
+    "profiles" if fx_cards.v => Some(fx_cards_profiles())
     "profiles" => {
       let row = fn(p : codec::Json) -> codec::Json {
         // how it is, as the core says it (views/profiles.ts stateOf): its trouble, in its check's words where the check
@@ -3925,24 +3997,8 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     }
     // (not theirs, they say: told of none any more, 开启 back)
     // (only with the geneses the card showed, as the core turns down no others)
-    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
-    // (not theirs, they say: told of none any more, 开启 back)
-    // (only with the geneses the card showed, as the core turns down no others)
-    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
-    "adb.personalNotMine" if fx.vault_told && collections::arr_map(items(Some(params), "roots"), fn(r) { if r is codec::Json::String(s) { Some(s) } else { None } }).contains(Some(utf16::str_repeat("ab", 32))) => {
-      fx.vault_told = fx.vault_told_again
-      fx.vault_told_setup = true
-      fx.vault_undo = true
-      fx_changed()
-      Some(Ok(codec::Json::Null))
-    }
-    // (撤销: those devices told of again)
-    // (撤销: those devices told of again)
-    "adb.personalNotMineUndo" if fx.vault_undo && field(Some(params), "batch") == Some(codec::Json::Number(1.0, Option::None)) => {
-      fx.vault_told = fx.vault_own != "outside"
-      fx.vault_undo = false
-      // (the only press undone: none dismissed any more, 开启 not offered beside the notice)
-      fx.vault_told_setup = false
+    "adb.personalCancel" => {
+      fx_adb.v = ""
       fx_changed()
       Some(Ok(codec::Json::Null))
     }
@@ -4058,6 +4114,19 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     "lockPrompt.deny" | "lockPrompt.hide" => {
       fx.pairing = false
       fx.pair_ended = if name == "lockPrompt.deny" { "deny" } else { "hide" }
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "lockPrompt.approvePending" if fx.pending_partial && fx.pending_approval_ended == "" => {
+      fx.pending_approval_ended = "approve"
+      fx.pending_approval_id = text(p, "id")
+      fx_changed()
+      Some(Ok(obj([("workspaces", codec::Json::Array([str("ws1")])), ("notKept", str("存储空间不足")), ("failed", codec::Json::Array([obj([("ws", str("ws2")), ("error", str("「个人」的站点暂时连不上"))])]))])))
+    }
+    "lockPrompt.approvePending" | "lockPrompt.dismissPending" => {
+      fx.pending_approval = false
+      fx.pending_approval_ended = if name == "lockPrompt.approvePending" { "approve" } else { "dismiss" }
+      fx.pending_approval_id = text(p, "id")
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -4283,6 +4352,30 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         fx.cc_enabled = flag(input, "enabled")
       }
       fx.profiles_withheld.set(pid, if pid == "cc" && !fx.cc_enabled { [] } else { wh })
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "profile.put" if has(field(p, "input"), "modelPolicy") => {
+      fx.models_allowlist.set(text(p, "id"), text(field(p, "input"), "modelPolicy") == "allowlist")
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "profile.put" if collections::arr_iter(["enableModels", "disableModels", "addModels", "removeModels"]).any(fn(field_name) { has(field(p, "input"), field_name) }) => {
+      let pid = text(p, "id")
+      let input = field(p, "input")
+      let remove = strings(input, "removeModels")
+      let enable = strings(input, "enableModels")
+      let off = collections::arr_filter(fx.models_disabled.get(pid).unwrap_or([]), fn(m) { !enable.contains(m) && !remove.contains(m) })
+      for m in strings(input, "disableModels") {
+        if !off.contains(m) && !remove.contains(m) { off.push(m) }
+      }
+      fx.models_disabled.set(pid, off)
+      if pid == "cx" {
+        collections::arr_retain(fx.models_added, fn(m) { !remove.contains(m) })
+        for m in strings(input, "addModels") {
+          if !fx.models_added.contains(m) { fx.models_added.push(m) }
+        }
+      }
       fx_changed()
       Some(Ok(obj([])))
     }
@@ -4937,11 +5030,16 @@ fn fx_profile_flow_colab_login() -> codec::Json {
   obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Google Colab")), ("hint", str("")), ("method", str("colab")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini"))])), ("signIn", obj([("service", str("colab")), ("provider", str("Google Colab")), ("kind", str("colab"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str("添加后可用于 Google Colab GPU 算力任务"))])
 }
 
+fn fx_profile_flow_acp() -> codec::Json {
+  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 自定义 ACP Harness")), ("hint", str("")), ("method", str("key")), ("tile", obj([("id", str("acp-custom")), ("name", str("自定义 ACP Harness")), ("group", str("local")), ("kind", str("env")), ("runtime", str("acp")), ("mark", str("acp"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("showAcp", codec::Json::True), ("acpName", str("Internal ACP")), ("acpCommand", str("/usr/local/bin/custom-acp")), ("acpArgs", str("--acp\n--stdio")), ("acpEnv", str("ACP_API_KEY=sk-example-1234\nACP_ENDPOINT=https://acp.example.com")), ("acpHint", str("直接按参数数组启动（不经 Shell），仅本站主工作区管理员可配置。")), ("canSubmit", codec::Json::True), ("pending", codec::Json::False), ("submitLabel", str("验证并添加")), ("usesLine", str("添加后可用于：ACP"))])
+}
+
 ///|
 /// A new profile's draft at its first step (`profileFlow`): the providers by group.
-fn fx_profile_flow(hermes? : Bool, colab? : Bool) -> codec::Json {
+fn fx_profile_flow(hermes? : Bool, colab? : Bool, acp? : Bool) -> codec::Json {
   let hermes = match hermes { Some(v) => v, None => false }
   let colab = match colab { Some(v) => v, None => false }
+  let acp = match acp { Some(v) => v, None => false }
 
   let provider = fn(id : String, name : String, group : String, runtime : String, mark : String) {
     obj([("id", str(id)), ("name", str(name)), ("group", str(group)), ("kind", str("api-provider")), ("runtime", str(runtime)), ("mark", str(mark))])
@@ -4953,6 +5051,8 @@ fn fx_profile_flow(hermes? : Bool, colab? : Bool) -> codec::Json {
   let groups : Array[codec::Json] = [obj([("id", str("labs")), ("title", str("模型厂商")), ("providers", codec::Json::Array(labs_providers))]), obj([("id", str("gateways")), ("title", str("中转站")), ("providers", codec::Json::Array([provider("openrouter", "OpenRouter", "gateways", "", "openrouter"), provider("command-code", "Command Code", "gateways", "", "command-code"), provider("open-design", "Open Design", "gateways", "", "open-design")]))])]
   if hermes {
     groups.push(obj([("id", str("local")), ("title", str("自定义变量")), ("providers", codec::Json::Array([obj([("id", str("env-hermes")), ("name", str("Hermes Agent")), ("group", str("local")), ("kind", str("env")), ("runtime", str("hermes"))])]))]))
+  } else if acp {
+    groups.push(obj([("id", str("local")), ("title", str("本地")), ("providers", codec::Json::Array([obj([("id", str("acp-custom")), ("name", str("自定义 ACP Harness")), ("group", str("local")), ("kind", str("env")), ("runtime", str("acp")), ("mark", str("acp"))])]))]))
   }
   obj([("step", str("pick")), ("station", str("ws1/st1")), ("title", str("选择服务商")), ("hint", str("订阅和 API key 都在这里添加，选择服务商开始")), ("groups", codec::Json::Array(groups)), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
@@ -5596,6 +5696,23 @@ fn fx_with_visibility(v : codec::Json, given : String) -> codec::Json {
 /// A real account's models by series, newest first, as the core's present.ts `series` lists them (each with the name
 /// the core gives it): `claude` a Claude subscription's fourteen, `agy` an Antigravity account's eleven.
 fn fx_newest_series(which : String) -> Array[(String, Array[(String, String)])] {
+  if which.starts_with("catalog") {
+    let groups : Array[(String, Array[(String, String)])] = []
+    let families = if which == "catalog-large-series" {
+      ["Atlas", "Cedar", "Lumen", "Maple"]
+    } else {
+      ["Atlas", "Birch", "Cedar", "Elm", "Lumen", "Maple", "Pine", "Willow"]
+    }
+    for family in families {
+      let series : Array[(String, String)] = []
+      let count = 334 / families.length() + (if groups.length() < 334 % families.length() { 1 } else { 0 })
+      for i in 1..<(count + 1) {
+        series.push(("openrouter/fixture-" + family + "-" + i.to_string(), family + " " + i.to_string()))
+      }
+      groups.push((family, series))
+    }
+    return groups
+  }
   if which == "agy" {
     [
       ("Opus", [("claude-opus-5-5", "Opus 5.5")]),

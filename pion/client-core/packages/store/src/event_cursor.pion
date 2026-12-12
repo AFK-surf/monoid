@@ -138,6 +138,11 @@ pub fn EventCursor::to_keep(self : EventCursor) -> Option[String] {
   self.since()
 }
 
+/// A delayed write rolled back. Keep the stream position and offer it again.
+pub fn EventCursor::forget_kept(self : EventCursor) -> Unit {
+  self.kept = None
+}
+
 /// The station is read afresh: nothing is written down until it is (`read`), and what was is to be forgotten.
 pub fn EventCursor::reading(self : EventCursor) -> Unit {
   self.reading += 1
@@ -201,13 +206,27 @@ pub fn heard_read(db : sql::Sql, workspace : String, address : String) -> Option
   }
 }
 
-/// Station `address`'s cursor written down in burst `b`, the transaction of what its events changed.
-pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, id : String) -> sql::SqlResult[Unit] {
-  match b.run(sql_pref_put(), params=[
+fn heard_params(workspace : String, address : String, id : String) -> Array[base_codec::Json] {
+  [
     base_codec::json_str(workspace),
     base_codec::json_str(heard_pref_key(address)),
     base_codec::json_str(base_codec::json_stringify(base_codec::json_str(id))),
-  ]) {
+  ]
+}
+
+/// Write the position with the records that its events changed.
+pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, id : String) -> sql::SqlResult[Unit] {
+  match b.run(sql_pref_put(), params=heard_params(workspace, address, id)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// A position alone can share the account's next commit (account.ts putCursor).
+pub fn heard_put_soon(
+  db : sql::Sql, workspace : String, address : String, id : String, schedule : (() -> Unit) -> (() -> Unit),
+) -> sql::SqlResult[Unit] {
+  match db.run_soon(sql_pref_put(), heard_params(workspace, address, id), schedule) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }

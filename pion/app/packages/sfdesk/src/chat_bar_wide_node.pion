@@ -209,10 +209,14 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       .presses(.Is(true))
       .moves_window(.By(fn() { ui::window_inset() }))
       |> ignore
-      // (whole down to past the bar's title row's words, then faded out over `wide_bar_fade` to as far past the bar, so
-      // no words under it show through the title and the chat under it is never cut off at a line; where a scroll
-      // edge is drawn solid (no blur: less see-through asked for), whole under the bar and faded out over its 16 past)
-      wide_bar_scrim_node(bar, fn(_) { if ui::glass_edge_solid() { high() + 16.0 } else { high() + wide_bar_past } }, fn(_) { if ui::glass_edge_solid() { 16.0 } else { wide_bar_fade } }, ends.ground)
+      // Keep the title’s centered line on the page color, including its leading at the current text scale.
+      let past = fn() { if ui::glass_edge_solid() { 16.0 } else { wide_bar_past } }
+      wide_bar_scrim_node(bar, fn(_) { high() + past() }, fn(v) {
+        let th = ui::tree_theme()
+        let (_, line) = th.text_size(.Title)
+        let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
+        past() + sf::dmax(0.0, (sf::wide_bar_h - title_h) / 2.0)
+      }, ends.ground)
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width
       // it is laid out at, moved across as the column is on its way (sfbase's column_laid); none before the bar's start
       // room)
@@ -287,7 +291,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
 /// what lies under its fade there is pressed as it is seen; the bar itself takes the presses within it (none reach the
 /// chat under it), its empty part still dragging the window.
 fn wide_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double, ground : (view::View) -> Int64) -> Unit {
-  sf::top_scroll_edge_by_node(parent, base_h, fade_h, ground, from_top=true, shield=false, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+  sf::top_ground_fade_node(parent, base_h, fade_h, ground=ground, from_top=true, shield=false, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
 }
 
 ///|
@@ -453,12 +457,8 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
 }
 
 ///|
-/// How far the bar's soft scroll edge reaches past the bar, and how much of its foot it fades out over (from its top
-/// 13pt down: under the title's words it hides near all of what scrolls under it).
+/// How far the chat's top fade reaches below the bar.
 let wide_bar_past : Double = 44.0
-
-///|
-let wide_bar_fade : Double = 76.0
 
 ///|
 /// A crumb's inset from its hover ground to its words (and the `›` after it, as far again from the title).

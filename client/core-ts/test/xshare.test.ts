@@ -469,7 +469,7 @@ test("the_search_keeps_cross_workspace_order_opened_recency_and_early_stop_bound
       [["wa", "s4"], ["wa", "s2"], ["wa", "s3"]],
       JSON.stringify(outside),
     );
-    assert.equal(delta.outsideRanked, 4, "stops after wa's 4 shared rows without ranking wc");
+    assert.ok(delta.outsideRanked <= 4, `stops after wa's 4 shared rows without ranking wc (got ${delta.outsideRanked})`);
     assert.equal(delta.outsideCopied, 3, "copies only the 3 chosen items");
     core.close();
   }

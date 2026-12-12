@@ -213,10 +213,7 @@ enum Job {
   OpsAsked(OpsJob)
   OpsSweep(OpsSweepJob)
   MemberSearch(MemberSearchJob)
-  MemberSaidRead(MemberSaidReadJob)
   PeerOutflowRead(PeerOutflowReadJob)
-  SharedOf(SharedOfJob)
-  SessionsOf(SessionsOfJob)
   CommaRouterTitle(CommaRouterTitleJob)
   CommaCapabilities(CommaCapabilitiesJob)
   MemberPace(MemberPaceJob)
@@ -232,7 +229,6 @@ enum Job {
   TellFixed(host_runtime::CancelToken,String,Option[host_runtime::Mailbox[Request]])
   Tier(TierJob)
   JobUpkeepAsked(JobUpkeepJob)
-  RemoteJobsEnds(RemoteJobsEndsJob)
   LocalUploadCopy(LocalUploadCopyJob)
   RemoteBackTidy(RemoteBackTidyJob)
   CcSend(CcSendJob)
@@ -246,12 +242,14 @@ enum Job {
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
-  PrepareCardPosts(CardPostsPrepJob)
+  PrepareMessage(MessagePrepJob)
   CarrySubagents(CarrySubagentsJob)
   // A Claude login renewed before a turn starts on it (claude_handed.pion).
   ClaudeHanded(ClaudeHandedJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
   StateWriteRetry(StateWriteRetryJob)
+  // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
+  RemoteJobsEnds(RemoteJobsEndsJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -267,7 +265,7 @@ struct MemberDrive {
 
 fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelToken) -> Unit {
   let who = self.ask.viewer
-  let lang = match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"stillfail-lang") { Some(Str(l)) => l; _ => "" }; Err(_) => "" }
+  let lang = station_ops::core_lang_of(self.ask.headers)
   let member = host_connects::DriveViewer::member(who.workspace,who.home,!who.read_only(),who.manages(),if who.email != "" { who.email } else { who.sub },lang)
   // (a device follows a folder it shows where this station watches them: `watch` in GET /drive, drive.ts)
   let viewer = host_connects::DriveViewer::{ ..member, watch: self.watches.is_some() }
@@ -550,10 +548,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
           Some(OpsSweep(job)) => job.run(w)
           Some(MemberSearch(job)) => job.run(w)
-          Some(MemberSaidRead(job)) => job.run(w)
           Some(PeerOutflowRead(job)) => job.run(w)
-          Some(SharedOf(job)) => job.run(w)
-          Some(SessionsOf(job)) => job.run(w)
           Some(CommaRouterTitle(job)) => job.run()
           Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
@@ -575,7 +570,6 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           }
           Some(Tier(job)) => job.run(w)
           Some(JobUpkeepAsked(job)) => job.run()
-          Some(RemoteJobsEnds(job)) => job.run()
           Some(LocalUploadCopy(job)) => job.run()
           Some(RemoteBackTidy(job)) => job.run()
           Some(CcSend(job)) => job.run(w)
@@ -608,11 +602,12 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminJobStat(job)) => job.run(w)
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
-          Some(PrepareCardPosts(job)) => job.run()
+          Some(PrepareMessage(job)) => job.run(w)
           Some(CarrySubagents(job)) => job.run()
           Some(ClaudeHanded(job)) => job.run(w)
           Some(DeleteSessionFiles(job)) => job.run()
           Some(StateWriteRetry(job)) => job.run(w)
+          Some(RemoteJobsEnds(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -625,9 +620,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
 fn WaitPool::has_room(self : WaitPool) -> Bool { self.stopped.load() == 0 && self.held.load() < self.most }
 
 // Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
-fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false) -> Bool {
   if self.stopped.load() != 0 { return false }
-  if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
+  let limit = if immediate && self.threads < self.most { self.threads } else { self.most }
+  if self.held.fetch_add(1) >= limit { let _ = self.held.fetch_add(-1); return false }
   if self.queue.send(move job) { return true }
   let _ = self.held.fetch_add(-1)
   false
@@ -705,10 +701,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     }
     OpsSweep(j) => { let _ = j.sweep.finish() }
     MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    MemberSaidRead(j) => j.ask.answer(503, "application/json", "{\"error\":\"station stopping\"}")
     PeerOutflowRead(j) => j.req.answer(Err("station stopping"))
-    SharedOf(j) => j.refuse()
-    SessionsOf(j) => j.refuse()
     CommaRouterTitle(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     CommaCapabilities(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -755,15 +748,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
-    PrepareCardPosts(j) => {
-      if j.box.send(Request::CardPostsPrepared(j.req_id, Err("station stopping"))) {
-        wake()
-      } else {
-        let m = CARD_POSTS_WAITERS.lock()
-        let _ = m.remove(j.req_id)
-        CARD_POSTS_WAITERS.unlock()
-      }
-    }
+    PrepareMessage(j) => j.complete(Err("station stopping"))
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
     DeleteSessionFiles(j) => j.refuse()

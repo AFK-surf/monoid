@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Effect } from "effect";
 import {
+  GONE_PRESET_PROJECTS_MOST,
   PRESET_PROJECTS_MOST,
   PRESET_PROJECT_MAX,
   RecordRefusal,
@@ -69,9 +70,18 @@ test("presetProjectsOf validates keys, values, and limits", () => {
   const tooMany: Record<string, unknown> = {};
   for (let i = 0; i <= PRESET_PROJECTS_MOST; i++) tooMany[`p-${i}`] = { project: "a", rev: 1, at: i };
   assert.throws(() => presetProjectsOf(tooMany), RecordRefusal);
+
+  const tooManyGone: Record<string, unknown> = {};
+  for (let i = 0; i <= GONE_PRESET_PROJECTS_MOST; i++) tooManyGone[`g-${i}`] = { project: null, rev: 1, at: i };
+  assert.throws(() => presetProjectsOf(tooManyGone), RecordRefusal);
+
+  const fullSeparated: Record<string, unknown> = {};
+  for (let i = 0; i < PRESET_PROJECTS_MOST; i++) fullSeparated[`p-${i}`] = { project: "a", rev: 1, at: i };
+  for (let i = 0; i < GONE_PRESET_PROJECTS_MOST; i++) fullSeparated[`g-${i}`] = { project: null, rev: 1, at: i };
+  assert.equal(Object.keys(presetProjectsOf(fullSeparated)).length, PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST);
 });
 
-test("newerPresetProject and mergePresetProjects tie-break and evict deterministically", () => {
+test("newerPresetProject and mergePresetProjects separate active (2000) and cleared tombstone (500) pools", () => {
   assert.deepEqual(
     newerPresetProject({ project: "a", rev: 2, at: 10 }, { project: "b", rev: 1, at: 999 }),
     { project: "a", rev: 2, at: 10 },
@@ -85,15 +95,23 @@ test("newerPresetProject and mergePresetProjects tie-break and evict determinist
   const y = { project: "beta", rev: 2, at: 200 };
   assert.deepEqual(newerPresetProject(x, y), newerPresetProject(y, x));
 
-  // Eviction: oldest project === null evicted before non-null
+  // Separate pools: 2000 active + 500 null tombstones all kept; 2001st active throws RecordRefusal;
+  // 501st null tombstone evicts only the oldest null tombstone.
   const kept: Record<string, { project: string | null; rev: number; at: number }> = {};
   for (let i = 0; i < PRESET_PROJECTS_MOST; i++) {
-    kept[`p-${String(i).padStart(3, "0")}`] = { project: i === 0 ? null : "monoid", rev: 1, at: 1000 + i };
+    kept[`p-${String(i).padStart(4, "0")}`] = { project: "monoid", rev: 1, at: 1000 + i };
   }
-  const merged = mergePresetProjects(kept, { "p-new": { project: "invar", rev: 1, at: 500 } });
-  assert.equal(Object.keys(merged).length, PRESET_PROJECTS_MOST);
-  assert.equal(merged["p-000"], undefined, "oldest null entry evicted first");
-  assert.deepEqual(merged["p-new"], { project: "invar", rev: 1, at: 500 });
+  for (let i = 0; i < GONE_PRESET_PROJECTS_MOST; i++) {
+    kept[`g-${String(i).padStart(4, "0")}`] = { project: null, rev: 2, at: 500 + i };
+  }
+  const same = mergePresetProjects(kept, {});
+  assert.equal(Object.keys(same).length, PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST);
+  assert.throws(() => mergePresetProjects(kept, { "p-overflow": { project: "invar", rev: 1, at: 9999 } }), RecordRefusal);
+  const trimmed = mergePresetProjects(kept, { "g-new": { project: null, rev: 2, at: 9999 } });
+  assert.equal(Object.keys(trimmed).length, PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST);
+  assert.equal(trimmed["g-0000"], undefined, "oldest null tombstone evicted");
+  assert.deepEqual(trimmed["g-new"], { project: null, rev: 2, at: 9999 });
+  assert.deepEqual(trimmed["p-0000"], { project: "monoid", rev: 1, at: 1000 }, "active entries untouched");
 });
 
 test("parseTopic and parseClientMessage accept all new chats/projects/project/tags params and reject invalid groupBy", () => {
@@ -406,7 +424,7 @@ test("projects, project, and tags topics paginate strictly within 32 KB byte bud
   }
 });
 
-test("legacy CHAT_MADE=2/-2 DB upgrades chat_unmade to (3, -3) and uses COVERING INDEX chat_unmade", () => {
+test("legacy CHAT_MADE=2/-2 DB upgrades chat_unmade to version-independent WHERE made IS NULL and uses COVERING INDEX chat_unmade", () => {
   const sql = new NodeSql(new DatabaseSync(":memory:"), true);
   migrate(sql);
   // Simulate legacy DB with CHAT_MADE=2/-2 partial index
@@ -417,8 +435,8 @@ test("legacy CHAT_MADE=2/-2 DB upgrades chat_unmade to (3, -3) and uses COVERING
   sql.exec("CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made NOT IN (2, -2)");
   ensureChatColumns(sql, () => ({ state: null, watched: false }));
   const idxSql = String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_unmade'")[0]![0]);
-  assert.ok(idxSql.includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`), `expected rebuilt chat_unmade, got: ${idxSql}`);
-  const plan = sql.all(`EXPLAIN QUERY PLAN SELECT 1 FROM chat WHERE made IS NULL OR made NOT IN (${CHAT_MADE}, ${CHAT_MADE_ALT}) LIMIT 1`).map((r) => String(r[3])).join("\n");
+  assert.ok(idxSql.endsWith("WHERE made IS NULL"), `expected version-independent chat_unmade, got: ${idxSql}`);
+  const plan = sql.all("EXPLAIN QUERY PLAN SELECT 1 FROM chat WHERE made IS NULL LIMIT 1").map((r) => String(r[3])).join("\n");
   assert.match(plan, /COVERING INDEX chat_unmade/, `expected COVERING INDEX chat_unmade, got: ${plan}`);
   assert.doesNotMatch(plan, /^SCAN chat$/m, `must not full-table SCAN chat: ${plan}`);
 });
@@ -791,6 +809,85 @@ test("a_tag_renamed_or_taken_off_goes_so_on_every_chat_this_device_keeps_listed_
     const away = await Effect.runPromise(handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "design", to: "look" } } as any, (() => {}) as any, ["c", 4] as any, null as any));
     assert.deepEqual(away, { changed: 1, failed: 1 });
     assert.deepEqual(put.map(([a, p, b]) => [a, p, (b as any).tags]), [["ws/s1", "/threads/10/classification", ["look"]]], "nothing asked of a station not reached");
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("tag.rename and tag.delete fan out POST /tags/{rename,delete} in parallel across online full stations with 404 legacy fallback", async () => {
+  const t = setup();
+  t.router.all = true;
+  try {
+    t.set(workspace(), {
+      id: "ws",
+      name: "W",
+      stations: [
+        { id: "s1", name: "S1", online: true },
+        { id: "s2", name: "S2", online: true },
+        { id: "s3", name: "S3-Rig", online: true, mode: "tasks" },
+        { id: "s4", name: "S4-Offline", online: false },
+      ],
+      members: [{ sub: "u1", role: "member" }],
+    });
+    t.set(overview("ws/s1"), { connects: [], profiles: [], features: ["projects"] });
+    t.set(overview("ws/s2"), { connects: [], profiles: [], features: ["projects"] });
+    t.set({ topic: "chatRows", station: "ws/s2" }, [
+      { id: "c2", session: "c2", thread: 20, title: "Legacy", lastActiveAt: 800, mine: false, tags: ["ui", "bug"], agents: [] },
+    ]);
+    const calls: [string, string, string, unknown][] = [];
+    const inner = {
+      provider: { kind: "stillfail" },
+      data: t.data,
+      views: t.views,
+      store: t.store,
+      host: t.host,
+      router: { owners: [] },
+      workspaces: { owner: () => "u1" },
+      accounts: { list: () => [{ sub: "u1", email: "u1@x.com" }] },
+      scheduler: { enqueue: () => {} },
+      stations: {
+        also: [] as any[],
+        link: (a: string) => ({ addr: { toString: () => a } }),
+        reachable: (a: string) => a !== "ws/s4",
+        requests: {
+          call: (addr: { toString(): string }, method: string, path: string, body: any) => {
+            const st = addr.toString();
+            calls.push([st, method, path, body]);
+            if (method === "POST" && path === "/tags/rename") {
+              if (st === "ws/s1") return Effect.succeed({ changed: 620, failed: 0 });
+              if (st === "ws/s2") return Effect.fail(new CoreError("http_404", "no route POST /tags/rename", 404));
+            }
+            if (method === "PUT" && path === "/threads/20/classification" && st === "ws/s2") {
+              return Effect.succeed({ changed: true });
+            }
+            if (method === "POST" && path === "/tags/delete") {
+              if (st === "ws/s1") return Effect.succeed({ changed: 620, failed: 0 });
+              if (st === "ws/s2") return Effect.fail(new CoreError("http_500", "db busy", 500));
+            }
+            return Effect.fail(new CoreError("http_404", `no route ${method} ${path}`, 404));
+          },
+        },
+      },
+    } as any;
+    installProjects(inner);
+
+    // Rename: s1 native (620 changed), s2 404 -> legacy fallback (1 changed), s3 rig skipped, s4 offline (1 failed).
+    const ren = await Effect.runPromise(
+      handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "ui", to: "design" } } as any, (() => {}) as any, ["c", 1] as any, null as any),
+    );
+    assert.deepEqual(ren, { changed: 621, failed: 1 });
+    assert.ok(calls.some(([st, m, p, b]) => st === "ws/s1" && m === "POST" && p === "/tags/rename" && (b as any).from === "ui" && (b as any).to === "design"));
+    assert.ok(calls.some(([st, m, p]) => st === "ws/s2" && m === "POST" && p === "/tags/rename"));
+    assert.ok(calls.some(([st, m, p, b]) => st === "ws/s2" && m === "PUT" && p === "/threads/20/classification" && JSON.stringify((b as any).tags) === JSON.stringify(["design", "bug"])));
+    assert.ok(!calls.some(([st]) => st === "ws/s3" || st === "ws/s4"), "rig and offline stations not called");
+
+    // Delete: s1 native (620 changed), s2 500 error (counted as failed: 1 without legacy fallback), s4 offline (failed: 1).
+    calls.length = 0;
+    const del = await Effect.runPromise(
+      handlers.projects!(inner, { kind: "projects", name: "deleteTag", scope: "ws", params: { scope: "ws", from: "design" } } as any, (() => {}) as any, ["c", 2] as any, null as any),
+    );
+    assert.deepEqual(del, { changed: 620, failed: 2 });
+    assert.ok(!calls.some(([st, m]) => st === "ws/s2" && m === "PUT"), "non-404 error must not fall back to legacy PUT");
   } finally {
     t.store.runner.shutdown();
   }

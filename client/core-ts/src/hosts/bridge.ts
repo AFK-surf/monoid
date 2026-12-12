@@ -67,6 +67,7 @@ import { createAccessCache } from "../iroh-access.ts";
 import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type LoopbackRequest, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, type TcpConnection, type SqlError, type Unzstd, sqlError, type SqlBudget, type SqlPreempted, type SqlWithin, type SqlMeterTable, type SqlTurnTop, SqlOutOfBudget } from "../host.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { t } from "../i18n.ts";
+import { sqlTimed } from "../spent.ts";
 import { service } from "../trace.ts";
 import { laterSleep } from "../runtime.ts";
 
@@ -543,16 +544,16 @@ export class BridgeHost implements Host {
     return Effect.asVoid(this.#bridge.call("secure.delete", { key }));
   }
   /// A host from before `secure.past` (and every one but Apple's, whose Keychain items were named by a home that moves)
-  /// fails it: none.
+  /// answers `unsupported`: none. Any other failure is passed on, not taken as none.
   securePast(key: string): Effect.Effect<Uint8Array[], HostError> {
-    return Effect.orElseSucceed(
+    return Effect.catch(
       Effect.map(this.#bridge.call("secure.past", { key }), (a) => {
         const sizes = ((a.json as J)?.sizes ?? []) as number[];
         const bytes = a.bytes ?? new Uint8Array(0);
         let at = 0;
         return sizes.map((n) => bytes.slice(at, (at += n)));
       }),
-      () => [],
+      (e) => (e.message === "unsupported" ? Effect.succeed([]) : Effect.fail(e)),
     );
   }
   secureAsk(reason: string): Effect.Effect<void, HostError> {
@@ -578,6 +579,14 @@ export class BridgeHost implements Host {
   sqlMeter(take = false): SqlMeterTable | null {
     try {
       return this.#bridge.sync("sql.meter", { take }) as SqlMeterTable;
+    } catch {
+      return null;
+    }
+  }
+
+  sqlTotal(): { calls: number; us: number } | null {
+    try {
+      return this.#bridge.sync("sql.total", {}) as { calls: number; us: number };
     } catch {
       return null;
     }
@@ -653,6 +662,7 @@ function within<T>(run: () => T): SqlWithin<T> {
 
 /// An account's database in the shell (SQLite, its statements prepared once there and kept), asked synchronously.
 export class BridgeSql implements Sql {
+  entryGeneration = 0;
   readonly #bridge: Bridge;
   readonly #id: number;
   #closed = false;
@@ -664,7 +674,9 @@ export class BridgeSql implements Sql {
 
   #ask(op: string, json: unknown): unknown {
     try {
-      return this.#bridge.sync(op, json);
+      // (a statement counted, a write apart: opening, a step's ends and closing are none)
+      const write = op === "sql.run" || op === "sql.exec";
+      return write || op === "sql.all" ? sqlTimed(() => this.#bridge.sync(op, json), write) : this.#bridge.sync(op, json);
     } catch (e) {
       // (a statement out of its budget and one refused pass as they are: `within` and the step tell them apart)
       if (e instanceof SqlOutOfBudget || e instanceof SqlRefused) throw e;
@@ -677,6 +689,7 @@ export class BridgeSql implements Sql {
   }
 
   runWithin(budget: SqlBudget, sql: string, params: readonly SqlValue[] = []): SqlWithin<number> {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     return within(() => this.#ask("sql.run", { id: this.#id, sql, params, budget }) as number);
   }
 
@@ -696,10 +709,12 @@ export class BridgeSql implements Sql {
   }
 
   exec(sql: string): void {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     this.#ask("sql.exec", { id: this.#id, sql });
   }
 
   run(sql: string, params: readonly SqlValue[] = []): number {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     return this.#ask("sql.run", { id: this.#id, sql, params }) as number;
   }
 

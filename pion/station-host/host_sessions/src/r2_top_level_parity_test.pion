@@ -507,9 +507,9 @@ test "R7 P1 #2: auth failure instant failover refuses direct start_runner onto b
     "401 unauthorized: token expired", now, mono,
     on_start=Some(fn(_row, _t, _p, _tr) { starts += 1; Ok(()) }),
   )
-  debug_assert(!handled, "borrowed Codex failover must hand off to normal delivery instead of instant start")
+  debug_assert(handled && owner.failover.pending_borrowed_failover.contains("s-auth-bor"), "borrowed Codex failover retains the turn for a slot and login")
   debug_assert(starts == 0, "must NOT bypass waits_slot via instant start_runner, got starts=" + starts.to_string())
-  debug_assert(fo_session_profile(db, "s-auth-bor") == "bor-codex", "session profile switches to bor-codex for next delivery")
+  debug_assert(fo_session_profile(db, "s-auth-bor") == "bor-codex", "session profile switches to bor-codex for the retry")
 
   engine.close()
   store.close()

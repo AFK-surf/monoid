@@ -1,0 +1,151 @@
+// Each account keeps entry spans for history planning. A single generation covers all threads.
+// A known commit updates only the affected spans. Other writes invalidate the whole cache.
+import "base_codec"
+import "sql"
+import "store"
+
+let ENTRY_SPAN_CACHE_LIMIT : Int = 32768
+
+fn entry_span_key(st : String, id : Int) -> String {
+  st + "\n" + id.to_string()
+}
+
+/// Drop all cached entry spans belonging to `stations`.
+fn entry_span_drop_stations(spans : Map[String, Option[(Int, Int, Int)]], stations : Array[String]) -> Unit {
+  if stations.length() == 0 { return }
+  for k in spans.keys() {
+    for st in stations {
+      if k.starts_with(st + "\n") {
+        spans.remove(k)
+        break
+      }
+    }
+  }
+}
+
+fn ClientCore::sync_entry_spans(self : ClientCore) -> Unit {
+  let h = self.history
+  let gen = self.db.table_generation("entry")
+  if h.entry_span_db_id != self.db.id || h.entry_span_gen != gen {
+    h.entry_spans.clear()
+    h.entry_span_db_id = self.db.id
+    h.entry_span_gen = gen
+  }
+}
+
+fn ClientCore::entry_span_put(
+  self : ClientCore,
+  st : String,
+  id : Int,
+  entry_gen : Int64,
+  span : Option[(Int, Int, Int)],
+) -> Unit {
+  self.sync_entry_spans()
+  if entry_gen != self.history.entry_span_gen { return }
+  let k = entry_span_key(st, id)
+  let kept = self.history.entry_spans
+  // Reset once per full cache. A sequential sweep must not scan the map on every eviction.
+  if kept.length() >= ENTRY_SPAN_CACHE_LIMIT && !kept.contains(k) {
+    kept.clear()
+  }
+  kept.set(k, span)
+}
+
+/// None means a cache miss. Some(None) means the thread has no entries.
+fn ClientCore::entry_span_cached(self : ClientCore, st : String, id : Int) -> Option[Option[(Int, Int, Int)]] {
+  self.sync_entry_spans()
+  match self.history.entry_spans.get(entry_span_key(st, id)) {
+    Some(span) => return Some(span)
+    None => ()
+  }
+  match self.log_indices.get(log_index_key(st, id.to_string(), true), self.db.write_generation()) {
+    Some(idx) if idx.from == -1 => {
+      let n = idx.numbers.length()
+      if n == 0 { return Some(None) }
+      if idx.numbers[0] < 0 || idx.numbers[n - 1] > store::HISTORY_COUNTED_MOST { return None }
+      return Some(Some((idx.numbers[0], idx.numbers[n - 1], n)))
+    }
+    _ => ()
+  }
+  None
+}
+
+/// History pages have already passed is_valid_thread_entries_payload.
+fn ClientCore::entry_span_committed(
+  self : ClientCore,
+  st : String,
+  before_gen : Int64,
+  after_gen : Int64,
+  committed : Array[(Int, Array[base_codec::Json])],
+) -> Unit {
+  if self.db.is_read_only() { return }
+  self.entry_suffix_committed(st, before_gen, after_gen, committed)
+  if self.history.entry_spans.length() == 0 { return }
+  let pairs : Array[(Int, Int)] = []
+  for item in committed {
+    for e in item.1 { pairs.push((item.0, j_int(e, "n"))) }
+  }
+  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs)
+}
+
+/// Each INSERT OR REPLACE advances the generation once. Reject unaccounted writes.
+fn HistoryState::entry_span_committed_pairs(
+  self : HistoryState,
+  db : sql::Sql,
+  st : String,
+  before_gen : Int64,
+  after_gen : Int64,
+  pairs : Array[(Int, Int)],
+) -> Unit {
+  let kept = self.entry_spans
+  if db.is_read_only() || kept.length() == 0 { return }
+  if self.entry_span_db_id != db.id || self.entry_span_gen != before_gen ||
+  after_gen != db.table_generation("entry") || after_gen - before_gen != pairs.length().to_int64() {
+    kept.clear()
+    return
+  }
+  // A burst can contain several pages or events for the same thread.
+  let by_thread : Map[Int, Array[Int]] = Map::new()
+  for pair in pairs {
+    match by_thread.get(pair.0) {
+      Some(ns) => ns.push(pair.1)
+      None => by_thread.set(pair.0, [pair.1])
+    }
+  }
+  for id in by_thread.keys() {
+    let k = entry_span_key(st, id)
+    let span = match kept.get(k) {
+      Some(c) => c
+      None => continue
+    }
+    // Only a contiguous span tells us which numbers are already present.
+    let (lo, hi, count) = match span {
+      None => (0, 0, 0)
+      Some((l, r, cnt)) if l > 0 && r.to_int64() - l.to_int64() + 1L == cnt.to_int64() => (l, r, cnt)
+      _ => {
+        kept.remove(k)
+        continue
+      }
+    }
+    let mut low = lo
+    let mut high = hi
+    let added : Map[Int, Bool] = Map::new()
+    for n in by_thread.get(id).unwrap_or([]) {
+      if n <= 0 || n > store::HISTORY_COUNTED_MOST {
+        low = -1
+        break
+      }
+      if n < lo || n > hi {
+        added.set(n, true)
+        if low == 0 || n < low { low = n }
+        if n > high { high = n }
+      }
+    }
+    if low < 0 {
+      kept.remove(k)
+    } else {
+      kept.set(k, Some((low, high, count + added.length())))
+    }
+  }
+  self.entry_span_gen = after_gen
+}

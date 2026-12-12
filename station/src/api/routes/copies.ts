@@ -33,6 +33,7 @@ export const routes = ({
   handoff,
   quiet,
   cloudStranded,
+  cloudDeletePending,
 }: {
   copies: Copies;
   retire: Retire;
@@ -44,6 +45,8 @@ export const routes = ({
   quiet?: (ws: string) => boolean;
   /// How many conversations let go to the cloud the targets named would leave with no archive (store `cloudStranded`).
   cloudStranded?: (gone: readonly string[]) => number;
+  /// How many deleted conversations still have pending remote cloud-archive deletions on the targets named.
+  cloudDeletePending?: (gone: readonly string[]) => number;
 }): Route[] => [
   // This station retired from the asker's workspace: its chats there go on on `to` (replica/retire.ts). The
   // workspace's owners and admins; GET /retire/preview says what it would move; DELETE calls it off (refused, in words, where it cannot be), POST /retire/again tries
@@ -138,17 +141,22 @@ export const routes = ({
         return error(400, (e as Error).message);
       }
       let stranded = 0;
+      let pendingDeletes = 0;
       try {
         await config.updateSoon((raw) => {
           // (a target that holds conversations let go to it stays as it is while nothing else holds them: they are read
           // back from there alone; checked against the config as it is written)
-          stranded = cloudStranded?.(targetsMoved(readBackupConfig(raw), updated.backup)) ?? 0;
+          const gone = targetsMoved(readBackupConfig(raw), updated.backup);
+          stranded = cloudStranded?.(gone) ?? 0;
           if (stranded > 0) throw new Error(`${stranded} archived conversation(s) are kept only in the cloud archive of a target this would remove or change: show them again first, or keep that target as it is`);
+          pendingDeletes = cloudDeletePending?.(gone) ?? 0;
+          if (pendingDeletes > 0) throw new Error(`${pendingDeletes} deleted conversation(s) still have pending cloud archive deletions on a target this would remove or change: wait for remote cleanup to finish first`);
           raw.backup = updated.backup;
         });
       } catch (e) {
         // (coded, so the person reads it in their language: the target left as it is, the chats to show again first)
         if (stranded > 0) return codedError(409, (e as Error).message, "station.refused.copies.archiveHeld", { n: stranded });
+        if (pendingDeletes > 0) return error(409, (e as Error).message);
         return error(400, (e as Error).message);
       }
       copies.configChanged();

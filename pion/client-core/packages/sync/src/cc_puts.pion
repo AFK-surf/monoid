@@ -459,7 +459,7 @@ fn ClientCore::puts_told(self : ClientCore, station : String, memory : Bool = fa
   self.outbox.tell(CoreEvent::OverlayApplied(station, "overview", "overview"))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     match t.name {
-      "profileDetail" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
+      "profileDetail" | "profileModels" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
       _ => false
     }
   })
@@ -611,7 +611,7 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
           self.put_drop(key, ask.seq)
           self.puts_told(station, memory=ask.at.of_memory())
           self.puts_known(station)
-          self.put_failed_said(ask.op, ask.params, e)
+          self.doing_fail_brief(ask.op, ask.params, e.message)
         } else {
           // (its answer never came: it may have been sent. Shown till the station's word comes, read again now;
           // never sent again by itself)
@@ -629,22 +629,6 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
     // (its thing let go of while it went, and asked again since: the write now its own goes on alone)
     if self.puts.busy.get(key) == Some(ask.seq) {
       self.put_next(station, key)
-    }
-  })
-}
-
-/// A refused write kept a moment on the `doing` topic as failed, as `doing.ts` keeps any write's, so the page that asked
-/// it says why where it was asked.
-fn ClientCore::put_failed_said(self : ClientCore, op : String, params : base_codec::Json, e : protocol::CoreError) -> Unit {
-  let entry = self.doing.start(op, params, self.choose_now())
-  self.doing.fail(entry, e.message)
-  self.push_topic_changes("doing")
-  let epoch = self.account_epoch
-  // timer: a failed write stays on the doing topic for FAILED_SHOWN_MS.
-  self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
-    if self.account_epoch == epoch && self.doing.get(entry).is_some() {
-      self.doing.end(entry)
-      self.push_topic_changes("doing")
     }
   })
 }

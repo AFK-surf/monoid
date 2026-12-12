@@ -180,7 +180,7 @@ fn row_obj(row : Map[String,base_codec::Json]) -> base_codec::Json {
 }
 
 // The chat's rows sent a page at a time (handover.ts `#sendRows`); `again`: after it went, only what was said since.
-fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool, shown : Bool, sent : Sent, again : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Result[Unit,String] {
+fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool, shown : Bool, sent : Sent, again : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], let_be : Bool = false) -> Result[Unit,String] {
   let b = RowBatch::{held:[],rows:0,serial:0}
   let flush = fn() -> Result[Unit,String] {
     if b.held.length() == 0 { return Ok(()) }
@@ -208,7 +208,7 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
         sent.counts = counted(sent.counts,table,rows)
         last = Some(rows[rows.length()-1])
       }
-      if rows.length() < HANDOVER_ROWS_MOST || ["threads","sessions","thread_sessions","opened_chats","session_usage"].contains(table) { return Ok(last) }
+      if rows.length() < HANDOVER_ROWS_MOST || ["threads","sessions","thread_sessions","opened_chats","session_usage","cut_off_let_be"].contains(table) { return Ok(last) }
       after = Some(after_of(table,rows[rows.length()-1]))
     }
     Ok(last)
@@ -237,7 +237,8 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
     if threads.length() < 200 { break }
   }
   for k in keys {
-    for table in (if again { ["deliveries"] } else { ["turns","runtime_sessions","pins","opened_chats","deliveries"] }) { let _ = pages(table,base_codec::json_str(k),None)? }
+    // (a person's letting be of it as a restart cut it off, after its turns, only to a station that keeps them: `cutOffLetBe`)
+    for table in (if again { ["deliveries"] } else if let_be { ["turns","cut_off_let_be","runtime_sessions","pins","opened_chats","deliveries"] } else { ["turns","runtime_sessions","pins","opened_chats","deliveries"] }) { let _ = pages(table,base_codec::json_str(k),None)? }
     // (letters for it not taken yet, where that station keeps them apart as this host does)
     let mut at = (-1L,-1L)
     while letters {
@@ -294,7 +295,7 @@ fn differs(lang : Words, sent : base_codec::Json, there : base_codec::Json) -> O
 // one with a file's bytes after it): answers whether it went; an error says, in the station's words, why it goes on
 // here. A first pass with the chat working sends and places its files, so that the second, held, sends only what
 // changed since (handover.ts `handOver`: its pause does not grow with its room).
-pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Array[base_codec::Json]] = None, hold_all : Option[(Array[String]) -> Result[Unit, String]] = None) -> Result[Unit,String] {
+pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, hold_all : Option[(Array[String]) -> Result[Unit, String]] = None) -> Result[Unit,String] {
   let ours = fn(req : base_codec::Json) -> base_codec::Json {
     let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
     base_codec::json_obj_set(fields,"workspace",base_codec::json_str(o.ws))
@@ -381,7 +382,8 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       }
     }
     let shown_marks = match base_codec::json_get(begun,"shownChats") { Some(Bool(t)) => t; _ => false }
-    match send_rows(db,o.keys,usage,letters,shown_marks,sent,false,ask) { Err(e) => return undo(e,true); Ok(_) => () }
+    let let_be = match base_codec::json_get(begun,"cutOffLetBe") { Some(Bool(t)) => t; _ => false }
+    match send_rows(db,o.keys,usage,letters,shown_marks,sent,false,ask,let_be=let_be) { Err(e) => return undo(e,true); Ok(_) => () }
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.prune"))]),None) { Err(e) => return undo(e,true); Ok(_) => () }
     let counts = match ask(base_codec::json_obj([("method",base_codec::json_str("handover.counts"))]),None) { Ok(c) => jget(c,"counts"); Err(e) => return undo(e,true) }
     match differs(o.lang,sent.counts,counts) {
@@ -453,8 +455,8 @@ fn handed_thread_map(db : sql_db::Db, keys : Array[String]) -> Result[Map[Int64,
 
 // After it went: shown there, out of sight here and said where it is; what was taken here since its rows went sent
 // after it and shown again (handover.ts `#afterGone`). Owed until it is answered (asked again as this station starts).
-fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]], kept_sends : Option[(Map[Int64, Int64]) -> Array[base_codec::Json]] = None) -> Result[Unit,String] {
-  let sends = match kept_sends { Some(f) => f(handed_thread_map(db, o.keys)?); None => [] }
+fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]], kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None) -> Result[Unit,String] {
+  let sends = match kept_sends { Some(f) => f(handed_thread_map(db, o.keys)?)?; None => [] }
   match ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr(sends))]),None) {
     Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return Err(e) }
     Ok(_) => ()
@@ -501,7 +503,7 @@ fn sent_of(meta : base_codec::Json) -> Sent {
 // start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
 // says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
 // workspace; a station that does not answer is asked again next time (`only`: the one station a turn goes to).
-pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Array[base_codec::Json]] = None) -> Unit {
+pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None) -> Unit {
   let dir = handover_dir(data) + "/out"
   for name in fs_list_dir(w,dir) {
     if !name.ends_with(".json") { continue }

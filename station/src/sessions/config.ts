@@ -4,6 +4,7 @@
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
 import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
+import { claudeVersionKey } from "../../../client/core-ts/src/shapes/model-key.ts";
 import { contextDefaultOf } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
@@ -15,6 +16,8 @@ import type { Lang } from "../ops/i18n.ts";
 import { type NoticeCode, code, render } from "../ops/notice-code.ts";
 
 export type { Runtime };
+
+export type ModelPolicy = "blocklist" | "allowlist";
 
 export type Profile = RuntimeProfile & {
   /// Shown instead of the id.
@@ -31,6 +34,10 @@ export type Profile = RuntimeProfile & {
   named: string[];
   /// Models explicitly disabled for this profile (omitted when none).
   disabledModels?: string[];
+  modelPolicy?: ModelPolicy;
+  allowedModels?: string[];
+  /// Catalog entries excluded by the allowlist, for the account view.
+  excludedModels?: string[];
   model?: string;
   /// A message that reaches a running Claude Code turn first moves what it waits on to the background (absent: on).
   backgroundOnMessage: boolean;
@@ -53,6 +60,15 @@ export type Profile = RuntimeProfile & {
   /// The most context a chat on it that chose none runs with, in tokens (context-cap.ts); absent: the model's whole window.
   contextDefault?: number;
 };
+
+export function profileNamed(profiles: Profile[], asked: string): Profile {
+  const id = profiles.find((p) => p.id === asked);
+  if (id !== undefined) return id;
+  const named = profiles.filter((p) => p.name.toLowerCase() === asked.toLowerCase());
+  if (named.length > 1) throw new Error(`Several profiles are named "${asked}": pass one of ${named.map((p) => p.id).join(", ")}`);
+  if (named.length === 0) throw new Error(`No profile "${asked}" on this station`);
+  return named[0]!;
+}
 
 export type ConnectMode = "multi-session" | "single-session";
 
@@ -144,6 +160,10 @@ export type HubConfig = {
   /// An Antigravity CLI chat's cache is taken to be over an hour after its last call (cache-policy.ts `AGY_CACHE_MS`);
   /// off, its cache is never taken to be over (Gemini says nothing of it).
   agyColdAfterHour: boolean;
+  /// After a restart that was no update's (a crash, the machine restarted), a turn it cut off is taken up again at once
+  /// rather than left for a person, once: one cut off again on that way is left for them (hub.ts `recover`,
+  /// routes/context.ts). Off unless set.
+  resumeAfterCrash: boolean;
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -233,27 +253,35 @@ export function hubConfig(
     const closedCatalog =
       (p.access !== null && typeof p.access === "object" && p.access.kind === "subscription") ||
       (allRuntimes.length === 1 && allRuntimes[0] === "agy");
+    const isAcp = allRuntimes.includes("acp");
+    const allowlist = p.modelPolicy === "allowlist";
+    const allowedModels = allowlist && Array.isArray(p.allowedModels)
+      ? p.allowedModels.filter((m: unknown): m is string => typeof m === "string" && m.trim() !== "" && m.trim().length <= 200)
+      : [];
+    const exactAllow = new Set<string>(allowedModels.map(concreteModelKey));
+    const keyOf = (m: string) => (allowlist ? concreteModelKey(m) : isAcp ? m : modelKey(m));
+    const baseKeyOf = (m: string) => (isAcp ? m : baseModelKey(m));
     const isAgy = allRuntimes.includes("agy");
     const isDevin = allRuntimes.includes("devin");
     const allowedList = allowed(String(p.id));
     const offeredSource = closedCatalog && listed !== null && listed.length > 0 ? (allowedList ?? listed) : null;
-    const offered = offeredSource !== null ? new Set(offeredSource.map(baseModelKey)) : null;
+    const offered = offeredSource !== null ? new Set(offeredSource.map(baseKeyOf)) : null;
     const offeredAgyBases = isAgy && offeredSource !== null ? new Set(offeredSource.map((m) => baseModelKey(agyBaseModel(m).model))) : null;
     const isOffered = (m: string): boolean => {
       if (offered === null) return true;
-      if (offered.has(baseModelKey(m))) return true;
+      if (offered.has(baseKeyOf(m))) return true;
       if (offeredAgyBases !== null && offeredAgyBases.has(baseModelKey(agyBaseModel(m).model))) return true;
       return false;
     };
     const named = offered === null ? models : models.filter(isOffered);
     const allOffered = new Map<string, string>();
     for (const m of named) {
-      const k = modelKey(m);
+      const k = keyOf(m);
       if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
     }
     if (allRuntimes.length > 0) {
       for (const m of listed ?? []) {
-        const k = modelKey(m);
+        const k = keyOf(m);
         if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
       }
     }
@@ -262,22 +290,22 @@ export function hubConfig(
     const disableable = new Map<string, string>(allOffered);
     if (allRuntimes.length > 0) {
       for (const m of allowedList ?? []) {
-        const k = modelKey(m);
+        const k = keyOf(m);
         if (m !== "" && !disableable.has(k)) disableable.set(k, m);
       }
     }
     const disableableBases = new Set<string>();
     const disableableAgyBases = new Set<string>();
     for (const m of disableable.values()) {
-      disableableBases.add(baseModelKey(m));
+      disableableBases.add(baseKeyOf(m));
       if (isAgy) disableableAgyBases.add(baseModelKey(agyBaseModel(m).model));
     }
     const resolveDisabled = (m: string): string | null => {
       if (disableable.size === 0) return m;
-      const k = modelKey(m);
+      const k = keyOf(m);
       const exact = disableable.get(k);
       if (exact !== undefined) return exact;
-      if (k.includes("[") && disableableBases.has(baseModelKey(m))) return m;
+      if (!isAcp && k.includes("[") && disableableBases.has(baseModelKey(m))) return m;
       if (isDevin) {
         const split = splitDevinFusion(m);
         if (split !== null) {
@@ -295,18 +323,20 @@ export function hubConfig(
     };
     const disabledSeen = new Set<string>();
     const disabledModels: string[] = [];
-    for (const rawEntry of Array.isArray(p.disabledModels) ? p.disabledModels : []) {
+    for (const rawEntry of !allowlist && Array.isArray(p.disabledModels) ? p.disabledModels : []) {
       const m = String(rawEntry).trim();
       if (m === "") continue;
       const resolved = resolveDisabled(m);
       if (resolved === null) continue;
-      const k = modelKey(resolved);
+      const k = isAcp ? resolved : modelKey(resolved);
       if (!disabledSeen.has(k)) {
         disabledSeen.add(k);
         disabledModels.push(resolved);
       }
     }
     const isDisabledEntry = (m: string): boolean => {
+      if (allowlist) return !concreteModelKeys(allRuntimes, m).some((k) => exactAllow.has(k));
+      if (isAcp) return disabledSeen.has(m);
       const k = modelKey(m);
       if (disabledSeen.has(k)) return true;
       if (k.includes("[") && disabledSeen.has(baseModelKey(m))) return true;
@@ -323,8 +353,10 @@ export function hubConfig(
         ? undefined
         : model;
     const runs: string[] = [];
-    for (const [, m] of allOffered) {
+    const excludedModels: string[] = [];
+    for (const m of allOffered.values()) {
       if (!isDisabledEntry(m)) runs.push(m);
+      else if (allowlist) excludedModels.push(m);
     }
     return {
       ...base,
@@ -336,7 +368,8 @@ export function hubConfig(
       models: runs,
       named,
       ...(disabledModels.length > 0 ? { disabledModels } : {}),
-      model: ownModel,
+      ...(allowlist ? { modelPolicy: "allowlist", allowedModels, excludedModels } : {}),
+      model: allowlist ? (runs.length > 0 ? ownModel ?? runs[0] : undefined) : ownModel,
       backgroundOnMessage: p.backgroundOnMessage !== false,
       claudeArtifacts: p.claudeArtifacts !== false,
       enabled: p.enabled !== false,
@@ -384,18 +417,39 @@ export function hubConfig(
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
     agyColdAfterHour: raw?.agyColdAfterHour === true,
+    resumeAfterCrash: raw?.resumeAfterCrash === true,
   };
 }
 
 /// Whether `profile` has explicitly disabled every model it can run (so even a no-model default cannot run on it).
 export const allModelsDisabled = (profile: Profile): boolean =>
-  profile.models.length === 0 && profile.model === undefined && (profile.disabledModels?.length ?? 0) > 0;
+  profile.models.length === 0 && (profile.modelPolicy === "allowlist" ||
+    (profile.model === undefined && (profile.disabledModels?.length ?? 0) > 0));
+
+export const concreteModelKey = (model: string): string => model.trim().toLowerCase();
+
+function concreteModelKeys(runtimes: readonly Runtime[], model: string): string[] {
+  const exact = concreteModelKey(model);
+  if (runtimes.includes("acp")) return [exact];
+  const base = exact.endsWith("[1m]") ? exact.slice(0, -4) : exact;
+  const keys = [exact, base];
+  if (runtimes.includes("agy")) keys.push(agyBaseModel(base).model);
+  if (runtimes.includes("devin")) keys.push(devinFusionBase(base).model);
+  return keys;
+}
 
 /// Whether `model` is explicitly disabled on `profile` (in any spelling, including context variants of a disabled base
 /// and Antigravity effort variants of a disabled base model).
 export function modelDisabled(profile: Profile, model: string): boolean {
+  if (profile.modelPolicy === "allowlist") {
+    const keys = concreteModelKeys(profile.runtimes, model);
+    return !(profile.allowedModels ?? []).some((allowed) => keys.includes(concreteModelKey(allowed)));
+  }
   const disabled = profile.disabledModels;
   if (!disabled || disabled.length === 0) return false;
+  if (profile.runtime === "acp" || (profile.runtimes.length === 1 && profile.runtimes[0] === "acp")) {
+    return disabled.some((d) => d === model);
+  }
   if (disabled.some((d) => sameModel(d, model))) return true;
   const k = modelKey(model);
   if (k.includes("[")) {
@@ -426,7 +480,24 @@ export function refusesModel(profile: Profile, model: string | null | undefined)
 /// Its own spelling of a model it runs, however the model is spelled (gpt-6-astra here may be
 /// openai/gpt-6-astra there).
 export function spelling(profile: Profile, model: string): string | null {
+  if (profile.modelPolicy === "allowlist") {
+    const exact = concreteModelKey(model);
+    const same = profile.models.find((m) => concreteModelKey(m) === exact && !modelDisabled(profile, m));
+    if (same !== undefined) return same;
+    const variants = concreteModelKeys(profile.runtimes, model);
+    if (!modelDisabled(profile, model) && profile.models.some((m) => variants.includes(concreteModelKey(m)))) return model.trim();
+    if (exact.includes("/")) return null;
+    // Provider-free spelling may normalize Claude's version dots. Keep any other qualifier intact.
+    const bare = claudeVersionKey(exact);
+    const aliases = profile.models.filter((m) =>
+      claudeVersionKey(concreteModelKey(m).split("/").at(-1)!) === bare && !modelDisabled(profile, m),
+    );
+    return aliases.length === 1 ? aliases[0]! : null;
+  }
   if (modelDisabled(profile, model)) return null;
+  if (profile.runtime === "acp" || (profile.runtimes.length === 1 && profile.runtimes[0] === "acp")) {
+    return profile.models.find((m) => m === model) ?? null;
+  }
   const direct = profile.models.find((m) => m === model) ?? profile.models.find((m) => sameModel(m, model));
   if (direct !== undefined) return direct;
   if (profile.runtimes.includes("agy")) {
@@ -455,6 +526,7 @@ export const sameModel = (a: string, b: string): boolean => a === b || modelKey(
 /// including home (a null workspace denotes home).
 export const allowedIn = (profile: Profile, ws: string | null, home: string | null): boolean => {
   const at = ws ?? home;
+  if (profile.runtime === "acp" && at !== null && (home === null || at !== home)) return false;
   const share = profile.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
   if (share?.borrowed === true) return at === null || !Array.isArray(share.workspaces) || share.workspaces.includes(at);
   return at === null || !(profile.withheld ?? []).includes(at);

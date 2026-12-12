@@ -371,10 +371,10 @@ fn ProfileDoor::drain_share_events_at(
   let mut changed = false
   for ev in owner.borrow.drain_events() {
     match ev {
-      host_upkeep::ShareEvent::BorrowUnavailable(id) => {
+      host_upkeep::ShareEvent::BorrowUnavailable(id, not_renewed) => {
         let host_name = borrowed_host_name(w_opt, self.data, id)
         let words = failover_words_for(w_opt, self.data)
-        self.mark_borrow_unavailable(db, id, host_name, words, now_ms)
+        self.mark_borrow_unavailable(db, id, host_name, words, now_ms, not_renewed~)
         changed = true
       }
       host_upkeep::ShareEvent::HostRecovered(host) => {
@@ -382,6 +382,11 @@ fn ProfileDoor::drain_share_events_at(
       }
       host_upkeep::ShareEvent::HostStatusAsk(pid, recheck, restricted, req) => {
         if self.handle_host_status_ask(w_opt, db, pid, recheck, restricted, req, now_ms, owner_opt=Some(owner)) { changed = true }
+      }
+      host_upkeep::ShareEvent::PoolConfigured(ops) => {
+        let words = match w_opt { Some(w) => host_upkeep::config_lang(w, self.data); None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
+        self.pool_configured(words, owner.borrow.share_events, ops)
+        changed = true
       }
     }
   }

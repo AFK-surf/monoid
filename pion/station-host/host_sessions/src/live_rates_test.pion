@@ -126,7 +126,7 @@ test "parity(live.ts rate): output counted is told as a rate, 0 once quiet, and 
 test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rates, with each session's rate now" {
   let ev = lr_events("live-rates-open")
   let (pool, box) = test_events_pool_box()
-  ev.attach_pool(pool, box)
+  attach_test_lane(ev, pool, box)
   let now = events_now()
   ev.tell_live_at("home", lr_step("{\"kind\":\"start\",\"id\":\"th\",\"step\":\"thinking\"}"), now - 1000L)
   ev.tell_live_at("home", lr_delta("th", "text", "", Some(40)), now)
@@ -134,8 +134,8 @@ test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rat
   let home = viewer_of("w1", true, "member")
   let opened = fn(token : Int64, path : String) -> (String, String) {
     ev.open(host_mesh::MemberAsk::new(home, "GET", path, "{}", "", token, inbox), fn(_) { None })
-    match pool.queue.try_recv() {
-      Ok(Some(Job::SharedOf(j))) => ev.shared_read_done(SharedOfDone::{ seq: j.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+    match lane_take(ev) {
+      Some(LaneJob::SharedOf(j)) => ev.shared_read_done(SharedOfDone::{ seq: j.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
       _ => ()
     }
     while true {

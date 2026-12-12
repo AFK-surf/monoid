@@ -10,6 +10,7 @@ import "text"
 import "ui"
 import "utf16"
 import "view"
+import "words"
 
 // Home's chats as a board (sfbase's board.mbt) made once as nodes: on the page's own paper, no frame round a column,
 // its title standing on the paper and its cards under it; a card the chat's title, where it stands now, and where it
@@ -409,6 +410,11 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
   let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
   let ws = fn() { collections::opt_map(workspace(), fn(w) { w.id }).unwrap_or("") }
+  // A card can outlive the composer that made it. Present sharing on the board itself.
+  let outside_key = fn() { "board-dispatch:" + ws() }
+  v.reacts(fn() { collections::opt_map(sfbase::outside_asking(outside_key()), fn(s) { (s.id, s.open.get()) }) }, fn(_) {
+    outside_shown(src, outside_key())
+  })
   // (the chats, the drafts and the workspace's stations a draft may go to, as their rows say them: each worked out once
   // for all that reads it, told only as it comes out otherwise)
   let items_now = signals::computed(fn(_) {
@@ -1443,14 +1449,14 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
   }
   // (its words let go of with it: the next draft's are its own)
   let emptied = fn(w : sfbase::Writing) {
-    w.field.set("")
+    sfbase::refs_put(w.key, w.field, "")
     sfbase::writing_text(own.src, w, "")
   }
   let restore_slot = fn(fid : String, fwords : String) {
     sfbase::board_writing_restore(ws, fid)
     own.draft_id.set(fid)
     let restored = sfbase::writing(own.src, sfbase::board_file_key(ws, fid))
-    restored.field.set(fwords)
+    sfbase::refs_put(restored.key, restored.field, fwords)
     sfbase::writing_text(own.src, restored, fwords)
     if wide {
       sfbase::board_adding.set(true)
@@ -1471,11 +1477,12 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
   let add = fn(w : sfbase::Writing, start : Bool) {
     let st = signals::untracked(fn() { board_station_now(own) })
     guard st != "" &&
-    w.pending.untracked() == 0 &&
+    w.pending.untracked() <= w.pending_text() &&
     !collections::arr_iter(w.files.untracked()).any(fn(f) { settings::text(Some(f), "error") != "" }) else {
       return
     }
-    let words = w.field.commit_composing()
+    w.field.commit_composing() |> ignore
+    let words = sfbase::refs_serialized(w.key, w.field)
     let name = collections::opt_map(own.stations_by.peek(st), fn(s) { s.name }).unwrap_or("")
     let from = match card_at.v {
       Some(c) if c.alive() => Some(c.placed_window_now())
@@ -1495,15 +1502,15 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
     }
     let draft : sfbase::BoardDraft = sfbase::BoardDraft::{
       id: id,
-      title: utf16::trim(words, chars=" \n\r\t"),
+      title: words::js_space_trim(words),
       station: st,
       station_name: name,
       files: attached,
+      encoding: 1,
     }
     let added = sfbase::board_draft_add(own.src, ws, words, st, name, id=id, files=attached, on_saved=fn() {
       if start {
-        own.start_from = collections::opt_map(from, fn(r) { (st + "/" + sfbase::board_key_of(draft), r) })
-        sfbase::board_start(own.src, ws, draft)
+        board_dispatch(own, ws, draft, from)
       }
     }, on_failed=fn(err) {
       failed[0] = true
@@ -1991,16 +1998,14 @@ fn CardHand::up(self : CardHand) -> Unit {
 fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own : BoardOwn, id : String, lane : String) -> Unit {
   let d = fn() { collections::ordered_map_get_mapkey((own.drafts_by)(), id) }
   let title = fn() {
-    collections::opt_map(d(), fn(d) { if d.title == "" { collections::opt_map(collections::arr_get(d.files, 0), fn(f) { f.name }).unwrap_or("") } else { d.title } }).unwrap_or("")
+    collections::opt_map(d(), fn(d) { if d.title == "" { collections::opt_map(collections::arr_get(d.files, 0), fn(f) { f.name }).unwrap_or("") } else { sfbase::board_draft_display_title(d.title, d.encoding) } }).unwrap_or("")
   }
   let card_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   // (started from `from` in the window: its chat's card flies in from there, board_chat_card's)
   let start_from = fn(from : (Double, Double, Double, Double)) {
     match signals::untracked(d) {
       Some(d) => {
-        // (its chat's card is of the key it is made under: its row's all along)
-        own.start_from = Some((d.station + "/" + sfbase::board_key_of(d), from))
-        sfbase::board_start(src, signals::untracked(own.ws), d)
+        board_dispatch(own, signals::untracked(own.ws), d, Some(from))
       }
       Option::None => ()
     }
@@ -2113,6 +2118,22 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
 }
 
 ///|
+/// Check the exact saved title before creating a chat, including launches from a card's menu.
+fn board_dispatch(own : BoardOwn, ws : String, d : sfbase::BoardDraft, from : Option[(Double, Double, Double, Double)]) -> Unit {
+  // Older stations can drop encoding, and a station can change its display name.
+  let stale = fn() {
+    let current = signals::untracked(fn() { sfbase::board_drafts_of(own.src, ws) })
+    !collections::arr_iter(current).any(fn(now) {
+      now.id == d.id && now.title == d.title && now.station == d.station && now.files == d.files
+    })
+  }
+  sfbase::send_sharing(own.src, "board-dispatch:" + ws, d.station, d.title, fn(_) {
+    own.start_from = collections::opt_map(from, fn(r) { (d.station + "/" + sfbase::board_key_of(d), r) })
+    sfbase::board_start(own.src, ws, d)
+  }, arm_take=false, stale=stale)
+}
+
+///|
 /// Draft `id`'s panel, opened by its card `from` (beside it; a sheet from the foot on 小屏): its words, the pictures and
 /// files it carries, where it runs (the workspace's stations; kept to its own while it carries files this device does
 /// not hold) and on what (the one model control, picked for it alone: `board:<id>`); at its foot 完成 and 派发 (`start`).
@@ -2123,17 +2144,16 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
   guard signals::untracked(fn() { collections::ordered_map_get_mapkey((own.drafts_by)(), id) }) is Some(d0) else { return }
   let field = ui::Field::new()
   // (its own words, not the name of its first file standing in for them)
-  field.set(d0.title)
-  let station = signals::signal(d0.station)
-  let kept = signals::ref_new(false)
-  let keep = fn() {
-    guard !kept.v else { return }
-    kept.v = true
-    let st = station.untracked()
-    let name = collections::opt_map(own.stations_by.peek(st), fn(s) { s.name }).unwrap_or(d0.station_name)
-    sfbase::board_draft_set(src, ws, id, field.commit_composing(), st, name)
-    // (the next one written goes where this one was sent last)
-    if st != d0.station { own.station.set(st) }
+  board_edit_seq.v += 1
+  let edit_key = "board-edit:" + ws + ":" + id + ":" + board_edit_seq.v.to_string()
+  sfbase::refs_follow(src, edit_key, field)
+  let unsaved = sfbase::board_unsaved_edit(ws, id)
+  if unsaved is Some((title, _)) {
+    sfbase::refs_put(edit_key, field, title)
+  } else if d0.encoding >= 1 {
+    sfbase::refs_put(edit_key, field, d0.title)
+  } else {
+    field.set(d0.title)
   }
   // (where it may go: the workspace's stations while this device holds every file it carries, as its composer goes up
   // to whichever station it is sent to; else its own alone, the station that keeps the files it was given)
@@ -2153,6 +2173,45 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
       collections::arr_filter(all, fn(s) { s.station == d0.station })
     }
   }
+  let station = signals::signal(match unsaved {
+    Some((_, st)) if collections::arr_iter(signals::untracked(stations)).any(fn(s) { s.station == st }) => st
+    _ => d0.station
+  })
+  let saving = signals::ref_new(false)
+  let saved_ok = signals::ref_new(false)
+  let gone = signals::ref_new(false)
+  let left : signals::Ref[Option[(String, String)]] = signals::ref_new(None)
+  let failed = fn(err : String) { if err != "" { sfbase::toast_later(err) } }
+  let keep = fn(after : () -> Unit) {
+    guard !saving.v && !saved_ok.v else { return }
+    let st = station.untracked()
+    field.commit_composing()
+    let title = sfbase::refs_serialized(edit_key, field)
+    if gone.v && sfbase::board_unsaved_edit(ws, id) == Some((title, st)) { return }
+    saving.v = true
+    let name = collections::opt_map(own.stations_by.peek(st), fn(s) { s.name }).unwrap_or(d0.station_name)
+    // Escape during a save can leave a newer edit. Save it after the first reply, without dispatch.
+    let save_later_edit = fn() {
+      guard left.v is Some((last, dest)) && (last != title || dest != st) else { return false }
+      let label = collections::opt_map(own.stations_by.peek(dest), fn(s) { s.name }).unwrap_or(d0.station_name)
+      sfbase::board_draft_set(src, ws, id, last, dest, label, on_saved=fn() {
+        if dest != d0.station { own.station.set(dest) }
+      }, on_failed=failed)
+      true
+    }
+    sfbase::board_draft_set(src, ws, id, title, st, name, on_saved=fn() {
+      saving.v = false
+      if save_later_edit() { return }
+      // Typing while the save was pending keeps the new edit open for its own save.
+      if !gone.v && (station.untracked() != st || sfbase::refs_serialized(edit_key, field) != title) { return }
+      saved_ok.v = true
+      if st != d0.station { own.station.set(st) }
+      if !gone.v { after() }
+    }, on_failed=fn(err) {
+      saving.v = false
+      if !save_later_edit() { failed(err) }
+    })
+  }
   sf::panel_nodes(board_words("edit"), fn(p, close) {
     p.gap(.Is(12.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
     // (everything it holds starting on its title's line: the words where they start, its pictures, and the station's
@@ -2162,9 +2221,10 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
       fb.padding(.By(fn() { (words_at(), 0.0, words_at(), 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(fb, field)
-      let typed = ui::field(fb, field, placeholder=board_words("placeholder"), label=board_words("placeholder"), max_lines=8, enter_sends=true, submitted=fn(_) {
-        keep()
-        close()
+      let typed = ui::field(fb, field, placeholder=board_words("placeholder"), label=board_words("placeholder"), max_lines=8, words=true, look=sfbase::refs_look_by(edit_key, fn() { sf::theme().p.accent }), edit=fn(e) {
+        sfbase::refs_edited(src, edit_key, field, station.untracked(), false, e)
+      }, enter_sends=true, submitted=fn(_) {
+        keep(close)
       }, size_by=fn() { sf::theme().t.ui }, colors_by=fn() {
         let pal = sf::theme().p
         (pal.text, pal.subtle, pal.accent)
@@ -2200,16 +2260,25 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
       }, loc="src/sfpages/board_node.pion@stillfail")
     }, loc="src/sfpages/board_node.pion@stillfail")
     |> ignore
-  }, from=.Node(from), gone=keep, foot=fn(f, close) {
+  }, from=.Node(from), gone=fn() {
+    gone.v = true
+    if saving.v {
+      field.commit_composing()
+      left.v = Some((sfbase::refs_serialized(edit_key, field), station.untracked()))
+    } else {
+      keep(fn() { })
+    }
+    sfbase::refs_drop(edit_key)
+  }, foot=fn(f, close) {
     sf::button_node(f, fn() { sf::t("common.done") }, fn() {
-      keep()
-      close()
+      keep(close)
     }, loc="src/sfpages/board_node.pion@stillfail")
     |> ignore
     sf::button_node(f, fn() { board_words("dispatch") }, fn() {
-      keep()
-      close()
-      start()
+      keep(fn() {
+        close()
+        start()
+      })
     }, tone=.Primary, loc="src/sfpages/board_node.pion@stillfail")
     |> ignore
   })

@@ -52,6 +52,11 @@ export type Held = {
   /// The numbers held of a channel, in order; the lowest and highest of them and how many (null: none); how many of
   /// `from ..= to`.
   numbers(channel: Channel): readonly number[];
+  kept?(channel: Channel): { min: number; max: number; count: number } | null | undefined;
+  ends?(channel: Channel): { min: number; max: number } | null;
+  numbersBetween?(channel: Channel, from: number, to: number, desc?: boolean): readonly number[];
+  grown?(channel: Channel): number;
+  unbrokenLowStep?(channel: Channel): { done: true; low: number } | { done: false };
   span(channel: Channel): { min: number; max: number; count: number } | null;
   count(channel: Channel, from: number, to: number): number;
   /// Items into a channel, by number, in place of those held under the same numbers. `cutAfter`: nothing past it is
@@ -169,6 +174,10 @@ export class Channels {
 
   // ── the rule ──
 
+  #ends(c: Channel) {
+    return this.#held.ends ? this.#held.ends(c) : this.#held.span(c);
+  }
+
   /// Whether the device is behind on a channel it holds some of: it goes further than what is held, or what is held has
   /// a hole. What is before all that is held is not that (brought in the background, or as asked), nor is a channel
   /// none of which is held (brought when a UI shows it, or in the background).
@@ -178,6 +187,12 @@ export class Channels {
     // the lowest to the highest, a hole. Every number held is not read: a burst of letters for chats held whole was
     // their every number read again, `event.letters` 2.7 s of a phone's chat.open, 2026-12-04)
     if (c.kind.whole) {
+      if (this.#held.kept && this.#held.kept(c) === undefined && this.#held.unbrokenLowStep) {
+        const ends = this.#ends(c);
+        if (!ends || this.#held.head(c) > ends.max) return ends !== null;
+        const step = this.#held.unbrokenLowStep(c);
+        return !step.done || step.low > Math.max(ends.min, c.kind.first);
+      }
       const span = this.#held.span(c);
       return span !== null && (this.#held.head(c) > span.max || span.count < span.max - span.min + 1);
     }
@@ -185,11 +200,27 @@ export class Channels {
     // what came after it, never what is before it (`#window`). Whatever reads it, what is before its latest page is
     // gone back to a page at a time (`next`): a hole there (a chat opened again after its agent went on for days) read
     // whole in one go asked its station for thousands of pages.
+    const latest = this.#latestWindow(c);
+    if (latest === null) return false;
+    return latest.window.length === 0 || fill.behind(latest.window, latest.head);
+  }
+
+  /// Bounded latest-page window for a non-whole channel (`TRANSCRIPT`): uses O(log N) `ends` + bounded
+  /// `numbersBetween` when available (never O(N) `numbers`), falling back to `numbers` for minimal test `Held` mocks.
+  #latestWindow(c: Channel): { window: readonly number[]; head: number } | null {
+    if (this.#held.ends && this.#held.numbersBetween) {
+      const ends = this.#held.ends(c);
+      if (ends === null) return null;
+      const head = Math.max(this.#held.head(c), ends.max);
+      const from = Math.max(c.kind.first, head - c.kind.page + 1);
+      const nums = this.#held.numbersBetween(c, from, Math.max(head, ends.max), false);
+      const window = ends.min < from && nums.length > 0 && nums[0] !== from ? [from - 1, ...nums] : nums;
+      return { window, head };
+    }
     const held = this.#held.numbers(c);
-    if (held.length === 0) return false;
+    if (held.length === 0) return null;
     const head = Math.max(this.#held.head(c), held[held.length - 1]!);
-    const window = this.#window(c, held, head);
-    return window.length === 0 || fill.behind(window, head);
+    return { window: this.#window(c, held, head), head };
   }
 
   /// What is held of a channel not kept whole from what is held, in its latest page (from `head` back a page), as
@@ -211,7 +242,7 @@ export class Channels {
 
   /// Whether a channel's latest items are not on the device: none held, or it goes further.
   latestMissing(c: Channel): boolean {
-    return fill.latestMissing(this.#held.span(c)?.max ?? null, this.#held.head(c));
+    return fill.latestMissing(this.#ends(c)?.max ?? null, this.#held.head(c));
   }
 
   // ── reading ──
@@ -219,19 +250,23 @@ export class Channels {
   /// The read that brings a channel's next items onto the device; null when it has all it is to have, or is left as it
   /// is. One brought whole: what came after what is held, then the highest hole, down to its first item. Else its
   /// latest page, while none is held.
-  next(c: Channel): fill.Read | null {
+  next(c: Channel, headHint?: number): fill.Read | null {
     if (this.#held.letGo(c)) return null;
-    if (c.kind.whole) return this.#fillNext(c);
+    if (c.kind.whole) return this.#fillNext(c, headHint);
     // Not brought whole: its latest page, then a hole in it; what is before that, while something reads it whole
     // (`Held.whole`), the page before the stretch held unbroken down from its latest page, one a bring.
+    const latest = this.#latestWindow(c);
+    if (latest === null) return { latest: true };
+    if (latest.window.length === 0) return { latest: true };
+    if (fill.behind(latest.window, latest.head)) return fill.next(latest.window, latest.head, c.kind.page);
+    if (this.#held.whole?.(c) !== true) return null;
+    if (this.#held.unbrokenLowStep) {
+      let step = this.#held.unbrokenLowStep(c);
+      while (!step.done) step = this.#held.unbrokenLowStep(c);
+      return step.low > c.kind.first ? { before: step.low } : null;
+    }
     const held = this.#held.numbers(c);
     if (held.length === 0) return { latest: true };
-    // (as far as it goes: what its station said, or what is held past that)
-    const head = Math.max(this.#held.head(c), held[held.length - 1]!);
-    const window = this.#window(c, held, head);
-    if (window.length === 0) return { latest: true };
-    if (fill.behind(window, head)) return fill.next(window, head, c.kind.page);
-    if (this.#held.whole?.(c) !== true) return null;
     let low = held.length - 1;
     while (low > 0 && held[low - 1] === held[low]! - 1) low--;
     return held[low]! > c.kind.first ? { before: held[low]! } : null;
@@ -240,9 +275,9 @@ export class Channels {
   /// fill.next of what is held of a channel, from its span where what is held has no hole (what it mostly is): its every
   /// number read only where it has one. A station's history swept in the background read every number of every chat's
   /// entries to say what to read of each next (`batched`).
-  #fillNext(c: Channel): fill.Read | null {
+  #fillNext(c: Channel, headHint?: number): fill.Read | null {
     const span = this.#held.span(c);
-    const head = this.#held.head(c);
+    const head = headHint !== undefined ? headHint : this.#held.head(c);
     if (span === null) return { latest: true };
     if (head > span.max) return { after: span.max };
     if (span.count !== span.max - span.min + 1) return fill.next(this.#held.numbers(c), head, c.kind.page);
@@ -272,17 +307,61 @@ export class Channels {
   #page(c: Channel, priority: number, how: "whole" | "latest"): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (!this.#reach.reached(c.station)) return;
-      const top = this.#unsure.delete(keyOf(c)) && !this.#held.letGo(c) ? (this.#held.span(c)?.max ?? null) : null;
-      const read: fill.Read | null = top !== null ? { after: top } : this.next(c);
+      const top = this.#unsure.delete(keyOf(c)) && !this.#held.letGo(c) ? (this.#ends(c)?.max ?? null) : null;
+      let read: fill.Read | null;
+      if (top !== null) {
+        read = { after: top };
+      } else if (c.kind.whole && this.#held.unbrokenLowStep && this.#held.kept && this.#held.kept(c) === undefined) {
+        const ends = this.#ends(c);
+        if (!ends) read = { latest: true };
+        else if (this.#held.head(c) > ends.max) read = { after: ends.max };
+        else {
+          let step = this.#held.unbrokenLowStep(c);
+          while (!step.done) {
+            yield* this.#reach.turn();
+            if (!this.#reach.reached(c.station) || this.#held.letGo(c)) return;
+            step = this.#held.unbrokenLowStep(c);
+          }
+          const to = step.low - 1;
+          if (to < c.kind.first || (how === "latest" && to < ends.min)) return;
+          const min = Math.max(c.kind.first, to - c.kind.page + 1);
+          const below = this.#held.numbersBetween?.(c, min, to, true)[0];
+          read = { from: below === undefined ? min : below + 1, to };
+        }
+      } else if (!c.kind.whole && this.#held.unbrokenLowStep) {
+        if (this.#held.letGo(c)) return;
+        const latest = this.#latestWindow(c);
+        if (latest === null || latest.window.length === 0) {
+          read = { latest: true };
+        } else if (fill.behind(latest.window, latest.head)) {
+          read = fill.next(latest.window, latest.head, c.kind.page);
+        } else if (this.#held.whole?.(c) !== true) {
+          read = null;
+        } else {
+          // Bounded 512-row descending probe: at most 1 window per turn, yielding via `this.#reach.turn()` between windows.
+          let step = this.#held.unbrokenLowStep(c);
+          while (!step.done) {
+            yield* this.#reach.turn();
+            if (!this.#reach.reached(c.station) || this.#held.letGo(c) || this.#held.whole?.(c) !== true) return;
+            step = this.#held.unbrokenLowStep(c);
+          }
+          read = step.low > c.kind.first ? { before: step.low } : null;
+        }
+      } else {
+        read = this.next(c);
+      }
       if (read === null) return;
-      const before = top !== null ? 0 : (this.#held.span(c)?.count ?? 0);
+      const useGrown = this.#held.grown !== undefined;
+      const before = top !== null ? 0 : useGrown ? this.#held.grown!(c) : (this.#held.span(c)?.count ?? 0);
       const revision = this.#held.revision?.(c);
       const outcome = this.#tookResult(c, read, yield* Effect.result(this.#reach.read(c.station, c.kind.path(c.id, read), { quiet: true })), revision);
       if (outcome.stale || !outcome.ok) return;
       // More to bring: asked again, behind what is more urgent. Not after a read that brought nothing new (its station
       // does not have what is asked: asked again, it would answer the same), but for the asking of what came after.
-      const brought = top !== null || (this.#held.span(c)?.count ?? 0) > before;
-      if (brought && (how === "whole" ? this.next(c) !== null : this.behind(c))) this.bring(c, priority, how);
+      const brought = top !== null || (useGrown ? this.#held.grown!(c) : (this.#held.span(c)?.count ?? 0)) > before;
+      // Leave a whole-channel probe to the next turn. A latest-only read stops at a contiguous
+      // suffix, even if there are earlier pages the background sweep has yet to bring.
+      if (brought && (how === "whole" ? this.#held.unbrokenLowStep || this.next(c) !== null : this.behind(c))) this.bring(c, priority, how);
     });
   }
 
@@ -293,7 +372,7 @@ export class Channels {
       this.bring(c, Priority.background, "latest");
       return { count: 0, ok: false, stale: true };
     }
-    const nothing = this.#held.span(c) === null;
+    const nothing = this.#ends(c) === null;
     if (answer._tag === "Failure") {
       this.#reach.answered(c, answer.failure, nothing);
       return { count: 0, ok: false, stale: false };
@@ -308,9 +387,14 @@ export class Channels {
 
   /// A channel's next read as one of a batch of reads (a station's history swept in the background): its path, and what
   /// its answer does (how many items came). Null when there is nothing to read of it.
-  batched(c: Channel): { path: string; took(answer: Answered): number } | null {
-    const read = this.next(c);
+  batched(c: Channel, headHint?: number): { path: string; took(answer: Answered): number } | null {
+    const read = this.next(c, headHint);
     if (read === null) return null;
+    return this.batchedAs(c, read);
+  }
+
+  /// `read` of a channel (one the history worked out itself: a long thread's hole, `sync.ts` `#longRead`) asked in a batch.
+  batchedAs(c: Channel, read: fill.Read): { path: string; took(answer: Answered): number } {
     const revision = this.#held.revision?.(c);
     return { path: c.kind.path(c.id, read), took: (answer) => this.#tookResult(c, read, answer, revision).count };
   }
@@ -323,13 +407,13 @@ export class Channels {
       if (n !== null) {
         this.#held.raise(c, n);
         if (this.#held.count(c, n, n) > 0) return Effect.void;
-        const span = this.#held.span(c);
+        const span = this.#ends(c);
         if (span !== null && n > span.max + c.kind.page) {
           if (!this.#reach.reached(c.station)) return Effect.void;
           const from = Math.max(c.kind.first, n - c.kind.page + 1);
           return Effect.ignore(this.range(c, from, n, { quiet: true }));
         }
-      } else if (c.kind.whole && this.#held.span(c) !== null) this.#unsure.add(keyOf(c));
+      } else if (c.kind.whole && this.#ends(c) !== null) this.#unsure.add(keyOf(c));
       const asked = this.bring(c, priority, "latest");
       return asked === null ? Effect.void : Effect.ignore(Deferred.await(asked));
     });

@@ -506,33 +506,76 @@ fn chat_body_piece_make(piece : Option[sf::MdPiece]) -> Int {
 }
 
 ///|
+/// Ordinary shapes are non-negative. Keep separate pools for the last slice of
+/// an approval or a post with files. Only the same message can use its controls again.
+let chat_approval_shape : Int = -1
+
+///|
+let chat_files_shape : Int = -2
+
+///|
 /// The make of block row `r` of chat `here`'s list is put by as and taken for (View::scrolls_window's `reused`): a
-/// message with no files (what files draw is made by them) and not the viewer's said while the chat shows (what was
-/// sent flies in), by who said it (the viewer, a person, still.fail's notice, an agent) and, an agent's with no card and
-/// nothing asked, which make of piece (chat_body_piece_code: a table's rows or a list's items too by which they are) and
-/// whether it is the first piece of one said while the chat shows (drawn as it is now: agent_said_node's `live_said`);
-/// whether its agent is one, and one of the chat's (its paths its files, its name's card), and whether the chat offers
-/// its messages (its thread: message_share_of), each made by it as the block is made. None for any other row: made
-/// and let go as it shows. A block taken for another row of its make shows it as one made for it would
-/// (chat_body_row, through its key); one said while the chat shows only once its coming is over (the list's
-/// `reused_slice`: chat_body_settled).
+/// regular message with no files drawn on this slice (what files draw is made by them) and not the viewer's said while the chat
+/// shows (what was sent flies in), by who said it (the viewer, a person, still.fail's notice, an agent) and, an agent's
+/// with no card and nothing asked on this slice, which make of piece (chat_body_piece_code: a single block's markdown
+/// kind, or a table's rows or a list's items too by which they are) and whether it is the first piece of one said while
+/// the chat shows (drawn as it is now: agent_said_node's `live_said`); whether its agent is one, and one of the chat's
+/// (its paths its files, its name's card), and whether the chat offers its messages (its thread: message_share_of), each
+/// made by it as the block is made. Non-last slices of a multi-slice agent message do not render trailing files or
+/// `agent_asks_node` (card/options/asked/proposal), so they stay reusable as long as no inline placed files (`m.placed`)
+/// or quote attachments on the first slice are present. For trailing files and options, see chat_bound_slice. A block
+/// taken for another row of its make shows it as one made for it would (chat_body_row, through its key); one said while
+/// the chat shows only once its coming is over (the list's `reused_slice`: chat_body_settled).
 fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::MdPiece]) -> Option[Int] {
-  guard r.entry is sfbase::Entry::Said(m) && !(m.said && m.mine) && m.attachments.is_empty() else { return Option::None }
+  guard r.entry is sfbase::Entry::Said(m) && !(m.said && m.mine) else { return Option::None }
   let made = if m.mine {
-    if m.quotes.is_empty() { 0 } else { return Option::None }
+    guard m.attachments.is_empty() && m.quotes.is_empty() else { return Option::None }
+    0
   } else if m.system {
+    guard m.attachments.is_empty() else { return Option::None }
     1
   } else if m.author_kind == "person" {
+    guard m.attachments.is_empty() else { return Option::None }
     2
   } else {
     let projects_on = signals::untracked(here.view).projects
-    guard m.card is None && m.options is None && !m.asked && !(projects_on && m.proposal is Some(_)) else { return Option::None }
+    let is_last = match piece {
+      Some(pc) => pc.last
+      Option::None => true
+    }
+    let after_first = chat_piece_after_first(piece)
+    if is_last {
+      guard !(projects_on && m.proposal is Some(_)) else { return Option::None }
+      if m.card is Some(card) {
+        guard card.kind == "options" && m.attachments.is_empty() && here.picture is None else { return Option::None }
+        // Only choice buttons. Do not keep an editor or a sign-in flow off screen.
+        guard card.phone is None && card.signin is None && card.rig is None && card.password is None && card.plugin is None else { return Option::None }
+        // A legacy vault request may have no ask. The ask itself can select an editor even without a vault ID.
+        if card.vault != "" || card.ask is Some(_) {
+          guard card.ask is Some(ask) && !ask.typed else { return Option::None }
+        }
+        return Some(chat_approval_shape)
+      }
+      guard m.options is None && !m.asked else { return Option::None }
+      if !m.attachments.is_empty() {
+        guard m.placed.is_empty() && m.quotes.is_empty() && here.picture is None else { return Option::None }
+        // Dispose the native video decoder as soon as its row leaves the window.
+        if collections::arr_iter(m.attachments).any(fn(a) { file_kind(a.name) == "video" }) { return Option::None }
+        return Some(chat_files_shape)
+      }
+    } else if !m.attachments.is_empty() {
+      guard m.placed.is_empty() && (after_first || m.quotes.is_empty()) else { return Option::None }
+    }
     let table = match piece {
       Some(pc) if pc.rows is Some(_) && pc.table => 1
       _ => 0
     }
-    let live_first = if m.said && !chat_piece_after_first(piece) { 1 } else { 0 }
-    3 + (chat_body_piece_code(piece) * 2 + table) * 2 + live_first
+    let kind = match piece {
+      Some(pc) if pc.rows is Option::None && pc.upto == pc.from + 1 => pc.kind
+      _ => 0
+    }
+    let live_first = if m.said && !after_first { 1 } else { 0 }
+    3 + ((chat_body_piece_code(piece) * 8 + kind) * 2 + table) * 2 + live_first
   }
   let agent = if made < 3 || m.by.agent == "" {
     0
@@ -543,6 +586,29 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
   }
   let shares = if signals::untracked(here.view).thread is Some(_) { 1 } else { 0 }
   Some((made * 3 + agent) * 2 + shares)
+}
+
+///|
+/// Bind all of a slice's state (including its exit animation and any outstanding
+/// callbacks) to one message. Pass the captured key and slice down, never the pool's
+/// mutable ones. A resolution of the same request still updates its row in place.
+fn chat_bound_slice(slot : view::View, key : () -> String, slice : () -> Int, row : (String) -> Option[ChatBodyRow], make : (view::View, () -> String, () -> Int, Option[ChatBodyKind]) -> Unit) -> Unit {
+  // Include the same piece discriminator as chat_body_row's pick in this switch.
+  // Keep the last selection while a removed key is leaving the list.
+  let last : signals::Ref[Option[(String, Int, Double, (ChatBodyKind, Int))]] = signals::ref_new(Option::None)
+  slot.switch_by(fn() {
+    let k = key()
+    let b = slice()
+    if row(k) is Some(r) {
+      let seq = match r.entry { .Said(m) => m.seq, _ => 0.0 }
+      last.v = Some((k, b, seq, chat_body_made_as(r, chat_body_piece(r.entry, b))))
+    }
+    last.v
+  }, fn(b, chosen) {
+    if chosen is Some((k, part, _, made_as)) {
+      make(b, fn() { k }, fn() { part }, Some(made_as.0))
+    }
+  }, loc="src/sfpages/chat_body_node.pion@stillfail")
 }
 
 ///|
@@ -806,13 +872,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
 
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
   v.transitions_only() |> ignore
-  // (戳一下's notes beside the rows keep clear of the bar over the list and of all that is pinned at its foot: the
-  // composer and the row standing on it (`foot_clear_extra`), not the room under the last row (`foot`))
-  v.lends(intent_note_margin, (
-    v,
-    fn() { (cover() + ui::Space::S2.px(), scroll.foot_covered_now() - foot() + ui::Space::S2.px()) },
-  ))
-  |> ignore
   let jump = ChatJump::new()
   // (the list's top: the bar and the room under it, its head; where it opens, where a go-to puts a message and the
   // unread line are counted from it, as before the bar's own edge was told the list)
@@ -1557,7 +1616,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       sight_window.dispose()
     }
   }
-  let row_of = fn(slot : view::View, key : () -> String, slice : () -> Int) {
+  let row_of = fn(slot : view::View, key : () -> String, slice : () -> Int, picked : Option[ChatBodyKind]) {
     slot.lends(sfbase::page_shows_lent, fn() {
       guard shows() else { return false }
       match sight_window.get() {
@@ -1573,7 +1632,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
     })
     |> ignore
-    chat_body_row(slot, src, here, key, slice, list, side, top, core, keeps, made, jump, fn() { collections::ordered_map_get_mapkey(came_at, key()) }, fn() {
+    chat_body_row(slot, src, here, key, slice, picked, list, side, top, core, keeps, made, jump, fn() { collections::ordered_map_get_mapkey(came_at, key()) }, fn() {
       let k = signals::untracked(key)
       // (its first slice takes the plan; those after it read it as taken, on its clock)
       if signals::untracked(slice) == 0 {
@@ -1722,13 +1781,19 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, fn() { chat_body_node_ask_older(asked_from_, here_, older_fails_, src_, to_, v3, wants_older_, true) }), near_foot=(1.0, wants_newer, ask_newer), // (a message, as it no more shows put by for the next of its make to come to show, its key that one's: what a hand
     // scrolling through a chat's history comes to, nothing made or let go for it (chat_body_shape); what moves as it
     // comes (what came by data, what was sent from here) only once its coming is over (chat_body_settled); what has
-    // files and the rest made and let go as before)
-    fn(slot, k) { row_of(slot, fn() { k }, fn() { 0 }) }, slices=fn(k) { (list.slices)(k) }, make_slice=fn(slot, k, b) { row_of(slot, fn() { k }, fn() { b }) }, reused_slice=fn(k, b) {
+    // a card or files can keep its controls only for the same message and slice)
+    fn(slot, k) { row_of(slot, fn() { k }, fn() { 0 }, Option::None) }, slices=fn(k) { (list.slices)(k) }, make_slice=fn(slot, k, b) { row_of(slot, fn() { k }, fn() { b }, Option::None) }, reused_slice=fn(k, b) {
       guard chat_body_settled(k, collections::ordered_map_get_mapkey(came_at, k), collections::ordered_map_get_mapkey(out_plans, k), collections::ordered_map_get_mapkey(out_taken, k), v.cause_at()) else {
         return Option::None
       }
       collections::opt_bind(signals::untracked(fn() { (list.row)(k) }), fn(r) { chat_body_shape(here, r, chat_body_piece(r.entry, b)) })
-    }, make_reused_slice=fn(slot, key, slice) { row_of(slot, key, slice) }, keep_first_slice=fn(k) { !message_inline(here) && (list.slices)(k) > 1 })
+    }, make_reused_slice=fn(slot, key, slice) {
+      if slot.reused_kind() == Some(chat_approval_shape) || slot.reused_kind() == Some(chat_files_shape) {
+        chat_bound_slice(slot, key, slice, list.row, row_of)
+      } else {
+        row_of(slot, key, slice, Option::None)
+      }
+    }, keep_first_slice=fn(k) { !message_inline(here) && (list.slices)(k) > 1 })
     |> ignore
     // (cut to itself at rest; not while its column is laid out narrower than it is drawn, the page on its way to another
     // width as the side panel slides (@sfbase.column_laid): what is in its foot is drawn as wide as the column is drawn
@@ -1786,8 +1851,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       chat_goes_to(v, src, r, jump, place, scroll, list, here.view, cover, top, width, shows)
       // (over the list: a passage a mouse picked in a message quoted by its pill)
       chat_quote_node(v, src, r, here, list)
-      // (experimental: pinned selection-intent replies floating at the top-right of the chat)
-      pinned_intents_node(v, src, here, r.station + ":" + r.session)
       // (a picture's 复制图片 chosen in its menu: read whole and put on the clipboard)
       menus_image_node(v)
       // something sent from here into the chat (words, an answer picked on a card: sfbase's sent_here_told), read up
@@ -2007,7 +2070,7 @@ fn chat_body_bands(o : view::View, list : ChatBodyList, under : (String) -> Opti
 /// as it is now (`key`): one key all along for a block made for it, or the key of each row a block put by is taken for
 /// in turn (View::scrolls_window's `reused`, chat_body_shape), what it shows of its row read through it, so the block
 /// shows a row taken for it as one made for that row would.
-fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, slice : () -> Int, rows : ChatBodyList, side : () -> Double, list_top : () -> Double, core : Option[settings::Core], keeps : ChatBodyKeeps, made : (String, view::View) -> Unit, jump : ChatJump, came : () -> Option[Double], out_plan : () -> Option[AgentOutPlan], lands : (Double) -> Unit, stick_top? : () -> Double, working_shows? : (String) -> Double, to? : sfbase::ChatRef, feedback_report? : () -> Option[codec::Json]) -> Unit {
+fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, slice : () -> Int, picked : Option[ChatBodyKind], rows : ChatBodyList, side : () -> Double, list_top : () -> Double, core : Option[settings::Core], keeps : ChatBodyKeeps, made : (String, view::View) -> Unit, jump : ChatJump, came : () -> Option[Double], out_plan : () -> Option[AgentOutPlan], lands : (Double) -> Unit, stick_top? : () -> Double, working_shows? : (String) -> Double, to? : sfbase::ChatRef, feedback_report? : () -> Option[codec::Json]) -> Unit {
   let working_shows = match working_shows { Some(x) => x, None => fn(_) { -1.0 } }
   let feedback_report = match feedback_report { Some(x) => x, None => fn() { Option::None } }
 
@@ -2032,6 +2095,11 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
   let piece_now = fn() { piece.get() }
   let top = fn() { if slice() > 0 { 0.0 } else { chat_body_gap_room(row().gap, (here.width)()) } }
   slot.owns(fn() { piece.dispose() }) |> ignore
+  if picked is Some(_) {
+    // The outer switch picked this slice. Its piece may only have been read
+    // untracked while building the controls. Release that read before the page rests.
+    slot.on_rest(fn() { if !piece.watched() { piece.dispose() } }) |> ignore
+  }
   // (the words ⌘F found while its bar is open in this chat, bold in a message's words, each coloured in and the time
   // the reader is at stroked: find_words_in, find_at_in; else a search's in the message it opened the chat at, bold,
   // each stroked: found_all)
@@ -2054,15 +2122,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       _ => Some(-1)
     } }
   }
-  // (whether the chat has 戳一下's notes in a margin at its rows' right: made with what holds their notes, and the
-  // room they take of the column where the rows' own side is not enough, only then, so that a row pays nothing for them
-  // in a chat with none (intent_notes_shown, intent_note_room, intent_notes_node); its rows made again as its first
-  // note comes or its last goes)
-  let notes_of = here.station + ":" + here.session
-  let noted = fn() { intent_notes_shown(notes_of, (here.width)()) }
-  slot.pick(fn() { (chat_body_made_as(row(), piece_now()), noted()) }, fn(p, made_noted) {
-    let (made_as, with_notes) = made_noted
-    let kind = made_as.0
+  let draw = fn(p : view::View, kind : ChatBodyKind) {
     // (told what holds it as it is made, and again as it is taken for another key)
     // (a slice after a long message's first told by its key and which it is, `k#b`: a name for what holds it alone)
     let made_key = fn() {
@@ -2082,7 +2142,6 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     let flash = chat_flash_way(p, whole_key, jump)
     let flash_lit = chat_passage_lit(p, whole_key, jump, flash)
     let lit = flash_lit
-    p.lends(intent_note_row, (p, slice)) |> ignore
     let m0 = { let subject = signals::untracked(entry); match subject {
       sfbase::Entry::Said(m) => m
       _ => chat_body_none
@@ -2092,15 +2151,6 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
         sfbase::Entry::Said(m) => m
         _ => m0
       } }
-    }
-    // (the words each 戳一下 of it was asked of lit as they are kept, all of them, its notes beside them in the margin at
-    // its right: intent_note_lits, as what its words' nodes mark of what they are in (md_lits), intent_notes_node; made
-    // so only in a chat with notes)
-    if with_notes {
-      p.lends(intent_note_gutter, true) |> ignore
-      p.lends(sf::md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
-      let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
-      p.padding(.By(fn() { (0.0, 0.0, note_room(), 0.0) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
     }
     let frame = fn(body : (view::View) -> Unit) { message_row_frame_node(p, key, side, top, body) |> ignore }
     match kind {
@@ -2241,10 +2291,11 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       KAway => frame(fn(b) { chat_away_node(b, src, here) })
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })
     }
-    if with_notes {
-      intent_notes_node(p, src, here, m, notes_of, whole_key, slice, top)
-    }
-  }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  }
+  match picked {
+    Some(kind) => draw(slot, kind)
+    Option::None => slot.pick(fn() { chat_body_made_as(row(), piece_now()) }, fn(p, made_as) { draw(p, made_as.0) }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  }
 }
 
 ///|

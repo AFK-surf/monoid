@@ -401,7 +401,6 @@ fn execute_connect_call(
       }
       cleanup_connect_upload_dirs(dirs)
       let ts = res?
-      if entry.kind == "feishu" { feishu_mark_spoke(stands, local, channel, thread_ts) }
       Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str(ts))]), None))
     }
     "begin" => {

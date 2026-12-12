@@ -24,7 +24,7 @@ import "view"
 /// sets before it is first drawn (the settings' own state: a station's part shown, a login marked); `host`, what the
 /// device's host says from the start, its Tester made (a performance record kept, newer builds asked for). `width`: how
 /// wide the page is given to be as it changes (`w` by default).
-fn setting_tester(route : settings::Route, w : Double, platform? : Int, mode? : String, over? : (sfbase::Source) -> sfbase::Source, h? : Double, ready? : () -> Unit, host? : (ui::Tester) -> Unit, env? : Array[(String, String)], width? : () -> Double) -> ui::Tester {
+fn setting_tester(route : settings::Route, w : Double, platform? : Int, mode? : String, over? : (sfbase::Source) -> sfbase::Source, h? : Double, ready? : () -> Unit, host? : (ui::Tester) -> Unit, env? : Array[(String, String)], width? : () -> Double, over_pages? : (sfbase::Source) -> sfbase::Source) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 0 }
   let mode = match mode { Some(v) => v, None => "settings" }
   let over = match over { Some(v) => v, None => fn(s) { s } }
@@ -47,6 +47,7 @@ fn setting_tester(route : settings::Route, w : Double, platform? : Int, mode? : 
   }
   // (an account's page made of what `over` puts in its account and station, as the core makes it)
   let src = sffixture::account_pages_over(over(sffixture::fixture(mode)))
+  let src = match over_pages { Some(f) => f(src), None => src }
   ready()
   sfbase::app.nav.push(sfbase::Page::Settings)
   sfbase::app.nav.push(sfbase::Page::Setting(route))

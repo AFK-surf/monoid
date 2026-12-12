@@ -296,6 +296,59 @@ test("a read the station refused: kept or rolled back, asked again, then told by
   }
 });
 
+function pickerStation() {
+  const answers = base();
+  const model = "gpt-6-astra";
+  const profiles = ["p1", "p2"].map((id) => ({
+    id, name: id + "@example.com", runtime: "codex", runtimes: ["codex"], models: [model], access: { kind: "subscription" }, check: { state: "ok" },
+  }));
+  answers["GET /overview"] = { ...answers["GET /overview"], profiles, accountSubsets: true };
+  Object.assign(answers["GET /chats?shared=1"][0].agents[0], { runtime: "codex", model });
+  const session = { ...answers["GET /sessions"][0], runtime: "codex", model, profile: "p1" };
+  answers["GET /sessions"] = [session];
+  answers["GET /sessions/k1"].session = session;
+  return answers;
+}
+
+test("a session picker leaves an unknown account selection alone when saving effort", async () => {
+  const pair = await Pair.of("session-save", () => {
+    const answers = pickerStation();
+    answers["GET /sessions"] = status(503, {});
+    answers["GET /sessions/k1"] = status(503, {});
+    answers["POST /sessions/k1/settings"] = { ok: true };
+    return answers;
+  });
+  try {
+    await pair.tell("overview", pair.answers[0]["GET /overview"]);
+    const params = { station: "ws/st", of: "session:k1" };
+    await pair.say({ id: 1, subscribe: { topic: "pick", ...params } });
+    await pair.say({ id: 2, call: "pick.save", params: { ...params, effort: "medium" } });
+    const writes = [pair.ts, pair.station].map(({ host }) => host.requests
+      .filter((r) => r.method === "POST" && r.url.endsWith("/sessions/k1/settings"))
+      .map((r) => JSON.parse(new TextDecoder().decode(r.body))));
+    assert.deepEqual(writes, [[{ model: "gpt-6-astra", effort: "medium" }], [{ model: "gpt-6-astra", effort: "medium" }]]);
+  } finally {
+    pair.close();
+  }
+});
+
+test("the open session picker follows the current account and a later pin", async () => {
+  const pair = await Pair.of("session-pick", pickerStation);
+  const selection = (v) => ({ current: v.accounts.find((a) => a.current)?.id, pinned: v.draft.profile, repick: v.repick });
+  try {
+    await pair.say({ id: 1, subscribe: { topic: "session", station: "ws/st", key: "k1" } });
+    await pair.say({ id: 2, subscribe: { topic: "pick", station: "ws/st", of: "session:k1" } });
+    await pair.tell("overview", pair.answers[0]["GET /overview"]);
+    const auto = same(pair, 2, "automatic allocation", selection);
+    assert.equal(auto.current, "p1");
+    assert.ok(auto.repick);
+    await pair.tell("session", { ...pair.answers[0]["GET /sessions"][0], profile: "p2", profilePinned: true });
+    assert.deepEqual(same(pair, 2, "pinned account", selection), { current: "p2", pinned: "p2", repick: undefined });
+  } finally {
+    pair.close();
+  }
+});
+
 test("a second agent joins a chat and a new chat comes: sessions and threads merged into the list", async () => {
   const pair = await Pair.of("merge", base);
   try {
@@ -414,6 +467,63 @@ test("another workspace beside: what each says stays its own, as the one in view
       same(pair, 8, `the other's list, ${ws} in view`);
       same(pair, 9, `the marks, ${ws} in view`);
     }
+  } finally {
+    pair.close();
+  }
+});
+
+// (the jobs' chats as each core finds them, `data.ts` `chatOfJob`, `cc_job_chats.pion`: a job's session a chat's id,
+// listed or archived; a chat's own session; a sub-agent's, among a chat's agents alone; one no chat has; one that is an
+// archived chat's id and a listed chat's session at once, where the listed one comes first; a job that names its chat)
+test("jobs' chats: by a chat's id listed or archived, its session, a sub-agent's, none, and a listed one before an archived one", async () => {
+  const startedAt = 1;
+  const job = (id, session, more = {}) => ({ id, session, name: `job ${id}`, command: `run ${id}`, state: "running", port: null, startedAt, notices: [], ...more });
+  const jobs = [
+    job("j-id", "c-a"),
+    job("j-session", "k-a"),
+    job("j-sub", "k-sub"),
+    job("j-archived", "c-arch"),
+    job("j-none", "nope"),
+    job("j-both", "c-x"),
+    job("j-chat", "k-other", { chat: { id: "c-a", title: "部署", archived: false } }),
+  ];
+  const answers = () => {
+    const listed = chatsOf([
+      { thread: 7, title: "部署", agents: [{ key: "k-a" }], lastActiveAt: 7, last: { seq: 3 } },
+      { thread: 8, title: "子代理", agents: [{ key: "k-b" }, { key: "k-sub" }], lastActiveAt: 8, last: { seq: 1 }, mine: false },
+      { thread: 9, title: "同名", agents: [{ key: "c-x" }], lastActiveAt: 9, last: { seq: 1 } },
+    ]);
+    // (a chat's id apart from its session: the first one's)
+    listed["GET /chats?shared=1"][0].id = "c-a";
+    const archivedRow = (id, session, title, at) => ({ id, session, thread: null, title, agents: [{ key: session, runtime: "claude", model: null, effort: null, process: "cold", pending: 0, lastTurn: null }], last: null, lastActiveAt: at, archived: { at, by: "manual", alone: false } });
+    return {
+      ...base(),
+      ...listed,
+      "GET /chats?archived=1": [archivedRow("c-arch", "k-arch", "旧的", 5), archivedRow("c-x", "k-x", "旧的同名", 4)],
+      "GET /jobs": jobs,
+    };
+  };
+  const pair = await Pair.of("jobs-chats", answers, (s) => {
+    // (two members: whose a job is comes of its chat, `mine`)
+    s.cloud.also = { members: [{ id: "s1", email: "a@x.com", name: "A", role: "owner" }, { id: "s2", email: "b@x.com", name: "B", role: "member" }] };
+  });
+  try {
+    await pair.pi.call("budget.stationJobs", { station: "ws/st", body: jobs });
+    await pair.say({ id: 2, subscribe: { topic: "archive", scope: "ws" } });
+    await pair.say({ id: 5, subscribe: { topic: "longJobs", scope: "ws", every: true } });
+    await pair.say({ id: 6, subscribe: { topic: "fleet", scope: "ws" } });
+    await pair.say({ id: 7, subscribe: { topic: "chatJobs", station: "ws/st", thread: 7 } });
+    await pair.pass(2000);
+    const chatsOfJobs = same(pair, 5, "the long jobs and their chats", (v) => v);
+    same(pair, 6, "the fleet");
+    same(pair, 7, "a chat's jobs");
+    assert.ok(JSON.stringify(chatsOfJobs).includes("c-arch"), `the archived chat is named: ${JSON.stringify(chatsOfJobs).slice(0, 600)}`);
+    // (a job told again as it is held changes nothing; one moved is told)
+    await pair.tell("job", jobs[0]);
+    same(pair, 5, "a job told again as held");
+    await pair.tell("job", { ...jobs[2], name: "job j-sub moved" });
+    same(pair, 5, "a job moved");
+    same(pair, 6, "the fleet after a job moved");
   } finally {
     pair.close();
   }

@@ -53,12 +53,9 @@ pub fn msg(seq : Int, kind : String, by : codec::Json, text : String, when : Str
   } else {
     "ember"
   })), ("text", codec::Json::String(text)), ("attachments", codec::Json::Array([])), ("quotes", codec::Json::Array([])), ("createdAt", codec::Json::Number(seq.to_double(), Option::None)), ("mine", codec::Json::False), ("system", (if (kind == "ember") { codec::Json::True } else { codec::Json::False })), ("by", by), ("waiting", codec::Json::False), ("time", ago(when, "10/19 0\{seq % 10}:12:0\{seq % 6}"))])
-  // a person's words in runs, as the core gives them (views.ts drawn: personWords)
-  if kind == "person" {
-    match sf::kept_words(text) {
-      Some(w) => m.set("words", w)
-      Option::None => ()
-    }
+  // a person's words in runs, as the core gives them (`words::words_runs_of`)
+  if kind == "person" && text != "" {
+    m.set("words", sfbase::serialized_words_runs(text))
   }
   { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, v)
@@ -296,6 +293,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_model_limit(rich_chat(f.older), f.mode == "chat-model-limit-after")
         } else if f.mode == "chat-run-change" {
           with_run_change(rich_chat(f.older))
+        } else if f.mode.starts_with("triage-") {
+          with_triage_card(rich_chat(f.older))
         } else if f.mode == "chat-md" {
           with_md_message(rich_chat(f.older))
         } else if f.mode == "chat-feishu" {
@@ -429,6 +428,10 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       // (or the archive's row's: settings' fixture.mbt fx_archive, the same chats)
       if title == "" {
         title = archived_title(session)
+      }
+      // (triage-*: the failure 待处理 lists first, a chat of its own as a station's thread is)
+      if f.mode.starts_with("triage-") && session == "thread:21" {
+        return Some(fix_window_of(with_sent(triage_failed_chat(session), session), session))
       }
       Some(fix_window_of(with_sent(small_chat(title, session), session), session))
     }
@@ -992,10 +995,10 @@ fn outgoing_json_made(id : String, params : codec::Json, state : String, error :
     // (its time, as the core says it of `createdAt` from the moment it has it, sent or not: present.ts times)
     o.set("time", ago("刚刚", "10/19 09:12:00"))
   }
-  // its words in runs, as its message will draw them (views.ts drawn: personWords)
-  match sf::kept_words(settings::text(p, "text")) {
-    Some(w) => o.set("words", w)
-    Option::None => ()
+  // its words in runs, as its message will draw them (`words::words_runs_of`)
+  let sent_text = settings::text(p, "text")
+  if sent_text != "" {
+    o.set("words", sfbase::serialized_words_runs(sent_text))
   }
   if error != "" {
     o.set("error", codec::Json::String(error))
@@ -1166,10 +1169,6 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     "chat.relayPlaces" => Some(Ok(fix_relay_places()))
     "chat.relay" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
     "chat.skills" => Some(Ok(fix_chat_skills(p)))
-    "chat.selectionIntent" => {
-      let picked = settings::text(Some(params), "selection")
-      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("intent", codec::Json::String("解释选中内容在当前对话里的含义")), ("reply", codec::Json::String("关于「" + picked + "」：这是由轻量模型结合当前对话上下文自动推断并生成的示例回复。")), ("model", codec::Json::String("claude-sonnet-5")), ("effort", codec::Json::String("low")), ("tier", codec::Json::String("small"))]))),)
-    }
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     "chat.cc" => {
@@ -1377,20 +1376,21 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
       let chats : Array[codec::Json] = []
       for x in fix_outside {
         let (id, title, may) = x
-        if words.contains("@[" + title + "]") && !fix_xshared.contains(id) {
+        let mentioned = words.contains("@[" + title + "]") || words.contains("/chats/" + id) || words.contains("/ws2/st9/" + id)
+        if mentioned && !fix_xshared.contains(id) {
           chats.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws2/st9")), ("id", codec::Json::String(id)), ("title", codec::Json::String(title)), ("workspace", codec::Json::String("ws2")), ("workspaceName", codec::Json::String("个人")), ("may", (if may { codec::Json::True } else { codec::Json::False }))])))
         }
       }
       Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("chats", codec::Json::Array(chats))]))))
     }
     // those of them the viewer may share, shared with 星火工作室 (xshare.ts chat.outsideShare)
-    // those of them the viewer may share, shared with 星火工作室 (xshare.ts chat.outsideShare)
     "chat.outsideShare" => {
       let words = settings::text(p, "text")
       let mut shared = 0
       for x in fix_outside {
         let (id, title, may) = x
-        if may && words.contains("@[" + title + "]") && !fix_xshared.contains(id) {
+        let mentioned = words.contains("@[" + title + "]") || words.contains("/chats/" + id) || words.contains("/ws2/st9/" + id)
+        if may && mentioned && !fix_xshared.contains(id) {
           fix_xshared.set(id, true)
           shared += 1
         }
@@ -2395,6 +2395,46 @@ pub fn with_message(v : codec::Json, words : String, md? : Option[codec::Json]) 
     }
     _ => v
   }
+}
+
+///|
+/// 夜里的备份 (triage-*: decide_fixture's fix_triage_marks' failure): asked of Maple at night, its backup not run to the
+/// end, as the station says a turn that failed (its notice, failed), what 待处理 says of it.
+fn triage_failed_chat(session : String) -> codec::Json {
+  let claude = by_agent("anthropic", "claude", session)
+  let base = small_chat("夜里的备份", session)
+  guard base is codec::Json::Object(m) else { return base }
+  let o = m.copy()
+  o.set("messages", codec::Json::Array([
+    msg(1, "person", by_person("林"), "今晚把 Maple 上的数据库备份跑一遍，跑完告诉我。", "昨天 23:10", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(pairs) })),
+    msg(2, "agent", claude, "好的，开始备份：先导出快照，再压缩上传。", "昨天 23:11", collections::ordered_map_new()),
+    msg(3, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ 备份没有跑完：磁盘空间不足。", "02:14", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("备份没有跑完：磁盘空间不足"))])))]; collections::ordered_map_from_array(pairs) })),
+  ]))
+  codec::Json::Object(o)
+}
+
+///|
+/// The rich chat with a second card waiting on the viewer after its first (8): when to publish (12), three plain
+/// choices, none said more of (triage-*: two cards of one chat gone through one after the other, the second answered
+/// in its row of 待处理 too: decide_fixture's fix_triage_marks, the same posts and choices).
+fn with_triage_card(v : codec::Json) -> codec::Json {
+  guard v is codec::Json::Object(m) else { return v }
+  let o = m.copy()
+  let all = match collections::ordered_map_get_mapkey(m, "messages") {
+    Some(codec::Json::Array(a)) => a.copy()
+    _ => []
+  }
+  let option = fn(label : String) { codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(label))])) }
+  let card = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assigneeText", codec::Json::String("等 林 决定")), ("options", codec::Json::Array([option("今晚 8 点"), option("明早 9 点"), option("先不发")]))]))
+  all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "发布说明也写好了。选一个发布的时间？", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", card), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))), ("asked", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
+  o.set("messages", codec::Json::Array(all))
+  let asks = match collections::ordered_map_get_mapkey(m, "asks") {
+    Some(codec::Json::Array(a)) => a.copy()
+    _ => []
+  }
+  asks.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(12.0, Option::None))])))
+  o.set("asks", codec::Json::Array(asks))
+  codec::Json::Object(o)
 }
 
 ///|

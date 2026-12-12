@@ -108,6 +108,15 @@ test("options_show_the_recommended_one_last", () => {
 test("a_cards_line_is_its_whole_first_line", () => {
   assert.equal(d.line("**「共」改成按今天累计吗？**\n细节"), "待处理 · 「共」改成按今天累计吗？");
   assert.equal(d.line("\n\n## 选哪个"), "待处理 · 选哪个");
+  const text = "\r\n## [**预览版**](https://example.com/o/a/b/c) 可以合并吗？\r\n细节";
+  assert.equal(d.line(text), "待处理 · 预览版 可以合并吗？");
+  assert.equal(d.question(text), "预览版 可以合并吗？");
+  assert.equal(d.question("保留 `a__b`"), "保留 a__b");
+  for (const marker of ["##   ", "- ", "1. ", "---"]) {
+    assert.equal(d.line(`${marker}\r\n细节`), "待处理");
+    assert.equal(d.question(`${marker}\r\n细节`), "待处理");
+  }
+  assert.equal(d.question("\uFEFF\u3000\r\n\u00A0## **[运行 `**test**`](https://example.com) 吗？**\r\n细节"), "运行 **test** 吗？");
   const long = "字".repeat(50);
   assert.equal(d.line(long), `待处理 · ${long}`);
   assert.equal(d.line(""), "待处理");
@@ -121,6 +130,7 @@ test("pending_card_labels_are_localized_and_leave_the_question_separate", () => 
     assert.equal(row.decision.text, "Needs attention · Which domain?");
     assert.deepEqual(rowStateLine(row), ["Needs attention · Which domain?", null, "Which domain?", { kind: "decision", text: "Needs attention", rest: " · Which domain?" }]);
     assert.equal(d.line(""), "Needs attention");
+    assert.equal(d.line("Open [](https://example.com)"), "Needs attention · Open [link]");
   } finally {
     setCurrent("zh");
   }
@@ -563,4 +573,20 @@ test("a plugin ask's card says which plugin, its module's size and how it ended,
   const out = d.inMessages(msgs as J, null, []);
   assert.equal((out[0] as J).card.pluginAsk, undefined);
   assert.equal((out[1] as J).card.pluginAsk.request, "pa_0123456789abcdef0123456789abcdef");
+});
+
+test("quick_options_are_a_plain_cards_few_short_answers_the_recommended_last", () => {
+  const opts = (labels: J[]) => ({ type: "options", options: labels });
+  assert.deepEqual(d.quickOptions(opts([{ label: "合", recommended: true }, { label: " 先不合 " }, { label: "" }])), ["先不合", "合"]);
+  // too many, one too long, none, a text card, a station's approval, an ask of a vault item
+  assert.equal(d.quickOptions(opts([1, 2, 3, 4, 5].map((n) => ({ label: `选 ${n}` })))), null);
+  assert.equal(d.quickOptions(opts([{ label: "好" }, { label: "x".repeat(d.QUICK_LONGEST + 1) }])), null);
+  assert.deepEqual(d.quickOptions(opts([{ label: "x".repeat(d.QUICK_LONGEST) }])), ["x".repeat(d.QUICK_LONGEST)]);
+  assert.equal(d.quickOptions(opts([])), null);
+  // (one that says more of itself: read on the card, in its chat)
+  assert.equal(d.quickOptions(opts([{ label: "删库", detail: "不可恢复" }, { label: "先不" }])), null);
+  assert.deepEqual(d.quickOptions(opts([{ label: "好", detail: "  " }])), ["好"]);
+  assert.equal(d.quickOptions({ type: "text" }), null);
+  assert.equal(d.quickOptions({ ...opts([{ label: "确认", action: "close", id: "confirm" }]), move: { station: "s" } }), null);
+  assert.equal(d.quickOptions({ ...opts([{ label: "同意" }]), vault: { request: "r" } }), null);
 });

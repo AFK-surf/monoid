@@ -72,6 +72,20 @@ struct ProfileLogins {
   mut next_event : Int64
   mut next_run_id : Int64
   mut dirty : Bool
+  // The console's sign-in on this pool station (pool_logins.pion), what was last told the share actor of it, the ended
+  // ones kept for an id asked again (`<data>/share/pool-logins.json`, read once) and those of them not written yet,
+  // and how often this station had left the pool's role as last heard.
+  mut pool_login : Option[PoolLoginEntry]
+  mut pool_said : String
+  mut pool_recent : Array[base_codec::Json]
+  mut pool_recent_read : Bool
+  mut pool_recent_dirty : Bool
+  mut pool_unwritten : Array[String]
+  mut pool_seen_left : Int64
+  // Writes of the ended ones that fail before they are tried (tests: a disk that fails for a while, then mends).
+  mut pool_write_fails : Int64
+  // One-shot hook run after a write of the ended ones (tests: role change while persisting an end).
+  mut pool_on_write : Option[() -> Unit]
 }
 
 fn open_profile_logins(
@@ -95,6 +109,15 @@ fn open_profile_logins(
     next_event: PROFILE_LOGIN_EVENTS,
     next_run_id: 0L,
     dirty: false,
+    pool_login: None,
+    pool_said: "",
+    pool_recent: [],
+    pool_recent_read: false,
+    pool_recent_dirty: false,
+    pool_unwritten: [],
+    pool_seen_left: 0L,
+    pool_write_fails: 0L,
+    pool_on_write: None,
   }
 }
 
@@ -498,6 +521,10 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
 }
 
+// What refuses a drop (or a start in its place) of a sign-in that is writing what it signed in with (login.ts
+// `LOGIN_COMMITTING`).
+let LOGIN_COMMITTING : String = "sign-in is already completing"
+
 fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Option[String] = None) -> host_http::Reply {
   let p = match self.pending.get(id) {
     Some(x) => x
@@ -514,7 +541,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
       host_runtime::cancel(st.cancel)
       if !st.gate.try_cancel() {
         return reply(409, base_codec::json_stringify(base_codec::json_obj([
-          ("error", base_codec::json_str("sign-in is already completing")),
+          ("error", base_codec::json_str(LOGIN_COMMITTING)),
           ("job", profile_login_job_json(p)),
         ])))
       }
@@ -763,6 +790,8 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
   let dest = self.data + "/homes/" + profile_id
   if !station_sys::rename(p.home, dest) {
     p.create_error = Some("cannot move login home")
+    // (its home, which no profile has, removed: accounts/index.ts `pendingFailed`)
+    self.cleanup_home_async(p.home)
     return
   }
   // (accounts/index.ts `pendingChanged`: the account signed in, else its runtime's subscription in the station's words)
@@ -791,6 +820,7 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
   }
   match p.agy { Some(st) if st.enterprise => acc_fields.push(("enterprise", base_codec::json_bool(true))); _ => () }
   match p.kiro { Some(ks) => kiro_note_account(dest, "", ks.method); None => () }
+  match login_ultra(p) { Some(h) => { let _ = ultra_note_account(h, dest, None, Some(clock_now_ms(w))) }; None => () }
   let made = base_codec::json_obj([
     ("id", base_codec::json_str(profile_id)), ("name", base_codec::json_str(display_name)),
     ("runtime", base_codec::json_str(p.runtime)), ("access", base_codec::json_obj(acc_fields)),

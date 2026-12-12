@@ -52,6 +52,9 @@ pub enum Command {
   PostLogin(String)
   DeleteLogin(String)
   SubmitLoginCode(String, String)
+  // A pool sign-in's request on the status socket (pool_logins.pion): which (start, get, code, cancel), its id, its body,
+  // whether that was past POOL_LOGIN_BODY_MOST (not taken), and the pool left_gen captured before enqueueing.
+  PoolLogin(String, String, String, Bool, Int64)
   PostMachineProfile(String)
   // `/git-identities` on the station's own door: its method, query and body.
   GitIdentities(String, String, String)
@@ -70,7 +73,7 @@ pub enum Request {
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
-  CardPostsPrepared(Int64, Result[Unit, String])
+  MessagePrepared(Int64, Result[String, String])
   SubagentsCarried(SubagentsCarried)
   // What a turn's login renewal came to, by its lend key (claude_handed.pion).
   ClaudeHanded(String, Int64, Result[(Option[String], Bool, Int64), String])
@@ -86,6 +89,9 @@ pub enum Request {
   PlaceDrain
   PostFiled(PostFiled)
   RunnerReady(String, String, Option[String])
+  // A thread's command for a session, taken as delivered (thread_command.pion): its session, the command, and the
+  // message saying it (thread, n).
+  ThreadCommandAsked(String, ThreadCommand, Int64, Int64)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)
@@ -186,6 +192,8 @@ pub enum Request {
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
   SharedOfRead(SharedOfDone)
+  // A session's timeline read on the members' read lane: its end, for the transcript lengths (`LaneAfter::Timeline`).
+  TimelineEnd(String, Int64)
   SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
@@ -208,7 +216,7 @@ pub enum Request {
   // Automatic-decision refresh or review completed off-thread (decisions_member.pion).
   Decisions(DecisionsDone)
   // A profile created on the wait pool (POST /profiles or /profiles/machine): answer with scrubbed viewer overview & publish (P0).
-  ProfileCreated(String, host_mesh::MemberAsk, Bool)
+  ProfileCreated(String, host_mesh::MemberAsk, Bool, String)
   // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
   HandoffOpen(String,Channel[String])
   // A machine session going on in a chat, as far as the wait pool took it (machine_sessions.pion).
@@ -224,6 +232,48 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
     let body = if is_mcp { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))])) } else { words }
     let _ = done.send(host_http::Reply::{status:503,body:body})
   }
+}
+
+// The local status socket's pool sign-ins (`/v1/pool/logins*`, api/status.ts), the sessions actor's (pool_logins.pion).
+pub fn register_pool_logins(routes : host_http::Routes, box : host_runtime::Mailbox[Request], share : host_upkeep::ShareHandle) -> Unit {
+  routes.add("POST","/v1/pool/logins",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let left = match pool_login_before_body(req, share) { Err(r) => return host_http::Handler::Respond(r); Ok(n) => n }
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, pool_login_command("start", "", text, left), done) })
+  }))
+  routes.pattern("GET","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let left = match pool_login_before_body(req, share) { Err(r) => return host_http::Handler::Respond(r); Ok(n) => n }
+    let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("get", id, "", false, left), done) })
+  }))
+  routes.pattern("DELETE","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let left = match pool_login_before_body(req, share) { Err(r) => return host_http::Handler::Respond(r); Ok(n) => n }
+    let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("cancel", id, "", false, left), done) })
+  }))
+  routes.pattern("POST","/v1/pool/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let left = match pool_login_before_body(req, share) { Err(r) => return host_http::Handler::Respond(r); Ok(n) => n }
+    let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, pool_login_command("code", id, text, left), done) })
+  }))
+}
+
+// What a pool sign-in's request is answered before its body is read (api/status.ts): 409 off a pool, 413 where its
+// length is said past POOL_LOGIN_BODY_MOST (one sent in chunks is cut by its length once read: `pool_login_command`),
+// else the pool left_gen captured on arrival so a role leave while queued invalidates the request.
+fn pool_login_before_body(req : host_http::Request, share : host_upkeep::ShareHandle) -> Result[Int64, host_http::Reply] {
+  let (left, pool) = share.pool_role_state()
+  if !pool { return Err(said(409, host_upkeep::POOL_NOT_POOL)) }
+  match req.head.content_length() {
+    Some(n) if n > POOL_LOGIN_BODY_MOST.to_int64() => Err(said(413, "the pool login request is too large"))
+    _ => Ok(left)
+  }
+}
+
+// The most a pool sign-in's request may be (api/status.ts `POOL_LOGIN_MOST`): one past it handed on without its body.
+let POOL_LOGIN_BODY_MOST : Int = 16384
+
+fn pool_login_command(kind : String, id : String, text : String, left : Int64) -> Command {
+  if text.length() > POOL_LOGIN_BODY_MOST { Command::PoolLogin(kind, id, "", true, left) } else { Command::PoolLogin(kind, id, text, false, left) }
 }
 
 // Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and

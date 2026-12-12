@@ -132,6 +132,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.inflight_confirm_refresh.clear()
   self.chat_peeks.clear()
   self.station_searches.clear()
+  // (the workspaces' records as read last, and the stations' overview parts kept parsed, are the account's)
+  self.station_searches.workspace_docs.clear()
+  self.overview_parts.clear()
+  self.overview_parts_order.clear()
   self.drive_transfers.clear()
   self.screens.clear()
   self.rigs_devices.clear()
@@ -182,7 +186,6 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.minute_clock.let_go()
   self.search_stamps.clear()
   self.workspace_marks.clear()
-  self.pending_chats_changed_scopes.clear()
   self.pending_drawn_pages_by_station.clear()
   self.subchats_deps.clear()
   self.profile_pace_reads.clear()
@@ -291,14 +294,17 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.lock_pending.items.clear()
   self.station_workloads.clear()
   self.station_workload_keys.clear()
+  self.station_workloads_live.clear()
+  self.station_workloads_disk_loaded.clear()
+  self.station_workloads_deferred.clear()
+  self.station_usage_http_inflight.clear()
   self.station_workloads_inflight.clear()
-  self.station_workloads_pending.clear()
-  self.station_workloads_seq.clear()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.usage_memo.clear()
   self.local_outbox.rollback_staged_pending()
   self.doing.clear()
+  self.call_doing_let_go()
   self.clear_all_md_stores()
   self.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   self.router.invalidate_sub_cache_where(fn(_ : protocol::Topic) -> Bool { true })
@@ -421,6 +427,8 @@ pub fn ClientCore::rebind_default_station(
       }
       None => {
         let next_events = StationEvents::new(eff_ws, eff_st, self.db, self.outbox, off)
+        next_events.kept_docs = self.station_searches
+        next_events.handoff.wants_queue = self.station_wants
         if !self.membership.is_unauthenticated() && prev_email.length() > 0 {
           next_events.set_viewer_email(prev_email)
           next_events.set_viewer_selves(prev_selves)
@@ -515,7 +523,7 @@ pub fn ClientCore::switch_account_db(
   self.adb_save_pending_grants()
   self.db = new_db
   // (its statements timed by the clock the core's parts are: `set_spent_clock_us`)
-  self.db.clock_us = self.spent_clock_us
+  self.spent_clock_on_db()
   self.prefs_override = None
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_db)
@@ -600,7 +608,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
 
   self.adb_save_pending_grants()
   self.db = new_mem_db
-  self.db.clock_us = self.spent_clock_us
+  self.spent_clock_on_db()
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_mem_db)
   self.router.switch_db(new_mem_db)

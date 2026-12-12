@@ -183,3 +183,25 @@ test "comma-keyed: another station's word is kept and told the keeper together, 
   let kept = bridge.take_moved()
   debug_assert(kept.length() == 1 && kept[0] == "{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[1],\"sessions\":[]}", "kept")
 }
+
+test "comma-usage: a peer's word that its spending changed is kept with what moved; one from before says none; past the bound it is still said" {
+  let bridge = CommaBridge::new()
+  let row = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(_) => panic("bad row") } }
+  bridge.moved_there("w", "st2", row("{\"threads\":[],\"sessions\":[],\"usage\":true}"))
+  bridge.moved_there("w", "st3", row("{\"usage\":true}"))
+  bridge.moved_there("w", "st4", row("{\"threads\":[2],\"sessions\":[]}"))
+  bridge.moved_there("w", "st5", row("{\"threads\":[],\"sessions\":[],\"usage\":\"yes\"}"))
+  let said = bridge.take_moved()
+  debug_assert(said[0] == "{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[],\"sessions\":[],\"usage\":true}", said[0])
+  debug_assert(said[1] == "{\"ws\":\"w\",\"station\":\"st3\",\"whole\":true,\"usage\":true}", said[1])
+  debug_assert(said[2] == "{\"ws\":\"w\",\"station\":\"st4\",\"threads\":[2],\"sessions\":[]}", "a station from before says nothing of its spending: " + said[2])
+  debug_assert(!said[3].contains("usage"), "only `usage: true` says it: " + said[3])
+  // Past INDEX_MOVED_MOST: any chat, and each station whose spending changed still said, once.
+  bridge.moved_there("w", "st2", row("{\"threads\":[],\"sessions\":[],\"usage\":true}"))
+  for i in 0..<300 { bridge.moved_there("w", "st9", row("{\"threads\":[" + (i + 1).to_string() + "],\"sessions\":[]}")) }
+  bridge.moved_there("w2", "st2", row("{\"threads\":[1],\"sessions\":[],\"usage\":true}"))
+  let over = bridge.take_moved()
+  debug_assert(over.length() < 64 && over.contains("{\"all\":true}"), over.length().to_string())
+  debug_assert(over.contains("{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[],\"sessions\":[],\"usage\":true}"), "w's st2 spending still said")
+  debug_assert(over.contains("{\"ws\":\"w2\",\"station\":\"st2\",\"threads\":[1],\"sessions\":[],\"usage\":true}") || over.contains("{\"ws\":\"w2\",\"station\":\"st2\",\"threads\":[],\"sessions\":[],\"usage\":true}"), "w2's st2 spending said")
+}

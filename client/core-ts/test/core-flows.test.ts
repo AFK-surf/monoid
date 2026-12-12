@@ -2083,6 +2083,18 @@ test("a_chat_referred_to_goes_out_as_a_link_to_it", async () => {
   core.close();
 });
 
+test("self-hosted /o/ links kept via chat.refs expand on matching origin and drop wrong origin", async () => {
+  const { host, core } = await started();
+  const ui = core.connect();
+  const ok = "https://stillfail.test/o/ws/st/chat%3Ac-self";
+  const bad = "https://app.stillfail/o/ws/st/chat%3Ac-bad";
+  await ask(host, core, ui, 1, "chat.refs", { links: [["同源", ok], ["错域", bad]] });
+  call(core, ui, 2, "chat.send", { station: "ws/st", thread: 7, text: "看 @[同源] 和 @[错域]" });
+  await host.settle();
+  assert.equal(posted(host).at(-1).text, `看 [同源](${ok}) 和 @[错域]`);
+  core.close();
+});
+
 test("an_address_of_a_stations_own_page_kept_from_before_is_said_gone", async () => {
   const { host, core } = await started();
   const ui = core.connect();
@@ -4878,6 +4890,49 @@ test("review R13 saving an ordinary setting can create a device row without a wo
     const row = JSON.parse(new TextDecoder().decode(raw)).device;
     assert.equal(row.appearance, "dark");
     assert.equal(row.workspace, undefined);
+  } finally {
+    core.close();
+  }
+});
+
+// A card let go here (`decision.dismiss`) asks no more in the marks, summary and full alike, before its station's row
+// says so (pion/client-core `MarksChanging::card_settled`), a system card (a login) as much as one with options.
+test("a_card_let_go_counts_no_wait_in_the_marks_summary_or_full_before_its_station_echoes_it", async () => {
+  const message = (seq: number) => ({ seq, thread: 7, ts: `9.00000${seq}`, authorKind: "agent", author: "k1", authorName: "Claude", text: "登录？", attachments: [], quotes: [], createdAt: 1 });
+  const card = { seq: 4, card: { type: "login", login: "acct-1", assignee: "a@x.com" }, message: message(4), before: [] };
+  const { host, core } = await started({ ...base(), ...chatsOf([{ thread: 7, session: "k1", title: "部署", lastActiveAt: 1, mine: true, card }]), "PUT /threads/7/dismissed": {} });
+  const ui = core.connect();
+  const values = new Map();
+  subscribe(core, ui, 1, { topic: "workspaceMarks", summary: true } as never);
+  subscribe(core, ui, 2, { topic: "workspaceMarks" } as never);
+  await host.settle();
+  apply(host, values);
+  const waits = () => [v(values, 1).workspaces.ws?.wait ?? 0, v(values, 2).workspaces.ws?.wait ?? 0];
+  assert.deepEqual(waits(), [1, 1], "the card waits");
+  call(core, ui, 3, "decision.dismiss", { station: "ws/st", thread: 7, seq: 4 });
+  await host.settle();
+  apply(host, values);
+  assert.deepEqual(waits(), [0, 0], "let go, before the station's row says so");
+  core.close();
+});
+
+test("a station echo before HTTP success retires both dismissed and closed cards immediately", async () => {
+  const { core } = await started(base());
+  try {
+    const { data, views: { local } } = core.inner;
+    const station = "ws/st";
+    for (const close of [false, true]) {
+      const row = { id: "k1", session: "k1", thread: 7 };
+      data.set({ topic: "chatRows", station }, [{ ...row, decision: { seq: 4, options: [{ label: "OK" }] } }]);
+      const id = close ? local.changing(station, 7, "", { card: null, decision: null }, null, 4) : undefined;
+      if (!close) local.letGo(station, 7, 4);
+      data.set({ topic: "chatRows", station }, [row]);
+      assert.equal(local.cardSettled(station, 7, 4), true);
+      if (id === undefined) local.letGoEnded(station, 7, 4, true, data.rowsRev(station));
+      else local.changed(id, true, data.rowsRev(station));
+      assert.equal(local.cardSettled(station, 7, 4), false);
+      assert.equal(local.hasPendingSettle(station), false);
+    }
   } finally {
     core.close();
   }

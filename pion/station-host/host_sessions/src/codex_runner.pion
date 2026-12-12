@@ -12,6 +12,12 @@ import "station_sys"
 // the answers to what the process before asked. Each ack tells the runner where what a crash reads again begins: where
 // the earliest turn on it began, else past the last line read (codex.ts `keepFrom`, native/runner `keep`).
 
+enum FollowedInterrupt {
+  WaitingForId
+  SentSwitch
+  LegacyStop
+}
+
 struct CodexRun {
   // Where its output's next line begins (-1: not known yet), where what a crash reads again begins (told its runner),
   // and where the process before said it kept (-1: nothing said).
@@ -25,6 +31,8 @@ struct CodexRun {
   // prompts it was given before this process heard of them (followed), by turn id.
   from : Map[String,Int64]
   prompted : Map[String,Bool]
+  // By station turn id. An absent entry means any cancellation is new to this process.
+  interrupts : Map[String,FollowedInterrupt]
   // Taken up as being replaced (not running as its profile would now, runner_identity.pion, or beside another of its
   // profile's): no turn given it, ended once the turns it was left with end.
   mut stale : Bool
@@ -33,11 +41,11 @@ struct CodexRun {
 let FROM_BEFORE : Int64 = -2L
 
 fn CodexRun::none() -> CodexRun {
-  CodexRun::{ at: fn() -> Int64 { -1L }, keep: fn(_ : Int64) -> Unit { () }, before: fn() -> Int64 { -1L }, taken: false, followed: [], from: Map::new(), prompted: Map::new(), stale: false }
+  CodexRun::{ at: fn() -> Int64 { -1L }, keep: fn(_ : Int64) -> Unit { () }, before: fn() -> Int64 { -1L }, taken: false, followed: [], from: Map::new(), prompted: Map::new(), interrupts: Map::new(), stale: false }
 }
 
 // The run of an app-server on runner `link`: `followed` the turns the process before left under way on it.
-fn CodexRun::on(link : RunnerSocket, followed : Array[CodexTurn], stale : Bool) -> CodexRun {
+fn CodexRun::on(link : RunnerSocket, followed : Array[CodexTurn], stale : Bool, interrupts~ : Map[String,FollowedInterrupt] = Map::new()) -> CodexRun {
   CodexRun::{
     at: fn() -> Int64 { link.at() },
     keep: fn(k : Int64) -> Unit { link.keep = k },
@@ -46,6 +54,7 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[CodexTurn], stale : Bool) 
     followed: followed,
     from: Map::new(),
     prompted: Map::new(),
+    interrupts: interrupts,
     stale: stale,
   }
 }
@@ -54,7 +63,7 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[CodexTurn], stale : Bool) 
 // settings not known here: let go and opened again before its next turn).
 fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn) -> Unit {
   let input = t.input
-  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:false,fresh:false})
+  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false})
   state.loaded.set(input.key, (input.resume, ""))
   run.from.set(input.key, FROM_BEFORE)
   run.prompted.set(input.turn, true)
@@ -93,13 +102,22 @@ fn codex_from_now(run : CodexRun) -> Int64 {
 
 // As it is let go for the station's stop: the turns whose prompts it was given, out of its state (their sessions and
 // turns), to go on in it for the next process.
-fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun) -> Array[(String,String)] {
-  let out : Array[(String,String)] = []
+fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, write : (String) -> Result[Unit,String]) -> Array[(String,String,Bool)] {
+  let out : Array[(String,String,Bool)] = []
   if !host_runtime::cancelled(account.leave) { return out }
   for key in state.turns.keys() {
     let t = state.turns[key]
     if codex_prompted(state, run, t) {
-      out.push((key, t.request.input.turn))
+      // account.stop can end the loop before it consumes this turn's cancellation. Try the last write
+      // before detaching. Never wait for a reply or lose another thread over one failed interrupt.
+      let turn = t.request.input.turn
+      let inherited = run.interrupts.get(turn)
+      let stopping = host_runtime::cancelled(t.request.stop) || inherited is Some(WaitingForId)
+      if stopping { let _ = codex_interrupt(write, state, t) }
+      // A followed turn with no inherited stop can have received its first switch here. Conversely,
+      // a legacy stop provides no evidence that the previous process had not yet seen turn/started.
+      let pending = stopping && !(inherited is Some(LegacyStop))
+      out.push((key, turn, pending && !t.interrupt_sent && t.turn_id == ""))
       t.request.input.inbox.stop()
       let _ = state.turns.remove(key)
     }
@@ -109,8 +127,9 @@ fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun) 
 
 // The app-server on `link` the profile's until it ends or is let go: left running where a turn goes on in it, else ended.
 fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : Option[CodexTurn], link : RunnerSocket, run : CodexRun) -> (Result[Unit,String], Bool) {
-  let result = codex_actor_loop_on(link_io(w, link), account, state, first, run)
-  let handed = codex_hand_over(account, state, run)
+  let io = link_io(w, link)
+  let result = codex_actor_loop_on(io, account, state, first, run)
+  let handed = codex_hand_over(account, state, run, io.write)
   // (an idle one is ended: the next station would end one no turn is on as nobody's, hub.ts `endOrphans`)
   let left = handed.length() > 0
   if left { link.leave(w) } else { let _ = link.close(w) }
@@ -119,15 +138,16 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
 }
 
 // A new app-server of `profile`'s under a runner (`binary`), its first turn `first`.
-fn codex_spawned(w : World, account : AccountRunner, spec : station_drivers::DriverLaunchSpec, state : CodexState, first : CodexTurn, binary : String, runners : String, id : String) -> Result[Unit,String] {
+fn codex_spawned(w : World, data : String, account : AccountRunner, spec : station_drivers::DriverLaunchSpec, state : CodexState, first : CodexTurn, binary : String, runners : String, id : String) -> Result[Unit,String] {
   // (it runs in its profile's home, made where it is not yet: codex.ts `Host.start`)
   let _ = station_sys::mkdir_p(spec.cwd)
   let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, spec)
-  let child = match proc::child_spawn(w, move argv, move options) {
+  // (in the agents' cgroup scope where there is one: runner_scope.pion)
+  let (child, attached) = match runner_spawn_attach(w, data, runners, id, move argv, move options, account.stop, fn() -> Bool { true }) {
     Ok(c) => c
     Err(e) => { codex_actor_cleanup(account, state); return Err(e) }
   }
-  let (result, left) = match runner_attach_ex(w, child, account.stop) {
+  let (result, left) = match attached {
     Attached(link) => {
       match write_who(runners, id, link.pid, spec, "") { Err(e) => io_eprintln(w, e); Ok(_) => () }
       codex_hosted(w, account, state, Some(first), link, CodexRun::on(link, [], false))
@@ -157,13 +177,21 @@ fn codex_runner_for(runners : String, profile : String, now : Int64) -> String {
 // of each session's process (Node's `CodexSnapshot`, its `host.runner`, or this host's `codexRunner`); one naming none is
 // on its profile's own runner, else the newest of those started beside it that runs (`live`: the runners left that
 // run, as codex.ts `takeUpLeft` takes the newest as the profile's). None: the store not read, nothing known.
-fn codex_left_wanted(db : sql_db::Db, agents : Map[String,String], live~ : Array[String] = []) -> Option[Map[String,base_codec::Json]] {
+fn codex_left_wanted(db : sql_db::Db, agents : Map[String,String], live~ : Array[String] = [], handed_turns~ : Option[Map[String, String]] = None, runtimes~ : Map[String,(String,String)] = Map::new()) -> Option[Map[String,base_codec::Json]] {
   let by_id : Map[String,(String,Array[base_codec::Json])] = Map::new()
-  let rows = match db.all("SELECT key,profile,runtime_session_id FROM sessions WHERE runtime='codex' AND running=1 AND archived_at IS NULL", []) { Ok(r) => r; Err(_) => return None }
+  let rows = match db.all("SELECT key,runtime,profile,runtime_session_id FROM sessions WHERE running=1 AND archived_at IS NULL", []) { Ok(r) => r; Err(_) => return None }
   for r in rows {
     let key = text_column(r, "key")
-    let profile = ran_on(db, key, text_column(r, "runtime_session_id"), text_column(r, "profile"))
+    match handed_turns {
+      Some(turns) if !turns.contains(key) => continue
+      _ => ()
+    }
+    if handed_runtime(key, text_column(r, "runtime"), handed_turns, runtimes) != "codex" { continue }
     let named = match base_codec::json_parse(agents.get(key).unwrap_or("")) { Ok(j) => field(prop(j, "host"), "runner"); Err(_) => "" }
+    // A move to another runtime already changed the DB row. Only follow its old Codex process
+    // on the exact runner named by that live snapshot, never on a guess from the new profile.
+    if text_column(r, "runtime") != "codex" && !named.starts_with("codex-") { continue }
+    let profile = ran_on(db, key, text_column(r, "runtime_session_id"), text_column(r, "profile"))
     let id = if named.starts_with("codex-") { named } else { codex_profile_runner(profile, live) }
     match by_id.get(id) {
       Some((_, keys)) => keys.push(base_codec::json_str(key))
@@ -201,7 +229,7 @@ fn codex_drain_key(profile : String, id : String) -> String { profile + "\u{0}" 
 // turns followed to their ends; one whose turns are all gone ended. One that runs not as its profile would now, or
 // beside another of its profile's taken up first, is taken up as being replaced (`codex_drain_key`): no turn goes to it,
 // and it ends after its own. A turn that cannot be followed is ended as cut off.
-fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String]) -> Unit {
+fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String], crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new()) -> Unit {
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   // (one whose sessions were not read is kept for its time, whoever's: trim_left_runners)
@@ -214,7 +242,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       Arr(keys) => {
         for k in keys {
           let key = match k { Str(v) => v; _ => continue }
-          if owner.active.contains(key) { continue }
+          if owner.active.contains(key) || (has_snapshot && !handed.contains(key)) { continue }
           match (db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]), turn_left_under_way(db, key, handed.get(key))) {
             (Ok(Some(row)), Some(turn)) => turns.push((key, turn, row))
             _ => ()
@@ -227,19 +255,34 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       if end_left_runner_hard(runners, id).is_ok() { let _ = owner.left.remove(id) }
       continue
     }
-    match follow_codex_host(w, s, db, owner, runners, id, profile, turns) {
+    match follow_codex_host(w, s, db, owner, runners, id, profile, turns, stop_requested, switching, interrupt_pending) {
       Ok(_) => ()
       Err(why) => {
         io_eprintln(w, "handover: a Codex app-server left with turns under way not taken up (" + why + ")")
-        for t in turns { let (key, turn, _) = t; end_cut_off(w, e, db, owner, key, turn) }
+        for t in turns {
+          let (key, turn, _) = t
+          if stop_requested.get(key) == Some(turn) {
+            let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
+          } else {
+            left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching~)
+          }
+        }
       }
     }
   }
 }
 
-fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, profile : String, turns : Array[(String,String,Map[String,base_codec::Json])]) -> Result[Unit,String] {
+// A stop from before pending interrupts were recorded may still need to send its interrupt if
+// turn/started arrives. Only a switch without the bit says its interrupt was already sent.
+fn codex_restore_interrupt(interrupts : Map[String,FollowedInterrupt], turn : String, stop : host_runtime::CancelToken, stopping : Bool, switching : Bool, pending : Bool) -> Unit {
+  if !stopping && !switching { return }
+  if stopping { host_runtime::cancel(stop) }
+  interrupts.set(turn, if pending { FollowedInterrupt::WaitingForId } else if stopping { FollowedInterrupt::LegacyStop } else { FollowedInterrupt::SentSwitch })
+}
+
+fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, profile : String, turns : Array[(String,String,Map[String,base_codec::Json])], stop_requested : Map[String, String], switching : Map[String, String], interrupt_pending : Map[String, String]) -> Result[Unit,String] {
   let (_, _, first_row) = turns[0]
-  let (spec, home, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(first_row, profile), None)?
+  let (spec, home, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(first_row, profile, runtime="codex"), None)?
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
   let box : host_runtime::Mailbox[CodexTurn] = host_runtime::Mailbox::new(16)?
   let account = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4), id=id)
@@ -247,15 +290,30 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     Ok(l) => l
     Err(why) => { box.release(w); return Err(why) }
   }
+  // (every turn's mailbox made before any is taken up: one not made leaves none of them taken up, all left for the
+  // judgment of turns not followed)
+  let steers = match all_or_none(
+    turns.length(),
+    fn(_i : Int) -> Result[host_runtime::Mailbox[String], String] { host_runtime::Mailbox::new(4) },
+    fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) },
+  ) {
+    Ok(made) => made
+    Err(why) => { let _ = link.leave(w); box.release(w); return Err(why) }
+  }
   let _ = owner.left.remove(id)
   let followed : Array[CodexTurn] = []
-  for t in turns {
-    let (key, turn, row) = t
-    let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
-    let steer = match made { Ok(m) => m; Err(why) => { let _ = link.leave(w); box.release(w); return Err(why) } }
+  let interrupts : Map[String,FollowedInterrupt] = Map::new()
+  for i in 0..<turns.length() {
+    let (key, turn, row) = turns[i]
+    let on = row_on(row, profile, runtime="codex")
+    let steer = steers[i]
     let thread = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) { Ok(Some(r)) => int_column(r, "thread"); _ => 0L }
     let turn_stop = host_runtime::CancelToken::new()
-    let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", skills_dir: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+    let stopping = stop_requested.get(key) == Some(turn)
+    let pending = interrupt_pending.get(key) == Some(turn)
+    if stopping { owner.stopping.set(key, turn) }
+    codex_restore_interrupt(interrupts, turn, turn_stop, stopping, switching.get(key) == Some(turn), pending)
+    let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
     followed.push(CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" })
     owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
     owner.borrow.adopt_slot(w, owner.data, key, profile)
@@ -270,12 +328,28 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   spawn(s, fn() -> Unit {
     let link = move link
     let followed = move followed
+    let interrupts = move interrupts
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:true}
-    let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, followed, draining))
+    let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, followed, draining, interrupts~))
     codex_serving_told(data, key, false)
     if sessions.send(Request::AccountClosed(key)) { wake() }
   })
   Ok(())
+}
+
+// `n` things made by `make`, or none: one not made, those made before it are undone and its reason said.
+fn[T] all_or_none(n : Int, make : (Int) -> Result[T,String], undo : (T) -> Unit) -> Result[Array[T],String] {
+  let made : Array[T] = []
+  for i in 0..<n {
+    match make(i) {
+      Ok(m) => made.push(m)
+      Err(why) => {
+        for m in made { undo(m) }
+        return Err(why)
+      }
+    }
+  }
+  Ok(made)
 }
 
 // The first request id of an app-server taken up: apart from those the process before sent it, whose late answers are
@@ -288,12 +362,22 @@ fn codex_taken_ids() -> Int {
 // runner's id, apart from any agent snapshot (handover_file.pion `runner_keys`).
 let CODEX_LEFT_ON : String = "\u{0}codex-left:"
 
+let CODEX_LEFT_PENDING : String = "\u{0}codex-pending:"
+
+fn codex_left_runner(said : String) -> String {
+  for prefix in [CODEX_LEFT_ON, CODEX_LEFT_PENDING] {
+    if said.starts_with(prefix) { return said.slice(prefix.length(), said.length()) }
+  }
+  ""
+}
+
 // The sessions and turns an app-server let go told (`codex_actor_cleanup`), one per line.
-fn codex_handed_of(said : String) -> Array[(String,String)] {
-  let out : Array[(String,String)] = []
+fn codex_handed_of(said : String) -> Array[(String,String,Bool)] {
+  let out : Array[(String,String,Bool)] = []
   for line in said.split("\n") {
     let parts = line.split("\t")
-    if parts.length() == 2 && parts[0] != "" { out.push((parts[0], parts[1])) }
+    let pending = parts.length() == 3 && parts[2] == "pending"
+    if (parts.length() == 2 || pending) && parts[0] != "" && parts[1] != "" { out.push((parts[0], parts[1], pending)) }
   }
   out
 }

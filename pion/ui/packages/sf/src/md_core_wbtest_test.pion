@@ -96,13 +96,23 @@ fn md_pieces_read(text : String, tree : Option[codec::Json]) -> Option[Array[MdP
   guard tree is Some(_) && text != "" else { return Option::None }
   let out : Array[MdPiece] = []
   for i, b in blocks_of(text, tree) {
+    let kind = match b {
+      .Paragraph(_) => 0
+      MdBlock::Heading(_, _) => 1
+      MdBlock::Quote(_) => 2
+      .List(_) => 3
+      .CodeBlock(_, _, _) => 4
+      .MathBlock(_, _) => 5
+      MdBlock::Rule => 6
+      MdBlock::Table(_) => 7
+    }
     match b {
       MdBlock::Table(t) if t.rows.length() + 1 > md_table_piece_rows => {
         let all = t.rows.length() + 1
         let mut r = 0
         while r < all {
           let upto = if r + md_table_piece_rows < all { r + md_table_piece_rows } else { all }
-          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: true, last: false })
+          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: true, last: false, kind: kind })
           r = upto
         }
       }
@@ -111,11 +121,11 @@ fn md_pieces_read(text : String, tree : Option[codec::Json]) -> Option[Array[MdP
         let mut r = 0
         while r < all {
           let upto = if r + md_list_piece_items < all { r + md_list_piece_items } else { all }
-          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: false, last: false })
+          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: false, last: false, kind: kind })
           r = upto
         }
       }
-      _ => out.push(MdPiece::{ from: i, upto: i + 1, rows: Option::None, table: false, last: false })
+      _ => out.push(MdPiece::{ from: i, upto: i + 1, rows: Option::None, table: false, last: false, kind: kind })
     }
   }
   guard out.length() > 1 else { return Option::None }

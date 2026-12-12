@@ -1049,6 +1049,18 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       col.show(at_once=true, lone, fn(n) {
+        if has_comma_side_time {
+          // (Comma's bubble tail hangs comma_tail_hang below the bubble as an overlay without layout height;
+          // pad any under-bubble status row when the tail is shown so it keeps mine_column's gap below the tip.)
+          n.padding(.By(fn() {
+            if m().text != "" && !is_followed() {
+              (0.0, comma_tail_hang, 0.0, 0.0)
+            } else {
+              (0.0, 0.0, 0.0, 0.0)
+            }
+          }), loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+        }
         // (what is under it, where it flies here from the composer: coming in as what leads it goes across (its words,
         // else its first file or quote: SentFly's `lead`), on their flight's own way from its own cause (the old page's
         // flight_settled, the desktop's: flight_across), whole as they land; at once otherwise. One curve, one length,

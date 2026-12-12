@@ -12,6 +12,12 @@ fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : S
   let cfg = match failover_disk_json(w_opt,data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
   let kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k; None => return Err(reject("unknown runtime "+runtime)) }
   if station_drivers::is_runtime_disabled(kind,string_items(prop(cfg,"disabledRuntimes"))) { return Err(reject("runtime is disabled: "+runtime)) }
+  if runtime == "acp" {
+    let acp = acp_profile_choices(db,cfg,data,optional(ws),optional(home),model)
+    let id = acp_profile_named(acp,named)?
+    return live_profile_for_acp(db,cfg,data,id)
+  }
+  let named = if named == "" { "" } else { config_profile_named(cfg,named)? }
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
     if id == "" || (named != "" && id != named) || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
@@ -43,7 +49,7 @@ fn peer_create_profile(w : World, db : sql_db::Db, data : String, ws : String, h
     let rt = field(raw,"runtime")
     if rt!="" { candidates.push(rt) }
     for next in candidates {
-      if tried.contains(next) { continue }
+      if next == "acp" || tried.contains(next) { continue }
       tried.push(next)
       match peer_profile(w,db,data,ws,home,next,None,"") { Ok(p) => return Ok((next,p)); _ => () }
     }
@@ -108,11 +114,11 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let requested = optional(field(model_copy,"runtime")).unwrap_or(field(ask,"runtime"))
     let model = match optional(field(model_copy,"model")) { Some(v) => Some(v); None => optional(field(ask,"model")) }
     let effort = optional(field(model_copy,"effort")).unwrap_or(field(ask,"effort"))
-    let named_profile = field(model_copy,"profile")
+    let named_profile = optional(field(model_copy,"profile")).unwrap_or(field(ask,"profile").trim())
     let title = field(ask,"title")
     let creator = optional(field(ask,"createdBy")).unwrap_or(opener)
     let inherited = prop(ask,"inherited") is Bool(true) && copy is Null
-    let choose = prop(ask,"choose") is Bool(true) && model.is_none() && (model_copy is Null)
+    let choose = requested != "acp" && named_profile == "" && prop(ask,"choose") is Bool(true) && model.is_none() && (model_copy is Null)
     let (runtime, profile, model, effort) = if choose {
       let cfg = match disk_json(w,r.data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
       let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
@@ -144,7 +150,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
     let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
-    set_created_chat_options(db,child,ask,model_copy,named_profile!="",method=="session.create.preset.tui")?
+    set_created_chat_options(db,child,ask,model_copy,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?

@@ -38,7 +38,9 @@ import { cc } from "../../sessions/cc.ts";
 import { shown } from "../../jobs/jobs.ts";
 import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
+import { resolveSessionUploadsDir, sessionUploadSearchDirs } from "../../sessions/uploads-dir.ts";
 import { dir as thumbsDir, keep } from "../../drive/thumbs.ts";
+import { keepPosters } from "../../drive/posters.ts";
 import { shownFactsSoon } from "../../sessions/image-size.ts";
 import { wall } from "../../ops/fibers.ts";
 import { sessionSeen } from "../seen.ts";
@@ -66,12 +68,14 @@ const DISK_SPARE = 1024 * 1024 * 1024;
 /// A part file's name in the uploads: never a file a message can send.
 const PART_PREFIX = ".part-";
 const STAGED_FOR_MS = 24 * 3600 * 1000;
+const MAX_ATTACHMENTS = 20;
+const MAX_QUOTES = 20;
 
 
 /// `Input::text`: JavaScript's String(x ?? "") as serde writes it.
 const text = (v: unknown): string => (v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v));
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-const chars = (s: string, max: number) => [...s].slice(0, max).join("");
+const chars = (s: string, max: number) => [...s].slice(0, max).join(""); // cap: code-point length bound for names/fields
 
 /// What is at `path`, or null where nothing is.
 const statOf = (path: string) => stat(path).catch(() => null);
@@ -98,7 +102,7 @@ export async function uploadPath(dir: string, name: string): Promise<{ safe: str
   const base = name.replace(/\\/g, "/").split("/").at(-1) ?? "";
   const safe = chars([...base].map((c) => (c.codePointAt(0)! < 0x20 ? "_" : c)).join("").replace(/^\.+/, ""), 120) || "file";
   await mkdir(dir, { recursive: true });
-  const stamp = new Date(wall.now()).toISOString().slice(0, 19).replace(/[:.]/g, "-");
+  const stamp = new Date(wall.now()).toISOString().slice(0, 19).replace(/[:.]/g, "-"); // cap: ISO-8601 seconds prefix for upload filename
   const random = randomBytes(3).toString("hex");
   return { safe, path: join(dir, `${stamp}-${random}-${safe}`) };
 }
@@ -244,15 +248,16 @@ async function savePartNow(body: Buffer, dir: string, q: PartAsked, lang: Reques
   return { have: q.size, file };
 }
 
-/// files.rs `quotes_of`: quotes as the page sends them, bounded.
-export function quotesOf(given: unknown): Quote[] {
+/// files.rs `quotes_of`: quotes as the page sends them, bounded (at most MAX_QUOTES, else 400).
+export function quotesOf(given: unknown, lang: Request["lang"] = stationLang()): Quote[] {
   if (!Array.isArray(given)) return [];
+  if (given.length > MAX_QUOTES) throw saidRefusal(lang, 400, "station.admin.tooManyQuotes");
   const field = (q: any, k: string, fallback: string, max: number) => {
     const v = q !== null && typeof q === "object" ? q[k] : undefined;
     return v === undefined || v === null ? fallback : chars(typeof v === "string" ? v : JSON.stringify(v), max);
   };
   const out: Quote[] = [];
-  for (const q of given.slice(0, 20)) {
+  for (const q of given) {
     const o = q !== null && typeof q === "object" && !Array.isArray(q) ? (q as Record<string, unknown>) : {};
     const quote: Quote = { author: field(o, "author", tr(stationLang(), "station.quote.author"), 100), text: field(o, "text", "", 4000), comment: field(o, "comment", "", 4000) };
     if (typeof o.ts === "string" && /^[0-9]+\.[0-9]+$/.test(o.ts)) quote.ts = o.ts;
@@ -357,14 +362,23 @@ export const routes = (tools: Tools): Route[] => {
   /// directory of the chat's first session, where its agents read them), or ones already in the upload directory of
   /// one of its sessions (taken out of its archive when it was packed).
   const attachments = async (r: Request, s: Store, a: AgentsParts, id: number, given: unknown): Promise<Attachment[]> => {
-    const dirs = s
-      .threadSessions(id)
-      .map((m) => s.getSession(m.session))
-      .filter((row) => row !== null)
-      .map((row) => ({ key: row.key, dir: clean(join(row.workspace, "uploads")) }));
+    const dataDir = a.hub.config().dataDir;
+    const dirs = await Promise.all(
+      s
+        .threadSessions(id)
+        .map((m) => s.getSession(m.session))
+        .filter((row) => row !== null)
+        .map(async (row) => ({
+          key: row.key,
+          workspace: row.workspace,
+          dir: await resolveSessionUploadsDir(dataDir, row.key, row.workspace),
+          searchDirs: sessionUploadSearchDirs(dataDir, row.key, row.workspace),
+        })),
+    );
     const stagedDir = clean(staged(a));
+    if (Array.isArray(given) && given.length > MAX_ATTACHMENTS) throw saidRefusal(r.lang, 400, "station.files.tooManyAttachments");
     const out: Attachment[] = [];
-    for (const item of Array.isArray(given) ? given.slice(0, 20) : []) {
+    for (const item of Array.isArray(given) ? given : []) {
       const o = item !== null && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
       let path = clean(str(o.path) ?? "");
       const first = dirs[0];
@@ -379,13 +393,12 @@ export const routes = (tools: Tools): Route[] => {
         }
         path = into;
       }
-      const owner = dirs.find((d) => inside(path, d.dir));
+      const owner = dirs.find((d) => d.searchDirs.some((sd) => inside(path, sd)));
       if (owner !== undefined && !(await exists(path))) {
         // Packed with its archived workspace: read back out of its archive, under its lock.
-        const workspace = dirname(owner.dir);
-        const room = await roomOfSoon(a.hub.config().dataDir, workspace);
-        if (room !== null) {
-          const bytes = await withLock(room, () => workspaceFile(room, path.slice(workspace.length + 1), { program: tools.packed }));
+        const room = await roomOfSoon(dataDir, owner.workspace);
+        if (room !== null && inside(path, clean(join(owner.workspace, "uploads")))) {
+          const bytes = await withLock(room, () => workspaceFile(room, path.slice(clean(owner.workspace).length + 1), { program: tools.packed })); // cap: strip verified workspace prefix
           if (bytes !== null) {
             await mkdir(dirname(path), { recursive: true });
             await writeFile(path, bytes);
@@ -399,7 +412,7 @@ export const routes = (tools: Tools): Route[] => {
       const read = [dimension(o.width), dimension(o.height)];
       const facts = await shownFactsSoon(path);
       const [width, height] = read[0] !== undefined && read[1] !== undefined ? read : (facts ? [facts.width, facts.height] : read);
-      const name = str(o.name) ?? path.slice(owner.dir.length + 1);
+      const name = str(o.name) ?? path.slice(owner.dir.length + 1); // cap: strip verified uploads dir prefix
       const size = typeof o.size === "number" && o.size > 0 ? Math.min(Math.trunc(o.size), Number.MAX_SAFE_INTEGER) : 0;
       const attachment: Attachment = { name: chars(name, 200), path, size };
       if (width !== undefined && height !== undefined) Object.assign(attachment, { width, height });
@@ -807,11 +820,11 @@ export const routes = (tools: Tools): Route[] => {
           const i = input(r);
           const said = text(i.text).trim();
           const files = await attachments(r, s, a, t.id, i.attachments);
-          const quotes = quotesOf(i.quotes);
+          const quotes = quotesOf(i.quotes, r.lang);
           if (said === "" && files.length === 0 && quotes.length === 0) throw saidRefusal(r.lang, 400, "station.admin.emptyMessage");
           let answeredCard: number | null = null;
           // Only a quote naming a message can match a pending card. Use the original input here, as the legacy
-          // option check also considers quotes that quotesOf omits (including ones beyond its display limit).
+          // option check also considers quotes that quotesOf omits (such as empty-text quotes with a ts).
           const originalQuotes: unknown[] = Array.isArray(i.quotes) ? i.quotes : [];
           const named = originalQuotes.some((q: any) => q !== null && typeof q === "object" && typeof q.ts === "string");
           let pending = named ? s.pendingCardHeaderIfReady(t.id) : null;
@@ -831,7 +844,8 @@ export const routes = (tools: Tools): Route[] => {
           }
           // Which app sent it ("android 0.1.1123"): for its agent, never shown. Older apps say nothing.
           const client = typeof i.client === "string" ? chars([...i.client.trim()].filter((c) => !/\p{Cc}/u.test(c)).join(""), 80) : "";
-          const kept = await keep(files, thumbsDir(a.hub.config().dataDir));
+          const thumbs = thumbsDir(a.hub.config().dataDir);
+          const kept = await keepPosters(await keep(files, thumbs), thumbs);
           const n = say(a.hub, t.id, r.viewer.email, said, kept, quotes, client === "" ? null : client);
           // Copied to the Slack and Feishu threads of the chat its sender picked: after the answer,
           // not waited on.

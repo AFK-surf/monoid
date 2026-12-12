@@ -21,6 +21,7 @@ import { plainText } from "../../../client/core-ts/src/plain.ts";
 import * as formatTs from "../../../client/core-ts/src/format.ts";
 import * as presentTs from "../../../client/core-ts/src/present.ts";
 import { badgeOf, Counts, failureOf } from "../../../client/core-ts/src/views/marks.ts";
+import { quickOptions } from "../../../client/core-ts/src/decisions.ts";
 import { parse as parseMdTs } from "../../../client/core-ts/src/markdown.ts";
 import { conform } from "../../../client/core-ts/src/conform.ts";
 import { sessionSpeedMarkText } from "../../../client/core-ts/src/choose.ts";
@@ -748,7 +749,11 @@ fn handle(world : World, req : base_codec::Json) -> String {
           ("card", base_codec::json_obj([
             ("type", base_codec::json_str("options")),
             ("assignee", base_codec::json_str("alice@still.fail")),
-            ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Approve"))])])),
+            ("options", base_codec::json_arr([
+              base_codec::json_obj([("label", base_codec::json_str("Approve")), ("recommended", base_codec::json_bool(true))]),
+              base_codec::json_obj([("label", base_codec::json_str("  Later "))]),
+              base_codec::json_obj([("label", base_codec::json_str(""))]),
+            ])),
           ])),
         ])))
       }
@@ -834,12 +839,24 @@ fn handle(world : World, req : base_codec::Json) -> String {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }
+    let badge_off_prefs = base_codec::json_obj([
+      ("badgeKinds", base_codec::json_obj([
+        ("on", base_codec::json_bool(true)), ("wait", base_codec::json_bool(false)),
+        ("failed", base_codec::json_bool(false)), ("done", base_codec::json_bool(true)),
+        ("message", base_codec::json_bool(true)), ("services", base_codec::json_bool(true)),
+      ])),
+    ])
+    let marks_badge_off = match views::project_workspace_marks(db, "alice@still.fail", viewer_id="u-alice", lang="zh", prefs=Some(badge_off_prefs)) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
     return base_codec::json_stringify(base_codec::json_obj([
       ("ok", base_codec::json_obj([
         ("chats", chats_v),
         ("chat", chat_v),
         ("marksAll", marks_all),
         ("marksFiltered", marks_filtered),
+        ("marksBadgeOff", marks_badge_off),
       ])),
     ]))
   }
@@ -961,7 +978,7 @@ after(() => {
   if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("TS plain.ts + titles.ts vs compiled Pion plain_text_preview (34 vectors, zh & en, 0 diffs)", () => {
+test("TS plain.ts + titles.ts vs compiled Pion plain_text_preview (zh & en, 0 diffs)", () => {
   const vectors = [
     // UTF-8 0xA0 CJK trail-byte safety (你 E4 BD A0, 无 E6 97 A0, 加 E5 8A A0)
     "https://still.fail/你",
@@ -993,6 +1010,12 @@ test("TS plain.ts + titles.ts vs compiled Pion plain_text_preview (34 vectors, z
     // Inline code spans preserved verbatim
     "keep `**raw** *code* https://a.b` here",
     "double `` `nested` **raw** `` end",
+    "**run `**literal**` now**",
+    "[use `foo_bar`](https://example.com)",
+    "\uE001 `a` \uE000 `b\uE002` \uF8FF",
+    "https://example.com`code` https://example.com\uE000",
+    "![`gone`](photo.png) **`kept`**",
+    "\uE000".repeat(6400) + "\uF8FF`**overflow**`",
     // Tables, HR, fences, headings, blockquotes, lists, HTML entities
     "| 列一 | 列二 |\n| --- | :---: |\n| 值1 | **值2** |",
     "---\n***\n___\n正文",
@@ -1100,7 +1123,7 @@ test("Real Pion project_chats / project_chat (MdStore + markdown-v0.2.1) / proje
     },
   ]);
 
-  const { chats, chat, marksAll, marksFiltered } = bundleResp.ok;
+  const { chats, chat, marksAll, marksFiltered, marksBadgeOff } = bundleResp.ok;
 
   // 1. Validate REAL Pion JSON outputs through real `conform(TOPIC_SHAPES.*, payload)`!
   const chatsRes = conform(TOPIC_SHAPES.chats, chats);
@@ -1152,6 +1175,17 @@ test("Real Pion project_chats / project_chat (MdStore + markdown-v0.2.1) / proje
   assert.equal(wsFilt.items.some((it) => it.kind === "done"), false, "badgeKinds.done=false must filter done items out of items[] (marks.ts:277)");
   const expectedFilteredBadge = badgeOf({ badgeKinds: { on: true, wait: true, failed: true, done: false, message: true, services: true } }, new Counts(2, 1, 1), 0);
   assert.equal(wsFilt.badge, expectedFilteredBadge, "filtered badge must match TS marks.ts badgeOf");
+
+  // 5b. A plain card's answers ride with it for 待处理's row, as TS `quickOptions` makes them.
+  const card205 = wsAll.items.find((it) => it.session === "c-205");
+  assert.deepEqual(card205?.options, quickOptions({ type: "options", options: [{ label: "Approve", recommended: true }, { label: "  Later " }, { label: "" }] }));
+  assert.deepEqual(card205?.options, ["Later", "Approve"]);
+
+  // 6. The badge's kinds are the app icon's number alone: with its cards and failures off, 待处理 still lists every one.
+  const wsOff = marksBadgeOff.workspaces["ws-demo"];
+  const kindsOf = (items) => items.map((it) => it.kind).sort().join(",");
+  assert.equal(kindsOf(wsOff.items), kindsOf(wsAll.items), "badgeKinds.wait/failed=false must not drop cards or failures from items[]");
+  assert.equal(wsOff.badge, badgeOf({ badgeKinds: { on: true, wait: false, failed: false, done: true, message: true, services: true } }, new Counts(3, 1, 1), 0));
 });
 
 test("Real SQLite 3,000-row EXPLAIN QUERY PLAN: marks_view hits chat_marks partial index (ZERO SCAN chat)", () => {
@@ -1488,8 +1522,8 @@ test("W24-v5 real Station chat-shared (mine:false, unread:false, mineOf+said) + 
   const result = await new Promise((resolve, reject) => {
     child.on("error", reject);
     child.stderr.on("data", (d) => reject(new Error(`driver stderr: ${d.toString()}`)));
-    child.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).trim();
@@ -1635,8 +1669,8 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
   const result = await new Promise((resolve, reject) => {
     child.on("error", reject);
     child.stderr.on("data", (d) => reject(new Error(`driver stderr: ${d.toString()}`)));
-    child.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).trim();

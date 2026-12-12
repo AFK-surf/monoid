@@ -63,7 +63,7 @@ test "r3_probe 1/6: chatSearch(messages=10) returns matching message hits within
   sim.said.push((station, 999, 1, 1, 2000L, "archived needle ignored"))
   let _ = b6e1a_cc_wire(core, "{\"id\":1301,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CH_WS + "\",\"query\":\"needle\"}}")
   let _ = b6e1a_cc_wire(core, "{\"id\":1302,\"subscribe\":{\"topic\":\"chatSearch\",\"scope\":\"" + CH_WS + "\",\"query\":\"needle\",\"messages\":10}}")
-  let _ = rt.run_ready()
+  ss_walk(core, rt)
   let pushed_lines : Array[String] = []
   for pair in core.drain_pending_wire_events() {
     pushed_lines.push(pair.0)
@@ -89,7 +89,7 @@ test "r3_probe 1/6: chatSearch(messages=10) returns matching message hits within
 
   // `exclude: "k9"` (non-anchor member key of k8/thread 8) excludes thread 8's messages while keeping thread 7:
   let _ = b6e1a_cc_wire(core, "{\"id\":1303,\"subscribe\":{\"topic\":\"chatSearch\",\"scope\":\"" + CH_WS + "\",\"query\":\"needle\",\"exclude\":\"k9\",\"messages\":10}}")
-  let _ = rt.run_ready()
+  ss_walk(core, rt)
   let mut excl = ""
   for pair in core.drain_pending_wire_events() {
     if pair.0.contains("\"id\":1303") {

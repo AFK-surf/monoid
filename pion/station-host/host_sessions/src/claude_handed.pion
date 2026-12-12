@@ -467,7 +467,7 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     match p {
       ParkedRetry(key, body) => match retry_failed(w, s, e, db, owner, key, body) { Err((_, why)) => io_eprintln(w, "retry " + key + ": " + why); _ => () }
       ParkedCompact(key, true) => { let _ = try_compact_to_cap(w, s, e, db, owner, key) }
-      ParkedCompact(key, false) => match compact_chat(w, s, e, db, owner, key) { Err(why) => io_eprintln(w, "compact " + key + ": " + why); _ => () }
+      ParkedCompact(key, false) => match compact_chat(w, s, e, db, owner, key) { Err(why) => io_eprintln(w, "compact " + key + ": " + why.text()); _ => () }
       // (the auto-resume's own entry, as at the start: its checks, what waits for the session now, its failure left
       // to be resumed by hand)
       ParkedResume(key, ResumeAfterRestart(turn, tid)) => launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid)
@@ -475,7 +475,7 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
       // awaiting its account's recheck here meanwhile is not resumed; one put on another account resumes on that
       // account's login; a failure told in its thread as a retry's is)
       ParkedResume(key, ResumeInThread(thread, words)) => match parked_session_row(db, owner, key, Map::new()) {
-        Some(now_row) if !has_auth_recheck_waiter(owner, key) => match resume_turn(w, s, e, db, owner, now_row, key, thread, words) { Err((_, why)) => io_eprintln(w, "resume " + key + ": " + why); _ => () }
+        Some(now_row) if !has_suspended_turn(owner, key) => match resume_turn(w, s, e, db, owner, now_row, key, thread, words) { Err((_, why)) => io_eprintln(w, "resume " + key + ": " + why); _ => () }
         _ => ()
       }
     }

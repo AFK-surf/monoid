@@ -126,7 +126,8 @@ fn rp_kept_read(h : Harness, sess : RuntimeSession, sub : String = "u-a") -> Uni
   let keys = [
     "personal-lock-aside-" + hex, "personal-lock-left-" + hex, "personal-lock-pending-" + hex, "personal-lock-genesis-" + hex,
     "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex, "personal-lock-stated-" + hex,
-    "personal-elsewhere-not-mine-" + hex, "personal-tofu-rejected-" + hex,
+    "personal-elsewhere-not-mine-" + hex, "personal-tofu-rejected-" + hex, "personal-join-roots-" + hex,
+    "personal-lock-non-cas-head-" + hex, "personal-lock-recovery-wal-" + hex,
   ]
   for i in 0..<keys.length() {
     let _ = drain_and_emit(sess)
@@ -242,7 +243,8 @@ test "runtime: a genesis kept cut short is never read as none: restartOwn asks n
   let keys = [
     "personal-lock-aside-" + hex, "personal-lock-left-" + hex, "personal-lock-pending-" + hex, "personal-lock-genesis-" + hex,
     "personal-prereg-meta-" + hex, "personal-tofu-wal-" + hex, "personal-tofu-rec-keep-" + hex, "personal-lock-stated-" + hex,
-    "personal-elsewhere-not-mine-" + hex, "personal-tofu-rejected-" + hex,
+    "personal-elsewhere-not-mine-" + hex, "personal-tofu-rejected-" + hex, "personal-join-roots-" + hex,
+    "personal-lock-non-cas-head-" + hex,
   ]
   for i in 0..<keys.length() {
     let _ = drain_and_emit(sess)

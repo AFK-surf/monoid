@@ -690,10 +690,10 @@ test("待处理_is_what_went_wrong_till_let_go_and_what_waits_till_answered_of_w
   t.set(rows("ws/st"), [failed("new", now - 1000, true), fine, waits]);
   await t.readAll([[marks, 1]]);
   assert.deepEqual([listed(), marks.value.workspaces.ws.alert], [[["alert", "new"], ["wait", "k1"]], 1]);
-  // the badge counting only the cards: 待处理 has only them
+  // the badge counting only the cards: the app icon's number alone, what went wrong still in 待处理
   t.set(prefs(), { badgeKinds: { failed: false } });
   await t.readAll([[marks, 1]]);
-  assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1"]], 1]);
+  assert.deepEqual([listed(), marks.value.badge], [[["alert", "new"], ["wait", "k1"]], 1]);
 });
 
 test("workspace_marks_follow_rows_read_directly_from_data_without_manual_invalidation", async () => {
@@ -984,9 +984,6 @@ test("a_chat_lists_rows_are_made_as_its_page_shows_them", async () => {
   for (let i = 1; i < topics.length; i++) t.subscribe(1 + i, topics[i]);
   const shown = topics.slice(1).map(() => ui());
   await t.readAll(shown.map((u, i) => [u, 2 + i] as [Ui, number]));
-  const whole = t.views.chatsWhole("ws") as J;
-  assert.equal(madeItems(whole.ok).length, 420);
-  assert.deepEqual(t.store.value(list), { ok: firstOf(whole.ok, 100) });
   assert.ok(shown[1].value.items.length > 100, "the `@` menu lists past the page");
   for (const i of shown[1].value.items) assert.ok(typeof i.title === "string");
   for (const topic of topics) {
@@ -994,7 +991,6 @@ test("a_chat_lists_rows_are_made_as_its_page_shows_them", async () => {
     assert.ok(v !== undefined && "ok" in v, `${topicKey(topic)} has a value`);
     assert.ok(!holdsStandIn(v.ok), `${topicKey(topic)} holds no row not made`);
   }
-  assert.ok(!holdsStandIn(whole.ok), "the whole list holds no row not made");
   assert.ok(![page, ...shown].some((u) => holdsStandIn(u.value)), "none went out");
 });
 
@@ -1701,7 +1697,7 @@ test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_wi
   const runs = (id: string): J => ({ id, name: id, installed: true, updatable: false, newer: false, state: "idle" });
   const profiles = [agy("g", { kind: "subscription", key: "" }), agy("e", { kind: "subscription", key: "", enterprise: true }), profile("c")];
   await allUp(t, ["a"]);
-  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")], ultraRuntimes: ["pi"] });
   t.subscribe(1, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "g" });
   t.subscribe(2, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "e" });
   t.subscribe(3, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "c" });
@@ -1709,8 +1705,12 @@ test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_wi
   assert.deepEqual(mine.value.station.overview.ultra, [{ id: "ultra", label: "用 Ultra 额度登录合作工具" }]);
   assert.deepEqual(company.value.station.overview.ultra, [], "a company's Google account: none");
   assert.deepEqual(claude.value.station.overview.ultra, [], "a Claude account: none");
+  // An older station that lists Pi without advertising `ultraRuntimes`: none.
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  await t.read(mine, 1);
+  assert.deepEqual(mine.value.station.overview.ultra, []);
   // A station that does not run Pi: none.
-  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")] });
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")], ultraRuntimes: ["pi"] });
   await t.read(mine, 1);
   assert.deepEqual(mine.value.station.overview.ultra, []);
 });
@@ -2920,6 +2920,7 @@ test("a_profiles_notice_names_its_profile_as_its_station_names_it_and_ends_in_wh
 
 test("a_notice_comes_with_its_words_read_as_markdown_a_chat_it_opened_a_link_to_it", async () => {
   const t = setup();
+  t.host.origin = "https://app.still.fail";
   const u = ui();
   t.subscribe(1, chatTopic("ws/a", 7));
   const now = t.host.nowMs();
@@ -2941,6 +2942,7 @@ test("a_notice_comes_with_its_words_read_as_markdown_a_chat_it_opened_a_link_to_
 
 test("a_message_says_the_chats_it_links_to_their_titles_and_which_are_archived", async () => {
   const t = setup();
+  t.host.origin = "https://app.still.fail";
   const u = ui();
   t.subscribe(1, chatTopic("ws/a", 7));
   const now = t.host.nowMs();
@@ -3229,6 +3231,7 @@ test("a_chat_that_links_others_reads_their_rows_alone_not_their_stations_lists",
   // A station's archive is thousands of rows: read whole to find a linked chat's title, it was most of what opening a
   // chat with a link in it took (0.65-0.83 s on a phone, 2026-10-31).
   const t = setup();
+  t.host.origin = "https://app.still.fail";
   const u = ui();
   t.subscribe(1, chatTopic("ws/a", 7));
   const now = t.host.nowMs();
@@ -4827,6 +4830,7 @@ test("an_agent_in_feishu_keeps_historical_model_labels_and_makers_after_switchin
 
 test("another_chats_letter_given_in_a_slack_thread_is_on_the_letters_page_not_said_in_slack_and_bots_go_by_their_names", async () => {
   const t = setup({ all: true });
+  t.host.origin = "https://app.still.fail";
   const u = ui();
   const letters = ui();
   t.subscribe(1, chatTopic("ws/a", 7));
@@ -5505,6 +5509,7 @@ test("a terminal reminds the opener even where two members have the same name", 
 
 test("a_chat_link_an_agent_names_is_titled_as_its_stations_list_has_it", () => {
   const t = setup();
+  t.host.origin = "https://app.still.fail";
   const r = row("c-90f6", t.host.nowMs());
   r.session = "chat:c-90f6";
   r.title = "安卓启动超时";

@@ -170,6 +170,20 @@ test("what_the_badge_counts_changes_every_workspaces_mark_and_the_badge", async 
   assert.deepEqual([a.value.workspaces.ws.badge, a.value.workspaces.wb.badge, a.value.badge, a.value.badgeKinds.done], [4, 3, 7, false]);
 });
 
+test("the_badge_counting_no_cards_or_failures_keeps_every_one_in_its_attention_list", async () => {
+  // What the badge counts is the app icon's number alone: turning off its cards and failures on the notifications page
+  // took the person's cards out of 待处理 too (2026-12-09).
+  const { t, a } = await twoWorkspaces();
+  t.set(prefs(), { workspace: "ws", badgeKinds: { wait: false, failed: false } });
+  await t.readAll([[a, 1]]);
+  assert.deepEqual(a.value.workspaces.ws.items.map((i: J) => [i.kind, i.session]), [["alert", "f1"], ["wait", "k1"], ["wait", "k2"], ["done", "u1"], ["done", "u2"]]);
+  assert.deepEqual(a.value.workspaces.wb.items.map((i: J) => i.kind).filter((k: string) => k === "alert").length, 2);
+  // (a plain card's answers with it, for 待处理 to answer it in its row)
+  assert.deepEqual(a.value.workspaces.ws.items.filter((i: J) => i.kind === "wait").map((i: J) => i.options), [["合"], ["合"]]);
+  // (the badge counts only the unread, as it was asked)
+  assert.deepEqual([a.value.workspaces.ws.badge, a.value.workspaces.ws.wait, a.value.workspaces.ws.alert], [2, 2, 1]);
+});
+
 test("a_mark_made_again_reads_of_the_database_only_the_row_that_changed", async () => {
   // Made again, a workspace's mark read the JSON of every row it counts to take each one kept (account.ts #byKey): 5.6
   // ms in Hermes for 123 rows, each time one of them changed (2026-11-11).
@@ -186,4 +200,45 @@ test("a_mark_made_again_reads_of_the_database_only_the_row_that_changed", async 
   assert.equal(spent.workspaceMarks, 1, "the mark made again");
   assert.ok(spent.rowJson <= 1, `rows whose JSON was read: ${spent.rowJson}`);
   assert.ok(list.value.days.flatMap((d: J) => d.items).some((i: J) => i.title === "看过了"));
+});
+
+test("workspaceMarks_summary_emits_empty_items_with_itemCount_and_itemTone", async () => {
+  const { t, a } = await twoWorkspaces();
+  const sum = ui();
+  t.subscribe(9, parseTopic({ topic: "workspaceMarks", summary: true })!);
+  await t.readAll([[sum, 9]]);
+  for (const ws of ["ws", "wb"]) {
+    const fullMark = a.value.workspaces[ws];
+    const sumMark = sum.value.workspaces[ws];
+    assert.deepEqual(sumMark.items, []);
+    assert.equal(sumMark.itemCount, fullMark.items.length);
+    assert.equal(sumMark.itemTone, "alert");
+    assert.equal(fullMark.itemCount, undefined);
+    assert.equal(fullMark.itemTone, undefined);
+    assert.equal(sumMark.alert, fullMark.alert);
+    assert.equal(sumMark.wait, fullMark.wait);
+    assert.equal(sumMark.unread, fullMark.unread);
+    assert.equal(sumMark.badge, fullMark.badge);
+    assert.equal(sumMark.tone, fullMark.tone);
+    assert.equal(sumMark.label, fullMark.label);
+    assert.equal(sumMark.others, fullMark.others);
+    assert.equal(sumMark.othersLabel, fullMark.othersLabel);
+  }
+  assert.equal(sum.value.badge, a.value.badge);
+});
+
+test("the shell and the open panel read a changed station's marked rows once together", async (ctx) => {
+  const { t, a, home } = await twoWorkspaces();
+  const sum = ui();
+  const reads = ctx.mock.method(t.views, "markedOf");
+  t.subscribe(9, parseTopic({ topic: "workspaceMarks", summary: true })!);
+  await t.readAll([[sum, 9]]);
+  assert.equal(reads.mock.callCount(), 0);
+  t.set(rows("ws/st"), home.slice(1));
+  await t.readAll([[a, 1], [sum, 9]]);
+  assert.deepEqual(reads.mock.calls.map((call) => call.arguments[0]), ["ws/st"]);
+  assert.equal(a.value.workspaces.ws.items.length, 4);
+  assert.equal(sum.value.workspaces.ws.itemCount, 4);
+  assert.deepEqual(sum.value.workspaces.ws.items, []);
+  t.store.runner.shutdown();
 });

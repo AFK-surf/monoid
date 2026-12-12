@@ -98,7 +98,8 @@ fn ProfileDoor::mark_login_expired(self : ProfileDoor, db : sql_db::Db, id : Str
 
 // A borrowed profile's host could not lend (`ShareNotLent` / unreachable host): mark `state="failed"` preserving
 // known `models` metadata, set `borrow_failed`, do NOT emit `loginLost`, and skip subsequent `recheck` RPCs until
-// the host answers again.
+// the host answers again. `not_renewed`: its host answered that its login runs out soon and could not be renewed for
+// now, which its check says rather than that the host is away (accounts/index.ts `markBorrowUnavailable`).
 fn ProfileDoor::mark_borrow_unavailable(
   self : ProfileDoor,
   db : sql_db::Db,
@@ -106,10 +107,11 @@ fn ProfileDoor::mark_borrow_unavailable(
   host_name : String,
   words : host_upkeep::Words,
   now_ms : Int64,
+  not_renewed~ : Bool = false,
 ) -> Unit {
   self.tokens.borrowed.borrow_failed.set(id, true)
   let (prev_check, _) = status_of(db, id)
-  let detail = words.tr("station.share.hostOffline", [("host", host_name)])
+  let detail = if not_renewed { words.tr("station.share.notRenewed", []) } else { words.tr("station.share.hostOffline", [("host", host_name)]) }
   let failed = borrowed_offline_check(prev_check, detail)
   let _ = keep_check_and_quota_at(db, id, Some(failed), None, now_ms)
 }
@@ -309,7 +311,13 @@ fn is_share_not_lent_error(err : String) -> Bool {
   if is_login_over_error(err) { return false }
   err.contains(host_upkeep::NOT_LENT_ZH) ||
   err.contains(host_upkeep::NOT_LENT_EN) ||
+  is_share_not_renewed_error(err) ||
   err == "borrowed session needs an account lease"
+}
+
+// A borrower's word that its host answered its login could not be renewed for now (`Sharing::not_renewed_for`).
+fn is_share_not_renewed_error(err : String) -> Bool {
+  err.contains(host_upkeep::not_renewed_zh()) || err.contains(host_upkeep::not_renewed_en())
 }
 
 fn is_open_auth_error(err : String) -> Bool {
@@ -350,7 +358,7 @@ fn handle_open_failure_failover(
   if !has_name(tried, prof_id) { tried.push(prof_id) }
   if is_share_not_lent_error(err) {
     match owner.failover.on_mark_borrow_unavailable {
-      Some(cb) => cb(prof_id)
+      Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
       None => ()
     }
     let _ = recheck_profile_state(db, owner, prof_id, false, err, now_ms)
@@ -368,30 +376,8 @@ fn handle_open_failure_failover(
       Some(pair) => pair
       None => return false
     }
-    owner.borrow.release_slot(key)
-    if failover_needs_borrowed_handoff(w_opt, owner, key, next.id, text_column(updated, "runtime"), text_column(updated, "ws")) {
-      return false
-    }
-    let res = match on_start {
-      Some(cb) => cb(updated, turn, prompt, tried)
-      None => match (w_opt, s_opt) {
-        (Some(w), Some(s)) => start_runner(w, s, engine, db, owner, updated, key, turn, prompt, false, tried)
-        _ => Ok(())
-      }
-    }
-    match res {
-      Ok(_) => {
-        if owner.active.contains(key) {
-          owner.active[key].pending = pending
-          owner.active[key].thread_id = tid_live
-          owner.active[key].trigger_ts = trigger_ts
-        }
-        return true
-      }
-      Err(next_err) => {
-        return handle_open_failure_failover(w_opt, s_opt, engine, db, owner, updated, key, turn, prompt, next_err, pending, tid_live, trigger_ts, now_ms, on_start=on_start, prior_tried=tried)
-      }
-    }
+    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported: false }
+    return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
   if is_open_auth_error(err) {
     let dummy_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)

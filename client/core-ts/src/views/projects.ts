@@ -823,8 +823,7 @@ export function fetchProjectsInfo(inner: Inner, address: string): Effect.Effect<
 
 type ProjectsCall = Extract<Call, { kind: "projects" }>;
 
-/// At most this many chats a tag's rename or removal (`tag.rename`, `tag.delete`) reaches: those this device keeps
-/// listed with it, the newest first.
+/// Legacy fallback cap for pre-`POST /tags/{rename,delete}` stations (per-chat `PUT /threads/:thread/classification` loop).
 export const TAG_CHATS_MOST = 500;
 
 /// A chat's tags with `from` put as `to` (none: taken off), each once, in their order.
@@ -835,6 +834,58 @@ export function retagged(tags: readonly string[], from: string, to: string | nul
     if (next !== null && !out.includes(next)) out.push(next);
   }
   return out;
+}
+
+/// Legacy per-chat fallback for an older station that does not implement `POST /tags/rename` or `POST /tags/delete` (404).
+function legacyRetagStation(
+  core: Inner,
+  station: string,
+  from: string,
+  to: string | null,
+): Effect.Effect<{ changed: number; failed: number }, never> {
+  return Effect.gen(function* () {
+    const rows: [number, string[]][] = [];
+    const seen = new Set<number>();
+    if (core.data.listed(station, "chats")) {
+      const found = core.data.chatFound(CHAT_READS.windowTag, {
+        stations: [station],
+        mine: false,
+        hidden: 2 as const,
+        watching: false,
+        threads: [],
+        sessions: [],
+        limit: TAG_CHATS_MOST,
+        tag: from,
+        projectMode: 0 as const,
+      });
+      for (const f of found) {
+        const row = core.views.local.asChanging(f.station, f.record);
+        const thread = get(row, "thread");
+        if (typeof thread !== "number") continue;
+        seen.add(thread);
+        const was = arr(get(row, "tags")).filter((x): x is string => typeof x === "string");
+        if (was.includes(from)) rows.push([thread, was]);
+      }
+      for (const [thread, was] of core.views.local.tagsChanging(station)) {
+        if (rows.length >= TAG_CHATS_MOST) break;
+        if (seen.has(thread) || !was.includes(from)) continue;
+        seen.add(thread);
+        rows.push([thread, was]);
+      }
+    }
+    let changed = 0;
+    let failed = 0;
+    for (const [thread, was] of rows) {
+      if (!reached(core, station)) {
+        failed++;
+        continue;
+      }
+      const out = yield* Effect.result(classifyOne(core, station, thread, { tags: retagged(was, from, to) }));
+      if (out._tag === "Failure") failed++;
+      else changed++;
+    }
+    return { changed, failed };
+  });
 }
 
 /// One chat's project or tags put as a member puts them (`PUT /threads/:thread/classification`, `body` what is given):
@@ -892,46 +943,44 @@ export function install(inner: Inner): void {
         case "renameTag":
         case "deleteTag": {
           const ws = c.scope;
-          const from = str(p.from);
+          const from = typeof p.from === "string" ? p.from.trim() : "";
           const to = c.name === "renameTag" ? (typeof p.to === "string" ? p.to.trim() : "") : null;
-          if (from === null || to === "" || to === from) return yield* Effect.fail(CoreError.invalid(t("core-misc.projects.invalidParams")));
+          if (from === "" || to === "" || to === from) return yield* Effect.fail(CoreError.invalid(t("core-misc.projects.invalidParams")));
           if (viewerRoleIn(core, ws) === "viewer") return yield* Effect.fail(new CoreError("http_403", t("core-misc.projects.readOnly"), 403));
-          // (each chat this device keeps listed with it, of every full station of the workspace, newest first: its tags
-          // as they show now, a change asked from here and not yet the station's over them (local.ts asChanging), put
-          // with `from` taken off or put as `to`, one chat after another, as its row's picker puts them; a station not
-          // reached now is not asked, its chats counted as not done)
-          const stations = stationsOf(core, ws).filter((s) => !s.rig && core.data.listed(s.address, "chats")).map((s) => s.address);
-          const found = stations.length === 0 ? [] : core.data.chatFound(CHAT_READS.windowTag, { stations, mine: false, hidden: 2 as const, watching: false, threads: [], sessions: [], limit: TAG_CHATS_MOST, tag: from, projectMode: 0 as const });
-          // (and a chat whose tags a change from here put `from` on, its station's row not saying so yet: a tag renamed
-          // just before, its chats renamed again)
-          const rows: [string, number, string[]][] = [];
-          const seen = new Set<string>();
-          for (const f of found) {
-            const row = core.views.local.asChanging(f.station, f.record);
-            const thread = get(row, "thread");
-            if (typeof thread !== "number") continue;
-            seen.add(`${f.station}\u0001${thread}`);
-            const was = arr(get(row, "tags")).filter((x): x is string => typeof x === "string");
-            if (was.includes(from)) rows.push([f.station, thread, was]);
-          }
-          for (const station of stations) {
-            for (const [thread, was] of core.views.local.tagsChanging(station)) {
-              if (rows.length >= TAG_CHATS_MOST) break;
-              if (seen.has(`${station}\u0001${thread}`) || !was.includes(from)) continue;
-              seen.add(`${station}\u0001${thread}`);
-              rows.push([station, thread, was]);
-            }
-          }
+          const fullStations = stationsOf(core, ws).filter((s) => !s.rig).map((s) => s.address);
+          const online: string[] = [];
           let changed = 0;
           let failed = 0;
-          for (const [station, thread, was] of rows) {
-            if (!reached(core, station)) {
-              failed++;
-              continue;
-            }
-            const out = yield* Effect.result(classifyOne(core, station, thread, { tags: retagged(was, from, to) }));
-            if (out._tag === "Failure") failed++;
-            else changed++;
+          for (const station of fullStations) {
+            if (reached(core, station)) online.push(station);
+            else failed++;
+          }
+          if (online.length === 0) return { changed, failed };
+          const path = c.name === "renameTag" ? "/tags/rename" : "/tags/delete";
+          const body = c.name === "renameTag" ? { workspace: ws, from, to } : { workspace: ws, from };
+          const results = yield* Effect.forEach(
+            online,
+            (station) =>
+              Effect.gen(function* () {
+                const out = yield* Effect.result(ask(core, station, "POST", path, body));
+                if (out._tag === "Success") {
+                  const rawChanged = get(out.success, "changed");
+                  const rawFailed = get(out.success, "failed");
+                  return {
+                    changed: typeof rawChanged === "number" && Number.isFinite(rawChanged) ? rawChanged : 0,
+                    failed: typeof rawFailed === "number" && Number.isFinite(rawFailed) ? rawFailed : 0,
+                  };
+                }
+                if (fromBeforeRoute(out.failure)) {
+                  return yield* legacyRetagStation(core, station, from, to);
+                }
+                return { changed: 0, failed: 1 };
+              }),
+            { concurrency: "unbounded" },
+          );
+          for (const r of results) {
+            changed += r.changed;
+            failed += r.failed;
           }
           return { changed, failed };
         }

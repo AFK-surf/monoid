@@ -17,10 +17,10 @@ import "view"
 //   - its top row the window's title bar where the window's buttons are in the app's top row (dragging the window);
 //   - its places (rail_place_node), scrolling where the window is short: each a ground under its icon (the pointer's
 //     ground eased in as it comes on, the lit place's), what waits in it hung on its corner, its tip, pressed its place,
-//     right clicked the rail's menu, moved to another place in it by the hand (sfpages' list_reorder.pion: a mouse's drag while the
-//     rail is changed or with ⌘ held, a finger's after a long press), outlined with its − while it is changed;
-//   - at its foot what comes and goes (rail_transfers_node), the workspace in view, pressed for the list of them all
-//     (rail_workspaces_node), and settings.
+//     right clicked the rail's menu, dragged into place by a mouse or by a finger after a long press, outlined with
+//     its − while it is changed;
+//   - at its foot what comes and goes (rail_transfers_node), the workspaces kept on the rail and the switcher for the list
+//     of them all (rail_workspaces_node), and settings.
 //
 // What opens from it stays the old frame's (rail_overlays): the rail's menu beside the place it was asked on, where that
 // was as it was asked (rail_menu_from); 待处理's panel beside the bell, the workspaces' list beside the workspace's key and the list
@@ -70,14 +70,14 @@ fn rail_at_tape(under : Int64) -> RailAt {
 /// Its grounds' corner, all one, linked to the corner they stand in: the closed bar's; the tape's sidebar panel's;
 /// open, the window's, its places where the bar's are (12 in: through the bar, the same corner), as round as the bar's
 /// would have them where the window has none to follow.
-fn rail_round_of(bar : Bool) -> ui::Radius {
+fn rail_round_of(bar : Bool, roots : paint::CornerRoots) -> ui::Radius {
   let in_bar : paint::CornerOf = .Follow(sf::closed_bar_of(rail_closed_ground_in), rail_closed_ground_in, sf::small_corner)
   if bar {
-    sf::rail_ground_radius(sf::closed_bar_of(rail_closed_ground_in), rail_closed_ground_in)
+    sf::rail_ground_radius(sf::closed_bar_of(rail_closed_ground_in), rail_closed_ground_in, roots=roots)
   } else if wide.tape.get() {
-    sf::rail_ground_radius(sf::tape_side_corners()[3], sf::rail_in_tape() + rail_ground_in)
+    sf::rail_ground_radius(sf::tape_side_corners()[3], sf::rail_in_tape(roots=roots) + rail_ground_in, roots=roots)
   } else {
-    sf::rail_ground_radius(.Window, rail_window_in() + rail_ground_in, alone=in_bar.radius(ui::corner_roots()))
+    sf::rail_ground_radius(.Window, rail_window_in(roots=roots) + rail_ground_in, alone=in_bar.radius(roots), roots=roots)
   }
 }
 
@@ -85,9 +85,11 @@ fn rail_round_of(bar : Bool) -> ui::Radius {
 /// Node `v` as round as the rail's grounds are where `at` says the rail is (rail_round_of): linked to the corner they
 /// stand in where that is so, else one radius all round.
 fn rail_round_node(v : view::View, at : () -> RailAt) -> Unit {
-  ui::tree_corners_linked(v, fn() { rail_round_of(at().bar).links() })
+  // A full circle has no links. Follow the window even then so it can become a linked corner again.
+  let radius = fn() { rail_round_of(at().bar, ui::tree_corner_roots_now()) }
+  ui::tree_corners_linked(v, fn() { radius().links() })
   v.radius(.By(fn() {
-    let r = rail_round_of(at().bar)
+    let r = radius()
     match r.links() {
       Some(_) => 0.0
       Option::None => ui::tree_theme().corner(r)
@@ -341,12 +343,11 @@ struct RailKey {
 /// list's hold that lifts it: sfpages' ListReorder::cover). Its ground on what `solid_under` gives, where it gives one (lifted over
 /// the others, or gliding into its slot over them: what the rail stands on, rail_ground_under), so what it passes over
 /// is not seen through it. Its node.
-fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on : () -> Bool, label : () -> String, press : () -> Unit, body : (RailKey) -> Unit, tipped? : Bool, disabled? : () -> Bool, square? : Bool, rest? : () -> Bool, lit? : Bool, cover? : (view::View) -> Unit, cover_on? : () -> Bool, solid_under? : () -> Int64) -> view::View {
+fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on : () -> Bool, label : () -> String, press : () -> Unit, body : (RailKey) -> Unit, tipped? : Bool, disabled? : () -> Bool, square? : Bool, rest? : () -> Bool, lit? : Bool, cover? : (view::View) -> Unit, solid_under? : () -> Int64) -> view::View {
   let tipped = match tipped { Some(v) => v, None => true }
   let square = match square { Some(v) => v, None => false }
   let rest = match rest { Some(v) => v, None => fn() { false } }
   let lit = match lit { Some(v) => v, None => true }
-  let cover_on = match cover_on { Some(v) => v, None => fn() { true } }
   let solid_under = match solid_under { Some(v) => v, None => fn() { 0L } }
 
   // (the library's block pressed as a whole, @headless.button's: read out a button, Enter and Space pressing it, its
@@ -416,7 +417,7 @@ fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on
     // before it could be moved by a finger, not even the empty slot a `show` keeps)
     match cover {
       Some(f) if sf::native_input() is .Finger =>
-      item.show(fn() { !sf::pointer_rests() && cover_on() }, fn(c) {
+      item.show(fn() { !sf::pointer_rests() }, fn(c) {
         let side = (if square { rail_sq_side } else { rail_item_side }) + rail_gap
         c
         .over(.Is(true), edges=(Some(-rail_gap / 2.0), Some(-rail_gap / 2.0), Option::None, Option::None), loc="src/sfdesk/rail_node.pion@stillfail")
@@ -436,7 +437,12 @@ fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on
 /// way in (a list's as the sidebar folds: from 40%, clear up to half its size). What it is by `mark`.
 fn rail_hung_node(sq : view::View, at : () -> RailAt, shown : () -> Double, mark : (view::View) -> Unit, under? : () -> Int64, glass? : () -> Double) -> Unit {
   let reach = fn() {
-    sf::on_corner(ui::tree_theme().corner(rail_round_of(at().bar)), rail_hung_side, room=rail_sq_side / 2.0)
+    let roots = ui::tree_corner_roots_now()
+    let corner = match rail_round_of(at().bar, roots) {
+      .Linked(link) => link.radius(roots)
+      r => ui::tree_theme().corner(r)
+    }
+    sf::on_corner(corner, rail_hung_side, room=rail_sq_side / 2.0)
   }
   sq.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
@@ -484,15 +490,13 @@ fn rail_dot_node(ring : view::View) -> Unit {
 /// One place of the rail in `item`, where `at` says the rail is drawn: its icon (the stations' their glyph), what waits on
 /// it hung on its corner (a list's rows' mark while the sidebar is folded; 待处理's red dot); pressed, its page (the
 /// lit place pressed again: its sidebar folded or opened); right clicked, the rail's menu beside it; moved up or down by
-/// the hand to another place in the rail (`moved`'s: a mouse's drag while the rail is changed or with ⌘ held as it was
-/// pressed, a finger's after a long press); while the rail is changed, outlined, its − at its top left corner. Its tip,
+/// the hand to another place in the rail (a mouse's drag, a finger's after a long press); while the rail is changed,
+/// outlined, its − at its top left corner. Its tip,
 /// or 对话's and 用量's card as the pointer rests on it. `added`: the place in view added at the places' foot
 /// (rail_shown_entries), not moved.
 fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer, moved : sfpages::ListReorder, place : String, added : Bool, at : () -> RailAt, under? : () -> Int64, glass? : () -> Double) -> Unit {
   let ws = fn() { sfbase::workspace_in_view(src).0 }
   let t = fn() { sf::theme() }
-  // (as its key went down, whether ⌘ was held: said at that event)
-  let cmd_down = signals::ref_new(false)
   rail_drawn.set(place, item)
   item.owns(fn() {
     match collections::ordered_map_get_mapkey(rail_drawn, place) {
@@ -573,10 +577,9 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
   }
   // (a plugin's applet stands as long as its plugin may run: neither moved nor taken out)
   let applet = place.starts_with("plugin:")
-  let cover = if added || applet { None } else { Some(fn(c : view::View) { moved.cover(place, c) }) }
-  let key = rail_key_node(item, tips, at, on, label, press, rest=fn() { moved.lifted(place) }, cover?=cover, cover_on=fn() {
-    wide.editing.get()
-  }, solid_under=fn() {
+  let movable = !added && !applet
+  let cover = if movable { Some(fn(c : view::View) { moved.cover(place, c) }) } else { None }
+  let key = rail_key_node(item, tips, at, on, label, press, rest=fn() { moved.lifted(place) }, cover?=cover, solid_under=fn() {
     if moved.solid(place) {
       rail_ground_under(item, at, under, glass)
     } else {
@@ -605,23 +608,12 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?=under, glass?=glass)
     }, loc="src/sfdesk/rail_node.pion@stillfail")
   })
-  // dragged up or down past the slop by a mouse while the rail is changed or with ⌘ held as it was pressed, or by a
-  // finger while the rail is changed (at once, or once a long press lifted it; else a finger's long press is the
-  // tree's, its menu): to another place in the rail (not the one in view added at their foot: not the rail's, not
-  // moved)
-  if !added && !applet {
-    moved.row(place, item, key, item, fn() { wide.editing.untracked() || cmd_down.v }, at_once=fn() {
-      wide.editing.untracked()
-    })
+  // A swipe scrolls until a long press lifts the place. In edit mode a finger can drag it straight away.
+  if movable {
+    moved.row(place, item, key, item, fn() { true }, at_once=fn() { wide.editing.untracked() })
   }
   // right clicked, the rail's menu beside it (its key's: the node a press there finds)
   key.on_menu(fn(_) { wide.rail_menu.set(Some((place, Some(item.placed_window_now())))) }) |> ignore
-  // (as its key goes down, said at that event: whether ⌘ is held)
-  key.reacts(fn() { key.pressed() }, fn(down) {
-    if down {
-      cmd_down.v = (ui::mods_held() & ui::mod_cmd) != 0
-    }
-  })
   // while the rail is changed: outlined, dashed, its − at its top left corner (taking it out, while another is left)
   item.show(fn() { !applet && wide.editing.get() }, fn(e) {
     e.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
@@ -737,14 +729,18 @@ fn rail_update_node(u : view::View, src : sfbase::Source, tips : sf::TipLayer, a
 // moved to 00_init_order.pion: transfers_from
 
 ///|
-/// The workspace in view at the rail's foot (workspaceItem) in `r`, where `at` says the rail is drawn: its mark, else its
-/// letter, on a 30 square of its own (the places' ground under the pointer, and while its list is open); what waits in
-/// the others (the core's marks' tone, the most pressing of theirs) on its corner, else an invitation waiting the
-/// accent's dot there; said as its name (its tip too), the mark as what waits. Pressed, the list of every
-/// workspace at its right, its foot along the key's (sfpages' open_workspaces: each one's mark and name, the account
-/// it is in, what waits in it, the one in view checked; then another account, a new one, an invitation by its link),
-/// where one is chosen to switch to: a dozen company logos side by side are not told apart, their names are. Right
-/// clicked, the rail's menu for it (rail_workspace_items).
+/// The workspaces at the rail's foot (workspaceItem) in `r`, where `at` says the rail is drawn. Over them, those kept on
+/// the rail on this device (sfbase's workspaces_pinned), in the list's order, each its own key: its mark, else its
+/// letter; the one in view a short bar in the margin at its left; another's what waits in it on its corner; said as its
+/// name; pressed, switched to at once (a person with two or three workspaces goes between them in one press). Then the
+/// switcher: the workspace in view where it is not kept there (its mark, else its letter), else the list's own icon, on
+/// a 30 square of its own (the places' ground under the pointer, and while its list is open); what waits in the others
+/// not kept there (the core's marks' tone, the most pressing of theirs) on its corner, else an invitation waiting the
+/// accent's dot there. Pressed, the list of every workspace at its right, its foot along the key's (sfpages'
+/// open_workspaces: each one's mark and name, the account it is in, what waits in it, the one in view checked, each
+/// kept on the rail or not by its pin; then another account, a new one, an invitation by its link), where one is chosen
+/// to switch to: a dozen company logos side by side are not told apart, their names are, so none is on the rail until
+/// its person puts it there. Right clicked, either, the rail's menu for it (rail_workspace_items).
 fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> RailAt, under? : () -> Int64, glass? : () -> Double) -> Unit {
   let ws = fn() { sfbase::workspace_in_view(src).0 }
   let marks = fn() {
@@ -754,8 +750,21 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
     }
   }
   let here_id = fn() { collections::opt_map(ws(), fn(w) { w.id }).unwrap_or("") }
-  // (the others, as the list has them: what waits in each and what it says of it)
-  let others = fn() { collections::arr_filter(sfbase::workspace_in_view(src).1, fn(w) { w.id != here_id() }) }
+  // (those kept on the rail, while one is in view: the prefs read)
+  let pinned = fn() {
+    match ws() {
+      Some(_) => sfbase::workspaces_pinned(src)
+      Option::None => []
+    }
+  }
+  let pinned_ids = fn() { collections::arr_map(pinned(), fn(w) { w.id }) }
+  let here_pinned = fn() { pinned_ids().contains(here_id()) }
+  // (the others not kept on the rail, as the list has them: what waits in each and what it says of it; one kept there
+  // says it on its own key)
+  let others = fn() {
+    let kept = pinned_ids()
+    collections::arr_filter(sfbase::workspace_in_view(src).1, fn(w) { w.id != here_id() && !kept.contains(w.id) })
+  }
   let tone = fn() {
     let mut best = ""
     for w in others() {
@@ -772,10 +781,64 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
       Option::None => false
     }
   }
-  let label = fn() { collections::opt_map(ws(), fn(x) { x.name }).unwrap_or("") }
+  let label = fn() {
+    if here_pinned() {
+      sf::t("web-main.rail.allWorkspaces")
+    } else {
+      collections::opt_map(ws(), fn(x) { x.name }).unwrap_or("")
+    }
+  }
   r.box(fn(col) {
     sf::style_node(col, fn() { rail_ws_list() }, loc="src/sfdesk/rail_node.pion@stillfail")
     col.padding(.Is((rail_ground_in, rail_ground_in, 0.0, rail_ground_in)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+    // (the workspaces kept on the rail by id once, and the one in view by member: each key reads its own)
+    let by_id = col.keyed_by(pinned, fn(x) { x.id })
+    let here_is = col.selected(fn() { collections::opt_map(ws(), fn(w) { w.id }) })
+    col.each(fn() { by_id.keys() }, fn(id) { id }, fn(row, item) {
+      let id = item.untracked()
+      let it = fn() { by_id.get(id) }
+      let here = fn() { here_is(id) }
+      let marked = fn() { collections::opt_map(it(), sfpages::workspace_marked).unwrap_or(false) }
+      // (what waits there, the one in view's said by the page itself)
+      let kept_tone = fn() { if here() { "" } else { settings::text(settings::field(marks(), id), "tone") } }
+      let kept_label = fn() {
+        let name = collections::opt_map(it(), fn(x) { x.name }).unwrap_or("")
+        let waiting = if here() { "" } else { settings::text(settings::field(marks(), id), "label") }
+        if waiting == "" { name } else { name + " · " + waiting }
+      }
+      let key = rail_key_node(row, tips, at, here, kept_label, fn() {
+        if !signals::untracked(here) {
+          sfpages::switch_workspace(src, id)
+        }
+      }, square=true, lit=false, fn(k) {
+        // its mark, else its letter (sfpages' workspace_mark), as the list's rows have it
+        k.sq.pick(fn() { if marked() { 1 } else { 0 } }, fn(m, which) {
+          if which == 1 {
+            sf::station_mark_node(m, fn() { collections::opt_map(it(), fn(x) { x.emoji }).unwrap_or("") }, fn() { collections::opt_map(it(), fn(x) { x.icon }).unwrap_or("") }, rail_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfdesk/rail_node.pion@stillfail")
+          } else {
+            sf::words_node(m, fn() { sf::initial(collections::opt_map(it(), fn(x) { x.name }).unwrap_or("")) }, fn() { rail_letter }, loc="src/sfdesk/rail_node.pion@stillfail")
+            .ink(.By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfdesk/rail_node.pion@stillfail")
+        // the one in view: a short bar in the margin at its left
+        k.sq.show(here, fn(m) {
+          m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+          m.box(fn(bar) {
+            sf::style_node(bar, fn() { rail_bar() }, loc="src/sfdesk/rail_node.pion@stillfail")
+            bar.offset(.Is((-rail_bar_out, rail_bar_down)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+          }, loc="src/sfdesk/rail_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/rail_node.pion@stillfail")
+        // another's: what waits there, as its rows' marks
+        k.sq.show(fn() { kept_tone() != "" }, fn(m) {
+          m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+          rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, kept_tone) }, under?=under, glass?=glass)
+        }, loc="src/sfdesk/rail_node.pion@stillfail")
+      })
+      // (the rail's menu beside it, its own ways: 在新窗口打开, 跳转到窗口, 移回主窗口, 取消常驻)
+      key.on_menu(fn(_) { wide.rail_menu.set(Some((rail_workspace_place(id), Some(key.placed_window_now())))) }) |> ignore
+    }, loc="src/sfdesk/rail_node.pion@stillfail")
     col.show(fn() { ws() is Some(_) }, fn(row) {
       let key = rail_key_node(row, tips, at, fn() { false }, label, fn() {
         match rail_add.v {
@@ -783,10 +846,13 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
           Option::None => ()
         }
       }, square=true, lit=false, rest=opened, fn(k) {
-        // its mark, else its letter (sfpages' workspace_mark), as the list's rows have it
+        // its mark, else its letter (sfpages' workspace_mark), as the list's rows have it; the list's icon where the
+        // one in view has a key of its own over it
         let marked = fn() { collections::opt_map(ws(), sfpages::workspace_marked).unwrap_or(false) }
-        k.sq.pick(fn() { if marked() { 1 } else { 0 } }, fn(m, which) {
-          if which == 1 {
+        k.sq.pick(fn() { if here_pinned() { 2 } else if marked() { 1 } else { 0 } }, fn(m, which) {
+          if which == 2 {
+            sf::icon_node(m, "chevrons-up-down", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+          } else if which == 1 {
             sf::station_mark_node(m, fn() { collections::opt_map(ws(), fn(x) { x.emoji }).unwrap_or("") }, fn() { collections::opt_map(ws(), fn(x) { x.icon }).unwrap_or("") }, rail_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfdesk/rail_node.pion@stillfail")
           } else {
             sf::words_node(m, fn() { sf::initial(collections::opt_map(ws(), fn(x) { x.name }).unwrap_or("")) }, fn() { rail_letter }, loc="src/sfdesk/rail_node.pion@stillfail")
@@ -794,7 +860,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
             |> ignore
           }
         }, loc="src/sfdesk/rail_node.pion@stillfail")
-        // what waits in another, as its row's mark
+        // what waits in another not kept on the rail, as its row's mark
         k.sq.show(fn() { tone() != "" }, fn(m) {
           m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
           rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, tone) }, under?=under, glass?=glass)
@@ -813,7 +879,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
         }
       })
       |> ignore
-      // (the rail's menu beside it, its own ways first: 在新窗口打开, 跳转到窗口, 移回主窗口)
+      // (the rail's menu beside it, its own ways first: 在新窗口打开, 跳转到窗口, 移回主窗口, 常驻侧边栏)
       key.on_menu(fn(_) { wide.rail_menu.set(Some((rail_workspace_place(signals::untracked(here_id)), Some(key.placed_window_now())))) }) |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
   }, loc="src/sfdesk/rail_node.pion@stillfail")
@@ -870,8 +936,8 @@ fn rail_invite_node(ring : view::View) -> Unit {
 // moved to 00_init_order.pion: rail_ws_list
 
 ///|
-/// The bar the workspace in view had at its left while every workspace stood on the rail: 3 by 14, its corner 2 (its
-/// slot kept).
+/// The bar at the left of the workspace in view where it is kept on the rail: 3 by 14, its corner 2, 6 out from its
+/// square and 8 down it (rail_bar_out, rail_bar_down).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: rail_bar
 

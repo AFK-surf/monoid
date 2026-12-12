@@ -133,7 +133,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "adbShare" ||
   name == "releases" ||
   name == "fonts" ||
-  name == "workspaceMarks" ||
   name == "lockPrompts" ||
   name == "downloads" {
     return Some([])
@@ -327,6 +326,14 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("membersAfter", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
+  if name == "profileModels" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("id", ParamKind::PStr, ParamHow::HReq),
+      ("cursor", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
   if name == "profilePlaces" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
@@ -449,6 +456,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   // (`every`: the 后台任务 page's, each running job and watch whatever its age: `protocol.ts` `longJobs`)
   if name == "longJobs" {
     return Some([("scope", req_s.0, req_s.1), ("every", ParamKind::PBool, ParamHow::HSkipFalse)])
+  }
+  if name == "workspaceMarks" {
+    return Some([("summary", ParamKind::PBool, ParamHow::HSkipFalse)])
   }
   if name == "chatJobs" {
     return Some([
@@ -676,7 +686,7 @@ pub fn topic_station(t : Topic) -> Option[String] {
 pub fn is_view(t : Topic) -> Bool {
   let n = t.name
   n == "chats" || n == "chatRow" || n == "chatWatch" || n == "stations" || n == "station" || n == "stationPart" ||
-  n == "profiles" || n == "profile" || n == "profileDetail" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
+  n == "profiles" || n == "profile" || n == "profileDetail" || n == "profileModels" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
   n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||

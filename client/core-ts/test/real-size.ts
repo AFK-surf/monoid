@@ -245,6 +245,12 @@ const CODEX_MODELS = ["gpt-6-astra", "gpt-6", "gpt-6-mini", "gpt-6-codex", "gpt-
 const DEVIN_MODELS = ["swe-1.6", "swe-1.6-fast", "claude-opus-5-5", "claude-sonnet-5", "gpt-6", "gpt-6-codex"];
 const DSH_MODELS = ["deepseek-v4", "deepseek-v4-1", "deepseek-v4-1-flash", "deepseek-v4-reasoner", "deepseek-v3.2"];
 const ROUTER_MODELS = ["anthropic/claude-opus-5-5", "openai/gpt-6", "google/gemini-4-pro", "google/gemini-4-flash", "moonshotai/kimi-k3", "z-ai/glm-5", "qwen/qwen4-coder", "x-ai/grok-5"];
+/// A large provider announces this many distinct IDs to a single account. Keep the stress case apart from unrelated
+/// real-size topics, which only ask their normal small profiles.
+export function largeModelCatalog(count = 334): string[] {
+  return Array.from({ length: count }, (_, i) => "catalog-vendor-" + (i % 17) + "/example-model-" + i + "-instruct");
+}
+
 const OPENCODE_MODELS = ["kimi-k3", "glm-5", "qwen4-coder", "minimax-m3"];
 const GROK_MODELS = ["grok-5", "grok-5-code"];
 const CURSOR_MODELS = ["composer-2", "claude-sonnet-5", "gpt-6"];
@@ -607,6 +613,9 @@ const keyOf = (station: number, i: number) => `k-${STATIONS[station]!.id}-${i}`;
 
 /// An agent's options card, as `chat_post` posts one.
 const optionsCard = (): J => ({ type: "options", options: [{ label: "可以，周六 9 点", detail: "按计划停写 4 分钟", recommended: true }, { label: "改到周日上午" }, { label: "先不做" }], assignee: PEOPLE[0].email });
+/// An agent's options card of a few short answers and nothing more said of them: answered in 待处理's row too
+/// (`decisions.quickOptions`).
+const quickCard = (): J => ({ type: "options", options: [{ label: "合并" }, { label: "先不合" }, { label: "合并并删分支", recommended: true }], assignee: PEOPLE[0].email });
 /// An agent's request for a vault item, as the station posts it (station/src/vault/secrets.ts: its scopes, then 拒绝).
 const vaultCard = (i: number): J => ({
   type: "options", options: [{ label: "允许这一次" }, { label: "允许一小时", recommended: true }, { label: "拒绝", detail: "通知 agent 已拒绝" }], assignee: PEOPLE[0].email,
@@ -668,8 +677,8 @@ function rowOf(now: number, station: number, i: number, archived = false): J {
   // (those whose agent asks a person wait on its card, every other one a vault item's request; the chat's its last)
   else if (i % 5 === 3 || (station === 0 && i === 0)) {
     const seq = station === 0 && i === 0 ? CHAT_MESSAGES : row.last.seq;
-    const text = i % 10 === 3 ? "需要你决定：周六上午 9 点做生产库迁移可以吗？" : "需要用 GitHub token 推送 PR，请批准。";
-    Object.assign(row, waiting(seq, key, text, at, i % 10 === 3 ? optionsCard() : vaultCard(i)));
+    const text = i % 20 === 13 ? "需要你决定：CI 绿了，要合并这个 PR 吗？" : i % 10 === 3 ? "需要你决定：周六上午 9 点做生产库迁移可以吗？" : "需要用 GitHub token 推送 PR，请批准。";
+    Object.assign(row, waiting(seq, key, text, at, i % 20 === 13 ? quickCard() : i % 10 === 3 ? optionsCard() : vaultCard(i)));
   }
   // (some shared with the owner's other workspace, as its station says it: read/views.ts `xshare`)
   if (!archived && i % 13 === 4) row.xshare = { to: [OTHER_WORKSPACE.id], write: false };
@@ -747,7 +756,7 @@ function entryOf(now: number, n: number): J {
   }
   const attached = n % 23 === 0;
   // (an agent's text places the picture it attached where it names it, placed.ts; now and then links an earlier chat)
-  const text = words(n) + (agent && attached ? `\n\n![](screenshot-${n}.png)` : "") + (agent && n % 50 === 10 ? `\n\n和[上次的讨论](https://still.fail/o/ws/maple/${keyOf(0, 12)})是同一个问题。` : "");
+  const text = words(n) + (agent && attached ? `\n\n![](screenshot-${n}.png)` : "") + (agent && n % 50 === 10 ? `\n\n和[上次的讨论](https://app.still.fail/o/ws/maple/${keyOf(0, 12)})是同一个问题。` : "");
   // (now and then an agent's options card, every third of them a vault item's request; the last message asks for one, waiting)
   const card = agent && (n === CHAT_MESSAGES || n % 60 === 20) ? (n === CHAT_MESSAGES || n % 180 === 20 ? vaultCard(n) : optionsCard()) : undefined;
   return {
@@ -1292,6 +1301,11 @@ export function lettersHeld(base: number, letters = LETTERS_COUNT, more: J[] = [
   return { entries: [...chatPage(base).entries, ...more], letters: lettersOf(base, letters), whole: true, thread: { ...threadOf(base, 0, 0), lettersLast: letters } };
 }
 
+/// What the chat's things are read of (`letters`' `things`): its entries, none of its letters.
+export function thingsHeld(base: number, more: J[] = []): J {
+  return { entries: [...chatPage(base).entries, ...more], letters: [], whole: true, thread: { ...threadOf(base, 0, 0), lettersLast: LETTERS_COUNT } };
+}
+
 /// Maple's screens as it tells them at `at` (its `screens` event): the chat's agent's browser tab moved to the PR's
 /// checks, the person looking at it gone.
 export function screensMoved(base: number, at: number): J {
@@ -1734,7 +1748,7 @@ function lettersOf(now: number, count = LETTERS_COUNT): J[] {
   return Array.from({ length: count }, (_, k) => {
     const other = [12, 20, 33][k % 3]!;
     const title = pick(TITLES, other);
-    const link = `https://still.fail/o/ws/maple/${keyOf(0, other)}`;
+    const link = `https://app.still.fail/o/ws/maple/${keyOf(0, other)}`;
     const way = k % 2 === 0 ? "in" : "out";
     const body = words(k * 3 + 1);
     // (now and then one coming with a file, which its words place)
@@ -1817,6 +1831,8 @@ export function more(now: number): [Topic, unknown][] {
   out.push([{ topic: "workspaces" }, [{ account: { sub: "s1", email: PEOPLE[0].email }, workspaces: ACCOUNT_WORKSPACES, invitations: [], relay_url: RELAYS[0], loaded: true }]]);
   out.push([{ topic: "workspace", workspace: OTHER_WORKSPACE.id }, { id: OTHER_WORKSPACE.id, name: OTHER_WORKSPACE.name, role: "owner", stations: OTHER_STATIONS.map((s) => ({ ...s, last_seen: Math.trunc(now / 1000) - 9 })), members: [{ sub: "s1", email: PEOPLE[0].email, name: PEOPLE[0].name, role: "owner" }] }]);
   out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread }, { entries: chatPage(now).entries, letters: lettersOf(now), whole: true, thread: { ...threadOf(now, 0, 0), lettersLast: LETTERS_COUNT } }]);
+  // (what its things are read of: its entries alone, `letters`' `things`)
+  out.push([{ topic: "letters", station: CHAT.station, thread: CHAT.thread, things: true }, thingsHeld(now)]);
   out.push([{ topic: "net", station: CHAT.station }, netOf(now)]);
   for (const lines of JOB_LOG_LINES) out.push([{ topic: "jobLog", station: CHAT.station, job: JOB, lines }, jobLogOf(now, lines)]);
   out.push([{ topic: "drive", ...DRIVE }, driveOf(now)]);

@@ -150,6 +150,9 @@ pub fn main(w : World) -> Int {
   if args.length() >= 2 && args[1] == "agy-upstream-proxy" {
     return host_sessions::run_agy_upstream_proxy(w, args)
   }
+  if args.length() >= 2 && args[1] == "mcp-stdio" {
+    return run_hooks_tui_command(HooksTuiCommand::McpStdio,args)
+  }
   if args.length() >= 2 {
     match classify_hooks_tui_command(args[1]) {
       Some(cmd) => return run_hooks_tui_command(cmd, args)
@@ -723,6 +726,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             // (the local status socket: the account pool's state and config, share_pool.pion)
             if i == 2 {
               host_upkeep::register_pool_routes(routes,share)
+              host_sessions::register_pool_logins(routes,sessions,share)
             }
             if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))

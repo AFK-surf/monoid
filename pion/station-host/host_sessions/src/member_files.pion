@@ -472,14 +472,12 @@ fn session_file_read(
   // Hot path: if `<workspace>/uploads` is valid and has an entry named `base` (regular file, symlink, or dir),
   // offload to `WaitPool` where `file_open_ro_under_nofollow` enforces `O_NOFOLLOW` + `fstat` regular-file check.
   // Never fall back to archive when a symlink/dir entry exists in hot `uploads/`.
-  match uploads_of(owner.data, workspace) {
-    Some(up_real) => {
-      if station_sys::lstat_raw(up_real + "/" + base).is_some() {
-        let job = SessionFileAsked(MemberSessionFile::{ uploads_dir: up_real, base: base, kind: kind, ask: ask })
-        return if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
-      }
+  for cand in session_upload_search_dirs(owner.data, key, workspace) {
+    let (_, up_real) = cand
+    if station_sys::lstat_raw(up_real + "/" + base).is_some() {
+      let job = SessionFileAsked(MemberSessionFile::{ uploads_dir: up_real, base: base, kind: kind, ask: ask })
+      return if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
     }
-    None => ()
   }
   // Archived workspace fallback: verified `<data>/sessions/<connect>/<session>/workspace` with `<room>/workspace.tar.zst`.
   match comma_session_room_of(owner.data, workspace) {

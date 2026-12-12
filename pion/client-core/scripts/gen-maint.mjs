@@ -31,6 +31,25 @@ pub let MAINT_WHOLE_MS : Int64 = ${json.budget.wholeMs}L
 /// \`room.vacuum\` worth its rewrite: its free pages this many bytes, or one page in this many.
 pub let MAINT_VACUUM_FREE_BYTES : Int64 = ${json.vacuumWorth.freeBytes}L
 pub let MAINT_VACUUM_FREE_OF : Int64 = ${json.vacuumWorth.freeOf}L
+
+/// \`chat.remake\` per-page reconciliation statements (first page upper-bound only, middle page bounded, last page lower-bound only).
+pub fn maint_remake_first() -> Array[String] {
+  [
+${json.remake.first.map((s) => "    " + lit(s) + ",").join("\n")}
+  ]
+}
+
+pub fn maint_remake_mid() -> Array[String] {
+  [
+${json.remake.mid.map((s) => "    " + lit(s) + ",").join("\n")}
+  ]
+}
+
+pub fn maint_remake_last() -> Array[String] {
+  [
+${json.remake.last.map((s) => "    " + lit(s) + ",").join("\n")}
+  ]
+}
 `;
 if (check) {
   const now = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";

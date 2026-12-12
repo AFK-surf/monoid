@@ -191,6 +191,7 @@ describe("allowances and renewing", { concurrency: true }, () => {
     const ran = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!);
     assert.deepEqual(ran.args, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"]);
     assert.equal(ran.home, agyHome(home));
+    assert.equal(ran.userProfile, agyHome(home));
     assert.equal(ran.geminiDir, geminiDir(home));
     assert.equal(ran.fileTokens, AGY_FILE_TOKENS.SSH_CLIENT);
     assert.equal(ran.forceFileTokens, AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE);

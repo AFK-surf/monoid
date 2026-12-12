@@ -4,7 +4,6 @@ import "sessions_actors"
 import "js_json"
 import "host_runtime"
 import "host_upkeep"
-import "pieces"
 import "proc"
 import "station_drivers"
 import "station_sys"
@@ -127,10 +126,12 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json) -> Unit {
   for key in state.turns.keys() {
     let turn = state.turns[key]
     if turn.thread_id != tid || (turn.turn_id!="" && turn.turn_id!=field(final_turn,"id") && field(final_turn,"id")!="") { continue }
-    if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); break }
+    // An interrupt can cross a successful completion. The actor still honors an explicit stop.
     if field(final_turn,"status") == "completed" {
       let _ = state.refused.remove(key)
       codex_finish(state,turn,None)
+    } else if host_runtime::cancelled(turn.request.stop) {
+      codex_finish(state,turn,Some("agent stopped"))
     } else {
       let message = field(prop(final_turn,"error"),"message")
       let bare = sessions_actors::bare_bad_request(message)
@@ -185,7 +186,8 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json) -> Bo
       for key in state.turns.keys() {
         let turn = state.turns[key]
         if turn.thread_id == tid {
-          turn.turn_id = turn_id
+          // Several notifications may arrive in one read. A later start must never redirect a pending interrupt.
+          if turn.turn_id == "" { turn.turn_id = turn_id }
           break
         }
       }
@@ -231,6 +233,43 @@ fn codex_dispatch_single_frame_for_turn(
   Ok(None)
 }
 
+fn codex_opened(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String) -> Result[Unit,String] {
+  if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+  if tid == "" { codex_finish(state,turn,Some("Codex could not open its thread")); return Ok(()) }
+  let input = turn.request.input
+  if rollout_path != "" && input.profile_home != "" {
+    let _ = host_upkeep::remember_codex_rollout(input.profile_home,tid,rollout_path)
+  }
+  turn.thread_id = tid
+  if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,"Codex still refused the conversation (Bad Request), so the context started afresh")) }
+  codex_prompt(write,state,turn)?
+  state.loaded.set(input.key,(tid,turn.request.options))
+  let _ = input.report(Request::RuntimeId(input.key,input.turn,tid))
+  Ok(())
+}
+
+// A request from the server can use the same id as one of ours.
+fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, head : String) -> Result[Unit,String] {
+  let frame = rpc_head(head)
+  // Never dispatch a partial notification. Its thread id may be missing.
+  if prop(frame,"id") is Null { return Ok(()) }
+  if field(frame,"method") != "" { return write(unsupported_rpc(prop(frame,"id"))) }
+  let id = match rpc_int_id(frame) { Some(n) => n; None => return Ok(()) }
+  if id == 1 && !state.ready { return Err("Codex initialization failed") }
+  let answer = match state.pending.get(id) { Some(a) => a; None => return Ok(()) }
+  let _ = state.pending.remove(id)
+  match answer {
+    // As for an RPC error, leave the message for the next turn.
+    Steer(_) => ()
+    Renew => if state.sessions.send(Request::Renewed(state.profile,"oversized Codex reply")) { wake() }
+    // A successful resume can include the whole history. We already know which thread we resumed.
+    Open(turn) if turn.thread_id != "" && !matches_null(prop(frame,"result")) && matches_null(prop(frame,"error")) =>
+    return codex_opened(write,state,turn,turn.thread_id,"")
+    Open(turn) | Release(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
+  }
+  Ok(())
+}
+
 fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, frame : base_codec::Json) -> Result[Unit,String] {
   if codex_handle_notification(state, frame) {
     return Ok(())
@@ -242,8 +281,7 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
   if method != "" {
     // The station advertises only its MCP server. Unsupported app-server
     // requests must be answered, including requests from a detached thread.
-    let failure = RpcFailure::{jsonrpc:"2.0",id:id_val,error:RpcError::{code:-32601,message:"unsupported app-server request"}}
-    return write(failure.to_json()+"\n")
+    return write(unsupported_rpc(id_val))
   }
   if id < 0 { return Ok(()) }
   if id == 1 && !state.ready {
@@ -276,21 +314,8 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       codex_open(write,state,turn)
     }
     Open(turn) => {
-      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
-      let thread_obj = prop(prop(frame,"result"),"thread")
-      let tid = field(thread_obj,"id")
-      if tid == "" { codex_finish(state,turn,Some("Codex could not open its thread")); return Ok(()) }
-      let rollout_path = field(thread_obj,"path")
-      if rollout_path != "" && turn.request.input.profile_home != "" {
-        let _ = host_upkeep::remember_codex_rollout(turn.request.input.profile_home, tid, rollout_path)
-      }
-      turn.thread_id = tid
-      let input = turn.request.input
-      if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,"Codex still refused the conversation (Bad Request), so the context started afresh")) }
-      codex_prompt(write,state,turn)?
-      state.loaded.set(input.key,(tid,turn.request.options))
-      let _ = input.report(Request::RuntimeId(input.key,input.turn,tid))
-      Ok(())
+      let thread = prop(prop(frame,"result"),"thread")
+      codex_opened(write,state,turn,field(thread,"id"),field(thread,"path"))
     }
     Started(turn) => {
       let tid = field(prop(prop(frame,"result"),"turn"),"id")
@@ -308,6 +333,17 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
   }
 }
 
+// The app-server replies asynchronously. No request to track, only whether this turn was interrupted already.
+fn codex_interrupt(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
+  if turn.turn_id == "" || turn.interrupt_sent { return Ok(()) }
+  let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("turnId",base_codec::json_str(turn.turn_id))])
+  let id = state.next_id
+  state.next_id = id + 1
+  write(CodexRequest::{id:Some(id),method:"turn/interrupt",params:params}.to_json()+"\n")?
+  turn.interrupt_sent = true
+  Ok(())
+}
+
 fn codex_actor_loop(io : AgentIo, account : AccountRunner, state : CodexState, first : CodexTurn, run~ : CodexRun = CodexRun::none()) -> Result[Unit,String] {
   codex_actor_loop_on(io, account, state, Some(first), run)
 }
@@ -322,7 +358,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))]))])
     (io.write)(CodexRequest::{id:Some(1),method:"initialize",params:init}.to_json()+"\n")?
   }
-  let parts = pieces::Pieces::new()
+  let scanner = BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
   let mut first_turn = first
   while !host_runtime::cancelled(account.stop) {
     // (one taken up as being replaced: ended once the turns it was left with are done, codex_runner.pion)
@@ -361,6 +397,11 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     }
     for key in state.turns.keys() {
       let turn = state.turns[key]
+      // Only an inherited switch waits for turn/started before cancelling. A person's stop
+      // (including one overriding that switch) already cancelled the token and keeps its deadline.
+      if turn.turn_id != "" && !turn.interrupt_sent && run.interrupts.get(turn.request.input.turn) is Some(WaitingForId) {
+        host_runtime::cancel(turn.request.stop)
+      }
       if !host_runtime::cancelled(turn.request.stop) {
         if turn.thread_id != "" && turn.turn_id != "" {
           match turn.request.input.inbox.receive() {
@@ -380,13 +421,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       }
       let now = clock_monotonic_us()
       if turn.cancel_at<0L { turn.cancel_at=now }
-      if turn.turn_id!="" && !turn.interrupt_sent {
-        let params=base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("turnId",base_codec::json_str(turn.turn_id))])
-        let id=state.next_id
-        state.next_id=id+1
-        (io.write)(CodexRequest::{id:Some(id),method:"turn/interrupt",params:params}.to_json()+"\n")?
-        turn.interrupt_sent=true
-      }
+      codex_interrupt(io.write, state, turn)?
       if now-turn.cancel_at>=5000000L {
         let _=state.loaded.remove(key)
         codex_finish(state,turn,Some("agent stopped"))
@@ -396,15 +431,17 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     match (io.read)() {
       Ok(Out(bytes)) => {
         let at = (run.at)()
-        let (lines, taken) = whole_lines(parts, bytes)
-        for raw in lines {
-          if raw.length()>1048576 { return Err("oversized Codex reply") }
-          match base_codec::json_parse(raw.to_string()) { Ok(f) => codex_frame(io.write,state,f)?; _ => () }
+        let (lines, taken) = scanner.push(bytes)
+        for line in lines {
+          match line {
+            Whole(raw) => match base_codec::json_parse(raw.to_string()) { Ok(f) => codex_frame(io.write,state,f)?; _ => () }
+            Skipped(_,head,true) => codex_oversized(io.write,state,head)?
+            Skipped(_,_,false) => ()
+          }
         }
         // (taken in whole: acknowledged, what a crash reads again kept from where the earliest turn on it began)
         (run.keep)(codex_keep(state, run, if at < 0L { -1L } else { at + taken }))
         (io.consumed)(taken)
-        if parts.size>1048576 { return Err("oversized Codex reply") }
       }
       Ok(ErrorStream(_)) => ()
       Ok(Closed) => return Err("Codex app-server disconnected")
@@ -420,9 +457,9 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
 
 // `handed`: the turns left under way in its app-server as it was let go (codex_runner.pion `codex_hand_over`), told; every
 // other turn on it or for it ended.
-fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Array[(String,String)] = []) -> Unit {
+fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Array[(String,String,Bool)] = []) -> Unit {
   let said : Array[String] = []
-  for t in handed { let (key, turn) = t; said.push(key + "\t" + turn) }
+  for t in handed { let (key, turn, pending) = t; said.push(key + "\t" + turn + if pending { "\tpending" } else { "" }) }
   let _ = account.handed.send(said.join("\n"))
   account.box.stop()
   // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
@@ -502,6 +539,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   match owner.accounts.get(profile) { Some(a) => { if !a.box.send(request) { return Err("Codex app-server is stopping") }; return Ok(()) }; None => () }
   let box : host_runtime::Mailbox[CodexTurn] = host_runtime::Mailbox::new(16)?
   let runners = station_drivers::runners_dir(owner.data,"/")
+  let data = owner.data
   let hosted = match binary { Some(b) if b != "" => Some(b); _ => None }
   let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" })
   owner.accounts.set(profile,account)
@@ -511,7 +549,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   spawn(s,fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
     let result = match hosted {
-      Some(b) => codex_spawned(w,account,move spec,state,request,b,runners,account.id)
+      Some(b) => codex_spawned(w,data,account,move spec,state,request,b,runners,account.id)
       None => codex_actor(w,account,move spec,state,request)
     }
     if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"),TurnFailKind::Other)); wake() }

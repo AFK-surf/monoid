@@ -37,12 +37,15 @@
 // there): a cause is measured on the rig as the causes before it left it (its core warmed by them, what they changed
 // changed), so a cause inserted in the middle can move the numbers of those after it.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 import type { Found, Measured } from "./topic-work-measure.ts";
 import { ASKED, CAUSES, UNTOLD } from "./real-size-asked.ts";
 import type { Size } from "./real-size.ts";
+import { type Run, type Sums, dropOneFails, held, judge, said as saidOf, wouldBe } from "../../../scripts/scale-gate.ts";
+import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./topic-work-known.ts";
 
 const print = process.env.TOPIC_WORK_PRINT === "1";
 /// The clock's step, in ms, as answers are waited for (TOPIC_WORK_STEP): what is counted is taken as each answer goes
@@ -57,7 +60,12 @@ const READ_PER_SENT = 2;
 const GROWS_SLACK = 1.2;
 
 /// The sizes measured: the workspace, and each thing it holds three times.
-const KNOBS = { chats: { chats: 3 }, messages: { messages: 3 }, profiles: { profiles: 3 }, people: { people: 3 }, stations: { stations: 3 } } as const satisfies Record<string, Partial<Size>>;
+/// How many times each thing is held at the larger size: three, or ten in the scale gate's daily run (`SCALE_FACTOR=10`:
+/// the byte bars, calibrated at three, are left to the runs at three; the scale gate held to `KNOWN_TEN` alone, every
+/// entry to its number and taken out once nothing fails it, the tables kept at three only to their whys).
+const FACTOR = Number(process.env.SCALE_FACTOR ?? "3");
+const DAILY = FACTOR !== 3;
+const KNOBS = { chats: { chats: FACTOR }, messages: { messages: FACTOR }, profiles: { profiles: FACTOR }, people: { people: FACTOR }, stations: { stations: FACTOR } } as const satisfies Record<string, Partial<Size>>;
 type Knob = keyof typeof KNOBS;
 
 /// The ways of asking the rig cannot answer as a device does, and why.
@@ -99,14 +107,12 @@ const OVER_READ: Record<string, number> = {
   "chatJobs compact": 48,
   "chatJobs summary": 48,
   agentCard: 48,
-  usage: 304,
+  usage: 192,
   // (same per-station usage/profile reads as `usage`, with full lists when expanded or stationUsage-only for prices)
   "usage all": 304,
   "usage prices": 232,
   fleet: 320,
   workspaceMarks: 344,
-  // (merged #7744 acceptAutoChats + #7730 startsOnStations on station 0's c-slack-1 crossed 176.0 KB, 2026-11-20)
-  search: 184,
   chatSearch: 128,
   // (covering index entry_person + #viewerOf: 672 -> 232 -> 16 KB, 2026-12-08)
   chatOutline: 16,
@@ -128,8 +134,8 @@ const OVER_READ: Record<string, number> = {
   "switch 大屏 to 新对话/waited": 128,
   "place vault/waited": 224,
   "place vault/idle": 224,
-  "place usage/waited": 304,
-  "place usage/idle": 304,
+  "place usage/waited": 192,
+  "place usage/idle": 192,
 };
 /// The same, asked again.
 const OVER_READ_AGAIN: Record<string, number> = {};
@@ -164,14 +170,14 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   agentCard: { profiles: 72 },
   // (usage's stations joined as shared accounts, people and deleted chats came to be counted once across stations: what
   // it sends with stations × 3 fell from > × 2.5 to × 1.48 while its per-station reads stayed 902 KB, 2026-11-16)
-  usage: { profiles: 432, stations: 904 },
+  usage: { profiles: 312, stations: 552 },
   "usage all": { profiles: 432, stations: 904 },
   fleet: { profiles: 448, stations: 952 },
   "switch 大屏 to 新对话/waited": { profiles: 152 },
   "place profiles/waited": { profiles: 80, stations: 96 },
   "place profiles/idle": { profiles: 80, stations: 96 },
-  "place usage/waited": { profiles: 424, stations: 904 },
-  "place usage/idle": { profiles: 424, stations: 904 },
+  "place usage/waited": { profiles: 312, stations: 552 },
+  "place usage/idle": { profiles: 312, stations: 552 },
   chatRow: { people: 16 },
   archive: { people: 24 },
   // (+WORKSPACE_VAULT & DISC_VAULT in real-size.ts crossed 432 KB to 433.6 KB at stations × 3, 2026-11-27)
@@ -195,22 +201,10 @@ const OVER_WRITE: Record<string, number> = {
 /// causes were told by key (real-size-asked.ts `listTold`) read less than they did at every size, past the ratio only as
 /// the lists read whole went (KB read at k = 1 and with the knob, before and after): `message alone` with the people
 /// 286.5, 292.5 → 10.4, 13.5; `message held` with the stations 321.3, 334.2 → 45.3, 58.2; `card held` with the stations
-/// 203.7, 216.6 → 15.9, 28.8; `session alone` with the profiles 117.6, 143.4 → 14.6, 40.4; `session held` with the
-/// profiles 144.1, 169.8 → 30.6, 56.3; `login held` with the profiles 25.1, 50.9 → 14.6, 40.4.
-/// Caching `listedThread` and `rowsRev` in `AccountDb` (2026-12-10) further lowered constant reads at every size:
-/// `quota held` k = 1: 26.4 → 18.7 KB, profiles × 3: 52.3 → 44.5 KB (45 → 20 stmts) and `session held` k = 1:
-/// 36.3 → 29.2 KB, profiles × 3: 62.2 → 55.1 KB (31 → 22 stmts), crossing the profiles growth ratio only because
-/// the non-profile base dropped.
+/// 203.7, 216.6 → 15.9, 28.8. Overview writes reuse their cached profile projection to rebuild kept rows.
 const GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {
-  "message alone": { chats: 16, people: 16 },
+  "message alone": { people: 16 },
   "archived held": { chats: 280 },
-  "quota alone": { profiles: 48 },
-  "quota held": { profiles: 48 },
-  "session alone": { profiles: 48 },
-  "session held": { profiles: 56 },
-  "machine alone": { profiles: 48 },
-  "login alone": { profiles: 48 },
-  "login held": { profiles: 48 },
 };
 
 // ── measuring ──
@@ -290,12 +284,43 @@ const everySize = () => {
     order.forEach((idx, pos) => {
       out[idx] = res[pos]!;
     });
+    // (TOPIC_WORK_DUMP=<file>: every size's measures as found, for a run to be held to another's)
+    if (process.env.TOPIC_WORK_DUMP) writeFileSync(process.env.TOPIC_WORK_DUMP, JSON.stringify(out));
     return out;
   }));
 };
 /// Each size's measures by name, `k = 1` first.
 const bySize = (found: Found[], names: (f: Found) => Map<string, Measured>) =>
   new Map<string, Map<string, Measured>>([["k = 1", names(found[0]!)], ...Object.keys(KNOBS).map((k, i): [string, Map<string, Measured>] => [k, names(found[i + 1]!)])]);
+
+// TS shares views.markedOf with full workspaceMarks and omits items on the wire. Compare its work to the
+// full read at each size, cold and warm, including the daily run. Pion core bounds incremental summary work.
+const marksSummary = (name: string) => name === "workspaceMarks summary" || name === "workspaceMarks summary again";
+function checkMarksSummary(values: Map<string, Measured>, size: Partial<Size>): void {
+  for (const suffix of ["", " again"]) {
+    const full = values.get("workspaceMarks" + suffix);
+    const summary = values.get("workspaceMarks summary" + suffix);
+    const at = `workspaceMarks summary${suffix} at ${JSON.stringify(size)}`;
+    assert.ok(full && summary, `${at}: both reads must be measured`);
+    assert.equal(full.error, undefined, at);
+    assert.equal(summary.error, undefined, at);
+    assert.ok(summary.sent > 0 && summary.sent < full.sent, `${at}: sent ${summary.sent} B, full ${full.sent} B`);
+    if (!suffix) assert.ok(summary.sent < KB, `${at}: sent ${summary.sent} B`);
+    for (const key of ["read", "rows", "statements", "written"] as const) {
+      assert.ok(summary[key] <= full[key], `${at}: ${key} ${summary[key]} > full ${full[key]}`);
+    }
+    if (process.env.TOPIC_WORK_SQL === "node") continue;
+    assert.ok(full.kern && summary.kern, `${at}: missing SQL meters`);
+    for (const [fp, sums] of Object.entries(summary.kern)) {
+      const limit = full.kern[fp];
+      assert.ok(limit, `${at}: ${fp} only ran for the summary`);
+      const metrics = ["calls", "steps", "fullscan", "sorts", "autoindex", "stepsMax"];
+      for (const [i, metric] of metrics.entries()) {
+        assert.ok(sums[i]! <= limit[i]!, `${at}: ${fp} ${metric} ${sums[i]} > full ${limit[i]}`);
+      }
+    }
+  }
+}
 
 /// Every measure of a size by its name: `<name>` cold, `<name> again` warm, `<interaction>/waited` and `/idle`.
 function byName(f: Found): Map<string, Measured> {
@@ -304,6 +329,7 @@ function byName(f: Found): Map<string, Measured> {
     out.set(a.name, a.cold);
     out.set(`${a.name} again`, a.warm);
   }
+  checkMarksSummary(out, f.size);
   for (const i of f.interactions) {
     out.set(`${i.name}/waited`, i.waited);
     out.set(`${i.name}/idle`, i.idle);
@@ -394,7 +420,7 @@ const flat = (o: Record<string, number>) => Object.entries(o).map(([n, v]) => ` 
 const nested = (o: Record<string, Partial<Record<Knob, number>>>) =>
   Object.entries(o).map(([n, v]) => `  ${keyed(n)}: { ${Object.entries(v).map(([kn, r]) => `${kn}: ${r}`).join(", ")} },`).join("\n");
 
-test("what answering each way the app asks reads follows what it sends, not how much the device holds", async () => {
+test("what answering each way the app asks reads follows what it sends, not how much the device holds", { skip: DAILY }, async () => {
   const skip = Object.keys(NOT_HELD);
   // (every name of ASKED measured, or said why not)
   assert.deepEqual(skip.filter((n) => !(n in ASKED)), [], "NOT_HELD names a way the app asks");
@@ -414,6 +440,7 @@ test("what answering each way the app asks reads follows what it sends, not how 
   const wouldRead: Record<string, number> = {};
   const wouldReadAgain: Record<string, number> = {};
   for (const [name, m] of one) {
+    if (marksSummary(name)) continue;
     const table = name.endsWith(" again") ? OVER_READ_AGAIN : OVER_READ;
     const key = name.endsWith(" again") ? name.slice(0, -" again".length) : name;
     if (readHeld(name, m, table[key], table === OVER_READ ? "OVER_READ" : "OVER_READ_AGAIN", SENDS, fail)) (name.endsWith(" again") ? wouldReadAgain : wouldRead)[key] = up8(m.read);
@@ -426,6 +453,7 @@ test("what answering each way the app asks reads follows what it sends, not how 
   for (const knob of Object.keys(KNOBS) as Knob[]) {
     const three = sizes.get(knob)!;
     for (const [name, m1] of one) {
+      if (marksSummary(name)) continue;
       const m3 = three.get(name);
       if (m3 === undefined) continue;
       if (growsHeld(name, knob, m1, m3, GROWS[name]?.[knob], "GROWS", SENDS, fail)) (wouldGrow[name] ??= {})[knob] = up8(m3.read);
@@ -442,7 +470,7 @@ test("what answering each way the app asks reads follows what it sends, not how 
   assert.deepEqual(faults, []);
 });
 
-test("what each change the sync writes makes the core read follows what it writes and sends, not how much the device holds", async () => {
+test("what each change the sync writes makes the core read follows what it writes and sends, not how much the device holds", { skip: DAILY }, async () => {
   const sizes = bySize(await everySize(), changesByName);
   const one = sizes.get("k = 1")!;
   const { faults, failing, fail } = faulted();
@@ -485,4 +513,80 @@ test("what each change the sync writes makes the core read follows what it write
   }
   if (print) console.log(`The tables as they would be:\nconst OVER_WRITE: Record<string, number> = {\n${flat(wouldRead)}\n};\nconst GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {\n${nested(wouldGrow)}\n};\nEND TABLES`);
   assert.deepEqual(faults, []);
+});
+
+// ── what each runs, by the statement kernel's counts (scripts/scale-gate.ts) ──
+
+/// A measure as the scale gate takes it: its statements by fingerprint and what it gave out (`out`).
+const runOf = (m: Measured, out: Out): Run => ({ sql: (m.kern ?? {}) as Record<string, Sums>, out: out.of(m) });
+
+test("what answering each way and each change runs follows what it gives out: statements and steps, not how much the device holds", async () => {
+  const found = await everySize();
+  const text = new Map<string, string>();
+  for (const f of found) for (const [fp, t] of Object.entries(f.kernText ?? {})) text.set(fp, t);
+  const violations = [];
+  const measured = new Set<string>();
+  for (const [names, out] of [[byName, SENDS], [changesByName, WRITES]] as const) {
+    const sizes = bySize(found, names);
+    const one = sizes.get("k = 1")!;
+    for (const name of one.keys()) measured.add(name);
+    for (const knob of Object.keys(KNOBS) as Knob[]) {
+      const three = sizes.get(knob)!;
+      for (const [name, m1] of one) {
+        if (names === byName && marksSummary(name)) continue;
+        const m3 = three.get(name);
+        if (m3 === undefined || m1.kern === undefined || m3.kern === undefined) continue;
+        const r1 = runOf(m1, out);
+        const r3 = runOf(m3, out);
+        // P2-6: For `1dbe13eb798f4011` (single batched `json_each` lookup of `usage_rollup` across returned stations),
+        // when `knob === "stations"` (5 -> 5 × FACTOR stations) assert strict O(1) per-station VM steps (<= 16/station)
+        // and normalize `steps`/`stepsMax` by the returned stations' ratio (FACTOR); fixed-station knobs remain strictly
+        // unnormalized.
+        const ROLLUP_BATCH_FP = "1dbe13eb798f4011";
+        if (knob === "stations" && r1.sql[ROLLUP_BATCH_FP] && r3.sql[ROLLUP_BATCH_FP]) {
+          const s1 = r1.sql[ROLLUP_BATCH_FP]!;
+          const s3 = r3.sql[ROLLUP_BATCH_FP]!;
+          assert.equal(s1[0], 1, `${name}: usage_rollup batch query runs once at k=1`);
+          assert.equal(s3[0], 1, `${name}: usage_rollup batch query runs once at k=${FACTOR}`);
+          const stations = 5 * FACTOR;
+          assert.ok(s3[1] / stations <= 16, `${name}: usage_rollup batch query steps/station=${(s3[1] / stations).toFixed(2)} must be <= 16`);
+          assert.ok(
+            s3[1] / stations <= Math.ceil((s1[1] / 5) * 1.1) + 4,
+            `${name}: usage_rollup batch query per-station steps grew (${s1[1] / 5} -> ${s3[1] / stations})`,
+          );
+          r3.sql = { ...r3.sql, [ROLLUP_BATCH_FP]: [s3[0], Math.ceil(s3[1] / FACTOR), s3[2], s3[3], s3[4], Math.ceil(s3[5] / FACTOR)] };
+        }
+        violations.push(...judge(name, knob, r1, r3));
+      }
+    }
+  }
+  const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];
+  const faults = held(violations, tables, WHY, measured, (fp) => text.get(fp), others);
+  if (print) console.log(`The scale gate's tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES\n${violations.map((v) => saidOf(v, (fp) => text.get(fp))).join("\n")}`);
+  assert.deepEqual(faults, []);
+  // (what each table lists would fail it: each less its first entry, judged again on these counts)
+  assert.ok(dropOneFails(violations, tables, WHY, measured, others), "a table less one entry passes: the gate would let it in");
+});
+
+test("the scale gate fails a journey made to grow: a statement reading a table whole, on the measured host", async () => {
+  // (a journey of this test's alone, run on SQLite's WASM build with the statement kernel's meter as the rig's are: one
+  // count over a table three times as large, its answer the same)
+  const { SqlMeter } = await import("../src/hosts/sql-meter.ts");
+  const { WasmSql, wasmCapiOf } = await import("../src/hosts/wasm-sql.ts");
+  const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
+  const capi = wasmCapiOf(sqlite3);
+  const runAt = (n: number): Run => {
+    const meter = new SqlMeter();
+    const sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as never, capi, meter);
+    sql.exec("CREATE TABLE said (id INTEGER PRIMARY KEY, text TEXT)");
+    for (let i = 0; i < n; i++) sql.run("INSERT INTO said (text) VALUES (?)", [`said ${i}`]);
+    meter.table(true);
+    const answer = sql.all("SELECT count(*) FROM said WHERE text LIKE ?", ["%9%"]);
+    const t = meter.table(true);
+    const out: Record<string, Sums> = {};
+    for (const e of t.entries) out[e.fp] = [e.calls, e.steps, e.fullscan, e.sorts, e.autoindex, e.stepsMax];
+    return { sql: out, out: JSON.stringify(answer[0]).length };
+  };
+  const kinds = judge("injected: a count over every row", "chats", runAt(1000), runAt(3000)).map((v) => v.kind).sort();
+  assert.deepEqual(kinds, ["fullscan", "steps", "stepsMax"]);
 });
