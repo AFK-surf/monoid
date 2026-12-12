@@ -591,7 +591,7 @@ let notice_offer_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medi
 
 // origin: composer_waiting_node.mbt:114:1:37:37
 fn card_waiting_node() -> ui::Style {
-  style_kept("card_waiting_node", fn() { ui::style(row=true, max_w=.Fixed(sf::file_card_w), h=.S14, px=.S4, py=.S2, gap=.S2, align=.ACenter) })
+  style_kept("card_waiting_node", fn() { ui::style(row=true, max_w=.Fixed(sf::file_card_w), min_h=.S14, px=.S4, py=.S2, gap=.S2, align=.ACenter) })
 }
 
 // origin: derived.mbt:50:1:30:30
