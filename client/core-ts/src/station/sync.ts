@@ -5246,7 +5246,14 @@ export class StationsSync {
     let changes = 0;
     let next: Deferred.Deferred<void> | null = null;
     let watch: { drop(): void } | null = null;
+    // A replacement may arrive while runtimes update. A late reply cannot put the station back in this batch.
+    const replacement = (v: unknown) => get(v, "id") === "station" && get(v, "overridden") === true;
+    let skipStation = false;
+    const observe = (updates: unknown) => {
+      if (Array.isArray(updates) && updates.some(replacement)) skipStation = true;
+    };
     const changed = () => {
+      observe(get(this.#core.data.get(topic), "updates"));
       changes++;
       if (next) Deferred.doneUnsafe(next, Exit.void);
     };
@@ -5257,15 +5264,21 @@ export class StationsSync {
       const updates = get(overview, "updates");
       if (!Array.isArray(updates)) return yield* Effect.fail(CoreError.invalid(t("station.core.updatesUnsupported")));
       if (updates.some((v) => get(v, "state") === "updating")) return yield* Effect.fail(CoreError.invalid(t("station.core.updateBusy")));
-      const selected = updates.filter((v) => get(v, "installed") === true && get(v, "updatable") === true && (get(v, "newer") === true || get(v, "downgrade") === true || get(v, "state") === "failed"));
+      const selected = updates.filter((v) =>
+        get(v, "installed") === true && get(v, "updatable") === true &&
+        !replacement(v) &&
+        (get(v, "newer") === true || get(v, "downgrade") === true || get(v, "state") === "failed")
+      );
       // A stable sort: the station last.
       selected.sort((a, b) => Number(get(a, "id") === "station") - Number(get(b, "id") === "station"));
       let answer: unknown = updates;
       for (const item of selected) {
         const id = str(get(item, "id"));
         if (id === null) return yield* Effect.fail(CoreError.invalid(t("station.core.noSoftwareId")));
+        if (id === "station" && skipStation) break;
         const updateReadGen = this.#core.store.authGen.workspaceAuthGen(ofAddress(address));
         answer = yield* this.requests.call(addr, "POST", "/updates", { id }, { ctx });
+        observe(answer);
         yield* this.afterWrite(address, { kind: "overview" }, answer, updateReadGen);
         if (id === "station") break;
         const deadline = this.#core.host.nowMs() + 15 * 60_000;

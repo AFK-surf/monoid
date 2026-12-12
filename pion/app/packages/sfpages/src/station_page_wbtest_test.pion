@@ -1377,6 +1377,50 @@ test "gone back, updating by itself held till a newer release says so under the 
 }
 
 ///|
+test "retrying a failed restore asks first and stays with the same station page" {
+  for scenario in ["cancel", "restore", "leave", "ordinary"] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let calls : Array[codec::Json] = []
+    let src = sffixture::fixture("settings")
+    let core = sfbase::settings_core(sfbase::Source::{ ..src, call: fn(name, params, done) {
+      if name == "software.update" { calls.push(params) }
+      (src.call)(name, params, done)
+    } }, rig_workspace)
+    let row = settings::obj([
+      ("id", settings::str("station")), ("name", settings::str("Station")), ("state", settings::str("failed")),
+      ("installed", codec::Json::True), ("updatable", codec::Json::True), ("latest", settings::str("0.1.1300")),
+      ("overridden", if scenario == "ordinary" { codec::Json::False } else { codec::Json::True }),
+    ])
+    let token = [1]
+    let t = station_part_tester(fn(p) {
+      software_row_node(p, core, "ws1/st1", fn() { Some(row) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }), active_token=fn() { token[0] })
+    }, w=390.0, h=720.0, platform=2)
+    t.click(.Button, label=sf::t("common.retry"))
+    t.draw()
+    if scenario != "ordinary" {
+      presented_in(t)
+      if calls.length() != 0 || t.find(sf::t("web-main.versions.restoreAsk")).is_none() {
+        panic("retry must show the restore confirmation before sending an update")
+      }
+      if scenario == "leave" { token[0] = 2 }
+      t.click(.Button, label=if scenario == "cancel" { sf::t("common.cancel") } else { sf::t("web-main.versions.restoreDo") })
+      t.draw()
+      presented_in(t)
+    }
+    if scenario == "cancel" || scenario == "leave" {
+      if calls.length() != 0 { panic("a cancelled or stale confirmation must not restore") }
+    } else if calls.length() != 1 || settings::text(Some(calls[0]), "id") != "station" || settings::text(Some(calls[0]), "station") != "ws1/st1" {
+      panic("retry should submit exactly one station update")
+    }
+  }
+}
+
+///|
 test "an overridden station with autoWhen shows override status, hides auto switch, and restores official after confirm" {
   for pair in page_cases { let (w, platform) = pair;
     let calls : Array[codec::Json] = []

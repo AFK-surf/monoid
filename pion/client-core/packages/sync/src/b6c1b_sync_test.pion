@@ -334,6 +334,48 @@ test "b6c1b widget: kept value answers at once, update persists, late read canno
   core.stop()
 }
 
+test "update all skips a local station replacement even after a failed restore" {
+  for fields in ["\"newer\":true", "\"downgrade\":true", "\"state\":\"failed\""] {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let core = ch_core(rt, station)
+    let _ = ch_call(core, 1, "software.updateAll", b6b_params(ch_st("st1")))
+    let _ = rt.run_ready()
+    let updates = "[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"overridden\":true," + fields + "},{\"id\":\"claude\",\"state\":\"idle\",\"installed\":true,\"updatable\":true,\"newer\":true}]"
+    station.answer("GET", "/overview", 200, "{\"updates\":" + updates + "}")
+    let _ = rt.run_ready()
+    ch_must(station.body_of("POST", "/updates") == "{\"id\":\"claude\"}", "runtime still updates")
+    station.answer("POST", "/updates", 200, updates)
+    let _ = rt.run_ready()
+    ch_must(station.count("POST", "/updates") == 1, "no station update")
+    ch_must(j_has(ch_later(core, 1), "ok"), "the runtime completed")
+    core.stop()
+  }
+}
+
+test "a replacement reported while a runtime updates keeps the station out of this batch" {
+  for source in ["reply", "event"] {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let core = ch_core(rt, station)
+    let _ = ch_call(core, 1, "software.updateAll", b6b_params(ch_st("st1")))
+    let _ = rt.run_ready()
+    station.answer("GET", "/overview", 200, "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true},{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":true}]}")
+    let _ = rt.run_ready()
+    ch_must(station.body_of("POST", "/updates") == "{\"id\":\"claude\"}", "runtime first")
+    let held = "[{\"id\":\"claude\",\"state\":\"updating\"},{\"id\":\"station\",\"overridden\":true}]"
+    station.answer("POST", "/updates", 200, if source == "reply" { held } else { "[{\"id\":\"claude\",\"state\":\"updating\"}]" })
+    let _ = rt.run_ready()
+    if source == "event" {
+      b6b_event(core, "overview", "{\"updates\":" + held + "}")
+    }
+    b6b_event(core, "overview", "{\"updates\":[{\"id\":\"claude\",\"state\":\"idle\"}]}")
+    ch_must(station.count("POST", "/updates") == 1, "a runtime-only event cannot reinstate the station")
+    ch_must(j_has(ch_later(core, 1), "ok"), "batch completed")
+    core.stop()
+  }
+}
+
 test "b6c1b software: installed runtimes first, skip installs, abort on runtime failure and wait on events" {
   for mode in ["idle", "failed", "busy", "updating"] {
     let rt = effect::Runtime::new()

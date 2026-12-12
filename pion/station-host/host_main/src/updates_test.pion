@@ -278,6 +278,9 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
   st.channel = Some("beta")
   u.items.set("station", st)
 
+  debug_assert(u.station_offer(st.version, st.latest, "beta") == (false, false), "no offer during a local replacement")
+  debug_assert(u.station_offer(st.version, Some("0.1.11119"), "stable") == (false, false), "no downgrade to stable either")
+
   // 1) Overridden without autoUpdateWhen: auto-update is held even when auto=true.
   debug_assert(u.to_update_to_state("beta", true, None) is None, "overridden without autoUpdateWhen holds auto-update")
 

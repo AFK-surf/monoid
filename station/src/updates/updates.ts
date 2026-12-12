@@ -626,6 +626,8 @@ export class Updates {
       const station = kind === "station";
       // Read from another channel than the one it is on now: not yet known.
       const latest = station && item.channel !== channel ? null : item.latest;
+      // Settings can restore the official release. Other clients must not offer to replace a local build.
+      const overridden = station && this.override !== null;
       const [isNewer, downgrade] = station
         ? offer(item.version, latest, channel, this.installed)
         : [item.version !== null && latest !== null && newer(item.version, latest), false];
@@ -641,13 +643,13 @@ export class Updates {
         installed: item.installed,
         version: item.version ?? undefined,
         latest: latest ?? undefined,
-        newer: isNewer,
-        downgrade,
+        newer: !overridden && isNewer,
+        downgrade: !overridden && downgrade,
         earlier: here && station ? this.earlier() : undefined,
         channel: here ? channel : undefined,
         auto: here ? this.auto() : undefined,
         autoAfter: here ? (this.autoAfter() ?? undefined) : undefined,
-        overridden: station && this.override !== null ? true : undefined,
+        overridden: overridden || undefined,
         overrideBase: station ? (this.override?.baseVersion ?? undefined) : undefined,
         overrideKind: station ? this.override?.kind : undefined,
         overrideNote: station ? this.override?.note : undefined,

@@ -258,10 +258,10 @@ pub fn station_update(
     fs.push(("detail", base_codec::json_str(detail)))
     said()
     fs.push(("open", base_codec::json_bool(open)))
-    fs.push(("canUpdate", base_codec::json_bool(manager && !offline && cl_is_true(u, "updatable"))))
+    fs.push(("canUpdate", base_codec::json_bool(manager && !offline && can_update_station(u))))
     return Some(base_codec::json_obj(fs))
   }
-  if cl_is_true(u, "newer") && cl_is_true(u, "updatable") {
+  if cl_is_true(u, "newer") && can_update_station(u) {
     let version = match latest {
       Some(l) => Some((match cl_str(u, "channel") { Some(c) => c; None => "" }) + ":" + l)
       None => None

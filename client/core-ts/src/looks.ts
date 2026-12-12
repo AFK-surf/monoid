@@ -1,6 +1,7 @@
 // What the clients show of the stations and their links: the stations' glyph and its line, what a list
 // with no rows says instead, how a chat's link is when it is not as it should be, a station's face, a station update.
 import { t } from "./i18n.ts";
+import { canUpdateStation } from "./views/station-updates.ts";
 import { bytes as size, relativeTime } from "./format.ts";
 import { arr as arrU, get as getU, utf8 } from "./util.ts";
 
@@ -419,9 +420,9 @@ export function stationUpdate(overview: J, chat: J, dismissed: string | null, op
   }
   if (update.state === "failed") {
     const detail = typeof update.message === "string" ? update.message : t("core-logic.looks.update.retry");
-    return { tone: "trouble", label: t("core-logic.looks.update.failed"), text: t("core-logic.looks.update.failed.text", { name: station }), detail, ...said, open, canUpdate: manager && !offline && update.updatable === true, dismissible: false };
+    return { tone: "trouble", label: t("core-logic.looks.update.failed"), text: t("core-logic.looks.update.failed.text", { name: station }), detail, ...said, open, canUpdate: manager && !offline && canUpdateStation(update), dismissible: false };
   }
-  if (update.newer === true && update.updatable === true) {
+  if (update.newer === true && canUpdateStation(update)) {
     const version = typeof update.latest === "string" ? `${typeof update.channel === "string" ? update.channel : ""}:${update.latest}` : null;
     if (version !== null && version === dismissed) return null;
     const detail = update.auto === true && update.idleOnly === true ? t("core-logic.looks.update.idle") : manager ? t("core-logic.looks.update.now") : t("core-logic.looks.update.admin");

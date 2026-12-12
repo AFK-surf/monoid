@@ -257,6 +257,12 @@ fn offer(version : Option[String], latest : Option[String], channel : String, in
   (false, channel == "stable" && installed == "beta" && to < from)
 }
 
+/// Settings can restore the official release. Other clients must not offer to replace a local build.
+fn Updates::station_offer(self : Updates, version : Option[String], latest : Option[String], channel : String) -> (Bool, Bool) {
+  if self.override_meta is Some(_) { return (false, false) }
+  offer(version, latest, channel, self.installed)
+}
+
 /// What the pages show (`get`), the station's line first.
 fn Updates::lines(self : Updates, w : World) -> Array[host_upkeep::SoftwareLine] {
   let channel = self.channel(w)
@@ -265,7 +271,7 @@ fn Updates::lines(self : Updates, w : World) -> Array[host_upkeep::SoftwareLine]
     let item = self.items.get(kind).unwrap_or(empty_item())
     let station = kind == "station"
     let latest = if station && item.channel != Some(channel) { None } else { item.latest }
-    let (is_newer, downgrade) = if station { offer(item.version, latest, channel, self.installed) } else {
+    let (is_newer, downgrade) = if station { self.station_offer(item.version, latest, channel) } else {
       match (item.version, latest) { (Some(v), Some(l)) => (version_newer(v, l), false); _ => (false, false) }
     }
     let here = station && item.note is None && (item.version is Some(_) || self.override_meta is Some(_))

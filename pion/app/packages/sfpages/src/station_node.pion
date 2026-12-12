@@ -2455,7 +2455,14 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
   let id = settings::text(signals::untracked(v), "id")
   let button = fn(label : () -> String) {
     if manager && settings::flag(signals::untracked(v), "updatable") {
-      software_action_node(e, label, fn() { call("software.update", [("id", settings::str(id))]) }, busy)
+      software_action_node(e, label, fn() {
+        let row = signals::untracked(v)
+        if end == "restore" || (id == "station" && settings::flag(row, "overridden")) {
+          software_restore_ask(row, call_for_token(take_token()))
+        } else {
+          call("software.update", [("id", settings::str(id))])
+        }
+      }, busy)
     }
   }
   let repair = fn(label : () -> String) {
@@ -2476,19 +2483,13 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
     }
     "failed" => {
       words(fn() { settings::text(v(), "failedText") }, sw_failed)
-      if settings::flag(signals::untracked(v), "repairable") {
+      if id != "station" && settings::flag(signals::untracked(v), "repairable") {
         repair(fn() { sf::t("common.retry") })
       } else {
         button(fn() { sf::t("common.retry") })
       }
     }
-    "restore" =>
-    if manager && settings::flag(signals::untracked(v), "updatable") {
-      software_action_node(e, fn() { sf::t("web-main.versions.restoreOfficial") }, fn() {
-        let token = take_token()
-        software_restore_ask(signals::untracked(v), call_for_token(token))
-      }, busy)
-    }
+    "restore" => button(fn() { sf::t("web-main.versions.restoreOfficial") })
     "repair" => repair(fn() { sf::t("web-main.versions.repairNpm") })
     "install" => button(fn() { sf::t("web-main.versions.install") })
     "newer" => {

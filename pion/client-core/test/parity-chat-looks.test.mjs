@@ -178,6 +178,15 @@ const NAMES = { aaaaaaaaaaaaaaaaaaaa: "Willow", bbbbbbbbbbbbbbbbbbbb: "bbbbbbbbb
 for (const lang of LANGS) {
   test(`chat looks: linkShown, offlineNote, stationUpdate and the outbox as looks.ts says them (${lang})`, async () => {
     setCurrent(lang);
+    for (const state of ["idle", "updating", "failed"]) {
+      const overview = { updates: [{ id: "station", newer: true, updatable: true, overridden: true, state, latest: "0.2.1" }] };
+      const chat = { link: { state: "online" } };
+      const ts = looks.stationUpdate(overview, chat, null, true, true, "Willow");
+      const pion = await rpc.call("looks.stationUpdate", { lang, overview, chat, open: true, manager: true, name: "Willow" });
+      assert.deepEqual(pion, sent(ts, ["dismissible"]), state);
+      assert.equal(ts === null, state === "idle");
+      assert.notEqual(ts?.canUpdate, true);
+    }
     const r = makeRng(0xc0ffee ^ lang.length);
     for (let i = 0; i < CASES; i++) {
       const link = linkOf(r);
