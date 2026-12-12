@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import { Core } from "../src/core.ts";
 import type { Sql } from "../src/host.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
+import { workloadKey } from "../src/station/link.ts";
 import { HostWire } from "../src/station/wire.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { usageWorkloadView, workloadWindow } from "../src/views/usage-workload.ts";
@@ -835,6 +836,99 @@ test("usageWorkload reads a kept curve's window once its station's cold /usage h
   } finally {
     core.close();
   }
+});
+
+async function reconnectUsage(mode: "snapshot" | "resume" | "replace") {
+  const resume = mode === "resume";
+  const overlap = mode === "replace";
+  const s = await started(base(), 0, undefined, ({ gate }) => {
+    gate.marks = true;
+    gate.resumes = resume;
+  });
+  const { host, core } = s;
+  const { stations, data } = core.inner;
+  const station = "ws/st";
+  const win = workloadWindow(7, undefined, host.nowMs(), (ms) => host.utcOffsetMin(ms));
+  const log: string[] = [];
+  const oldDone = Deferred.makeUnsafe<void>();
+  const answer = Deferred.makeUnsafe<void>();
+  const stream = stations.requests.stream.bind(stations.requests);
+  let initial = true;
+  stations.requests.stream = (...args) => {
+    const request = stream(...args);
+    if (!args[1].startsWith("/usage?")) return request;
+    log.push("usage");
+    if (!initial) return Effect.andThen(Deferred.await(answer), request);
+    if (!overlap) return request;
+    // Hold the interrupted request's cleanup until its replacement has started.
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.andThen(Deferred.await(oldDone), Effect.sync(() => { log.push("old closed"); })));
+      const reply = yield* request;
+      return { ...reply, body: { take: Effect.never } };
+    });
+  };
+  stationReplies(host, (req) => {
+    if (req.url.includes("/usage/workload?")) {
+      log.push("workload");
+      return workloadOf(win, host.nowMs());
+    }
+    // A refusal leaves usage due when the stream resumes.
+    if (req.url.includes("/usage?")) return initial && !overlap ? status(404, {}) : { rows: [] };
+    return undefined;
+  });
+  try {
+    const ui = core.connect();
+    subscribe(core, ui, 1, { topic: "stationWorkload", station, from: win.from, to: win.to, stepMs: win.stepMs });
+    await host.settle();
+    assert.ok(data.stationMemory(station, workloadKey(win.from, win.to, win.stepMs)), "window persisted");
+    subscribe(core, ui, 2, { topic: "stationUsage", station });
+    await host.settle();
+    assert.deepEqual(log, ["workload", "usage"]);
+    initial = false;
+    log.length = 0;
+    const old = stations.link(station)!;
+    const streams = s.streams.length;
+    if (overlap) {
+      const topic = { topic: "workspace", workspace: "ws" } as const;
+      const workspace = data.shared(topic);
+      data.update(topic, (w) => ({ ...(w as object), stations: [] }));
+      stations.reconcile();
+      await host.settle();
+      assert.equal(stations.link(station), undefined);
+      data.set(topic, workspace);
+      stations.reconcile();
+      await host.settle();
+      assert.notEqual(stations.link(station), old);
+    } else {
+      assert.equal(old.usageCurrent, false);
+      s.end();
+      await host.time.pass(3_000, 50);
+    }
+    assert.ok(s.streams.length > streams, "station stream reopened");
+    if (resume) assert.ok(s.streams.at(-1)!.path.includes("since="), "stream resumed");
+    assert.deepEqual(log, ["usage"]);
+    if (overlap) {
+      Deferred.doneUnsafe(oldDone, Effect.void);
+      await host.settle();
+      assert.deepEqual(log, ["usage", "old closed"]);
+    }
+    Deferred.doneUnsafe(answer, Effect.void);
+    await host.settle();
+    assert.deepEqual(log, overlap ? ["usage", "old closed", "workload"] : ["usage", "workload"]);
+  } finally {
+    Deferred.doneUnsafe(oldDone, Effect.void);
+    Deferred.doneUnsafe(answer, Effect.void);
+    core.close();
+  }
+}
+
+test("usageWorkload waits for usage on snapshot and resume even when subscribed first", async () => {
+  await reconnectUsage("snapshot");
+  await reconnectUsage("resume");
+});
+
+test("usageWorkload stays behind the replacement usage read when the old link finishes closing", async () => {
+  await reconnectUsage("replace");
 });
 
 for (const apart of [0, 5]) {

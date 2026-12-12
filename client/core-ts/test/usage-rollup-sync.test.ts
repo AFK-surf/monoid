@@ -506,7 +506,7 @@ test("P2-7 & P1-5: sync_tag triggers drop stale tag on legacy writes, and usage.
   sql.close();
 });
 
-test("P2-5: cold restart across true local midnight (+24h) hits persisted usage_rollup with 0 60d reads, sends exact next-day incremental params, and merges cleanly", async () => {
+test("P2-5: cold restart across true local midnight (+24h) hits persisted usage_rollup with 0 60d reads, requests full 60d window for the new day without sinceVersion, and merges cleanly", async () => {
   const { host, core: core1 } = await started(base());
   const now1 = host.nowMs();
   const offset = host.utcOffsetMin(now1);
