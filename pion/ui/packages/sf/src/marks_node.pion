@@ -1,6 +1,5 @@
 import "collections"
 import "dmath"
-import "motion"
 import "paint"
 import "signals"
 import "ui"
@@ -50,17 +49,6 @@ pub fn spokes_lines(size : Double, box : Double, ink : Int64) -> Array[paint::Li
 /// Apply the eight resident-clock steps to the marks this node draws.
 pub fn spokes_look(v : view::View) -> Unit {
   ui::cycle_look(v, 8.0 * spoke_step_ms, fn(p) { ui::look(rot=p * 2.0 * 3.141592653589793) }, resident=true, held=true, loc="src/controls/marks_node.pion@ui")
-}
-
-///|
-/// How far node `v`'s spokes are turned as it is drawn (spokes_node's): once round every eight steps (spoke_turn's),
-/// held at its first step while motion is reduced, as spoke_turn's: nothing woken for it.
-pub fn spokes_turn(v : view::View) -> Double {
-  if ui::reduced_motion() {
-    0.0
-  } else {
-    motion::resident_cycle(v, 8.0 * spoke_step_ms) * 2.0 * 3.141592653589793
-  }
 }
 
 ///|

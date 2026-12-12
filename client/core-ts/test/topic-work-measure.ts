@@ -6,6 +6,7 @@
 // those rows, the bytes of text bound to those that write, by statement as well; and, printed only, the core's `work`
 // counters (work.ts).
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
+import type { SqlBudget } from "../src/host-of.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import { SqlMeter } from "../src/hosts/sql-meter.ts";
 import { WasmSql, wasmCapiOf, type WasmDb } from "../src/hosts/wasm-sql.ts";
@@ -38,6 +39,7 @@ export type Found = { size: Size; asked: { name: string; cold: Measured; warm: M
 
 const count = { statements: 0, rows: 0, read: 0, written: 0 };
 let measuring = false;
+let seeding = false;
 let by = new Map<string, Statement>();
 const utf8 = (s: string) => Buffer.byteLength(s, "utf8");
 const statementOf = (sql: string): Statement => {
@@ -108,7 +110,15 @@ if (WASM) {
       let m = dbs.get(this);
       if (!m) dbs.set(this, (m = new Map()));
       let sql = m.get(name);
-      if (!sql) m.set(name, (sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as unknown as WasmDb, capi, METER)));
+      if (!sql) {
+        sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as unknown as WasmDb, capi, METER);
+        // While building the fixture, use the VM step budget alone. A wall-clock interruption rolls back
+        // the index write and clears the Slack caches, so CPU load changes what the first update reads.
+        const step = sql.step.bind(sql);
+        sql.step = <T>(budget: SqlBudget, fn: () => T) =>
+          step(seeding && budget.steps !== undefined ? { steps: budget.steps } : budget, fn);
+        m.set(name, sql);
+      }
       return Effect.succeed(sql);
     });
   };
@@ -240,9 +250,23 @@ const bytes = (m: unknown) => enc.encode(JSON.stringify(m)).length;
 
 // ── a device with the workspace on it, and a core started anew on it ──
 
+/// Finish indexing the fixture before closing its database or measuring the first change. At ten times the
+/// usual size, the chat search index can still have rows to process after the last subscription gets its answer.
+async function ready(long: boolean) {
+  seeding = true;
+  try {
+    const h = await held(long);
+    await Effect.runPromise(h.t.data.maintained);
+    await rest(h);
+    return h;
+  } finally {
+    seeding = false;
+  }
+}
+
 /// The host whose database holds the workspace (real-size-asked.ts `held`: the chat with its last page, or its six).
 async function device(long: boolean): Promise<FakeHost> {
-  const h = await held(long);
+  const h = await ready(long);
   h.t.store.runner.shutdown();
   return h.t.host;
 }
@@ -456,7 +480,7 @@ async function changesAll(): Promise<Changed[]> {
     for (const [cause, c] of causes) alone.set(name(cause), await change(a, c));
     a.t.store.runner.shutdown();
     measuring = false;
-    const h = await held(long);
+    const h = await ready(long);
     for (const [cause, c] of causes) out.push({ name: name(cause), alone: alone.get(name(cause))!, held: await change(h, c) });
     h.t.store.runner.shutdown();
   }

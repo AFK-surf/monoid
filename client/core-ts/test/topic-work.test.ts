@@ -45,7 +45,7 @@ import type { Found, Measured } from "./topic-work-measure.ts";
 import { ASKED, CAUSES, UNTOLD } from "./real-size-asked.ts";
 import type { Size } from "./real-size.ts";
 import { type Run, type Sums, dropOneFails, held, judge, said as saidOf, wouldBe } from "../../../scripts/scale-gate.ts";
-import { FULLSCAN, GROWS_RUN, KNOWN_RUN, WHY } from "./topic-work-known.ts";
+import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./topic-work-known.ts";
 
 const print = process.env.TOPIC_WORK_PRINT === "1";
 /// The clock's step, in ms, as answers are waited for (TOPIC_WORK_STEP): what is counted is taken as each answer goes
@@ -61,7 +61,8 @@ const GROWS_SLACK = 1.2;
 
 /// The sizes measured: the workspace, and each thing it holds three times.
 /// How many times each thing is held at the larger size: three, or ten in the scale gate's daily run (`SCALE_FACTOR=10`:
-/// the byte bars, calibrated at three, are left to the runs at three; the scale gate's tables held by their keys alone).
+/// the byte bars, calibrated at three, are left to the runs at three; the scale gate held to `KNOWN_TEN` alone, every
+/// entry to its number and taken out once nothing fails it, the tables kept at three only to their whys).
 const FACTOR = Number(process.env.SCALE_FACTOR ?? "3");
 const DAILY = FACTOR !== 3;
 const KNOBS = { chats: { chats: FACTOR }, messages: { messages: FACTOR }, profiles: { profiles: FACTOR }, people: { people: FACTOR }, stations: { stations: FACTOR } } as const satisfies Record<string, Partial<Size>>;
@@ -505,30 +506,33 @@ test("what answering each way and each change runs follows what it gives out: st
         const r1 = runOf(m1, out);
         const r3 = runOf(m3, out);
         // P2-6: For `1dbe13eb798f4011` (single batched `json_each` lookup of `usage_rollup` across returned stations),
-        // when `knob === "stations"` (5 -> 15 stations) assert strict O(1) per-station VM steps (<= 16/station) and
-        // normalize `steps`/`stepsMax` by returned station ratio (3x); fixed-station knobs remain strictly unnormalized.
+        // when `knob === "stations"` (5 -> 5 × FACTOR stations) assert strict O(1) per-station VM steps (<= 16/station)
+        // and normalize `steps`/`stepsMax` by the returned stations' ratio (FACTOR); fixed-station knobs remain strictly
+        // unnormalized.
         const ROLLUP_BATCH_FP = "1dbe13eb798f4011";
         if (knob === "stations" && r1.sql[ROLLUP_BATCH_FP] && r3.sql[ROLLUP_BATCH_FP]) {
           const s1 = r1.sql[ROLLUP_BATCH_FP]!;
           const s3 = r3.sql[ROLLUP_BATCH_FP]!;
           assert.equal(s1[0], 1, `${name}: usage_rollup batch query runs once at k=1`);
-          assert.equal(s3[0], 1, `${name}: usage_rollup batch query runs once at k=3`);
-          assert.ok(s3[1] / 15 <= 16, `${name}: usage_rollup batch query steps/station=${(s3[1] / 15).toFixed(2)} must be <= 16`);
+          assert.equal(s3[0], 1, `${name}: usage_rollup batch query runs once at k=${FACTOR}`);
+          const stations = 5 * FACTOR;
+          assert.ok(s3[1] / stations <= 16, `${name}: usage_rollup batch query steps/station=${(s3[1] / stations).toFixed(2)} must be <= 16`);
           assert.ok(
-            s3[1] / 15 <= Math.ceil((s1[1] / 5) * 1.1) + 4,
-            `${name}: usage_rollup batch query per-station steps grew (${s1[1] / 5} -> ${s3[1] / 15})`,
+            s3[1] / stations <= Math.ceil((s1[1] / 5) * 1.1) + 4,
+            `${name}: usage_rollup batch query per-station steps grew (${s1[1] / 5} -> ${s3[1] / stations})`,
           );
-          r3.sql = { ...r3.sql, [ROLLUP_BATCH_FP]: [s3[0], Math.ceil(s3[1] / 3), s3[2], s3[3], s3[4], Math.ceil(s3[5] / 3)] };
+          r3.sql = { ...r3.sql, [ROLLUP_BATCH_FP]: [s3[0], Math.ceil(s3[1] / FACTOR), s3[2], s3[3], s3[4], Math.ceil(s3[5] / FACTOR)] };
         }
         violations.push(...judge(name, knob, r1, r3));
       }
     }
   }
-  const faults = held(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, measured, (fp) => text.get(fp), DAILY);
-  // (what each table lists would fail it: each less its first entry, judged again on these counts)
-  if (!DAILY) assert.ok(dropOneFails(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, measured), "a table less one entry passes: the gate would let it in");
+  const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];
+  const faults = held(violations, tables, WHY, measured, (fp) => text.get(fp), others);
   if (print) console.log(`The scale gate's tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES\n${violations.map((v) => saidOf(v, (fp) => text.get(fp))).join("\n")}`);
   assert.deepEqual(faults, []);
+  // (what each table lists would fail it: each less its first entry, judged again on these counts)
+  assert.ok(dropOneFails(violations, tables, WHY, measured, others), "a table less one entry passes: the gate would let it in");
 });
 
 test("the scale gate fails a journey made to grow: a statement reading a table whole, on the measured host", async () => {
