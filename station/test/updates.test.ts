@@ -119,13 +119,16 @@ printf '${build}\\n' > "$STILLFAIL_DATA/app/BUILD"
 
 /// A registry with Codex 0.47.0 out, its build for this machine downloadable; and a bin with a fake npm that records
 /// what it is asked and, asked to install, puts a `codex` saying `version` beside itself (none: it installs nothing).
-async function codexWorld(version: string | null): Promise<[string, Server, string, string]> {
+async function codexWorld(version: string | null, stale = false, broken = false): Promise<[string, Server, string, string]> {
   const tarball = Buffer.alloc(300_000, 1);
   let base = "";
   const [registry, server] = await serve((path) => {
-    if (path === "/@openai/codex/latest") return { body: JSON.stringify({ version: "0.47.0" }) };
+    // (as npm's registry says Codex: its builds the package's own versions, named for each platform)
+    const builds = Object.fromEntries(["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"].map((p) => [`@openai/codex-${p}`, `npm:@openai/codex@0.47.0-${p}`]));
+    if (path === "/@openai/codex/latest") return { body: JSON.stringify({ version: "0.47.0", dist: { tarball: `${base}/codex-main.tgz` }, optionalDependencies: builds }) };
     if (path.startsWith("/@openai/codex/0.47.0-")) return { body: JSON.stringify({ dist: { tarball: `${base}/codex.tgz` } }) };
-    if (path === "/codex.tgz") return { type: "application/octet-stream", body: tarball };
+    if (path === "/codex.tgz") return broken ? { status: 500, body: "no" } : { type: "application/octet-stream", body: tarball };
+    if (path === "/codex-main.tgz") return { type: "application/octet-stream", body: Buffer.alloc(10_000, 2) };
     if (path === "/@anthropic-ai/claude-code/latest") return { body: JSON.stringify({ version: "2.1.300" }) };
     return null;
   });
@@ -135,9 +138,16 @@ async function codexWorld(version: string | null): Promise<[string, Server, stri
   // On Windows what is installed is a .cmd (as npm's shims are), written by Git's sh: its paths with /.
   const [b, s] = [bin, said].map((p) => p.replaceAll("\\", "/"));
   const codex = WINDOWS ? `printf '@echo codex-cli ${version}\\r\\n' > "${b}/codex.cmd"` : `printf '#!/bin/sh\\necho "codex-cli ${version}"\\n' > "${b}/codex.sh"; /bin/ln "${launcher()}" "${b}/codex"`;
+  // (stale: an index cached from before this release, read again only as asked to --prefer-online)
+  const etarget = stale ? `case "$*" in *--prefer-online*) ;; *) echo "npm error code ETARGET" >&2; exit 1 ;; esac` : ":";
   script(join(bin, "npm"), `#!/bin/sh
 echo "$*" >> "${s}"
+if [ "$1" = config ]; then
+  printf 'registry=${registry}/\\n@openai:registry=undefined\\n'
+  exit 0
+fi
 if [ "$1" = install ]; then
+  ${etarget}
   echo "==> Downloading codex"
   ${version === null ? ":" : codex}
   echo "added 1 package"
@@ -809,7 +819,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     await assert.rejects(unjoined.update("nope", "zh"), (e: Error) => e.message === "不存在 nope");
   });
 
-  describe("Codex installed by npm (one build file in the temp directory: one at a time)", () => {
+  describe("Codex installed by npm", () => {
     test("a runtime the machine has not is installed with npm, its download measured, its version pinned", async (t) => {
       const [registry, server, bin, said] = await codexWorld("0.47.0");
       t.after(() => server.close());
@@ -833,8 +843,46 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
       assert.equal(changed, 1);
       assert.equal(percents.at(-1), 100);
       const asked = readFileSync(said, "utf8").trim().split("\n");
-      assert.ok(asked[0]!.startsWith("cache add "), asked.join("|"));
-      assert.equal(asked[1], "install -g @openai/codex@0.47.0 --prefer-online");
+      // (the registry npm installs it from asked first, as a global install reads it)
+      assert.equal(asked[0], "config get --global registry @openai:registry");
+      assert.ok(asked[1]!.startsWith("cache add "), asked.join("|"));
+      // (the package and its build for this machine, both measured)
+      assert.equal(asked[1]!.split(" ").length, 4, asked[1]);
+      // (npm's cache has them by their digest: not told to revalidate, which would download them again)
+      assert.equal(asked[2], "install -g @openai/codex@0.47.0");
+      assert.equal(asked.length, 3);
+    });
+
+    test("a build that cannot be fetched is left to npm, at its latest, nothing of it said", async (t) => {
+      const [registry, server, bin, said] = await codexWorld("0.47.0", false, true);
+      t.after(() => server.close());
+      const dir = temp();
+      const updates = installed(dir, "1300", null, { registry, env: { PATH: withSystem(bin), HOME: dir } });
+      t.after(() => updates.close());
+      await updates.check();
+      const seen: (number | undefined)[] = [];
+      updates.changes(() => seen.push(updates.get("zh")[2]!.percent));
+      await updates.update("codex", "zh");
+      await until("installed", () => updates.get("zh")[2]!.state !== "updating", t.signal);
+      assert.equal(updates.get("zh")[2]!.installed, true);
+      const asked = readFileSync(said, "utf8").trim().split("\n");
+      assert.deepEqual(asked.slice(1), ["install -g @openai/codex@latest"]);
+      // (no share of a download kept while npm downloads it)
+      assert.ok(seen.every((p) => p === undefined || p === 0), String(seen));
+    });
+
+    test("an index npm cached before the version fetched is read again", async (t) => {
+      const [registry, server, bin, said] = await codexWorld("0.47.0", true);
+      t.after(() => server.close());
+      const dir = temp();
+      const updates = installed(dir, "1300", null, { registry, env: { PATH: withSystem(bin), HOME: dir } });
+      t.after(() => updates.close());
+      await updates.check();
+      await updates.update("codex", "zh");
+      await until("installed", () => updates.get("zh")[2]!.state !== "updating", t.signal);
+      assert.deepEqual([updates.get("zh")[2]!.installed, updates.get("zh")[2]!.message], [true, undefined]);
+      const asked = readFileSync(said, "utf8").trim().split("\n");
+      assert.deepEqual(asked.slice(2), ["install -g @openai/codex@0.47.0", "install -g @openai/codex@0.47.0 --prefer-online"]);
     });
 
     test("an install that leaves nothing on the station's PATH says so", async (t) => {
@@ -1233,7 +1281,8 @@ INSTALLER
     const linked: Found = { onPath: join(dir, "codex"), real: join(node, "lib/node_modules/@openai/codex/bin/codex.js") };
     const how = await howToUpdateSoon("codex", linked, env);
     assert.deepEqual(how, { program: join(node, "bin/npm"), args: ["install", "-g", "@openai/codex@latest", "--prefix", node] });
-    assert.deepEqual(pinNpmVersion(how as any, "@openai/codex", "0.159.3").args, ["install", "-g", "@openai/codex@0.159.3", "--prefix", node, "--prefer-online"]);
+    assert.deepEqual(pinNpmVersion(how as any, "@openai/codex", "0.159.3").args, ["install", "-g", "@openai/codex@0.159.3", "--prefix", node]);
+    assert.deepEqual(pinNpmVersion(how as any, "@openai/codex", "0.159.3", true).args, ["install", "-g", "@openai/codex@0.159.3", "--prefix", node, "--prefer-online"]);
     const say_ = (h: unknown) => (h as Unable).say("zh");
     assert.ok(say_(await howToUpdateSoon("codex", found("/project/node_modules/@openai/codex/bin/codex.js"), env)).includes("全局安装目录"));
     assert.ok(say_(await howToUpdateSoon("codex", found("/usr/local/bin/codex"), env)).includes("手动更新"));

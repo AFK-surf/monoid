@@ -119,12 +119,15 @@ export function removeOwnNodeLinks(env: Env, data: string) {
   }
 }
 
-/// The prefetched build's version in place of `@latest`, keeping the destination and other options; npm's package
-/// index revalidated (the prefetched tarball does not refresh it, and a cached index from before this release could
-/// reject the pinned version).
-export function pinNpmVersion(how: How, pkg: string, version: string): How {
-  return { program: how.program, args: [...how.args.map((a) => (a === `${pkg}@latest` ? `${pkg}@${version}` : a)), "--prefer-online"] };
+/// The prefetched build's version in place of `@latest`, keeping the destination and other options; `online`, npm's
+/// package index revalidated (for a cached index from before this release, which rejects the pinned version: npm then
+/// downloads the builds again too, as its HTTP cache does not have them by their address).
+export function pinNpmVersion(how: How, pkg: string, version: string, online = false): How {
+  return { program: how.program, args: [...how.args.map((a) => (a === `${pkg}@latest` ? `${pkg}@${version}` : a)), ...(online ? ["--prefer-online"] : [])] };
 }
+
+/// Whether what npm said of an install is that the registry index it read has no such version (ETARGET).
+export const noSuchVersion = (said: string): boolean => /\bETARGET\b|No matching version found/.test(said);
 
 /// A command as the station's PATH finds it: where it was found (the link on PATH) and what that is.
 export type Found = PlatformFound;
