@@ -36,6 +36,7 @@ type Mirror = {
   queued: number;
   seen: number;
   turn: string | null;
+  stale?: boolean;
   warm: boolean;
   deferredEnd: boolean;
   codexUpdate: boolean;
@@ -661,7 +662,7 @@ export class MbActor {
     this.runtime = runtime;
     this.#deps = deps;
     this.#onStateChange = onStateChange;
-    this.#mirror = { queued: 0, seen: 0, turn: null, warm: false, deferredEnd: false, codexUpdate: false, agent: null, idleSince: program.now(), notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime, closed: false };
+    this.#mirror = { queued: 0, seen: 0, turn: null, stale: false, warm: false, deferredEnd: false, codexUpdate: false, agent: null, idleSince: program.now(), notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime, closed: false };
     this.#post({ runtime });
   }
 
@@ -749,6 +750,12 @@ export class MbActor {
 
   currentTurnId(): string | null {
     return this.#mirror.turn;
+  }
+
+  /// A stale agent can finish its turn but cannot take new deliveries (pump_steer_k).
+  hasStaleTurn(): boolean {
+    const { stale, turn, agent, closed } = this.#mirror;
+    return stale === true && turn !== null && agent !== null && !closed;
   }
 
   listener(generation: number): (event: RuntimeEvent) => void {
@@ -913,6 +920,7 @@ export class MbActor {
         ...this.#mirror,
         agent: handle,
         turn: snap.turn?.id ?? null,
+        stale: snap.stale === true,
         warm: snap.turn == null && hasDeferred,
         deferredEnd: hasDeferred,
         idleSince: this.#program.now() - (snap.idleMs ?? 0),
