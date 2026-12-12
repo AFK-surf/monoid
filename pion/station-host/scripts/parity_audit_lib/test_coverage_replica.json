@@ -647,7 +647,8 @@
       }
     ],
     "bugs_fixed": [
-      "pion/station-host/host_upkeep/src/{copies_pass,copies}.pion: suppress false 'an export failed' / 'the export not told where it is' warnings and skip post-stop retry/s3.heads when CopiesHandle::stop() fires during an in-flight pass"
+      "pion/station-host/host_upkeep/src/{copies_pass,copies}.pion: suppress false 'an export failed' / 'the export not told where it is' warnings and skip post-stop retry/s3.heads when CopiesHandle::stop() fires during an in-flight pass",
+      "pion/station-host/host_upkeep/tests/contract/src/copies_close.pion: the copies-live contract covers queued deletes, a last reserved delete, in-flight continuation, idle shutdown and a stalled exporter"
     ],
     "missing_assertions": [],
     "notes": "Transcript sweep scheduling, backoff & want_transcripts preservation, mid-wait ask_export cancellation, live CopiesHandle::stop() ending hung pass without deadlock or false warning (:859,:899), places resolve/reject race with stop (:968), and in-flight pass resolving after stop (:1022) are all covered."
@@ -720,11 +721,11 @@
       },
       {
         "file": "pion/station-host/host_upkeep/src/cloud_archive_concurrency_test.pion",
-        "test": "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted notifies changes, and real locate_sources_with_hints discovers Codex rollout + >5 MiB multipart upload"
+        "test": "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted notifies changes, and real transcript discovery and a streamed multipart upload"
       },
       {
         "file": "pion/station-host/host_upkeep/src/cloud_archive_concurrency_test.pion",
-        "test": "parity(cloud-archive): truncated/corrupt chat refused with 0 rows written, restore_session fails closed when unreachable, and Pion-side Node v1 schema verified"
+        "test": "parity(cloud-archive): a truncated, corrupt, or changed chat is refused with no rows written"
       },
       {
         "file": "pion/station-host/host_sessions/src/member_files_test.pion",
@@ -747,7 +748,7 @@
       },
       {
         "file": "pion/station-host/host_upkeep/src/p0_privacy_delete_archive_test.pion",
-        "test": "P0-2 & P0-3: cloud archive remote delete protects shared CAS and .jsonl.zst skips double compression"
+        "test": "P0: an unreadable archive root protects data and a retry reclaims the deleted chat"
       },
       {
         "file": "pion/station-host/host_sessions/src/video_post_test.pion",

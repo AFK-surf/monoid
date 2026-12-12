@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer, request } from "node:http";
 import { type AddressInfo, createServer as netServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
+import { RunnerConnection, type RunnerInfo } from "../../../../station/src/agents/runner.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 import type { Store } from "../../../../station/src/store/store.ts";
 
@@ -37,6 +38,7 @@ export const dirs: string[] = [];
 export const fresh = (what: string) => {
   const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), `sfrr-${what}-`));
   dirs.push(dir);
+  owned.add(realpathSync(dir));
   return dir;
 };
 export const children: ChildProcess[] = [];
@@ -71,8 +73,36 @@ function makeWritableTree(p: string): void {
   }
 }
 
-/// Registers the cleanup of this file's process once: closers run, children killed, their runners' process groups
-/// ended, the directories `fresh` made removed. Each test file calls it at its top.
+const validPid = (pid: unknown) => typeof pid === "number" && Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff;
+const owned = new Set<string>();
+const launched = new Set<string>();
+
+/// Ask this station's runner to end its own child while it still holds it. A stale info file alone
+/// cannot identify a process. Derive the socket from the test directory as native/runner does.
+async function endAgent(data: string, file: string) {
+  const dir = join(data, "run", "runners");
+  const id = file.slice(0, -5);
+  if (!id || realpathSync(dir) !== join(data, "run", "runners")) return;
+  const info: RunnerInfo = JSON.parse(readFileSync(join(dir, file), "utf8"));
+  if (info.id !== id || !validPid(info.runner) || !validPid(info.pid) || info.pgid !== info.pid) return;
+  const direct = join(dir, id + ".sock");
+  let socket = direct;
+  if (!existsSync(direct)) {
+    const hash = createHash("sha256").update(dir).update("\0").update(id).digest("hex").slice(0, 24);
+    const short = `/tmp/sf-r-${process.geteuid!()}`;
+    const st = lstatSync(short);
+    if (!st.isDirectory() || st.uid !== process.geteuid!() || (st.mode & 0o777) !== 0o700) return;
+    socket = join(short, hash + ".sock");
+  }
+  if (!lstatSync(socket).isSocket() || realpathSync(info.socket) !== realpathSync(socket)) return;
+  const conn = new RunnerConnection({ ...info, socket }, () => {});
+  if (!(await conn.opened)) return;
+  conn.signal("KILL", false);
+  conn.done();
+  await conn.closed;
+}
+
+/// Close the stations and their agents before removing the directories this test made.
 export function setupRetireHarness(): void {
   if (registered) return;
   registered = true;
@@ -82,19 +112,15 @@ export function setupRetireHarness(): void {
         c();
       } catch {}
     }
-    const left = children.filter((c) => c.exitCode === null && c.signalCode === null);
+    const left = children.filter((c) => validPid(c.pid) && c.exitCode === null && c.signalCode === null);
     for (const c of left) c.kill("SIGKILL");
     await Promise.all(left.map((c) => (c.exitCode === null && c.signalCode === null ? new Promise<void>((r) => c.once("exit", () => r())) : undefined)));
-    // (what a run left: its agents' runners and their process groups, by what their files say)
-    for (const d of dirs) {
-      const runners = join(d, "run", "runners");
+    for (const data of launched) {
+      const runners = join(data, "run", "runners");
       if (!existsSync(runners)) continue;
       for (const f of readdirSync(runners).filter((n) => n.endsWith(".json"))) {
-        try {
-          const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-          if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-          if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-        } catch {}
+        // A runner may already have removed its files.
+        try { await endAgent(data, f); } catch {}
       }
     }
     if (process.env.STATION_KEEP !== "1") {
@@ -281,6 +307,8 @@ export async function launch(data: string, app: string, env: Record<string, stri
     },
   });
   children.push(child);
+  const own = realpathSync(data);
+  if (owned.has(own)) launched.add(own);
   mcp.close();
   loop.close();
   const said: any[] = [];
@@ -302,7 +330,7 @@ export async function launch(data: string, app: string, env: Record<string, stri
     assert.equal(await ended, 0, tail());
   };
   const kill = async () => {
-    if (!alive()) return;
+    if (!alive() || !validPid(child.pid)) return;
     child.kill("SIGKILL");
     await ended;
   };

@@ -86,7 +86,7 @@ test "sent_elsewhere: a person's message to two agents once; refused out of the 
 }
 
 test "sent_elsewhere: a person's files kept by the session whose workspace holds them; a channel before its ts named" {
-  let text = "see\n\nAttached files:\n- /ws/b/uploads/x.png (x.png, 3 bytes)\n- /ws/a/uploads/y.png (y.png, 4 bytes)\n\nUnfetched files:\n- id=F1 (z.txt, 5 bytes)"
+  let text = "see\n\nAttached files:\n- /ws/b/uploads/x.png (x.png, 3 bytes)\n- /ws/a/uploads/y.png (y.png, 4 bytes)\n- /data/session-uploads/3e23e8160039594a33894f65/x.png (x.png, 6 bytes)\n\nUnfetched files:\n- id=F1 (z.txt, 5 bytes)"
   let a = ElsewhereAgent::{
     key: "a",
     session: esh_json("{\"key\":\"a\",\"workspace\":\"/ws/a\"}"),
@@ -95,9 +95,9 @@ test "sent_elsewhere: a person's files kept by the session whose workspace holds
   }
   let all = sent_elsewhere([a], esh_cx([], false, false, [esh_json("{\"key\":\"b\",\"workspace\":\"/ws/b\"}")]))
   let files = hw_arr(all[0], "attachments")
-  esh_must(hw_s(all[0], "text") == "see" && files.length() == 3, "words without the files: " + base_codec::json_stringify(all[0]))
-  esh_must(hw_s(files[0], "owner") == "b" && hw_s(files[1], "owner") == "a" && hw_s(files[2], "owner") == "a", "each kept where it is: " + base_codec::json_stringify(base_codec::json_arr(files)))
-  esh_must(hw_s(files[2], "path") == "F1-z.txt", "an unfetched file by its upload's name")
+  esh_must(hw_s(all[0], "text") == "see" && files.length() == 4, "words without the files: " + base_codec::json_stringify(all[0]))
+  esh_must(hw_s(files[0], "owner") == "b" && hw_s(files[1], "owner") == "a" && hw_s(files[2], "owner") == "b" && hw_s(files[3], "owner") == "a", "each kept where it is: " + base_codec::json_stringify(base_codec::json_arr(files)))
+  esh_must(hw_s(files[3], "path") == "F1-z.txt", "an unfetched file by its upload's name")
   esh_must(hw_s(hw_at(all[1], "place"), "name") == "#ops", "a channel by its name before its ts: " + base_codec::json_stringify(all[1]))
 }
 

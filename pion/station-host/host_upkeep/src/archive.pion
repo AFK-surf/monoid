@@ -153,23 +153,34 @@ fn pack_workspace_body(
   let room = match room_for(data,ws) { Some(r) => r; None => return Err("workspace has no station room") }
   if ws != room + "/workspace" || real(ws) != Some(ws) { return Err("workspace path changed") }
   if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
-  let archive = room + "/workspace.tar.zst"
-  let retiring = room + "/workspace.retiring"
-  if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
-  measure_archive_workspace(t,ws,ready)?
-  let locks : Array[String] = []
-  let temp = room + "/workspace.tar.zst.writing"
-  if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }
-  let result = write_archive_body(t,data,ws,room,temp,archive,retiring,ready,locks,run_cmd,check_mounts_fn,manifest_fn,verify_macos_fn,rename_fn,rm_tree_fn)
-  let _ = station_sys::unlink(temp)
-  if result.is_err() && stat(archive).kind == 0 {
-    for path in locks {
-      match station_sys::read_file_strict(path) {
-        Ok(b) if b.to_string() == "still.fail archived workspace: " + room + "\n" => { let _ = station_sys::unlink(path) }
-        _ => ()
+  let lock = match station_sys::flock_try_nofollow(room+"/archive.lock",true) {
+    Acquired(handle) => handle
+    Busy => return Err("busy: the workspace archive is locked")
+    _ => return Err("cannot lock the workspace archive")
+  }
+  let result = fn() -> Result[Unit,String] {
+    if real(ws) != Some(ws) { return Err("workspace path changed") }
+    if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
+    let archive = room + "/workspace.tar.zst"
+    let retiring = room + "/workspace.retiring"
+    if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
+    measure_archive_workspace(t,ws,ready)?
+    let locks : Array[String] = []
+    let temp = room + "/workspace.tar.zst.writing"
+    if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }
+    let packed = write_archive_body(t,data,ws,room,temp,archive,retiring,ready,locks,run_cmd,check_mounts_fn,manifest_fn,verify_macos_fn,rename_fn,rm_tree_fn)
+    let _ = station_sys::unlink(temp)
+    if packed.is_err() && stat(archive).kind == 0 {
+      for path in locks {
+        match station_sys::read_file_strict(path) {
+          Ok(b) if b.to_string() == "still.fail archived workspace: " + room + "\n" => { let _ = station_sys::unlink(path) }
+          _ => ()
+        }
       }
     }
-  }
+    packed
+  }()
+  let _ = lock.unlock()
   result
 }
 

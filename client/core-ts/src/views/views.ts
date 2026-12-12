@@ -29,6 +29,7 @@ import type { Host, SqlValue } from "../host.ts";
 import type { Runner } from "../runtime.ts";
 import type { Store } from "../store.ts";
 import type { Owner } from "../core/routing.ts";
+import { managedUploadOwner } from "./attachment-owner.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
 import { merge } from "../entries.ts";
@@ -8251,15 +8252,25 @@ export class Views implements Owner {
     // (pengxiao, 2026-11-16). The station's sessions read only once a file is not the hearer's.
     let others: J[] | null = null;
     let usedOthers = false;
-    const keeper = (path: string, hearer: J, key: string): string => {
-      if (!path.includes("/") && !path.includes("\\")) return key;
-      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
-      if (within(str(get(hearer, "workspace")))) return key;
+    const otherSessions = () => {
       if (others === null) {
         usedOthers = true;
         others = arr(this.ok({ topic: "sessions", station }));
       }
-      return str(get(others.find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
+      return others;
+    };
+    const knownOwner = managedUploadOwner(() => activeMeta.map((a) => a.key));
+    const otherOwner = managedUploadOwner(() => otherSessions().flatMap((s) => {
+      const key = str(get(s, "key"));
+      return key === null ? [] : [key];
+    }));
+    const keeper = (path: string, hearer: J, key: string): string => {
+      if (!path.includes("/") && !path.includes("\\")) return key;
+      const managed = knownOwner(path) ?? otherOwner(path);
+      if (managed !== undefined) return managed;
+      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
+      if (within(str(get(hearer, "workspace")))) return key;
+      return str(get(otherSessions().find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
     };
     let validLen = 0;
     let monotonic = true;
@@ -8813,9 +8824,12 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
   const view = { ...(out.ok as J) };
   const agents = arr(view.agents);
   const keys = new Set(agents.map((a) => str(get(a.session, "key"))).filter((k): k is string => k !== null));
+  const uploadOwner = managedUploadOwner(() => keys);
   // An agent's message's files are its own session's even when the chat's agents leave it out (its detail not had):
   // asked of another agent's session they answered 404, shown as 暂时无法预览 for good (左子健, 2026-11-08).
   const owner = (path: unknown, author: string | null) => {
+    const managed = typeof path === "string" ? uploadOwner(path) : undefined;
+    if (managed !== undefined) return managed;
     const by = typeof path === "string" ? agents.find((a) => path.startsWith(`${str(get(a.session, "workspace")) ?? "\0"}/`)) : undefined;
     return str(get(by?.session, "key")) ?? author ?? str(get(agents[0]?.session, "key"));
   };
@@ -8833,7 +8847,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
       // One sent from here before it was up: its picture is still here, under its upload's id.
       const upload = uploadOf(get(f, "path"));
       const path = str(get(f, "path")) ?? "";
-      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(path.lastIndexOf("/") + 1));
+      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1));
       parts.push(key, upload, kept);
     }
     return parts;

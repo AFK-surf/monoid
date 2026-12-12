@@ -23,7 +23,7 @@ import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
 
 /// What the hub asks of the cloud archive (replica/cloud-archive.ts `CloudArchive`).
-export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment" | "cancelConversation" | "releaseConversation">;
+export type HubCloudArchive = Pick<CloudArchive, "kick" | "restoreForDeletion" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment" | "cancelConversation" | "releaseConversation">;
 import { resolveSessionUploadsDir } from "./uploads-dir.ts";
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";

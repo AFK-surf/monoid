@@ -737,35 +737,66 @@ fn validate_carry_dest(
   Ok(true)
 }
 
+struct ExportThreadRoots {
+  local : Array[String]
+  foreign : Array[String]
+  checked : Bool
+  complete : Bool
+}
+
+fn export_thread_key(ws : String, thread : Double) -> String {
+  ws + "\u{0}" + js_json::num_text(thread)
+}
+
+fn export_path_under(files : Files, path : String, roots : Array[String]) -> Bool {
+  for root in roots {
+    if let Some(rel) = files.under_of(root, path) {
+      if rel != "" { return true }
+    }
+  }
+  false
+}
+
 fn export_thread_roots(
   db : sql_db::Db,
   files : Files,
   data_dir : String,
-  thread_roots : Map[String, Array[String]],
+  thread_roots : Map[String, ExportThreadRoots],
   thread : Double,
-) -> Array[String] {
-  let tkey = js_json::num_text(thread)
+  ws : String,
+  home : String,
+  check_foreign : Bool,
+) -> ExportThreadRoots {
+  let tkey = export_thread_key(ws, thread)
   match thread_roots.get(tkey) {
-    Some(rs) => return rs
-    None => ()
+    Some(rs) if !check_foreign || rs.checked => return rs
+    _ => ()
   }
   let out_roots : Array[String] = []
-  let has_cloud_evicted = match db.all_ordered("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'cloud_evicted_at' LIMIT 1", []) {
-    Ok(rs) => rs.length() > 0
-    Err(_) => false
-  }
-  let sql = if has_cloud_evicted {
-    "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ? AND s.cloud_evicted_at IS NULL"
+  let foreign : Array[String] = []
+  let schema = db.all_ordered("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'cloud_evicted_at' LIMIT 1", [])
+  let has_cloud_evicted = match schema { Ok(rs) => rs.length() > 0; Err(_) => false }
+  let cold = if has_cloud_evicted { "s.cloud_evicted_at IS NOT NULL" } else { "0" }
+  let sql = if check_foreign {
+    "SELECT s.key, s.workspace, COALESCE(s.ws,?1) AS scope_ws, "+cold+" AS cold FROM thread_sessions ts LEFT JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?2"
   } else {
-    "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?"
+    let query = "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?2 AND COALESCE(s.ws,?1) = ?3"
+    if has_cloud_evicted { query + " AND s.cloud_evicted_at IS NULL" } else { query }
   }
-  match db.all_ordered(sql, [sql_db::double_to_json(thread)]) {
+  let params = [base_codec::json_str(home), sql_db::double_to_json(thread)]
+  if !check_foreign { params.push(base_codec::json_str(ws)) }
+  let mut complete = check_foreign && schema.is_ok()
+  match db.all_ordered(sql, params) {
     Ok(rows) => {
+      if rows.length() == 0 { complete = false }
       for ri in 0..<rows.length() {
         let r = row_of_ordered(rows[ri])
         let skey = text_or(jval_get(r, "key"), "")
         let sws = text_or(jval_get(r, "workspace"), "")
-        if sws != "" {
+        let sws_scope = if check_foreign { text_of(jval_get(r, "scope_ws")) } else { Some(ws) }
+        if skey == "" || sws == "" || has_nul(sws) || !files.absolute(sws) || sws_scope.is_none() { complete = false }
+        if num_of(jval_get(r, "cold")) != 0.0 { complete = false; continue }
+        if sws_scope == Some(ws) && sws != "" {
           match files.session_room_of_path(data_dir, sws) {
             Some(room) => arr_push_unique_str(out_roots, room)
             None => {
@@ -776,13 +807,23 @@ fn export_thread_roots(
               }
             }
           }
+        } else if check_foreign && skey != "" && sws != "" && sws_scope.is_some() && files.absolute(sws) && !has_nul(sws) {
+          match files.session_room_of_path(data_dir, sws) {
+            Some(room) if files.base_of(room) == skey || files.session_room_dir_of(data_dir, skey) == Some(room) =>
+            arr_push_unique_str(foreign, room)
+            Some(_) => ()
+            None => if let Some(tag) = external_session_upload_tag(files, data_dir, skey, sws) {
+              arr_push_unique_str(foreign, files.join([files.resolve(data_dir), "session-uploads", tag]))
+            }
+          }
         }
       }
     }
-    Err(_) => ()
+    Err(_) => complete = false
   }
-  thread_roots.set(tkey, out_roots)
-  out_roots
+  let roots = ExportThreadRoots::{local:out_roots,foreign:foreign,checked:check_foreign,complete:complete}
+  thread_roots.set(tkey, roots)
+  roots
 }
 
 fn load_carry_logs(

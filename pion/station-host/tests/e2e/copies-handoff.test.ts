@@ -7,12 +7,15 @@
 // door's client (member-door.ts).
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
-import { createServer } from "node:http";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { readBackupConfig } from "../../../../station/src/replica/backup-config.ts";
+import { Catalog } from "../../../../station/src/replica/catalog.ts";
+import { asHead, BATCH } from "../../../../station/src/replica/format.ts";
+import { S3Client } from "../../../../station/src/replica/s3.ts";
+import { memoryS3 } from "./copies-s3.ts";
 import { sfb1Open } from "../../../../station/src/replica/crypto.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { setupRetireHarness, skip, given, readJson, pair, chat, texts, closers } from "./fault-replica-retire-harness.ts";
@@ -152,34 +155,9 @@ test("a lost station's copy brought to a station with no chat of its own and tak
   }
 });
 
-/// An S3 of the test's, path-style, in memory: objects PUT, GET, and listed (ListObjectsV2, one page).
-async function memoryS3(): Promise<{ endpoint: string; objects: Map<string, Buffer> }> {
-  const objects = new Map<string, Buffer>();
-  const server = createServer((req, res) => {
-    const url = new URL(req.url!, "http://x");
-    const parts: Buffer[] = [];
-    req.on("data", (d) => parts.push(d));
-    req.on("end", () => {
-      const key = decodeURIComponent(url.pathname).replace(/^\/[^/]+\/?/, "");
-      if (req.method === "PUT") { objects.set(key, Buffer.concat(parts)); res.writeHead(200).end(); return; }
-      if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
-        const prefix = url.searchParams.get("prefix") ?? "";
-        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
-        res.writeHead(200, { "content-type": "application/xml" }).end(`<ListBucketResult><IsTruncated>false</IsTruncated>${keys.map((k) => `<Contents><Key>${k}</Key><Size>${objects.get(k)!.length}</Size></Contents>`).join("")}</ListBucketResult>`);
-        return;
-      }
-      if (req.method === "GET" && objects.has(key)) { res.writeHead(200).end(objects.get(key)); return; }
-      if (req.method === "POST") { res.writeHead(200, { "content-type": "application/xml" }).end("<DeleteResult></DeleteResult>"); return; }
-      res.writeHead(404, { "content-type": "application/xml" }).end("<Error><Code>NoSuchKey</Code></Error>");
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  closers.push(() => server.close());
-  return { endpoint: `http://127.0.0.1:${(server.address() as any).port}`, objects };
-}
-
 test("a lost station's copy brought from an S3 target, opened as its worker sealed it, and taken back as the station starts again", { skip, timeout: 150_000 }, async () => {
   const s3 = await memoryS3();
+  closers.push(s3.close);
   const encryptionKey = randomBytes(32).toString("hex");
   const backup = { stations: [], acceptOthers: true, uploadMbps: 0, s3: [{ id: "r2", name: "Bucket", endpoint: s3.endpoint, bucket: "bkt", prefix: "pfx", accessKeyId: "AK", secretAccessKey: "SK", encryptionKey, includeTranscripts: true }] };
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-s3-restore-test" }, models: ["claude-opus-5-5"] }];
@@ -190,22 +168,28 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
   const both = () => `alpha: ${alpha.err()}\nbeta: ${beta.err()}`;
   const one = await chat(alpha.door, store(a.data), "cc", "the chat kept in S3", both);
   const key = Buffer.from(encryptionKey, "hex");
-  const tag = (s: string) => createHmac("sha256", key).update(s).digest("hex").slice(0, 32);
-  const originTag = tag(`origin:${a.id}`);
-  const base = `pfx/${tag("ws:w1")}/${originTag}/`;
-  const gen = await given("alpha's copy whole in S3", () => {
-    for (const [k, enc] of s3.objects) {
-      if (!k.startsWith(base + "head/") || !k.endsWith(".enc")) continue;
-      const g = k.slice((base + "head/").length, -".enc".length);
-      const h = JSON.parse(sfb1Open(key, { ws: "w1", origin: originTag, logicalPath: `head/${g}` }, enc).toString("utf8"));
-      if (
-        h?.chats >= 1 &&
-        h?.messages >= 2 &&
-        !h.partial &&
-        Array.isArray(h.batches) &&
-        h.batches.length >= 1 &&
-        h.batches.every((x: string) => s3.objects.has(`${base}log/${g}/${x}.enc`))
-      ) return g;
+  const originTag = createHmac("sha256", key).update(`origin:${a.id}`).digest("hex").slice(0, 32);
+  const client = new S3Client(readBackupConfig(config).s3[0]!);
+  // Only the fence publishes a generation. An upload can leave a whole but uncommitted head behind.
+  const gen = await given("alpha's copy whole in S3", async () => {
+    const catalog = await Catalog.open(client, "w1", a.id, null);
+    for await (const [name, path] of catalog.scan("h:")) {
+      if (path === "-") continue;
+      const g = name.slice(2);
+      const enc = s3.objects.get(path);
+      assert.ok(enc, "the published head exists");
+      const head = asHead(json(sfb1Open(key, { ws: "w1", origin: originTag, logicalPath: `head/${g}` }, enc)));
+      assert.ok(head && head.v === 1 && head.origin === a.id && head.workspace === "w1" && head.gen === g);
+      if (head.partial || !(head.chats >= 1 && head.messages >= 2 && head.batches.length >= 1)) continue;
+      for (const batch of head.batches) {
+        assert.ok(BATCH.test(batch));
+        const log = await catalog.get(`l:${g}/${batch}`);
+        const bytes = log && s3.objects.get(log);
+        assert.ok(bytes, `the published batch ${batch} exists`);
+        const plain = sfb1Open(key, { ws: "w1", origin: a.id, logicalPath: `log/${g}/${batch}` }, bytes);
+        assert.equal(createHash("sha256").update(plain).digest("hex").slice(0, 8), batch.slice(22, 30));
+      }
+      return g;
     }
     return null;
   }, both, 90_000);
@@ -218,6 +202,7 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
     const begun = await adminRaw(owner.conn, "POST", "/copies/restore", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ station: a.id, gen, from: { s3: "r2" } })));
     assert.equal(begun.status, 202, begun.body.toString());
     const ready = await given("the copy brought from S3", () => readJson(join(b.data, "restore", "ready.json")), both, 60_000);
+    assert.equal(Object.hasOwn(ready, "liveFilter"), false, "no local filter for an empty deletion log");
     assert.deepEqual(ready, { origin: a.id, workspace: "w1", gen, name: "alpha", from: "s3:r2" });
     await beta.stop();
     again = await start(1);

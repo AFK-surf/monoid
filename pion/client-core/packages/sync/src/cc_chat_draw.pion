@@ -288,9 +288,8 @@ fn hrefs_in(text : String, origin~ : String = "") -> Array[String] {
 /// Whether a picture of each file the page's messages and outbox hold is kept (`views.ts` `held`), of those the last
 /// draw did not say (`memo.held`): all of them in one statement (`FILE_KEPT_HAS_MANY`), by `station + "\u{1}" + owner +
 /// "\u{1}" + name`; none where nothing is kept yet (no `file_kept`), and nothing said of them where the read failed.
-fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads) -> Map[String, Bool] {
+fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads, owner_of : (Option[String], Option[String]) -> Option[String]) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
-  let agents = present::hw_arr(view, "agents")
   let pairs : Array[base_codec::Json] = []
   let keys : Array[String] = []
   for field in ["messages", "outbox"] {
@@ -303,7 +302,7 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
         let p = path.unwrap_or("")
         match present::hw_str(f, "upload") { Some(id) if p == "upload:" + id => continue; _ => () }
         if p.length() == 0 { continue }
-        let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
+        let owner = match owner_of(path, author) { Some(s) => s; None => continue }
         let name = views::chat_file_name(p)
         let key = station + "\u{1}" + owner + "\u{1}" + name
         if memo.held.contains(key) || out.contains(key) { continue }
@@ -326,7 +325,7 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
 }
 
 fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads, lang : String) -> base_codec::Json {
-  let agents = present::hw_arr(view, "agents")
+  let owner_of = present::attachment_owner(present::hw_arr(view, "agents"))
   let parts : Array[(String, String)] = []
   let linked : Map[String, String] = Map::new()
   let stations : Map[String, String] = Map::new()
@@ -357,7 +356,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
     }
   }
   let found = memo.named(self.db, parts, true)
-  let asked = self.draw_files_kept(view, station, memo)
+  let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
   let mut out = view
   for field in ["messages", "outbox"] {
@@ -387,7 +386,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
               _ => ()
             }
           }
-          let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
+          let owner = match owner_of(path, author) { Some(s) => s; None => continue }
           owned[j] = present::cj_with(owned[j], "owner", base_codec::json_str(owner))
           files_changed = true
           if p.length() == 0 { continue }

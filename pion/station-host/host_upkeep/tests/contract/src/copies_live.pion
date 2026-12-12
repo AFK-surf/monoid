@@ -10,6 +10,7 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_runtime"
 
 // Live multi-thread & production CopiesHandle::start tests closing:
 // - station/test/replica-export-bounded.test.ts:84-93 (live Copies actor + 0 extra SQLite statements)
@@ -239,7 +240,7 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
     debug_assert(station_sys::mkdir_p(data + "/replica"), "mkdir eb")
     let db = cl_init_db(data + "/stillfail.db")
     let plane = host_mesh::PlaneInbox::new()
-    let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+    let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
     let ready_ch : Channel[Bool] = Channel::new(1)
     let told_done : Channel[Bool] = Channel::new(1)
     let want_tid : AtomicInt = AtomicInt::new(0)
@@ -398,7 +399,7 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
   // refusal and the failover: an answer to a hello asked before a refusal of copies must not take the peer back.
   let held_hellos : Mutex[Array[(String, host_mesh::Reply)]] = Mutex::new([])
   let plane = host_mesh::PlaneInbox::new()
-  let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+  let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
@@ -524,7 +525,7 @@ fn test_stations_live_handover(w : World, root : String) -> Unit {
   let k2_done_ch : Channel[Bool] = Channel::new(2)
   let latch_ch : Channel[host_mesh::RosterLatch] = Channel::new(2)
   let plane = host_mesh::PlaneInbox::new()
-  let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+  let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
@@ -637,7 +638,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
   cl_init_db(data + "/stillfail.db").close()
 
   let plane = host_mesh::PlaneInbox::new()
-  let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+  let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
   let in_flight : Channel[Int] = Channel::new(1)
   let pass_count : AtomicInt = AtomicInt::new(0)
 
@@ -686,7 +687,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
     debug_assert(station_sys::mkdir_p(d_race + "/replica"), "mkdir tr race")
     cl_init_db(d_race + "/stillfail.db").close()
     let pl = host_mesh::PlaneInbox::new()
-    let ex : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+    let ex : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
     let held_places : Channel[Channel[Result[String, String]]] = Channel::new(1)
     let race_passes : AtomicInt = AtomicInt::new(0)
     scope(w, fn(s : Scope) -> Unit {
@@ -728,7 +729,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
   debug_assert(station_sys::mkdir_p(d_ok + "/replica"), "mkdir tr ok")
   cl_init_db(d_ok + "/stillfail.db").close()
   let pl_ok = host_mesh::PlaneInbox::new()
-  let ex_ok : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+  let ex_ok : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
   let held_pass : Channel[Channel[Result[String, String]]] = Channel::new(1)
   let ok_passes : AtomicInt = AtomicInt::new(0)
   let stopped_flag : AtomicInt = AtomicInt::new(0)
@@ -813,10 +814,20 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
 fn copies_live_all(w : World, root : String) -> Result[Unit, String] {
   let _ = station_sys::mkdir_p(root + "/shell")
   let _ = host_native::acquire_shell(root + "/shell")
+  copies_close_delete(w, root, false)
+  copies_close_delete(w, root, true)
+  copies_close_passes(w, root, "idle")
+  copies_close_passes(w, root, "more")
+  copies_close_passes(w, root, "overlap")
+  copies_close_passes(w, root, "hung")
+  copies_close_passes(w, root, "busy-stamps")
   test_export_bounded_live(w, root)
   test_low_disk_live_failover(w, root)
   test_stations_live_handover(w, root)
+  close_handover(w, root, false)
+  close_handover(w, root, true)
   test_transcript_stop_clean(w, root)
+  copies_cancel_deletes(w, root)
   host_native::release_shell()
   Ok(())
 }

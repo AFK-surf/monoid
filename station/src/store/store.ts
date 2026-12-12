@@ -31,7 +31,8 @@ import {
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
-import { type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
+import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
+import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
@@ -1422,7 +1423,7 @@ export class Store {
     });
   }
 
-  insertSession(s: NewSession): void {
+  insertSession(s: NewSession, onCreated?: () => void): void {
     s = { ...s, connect: ownName(s.connect), ...(s.runtime === "acp" ? { profilePinned: true, profiles: [s.profile] } : {}) };
     const list = s.profiles !== undefined ? (s.profiles && s.profiles.length > 0 ? s.profiles : null) : (s.profilePinned ? [s.profile] : null);
     // Pinned to a pool of one unless told it is not (a session on another account, borrowed while that one was off).
@@ -1430,17 +1431,22 @@ export class Store {
     const sub = typeof s.createdBySub === "string" && s.createdBySub.trim() !== "" ? s.createdBySub.trim() : null;
     const emailLower = typeof s.createdBy === "string" && s.createdBy.trim() !== "" ? s.createdBy.trim().toLowerCase() : null;
     this.#with((changes) => {
-      this.#run(
-        `INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, workspace, cwd, runtime_session_id, token, created_at, last_active_at, told_notes, fast, ws, context, speed, tui)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        s.key, s.connect, s.scope ?? "thread", s.title ?? null, s.createdBy ?? null, s.runtime, s.profile, flag(pinned), list !== null ? JSON.stringify(list) : null,
-        s.model ?? null, s.effort ?? null, s.workspace, s.cwd ?? null, s.runtimeSessionId ?? null, s.token, s.createdAt, s.lastActiveAt,
-        // A new session begins with today's instructions: no note is news to it.
-        s.toldNotes ?? latestNote(), optFlag(s.fast), s.ws ?? null, s.context ?? null, s.speed ?? null, flag(s.tui === true),
-      );
-      if (sub !== null) {
-        this.#run("INSERT OR REPLACE INTO session_creators (session_key, email_lower, sub) VALUES (?1, ?2, ?3)", s.key, emailLower, sub);
-      }
+      const insert = () => {
+        this.#run(
+          `INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, workspace, cwd, runtime_session_id, token, created_at, last_active_at, told_notes, fast, ws, context, speed, tui)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          s.key, s.connect, s.scope ?? "thread", s.title ?? null, s.createdBy ?? null, s.runtime, s.profile, flag(pinned), list !== null ? JSON.stringify(list) : null,
+          s.model ?? null, s.effort ?? null, s.workspace, s.cwd ?? null, s.runtimeSessionId ?? null, s.token, s.createdAt, s.lastActiveAt,
+          // A new session begins with today's instructions: no note is news to it.
+          s.toldNotes ?? latestNote(), optFlag(s.fast), s.ws ?? null, s.context ?? null, s.speed ?? null, flag(s.tui === true),
+        );
+        onCreated?.();
+        if (sub !== null) {
+          this.#run("INSERT OR REPLACE INTO session_creators (session_key, email_lower, sub) VALUES (?1, ?2, ?3)", s.key, emailLower, sub);
+        }
+      };
+      if (onCreated) this.#tx(insert);
+      else insert();
       changes.push({ type: "session", key: s.key });
       this.#sessionWorkspaceChanged();
     });
@@ -2800,11 +2806,11 @@ export class Store {
   }
 
   /// A receipt written if conversation `receipt.conversationKey`, read again in the same transaction, passes `still`.
-  putCloudReceiptIf(receipt: CloudReceipt, still: (now: CloudConversation) => boolean): boolean {
+  putCloudReceiptIf(receipt: CloudReceipt, still: (now: CloudConversation) => boolean, targetScope?: string): boolean {
     return this.#tx(() => {
       if (!still(cloudConversation(this.db, receipt.conversationKey))) return false;
       const prev = this.#one(
-        "SELECT target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256 FROM cloud_archives WHERE conversation_key = ?1 AND target_id = ?2",
+        "SELECT target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256, target_scope FROM cloud_archives WHERE conversation_key = ?1 AND target_id = ?2",
         receipt.conversationKey,
         receipt.targetId,
       );
@@ -2820,10 +2826,10 @@ export class Store {
             manifestKey: String(prev.manifest_key),
             manifestSha256: prev.manifest_sha256 == null ? "" : String(prev.manifest_sha256),
           },
-          this.now(),
+          this.now(), String(prev.target_scope ?? ""),
         );
       }
-      putCloudReceipt(this.db, receipt);
+      putCloudReceipt(this.db, receipt, targetScope ?? this.#targetScope(receipt.targetId));
       return true;
     });
   }
@@ -2850,26 +2856,46 @@ export class Store {
     for (const k of keys) drop.run(target, k);
   }
 
-  /// How many conversations let go to the cloud would have no archive left to read them back from without the targets
-  /// `gone` (removed, or pointed elsewhere).
-  cloudStranded(gone: readonly string[]): number {
-    if (gone.length === 0) return 0;
-    const r = this.#one(`SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted
-      WHERE c.evicted_at IS NOT NULL AND c.target_id IN (SELECT value FROM json_each(?1))
-        AND NOT EXISTS (SELECT 1 FROM cloud_archives o WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL
-          AND o.target_id NOT IN (SELECT value FROM json_each(?1)))`, JSON.stringify(gone));
+  /// Count cold conversations that lose their last readable target. Old receipts without a scope need the same ID and binding.
+  cloudStranded(change: readonly string[] | { before: [string, string][]; after: [string, string][] }): number {
+    const { before, after } = "before" in change ? change : {
+      before: change.map(id => [id, null]), after: [],
+    };
+    if (!before.length) return 0;
+    const r = this.#one(`WITH prior AS (
+        SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope FROM json_each(?1)
+      ), kept AS (
+        SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope FROM json_each(?2)
+      )
+      SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted
+      WHERE c.evicted_at IS NOT NULL AND EXISTS (SELECT 1 FROM prior p WHERE
+        c.target_scope=p.scope OR ((c.target_scope='' OR p.scope IS NULL) AND c.target_id=p.id))
+      AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN kept k ON
+        o.target_scope=k.scope OR (o.target_scope='' AND o.target_id=k.id AND EXISTS (
+          SELECT 1 FROM prior p WHERE p.id=k.id AND p.scope=k.scope))
+        WHERE o.conversation_key=c.conversation_key AND o.evicted_at IS NOT NULL)`,
+      JSON.stringify(before), JSON.stringify(after));
     return Number(r?.n ?? 0);
   }
 
   /// Number of pending remote cloud-archive deletions queued for any of `gone`.
   cloudDeletePending(gone: readonly string[]): number {
-    return cloudDeletePending(this.db, gone);
+    return cloudDeletePending(this.db, gone, this.cloudDeleteRoutes?.().targets.filter(([id]) => gone.includes(id)).map(([, scope]) => scope));
+  }
+
+  cloudDeleteUnverified(gone: readonly string[]): boolean {
+    return cloudDeleteUnverified(this.db, gone);
+  }
+
+  #targetScope(id: string): string {
+    return this.cloudDeleteRoutes?.().targets.find(([target]) => target === id)?.[1] ?? "";
   }
 
   cloudDeleteQueueEnqueueOne(
     item: { targetId: string; ws: string; origin: string; conversationKey: string; archiveId: string; manifestKey: string; manifestSha256: string; chatKey?: string; candidates?: readonly string[] },
+    targetScope?: string,
   ): void {
-    this.#tx(() => cloudDeleteQueueEnqueueOne(this.db, item, this.now()));
+    this.#tx(() => cloudDeleteQueueEnqueueOne(this.db, item, this.now(), targetScope ?? this.#targetScope(item.targetId)));
   }
 
   retireOldGensNeeded(ws: string, targetId: string): number {
@@ -2880,8 +2906,8 @@ export class Store {
     this.#tx(() => clearRetireOldGens(this.db, ws, targetId, retiredAt));
   }
 
-  cloudDeleteQueueList(limit = 64): CloudDeleteItem[] {
-    return cloudDeleteQueueList(this.db, limit);
+  cloudDeleteQueueList(limit = 64, readyOnly = false, busy: readonly string[] = []): CloudDeleteItem[] {
+    return cloudDeleteQueueList(this.db, limit, readyOnly, busy);
   }
 
   cloudDeleteQueueSetCandidates(id: number, candidates: readonly string[], chatKey?: string, bumpAttempts = false): void {
@@ -2898,41 +2924,6 @@ export class Store {
 
   cloudArchivesForTarget(targetId: string, afterRowid = 0, limit = 500): { receipts: CloudReceipt[]; lastRowid: number } {
     return cloudArchivesForTarget(this.db, targetId, afterRowid, limit);
-  }
-
-  /// Attachment paths referenced in `entries` and `letters` of threads that belong exclusively to `key`
-  /// (i.e. threads that `deleteSession(key)` will remove). Bounded per thread.
-  exclusiveThreadAttachmentPaths(key: string): string[] {
-    const threads: number[] = this.#all("SELECT thread FROM thread_sessions WHERE session = ?", key).map((r) => Number(r.thread));
-    const paths = new Set<string>();
-    const collect = (raw: unknown) => {
-      if (typeof raw !== "string" || raw === "" || raw === "[]") return;
-      try {
-        const arr = JSON.parse(raw);
-        if (!Array.isArray(arr)) return;
-        for (const item of arr) {
-          if (item !== null && typeof item === "object" && typeof (item as { path?: unknown }).path === "string" && (item as { path: string }).path !== "") {
-            paths.add((item as { path: string }).path);
-          }
-        }
-      } catch {}
-    };
-    for (const thread of threads) {
-      if (this.#one("SELECT 1 FROM thread_sessions WHERE thread = ? AND session != ? LIMIT 1", thread, key) !== undefined) continue;
-      for (const table of ["entries", "letters"] as const) {
-        let after = Number.MIN_SAFE_INTEGER;
-        for (;;) {
-          const page = this.#all(`SELECT n, attachments FROM ${table} WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 500`, thread, after);
-          if (page.length === 0) break;
-          for (const r of page) {
-            if (r.attachments != null && r.attachments !== "[]") collect(r.attachments);
-          }
-          after = Number(page[page.length - 1]!.n);
-          if (page.length < 500) break;
-        }
-      }
-    }
-    return [...paths];
   }
 
   /// Candidate surviving sessions whose workspace is outside `<dataDir>/sessions/` (for async realpath alias matching).
@@ -2958,41 +2949,19 @@ export class Store {
     };
   }
 
-  /// Collects all attachment paths referenced by `sessionKeys` across their threads' `entries` and `letters` (paginated by `n`).
-  /// Returns `{ paths, truncated: true }` (fail-closed) when the sessions span more than 512 distinct threads.
+  /// Any incomplete or unreadable sibling history prevents external file deletion.
   attachmentPathsForSessions(sessionKeys: readonly string[]): { paths: string[]; truncated: boolean } {
     if (sessionKeys.length === 0) return { paths: [], truncated: false };
     const keys = JSON.stringify(sessionKeys);
     const threads = this.#all(
-      "SELECT DISTINCT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session IN (SELECT value FROM json_each(?1)) LIMIT 513",
+      `SELECT DISTINCT ts.thread, t.cloud_evicted_at FROM thread_sessions AS ts INDEXED BY thread_sessions_session
+       JOIN threads t ON t.id = ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) LIMIT 513`,
       keys,
     );
     if (threads.length > 512) return { paths: [], truncated: true };
     const out = new Set<string>();
-    const collect = (raw: unknown) => {
-      if (typeof raw !== "string" || raw === "" || raw === "[]") return;
-      try {
-        const arr = JSON.parse(raw);
-        if (!Array.isArray(arr)) return;
-        for (const item of arr) {
-          if (item !== null && typeof item === "object" && typeof (item as { path?: unknown }).path === "string" && (item as { path: string }).path !== "") {
-            out.add((item as { path: string }).path);
-          }
-        }
-      } catch {}
-    };
     for (const t of threads) {
-      const tid = Number(t.thread);
-      for (const table of ["entries", "letters"] as const) {
-        let after = Number.MIN_SAFE_INTEGER;
-        for (;;) {
-          const page = this.#all(`SELECT n, attachments FROM ${table} WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 500`, tid, after);
-          if (page.length === 0) break;
-          for (const r of page) collect(r.attachments);
-          after = Number(page[page.length - 1]!.n);
-          if (page.length < 500) break;
-        }
-      }
+      if (t.cloud_evicted_at != null || !collectAttachmentPaths(this.db, Number(t.thread), out)) return { paths: [], truncated: true };
     }
     return { paths: [...out], truncated: false };
   }
@@ -3016,8 +2985,8 @@ export class Store {
     return cloudObjectHeld(this.db, target, key);
   }
 
-  cloudObjectPut(target: string, key: string, sha256: string, size: number): void {
-    cloudObjectPut(this.db, target, key, sha256, size, this.now());
+  cloudObjectPut(target: string, key: string, sha256: string, size: number, stored = sha256, origSize = size, codec = "raw"): void {
+    cloudObjectPut(this.db, target, key, sha256, size, this.now(), stored, origSize, codec);
   }
 
   cloudEvictedThreads(ids: readonly number[]): number[] {
@@ -3041,8 +3010,8 @@ export class Store {
   }
 
   /// Rows of a cloud archive put back (store/cloud-archive.ts `cloudRestoreInTx`), a batch in one transaction.
-  cloudRestoreRows(threads: readonly number[], rows: readonly CloudRow[]): number {
-    return this.#tx(() => cloudRestoreInTx(this.db, threads, rows));
+  cloudRestoreRows(threads: readonly number[], rows: readonly CloudRow[], uploads?: ReadonlyMap<string, string>): number {
+    return this.#tx(() => cloudRestoreInTx(this.db, threads, rows, uploads));
   }
 
   /// The chat of `threads` is on the disk again.
@@ -3282,22 +3251,48 @@ export class Store {
     this.#run(this.#one(marks.choice).seek ? marks.indexed : marks.small, key);
   }
 
+  cloudDeleteRoutes?: () => DeleteRoutes;
+  cloudReplay?: {
+    start(scope: string, count: number): number;
+    submit(item: CloudReplay): void;
+    busy(ws: string, domain: string, origin: string): boolean;
+    pending?(ws: string, domain: string, origin: string, key: string): CloudReplay | undefined;
+  };
+
+  /// The pin and all invalidations must survive the same crash.
+  saveCloudPin(write: () => void): void {
+    this.#tx(write);
+  }
+
   /// Forgets a session: its row, turns, deliveries, memberships and bindings, and the threads only it took part in,
   /// with their entries (or archive files) and reads.
-  deleteSession(key: string): void {
+  deleteSession(key: string, collectAttachments = false, mayDelete?: () => boolean, source?: "rollback" | CloudReplay, transfers?: UploadTransfer[], applyUploads?: () => void): string[] {
+    const paths = new Set<string>();
     this.#with((changes) => {
-      // Which workspace's it was, for those its going is told to.
-      const session = this.#one("SELECT ws, conv FROM sessions WHERE key = ?", key);
-      const ws: string | null = session?.ws ?? null;
-      const anchor: string = typeof session?.conv === "string" && session.conv !== "" ? session.conv : key;
+      let ws: string | null = null;
+      let deleted = false;
       const kept: number[] = [];
       const removed: number[] = [];
+      let tails: { entries: number; letters: number } | undefined;
       let reanchored: { sessions: string[]; threads: number[]; newAnchor: string | null } = { sessions: [], threads: [], newAnchor: null };
       this.#tx(() => {
+        const session = this.#one("SELECT ws, conv, created_at FROM sessions WHERE key = ?", key);
+        const replay = typeof source === "object" ? source : undefined;
+        if (replay && (key !== replay.key || session?.created_at !== replay.createdAt || session?.ws !== (replay.home ? null : replay.ws))) {
+          throw new Error("The session changed during backup replay.");
+        }
+        if (mayDelete && !mayDelete()) throw new Error("The session has changed. Check it before you delete it.");
+        if (session === undefined) return;
+        applyUploads?.();
+        deleted = true;
+        ws = session.ws ?? null;
+        const anchor = session.conv || key;
         reanchored = reanchorOnDeleteInTx(this.db, key);
         const hasRemaining = reanchored.sessions.length > 0 || (anchor !== key && this.#one("SELECT 1 FROM sessions WHERE (conv = ?1 OR key = ?1) AND key != ?2 LIMIT 1", anchor, key) !== undefined);
-        enqueueCloudDeletesOnDeleteInTx(this.db, anchor, !hasRemaining, reanchored.newAnchor, this.now());
-        markRetireOldGensInTx(this.db, ws, this.now());
+        const routes = this.cloudDeleteRoutes?.() ?? { home: "", owner: "", origins: [], targets: [] };
+        const now = this.now();
+        if (source !== "rollback") enqueueCloudDeletesOnDeleteInTx(this.db, anchor, !hasRemaining, reanchored.newAnchor, now, key, routes, replay, transfers);
+        markRetireOldGensInTx(this.db, ws ?? replay?.ws ?? routes?.home ?? null, now, source === "rollback");
         if (this.#one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_channel_sessions'") !== undefined) {
           this.#run("DELETE FROM cloud_channel_sessions WHERE chat_key = ?", key);
         }
@@ -3335,6 +3330,7 @@ export class Store {
             continue;
           }
           removed.push(thread);
+          if (collectAttachments) collectAttachmentPaths(this.db, thread, paths);
           this.#run("DELETE FROM comma_router_once_targets WHERE id IN (SELECT id FROM comma_router_once WHERE thread = ?)", thread);
           this.#run("DELETE FROM comma_router_once WHERE thread = ?", thread);
           this.#run("DELETE FROM comma_router_connects WHERE thread = ?", thread);
@@ -3358,15 +3354,22 @@ export class Store {
           this.#deleteMarks(MUTED_MARKS, thread);
           this.#run("DELETE FROM threads WHERE id = ?", thread);
         }
+        // SQLite can reuse these rowids before the next export, even in a surviving thread.
+        if (removed.length) {
+          const row = this.#one("SELECT (SELECT MAX(rowid) FROM entries) AS entries, (SELECT MAX(rowid) FROM letters) AS letters");
+          tails = { entries: Number(row?.entries ?? 0), letters: Number(row?.letters ?? 0) };
+        }
       });
-      if (session !== undefined) this.#sessionWorkspaceChanged();
-      changes.push({ type: "sessionRemoved", key, ws });
+      if (!deleted) return;
+      this.#sessionWorkspaceChanged();
+      changes.push({ type: "sessionRemoved", key, ws, ...(tails && { tails }) });
       // Clients drop what they keep of the threads that went with it.
       for (const id of removed) changes.push({ type: "threadRemoved", id, ws });
       for (const id of kept) changes.push({ type: "thread", id, entries: [] });
       for (const s of reanchored.sessions) changes.push({ type: "session", key: s });
       for (const id of reanchored.threads) changes.push({ type: "thread", id, entries: [] });
     });
+    return [...paths];
   }
 
   // ── chats handed over one at a time (replica/handover.ts, store/handover.ts) ──
@@ -3430,7 +3433,7 @@ export class Store {
       }
       return fresh;
     });
-    for (const key of fresh) this.deleteSession(key);
+    for (const key of fresh) this.deleteSession(key, false, undefined, "rollback");
     this.#with((changes) => {
       for (const id of this.#tx(() => handover.dropEmptyThreads(this.db, ctx))) changes.push({ type: "threadRemoved", id });
     });

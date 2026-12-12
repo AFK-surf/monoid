@@ -157,7 +157,6 @@ fn sent_ask(
   ask : (Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed],
 ) -> Result[host_mesh::PeerAnswer, Failed] {
   let kind = sent_kind(request)
-  // (a copy goes only direct on the local network, never through a relay: copies.ts `#asker`, `LAN_ONLY`)
   let meter = host_mesh::AskMeter::new(lan_only=true)
   let got = ask(Some(meter))
   if kind == "" { return got }
@@ -179,6 +178,32 @@ fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, 
   )
   if got is Ok(_) { self.lan_went(peer) }
   got
+}
+
+struct ClosePeerTraffic {
+  peer : String
+  kind : String
+  sent : Int64
+  recv : Int64
+  at : Int64
+}
+
+fn ClosePeerSender::ask(self : ClosePeerSender, w : World, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+  if !self.allowed() { return Err(Failed::{why:"station stopping",unreached:true}) }
+  if let Some(body) = bytes {
+    if !try_close_upload(body.length(),self.upload_mbps) {
+      return Err(Failed::{why:"no backup bandwidth immediately available",unreached:false})
+    }
+  }
+  let meter = host_mesh::AskMeter::new(lan_only=true).during_close(self.until_us,self.stop,COPIES_DRAINING)
+  let result = ask_place_closing(self.plane,self.stop,ws,peer,request,bytes,meter,self.until_us)
+  let kind = sent_kind(request)
+  if kind != "" {
+    let at = match self.clock_ms { Some(c) => c.load().to_int64(); None => clock_now_ms(w) }
+    let sample = ClosePeerTraffic::{peer:peer,kind:kind+".sync."+meter.path(),sent:meter.sent(),recv:meter.recv(),at:at}
+    let _ = self.traffic.send(move sample)
+  }
+  result
 }
 
 // Every minute over by now said (the copies thread's wake, `next_due`).

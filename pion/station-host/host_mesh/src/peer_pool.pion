@@ -193,6 +193,17 @@ fn Plane::pool_open_on(self : Plane, pc : PooledConn, q : Exchange, now : Int64)
   self.exchange(q, Open, mesh_door::direct_conn_open_bi(pc.conn))
 }
 
+fn Plane::pool_ask_closing(self : Plane, q : Exchange, now : Int64) -> Result[Unit,(String,Bool)] {
+  if q.close_stopped(now) { return Err((CLOSE_ASK_STOPPED,true)) }
+  match self.net.pool.conns.get(pool_key(q.workspace,q.peer,false)) {
+    Some(pc) if !pc.gone && !pc.closed_heard && !pc.stopping && pc.check_call_id == 0L => {
+      self.pool_open_on(pc,q,now)
+      Ok(())
+    }
+    _ => Err(("no available peer connection",true))
+  }
+}
+
 fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], now : Int64, secs : Int64) -> Unit {
   if !self.net.pool.can_mux(q.peer) {
     q.pooled = false
@@ -662,6 +673,10 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
 fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now : Int64, pre_write : Bool) -> Unit {
   let conn = q.connection
   if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
+  if q.close_ask() {
+    self.end_unreached(q, err, now, stopped=!pre_write)
+    return
+  }
   let pc = match self.pool_find_conn(conn) {
     Some(v) => v
     None => {

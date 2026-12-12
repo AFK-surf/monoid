@@ -374,40 +374,42 @@ pub fn pending_said(answer : codec::Json) -> String {
 /// with a change of a lock no station took yet (its `pending` row: lock-pending.ts), that row's sentence is said in
 /// `done`'s place, whatever the caller's words, with nothing felt: it is not done yet, and says what it waits for.
 pub fn act(core : Core, what : String, name : String, params : codec::Json, done? : String, then? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
+  (core.call)(name, params, fn(r) { act_answer(core, what, r, done?=done, then?=then, failed?=failed) })
+}
+
+/// Say the result of an action whose request and any confirmation were handled by its caller.
+pub fn act_answer(core : Core, what : String, r : Result[codec::Json, codec::Json], done? : String, then? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
   let done = match done { Some(x) => x, None => "" }
   let then = match then { Some(x) => x, None => fn(_) { } }
   let failed = match failed { Some(x) => x, None => fn() { } }
-
-  (core.call)(name, params, fn(r) {
-    match r {
-      Ok(v) => {
-        match pending_said(v) {
-          "" =>
-          if done != "" {
-            (core.say)(done)
-            ui::haptic(ui::Haptic::Confirm)
-          }
-          waits => (core.say)(waits)
+  match r {
+    Ok(v) => {
+      match pending_said(v) {
+        "" =>
+        if done != "" {
+          (core.say)(done)
+          ui::haptic(ui::Haptic::Confirm)
         }
-        then(v)
+        waits => (core.say)(waits)
       }
-      Err(e) => {
-        failed()
-        // The person turned the system's prompt down themselves: nothing to say (as vault_act).
-        if text(Some(e), "code") == "user_cancelled" {
-          return
-        }
-        ui::haptic(.Reject)
-        (core.say)(
-          fill(if text(Some(e), "code") == "unconfirmed" {
-            "android-misc.act.unconfirmed"
-          } else {
-            "android-misc.act.failed"
-          }, [("what", what), ("error", error_text(e))]),
-        )
-      }
+      then(v)
     }
-  })
+    Err(e) => {
+      failed()
+      // The person turned the system's prompt down themselves: nothing to say (as vault_act).
+      if text(Some(e), "code") == "user_cancelled" {
+        return
+      }
+      ui::haptic(.Reject)
+      (core.say)(
+        fill(if text(Some(e), "code") == "unconfirmed" {
+          "android-misc.act.unconfirmed"
+        } else {
+          "android-misc.act.failed"
+        }, [("what", what), ("error", error_text(e))]),
+      )
+    }
+  }
 }
 
 ///|

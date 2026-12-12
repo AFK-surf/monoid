@@ -1686,6 +1686,10 @@ export interface CopyBackup {
 	uploadMbps?: number;
 	/** Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive. */
 	evictArchivedAfterDays?: number;
+	/** Whether this viewer can request early cleanup of deleted cloud backup content in this workspace. */
+	canCompact?: boolean;
+	/** Snapshot version of the station's S3 backup targets, sent back as expectedS3Version on S3 updates. Absent from older stations. */
+	s3Version?: string;
 	/** Other stations in the workspace available as backup targets. */
 	peers: CopyPeerChoice[];
 	/** Configured external R2/S3 backup targets and their sync status. */

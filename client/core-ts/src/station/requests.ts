@@ -112,6 +112,13 @@ export function httpError(status: number, data: unknown): CoreError {
     const words = coded.key === NO_ROUTE ? (typeof e === "string" ? e : t("station.core.requestFailed", { status })) : codeWords(coded)!;
     const error = new CoreError(kind, words, status);
     error.coded = coded;
+    if (status === 409 && (coded.key === "station.refused.copies.cleanupPending" || coded.key === "station.refused.copies.archiveHeld")) {
+      error.sendCode = true;
+      if (coded.key === "station.refused.copies.cleanupPending") {
+        const token = get(data, "forceToken");
+        if (typeof token === "string" && token !== "") error.forceToken = token;
+      }
+    }
     if (typeof e === "string" && coded.key !== NO_ROUTE) error.cause = e;
     return error;
   }
@@ -440,6 +447,9 @@ export class Requests {
       // Parsed inside the exchange: invalid JSON also fails its request span.
       const data = r.json === undefined ? {} : r.json;
       if (r.status >= 200 && r.status < 300) {
+        if (method === "POST" && path === "/copies/compact" && (r.status !== 202 || get(data, "accepted") !== true)) {
+          return Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
+        }
         options.tagged?.(headerOf(r.headers, "etag") ?? null);
         return Effect.succeed(data as unknown);
       }

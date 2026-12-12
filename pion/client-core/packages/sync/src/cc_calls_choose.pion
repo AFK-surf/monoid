@@ -47,7 +47,7 @@ fn ClientCore::station_overview_again(self : ClientCore, st : String) -> Unit {
 /// `stations.perform(op)`: an operation (`ops.ts` `name` of `params`) asked of its station over its mounted
 /// transport and its answer: refused while the station is not the account's to write to or its workspace's
 /// permissions are confirmed again, its answer taken only while those and the account stand.
-fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, bare : Bool = false) -> Unit {
+fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, bare : Bool = false, coded_refusal? : (protocol::CoreError, base_codec::Json, Option[String]) -> Unit) -> Unit {
   let req = match ops_request(name, params) {
     // (`bare`: sent with no body, as the core's own check of a profile goes: `{ ...op, body: null }`)
     OpResult::Ok(r) => if bare { OpRequest::{ ..r, body: None } } else { r }
@@ -173,7 +173,26 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
         if req.method != "GET" && req.effect.changes_archive() { self.archive_changed(canon) }
         k(Ok(parsed))
       } else {
-        k(Err(station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)))
+        let err = station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
+        let code = if coded_refusal.is_some() && reply.status == 409 { station_error_code(reply.body) } else { None }
+        let token = match code {
+          Some(c) if j_str(c, "key") == "station.refused.copies.cleanupPending" => j_str(station_body(reply.body), "forceToken")
+          _ => ""
+        }
+        if reply.status == 409 && name == "copies.setSettings" {
+          let expected = p_word(params, "expectedS3Version").unwrap_or("")
+          if p_bool(params, "forceRemovePending") || (expected != "" && token == "") {
+            self.station_overview_again(canon)
+          }
+        }
+        match (coded_refusal, code) {
+          (Some(send), Some(c)) => match j_str(c, "key") {
+            "station.refused.copies.cleanupPending" => send(err, c, if token == "" { None } else { Some(token) })
+            "station.refused.copies.archiveHeld" => send(err, c, None)
+            _ => k(Err(err))
+          }
+          _ => k(Err(err))
+        }
       }
     }
     fk(effect::Exit::Succeeded(()))

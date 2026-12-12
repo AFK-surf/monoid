@@ -523,7 +523,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (the workspaces' mesh directory, mesh/scope-sync.ts: relay records and announcements kept level with each peer)
     let mesh_dir = host_mesh::MeshDirHandle::start(w,owners,data,host_mesh::seed_hex(key.seed),plane)
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
-    let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
+    let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
+    host_upkeep::refresh_delete_routes(w, data, origin=station_id)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
     // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
     let restarts = copies.restarts
@@ -658,6 +659,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
       read_indexes_bg = Some(bg)
       spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token) })
+      // The second worker can take a fresh deletion while the first waits for S3.
+      for _ in 0..<2 {
+        spawn(owners, fn() -> Unit { host_upkeep::run_cloud_deletes(w, data, station_id, token) })
+      }
       spawn(owners, fn() -> Unit { host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { if sessions.try_send(host_sessions::Request::Told("changed", rows, "{}", "")) { host_sessions::wake() } }) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()

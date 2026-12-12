@@ -743,15 +743,27 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "network.setCongestion" {
     return make_station_op(params, "PUT", "/network/settings", Some(p_pick(params, ["congestion"])), OpEffect::Overview)
   }
+  if op == "copies.compact" {
+    return make_station_op(params, "POST", "/copies/compact", Some(base_codec::json_obj([])), OpEffect::None)
+  }
   if op == "copies.setSettings" {
-    return make_station_op(params, "PUT", "/copies/settings", Some(p_pick(params, ["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3"])), OpEffect::Overview)
+    let body = p_pick(params, ["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3", "forceRemovePending"])
+    let body = match p_word(params, "forceRemoveToken") {
+      Some(token) if token != "" => j_set_field(body, "forceRemoveToken", base_codec::json_str(token))
+      _ => body
+    }
+    let body = match p_word(params, "expectedS3Version") {
+      Some(version) if version != "" => j_set_field(body, "expectedS3Version", base_codec::json_str(version))
+      _ => body
+    }
+    return make_station_op(params, "PUT", "/copies/settings", Some(body), OpEffect::Overview)
   }
   if op == "copies.testS3" {
     return make_station_op(
       params,
       "POST",
       "/copies/s3/test",
-      Some(p_pick(params, ["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "accessKeyId", "secretAccessKey", "encryptionKey"])),
+      Some(p_pick(params, ["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeTranscripts", "accessKeyId", "secretAccessKey", "encryptionKey"])),
       OpEffect::None,
     )
   }

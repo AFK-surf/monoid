@@ -9,7 +9,6 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "locate"
-import "nodepath"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -622,6 +621,36 @@ fn finish_delete_session_done(owner : TurnOwner, op_id : Int64, key : String, re
   }
 }
 
+fn bind_session_replay(db : sql_db::Db, box : host_runtime::Mailbox[Request]) -> Result[() -> Unit, String] {
+  host_upkeep::bind_cloud_replay(db, fn(item : station_store::CloudReplay) -> Bool {
+    if !box.try_send(Request::ReplayDeletion(item)) { return false }
+    wake()
+    true
+  })
+}
+
+fn replay_current(db : sql_db::Db, item : station_store::CloudReplay) -> Bool {
+  host_upkeep::delete_routes_current(Some(item.routes)) && station_store::cloud_replay_matches(db, item).unwrap_or(false)
+}
+
+fn replay_session_at(w : Option[World], now : Int64, db : sql_db::Db, jobs : station_jobs::JobManager,
+  owner : TurnOwner, item : station_store::CloudReplay, connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService], copies : Option[host_upkeep::CopiesHandle],
+  devices : Option[host_devices::DevicesService]) -> Unit {
+  let waiter = CloseWaiter::Replay(item, w)
+  if !replay_current(db, item) {
+    waiter.answer(said(409, "The session or backup settings changed. Retry backup replay."))
+    return
+  }
+  if let Some(r) = delete_session_deferred_at(w, now, db, jobs, owner, item.key, connects, passwords, copies, waiter, devices=devices) {
+    waiter.answer(r)
+  }
+}
+
+fn close_replay(waiter : CloseWaiter) -> Option[station_store::CloudReplay] {
+  match waiter { Replay(r, _) => Some(r); _ => None }
+}
+
 fn finish_delete_local_session_at(
   w : Option[World],
   now : Int64,
@@ -633,11 +662,17 @@ fn finish_delete_local_session_at(
   passwords : Option[host_passwords::PasswordsService],
   copies : Option[host_upkeep::CopiesHandle],
   devices : Option[host_devices::DevicesService] = None,
+  retention : Bool = false,
+  replay : Option[station_store::CloudReplay] = None,
 ) -> host_http::Reply {
-  match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices) {
+  match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices, retention=retention, replay=replay) {
     Ok(cleanup) => delete_session_reply(cleanup.run_fs())
     Err(rep) => rep
   }
+}
+
+fn delete_during_shutdown() -> host_http::Reply {
+  said(503, "station is closing; retry on the new process")
 }
 
 fn start_delete_local_session_at(
@@ -651,7 +686,16 @@ fn start_delete_local_session_at(
   passwords : Option[host_passwords::PasswordsService],
   copies : Option[host_upkeep::CopiesHandle],
   devices : Option[host_devices::DevicesService] = None,
+  retention : Bool = false,
+  replay : Option[station_store::CloudReplay] = None,
+  prepared : Option[SharedUploads] = None,
 ) -> Result[DeleteSessionCleanup, host_http::Reply] {
+  if let Some(item) = replay {
+    if item.key != key || !replay_current(db, item) { return Err(said(409, "The session or backup settings changed. Retry backup replay.")) }
+  }
+  if let Some(c) = copies {
+    if !c.begin_deletion() { return Err(delete_during_shutdown()) }
+  }
   let orig_ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => {
       let s = text_column(r, "ws")
@@ -661,19 +705,22 @@ fn start_delete_local_session_at(
   }
   // (its plugin asks withdrawn with their cards first, as an archive's are: none left holding the quotas for a day)
   match host_plugins::withdraw_asks(db,owner.data,key,now) { Ok(settled) => plugin_asks_settled(owner.box,settled); Err(_) => () }
-  match (removed_of(db,key), delete_session_db_and_plan_at(now,db,jobs,owner,key)) {
+  let tails : Array[base_codec::Json] = []
+  let result = match (removed_of(db,key), delete_session_db_and_plan_at(now,db,jobs,owner,key,retention=retention, replay=replay, prepared=prepared, tails=Some(tails))) {
     (gone,Ok(cleanup)) => {
       owner.notices.clear(key)
       match w { Some(world) => end_archived_site_signins(world,db,owner,key); None => () }
       if let Some(browser) = connects { browser.archive_browser(key) }
       release_archived_passwords(passwords,key,now)
       if let Some(d) = devices { d.notify_session_archived(key, workspace=orig_ws) }
-      tell_removed(copies,db,key,gone)
+      tell_removed(copies,db,key,gone,if tails.length() > 0 { tails[0] } else { base_codec::json_null() })
       tell_removed_events(owner,db,key,gone)
       Ok(cleanup)
     }
     (_,Err(e)) => Err(delete_session_reply(Err(e)))
   }
+  if let Some(c) = copies { c.end_deletion() }
+  result
 }
 
 fn delete_session_deferred_at(
@@ -690,6 +737,9 @@ fn delete_session_deferred_at(
   devices : Option[host_devices::DevicesService] = None,
   waits : Option[WaitPool] = None,
 ) -> Option[host_http::Reply] {
+  if let Some(c) = copies {
+    if !c.deletions_open() { return Some(delete_during_shutdown()) }
+  }
   cancel_waiting(owner, key)
   if let Some(uc) = owner.cmft.counter {
     if !uc.is_dead() && !owner.rooms.has_usage_wait(key) && session_has_exclusive_transcripts(db, key) {
@@ -707,7 +757,8 @@ fn delete_session_deferred_at(
           for extra in owner.rooms.abort_close_and_take_waiters(key) { extra.answer(busy) }
           return Some(busy)
         }
-        match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices) {
+        if schedule_shared(pool,db,owner,key,[waiter],waiter is Retention,close_replay(waiter)) { return None }
+        match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices, retention=waiter is Retention, replay=close_replay(waiter)) {
           Err(r) => {
             for extra in owner.rooms.abort_close_and_take_waiters(key) { extra.answer(r) }
             Some(r)
@@ -726,7 +777,7 @@ fn delete_session_deferred_at(
         }
       }
       None => {
-        match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices) {
+        match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices, retention=waiter is Retention, replay=close_replay(waiter)) {
           Err(r) => {
             for extra in owner.rooms.abort_close_and_take_waiters(key) { extra.answer(r) }
             Some(r)
@@ -775,6 +826,16 @@ fn complete_pending_closes_at(
 ) -> Unit {
   let waiters = owner.rooms.take_close_waiters(key)
   if waiters.length() == 0 { return }
+  let mut retention = true
+  let mut replay : Option[station_store::CloudReplay] = None
+  for waiter in waiters {
+    if !(waiter is Retention) { retention = false }
+    if let Some(r) = close_replay(waiter) { replay = Some(r) }
+  }
+  if retention && !(db.first(station_store::CMFT_READY,[base_codec::json_str(key),sql_db::int64_to_json(now)]) is Ok(Some(_))) {
+    let _ = owner.rooms.abort_close_and_take_waiters(key)
+    return
+  }
   match owner.failover.waits {
     Some(pool) => {
       if !pool.has_room() {
@@ -784,7 +845,8 @@ fn complete_pending_closes_at(
         for waiter in extra { waiter.answer(busy) }
         return
       }
-      match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices) {
+      if schedule_shared(pool,db,owner,key,waiters,retention,replay) { return }
+      match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices, retention=retention, replay=replay) {
         Err(r) => {
           let extra = owner.rooms.abort_close_and_take_waiters(key)
           for waiter in waiters { waiter.answer(r) }
@@ -801,7 +863,7 @@ fn complete_pending_closes_at(
       }
     }
     None => {
-      let r = finish_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices)
+      let r = finish_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices, retention=retention, replay=replay)
       let extra = owner.rooms.abort_close_and_take_waiters(key)
       for waiter in waiters { waiter.answer(r) }
       for waiter in extra { waiter.answer(r) }
@@ -809,8 +871,8 @@ fn complete_pending_closes_at(
   }
 }
 
-fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[DeleteSessionCleanup, String] {
-  let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
+fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String, retention : Bool = false, replay : Option[station_store::CloudReplay] = None, prepared : Option[SharedUploads] = None, tails : Option[Array[base_codec::Json]] = None) -> Result[DeleteSessionCleanup, String] {
+  let row = match db.first("SELECT runtime, profile, workspace, cwd, created_at FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err("unknown session " + key)
     Err(e) => return Err(e.message)
@@ -853,17 +915,53 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
     exclusive_sources.push(srt + "\n" + sid)
   }
 
-  let removed_attachments = collect_exclusive_thread_attachments(db, key)
+  let removed_attachments : Map[String, Bool] = Map::new()
   let anchor = sql_db::conversation_of(db, key).unwrap_or(key)
+  let routes = shared_routes(replay)
+  let home = shared_home(routes)
+  let (plan,locks) = match prepared {
+    Some(plan) if plan.home == home => (Some(plan),[])
+    Some(_) => return Err(shared_changed().message)
+    None => {
+      // Only synchronous callers have no wait pool. A new member during a deferred close must retry.
+      if shared_state(db,owner.data,key,home,false).unwrap_or(true) {
+        if owner.failover.waits.is_some() { return Err("The shared chat changed. Try again.") }
+        match prepare_shared(db,owner.data,key,home,shared_identity(db,key,home).unwrap_or(""),replay,host_runtime::CancelToken::new()) {
+          Ok((plan,locks)) => (Some(plan),locks)
+          Err(e) => return Err(e.message)
+        }
+      } else { (None,[]) }
+    }
+  }
+  let transfers = match plan { Some(p) => p.transfers; None => [] }
+  let apply = fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    if let Some(p) = plan {
+      if p.deleted_set=="" { let _ = visit_shared(t,owner.data,key,home,plan,removed=Some(removed_attachments))? }
+      else if replay.is_none() || shared_identity(t,key,home)?!=p.signature || host_upkeep::replay_member_set(t,anchor).unwrap_or("")!=p.deleted_set {
+        return Err(shared_changed())
+      }
+    }
+    else if shared_state(t,owner.data,key,home,false)? { return Err(shared_changed()) }
+    Ok(())
+  }
   host_upkeep::cloud_deleting_begin(anchor)
   let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
-  let del_res = st.delete_session(key)
+  let del_res = st.delete_session(key, tails=tails, attachments=Some(removed_attachments), routes=routes, replay=replay, transfers=transfers, apply_uploads=Some(apply), now=now, may_delete=Some(fn(t : sql_db::Db) -> Bool {
+    host_upkeep::delete_routes_current(routes) && t.first("SELECT 1 FROM sessions WHERE key=?1 AND created_at=?2",
+      [base_codec::json_str(key), sql_db::row_val(row, "created_at")]).unwrap_or(None).is_some() &&
+    (!retention || (t.first(station_store::CMFT_READY, [base_codec::json_str(key), sql_db::int64_to_json(now)]) is Ok(Some(_))))
+  }))
   host_upkeep::cloud_deleting_end(anchor)
+  if prepared.is_none() && !(del_res is Ok(true)) && transfers.length() > 0 { rollback_shared(owner.data,transfers) }
+  unlock_shared(locks)
   match del_res {
+    Ok(false) if retention => return Err("the chat is no longer due for deletion")
+    Ok(false) => return Err("The session or backup settings changed. Try again.")
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  host_upkeep::cloud_archive_kick_now(now)
+  for f in transfers { removed_attachments.set(f.from,true) }
+  host_upkeep::wake_cloud_deletes()
 
   let limit_file = owner.data + "/workspace-limits/" + crypto::sha256_hex(key.to_bytes()) + ".json"
   Ok(DeleteSessionCleanup::{
@@ -876,59 +974,8 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
     ws: ws,
     cwd: cwd,
     other_job_cwds_json: encode_string_list(other_job_cwds),
-    removed_attachments_json: encode_string_list(removed_attachments),
+    removed_attachments_json: encode_string_list(removed_attachments.keys()),
   })
-}
-
-fn collect_exclusive_thread_attachments(db : sql_db::Db, key : String) -> Array[String] {
-  let out : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
-  let add_raw = fn(raw : String) -> Unit {
-    if raw == "" || raw == "[]" { return }
-    match base_codec::json_parse(raw) {
-      Ok(base_codec::Json::Arr(items)) => {
-        for item in items {
-          match base_codec::json_get(item, "path") {
-            Some(base_codec::Json::Str(p)) if p != "" && !seen.contains(p) => {
-              seen.set(p, true)
-              out.push(p)
-            }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-  }
-  let trows = match db.all("SELECT thread FROM thread_sessions WHERE session = ?1", [base_codec::json_str(key)]) {
-    Ok(rs) => rs
-    Err(_) => return out
-  }
-  for tr in trows {
-    let tid = match tr.get("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => continue }
-    let tid_j = sql_db::int64_to_json(tid)
-    match db.first("SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session <> ?2 LIMIT 1", [tid_j, base_codec::json_str(key)]) {
-      Ok(Some(_)) => continue
-      _ => ()
-    }
-    for table in ["entries", "letters"] {
-      let mut after = -9007199254740991L
-      while true {
-        let rows = match db.all("SELECT n, attachments FROM " + table + " WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 500", [tid_j, sql_db::int64_to_json(after)]) {
-          Ok(rs) => rs
-          Err(_) => break
-        }
-        if rows.length() == 0 { break }
-        for r in rows {
-          let att = text_column(r, "attachments")
-          if att != "" && att != "[]" { add_raw(att) }
-          match r.get("n") { Some(base_codec::Json::Num(nv, _)) => after = nv.to_int64(); _ => () }
-        }
-        if rows.length() < 500 { break }
-      }
-    }
-  }
-  out
 }
 
 fn workspace_attachment_referenced(db : sql_db::Db, data : String, real_ws : String, real_file : String, except_key : String) -> Bool {
@@ -947,7 +994,7 @@ fn workspace_attachment_referenced(db : sql_db::Db, data : String, real_ws : Str
   let keys : Array[base_codec::Json] = []
   for r in candidates {
     let cand_ws = text_column(r, "workspace")
-    let cand_real = match station_sys::realpath(cand_ws) { Some(p) => p; None => continue }
+    let cand_real = match station_sys::realpath(cand_ws) { Some(p) => p; None => return true }
     if cand_real != real_ws { continue }
     // Fail closed if any surviving sibling session sharing this workspace (including via symlink) is cloud-evicted.
     match r.get("cloud_evicted_at") {
@@ -959,7 +1006,7 @@ fn workspace_attachment_referenced(db : sql_db::Db, data : String, real_ws : Str
   }
   if keys.length() == 0 { return false }
   let keys_j = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))
-  let threads = match db.all("SELECT DISTINCT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session IN (SELECT value FROM json_each(?1)) LIMIT 513", [keys_j]) {
+  let threads = match db.all("SELECT DISTINCT ts.thread, t.cloud_evicted_at FROM thread_sessions AS ts INDEXED BY thread_sessions_session JOIN threads t ON t.id = ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) LIMIT 513", [keys_j]) {
     Ok(rs) => rs
     Err(_) => return true
   }
@@ -970,16 +1017,23 @@ fn workspace_attachment_referenced(db : sql_db::Db, data : String, real_ws : Str
       Ok(base_codec::Json::Arr(items)) => {
         for item in items {
           match base_codec::json_get(item, "path") {
-            Some(base_codec::Json::Str(p)) if station_sys::realpath(p).unwrap_or(nodepath::join("/", [p])) == real_file => return true
-            _ => ()
+            Some(base_codec::Json::Str("")) => ()
+            Some(base_codec::Json::Str(p)) if !p.contains("\x00") => {
+              match station_sys::realpath(p) {
+                Some(resolved) if resolved != real_file => ()
+                _ => return true
+              }
+            }
+            _ => return true
           }
         }
         false
       }
-      _ => false
+      _ => true
     }
   }
   for tr in threads {
+    if !(sql_db::row_val(tr, "cloud_evicted_at") is base_codec::Json::Null) { return true }
     let tid_j = sql_db::row_val(tr, "thread")
     for table in ["entries", "letters"] {
       let mut after = -9007199254740991L
@@ -1009,8 +1063,8 @@ fn clean_legacy_external_uploads(db : sql_db::Db, data : String, key : String, w
   }
   let real_uploads = match station_sys::realpath(raw_uploads) { Some(r) => r; None => return }
   let real_ws = match station_sys::realpath(workspace) { Some(r) => r; None => return }
-  let real_d = real_dir(data)
-  if real_d != "" && del_within(real_ws, real_d) { return }
+  let real_d = match station_sys::realpath(data) { Some(p) => p; None => return }
+  if del_within(real_ws, real_d) { return }
   for raw_path in attachment_paths {
     match station_sys::lstat_raw(raw_path) {
       Some(st) if st.starts_with("file|") => ()
@@ -1018,8 +1072,9 @@ fn clean_legacy_external_uploads(db : sql_db::Db, data : String, key : String, w
     }
     let real_file = match station_sys::realpath(raw_path) { Some(r) => r; None => continue }
     if !del_within(real_file, real_uploads) || real_file == real_uploads { continue }
-    let parts = real_file.split("/")
-    let base = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
+    let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+    let parts = real_file.split(sep)
+    let base = parts[parts.length() - 1]
     if !is_station_upload_name(base) { continue }
     if workspace_attachment_referenced(db, data, real_ws, real_file, key) { continue }
     if host_upkeep::is_git_tracked_or_unsafe(real_ws, real_file) { continue }

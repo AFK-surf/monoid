@@ -462,29 +462,35 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
   m
 }
 
-pub fn attachment_owner(agents : Array[base_codec::Json], path : Option[String], author : Option[String]) -> Option[String] {
-  match path {
-    Some(pth) => {
-      for a in agents {
-        let ws = match cj_text(cj_at(a, "session"), "workspace") {
-          Some(w) => w
-          None => "\u{0}"
-        }
-        if pth.starts_with(ws + "/") {
-          return cj_text(cj_at(a, "session"), "key")
+pub fn attachment_owner(agents : Array[base_codec::Json]) -> (Option[String], Option[String]) -> Option[String] {
+  let upload_owner = managed_upload_owner(fn() {
+    let keys : Array[String] = []
+    for a in agents {
+      if cj_text(cj_at(a, "session"), "key") is Some(k) { keys.push(k) }
+    }
+    keys
+  })
+  fn(path : Option[String], author : Option[String]) -> Option[String] {
+    match path {
+      Some(pth) => {
+        if upload_owner(pth) is Some(k) { return Some(k) }
+        for a in agents {
+          let ws = cj_text(cj_at(a, "session"), "workspace").unwrap_or("\u{0}")
+          if pth.starts_with(ws + "/") {
+            return cj_text(cj_at(a, "session"), "key")
+          }
         }
       }
+      None => ()
     }
-    None => ()
-  }
-  match author {
-    Some(a) => Some(a)
-    None => if agents.length() > 0 { cj_text(cj_at(agents[0], "session"), "key") } else { None }
+    match author {
+      Some(a) => Some(a)
+      None => if agents.length() > 0 { cj_text(cj_at(agents[0], "session"), "key") } else { None }
+    }
   }
 }
 
-/// What a page draws each message with (`drawn`): whose session keeps each of its files (`owner`, the agent whose
-/// workspace its path is in, else an agent's message's own, else the chat's first agent's), whether its agent is one of
+/// What a page draws each message with (`drawn`): whose session keeps each of its files (`owner`), whether its agent is one of
 /// the chat's (`by.here`), its words read as Markdown (`md`, of `md_of`: an agent's and still.fail's, never a person's)
 /// and which of an agent's files its text places (`placed`).
 pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec::Json], md_of : (String) -> base_codec::Json) -> Array[base_codec::Json] {
@@ -496,6 +502,7 @@ pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec:
     }
   }
   let out : Array[base_codec::Json] = []
+  let owner_of = attachment_owner(agents)
   for m in messages {
     if !cj_is_obj(m) {
       out.push(m)
@@ -511,7 +518,7 @@ pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec:
             owned.push(f)
             continue
           }
-          match attachment_owner(agents, cj_text(f, "path"), author) {
+          match owner_of(cj_text(f, "path"), author) {
             Some(k) => owned.push(cj_with(f, "owner", base_codec::json_str(k)))
             None => owned.push(f)
           }

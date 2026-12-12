@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_upkeep"
 
 test "GET /copies/history's limit as Number.parseInt reads it" {
   debug_assert(js_parse_int("12") == Some(12) && js_parse_int(" 7x") == Some(7) && js_parse_int("-3") == Some(-3) && js_parse_int("+2") == Some(2), "its leading digits")
@@ -29,7 +30,7 @@ test "refuse_stopping replies 503 to HandoffOpen so WaitPool never deadlocks on 
 
 test "PUT /copies/settings refused for a target holding chats' only cloud archive: 409, its words and their count coded" {
   let words = "2 archived conversation(s) are kept only in the cloud archive of a target this would remove or change: show them again first, or keep that target as it is"
-  let r = copies_archive_held(words, 2)
+  let r = copies_refused(host_upkeep::BackupRefusal::ArchiveHeld(words,2))
   if r.status != 409 {
     panic("409 kept")
   }
@@ -74,4 +75,18 @@ test "copies_said keeps the words and the status, coding a 400 or 409 of a known
   debug_assert(other.status == 500 && other.body == "{\"error\":\"s3.endpoint is required\"}", "another status stays words: " + other.body)
   let plain = copies_said(400, "something else")
   debug_assert(plain.body == "{\"error\":\"something else\"}", "unknown words stay words")
+}
+
+test "PUT /copies/settings returns all three pending cleanup counts" {
+  let counts = host_upkeep::PendingCleanup::{deletes:3,legacy:2,compaction:1}
+  let r = copies_refused(host_upkeep::BackupRefusal::CleanupPending("pending",counts,"digest"))
+  debug_assert(r.status==409 && r.body=="{\"error\":\"pending\",\"errorCode\":{\"key\":\"station.refused.copies.cleanupPending\",\"args\":{\"deletes\":3,\"legacy\":2,\"compaction\":1}},\"forceToken\":\"digest\"}",r.body)
+  debug_assert(copies_refused(host_upkeep::BackupRefusal::Invalid("boolean")).status==400,"invalid flag")
+}
+
+test "PUT /copies/settings rejects a stale edit or confirmation without another token" {
+  for why in ["Backup settings changed. Reload and try again.","Backup settings changed before confirmation. Reload and try again."] {
+    let r = copies_refused(host_upkeep::BackupRefusal::Conflict(why))
+    debug_assert(r.status==409 && r.body=="{\"error\":\""+why+"\"}",r.body)
+  }
 }

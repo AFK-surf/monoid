@@ -12,6 +12,7 @@ struct S3Failure {
 fn s3_failed(why : String) -> S3Failure { S3Failure::{ why: why, reason: "error" } }
 
 struct S3Holding {
+  meta : Map[String,station_replica::FileMeta]
   files : Map[String, Bool]
   batches : Map[String, Bool]
   heads : Map[String, Bool]
@@ -21,12 +22,15 @@ struct S3Holding {
 
 fn list_s3(client : station_replica::S3Client, base : String) -> Result[S3Holding, S3Failure] {
   let listing = station_replica::S3KnownListing::new(base)
+  let tokens : Map[String,Bool] = Map::new()
   let mut token : Option[String] = None
   while true {
     let raw = s3_request(client, "GET", "", station_replica::s3_known_list_query(base, token), Bytes::new(0))?
     let next = match listing.take_page(raw.to_string()) { Ok(v) => v; Err(_) => return Err(s3_failed("Invalid S3 ListObjectsV2 response")) }
     if next is None { break }
-    if next == token { return Err(s3_failed("Repeated S3 continuation token")) }
+    let value = next.unwrap_or("")
+    if value == "" || tokens.contains(value) { return Err(s3_failed("Repeated S3 continuation token")) }
+    tokens.set(value,true)
     token = next
   }
   let files : Map[String, Bool] = Map::new()
@@ -35,12 +39,12 @@ fn list_s3(client : station_replica::S3Client, base : String) -> Result[S3Holdin
   for tag in listing.file_tags { files.set(tag, true) }
   for batch in listing.batches { batches.set(batch, true) }
   for g in listing.heads { heads.set(g, true) }
-  Ok(S3Holding::{ files: files, batches: batches, heads: heads, capped: listing.capped, head: None })
+  Ok(S3Holding::{ meta:Map::new(),files: files, batches: batches, heads: heads, capped: listing.capped, head: None })
 }
 
 fn s3_head_key(h : station_replica::Head) -> String { "head/" + h.gen }
 
-fn s3_read_head(client : station_replica::S3Client, base : String, key : Bytes, own : station_replica::Head) -> Result[Option[station_replica::Head], S3Failure] {
+fn s3_read_head(client : station_replica::S3Client, base : String, key : Bytes, own : station_replica::Head, meta : Map[String,station_replica::FileMeta] = Map::new()) -> Result[Option[station_replica::Head], S3Failure] {
   let path = s3_head_key(own)
   let sealed = match client.object_request("GET", base + path + ".enc", Map::new(), Bytes::new(0)) {
     Ok(data) => data
@@ -50,7 +54,11 @@ fn s3_read_head(client : station_replica::S3Client, base : String, key : Bytes, 
   }
   let ctx = station_replica::Sfb1Context::{ws:own.workspace,origin:station_replica::s3_origin_tag(key,own.origin),logical_path:path}
   let head = match station_replica::sfb1_open(key, ctx, sealed) {
-    Ok(plain) => match base_codec::json_parse(plain.to_string()) { Ok(j) => station_replica::as_head(j); Err(_) => None }
+    Ok(plain) => match base_codec::json_parse(plain.to_string()) { Ok(j) => {
+      let parsed = match station_replica::head_file_meta(j) { Ok(m) => m; Err(e) => return Err(s3_failed(e)) }
+      for h in parsed.keys() { meta.set(h,parsed[h]) }
+      station_replica::as_head(j)
+    }; Err(_) => None }
     Err(_) => None
   }
   match head {
@@ -78,7 +86,12 @@ fn S3Level::put(self : S3Level, ws : String, origin : String, logical : String, 
 
 fn S3Level::put_head(self : S3Level, head : station_replica::Head, known : S3Holding) -> Result[Unit, S3Failure] {
   let path = s3_head_key(head)
-  self.put(head.workspace, station_replica::s3_origin_tag(self.key,head.origin), path, path, station_replica::head_to_bytes(head))?
+  let meta : Map[String,station_replica::FileMeta] = Map::new()
+  for h in head.files.keys() {
+    match known.meta.get(h) { Some(m) => meta.set(h,m); None => () }
+  }
+  let bytes = base_codec::json_stringify(station_replica::head_with_file_meta(head,meta)).to_bytes()
+  self.put(head.workspace, station_replica::s3_origin_tag(self.key,head.origin), path, path, bytes)?
   known.head = Some(head)
   known.heads.set(head.gen, true)
   Ok(())
@@ -120,7 +133,7 @@ fn s3_gen_made(gen : String) -> Int64 {
 }
 
 /// Reads, decrypts, and verifies `head/<g>.enc` on S3 (matching TS `S3Place.#loadKnown`).
-fn s3_verify_head_gen(level : S3Level, ws : String, origin : String, g : String) -> Result[Option[station_replica::Head], S3Failure] {
+fn s3_verify_head_gen(level : S3Level, ws : String, origin : String, g : String, meta : Map[String,station_replica::FileMeta] = Map::new()) -> Result[Option[station_replica::Head], S3Failure] {
   let path = "head/" + g
   let sealed = match level.client.object_request("GET", level.base + path + ".enc", Map::new(), Bytes::new(0)) {
     Ok(data) => data
@@ -130,7 +143,11 @@ fn s3_verify_head_gen(level : S3Level, ws : String, origin : String, g : String)
   }
   let ctx = station_replica::Sfb1Context::{ ws: ws, origin: station_replica::s3_origin_tag(level.key, origin), logical_path: path }
   let parsed = match station_replica::sfb1_open(level.key, ctx, sealed) {
-    Ok(plain) => match base_codec::json_parse(plain.to_string()) { Ok(j) => station_replica::as_head(j); Err(_) => None }
+    Ok(plain) => match base_codec::json_parse(plain.to_string()) { Ok(j) => {
+      let parsed = match station_replica::head_file_meta(j) { Ok(m) => m; Err(e) => return Err(s3_failed(e)) }
+      for h in parsed.keys() { meta.set(h,parsed[h]) }
+      station_replica::as_head(j)
+    }; Err(_) => None }
     Err(_) => None
   }
   match parsed {
@@ -152,10 +169,13 @@ fn s3_read_manifest_obj(level : S3Level, ws : String, origin : String, hash : St
 
 /// Collects all file tags referenced by a verified head (files, transcript_files, and recursive transcript_manifest).
 /// Fails closed (returns `Err`) if any manifest root or leaf cannot be read, decrypted, or verified.
-fn s3_collect_head_tags(level : S3Level, h : station_replica::Head, out : Map[String, Bool]) -> Result[Unit, String] {
+fn s3_collect_head_tags(level : S3Level, h : station_replica::Head, out : Map[String, Bool], cas : Map[String,Bool] = Map::new()) -> Result[Unit, String] {
+  let pin = fn(hash : String) -> Unit {
+    cas.set(station_replica::cas_key(level.client.target.prefix,level.key,h.workspace,h.origin,hash),true)
+  }
   for hash in h.files.keys() { out.set(station_replica::s3_file_tag(level.key, hash), true) }
   match h.transcript_files {
-    Some(tf) => { for hash in tf.keys() { out.set(station_replica::s3_file_tag(level.key, hash), true) } }
+    Some(tf) => { for hash in tf.keys() { pin(hash); out.set(station_replica::s3_file_tag(level.key, hash), true) } }
     None => ()
   }
   match h.transcript_manifest {
@@ -170,6 +190,7 @@ fn s3_collect_head_tags(level : S3Level, h : station_replica::Head, out : Map[St
         let leaf_bytes = s3_read_manifest_obj(level, h.workspace, h.origin, leaf_hash)?
         let parsed_leaf = station_replica::parse_leaf_manifest(leaf_bytes, leaf_hash, bucket, budget)?
         for chunk in parsed_leaf.files.keys() {
+          pin(chunk)
           out.set(station_replica::s3_file_tag(level.key, chunk), true)
         }
       }
@@ -386,7 +407,21 @@ fn level_s3(
       None if chunks.contains(hash) => return Err(s3_failed("A transcript chunk in the local copy is unavailable or changed"))
       None => { missing += 1; return Ok(()) }
     }
-    level.put(ws, origin, "files/" + hash, "files/" + tag, bytes)?
+    let (stored,payload) = if head.files.contains(hash) {
+      let (m,packed) = cas_pack(bytes)
+      if m.orig_sha256 != hash || m.orig_size != head.files[hash] { return Err(s3_failed("attachment changed during export")) }
+      known.meta.set(hash,m)
+      (m.stored_sha256,packed)
+    } else { (hash,bytes) }
+    let remote = station_replica::cas_key(level.client.target.prefix,level.key,ws,origin,stored)
+    let present = match cas_exists(level.client,remote) { Ok(b) => b; Err(e) => return Err(s3_failed(e)) }
+    if !present {
+      let ctx = station_replica::Sfb1Context::{ws:ws,origin:origin,logical_path:"cas/" + stored}
+      let salt = match ca_nonce() { Ok(b) => b; Err(e) => return Err(s3_failed(e)) }
+      let sealed = match station_replica::sfb1_seal(level.key,ctx,payload,salt) { Ok(b) => b; Err(e) => return Err(s3_failed(e)) }
+      if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
+      let _ = s3_request(level.client,"PUT",remote,Map::new(),sealed)?
+    }
     known.files.set(tag, true)
     Ok(())
   }

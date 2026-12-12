@@ -5,6 +5,7 @@
 // validation, in-place Bearer token refresh, global server shadowing, and `_meta.source_message_ids`
 // provenance), inject persisted `system_instructions`, and emit `cmft.usage` / `cmft.draft`
 // JSON-RPC notifications over the owning Comma `/v1/connect` socket.
+import { CMFT_REGISTER, CMFT_RETENTION } from "./retention.ts";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -2137,6 +2138,10 @@ export class CmftConnectRuntime {
           lastActiveAt: now,
           ws: targetWs !== "" ? targetWs : null,
           toldNotes: latestNote({ projectsOn: this.deps.hub.projectsOn() }),
+        }, () => {
+          if (!worker || msg.outboundMode !== "mcp_only" || msg.attachments.length !== 0) return;
+          db.exec(CMFT_RETENTION);
+          db.prepare(CMFT_REGISTER).run(chatKey, msg.id, JSON.stringify(msg.metadata), msg.threadKey);
         });
       }
       const homeThread = this.deps.store.openThreadOf(STILLFAIL_SURFACE, "CHAT", chatKey, title, author, chatKey);
