@@ -5595,7 +5595,7 @@ export class Views implements Owner {
           const a = asked[i];
           if (a !== null) pairs.push([a.at, a.session]);
         }
-        const named = this.#core.data.chatNamedMany(pairs, { archivedRecords: false, records: false });
+        const named = this.#core.data.chatFindByIds(pairs, { columnsOnly: true });
         const stationsIn = new Map<string, { address: string; name: string; emoji: string | null; icon: string | null }[] | null>();
         const placeCache = new Map<string, { place: OpenedPlace | null; key: string }>();
         const placeOf = (at: string): { place: OpenedPlace | null; key: string } => {

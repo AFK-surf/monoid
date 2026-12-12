@@ -4215,6 +4215,9 @@ let link_later : Array[String] = []
 // origin: open_links.mbt:87:1:44:44
 let links_waiting : signals::Signal[Int] = signals::signal(0)
 
+///|
+let outside_ask_seq : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: outside.mbt:49:5:54:61
 pub let outside_ask : signals::Signal[Option[OutsideAsk]] = signals::signal_ref(Option::None)
 
@@ -6959,6 +6962,7 @@ let words_keys : String =
 "web-main.outline.title\u{1e}" +
 "web-main.outside.anyway\u{1e}" +
 "web-main.outside.cannot\u{1e}" +
+"web-main.outside.changed\u{1e}" +
 "web-main.outside.failed\u{1e}" +
 "web-main.outside.from\u{1e}" +
 "web-main.outside.lead\u{1e}" +
@@ -11893,6 +11897,7 @@ let en_packed : String =
 "Outline\u{1e}" +
 "Send anyway\u{1e}" +
 "Only its starter or an admin can share this\u{1e}" +
+"The draft changed. Review it and send again.\u{1e}" +
 "Couldn't share: {error}\u{1e}" +
 "from {name}\u{1e}" +
 "Once sent, agents in this workspace can read the following (after 6 hours unused, it must be shared again):\u{1e}" +
@@ -16815,6 +16820,7 @@ let ja_packed : String =
 "アウトライン\u{1e}" +
 "そのまま送信\u{1e}" +
 "共有権限がありません。作成者または管理者が共有する必要があります\u{1e}" +
+"下書きが変更されたため、送信しませんでした。内容を確認して再送信してください。\u{1e}" +
 "共有できませんでした：{error}\u{1e}" +
 "{name} より\u{1e}" +
 "送信すると、このワークスペース内の agent が以下の内容を読み取れるようになります（6 時間連続で使用されないと失効します）：\u{1e}" +
@@ -21737,6 +21743,7 @@ let ko_packed : String =
 "대화 목차\u{1e}" +
 "그냥 전송\u{1e}" +
 "대화를 시작한 사람이나 관리자만 공유할 수 있습니다\u{1e}" +
+"초안이 변경되어 전송하지 않았습니다. 내용을 확인한 후 다시 보내세요.\u{1e}" +
 "공유할 수 없습니다: {error}\u{1e}" +
 "{name}에서\u{1e}" +
 "전송하면 이 워크스페이스의 agent가 다음 내용을 읽을 수 있습니다 (6시간 동안 사용하지 않으면 만료됨):\u{1e}" +
@@ -26659,6 +26666,7 @@ let zh_packed : String =
 "对话目录\u{1e}" +
 "仍然发送\u{1e}" +
 "你没有分享权限，需由发起人或管理员分享\u{1e}" +
+"草稿已更改，消息未发送。请确认内容后重新发送。\u{1e}" +
 "分享失败：{error}\u{1e}" +
 "来自 {name}\u{1e}" +
 "发送后，此 workspace 中的 agent 可读取以下内容（连续 6 小时未使用即失效）：\u{1e}" +
@@ -31581,6 +31589,7 @@ let zh_tw_packed : String =
 "對話目錄\u{1e}" +
 "仍然傳送\u{1e}" +
 "你沒有分享權限，需由發起人或管理員分享\u{1e}" +
+"草稿已變更，訊息未送出。請確認內容後重新傳送。\u{1e}" +
 "分享失敗：{error}\u{1e}" +
 "來自 {name}\u{1e}" +
 "傳送後，此 workspace 中的 agent 可讀取以下內容（連續 6 小時未使用即失效）：\u{1e}" +

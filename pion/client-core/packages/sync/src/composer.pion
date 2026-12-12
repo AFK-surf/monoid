@@ -1427,6 +1427,9 @@ pub fn ComposerManager::take(
       }
       None => ()
     }
+  }
+  // composer.ts appends every link before any path, regardless of insertion order.
+  for f in taken.files {
     match f.ref_ {
       Some(r) => if r.mode == "path" {
         let pw = if r.dir {
