@@ -123,6 +123,13 @@ struct PoolChrome {
 
 fn pool_default_fit() -> BrowserViewFit { BrowserViewFit::{width:1280,height:900,scale:1.0} }
 
+fn PoolChrome::new(socket : Int64, wake : Int, browser : PoolBrowserHandle, life : LoginPageLife, port : Option[Int]) -> PoolChrome {
+  PoolChrome::{socket,wake,browser,life,port,keys:Mutex::new(Map::new()),
+    tabs:Map::new(),order:[],sessions:Map::new(),policies:PoolPolicies::new(),events:[],overflow:false,next:0,context:"",active:"",primary:"",pending:"",
+    viewer:None,pointers:None,buttons:0,click:None,held_keys:Map::new(),fit:pool_default_fit(),sent:0,picture:"",width:0,height:0,quality:78,
+    last_tabs:"",last_state:"",last_cursor:"",cursor_request:None,cursor_after:0L,dirty:true}
+}
+
 // Chromium can load a service worker's first script outside Fetch. Reject registration in pool documents.
 let POOL_NO_SERVICE_WORKER : String = "if (typeof ServiceWorkerContainer !== 'undefined') { Object.defineProperty(ServiceWorkerContainer.prototype, 'register', {value: () => Promise.reject(new DOMException('Service workers are disabled during pool sign-in', 'SecurityError')), configurable: false, writable: false}); }"
 
@@ -359,10 +366,7 @@ fn run_pool_chrome(w : World, ws : String, ask : LoginPageAsk, browser : PoolBro
     let _ = ready.send(Err("the browser is stopping"))
     return
   }
-  let self = PoolChrome::{socket,wake,browser,life:ask.life,port:ask.pool_port,keys:Mutex::new(Map::new()),
-    tabs:Map::new(),order:[],sessions:Map::new(),policies:PoolPolicies::new(),events:[],overflow:false,next:0,context:"",active:"",primary:"",pending:"",
-    viewer:None,pointers:None,buttons:0,click:None,held_keys:Map::new(),fit:pool_default_fit(),sent:0,picture:"",width:0,height:0,quality:78,
-    last_tabs:"",last_state:"",last_cursor:"",cursor_request:None,cursor_after:0L,dirty:true}
+  let self = PoolChrome::new(socket,wake,browser,ask.life,ask.pool_port)
   let opened = self.start(ask.home,ask.url)
   let _ = ready.send(opened)
   if opened.is_ok() { self.run() }
@@ -580,7 +584,10 @@ fn PoolChrome::action(self : PoolChrome, action : PoolBrowserAction) -> Result[U
     }
     PoolBrowserAction::Switch(id) => self.select(id)?
     PoolBrowserAction::Close(id) => {
-      if id != self.primary && self.tabs.contains(id) { let _ = self.ask("","Target.closeTarget",[input_word("targetId",id)])? }
+      if id != self.primary && self.tabs.contains(id) {
+        if id == self.active { self.select(self.primary)? }
+        let _ = self.ask("","Target.closeTarget",[input_word("targetId",id)])?
+      }
     }
   }
   Ok(())
