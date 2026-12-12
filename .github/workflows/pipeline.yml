@@ -1822,6 +1822,7 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
@@ -1855,6 +1856,7 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: core }
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The core's tests, slice ${{ matrix.shard }} of 3
