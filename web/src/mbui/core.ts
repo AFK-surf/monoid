@@ -4,6 +4,7 @@
 // on the native hosts (src/core/core_native.c there); what the worker says back goes to mbui's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
 import { BUILT_AT } from "../core/built.ts";
+import { workerPage } from "../core/worker-page.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
@@ -36,7 +37,8 @@ interface MbHost {
 const host = (): MbHost | undefined => (globalThis as { __mbhost?: MbHost }).__mbhost;
 
 /// The core's worker, one at a time, each handed the accounts signed in on the sign-in page since (core-worker.ts).
-const cores = new CoreWorker<Worker>();
+type PageWorker = ReturnType<typeof workerPage>;
+const cores = new CoreWorker<PageWorker>();
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -86,7 +88,7 @@ function hearErrors(): void {
 }
 
 /// What worker `from` says, to the app: its JSON without the bytes, and those beside it.
-function toApp(data: unknown, from: Worker): void {
+function toApp(data: unknown, from: PageWorker): void {
   if (typeof data !== "object" || data === null) return;
   // (the handover's answer; a `fatal` ends the worker, a `rejoin` hands the accounts again: then the app's, as all)
   if (cores.heard(data, from)) return;
@@ -128,11 +130,11 @@ function startWorker(): void {
   cores.start(() => {
     void navigator.storage?.persist?.().catch(() => false);
     // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
-    const started = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
+    const worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
     // (a core another than before: its authorization heard anew)
     referral.reset();
-    started.onmessage = (event: MessageEvent) => toApp(event.data, started);
-    started.onerror = (event) => {
+    const started = workerPage(worker, (data) => toApp(data, started));
+    worker.onerror = (event) => {
       cores.ended(started);
       host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
     };
