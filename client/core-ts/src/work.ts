@@ -39,6 +39,10 @@ export const work = {
   /// Rows a workspace's mark made what they say of themselves of (views/marks.ts `rowMade`): those that changed, the
   /// rest kept with the row.
   marked: 0,
+  /// Details made for 待处理: lines rendered, cards checked for quick answers, new items besides their rows.
+  markTexts: 0,
+  markOptions: 0,
+  markItems: 0,
   /// Workspaces' marks made (views/marks.ts `workspaceMark`): each made again only as what it is made of changed.
   workspaceMarks: 0,
   /// Rows a chat list made of its records (views.ts #chatRow): those something shows, each once while its record is as
