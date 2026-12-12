@@ -1236,15 +1236,11 @@ fn vault_sample_items() -> Array[collections::OrderedMap[String, codec::Json]] {
 
 ///|
 /// The recovery words (Words): three to a row when room fits (two when large words outgrow three), 10 apart between
-/// rows, 4 over; each its number (the code face 12, subtle, 24 wide at its end) 8 before it (the code face 15).
+/// rows, 4 over; each its number (the code face 12, subtle, with room for two scaled digits) 8 before it (the code face 15).
 // moved to 00_init_order.pion: vt_words_top
 
 ///|
 // moved to 00_init_order.pion: vt_words_row_gap
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: vt_word_number
 
 ///|
 /// 全部密钥 (VaultItems) made once as nodes in node `v` (page_node, as vault_node is): what the library keeps
@@ -1572,12 +1568,16 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
     sf::card_lines_node(k, fn() { sf::t("android-settings.vault.wordsTitle") }, words=fn() { sf::t("android-settings.vault.wordsWhy") }, note=fn() { sf::t("android-settings.vault.wordsOnce") }, loc="src/sfpages/vault.pion@stillfail")
     k.by_room(fn(all, given) {
       all.row(.Is(true), loc="src/sfpages/vault.pion@stillfail").wraps(.Is(Some(vt_words_row_gap)), loc="src/sfpages/vault.pion@stillfail").padding(.Is((0.0, vt_words_top, 0.0, 0.0)), loc="src/sfpages/vault.pion@stillfail") |> ignore
+      let index_w = fn() {
+        all.words_redone() |> ignore
+        sf::dmax(24.0, sf::node_sp(all, 24.0)).ceil()
+      }
       let cell_w = fn() {
         all.words_redone() |> ignore
         let room = given.width()
         let body_sz = sf::node_sp(all, ui::tree_theme().text_size(.Body).0)
-        let need = 24.0 + vt_word_gap + body_sz * 4.2
-        let cols = if room >= 3.0 * need { 3 } else { 2 }
+        let need = index_w() + vt_word_gap + body_sz * 4.2
+        let cols = if room >= 3.0 * need { 3 } else if room >= 2.0 * need { 2 } else { 1 }
         (room / cols.to_double()).floor()
       }
       all.each(fn() { collections::arr_makei(words().length(), fn(i) { i }) }, fn(i) { i }, fn(w, i) {
@@ -1585,7 +1585,7 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
         w.box(fn(n) {
           // Keep index numbers out of drag selection so dragging the grid copies only the 24 words.
           n.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
-          sf::style_node(n, fn() { vt_word_number() }, loc="src/sfpages/vault.pion@stillfail")
+          n.width(.By(fn() { Some(index_w()) }), loc="src/sfpages/vault.pion@stillfail").shrink(.Is(0.0)).lines_up(.Is(Some(.End))) |> ignore
           sf::mono_line_node(n, fn() { (i.get() + 1).to_string() }, .Meta, fn() { sf::theme().p.subtle }, loc="src/sfpages/vault.pion@stillfail")
         }, loc="src/sfpages/vault.pion@stillfail")
         |> ignore
