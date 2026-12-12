@@ -111,5 +111,12 @@ pub fn WholeAsk::let_go(self : WholeAsk) -> Unit {
 /// What a chat's page's "…" reads of its row: its whole row (`chatRow`), held for as long as the chat's page is open
 /// (under its chat's scope, let go of as it is left: the app's chat_left), asked as the page opens. As whole_row's.
 pub fn chat_whole_held(src : Source, r : ChatRef) -> TopicState {
-  hold(src, chat_scope(r.station, r.session), "chatRow", whole_params(r.station, r.session)).get()
+  let scope_ = chat_scope(r.station, r.session)
+  let params = whole_params(r.station, r.session)
+  let notify = chat_row_opened.watched() && held_state(src, scope_, "chatRow", params) is None
+  let row = hold(src, scope_, "chatRow", params).get()
+  if notify {
+    chat_row_opened.set(chat_row_opened.untracked() + 1)
+  }
+  row
 }
