@@ -140,7 +140,7 @@ const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "sharedOf", "chat
 
 /// Match readops_views/entries.pion. Only a string limit bounds an after query.
 /// A range uses both ends of the (thread, n) key and ignores the limit.
-function pagePriority(params: unknown): Asked["priority"] {
+function pagePriority(op: "entries" | "letters", params: unknown): Asked["priority"] {
   if (params == null) return "interactive";
   if (typeof params !== "object") return "bulk";
   const pairs = Array.isArray(params) ? params : Object.entries(params);
@@ -148,9 +148,16 @@ function pagePriority(params: unknown): Asked["priority"] {
   if (!pairs.some((p) => Array.isArray(p) && (p[0] === "after" || p[0] === "from" || p[0] === "to"))) return "interactive";
   if (pairs.length < 2 || pairs.length > 3) return "bulk";
   const page = new Map<string, number>();
+  let around = false;
   for (const pair of pairs) {
     if (!Array.isArray(pair) || pair.length !== 2) return "bulk";
     const [key, value] = pair;
+    // The timestamp selects one entries window. Older readers still need a bounded page without it.
+    if (key === "aroundTs") {
+      if (op !== "entries" || around || typeof value !== "string" || value === "") return "bulk";
+      around = true;
+      continue;
+    }
     if (key !== "after" && key !== "limit" && key !== "from" && key !== "to") return "bulk";
     if (page.has(key) || typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) return "bulk";
     const n = Number(value);
@@ -168,7 +175,7 @@ function priority(ask: Ask): Asked["priority"] {
   if (INTERACTIVE.has(ask.op) || ask.op === CHECKPOINT) return "interactive";
   if (ask.op === "changed" && ask.args?.op === "sharedChats") return "interactive";
   if (ask.op === "openJobs" && ask.args?.chats === false) return "interactive";
-  if (ask.op === "entries" || ask.op === "letters") return pagePriority(ask.args?.params);
+  if (ask.op === "entries" || ask.op === "letters") return pagePriority(ask.op, ask.args?.params);
   return "bulk";
 }
 

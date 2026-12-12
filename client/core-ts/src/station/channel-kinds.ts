@@ -5,7 +5,7 @@ import type { Channel, Held, Kind, Read } from "../channels/channels.ts";
 import type { Data } from "../data.ts";
 import { nOf } from "../entries.ts";
 import { encode } from "../ops.ts";
-import { get } from "../util.ts";
+import { get, isObject } from "../util.ts";
 
 /// Entries per page of a thread, and items per page of a transcript.
 export const PAGE = 50;
@@ -36,6 +36,33 @@ export const ENTRIES: Kind = {
     }),
   last: (answer) => u64(get(answer, "last")),
 };
+
+// Entry and thread numbers in an acknowledged lookup have to fit both cores. The
+// station's last is a high-water mark, not a row in the returned window.
+const MAX_AROUND_ID = 2147483647;
+
+/// A station before aroundTs answers the requested gap (no seq). Once it acknowledges the
+/// lookup, accept the whole window or none of it. A missing message is an empty window.
+export function aroundPage(answer: unknown, thread: number, ts: string): { seq: number | null; items: [number, unknown][] } | null | undefined {
+  if (!isObject(answer) || !("seq" in answer)) return undefined;
+  const { seq, last, entries } = answer;
+  if (!Number.isInteger(thread) || thread < 0 || thread > MAX_AROUND_ID) return null;
+  if (typeof last !== "number" || !Number.isSafeInteger(last) || last < 0 || !Array.isArray(entries)) return null;
+  if (seq === null) return entries.length === 0 ? { seq: null, items: [] } : null;
+  if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1 || seq > MAX_AROUND_ID || seq > last || entries.length > 2 * PAGE) return null;
+  const items: [number, unknown][] = [];
+  let previous = 0;
+  let found = false;
+  for (const e of entries) {
+    if (!isObject(e) || e.thread !== thread) return null;
+    const n = nOf(e);
+    if (n === null || n <= previous || n > MAX_AROUND_ID || n > last || n < seq - PAGE || n - seq >= PAGE) return null;
+    if (n === seq) found = e.kind === "message" && e.ts === ts;
+    items.push([n, e]);
+    previous = n;
+  }
+  return found ? { seq, items } : null;
+}
 
 /// A session's transcript (GET /sessions/:key/timeline): numbered from 0 by where an item stands (a page says where it
 /// starts), in brief but for a stretch read whole (`whole`: a step opened). Read only while something shows it (sync.ts

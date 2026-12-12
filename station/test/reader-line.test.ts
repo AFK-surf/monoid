@@ -227,6 +227,69 @@ for (const first of ["entries", "usageWorkload"]) test(`a single gap and a bulk 
   assert.deepEqual(starts.map((s) => s.at), [0, 0]);
 });
 
+for (const [kind, page] of [
+  ["range", { from: "201", to: "250", aroundTs: "001.0200" }],
+  ["gap", { aroundTs: "message-7", after: "1", limit: "50" }],
+] as const) {
+  for (const shape of ["object", "pairs"]) for (const first of ["entries", "usageWorkload"]) {
+    test(`aroundTs ${kind} as ${shape} starts beside a slow aggregate with ${first} first`, async (t) => {
+      const { readers, starts, drain } = moved(t);
+      const args = { thread: 7, params: shape === "pairs" ? Object.entries(page) : { ...page } };
+      const original = structuredClone(args);
+      const entries = () => readers.read("entries", args, "en");
+      const aggregate = () => readers.read("usageWorkload", {}, "en");
+      const asked = first === "entries" ? [entries(), aggregate()] : [aggregate(), entries()];
+      assert.equal(drain(), 5001);
+      await Promise.all(asked);
+      assert.deepEqual(starts.map((s) => s.at), [0, 0]);
+      const { thread, params } = starts.find((s) => s.ask.op === "entries")!.ask.args;
+      assert.deepEqual({ thread, params }, original);
+      assert.deepEqual(args, original);
+    });
+  }
+}
+
+test("an aroundTs page waits behind an interactive read", async (t) => {
+  const { readers, starts, drain } = moved(t);
+  const asked = [
+    readers.read("usageWorkload", {}, "en"),
+    readers.read("thread", {}, "en"),
+    readers.read("entries", { params: { from: "1", to: "500", aroundTs: "t" } }, "en"),
+    readers.read("entries", { params: { before: "9" } }, "en"),
+  ];
+  assert.equal(drain(), 5003);
+  await Promise.all(asked);
+  assert.deepEqual(starts.slice(2).map(({ ask, at }) => [ask.args.params, at]), [
+    [{ before: "9" }, 1], [{ from: "1", to: "500", aroundTs: "t" }, 2],
+  ]);
+});
+
+test("aroundTs cannot promote letters, background reads or a page without a bounded fallback", async (t) => {
+  const { readers, starts, drain } = moved(t);
+  const range = { from: "1", to: "50", aroundTs: "t" };
+  const bulk = [
+    { ...range, aroundTs: "" }, { ...range, aroundTs: 1 }, { ...range, aroundTs: null },
+    { ...range, to: "501" }, { ...range, from: "01" }, { ...range, limit: "1" },
+    { from: "1", to: "50", unknown: "t" }, { after: "1", aroundTs: "t" },
+    { after: "1", limit: "501", aroundTs: "t" }, { after: "1", limit: 50, aroundTs: "t" },
+    [["from", "1"], ["to", "50"], ["aroundTs", "t"], ["aroundTs", "u"]],
+    [["after", "1"], ["aroundTs", "t"], ["aroundTs", "u"]],
+    [["after", "1"], ["limit", "50"], ["aroundTs", "t", "u"]],
+  ];
+  const asked = [
+    readers.read("usageWorkload", {}, "en"),
+    ...bulk.map((params) => readers.read("entries", { params }, "en")),
+    readers.read("letters", { params: range }, "en"),
+    readers.read("entries", { params: range }, "en", { background: true }),
+    readers.read("thread", {}, "en"),
+  ];
+  assert.equal(drain(), 5000 + asked.length - 1);
+  await Promise.all(asked);
+  assert.deepEqual(starts.slice(0, 2).map((s) => s.ask.op), ["usageWorkload", "thread"]);
+  assert.equal(starts[2].at, 5000);
+  assert.equal(starts.at(-1)!.ask.op, "entries");
+});
+
 test("with one reader a bounded page still waits and can be cancelled", async (t) => {
   const { readers, starts, drain } = moved(t, 1);
   const controller = new AbortController();

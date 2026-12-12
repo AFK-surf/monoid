@@ -261,6 +261,7 @@ function fromOf(params: unknown): { from?: unknown } {
 /// those that hand it what they read as it comes (`stream`: a player's part of a file, let go of as it seeks elsewhere
 /// or closes), so that nothing no page waits for any more goes on coming over the network.
 export function cancellable(call: Call): boolean {
+  if (call.kind === "chatAround") return call.seq === null;
   return ((call.kind === "stationPreview" || call.kind === "stationFilePart" || call.kind === "driveRead") && call.stream) || call.kind === "previewSocket" || (call.kind === "screen" && call.call.kind === "view") || (call.kind === "terminal" && call.call.kind === "view") || (call.kind === "farview" && call.call.kind === "view");
 }
 

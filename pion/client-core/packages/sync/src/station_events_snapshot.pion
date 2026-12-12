@@ -400,6 +400,7 @@ pub fn StationEvents::apply_thread_entries_in_burst(
   expected_thread : Int,
   payload : base_codec::Json,
   quiet : Bool = false,
+  around_found : Bool = false,
 ) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
   if !is_valid_thread_entries_payload(payload, expected_thread) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_thread_entries" })
@@ -409,37 +410,58 @@ pub fn StationEvents::apply_thread_entries_in_burst(
     _ => []
   }
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
-  let mut count = 0
-  for i in 0..<entries.length() {
-    let original = entries[i]
+  // Only around_reply's Found has strictly increasing keys in one span of at most 2 * CHAT_PAGE.
+  // Take the write lock before comparing with the rows kept by this same transaction.
+  let held = if around_found && entries.length() > 0 {
+    match b.begin() {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    let lo = j_int(entries[0], "n")
+    let hi = j_int(entries[entries.length() - 1], "n")
+    match store::log_range(b.db, "entry", self.station, expected_thread, lo, hi) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => Some(rows)
+    }
+  } else { None }
+  let written : Array[base_codec::Json] = if around_found { [] } else { entries }
+  let mut cursor = 0
+  for original in entries {
     let n = j_int(original, "n")
+    // Compare the stored form. Its preview markers include the digests of the originals.
     let (item, sources) = split_entry(original, n)
     let raw = base_codec::json_stringify(item)
-    match put_entry(b, self.station, expected_thread, n, raw, sources) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        let ck = match j_opt_str(item, "clientKey") {
-          Some(k) => Some(k)
-          None => j_opt_str(item, "idem")
-        }
-        match ck {
-          Some(key) => {
-            let cb = self.on_entry_client_key
-            match cb(b, expected_thread, n, key) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          None => ()
-        }
-        if !quiet {
-          added_entries.push((expected_thread, store::Entry::of_json(n, item), ck))
-        }
-        count += 1
+    let same = match held {
+      Some(rows) => {
+        while cursor < rows.length() && rows[cursor].0 < n { cursor += 1 }
+        cursor < rows.length() && rows[cursor].0 == n && rows[cursor].1 == raw
       }
+      None => false
+    }
+    if !same {
+      match put_entry(b, self.station, expected_thread, n, raw, sources) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      if around_found { written.push(item) }
+    }
+    // Even an unchanged entry can acknowledge a message still queued on this device.
+    let ck = match j_opt_str(item, "clientKey") {
+      Some(k) => Some(k)
+      None => j_opt_str(item, "idem")
+    }
+    match ck {
+      Some(key) => match (self.on_entry_client_key)(b, expected_thread, n, key) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      None => ()
+    }
+    if !quiet && !same {
+      added_entries.push((expected_thread, store::Entry::of_json(n, item), ck))
     }
   }
-  sql::SqlResult::Ok((count, entries, added_entries))
+  sql::SqlResult::Ok((written.length(), written, added_entries))
 }
 
 /// Apply post-commit cache, index, and outbox notifications for one thread's entries written in a burst.
@@ -471,7 +493,7 @@ pub fn StationEvents::commit_thread_entries_side_effects(
 }
 
 /// Apply a validated `GET /threads/<expected_thread>/entries` `{last, entries}` response in a single
-/// `sql::Burst` transaction, storing every entry under `expected_thread`. When `quiet` is false,
+/// `sql::Burst` transaction. Only a validated time lookup skips entries already held verbatim. When `quiet` is false,
 /// emits `EntryAdded` into `outbox`; background history backfill passes `quiet=true` so cold sync
 /// does not flood `outbox` with thousands of unsubscribed entries.
 /// Never clears `dirty_threads` or mutates DB on malformed / cross-thread payloads.
@@ -480,6 +502,7 @@ pub fn StationEvents::apply_thread_entries(
   expected_thread : Int,
   payload : base_codec::Json,
   quiet : Bool = false,
+  around_found : Bool = false,
 ) -> sql::SqlResult[Int] {
   if !is_valid_thread_entries_payload(payload, expected_thread) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_thread_entries" })
@@ -488,7 +511,7 @@ pub fn StationEvents::apply_thread_entries(
   let before_entry = self.db.table_generation("entry")
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
-    self.apply_thread_entries_in_burst(b, expected_thread, payload, quiet=quiet)
+    self.apply_thread_entries_in_burst(b, expected_thread, payload, quiet=quiet, around_found=around_found)
   })
   match res {
     sql::SqlResult::Err(e) => {

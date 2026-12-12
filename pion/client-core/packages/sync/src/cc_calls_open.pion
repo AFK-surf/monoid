@@ -30,6 +30,8 @@ struct OpenCall {
   /// Lets go of what it holds; answers nothing.
   mut stop : () -> Unit
   mut on_cancel : Option[() -> Unit]
+  // A time lookup begun before its thread had a window to hold its jump.
+  mut before_page : Option[Int]
   mut over : Bool
 }
 
@@ -77,6 +79,7 @@ fn ClientCore::open_call_begin(self : ClientCore, id : Int64, st : String) -> Op
     epoch: self.account_epoch,
     stop: fn() -> Unit { () },
     on_cancel: None,
+    before_page: None,
     over: false,
   }
   self.open_calls.calls.set(id, c)
@@ -89,6 +92,7 @@ fn ClientCore::open_call_stands(self : ClientCore, c : OpenCall) -> Bool {
 }
 
 fn ClientCore::open_call_forget(self : ClientCore, c : OpenCall) -> Unit {
+  c.before_page = None
   match self.open_calls.calls.get(c.id) {
     Some(x) => if x.n == c.n {
       self.open_calls.calls.remove(c.id)

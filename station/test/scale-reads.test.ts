@@ -23,6 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { type Run, type Sums, dropOneFails, held, judge, pagesOver, said, wouldBe } from "../../scripts/scale-gate.ts";
 import { wall } from "../src/ops/fibers.ts";
+import type { Ask } from "../src/read/mb-reader.ts";
 import { ARGS_ONLY, READ_OPS, Readers } from "../src/read/pool.ts";
 import { SERVED_ROUTES } from "../src/mesh/served.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
@@ -202,6 +203,42 @@ function outOf(text: string): number {
   return Buffer.byteLength(text);
 }
 
+// The same entries read with a reference attached to a gap. Its whole ask is charged once by the original
+// entries journey at this size. Only the parameters and request number may differ. Gate all SQL and pages anew.
+async function around(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number, answer: string) {
+  const page = JSON.parse(answer);
+  assert.deepEqual(original.args.params, {});
+  assert.equal(Object.hasOwn(page, "seq"), false);
+  assert.equal(page.last, 10);
+  assert.equal(page.entries.length, 10);
+  const target = page.entries[4];
+  assert.equal(target.n, 5);
+  assert.ok(typeof target.ts === "string" && target.ts.length > 0);
+  const runs: Record<string, Run & { pages: number }> = {};
+  for (const [label, ts, seq] of [["entries around hit", target.ts, 5], ["entries around miss", "missing", null]] as const) {
+    const params = [["from", "1"], ["to", "2"], ["aroundTs", ts]];
+    const given: Ask[] = [];
+    await readers.meterAll({ take: true, cold: true });
+    readers.onGive = (ask) => void given.push(ask);
+    const reply = await readers.read("entries", { thread: original.args.thread, params, viewer }, "en");
+    readers.onGive = undefined;
+    const what = `${name} ${label}`;
+    const { sql, pages } = summed(await readers.meterAll({ take: true }), text, what);
+    assert.ok(Object.keys(sql).length > 0, what);
+    assert.deepEqual(JSON.parse(reply), { last: page.last, entries: seq === null ? [] : page.entries, seq }, what);
+    assert.equal(given.length, 1, what);
+    const ask = given[0]!;
+    assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: { ...original.args, params } }, what);
+    const crossed = Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+    const extra = Buffer.byteLength(JSON.stringify(params)) - Buffer.byteLength(JSON.stringify(original.args.params));
+    const digits = String(ask.id).length - String(original.id).length;
+    if (print) console.log(`${what} ${CROSSED}: entries ${bytes}, variant ${crossed}, delta ${crossed - bytes} (params ${extra}, id ${digits})`);
+    assert.equal(crossed, bytes + extra + digits, what);
+    runs[label] = { sql, out: outOf(reply), pages };
+  }
+  return runs;
+}
+
 /// Each read at `size`: what it ran and touched, and gave out.
 async function measured(name: string, size: ScaleSize, text: Map<string, string>): Promise<Record<string, Run & { pages: number }>> {
   const data = stationOf(name, size);
@@ -234,10 +271,15 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     // (the reader started and its first statements, of no read's, taken away)
     await readers.read("threadList", {}, "en");
     await readers.meterAll({ take: true });
+    const entries: Ask[] = [];
+    let page = "";
     for (const [label, op, args] of list) {
       await readers.meterAll({ take: true, cold: true });
       let crossed = 0;
-      readers.onGive = (ask) => void (crossed += Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined })));
+      readers.onGive = (ask) => {
+        crossed += Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+        if (label === "entries") entries.push(ask);
+      };
       const answer = await readers.read(op, args, "en").catch((e: Error) => {
         throw new Error(`${name} ${label}: ${e.message}`);
       });
@@ -248,6 +290,7 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
       sql[CROSSED] = [1, crossed, 0, 0, 0, 0];
       text.set(CROSSED, "the bytes of the asks Node gave the reader for this read (pool.ts give: names, processes, client keys, the args)");
       out[label] = { sql, out: outOf(answer), pages };
+      if (label === "entries") page = answer;
     }
     // (a journey of this test's alone, made to be an N+1: each listed session read again by its key to answer the
     // first, so its reads grow with the station while its answer stays one)
@@ -257,6 +300,8 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     let first = "";
     for (const k of keys) first ||= await readers.read("session", { key: k, viewer }, "en");
     out[INJECTED] = { ...summed(await readers.meterAll({ take: true }), text, `${name} injected`), out: Math.min(1, first.length) };
+    assert.equal(entries.length, 1);
+    Object.assign(out, await around(readers, name, text, entries[0]!, out.entries.sql[CROSSED][1], page));
   } finally {
     readers.close();
     Object.assign(wall, kept);
