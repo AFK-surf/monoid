@@ -417,7 +417,14 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         Some(LoginReady(t, renews)) => Ok((t, renews))
         Some(LoginRefused(why)) => Err(why)
         Some(LoginWaiting) => return wait_login_start(e, owner, st)
-        None => owner.borrow.take_login(w,owner,profile_id,text_column(row,"runtime"),text_column(row,"ws"),tui=int_column(row,"tui")==1L)
+        None => {
+          // A nudge or a restart can come straight here, without the pending input queue.
+          // Keep the opening turn until its own workspace gets an answer, including a refusal.
+          let rt = text_column(row,"runtime")
+          let ws = text_column(row,"ws")
+          if owner.borrow.waits(w, owner, profile_id, rt, ws, local=false) { return wait_login_start(e, owner, st) }
+          owner.borrow.take_login(w,owner,profile_id,rt,ws,tui=int_column(row,"tui")==1L)
+        }
       }
       let (lent, renews) = match taken {
         Ok(v) => v

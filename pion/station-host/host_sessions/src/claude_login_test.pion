@@ -636,3 +636,47 @@ test "claude login: a place stopped before its login came back is let go of, nev
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "handover waits for the borrowed account in the right workspace before resuming once" {
+  let (db, owner, _) = cl_session(cl_dir("resume-loan"))
+  debug_assert(db.run("UPDATE sessions SET ws='a' WHERE key='s-open'", []).is_ok(), "workspace")
+  let loan = lend_key("cc", "a")
+  owner.borrow.asked.set(1L, loan)
+  auto_resume_turn_with(
+    None, db, owner, "s-open", "t1", 1L,
+    fn(_row : Map[String, base_codec::Json]) -> Bool { true },
+    fn(_row : Map[String, base_codec::Json], _words : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] { panic("not lent yet") },
+    5000L,
+  )
+  debug_assert(owner.active["s-open"].profile == "cc", "held on its profile")
+  owner.borrow.lent.set(lend_key("cc", "b"), Ok(""))
+  debug_assert(owner.borrow.ready_resumes().length() == 0, "another workspace cannot release it")
+  let _ = owner.borrow.asked.remove(1L)
+  owner.borrow.lent.set(loan, Err("refused"))
+  let ready = owner.borrow.ready_resumes()
+  debug_assert(ready.length() == 1 && ready[0] == loan, "a refusal also returns to the normal resume path")
+  let seen : Array[String] = []
+  replay_parked_with(owner, loan, fn(_m : host_runtime::Mailbox[String]) -> Unit { () }, fn(p : Parked) -> Unit {
+    match p {
+      ParkedResume(k, ResumeAfterRestart(t, tid)) => seen.push(k + ":" + t + ":" + tid.to_string())
+      _ => panic("restart")
+    }
+  })
+  debug_assert(seen.length() == 1 && seen[0] == "s-open:t1:1", "same restart")
+  debug_assert(!owner.active.contains("s-open") && owner.borrow.ready_resumes().length() == 0, "released once")
+}
+
+test "a nudge held for a loan starts only on its workspace reply and still sees a refusal" {
+  let (_, owner, row) = cl_session(cl_dir("nudge-loan"))
+  row.set("ws", base_codec::json_str("a"))
+  let st = cl_start(row, "nudge")
+  debug_assert(wait_login_start_with(owner, st, fn() -> Result[Unit,String] { Ok(()) }).is_ok(), "kept")
+  owner.borrow.lent.set(lend_key("cc", "b"), Ok(""))
+  debug_assert(ready_login_starts(owner, None).length() == 0, "another workspace")
+  let loan = lend_key("cc", "a")
+  owner.borrow.lent.set(loan, Err("refused"))
+  let keys = ready_login_starts(owner, None)
+  debug_assert(keys.length() == 1 && keys[0] == st.key && owner.borrow.lent.contains(loan), "ready without consuming the answer")
+  let _ = owner.borrow.lent.remove(loan)
+  debug_assert(ready_login_starts(owner, None).length() == 0, "the reply cannot be used twice")
+}

@@ -93,7 +93,7 @@ struct HubMemoryPutWait {
 fn Plane::hub_sync_carried(self : Plane, secs : Int64) -> Bool {
   let out : Array[String] = []
   for ws in self.hub.announced {
-    if self.hub_carries(ws, secs) { out.push(ws) }
+    if self.hub.memory_loaded.contains(ws) && self.hub_carries(ws, secs) { out.push(ws) }
   }
   let prev = self.inbox.busy.memory.carried.lock()
   let mut changed = prev.length() != out.length()
@@ -123,7 +123,7 @@ fn Plane::hub_memory_call(
   secs : Int64,
 ) -> Bool {
   let h = self.hub
-  if !self.hub_carries(ws, secs) || !h.machine.welcomed || !h.announced.contains(ws) {
+  if !self.hub_carries(ws, secs) || !h.memory_loaded.contains(ws) {
     answer.tell_unreached("the Hub is not connected")
     return true
   }

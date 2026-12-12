@@ -6,15 +6,46 @@ import "sql_db"
 import "station_common"
 import "station_drivers"
 import "station_tools"
+import "station_ops"
+
+// Every projection in one publish uses the same inputs. Visibility and login
+// jobs are still decided for each viewer. Only the displayed email of each
+// unchanged account file can be reused on the next publish.
+struct OverviewBatch {
+  cfg : base_codec::Json
+  cloud : base_codec::Json
+  machines : Array[base_codec::Json]
+  processes : base_codec::Json
+  profiles : Map[String, Array[base_codec::Json]]
+  state : base_codec::Json
+  statuses : Map[String, (base_codec::Json, base_codec::Json)]
+  emails : ProfileEmails
+}
+
+fn profile_share_state(w : World, data : String) -> base_codec::Json {
+  match disk_json(w, data + "/share/state.json") { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+}
+
+fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
+  match viewer {
+    None => "local"
+    Some(v) => (if v.home { "home\u{0}" } else { "joined\u{0}" }) + v.role + "\u{0}" + v.workspace
+  }
+}
 
 // The profiles as the overview says them (accounts/index.ts `profilesView`), the same to the station's own door and a
 // member's: what config.json says of each but its secrets, its check and allowance as kept, and its sharing as the
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
-fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = []) -> Array[base_codec::Json] {
+fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None) -> Array[base_codec::Json] {
+  let key = profile_projection_key(viewer)
+  match batch {
+    Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
+    None => ()
+  }
   let out : Array[base_codec::Json] = []
-  let cfg = base_codec::json_obj(read_config_obj(w,data))
+  let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w,data)) }
   let ps = match prop(cfg,"profiles") { Arr(ps) => ps; _ => return out }
   let home = home_workspace(w,data)
   // (a member of a workspace the station joined; of the home workspace, none: accounts/index.ts `profilesView`)
@@ -22,8 +53,11 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // (the stations a share names, shown to a member only of their own workspace, home or joined: share/index.ts)
   let shown_ws = match viewer { Some(v) => Some(v.workspace); None => None }
   let seen = match share { Some(sh) => sh.seen(); None => host_upkeep::ShareSeen::none() }
-  let state = match disk_json(w,data + "/share/state.json") { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let statuses = statuses_kept(db)
+  let state = match batch { Some(b) => b.state; None => profile_share_state(w, data) }
+  let statuses = match batch { Some(b) => b.statuses; None => statuses_kept(db) }
+  let emails = match batch { Some(b) => Some(b.emails); None => None }
+  let read = fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) }
+  let exists = fn(path : String) -> Bool { fs_exists(w, path) }
   // (runtimes turned off on this station run on no profile: sessions/config.ts keeps them out of its `runtimes`)
   let off = string_items(prop(cfg,"disabledRuntimes"))
   // (the station's workspaces, its home one first, and whether the viewer may see each one withheld: a manager, or the
@@ -35,6 +69,9 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   let sight = scope_of(viewer)
   let connects : Array[base_codec::Json] = []
   match prop(cfg,"connects") { Arr(cs) => { for c in cs { if scope_sees(sight,host_connects::connect_workspace(c)) { connects.push(c) } } }; _ => () }
+  // All profiles in this view use the same configuration. Resolving the
+  // language per profile would parse both config.json and cloud.json each time.
+  let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
   for p in ps {
     let id = field(p,"id")
     if id == "" || (joined.is_some() && field(p,"runtime") == "acp") { continue }
@@ -44,9 +81,10 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     let (check,kept_quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
     // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
     let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
-    let view = profile_view(w,data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
+    let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
+  match batch { Some(b) => b.profiles.set(key, out); None => () }
   out
 }
 
@@ -115,12 +153,12 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
 fn str_or_null(s : String) -> base_codec::Json { if s == "" { base_codec::json_null() } else { base_codec::json_str(s) } }
 
 // One profile as the overview says it (accounts/index.ts `profilesView`).
-pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String], disabled_runtimes~ : Array[String] = [], all_ws~ : Array[String] = [], manages~ : Bool = true, viewer_ws~ : Option[String] = None) -> base_codec::Json {
+pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String], disabled_runtimes~ : Array[String] = [], all_ws~ : Array[String] = [], manages~ : Bool = true, viewer_ws~ : Option[String] = None, lang~ : String = "") -> base_codec::Json {
   profile_view_with(
     data, p, check, quota, share, connects, joined, home,
     fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) },
     fn(path : String) -> Bool { fs_exists(w, path) },
-    lang=station_lang_code(w, data),
+    lang=if lang == "" { station_lang_code(w, data) } else { lang },
     disabled_runtimes=disabled_runtimes,
     all_ws=all_ws,
     manages=manages,
@@ -139,6 +177,7 @@ fn profile_view_with(
   home : Option[String],
   read_json_fn : (String) -> Result[base_codec::Json, String],
   exists_fn : (String) -> Bool,
+  emails~ : Option[ProfileEmails] = None,
   lang~ : String = "en",
   disabled_runtimes~ : Array[String] = [],
   all_ws~ : Array[String] = [],
@@ -205,11 +244,11 @@ fn profile_view_with(
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
   let ultra_h = station_drivers::ultra_plan_of(runtime, kind, field(access, "plan"))
   let email = if subscription && runtime == "claude" {
-    match read_json_fn(dir + "/.claude.json") { Ok(c) => str_or_null(field(prop(c,"oauthAccount"),"emailAddress")); Err(_) => base_codec::json_null() }
+    read_profile_email(emails, dir + "/.claude.json", true, read_json_fn)
   } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
-    match read_json_fn(dir + "/opencode-console.json") { Ok(c) => str_or_null(field(c,"email")); Err(_) => base_codec::json_null() }
+    read_profile_email(emails, dir + "/opencode-console.json", false, read_json_fn)
   } else if ultra_h is Some(h) {
-    match read_json_fn(station_drivers::ultra_account_file(h, dir)) { Ok(c) => str_or_null(field(c,"email")); Err(_) => base_codec::json_null() }
+    read_profile_email(emails, station_drivers::ultra_account_file(h, dir), false, read_json_fn)
   } else {
     base_codec::json_null()
   }

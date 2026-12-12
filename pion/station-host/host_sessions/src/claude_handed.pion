@@ -329,7 +329,7 @@ fn park_for_login(owner : TurnOwner, profile : String, key : String, turn : Stri
 }
 
 // `park_for_login`, its place made by `hold`.
-fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn : String, p : Parked, hold : () -> Result[Running,String]) -> Bool {
+fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn : String, p : Parked, hold : () -> Result[Running,String], wait_key~ : Option[String] = None) -> Bool {
   if !owner.active.contains(key) {
     match hold() {
       Ok(run) => {
@@ -340,7 +340,7 @@ fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn :
       Err(_) => return false
     }
   }
-  owner.borrow.park(profile, p)
+  owner.borrow.park(wait_key.unwrap_or(profile), p)
   true
 }
 
@@ -389,14 +389,27 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
   }
 }
 
+// A local read wakes one profile. A loan wakes only starts whose workspace has a reply.
+// Each start checks again when it runs, as another start may just have taken the reply.
+fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String] {
+  let keys : Array[String] = []
+  for k in owner.failover.login_starts.keys() {
+    let row = owner.failover.login_starts[k].row
+    let profile = text_column(row, "profile")
+    match local {
+      Some(id) => if profile == id { keys.push(k) }
+      None => if owner.borrow.lent.contains(lend_key(profile, text_column(row, "ws"))) { keys.push(k) }
+    }
+  }
+  keys
+}
+
 // The starts held for `profile`'s login, gone on with now it was read: each whose opening run is still its own and not
 // stopped, from its login on; one failing (its login refused, its launch not made) ends as a launch failing ends
 // (`settle`, as runner_copies.pion `handle_runner_ready`'s).
-fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String, settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
-  let keys : Array[String] = []
-  for k in owner.failover.login_starts.keys() { if text_column(owner.failover.login_starts[k].row, "profile") == profile { keys.push(k) } }
-  for key in keys {
-    let st = owner.failover.login_starts[key]
+fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : Option[String], settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  for key in ready_login_starts(owner, profile) {
+    let st = match owner.failover.login_starts.get(key) { Some(start) => start; None => continue }
     let _ = owner.failover.login_starts.remove(key)
     let cur = match owner.active.get(key) { Some(r) if r.turn == st.turn && r.opening => r; _ => continue }
     if host_runtime::cancelled(cur.stop) { cur.input.release(w); settle(key, st.turn, None, TurnFailKind::Other); continue }
