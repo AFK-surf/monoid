@@ -43,13 +43,6 @@ test("check.sh gates them so: part ts only with no part named, part cloud-tests 
     "part cloud-tests runs them only when parts are named");
 });
 
-test("a change to the asset list shared by Vite and the Worker selects the web typecheck", () => {
-  const reads = new RegExp(check.match(/^\s*web_reads='([^']+)'$/m)![1]!);
-  assert.match("cloud/src/web-assets.ts", reads);
-  assert.match("client/core-ts/src/markdown.ts", reads);
-  assert.doesNotMatch("cloud/src/web.ts", reads);
-});
-
 // --- what the cloud's tests read, said once in check.sh (cloud_inputs: the selection and the markers' key) -----------
 
 const root = fileURLToPath(new URL("..", import.meta.url));

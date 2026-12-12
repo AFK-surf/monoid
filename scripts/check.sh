@@ -325,8 +325,7 @@ if part ts; then
   ts_web='^web/'
   # (the core's own files the web imports and typechecks under its stricter settings: a change there alone, #2395's
   # util.ts import in error.ts, passed its own check and turned main red at the next change to the web, 8cb036d5)
-  # The Vite build and the Worker share the list of files with Brotli copies.
-  web_reads='^client/core-ts/src/|^cloud/src/web-assets\.ts$'
+  web_reads='^client/core-ts/src/'
   ts_core='^client/core-ts/|^web/src/core/delta\.ts$'
   # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
   # their JS dependencies and the real wasm package even when no TS file changed.

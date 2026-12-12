@@ -64,6 +64,8 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
   assert.equal(plan("station/test/runner.test.ts").station_windows_test, "false");
 });
 
-test("a change to the Brotli file list alone builds the web beta", () => {
+test("the web beta includes changes to the static build, the packer and its file list", () => {
+  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin preview");
+  assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
   assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta");
 });

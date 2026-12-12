@@ -597,7 +597,7 @@ export const STAND_IN_FILES: Record<string, string> = {
   "/preview/404.html": "这是 still.fail 的预览地址",
 };
 
-/** Model web/build-assets.ts with a Brotli copy of app.js and a missing copy of host.js. */
+/** Model cloud/pack-web.ts with a Brotli copy of app.js and a missing copy of host.js. */
 const STAND_IN_PACKED: Record<string, string> = { "/web/mbui/app.js.br": "/web/mbui/app.js" };
 
 function standInAssets(request: Request): Response {

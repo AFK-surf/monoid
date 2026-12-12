@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appPackage, packWeb } from "./build-assets.ts";
+import { appPackage } from "./build-assets.ts";
 import { uiAlias } from "./ui/alias.ts";
 import { defineConfig } from "vite";
 
@@ -65,13 +65,12 @@ export default defineConfig(({ command, mode }) => {
           if (ctx.path !== "/mbui.html" || !app || !Object.keys(app.imports).length) return;
           return [{ tag: "script", attrs: { type: "importmap" }, children: JSON.stringify({ imports: app.imports }), injectTo: "head-prepend" }];
         },
-        async writeBundle(options) {
+        writeBundle(options) {
           if (!options.dir) return;
           // (the operator's console runs no app: the app's files public/ carries, public/mbui, stay out of its build)
           if (consoleBuild) return rmSync(join(options.dir, "mbui"), { recursive: true, force: true });
           renameSync(join(options.dir, "index.html"), join(options.dir, "web.html"));
           renameSync(join(options.dir, "mbui.html"), join(options.dir, "index.html"));
-          await packWeb(options.dir);
         },
       },
     ],

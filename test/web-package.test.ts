@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { brotliDecompressSync } from "node:zlib";
 
 test("the app version covers each file name and body, independent of directory order and Brotli copies", async (t) => {
   const { appPackage } = await import("../web/build-assets.ts");
@@ -51,29 +50,7 @@ test("the import map gives each app module the package version and escapes its p
   assert.equal(next.imports["/mbui/entry.mjs"], "/mbui/entry.mjs?b=" + next.version);
 });
 
-test("the production packer compresses only the first frame and core files", async (t) => {
-  const { packWeb } = await import("../web/build-assets.ts");
-  const dir = mkdtempSync(join(tmpdir(), "web-brotli-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const core = ["assets/worker-Dh_7sT-2.js", "assets/sqlite3-DAa12a34.wasm", "assets/stillfail_iroh_wasm_bg-Bj3Ezp_1.wasm"];
-  const app = ["mbui/app.js", "mbui/host.js", "mbui/stillfail_web.wasm"];
-  const write = (name: string) => writeFileSync(join(dir, name), Buffer.from(name + "\0".repeat(4096)));
-  mkdirSync(join(dir, "assets"));
-  core.forEach(write);
-  write("assets/worker.js");
-  write("assets/main-Dh_7sT-2.js");
-  await packWeb(dir); // A dry run has no app.
-  mkdirSync(join(dir, "mbui"));
-  app.forEach(write);
-  write("mbui/pdf-worker.wasm");
-  await packWeb(dir);
-  const files = [...core, ...app];
-  const copies = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".br"));
-  assert.deepEqual(copies.map((name) => name.replaceAll("\\", "/")).sort(), files.map((file) => file + ".br").sort());
-  for (const file of files) {
-    const plain = readFileSync(join(dir, file));
-    const br = readFileSync(join(dir, file + ".br"));
-    assert.ok(br.length < plain.length);
-    assert.deepEqual(brotliDecompressSync(br), plain);
-  }
+test("the cloud build runs the static packer after Vite writes the web app", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(pkg.scripts["build:cloud"], /--mode cloud\b.*&& node cloud\/build-static\.ts$/);
 });
