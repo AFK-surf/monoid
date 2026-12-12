@@ -587,23 +587,26 @@ pub fn kind_row_node(parent : view::View, title : () -> String, sum : () -> Stri
     |> ignore
     head.box(fn(top) {
       top.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_kind_gap), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui") |> ignore
-      // (its title whole on its line, what tells of it cut short in what the title leaves, words set large: the title
-      // never put on two lines for it)
+      // Keep the current delivery method and disclosure icon together when the title needs another line.
+      top.wraps(.Is(Some(notify_kind_lines)), loc="src/controls/notify_node.pion@ui") |> ignore
       top.box(fn(t) {
-        t.grow(.Is(1.0), loc="src/controls/notify_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").keeps_held(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
+        t.grow(.Is(1.0), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").keeps_held(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
         words_node(t, title, fn() { notify_kind_title }, loc="src/controls/notify_node.pion@ui") |> ignore
       }, loc="src/controls/notify_node.pion@ui")
       |> ignore
-      words_node(top, sum, fn() { notify_kind_sum }, loc="src/controls/notify_node.pion@ui").cuts(.Is(true), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/notify_node.pion@ui")
-      |> ignore
-      icon_node(top, "chevron-right", notify_kind_chevron, .By(fn() { theme().p.muted }), name_now=fn() {
-        if open() {
-          "chevron-down"
-        } else {
-          "chevron-right"
-        }
-      }, loc="src/controls/notify_node.pion@ui")
-      |> ignore
+      top.box(fn(end) {
+        end.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_kind_gap), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui") |> ignore
+        words_node(end, sum, fn() { notify_kind_sum }, loc="src/controls/notify_node.pion@ui").cuts(.Is(true), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/notify_node.pion@ui")
+        |> ignore
+        icon_node(end, "chevron-right", notify_kind_chevron, .By(fn() { theme().p.muted }), name_now=fn() {
+          if open() {
+            "chevron-down"
+          } else {
+            "chevron-right"
+          }
+        }, loc="src/controls/notify_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/notify_node.pion@ui") |> ignore
     }, loc="src/controls/notify_node.pion@ui")
     |> ignore
     words_node(head, note, fn() { notify_kind_note }, loc="src/controls/notify_node.pion@ui") |> ignore
