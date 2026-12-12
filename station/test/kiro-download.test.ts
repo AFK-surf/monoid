@@ -3,7 +3,7 @@
 // updates' clock says.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,9 +12,17 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { kiroPlaces, kiroStagingNow, watchKiroDownload } from "../src/updates/kiro-download.ts";
 
-/// Looks every 20 ms until `f` holds: a real socket's answer has no event here.
+/// Looks every 20 ms until `f` holds, for 10 s at most: a real socket's answer and the file system have no event here.
 async function until(f: () => boolean, signal: AbortSignal) {
-  while (!f()) await sleep(20, undefined, { signal });
+  const given = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  while (!f()) await sleep(20, undefined, { signal: given });
+}
+
+/// A directory of its own for a test, removed after it.
+function place(t: { after: (f: () => void) => void }): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stillfail-kiro-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
 }
 
 async function manifestServer(t: { after: (f: () => void) => void }): Promise<string> {
@@ -39,19 +47,19 @@ test("where the installer makes its download directory", () => {
 
 test("how much of the package is in is said as its file grows in the installer's new directory, until it is whole", async (t) => {
   const manifest = await manifestServer(t);
-  const place = realpathSync(mkdtempSync(join(tmpdir(), "stillfail-kiro-")));
+  const home = place(t);
   // One a run before left: not this one's.
-  const old = join(place, "kiro-cli-install-old");
+  const old = join(home, "kiro-cli-install-old");
   mkdirSync(old);
   writeFileSync(join(old, "kirocli-x86_64-linux.zip"), Buffer.alloc(900));
-  const before = await kiroStagingNow([place]);
+  const before = await kiroStagingNow([home]);
   assert.deepEqual([...before], [old]);
 
   const said: [string, number, number][] = [];
   let due: (() => void) | null = null;
   const stop = watchKiroDownload({
     manifest,
-    places: [place],
+    places: [home],
     before,
     after: (ms, f) => {
       assert.equal(ms, 500);
@@ -65,7 +73,8 @@ test("how much of the package is in is said as its file grows in the installer's
   await until(() => due !== null, t.signal);
   assert.deepEqual(said, []);
 
-  const dir = join(place, "kiro-cli-install-AbC123");
+  // (in the home directory, the installer's name for it starts with a dot)
+  const dir = join(home, ".kiro-cli-install-AbC123");
   mkdirSync(dir);
   writeFileSync(join(dir, "kirocli-x86_64-linux-musl.zip"), Buffer.alloc(500));
   let look = due!;
@@ -87,11 +96,11 @@ test("how much of the package is in is said as its file grows in the installer's
 
 test("stopped, it looks no more", async (t) => {
   const manifest = await manifestServer(t);
-  const place = realpathSync(mkdtempSync(join(tmpdir(), "stillfail-kiro-")));
+  const home = place(t);
   let due: (() => void) | null = null;
   const stop = watchKiroDownload({
     manifest,
-    places: [place],
+    places: [home],
     before: new Set(),
     after: (_ms, f) => {
       due = f;

@@ -5,8 +5,9 @@ import { join } from "node:path";
 /// (`download`, `<version>/<file>`) and size.
 export const KIRO_MANIFEST = "https://prod.download.cli.kiro.dev/stable/latest/manifest.json";
 
-/// What the installer names the directory it downloads into (`mktemp -d <place>/kiro-cli-install-XXXXXX`).
-const STAGING = "kiro-cli-install-";
+/// What the installer names the directory it downloads into: `mktemp -d <place>/kiro-cli-install-XXXXXX`, and in the
+/// home directory `.kiro-cli-install-XXXXXX`.
+const STAGING = ["kiro-cli-install-", ".kiro-cli-install-"];
 
 const UA = { "user-agent": "stillfail-station" };
 
@@ -24,7 +25,7 @@ export async function kiroStagingNow(places: string[]): Promise<Set<string>> {
   return there;
 }
 
-const stagingIn = (place: string): Promise<string[]> => readdir(place).then((names) => names.filter((n) => n.startsWith(STAGING)), () => []);
+const stagingIn = (place: string): Promise<string[]> => readdir(place).then((names) => names.filter((n) => STAGING.some((s) => n.startsWith(s))), () => []);
 
 export type KiroWatch = {
   manifest: string;

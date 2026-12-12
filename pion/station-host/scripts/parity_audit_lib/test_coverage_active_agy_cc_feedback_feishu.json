@@ -158,13 +158,17 @@
       {
         "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
         "test": "the Kiro CLI's packages, as its manifest says them, and where its installer downloads"
+      },
+      {
+        "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
+        "test": "the Kiro CLI installer's download directories, in /tmp's way and the home directory's"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "watch_kiro_download's look at the installer's new directory, growth until whole and stop: a loop on sleep_ms over the real file system, not driven by a test clock"
     ],
-    "notes": "kiro_places and kiro_sizes (the manifest's files and sizes) verified in updates_downloads_test.pion."
+    "notes": "kiro_places, kiro_sizes and kiro_staging_now (both directory names) verified in updates_downloads_test.pion."
   },
   {
     "ts_file": "station/test/npm-builds.test.ts",
@@ -185,11 +189,15 @@
       {
         "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
         "test": "how much is in, as versions.ts downloading says it"
+      },
+      {
+        "file": "pion/station-host/host_main/src/updates_downloads_test.pion",
+        "test": "the registry npm installs a package from, as its config says it"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [],
-    "notes": "npm_build_spec, npm_builds_of, pin_npm_version and downloading_said verified in updates_downloads_test.pion."
+    "notes": "npm_build_specs (musl, any-libc builds), npm_builds_of, registry_ask/registry_in, pin_npm_version (with and without --prefer-online), no_such_version and downloading_said verified in updates_downloads_test.pion."
   },
   {
     "ts_file": "station/test/agy-machine.test.ts",

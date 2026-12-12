@@ -58,7 +58,8 @@ import { platform as machine } from "../platform/index.ts";
 import { holding, onLetGo } from "./holds.ts";
 import { AGY_MANIFESTS, watchAgyDownload } from "./agy-download.ts";
 import { KIRO_MANIFEST, kiroPlaces, kiroStagingNow, watchKiroDownload } from "./kiro-download.ts";
-import { muslSoon, npmBuildsOf } from "./npm-builds.ts";
+import { muslSoon, npmBuildsOf, registryAsk, registryIn } from "./npm-builds.ts";
+import { pipeline } from "node:stream/promises";
 import { type Back, applyApart, backTo, earlierIn, planBack, planUpdate, readFeed, readIncluded, takeArchive, takeDelta, verifiedOrNull, type Plan } from "./release.ts";
 import { allowed, type Release } from "../../../shared/release-signed.ts";
 import {
@@ -70,7 +71,7 @@ import { sdkPrefix as copilotPrefix, sdkVersionSoon as copilotVersionSoon } from
 import { canSwitchCodexSoon, captureCodexSoon, codexBinarySoon, hasCodexHostSoon, missingCodexHost, restoreCodex, switchCodex, type CodexEntry } from "./codex-repair.ts";
 import {
   DEVIN_MANIFEST, FX_LATEST, fxProbeEnv, isVercelFx, type Env, type How, type Kind, KINDS, NotFinished, type OwnNode, RUNTIMES, Unable, findCommandSoon, howToInstallSoon, howToUninstallSoon, howToUpdateSoon,
-  isNpmInstall, kindCommand, kindName, kindPackage, linkBesideNpm, npmInstallSoon, ownNode, ownNodeHome, pinNpmVersion, putOwnNodes, putOwnNodesSoon,
+  isNpmInstall, kindCommand, kindName, kindPackage, linkBesideNpm, noSuchVersion, npmInstallSoon, ownNode, ownNodeHome, pinNpmVersion, putOwnNodes, putOwnNodesSoon,
   removeOwnNodeLinks, run, runLines,
 } from "./runtimes.ts";
 import {
@@ -1423,11 +1424,10 @@ export class Updates {
     const runtimeEnv = givenEnv ?? await withShellCommand(kindCommand(kind), this.env);
     // npm of the station's own Node runs on it (its #! takes the node PATH finds first).
     const env = how.node ? machine.prependPath(runtimeEnv, how.node.bin) : runtimeEnv;
-    if (isNpmInstall(how) && kindPackage(kind) !== "") {
-      const version = await this.fetchNpmBuilds(kind, how.program, env);
-      // That version, as npm's cache has its builds (`latest` from a cached list could be an older one).
-      if (version !== null) how = pinNpmVersion(how, kindPackage(kind), version);
-    }
+    // That version, as npm's cache has its builds (`latest` from a cached list could be an older one).
+    const fetched = isNpmInstall(how) && kindPackage(kind) !== "" ? await this.fetchNpmBuilds(kind, how.program, env) : null;
+    const asked = how;
+    if (fetched !== null) how = pinNpmVersion(asked, kindPackage(kind), fetched);
     const installing = { now: false };
     // Claude Code's own installer (not `claude update`, nor Homebrew).
     const own = how.program === "/bin/sh" || how === machine.claudeInstall;
@@ -1436,13 +1436,20 @@ export class Updates {
       : kind === "agy" && how === machine.agyInstall ? this.watchAgyDownload(env)
       : kiroBefore !== null ? this.watchKiroDownload(env, kiroBefore)
       : () => {};
+    const said = (line: string) => {
+      const step = stepOf(line);
+      if (step === null) return;
+      if (sameWords(step, INSTALLING)) installing.now = true;
+      this.say(kind, step, null);
+    };
     try {
-      return await runLines(how.program, how.args, env, this.timing.runtimeLimit, (line) => {
-        const step = stepOf(line);
-        if (step === null) return;
-        if (sameWords(step, INSTALLING)) installing.now = true;
-        this.say(kind, step, null);
-      });
+      const ran = await runLines(how.program, how.args, env, this.timing.runtimeLimit, said);
+      // A cached index from before this release, which has not the version fetched: read again (pinNpmVersion).
+      if (fetched !== null && !ran[0] && noSuchVersion(ran[1])) {
+        const online = pinNpmVersion(asked, kindPackage(kind), fetched, true);
+        return await runLines(online.program, online.args, env, this.timing.runtimeLimit, said);
+      }
+      return ran;
     } finally {
       stop();
     }
@@ -1510,12 +1517,15 @@ export class Updates {
   }
 
   /// What an npm install of `kind` downloads that can be measured (npm-builds.ts: the package and its build for this
-  /// machine), fetched here so how much is in can be said, and put in npm's cache for the install to take: the version
-  /// fetched; null when it was not (npm then downloads it itself, unmeasured).
+  /// machine, in the registry that npm installs it from), fetched here so how much is in can be said, and put in npm's
+  /// cache for the install to take: the version fetched; null when it was not (npm then downloads it itself,
+  /// unmeasured).
   private async fetchNpmBuilds(kind: Kind, npm: string, env: Env): Promise<string | null> {
+    const pkg = kindPackage(kind);
     let builds;
     try {
-      builds = await npmBuildsOf(this.registry, kindPackage(kind), platform(), await muslSoon(), (url) => fetchJson(url));
+      const [, config] = await run(npm, registryAsk(pkg), env, 20_000, "en");
+      builds = await npmBuildsOf(registryIn(config, pkg) ?? this.registry, pkg, platform(), await muslSoon(), (url) => fetchJson(url));
     } catch {
       return null;
     }
@@ -1529,25 +1539,35 @@ export class Updates {
       const [ok, said] = await run(npm, ["cache", "add", ...files], env, 120_000);
       if (ok) return builds.version;
       log.warn("updates", "a runtime's build not put in npm's cache; npm downloads it", { runtime: kind, said: tail(said, "en") });
-      return null;
     } catch (e) {
       log.warn("updates", "a runtime's build not fetched; npm downloads it", { runtime: kind, error: (e as Error).message });
-      return null;
     } finally {
       if (dir !== null) await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
+    // (npm downloads it itself: how much of this one was in is said no more)
+    this.say(kind, { key: "station.updates.downloading" }, null);
+    return null;
   }
 
   /// Downloads each of `urls` to its `to` at once, saying how much of them all is in (of their sizes together, where
-  /// each says its own); a minute without anything coming in ends it.
+  /// each says its own); a minute without anything coming in ends it, as does any of them failing (the others
+  /// stopped, each file closed before this ends).
   private async download(kind: Kind, version: string, urls: string[], to: string[]) {
     const stalled = new AbortController();
     const over = new AbortController();
+    const failed = new AbortController();
     let stall = this.fibers.after(60_000, () => stalled.abort());
     const limit = this.fibers.after(this.timing.runtimeLimit, () => over.abort(new DOMException("timed out", "TimeoutError")));
-    const signal = AbortSignal.any([stalled.signal, over.signal]);
+    const signal = AbortSignal.any([stalled.signal, over.signal, failed.signal]);
+    // (each one's end waited for; the first to fail stops the others)
+    const all = async <T>(each: Promise<T>[]): Promise<T[]> => {
+      const ended = await Promise.allSettled(each.map((p) => p.catch((e) => (failed.abort(), Promise.reject(e)))));
+      const lost = ended.find((e): e is PromiseRejectedResult => e.status === "rejected");
+      if (lost) throw lost.reason;
+      return ended.map((e) => (e as PromiseFulfilledResult<T>).value);
+    };
     try {
-      const responses = await Promise.all(urls.map(async (url) => {
+      const responses = await all(urls.map(async (url) => {
         const response = await fetch(url, { headers: UA, signal });
         if (!response.ok || !response.body) throw new Error(`${url}: ${response.status}`);
         return response;
@@ -1556,23 +1576,31 @@ export class Updates {
       const total = lengths.every((l) => Number.isFinite(l) && l > 0) ? lengths.reduce((a, b) => a + b, 0) : null;
       let got = 0;
       this.sayDownloading(kind, version, got, total);
-      await Promise.all(responses.map(async (response, i) => {
-        const out = createWriteStream(to[i]!);
-        try {
-          for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-            stall();
-            stall = this.fibers.after(60_000, () => stalled.abort());
-            if (!out.write(chunk)) await new Promise<void>((r) => out.once("drain", () => r()));
-            got += chunk.length;
-            this.sayDownloading(kind, version, got, total);
-          }
-        } catch (e) {
-          if (stalled.signal.aborted) throw refused(stationLang(), "station.updates.downloadStalled");
-          throw e;
-        } finally {
-          await new Promise<void>((r) => out.end(() => r()));
+      const fibers = this.fibers;
+      const counted = async function* (body: AsyncIterable<Uint8Array>) {
+        for await (const chunk of body) {
+          stall();
+          stall = fibers.after(60_000, () => stalled.abort());
+          got += chunk.length;
+          yield chunk;
         }
-      }));
+      };
+      const say = () => this.sayDownloading(kind, version, got, total);
+      try {
+        await all(responses.map(async (response, i) => {
+          const body = counted(response.body as unknown as AsyncIterable<Uint8Array>);
+          // (a write that fails, a full disk, ends this one as its body's failing does: pipeline closes the file)
+          await pipeline(async function* () {
+            for await (const chunk of body) {
+              yield chunk;
+              say();
+            }
+          }, createWriteStream(to[i]!), { signal });
+        }));
+      } catch (e) {
+        if (stalled.signal.aborted) throw refused(stationLang(), "station.updates.downloadStalled");
+        throw e;
+      }
     } finally {
       stall();
       limit();
@@ -1607,15 +1635,18 @@ export class Updates {
   /// release's manifest; the zstd one when the machine has zstd), until it sets it up. Its installer is another
   /// program writing a file: looked at twice a second while it runs. Gives what stops it.
   private watchClaudeDownload(installing: { now: boolean }): () => void {
-    const home = this.env.HOME;
-    const p = platform();
-    if (!home || p === null) return () => {};
+    // (as its installers name them: on Windows under %USERPROFILE%, an .exe; on musl Linux its own build)
+    const windows = process.platform === "win32";
+    const home = windows ? this.env.USERPROFILE : this.env.HOME;
+    const build = platform();
+    if (!home || build === null) return () => {};
     let stopped = false;
     let next: (() => void) | null = null;
     void (async () => {
       let version: string;
       let plain: number | null = null;
       let zst: number | null = null;
+      const p = (await muslSoon()) ? `${build}-musl` : build;
       try {
         version = (await fetchText(`${this.claudeReleases}/latest`)).trim();
         const size = (m: any) => (typeof m?.platforms?.[p]?.size === "number" ? m.platforms[p].size : null);
@@ -1625,7 +1656,7 @@ export class Updates {
       } catch {
         return;
       }
-      const file = join(home, ".claude/downloads", `claude-${version}-${p}`);
+      const file = join(home, ".claude", "downloads", `claude-${version}-${p}${windows ? ".exe" : ""}`);
       const len = (f: string) => stat(f).then((s) => s.size, () => null);
       // One look at a time: the next is set going once this one has read the sizes.
       const look = async () => {

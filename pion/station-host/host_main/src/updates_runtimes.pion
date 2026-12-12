@@ -513,7 +513,9 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
     }
     let path = path_with_own_nodes(base_path, data)
     // (an npm package's builds fetched here first, measured; `plan` pinned to them)
-    let plan = if removal { plan } else { fetch_npm_builds(w, s, stop, door, works, kind, plan, path) }
+    let asked = plan
+    let fetched = if removal { None } else { fetch_npm_builds(w, s, stop, door, works, kind, asked, path) }
+    let plan = match fetched { Some(v) => pin_npm_version(asked, kind_package(kind), v, false); None => asked }
     let watch_stop = host_runtime::CancelToken::new()
     let home = env_get(w, "HOME").unwrap_or("")
     if kind == "agy" && !removal {
@@ -521,14 +523,15 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
     }
     // (Claude Code's own installer, not `claude update` nor Homebrew)
     if kind == "claude" && !removal && (plan.program == "/bin/sh" || plan.program == "powershell") {
-      spawn(s, fn() -> Unit { watch_claude_download(w, stop, watch_stop, door, works, home) })
+      let profile = if station_sys::os_name() == "win32" { env_get(w, "USERPROFILE").unwrap_or("") } else { home }
+      spawn(s, fn() -> Unit { watch_claude_download(w, stop, watch_stop, door, works, profile) })
     }
     if kind == "kiro" && !removal && plan.program == "/bin/sh" {
       let places = kiro_places(env_get(w, "TMPDIR"), home).to_imm()
       let before = kiro_staging_now(places).to_imm()
       spawn(s, fn() -> Unit { watch_kiro_download(w, stop, watch_stop, door, works, places, before) })
     }
-    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, fn(line : String) -> Unit {
+    let on_line = fn(line : String) -> Unit {
       match step_of(line) {
         Some(step) => {
           // (Claude Code's installer setting its build up: its download looked at no more)
@@ -537,7 +540,13 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
         }
         None => ()
       }
-    })
+    }
+    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, on_line)
+    // (an index npm cached before the version fetched: read again)
+    let (ok, said_text, code) = match fetched {
+      Some(v) if !ok && no_such_version(said_text) => run_lines(w, stop, pin_npm_version(asked, kind_package(kind), v, true), path, [], RUNTIME_LIMIT_MS, on_line)
+      _ => (ok, said_text, code)
+    }
     host_runtime::cancel(watch_stop)
     let words = host_upkeep::config_lang(w, data)
     let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
@@ -573,8 +582,15 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
       None => ()
     }
     let path = path_with_own_nodes(base_path, data)
-    let plan = fetch_npm_builds(w, s, stop, door, works, "codex", plan, path)
-    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress("codex", step, None)); None => () } })
+    let fetched = fetch_npm_builds(w, s, stop, door, works, "codex", plan, path)
+    let on_line = fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress("codex", step, None)); None => () } }
+    let pinned = match fetched { Some(v) => pin_npm_version(plan, "@openai/codex", v, false); None => plan }
+    let (ok, said_text, code) = run_lines(w, stop, pinned, path, [], RUNTIME_LIMIT_MS, on_line)
+    // (an index npm cached before the version fetched: read again)
+    let (ok, said_text, code) = match fetched {
+      Some(v) if !ok && no_such_version(said_text) => run_lines(w, stop, pin_npm_version(plan, "@openai/codex", v, true), path, [], RUNTIME_LIMIT_MS, on_line)
+      _ => (ok, said_text, code)
+    }
     let words = host_upkeep::config_lang(w, data)
     let launcher = prefix + "/bin/codex"
     let failed : Option[host_upkeep::Said] = if code == -2 {
