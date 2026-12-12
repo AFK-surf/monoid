@@ -78,7 +78,7 @@ import { profileFetch } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
-import { allowedIn } from "../sessions/config.ts";
+import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
 import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
@@ -150,9 +150,8 @@ export type ShareRole = "host" | "user";
 /// before, which refuses it).
 /// `allowAuto`: who may use it follows the workspace's whitelist, `allow` then the stations that makes now.
 /// `origin`: `pool` for a copy an account pool of another workspace lends (share/pool.ts), with that pool's workspace
-/// (`hostWorkspace`) and name (`poolName`): its host is no station of the viewer's workspace, and nothing of it is
-/// edited here.
-export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string };
+/// (`hostWorkspace`) and name (`poolName`). `poolSettings` lets eligible managers edit the copy's local run settings.
+export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string; poolSettings?: true; poolContextMax?: number; poolSessionMax?: number };
 export type ShareKind = "profile" | "skill";
 
 export type SharingDeps = {
@@ -289,7 +288,8 @@ const readsModelPolicy = (msg: Json): boolean => Array.isArray(msg?.caps) && msg
 const allowlistProfile = (p: Json): boolean => p?.modelPolicy === "allowlist";
 
 /// A borrower must use the current selection, even before share.changed reaches it.
-const policyFingerprint = (p: Json): string => allowlistProfile(p) ? hashOf(p.allowedModels ?? []) : "";
+const policyFingerprint = (p: Json): string =>
+  allowlistProfile(p) ? hashOf(p.share?.origin === "pool" && Array.isArray(p.upstreamAllowedModels) ? p.upstreamAllowedModels : (p.allowedModels ?? [])) : "";
 
 function profileForBorrower(p: Json, compatible: boolean): Json {
   if (compatible || !allowlistProfile(p)) return portable(p);
@@ -1740,7 +1740,7 @@ export class Sharing {
       const local = at >= 0 ? String(list[at].id) : fresh;
       const home = at >= 0 && typeof list[at].home === "string" ? list[at].home : `homes/${fresh}`;
       const made: Json = { ...portable(given), id: local, home, share: { id, borrowed: true, host: had.host } };
-      // Lent by an account pool of another workspace: said so (read-only here), serving the workspace it lends to
+      // Lent by an account pool of another workspace: said so, serving the workspaces it lends to
       // alone, with no environment of its host's.
       if (had.pool === true) {
         made.share.origin = "pool";
@@ -1762,7 +1762,19 @@ export class Sharing {
       if (typeof got.email === "string") made.share.email = got.email;
       // The workspaces it may serve here (none said: a host of before, as before).
       if (Array.isArray(got.workspaces)) made.share.workspaces = got.workspaces.filter((w: unknown) => typeof w === "string");
-      if (had.pool === true) made.share.workspaces = poolAses(had);
+      if (had.pool === true) {
+        made.share.workspaces = poolAses(had);
+        const prev = list[at];
+        if (
+          got.policyUpgrade !== true &&
+          isObject(given.access) &&
+          given.access.kind === "subscription" &&
+          samePoolCopy(prev, made) &&
+          isObject(prev.share.poolLocal)
+        ) {
+          made.share.poolLocal = structuredClone(prev.share.poolLocal);
+        }
+      }
       if (!isObject(made.env)) made.env = {};
       if (at >= 0) list[at] = made;
       else list.push(made);
@@ -1825,8 +1837,12 @@ export class Sharing {
   /// when it is next fetched.
   private async narrowPoolCopy(id: string, ases: string[]): Promise<void> {
     await this.updateOwnConfigDurable((raw) => {
-      raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).map((p: Json) =>
-        isObject(p?.share) && p.share.id === id && p.share.origin === "pool" ? { ...p, share: { ...p.share, workspaces: [...ases] } } : p);
+      raw.profiles = (Array.isArray(raw.profiles) ? raw.profiles : []).map((p: Json) => {
+        if (!isObject(p?.share) || p.share.id !== id || p.share.origin !== "pool") return p;
+        const nextShare = { ...p.share, workspaces: [...ases] };
+        if (!sameWorkspaceSet(p.share.workspaces, ases)) delete nextShare.poolLocal;
+        return { ...p, share: nextShare };
+      });
     });
   }
 

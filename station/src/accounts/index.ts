@@ -44,7 +44,7 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, concreteModelKey, hubConfig, modelDisabled, type HubConfig, type ModelPolicy, type Profile } from "../sessions/config.ts";
+import { allowedIn, concreteModelKey, hubConfig, modelDisabled, samePoolCopy, type HubConfig, type ModelPolicy, type PoolLocalSettings, type Profile } from "../sessions/config.ts";
 import { key as modelKey } from "../../../client/core-ts/src/shapes/model-key.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
@@ -946,9 +946,16 @@ export class Accounts {
     if (givenWithheld !== undefined && givenWithheld !== null && (!Array.isArray(givenWithheld) || !givenWithheld.every(wsIdOk))) {
       throw new Refusal(400, "withheld must be workspace ids");
     }
-    // A copy of another station's is edited there; only whether this station uses it is its own to say (paused here,
-    // kept as its host's copy is refreshed: share/index.ts placeProfile).
+    // Managers can pause a copy here. Home managers can also edit local run settings for pool copies.
     const pausing = Object.keys(given).every((k) => k === "enabled") && given.enabled !== undefined;
+    const rawBefore = this.rawProfile(id);
+    if (!pausing && rawBefore !== undefined && borrowed(rawBefore) && rawBefore.share.origin === "pool") {
+      if (rawBefore.share.policyUpgrade === true || accessKind(rawBefore) !== "subscription") {
+        this.own(id, lang);
+      }
+      await this.putPoolLocalSettings(id, rawBefore, given, viewer, lang);
+      return;
+    }
     if (!pausing) this.own(id, lang);
     const before = this.profile(id);
     if (given.enabled !== undefined && before?.machine === true) throw codedRefusal(400, "a machine login cannot be paused here", "station.refused.account.machineNoPause");
@@ -1212,6 +1219,148 @@ export class Accounts {
         }
       }
     }
+  }
+
+  /// Narrow PUT /profiles/:id entry for a pool-borrowed subscription: home managers may edit four local run
+  /// settings (stored under `raw.share.poolLocal`, never mutating upstream fields or relaxing pool limits).
+  private async putPoolLocalSettings(
+    id: string,
+    rawBefore: Json,
+    given: Record<string, unknown>,
+    viewer: Viewer,
+    lang: Lang,
+  ): Promise<void> {
+    const invalidSettings = () => saidRefusal(lang, 400, "station.refused.profile.poolSettingsInvalid");
+    const home = (this.deps.workspaces?.() ?? [])[0] ?? null;
+    const joined = viewer.home === false ? viewer.workspace : null;
+    const beforeProfile = this.profile(id);
+    if (!isHomeManager(viewer, home) || beforeProfile === undefined || !allowedIn(beforeProfile, joined, home ?? viewer.workspace)) {
+      throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+    }
+    const keys = Object.keys(given).filter((k) => given[k] !== undefined);
+    if (Object.hasOwn(given, "claudeArtifacts")) {
+      throw saidRefusal(lang, 400, "station.refused.profile.poolArtifactsUnavailable");
+    }
+    if (keys.length === 0 || keys.some((k) => !POOL_LOCAL_KEYS.has(k))) {
+      throw invalidSettings();
+    }
+    await this.saveDurable(viewer, `profile ${id}`, (raw) => {
+      const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+      const existing: Json | undefined = list.find((p) => p?.id === id);
+      if (!isPoolEditable(existing) || !samePoolCopy(rawBefore, existing)) {
+        throw saidRefusal(lang, 409, "station.refused.profile.poolSettingsChanged");
+      }
+      const txHome = (this.deps.workspaces?.() ?? [])[0] ?? null;
+      if (!isHomeManager(viewer, txHome)) {
+        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+      }
+      const upstreamRaw: Json = { ...existing, share: { ...existing.share } };
+      delete upstreamRaw.share.poolLocal;
+      const upstreamProfile = hubConfig({ profiles: [upstreamRaw] }, this.deps.data, this.found, this.allowedModels).profiles[0]!;
+      if (!allowedIn(upstreamProfile, joined, txHome ?? viewer.workspace)) {
+        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+      }
+      const nextLocal: PoolLocalSettings = isObject(existing.share.poolLocal) ? structuredClone(existing.share.poolLocal) : {};
+      const currentPolicy: ModelPolicy = existing.modelPolicy === "allowlist" ? "allowlist" : "blocklist";
+      if (given.expectedPolicy !== undefined) {
+        if (given.expectedPolicy !== "blocklist" && given.expectedPolicy !== "allowlist") {
+          throw invalidSettings();
+        }
+        if (given.expectedPolicy !== currentPolicy) {
+          throw saidRefusal(lang, 409, "station.refused.profile.poolSettingsChanged");
+        }
+      }
+      if (given.enableModels !== undefined || given.disableModels !== undefined) {
+        let enableList: string[];
+        let disableList: string[];
+        try {
+          enableList = given.enableModels === undefined ? [] : profileModelList(given.enableModels, "enableModels");
+          disableList = given.disableModels === undefined ? [] : profileModelList(given.disableModels, "disableModels");
+        } catch (e) {
+          if (e instanceof Refusal && e.status === 400) throw invalidSettings();
+          throw e;
+        }
+        const keyOf = currentPolicy === "allowlist" ? concreteModelKey : modelKey;
+        const enableKeys = new Set(enableList.map(keyOf));
+        if (disableList.some((m) => enableKeys.has(keyOf(m)))) {
+          throw invalidSettings();
+        }
+        const upstreamToggleable = new Set<string>(
+          [
+            ...upstreamProfile.models,
+            ...upstreamProfile.named,
+            ...(currentPolicy === "allowlist" && upstreamProfile.models.length === 0 ? (upstreamProfile.allowedModels ?? []) : []),
+          ].map(keyOf),
+        );
+        for (const m of [...enableList, ...disableList]) {
+          if (modelDisabled(upstreamProfile, m) || !upstreamToggleable.has(keyOf(m))) {
+            throw saidRefusal(lang, 400, "station.refused.profile.poolModelUnavailable");
+          }
+        }
+        const prev = Array.isArray(nextLocal.disabledModels)
+          ? nextLocal.disabledModels.filter((m): m is string => typeof m === "string")
+          : [];
+        const result = prev.filter((m) => !enableKeys.has(keyOf(m)));
+        const seen = new Set(result.map(keyOf));
+        for (const m of disableList) {
+          const k = keyOf(m);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          result.push(m);
+        }
+        if (result.length > PROFILE_MODELS_MOST) {
+          throw invalidSettings();
+        }
+        if (result.length > 0) nextLocal.disabledModels = result;
+        else delete nextLocal.disabledModels;
+      }
+      if (given.backgroundOnMessage !== undefined) {
+        if (!upstreamProfile.runtimes.includes("claude")) {
+          throw invalidSettings();
+        }
+        const upstreamBackground = existing.backgroundOnMessage !== false;
+        if (given.backgroundOnMessage === null) delete nextLocal.backgroundOnMessage;
+        else if (typeof given.backgroundOnMessage === "boolean") {
+          if (given.backgroundOnMessage === upstreamBackground) delete nextLocal.backgroundOnMessage;
+          else nextLocal.backgroundOnMessage = given.backgroundOnMessage;
+        } else throw invalidSettings();
+      }
+      if (given.contextDefault !== undefined) {
+        if (!upstreamProfile.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r))) {
+          throw invalidSettings();
+        }
+        if (given.contextDefault === null) delete nextLocal.contextDefault;
+        else {
+          const asked = contextDefaultOf(given.contextDefault);
+          if (asked === null) throw invalidSettings();
+          const upstreamMax = contextDefaultOf(existing.contextDefault);
+          if (upstreamMax !== null && asked > upstreamMax) {
+            throw saidRefusal(lang, 400, "station.refused.profile.poolContextLimit", { max: upstreamMax });
+          }
+          nextLocal.contextDefault = asked;
+        }
+      }
+      if (given.maxConcurrentSessions !== undefined) {
+        if (given.maxConcurrentSessions === null) delete nextLocal.maxConcurrentSessions;
+        else if (typeof given.maxConcurrentSessions === "number" && Number.isInteger(given.maxConcurrentSessions) && given.maxConcurrentSessions > 0) {
+          const upstreamMax =
+            typeof existing.maxConcurrentSessions === "number" &&
+            Number.isInteger(existing.maxConcurrentSessions) &&
+            existing.maxConcurrentSessions > 0
+              ? existing.maxConcurrentSessions
+              : undefined;
+          if (upstreamMax !== undefined && given.maxConcurrentSessions > upstreamMax) {
+            throw saidRefusal(lang, 400, "station.refused.profile.poolConcurrencyLimit", { max: upstreamMax });
+          }
+          nextLocal.maxConcurrentSessions = given.maxConcurrentSessions;
+        } else {
+          throw invalidSettings();
+        }
+      }
+      if (Object.keys(nextLocal).length > 0) existing.share.poolLocal = nextLocal;
+      else delete existing.share.poolLocal;
+      raw.profiles = list;
+    });
   }
 
   /// PUT /profiles/priorities: atomically updates `priority` on owned profiles on this station without re-checking providers.
@@ -3523,7 +3672,10 @@ export class Accounts {
         // plus any models explicitly disabled on this profile.
         models: p.models, named: p.named,
         ...(p.modelPolicy === "allowlist" ? { modelPolicy: p.modelPolicy } : {}),
-        ...((p.excludedModels ?? p.disabledModels)?.length ? { disabledModels: p.excludedModels ?? p.disabledModels } : {}),
+        ...(() => {
+          const shownDisabled = p.poolViewDisabledModels ?? p.excludedModels ?? p.disabledModels;
+          return shownDisabled?.length ? { disabledModels: shownDisabled } : {};
+        })(),
         env,
         // Connects whose sessions can run on it: of its runtime, its models, and allowed in its workspace.
         usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model) && allowedIn(p, c.workspace ?? null, home)).map((c) => c.id),
@@ -3547,7 +3699,29 @@ export class Accounts {
         login: viewer !== undefined ? this.memberJob(p.id) : this.logins.get(p.id),
         quota: this.quotaSeen(p.id, viewer),
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
-        share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
+        share: (() => {
+          const baseShare = this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null;
+          if (
+            viewer === undefined ||
+            baseShare === null ||
+            baseShare.role !== "user" ||
+            baseShare.origin !== "pool" ||
+            !borrowed(p) ||
+            (isObject(p.share) && p.share.policyUpgrade === true) ||
+            kind !== "subscription" ||
+            !isHomeManager(viewer, home) ||
+            !allowedIn(p, joined, home ?? viewer.workspace)
+          ) {
+            return baseShare;
+          }
+          const bounds = p.poolBounds;
+          return {
+            ...baseShare,
+            poolSettings: true as const,
+            ...(bounds?.contextMax !== undefined ? { poolContextMax: bounds.contextMax } : {}),
+            ...(bounds?.sessionMax !== undefined ? { poolSessionMax: bounds.sessionMax } : {}),
+          };
+        })(),
         ...(isObject(p.share) && p.share.policyUpgrade === true ? { sharePolicyUpgrade: true } : {}),
         // Whether its login can be lent to the workspace's other stations (share/index.ts shareRefusal): its page says
         // so where it cannot, rather than a switch that is refused.
@@ -4342,6 +4516,27 @@ function profileModelPatch(existing: Json | undefined, get: (field: string) => u
     throw new Refusal(400, "disabledModels allows at most 4096 models");
   }
   return { models, disabledModels, allowedModels };
+}
+
+const POOL_LOCAL_KEYS = new Set([
+  "enableModels",
+  "disableModels",
+  "expectedPolicy",
+  "backgroundOnMessage",
+  "contextDefault",
+  "maxConcurrentSessions",
+]);
+
+function isPoolEditable(p: Json | undefined): boolean {
+  return (
+    isObject(p) &&
+    isObject(p.share) &&
+    p.share.borrowed === true &&
+    p.share.origin === "pool" &&
+    p.share.policyUpgrade !== true &&
+    isObject(p.access) &&
+    p.access.kind === "subscription"
+  );
 }
 
 function sameModels(a: readonly string[] | null, b: readonly string[] | null): boolean {

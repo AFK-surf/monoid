@@ -242,7 +242,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
   await roundCached(round, "st:homes", () => d.accounts?.homesReadSoon?.());
   // (and which chats' tasks hold its Colab profiles' machines, each told only to a viewer of that chat's workspace)
   await roundCached(round, "st:colabHeld", () => d.accounts?.colabHeldSoon?.());
-  const profileBundle = roundCached(round, `ws:profiles:${wsScope}`, () => {
+  const profileBundle = roundCached(round, `ws:profiles:${wsScope}\0${mgrScope}`, () => {
     const visible = d.accounts?.profilesView(viewer) ?? [];
     const profiles = d.updates?.marVersion ? visible : visible.map((p) =>
       Array.isArray(p.runtimes) && p.runtimes.includes("mar") ? { ...p, runtimes: p.runtimes.filter((r: unknown) => r !== "mar") } : p);

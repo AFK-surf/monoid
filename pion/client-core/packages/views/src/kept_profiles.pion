@@ -293,8 +293,9 @@ fn kept_stations_for_profiles(
 }
 
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
+/// Rebuild v3 rows from the station part, since their listed shares did not keep the pool fields.
 fn profile_rows_key(lang : String) -> String {
-  "pion/1/" + lang + "/accounts-v3"
+  "pion/1/" + lang + "/accounts-v4"
 }
 
 /// Only immutable input objects from the same station and language can share a prepared row.

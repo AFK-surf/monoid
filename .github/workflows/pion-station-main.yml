@@ -1502,7 +1502,7 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          python3 pion/station-main/scripts/test_ci_plan_pion_station_main.py
+          python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"

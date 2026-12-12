@@ -990,6 +990,13 @@ test("an account pool's copy is its own row, usable by its station's word on the
   const away = workspaceProfiles([office, station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: undefined } }])]).items.find((i: any) => i.key === "pool:sh-pool000001");
   assert.equal(away.usable, false);
   assert.deepEqual(away.state, { text: "AFK Pool 离线", tone: "red" });
+  const miniOffline = station(B, "mini", false, [copy]);
+  const offline = workspaceProfiles([office, miniOffline]).items.find((i: any) => i.key === row.key);
+  assert.deepEqual(offline.state, { text: "离线", tone: "red" });
+  const second = station(A, "office", true, [{ ...copy, share: { ...pooled, reachable: false } }]);
+  const mixed = workspaceProfiles([miniOffline, second]).items.find((i: any) => i.key === row.key);
+  assert.equal(mixed.stationId, B, "the first copy can still represent the row");
+  assert.deepEqual(mixed.state, { text: "AFK Pool 离线", tone: "red" });
   const byId = new Map([[B, mini]]);
   assert.deepEqual(stationProfileSummary(mini.overview, mini, byId).profileStates, {}, "usable with no station of its host here");
   const unreached = station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: "Team pool" } }]);

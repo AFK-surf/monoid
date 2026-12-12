@@ -932,6 +932,14 @@ export interface ProfileShare {
 	role: string;
 	/** The station that has it. */
 	host: string;
+	/** For a copy: `pool` when lent by an account pool of another workspace; absent for normal workspace sharing. */
+	origin?: string;
+	/** For a pool copy: true when the viewer may edit its local runtime settings. */
+	poolSettings?: boolean;
+	/** For a pool copy: positive token ceiling set by the pool for default context; absent when the pool sets no ceiling. */
+	poolContextMax?: number;
+	/** For a pool copy: positive concurrency ceiling set by the pool for maxConcurrentSessions; absent when the pool sets no ceiling. */
+	poolSessionMax?: number;
 	/** The stations that may use it; absent: every station of the workspace. */
 	allow?: string[];
 	/**

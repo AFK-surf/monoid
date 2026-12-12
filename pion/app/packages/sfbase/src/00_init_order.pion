@@ -9123,6 +9123,17 @@ let words_keys : String =
 "web-pages.profiles.share.localNote\u{1e}" +
 "web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
+"web-pages.profiles.share.poolArtifactsOffNote\u{1e}" +
+"web-pages.profiles.share.poolContextCapNote\u{1e}" +
+"web-pages.profiles.share.poolEnableHere\u{1e}" +
+"web-pages.profiles.share.poolFollow\u{1e}" +
+"web-pages.profiles.share.poolFollowCap\u{1e}" +
+"web-pages.profiles.share.poolProvided\u{1e}" +
+"web-pages.profiles.share.poolSessionCapHint\u{1e}" +
+"web-pages.profiles.share.poolSessionCapNote\u{1e}" +
+"web-pages.profiles.share.poolSessionFollowHint\u{1e}" +
+"web-pages.profiles.share.poolSessionOverCap\u{1e}" +
+"web-pages.profiles.share.poolUnreachable\u{1e}" +
 "web-pages.profiles.share.stationHostUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotectedTooOld\u{1e}" +
@@ -14080,6 +14091,17 @@ let en_packed : String =
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
+"Accounts provided by Monoid do not support Claude Code Artifacts\u{1e}" +
+"Monoid caps context at {cap}. Changes apply only on this station.\u{1e}" +
+"Enable this account on this station\u{1e}" +
+"Follow Monoid\u{1e}" +
+"Follow Monoid ({cap})\u{1e}" +
+"Provided by Monoid\u{1e}" +
+"Enter an integer from 1 to {cap}. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Monoid caps concurrent sessions at {cap}. Leave blank to follow Monoid.\u{1e}" +
+"Enter a positive integer. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Cannot exceed the Monoid cap ({cap})\u{1e}" +
+"Cannot connect to the account pool right now\u{1e}" +
 "Protected · cannot receive shares from unprotected host\u{1e}" +
 "Unprotected · cannot receive shares\u{1e}" +
 "Outdated & unprotected · update first\u{1e}" +
@@ -19025,6 +19047,17 @@ let ja_packed : String =
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
 "古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
+"Monoid が提供するアカウントは Claude Code Artifacts に対応していません\u{1e}" +
+"Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます\u{1e}" +
+"この station でこのアカウントを有効にする\u{1e}" +
+"Monoid に従う\u{1e}" +
+"Monoid に従う（{cap}）\u{1e}" +
+"Monoid が提供\u{1e}" +
+"1〜{cap} の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限は {cap} です。空欄にすると Monoid の設定に従います\u{1e}" +
+"正の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限（{cap}）を超えることはできません\u{1e}" +
+"現在、アカウントプールに接続できません\u{1e}" +
 "保護済み・未保護 station からの共有は不可\u{1e}" +
 "未保護のため共有を受信できません\u{1e}" +
 "バージョンが古く未保護・先に更新が必要\u{1e}" +
@@ -23970,6 +24003,17 @@ let ko_packed : String =
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
 "이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
+"Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다\u{1e}" +
+"이 station에서 이 계정 활성화\u{1e}" +
+"Monoid 따르기\u{1e}" +
+"Monoid 따르기 ({cap})\u{1e}" +
+"Monoid에서 제공\u{1e}" +
+"1–{cap} 사이의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 비워 두면 Monoid 설정을 따릅니다\u{1e}" +
+"양의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한({cap})을 초과할 수 없습니다\u{1e}" +
+"지금은 계정 풀에 연결할 수 없습니다\u{1e}" +
 "보호됨 · 미보호 station의 공유를 받을 수 없음\u{1e}" +
 "미보호 상태 · 공유를 받을 수 없음\u{1e}" +
 "구버전 미보호 · 먼저 업데이트 필요\u{1e}" +
@@ -28915,6 +28959,17 @@ let zh_packed : String =
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
 "请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下发的账号不支持 Claude Code Artifacts\u{1e}" +
+"Monoid 上限为 {cap}。此设置仅对本机生效\u{1e}" +
+"在此 station 启用此账号\u{1e}" +
+"跟随 Monoid\u{1e}" +
+"跟随 Monoid（{cap}）\u{1e}" +
+"Monoid 下发\u{1e}" +
+"填写 1–{cap} 的整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"Monoid 上限为 {cap}。留空可跟随 Monoid\u{1e}" +
+"填写正整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"不能超过 Monoid 上限（{cap}）\u{1e}" +
+"暂时无法连接号池\u{1e}" +
 "已受保护，无法接收未受保护 station 分享\u{1e}" +
 "未受保护，暂无法接收分享\u{1e}" +
 "版本过旧未受保护，需先更新\u{1e}" +
@@ -33860,6 +33915,17 @@ let zh_tw_packed : String =
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
 "請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下發的帳號不支援 Claude Code Artifacts\u{1e}" +
+"Monoid 上限為 {cap}。此設定僅在本機生效\u{1e}" +
+"在此 station 啟用此帳號\u{1e}" +
+"跟隨 Monoid\u{1e}" +
+"跟隨 Monoid（{cap}）\u{1e}" +
+"Monoid 下發\u{1e}" +
+"填寫 1–{cap} 的整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"Monoid 上限為 {cap}。留空可跟隨 Monoid\u{1e}" +
+"填寫正整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"不能超過 Monoid 上限（{cap}）\u{1e}" +
+"暫時無法連線至號池\u{1e}" +
 "已受保護，無法接收未受保護 station 分享\u{1e}" +
 "未受保護，暫無法接收分享\u{1e}" +
 "版本過舊未受保護，需先更新\u{1e}" +

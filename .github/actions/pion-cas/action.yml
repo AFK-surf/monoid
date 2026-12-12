@@ -78,19 +78,12 @@ outputs:
 runs:
   using: composite
   steps:
-    - id: key
+    - id: scope
       if: inputs.mode == 'restore'
       shell: bash
       env:
         SLOT: ${{ inputs.slot }}
-        SEED: ${{ inputs.seed }}
-        TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
-        SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') }}
-        HOST_SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/tools/codecgen/packages/codecgen_rt/**', 'pion/tools/codecgen/pion.toml', 'pion/sched/packages/sched_core/**', 'pion/rules/**', 'pion/base/**') }}
-        GIT_LOCKS: ${{ hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock') }}
-        HOST_GIT_LOCKS: ${{ hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock') }}
       run: |
-        echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
         scope=station
         case "$SLOT" in
           *station-host*|*station-pion*) scope=host ;;
@@ -99,6 +92,27 @@ runs:
               *" station-pion:"*) scope=host ;;
             esac
             ;;
+        esac
+        echo "scope=$scope" >> "$GITHUB_OUTPUT"
+    - id: key
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        SLOT: ${{ inputs.slot }}
+        SCOPE: ${{ steps.scope.outputs.scope }}
+        SEED: ${{ inputs.seed }}
+        # The runner evaluates env before if, so guard each hashFiles call here.
+        TOOLCHAIN: ${{ inputs.mode == 'restore' && hashFiles('pion/station/TOOLCHAIN') || '' }}
+        SOURCES: ${{ steps.scope.outputs.scope == 'station' && hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') || '' }}
+        HOST_SOURCES: ${{ steps.scope.outputs.scope == 'host' && hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/tools/codecgen/packages/codecgen_rt/**', 'pion/tools/codecgen/pion.toml', 'pion/sched/packages/sched_core/**', 'pion/rules/**', 'pion/base/**') || '' }}
+        GIT_LOCKS: ${{ steps.scope.outputs.scope == 'station' && hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock') || '' }}
+        HOST_GIT_LOCKS: ${{ steps.scope.outputs.scope == 'host' && hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock') || '' }}
+      run: |
+        echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
+        scope="${SCOPE:-}"
+        case "$scope" in
+          host|station) ;;
+          *) echo "::error::Check the pion-cas scope output. Expected host or station."; exit 1 ;;
         esac
         tc="$TOOLCHAIN"
         sources="$SOURCES"
