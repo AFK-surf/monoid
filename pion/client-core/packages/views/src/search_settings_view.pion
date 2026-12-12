@@ -1311,6 +1311,17 @@ pub fn project_station_updates(
     if j_bool(sw, "auto") && !stale {
       continue
     }
+    let raw_state = j_str(sw, "state")
+    let state = if raw_state == "updating" {
+      "updating"
+    } else if raw_state == "failed" {
+      "failed"
+    } else if j_bool(sw, "newer") || stale {
+      "offered"
+    } else {
+      ""
+    }
+    if state.length() == 0 { continue }
     let available = match is_online { Some(pred) => pred(r.address); None => true }
     let online = if !available || base_codec::json_get(doc, "online") is Some(base_codec::Json::Bool(false)) {
       false
@@ -1325,17 +1336,7 @@ pub fn project_station_updates(
       }
       !down.contains(r.address)
     }
-    let raw_state = j_str(sw, "state")
-    let state = if raw_state == "updating" {
-      "updating"
-    } else if raw_state == "failed" {
-      "failed"
-    } else if j_bool(sw, "newer") || stale {
-      "offered"
-    } else {
-      ""
-    }
-    if state.length() == 0 || (!online && state != "updating") {
+    if !online && state != "updating" {
       continue
     }
     let channel = j_str(sw, "channel")

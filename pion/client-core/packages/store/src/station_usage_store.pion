@@ -164,6 +164,7 @@ pub fn touch_station_confirmed_if_tag_matches(
             station_brief_cache_preserved(db, before_gen)
             station_overview_row_preserved(db, before_gen)
           }
+          if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
           station_usage_cache_preserved(db, before_gen)
         }
         _ => ()
@@ -212,6 +213,7 @@ pub fn touch_station_confirmed(
         station_brief_cache_preserved(db, before_gen)
         station_overview_row_preserved(db, before_gen)
       }
+      if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
       station_usage_cache_preserved(db, before_gen)
       sql::SqlResult::Ok(())
     }

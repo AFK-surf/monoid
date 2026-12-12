@@ -88,7 +88,7 @@ test "station updates read links once and lock brands read only origin" {
   let _ = store::upsert_station_doc(core.db, DL_ST, "link", "{\"state\":\"offline\"}")
   let start = s.ran.length()
   pcs_must(core.station_origin(DL_ST) == Some("site"), "projected origin")
-  pcs_must(pcs_asked(s, start, s.ran.length(), "SELECT origin_rev IS NOT NULL, origin FROM station_part") == 1, "light column")
+  pcs_must(pcs_asked(s, start, s.ran.length(), "SELECT s.address,CASE WHEN p.origin_rev IS NOT NULL THEN") == 1, "light column")
   let before = s.ran.length()
   let v = match views::project_station_updates(core.db, OPS_WS, 1L) {
     sql::SqlResult::Ok(j) => j
@@ -140,5 +140,90 @@ test "failure to clear an unrelated patch mark rolls back the overview too" {
   pcs_must(core.events.apply_sse_batch([event]) is sql::SqlResult::Err(_), "delete refused")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "no new dirty row")
   pcs_must(pcs_int(core, "SELECT count(*) FROM station WHERE kind='overview' AND json_extract(json,'$.name')='Desk'") == 0, "overview rolled back")
+  s.dispose()
+}
+
+test "lock brands share the brief read and track origin changes, missing parts and rollback" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 5)
+  let monoid = "https://app.monoid.build"
+  let mesh = fn(origin : String, state : String) -> base_codec::Json {
+    base_codec::json_obj([("origin", base_codec::json_str(origin)), ("state", base_codec::json_str(state))])
+  }
+  let hint = fn() -> Bool {
+    let view = core.brands_in_lock_view(OPS_WS, base_codec::json_obj([]))
+    base_codec::json_get(view, "monoidHint") is Some(base_codec::Json::Str("workspace"))
+  }
+  let raw = fn(origin : String) -> Unit {
+    let doc = base_codec::json_stringify(base_codec::json_obj([("mesh", mesh(origin, "on"))]))
+    pcs_must(core.db.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", params=[
+      base_codec::json_str(doc), base_codec::json_str(DL_ST),
+    ]) is sql::SqlResult::Ok(1), "external write")
+  }
+  raw(monoid)
+  let cold = s.ran.length()
+  let _ = page_text(core, "brief")
+  pcs_must(s.ran.length() == cold + 1, "one cold read")
+  let warm = s.ran.length()
+  pcs_must(core.station_origin(DL_ST) == Some(monoid) && hint(), "workspace hint from the projected origin")
+  pcs_must(core.station_origin(pcs_address(5)).is_none() && hint(), "absent origin is cached too")
+  pcs_must(s.ran.length() == warm, "station origins and the brand view run no warm SQL")
+  or_patch(core, [("mesh", mesh(monoid, "removed"))])
+  let removed = s.ran.length()
+  pcs_must(core.station_origin(DL_ST).is_none() && !hint() && s.ran.length() == removed, "removed in place")
+  or_patch(core, [("mesh", mesh("https://app.still.fail", "on"))])
+  let moved = s.ran.length()
+  pcs_must(core.station_origin(DL_ST) == Some("https://app.still.fail") && !hint() && s.ran.length() == moved, "changed in place")
+  let _ = core.db.exec("BEGIN IMMEDIATE")
+  raw(monoid)
+  pcs_must(hint(), "external write replaces the warm value")
+  let _ = core.db.exec("ROLLBACK")
+  pcs_must(!hint(), "rollback discards the uncommitted origin")
+  raw(monoid)
+  let _ = core.db.run("DELETE FROM station_part WHERE address=?", params=[base_codec::json_str(DL_ST)])
+  let missing = s.ran.length()
+  pcs_must(hint() && s.ran.length() == missing + 1, "a missing projection falls back within the batch")
+  core.db.set_read_only(true)
+  pcs_must(core.station_origin(DL_ST) == Some(monoid), "read-only document fallback")
+  core.db.set_read_only(false)
+  core.db.verified_tables.remove("station_part")
+  pcs_must(core.station_origin(DL_ST) == Some(monoid), "legacy document fallback")
+  s.dispose()
+}
+
+test "tagged writes preserve only unrelated station generations" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 3)
+  let db = core.db
+  let gen = store::station_overview_row_gen_sync(db, DL_ST)
+  let other = store::station_overview_row_gen_sync(db, pcs_address(2))
+  let seen = store::station_last_seen_gen_sync(db)
+  let tag = Some(("t", "scope"))
+  let _ = store::upsert_station_doc_with_tag(db, DL_ST, "usage", "{}", tag~)
+  let _ = store::touch_station_confirmed(db, DL_ST, "usage", 10L, tag~)
+  pcs_must(store::touch_station_confirmed_if_tag_matches(db, DL_ST, "usage", 11L, "t", "scope") is store::TagConfirmResult::Matched, "usage confirmed")
+  let _ = store::delete_station_doc_with_tag(db, DL_ST, "usage")
+  pcs_must(store::station_overview_row_gen_sync(db, DL_ST) == gen && store::station_last_seen_gen_sync(db) == seen, "usage kept both generations")
+  let _ = store::upsert_station_doc_with_tag(db, DL_ST, "overview", "{}", tag~)
+  let written = store::station_overview_row_gen_sync(db, DL_ST)
+  pcs_must(written != gen && store::station_overview_row_gen_sync(db, pcs_address(2)) == other, "overview update invalidates one station")
+  let _ = store::delete_station_doc_with_tag(db, DL_ST, "overview")
+  pcs_must(store::station_overview_row_gen_sync(db, DL_ST) != written && store::station_overview_row_gen_sync(db, pcs_address(2)) == other, "overview deletion invalidates one station")
+  pcs_must(store::station_last_seen_gen_sync(db) == seen, "overview kept last seen")
+  let _ = store::upsert_station_doc_with_tag(db, DL_ST, "memory\nlastSeen", "{}", tag~)
+  let next = store::station_last_seen_gen_sync(db)
+  pcs_must(next != seen, "last seen invalidates itself")
+  let _ = store::touch_station_confirmed(db, DL_ST, "memory\nlastSeen", 12L)
+  pcs_must(store::station_last_seen_gen_sync(db) != next, "last seen confirmation invalidates itself")
+  s.dispose()
+}
+
+test "current software needs no link lookup" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 3)
+  let _ = store::upsert_station_doc(core.db, DL_ST, "overview", "{\"software\":{\"updatable\":true,\"newer\":false}}")
+  let start = s.ran.length()
+  pcs_must(views::project_station_updates(core.db, OPS_WS, 1L) is sql::SqlResult::Ok(_), "software page")
+  pcs_must(pcs_asked(s, start, s.ran.length(), store::sql_station_doc_by_ws_kind()) == 0, "no link query for an empty update list")
   s.dispose()
 }
