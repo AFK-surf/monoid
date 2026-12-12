@@ -64,14 +64,12 @@ fn Borrowing::drain_events(self : Borrowing) -> Array[host_upkeep::ShareEvent] {
 
 // Whether profile `id` is a copy of another station's subscription, whose login its host lends each process (a copy
 // of a profile with a key runs on that key).
-fn borrowed_profile(w : World, data : String, id : String, for_slot~ : Bool = false) -> Bool {
-  match disk_json(w,data + "/config.json") {
-    Ok(cfg) => match prop(cfg,"profiles") {
-      Arr(entries) => { for j in entries { if field(j,"id") == id { return prop(prop(j,"share"),"borrowed") is Bool(true) && (field(prop(j,"access"),"kind") == "subscription" || (for_slot && field(j,"modelPolicy") == "allowlist")) } }; false }
-      _ => false
-    }
-    Err(_) => false
-  }
+fn borrowed_profile(w : World, data : String, id : String) -> Bool {
+  borrows_login(profile_entry_json(w,data,id))
+}
+
+fn borrows_login(entry : base_codec::Json, for_slot~ : Bool = false) -> Bool {
+  is_borrowed(entry) && (field(prop(entry,"access"),"kind") == "subscription" || (for_slot && field(entry,"modelPolicy") == "allowlist"))
 }
 
 // A lend is for a profile in a session's workspace ("": the home one).
@@ -91,9 +89,11 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
   let key = lend_key(profile,ws)
   match self.lent_at.get(key) { Some(at) if clock_now_ms(w) - at > LENT_KEPT_MS => { let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key) }; _ => () }
   if self.lent.contains(key) { return false }
-  let local_mar = runtime == "mar" && !borrowed_profile(w,owner.data,profile) &&
-  host_upkeep::mar_codex_needs_renewal(w,owner.data,profile_entry_json(w,owner.data,profile))
-  if !local_mar && !borrowed_profile(w,owner.data,profile) {
+  let entry = profile_entry_json(w,owner.data,profile)
+  if is_pool_copy(entry) { return false }
+  let borrowed = borrows_login(entry)
+  let local_mar = runtime == "mar" && !borrowed && host_upkeep::mar_codex_needs_renewal(w,owner.data,entry)
+  if !local_mar && !borrowed {
     if runtime != "claude" || !local { return false }
     return match local_claude_login(w,owner.data,profile) { Some((dir,machine)) => self.claude_login(w,owner,profile,dir,machine) is LoginWaiting; None => false }
   }
@@ -125,7 +125,8 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 // Claims a cross-station concurrency slot for a borrowed subscription before starting a turn.
 // Returns true while the claim is in flight or the account is capped (waits until slot_freed or SLOT_CAPPED_TTL_MS).
 fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool) -> Bool {
-  if !borrowed_profile(w,owner.data,profile,for_slot=true) { return false }
+  let entry = profile_entry_json(w,owner.data,profile)
+  if is_pool_copy(entry) || !borrows_login(entry,for_slot=true) { return false }
   if self.slot_held.get(session) == Some(profile) { return false }
   let now = clock_now_ms(w)
   if force {
@@ -160,7 +161,8 @@ fn Borrowing::is_slot_capped(self : Borrowing, w : World, session : String, prof
 }
 
 fn Borrowing::adopt_slot(self : Borrowing, w : World, data : String, session : String, profile : String) -> Unit {
-  if !borrowed_profile(w,data,profile) { return }
+  let entry = profile_entry_json(w,data,profile)
+  if is_pool_copy(entry) || !borrows_login(entry) { return }
   self.slot_held.set(session,profile)
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotAdopt(profile,session)) }; None => () }
 }
@@ -242,7 +244,12 @@ fn Borrowing::is_host_unreachable(self : Borrowing, host : String) -> Bool {
 // The login a process on `profile` starts with and whether it is renewed as it runs: a lent one taken (once), a local
 // Claude subscription's as `claude_login` has it (`tui`: the process a TUI's), else none.
 fn Borrowing::take_login(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String, tui~ : Bool = false) -> Result[(Option[String],Bool),String] {
-  if runtime == "claude" && !borrowed_profile(w,owner.data,profile) {
+  let entry = profile_entry_json(w,owner.data,profile)
+  if is_pool_copy(entry) {
+    return Err(host_upkeep::config_lang(w, owner.data).tr("station.session.poolCopyUnsupported", []))
+  }
+  let borrowed = borrows_login(entry)
+  if runtime == "claude" && !borrowed {
     match local_claude_login(w,owner.data,profile) {
       Some((dir,machine)) => return match self.claude_login(w,owner,profile,dir,machine,tui=tui) {
         LoginReady(t,renews) => Ok((t,renews))
@@ -252,9 +259,8 @@ fn Borrowing::take_login(self : Borrowing, w : World, owner : TurnOwner, profile
       None => ()
     }
   }
-  let grant = self.take(w,owner,profile,runtime,ws)?
+  let grant = self.take(owner,profile,runtime,ws,borrowed)?
   if runtime == "mar" {
-    let entry = profile_entry_json(w,owner.data,profile)
     if field(prop(entry,"access"),"kind") == "subscription" {
       if field(entry,"runtime") == "codex" { return Ok((Some(host_upkeep::codex_execution_grant(w,owner.data,entry)?),true)) }
       return Err("MAR requires a Codex subscription")
@@ -263,7 +269,7 @@ fn Borrowing::take_login(self : Borrowing, w : World, owner : TurnOwner, profile
   Ok((grant,true))
 }
 
-fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String) -> Result[Option[String],String] {
+fn Borrowing::take(self : Borrowing, owner : TurnOwner, profile : String, runtime : String, ws : String, borrowed : Bool) -> Result[Option[String],String] {
   if runtime == "codex" && owner.accounts.contains(profile) { return Ok(None) }
   let key = lend_key(profile,ws)
   match self.lent.get(key) {
@@ -272,7 +278,7 @@ fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : Str
       let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
       match said { Ok(token) => Ok(if token == "" { None } else { Some(token) }); Err(e) => Err(e) }
     }
-    None => if borrowed_profile(w,owner.data,profile) { Err("borrowed session needs an account lease") } else { Ok(None) }
+    None => if borrowed { Err("borrowed session needs an account lease") } else { Ok(None) }
   }
 }
 

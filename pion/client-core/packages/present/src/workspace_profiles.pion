@@ -386,9 +386,9 @@ pub fn profile_listed_row(shown : base_codec::Json, lang : String) -> base_codec
     match f {
       ("workspaces", base_codec::Json::Arr(xs)) => if xs.length() > 0 { out.push(f) }
       ("trouble", base_codec::Json::Obj(_)) => out.push(("trouble", base_codec::json_obj(wp_picked(f.1, ["title", "action"]))))
-      // (as its shapes declare them, `Access` and `ProfileShare`: nothing else of a key or a share kept)
+      // (as its shapes declare them, `Access` and `ProfileShare`, plus internal pool fields `origin`/`poolName` for index & availability)
       ("access", base_codec::Json::Obj(_)) => out.push(("access", base_codec::json_obj(wp_picked(f.1, ["kind", "key", "provider", "service", "endpoint", "protocol", "login"]))))
-      ("share", base_codec::Json::Obj(_)) => out.push(("share", base_codec::json_obj(wp_picked(f.1, ["id", "role", "host", "allow", "allowAuto", "reachable", "pausable", "users"]))))
+      ("share", base_codec::Json::Obj(_)) => out.push(("share", base_codec::json_obj(wp_picked(f.1, ["id", "role", "host", "allow", "allowAuto", "reachable", "pausable", "users", "origin", "poolName"]))))
       ("quota", base_codec::Json::Obj(_)) => {
         let q = wp_picked(f.1, ["state", "detail", "creditsText", "windows"])
         let quota : Array[(String, base_codec::Json)] = []
@@ -878,7 +878,7 @@ fn WpCtx::item_rest(
     }
   }
   let away : Array[base_codec::Json] = []
-  if host_online && nobody {
+  if (ps_pooled(share) || host_online) && nobody {
     for i in 0..<members.length() {
       if !cj_true(members[i], "online") && cj_true(members[i], "enabled") && serves_here[i] {
         away.push(members[i])

@@ -61,7 +61,7 @@ test "overview work: preserve profile details, listed fields and prepared rows" 
       full.push(shown)
       listed.push(row)
     }
-    let key = "pion/1/" + lang + "/accounts-v3"
+    let key = "pion/1/" + lang + "/accounts-v4"
     let _ = views::rewrite_kept_profiles(core.db, DL_ST, key, lang, present::fm_served, fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,lang) })
     let rows = match core.db.all("SELECT rows FROM profile_row WHERE address=? AND key=?",params=[base_codec::json_str(DL_ST),base_codec::json_str(key)]) {
       sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
@@ -158,7 +158,7 @@ test "overview work: commit and roll back the prepared rows and account digests"
   let rt = effect::Runtime::new()
   let (core,s) = pcs_open(rt,2)
   let db = core.db
-  let _ = pcb_ok(views::rewrite_kept_profiles(db,DL_ST,"pion/1/en/accounts-v3","en",present::fm_served,fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,"en") }))
+  let _ = pcb_ok(views::rewrite_kept_profiles(db,DL_ST,"pion/1/en/accounts-v4","en",present::fm_served,fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,"en") }))
   let from = s.ran.length()
   or_patch(core,[("sharing",base_codec::json_bool(true))])
   pcs_turns(rt)

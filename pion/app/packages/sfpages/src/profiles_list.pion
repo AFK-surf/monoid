@@ -610,6 +610,24 @@ fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : si
 }
 
 ///|
+/// Whether a workspace profile row key (`ProfileRow.key`) identifies a pool-provided account (`pool:<share>`).
+fn profile_key_is_pooled(key : String) -> Bool {
+  key.starts_with("pool:")
+}
+
+///|
+/// Whether a `ProfileShare` JSON object is a pool-provided copy (`role == "user"` and `origin == "pool"`).
+fn profile_share_is_pooled(share : Option[codec::Json]) -> Bool {
+  settings::text(share, "role") == "user" && settings::text(share, "origin") == "pool"
+}
+
+///|
+/// Localized origin label for a pool-provided account.
+fn profile_pool_label() -> String {
+  sf::t("web-pages.profiles.share.poolProvided")
+}
+
+///|
 /// Plan tag for an account row: `planText`, or `kindText` for `service` access.
 fn pl_plan_tag(p : Option[codec::Json]) -> String {
   match settings::text(p, "planText") {
@@ -673,6 +691,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
   let st_info_c = signals::computed(fn(_) { if sample { None } else { station_of(settings::text(ev(), "station")) } }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
   let st_info = fn() { st_info_c.get() }
   let has_station = fn() { st_info() is Option::Some(_) }
+  let is_pooled = fn() { !sample && profile_key_is_pooled(settings::text(ev(), "key")) }
   let p = fn() { settings::field(ev(), "profile") }
   let usable = fn() { settings::flag(ev(), "usable") }
   let is_key = fn() { settings::text(ev(), "group") == "key" }
@@ -847,13 +866,20 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
       }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore
-    // Line 2: station mark + name, then its state/trouble as a tag
-    row.show(at_once=true, fn() { has_station() || state_text() != "" }, fn(meta) {
+    // Line 2: station mark + name, pool origin tag (when pool-provided), then its state/trouble as a tag
+    row.show(at_once=true, fn() { has_station() || is_pooled() || state_text() != "" }, fn(meta) {
       sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
       pl_station_slot_node(meta, st_info)
-      // (after the station's name, a tag; with no station before it, words in its tone's colour as they were)
-      pl_state_tag_node(meta, fn() { if has_station() { state_text() } else { "" } }, state_tone)
-      meta.show(at_once=true, fn() { !has_station() && state_text() != "" }, fn(st) {
+      // (after the station's name, a neutral tag for pool origin; with no station before it, plain words so no
+      // grounded tag stands in the row's bottom-left corner)
+      pl_state_tag_node(meta, fn() { if has_station() && is_pooled() { profile_pool_label() } else { "" } }, fn() { 0 })
+      meta.show(at_once=true, fn() { !has_station() && is_pooled() }, fn(src) {
+        src.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        sf::words_node(src, profile_pool_label, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
+      // (after the station's name or origin words, a tag; with nothing before it, words in its tone's colour as they were)
+      pl_state_tag_node(meta, fn() { if has_station() || is_pooled() { state_text() } else { "" } }, state_tone)
+      meta.show(at_once=true, fn() { !has_station() && !is_pooled() && state_text() != "" }, fn(st) {
         st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         sf::words_node(st, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
       }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -921,10 +947,16 @@ fn pl_station_profile_usable(p : Option[codec::Json], st : Option[codec::Json], 
   }
   let share = settings::field(p, "share")
   if settings::text(share, "role") == "user" && settings::text(settings::field(p, "access"), "kind") == "subscription" {
-    let host_online = collections::ordered_map_get_mapkey(by_id, settings::text(share, "host")).unwrap_or(false)
     let reachable = !(settings::field(share, "reachable") is Some(codec::Json::False))
-    if !host_online || !reachable {
-      return false
+    if profile_share_is_pooled(share) {
+      if !reachable {
+        return false
+      }
+    } else {
+      let host_online = collections::ordered_map_get_mapkey(by_id, settings::text(share, "host")).unwrap_or(false)
+      if !host_online || !reachable {
+        return false
+      }
     }
   }
   true
@@ -949,6 +981,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   let id = fn() { settings::text(pv(), "id") }
   let name = fn() { settings::text(pv(), "name") }
   let usable = fn() { station_usable(pv()) }
+  let is_pooled = fn() { profile_share_is_pooled(settings::field(pv(), "share")) }
   let is_key = fn() { settings::text(pv(), "group") == "key" }
   let rank = fn() -> (Int, Int) {
     if !is_key() {
@@ -1133,13 +1166,18 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
       }, loc="src/sfpages/profiles_list.pion@stillfail")
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore
-    // Line 2: single inline abnormal/status text when present
-    row.show(at_once=true, fn() { state_text() != "" }, fn(meta) {
+    // Line 2: pool origin label (when pool-provided) and/or abnormal/status text when present
+    row.show(at_once=true, fn() { is_pooled() || state_text() != "" }, fn(meta) {
       sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
-      sf::words_node(meta, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail")
-      .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
-      |> ignore
+      meta.show(at_once=true, is_pooled, fn(src) {
+        src.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        sf::words_node(src, profile_pool_label, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
+      pl_state_tag_node(meta, fn() { if is_pooled() { state_text() } else { "" } }, state_tone)
+      meta.show(at_once=true, fn() { !is_pooled() && state_text() != "" }, fn(st) {
+        st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        sf::words_node(st, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     // Line 3: quota/detail line (compact quota windows, or credits + detail / non-window explanation)
     let sub_foot_kind = fn() -> Int {

@@ -244,8 +244,8 @@ export function workspaceProfiles(stations: J[], options?: { overviewOnly?: bool
     const usable = members.some((m) => m.usable);
     const anyServesHere = servesHere.some(Boolean);
     const hostOnline = byId.get(host)?.online === true;
-    // Unusable with its host up and none of its copies on a station that is: those stations, not the host, are missing.
-    const awayMs = hostOnline && !members.some((m, i) => m.online && m.enabled && servesHere[i]) ? members.filter((m, i) => !m.online && m.enabled && servesHere[i]) : [];
+    // When all eligible receiving stations are offline, report those stations. An external pool has no roster entry here.
+    const awayMs = (poolName !== null || hostOnline) && !members.some((m, i) => m.online && m.enabled && servesHere[i]) ? members.filter((m, i) => !m.online && m.enabled && servesHere[i]) : [];
     // The row names its station (`s`) before its state: where that is the one away, 离线 alone, not its name again.
     const rowId = String(s.id);
     const awayAt = stationsOf(awayMs);
