@@ -83,9 +83,6 @@ struct LockWrites {
   // more after) and the tries done, by what they were of (`ownTried`)
   owning : Map[String, Bool]
   own_tried : Map[String, Bool]
-  // whether what is pending in each workspace's lock is being brought to its stations now (`deliver`), by run token, and asked again meanwhile
-  delivering : Map[String, (Int64, Bool)]
-  mut deliver_seq : Int64
   // the asks to be let in last read of each workspace, of an owner's or admin's device, and the base this device asked
   // to be let into each with (`cc_lock_newcomers.pion`)
   newcomer_requests : Map[String, Array[base_codec::Json]]
@@ -132,8 +129,6 @@ fn LockWrites::new() -> LockWrites {
     seen_of: Map::new(),
     owning: Map::new(),
     own_tried: Map::new(),
-    delivering: Map::new(),
-    deliver_seq: 0L,
     newcomer_requests: Map::new(),
     newcomer_asked: Map::new(),
     newcomer_said: Map::new(),
@@ -170,7 +165,6 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.reads.clear()
   self.said_read.clear()
   self.moving.clear()
-  self.delivering.clear()
   self.binding.clear()
   self.keeping.clear()
   self.bound_by.clear()
@@ -787,15 +781,6 @@ fn ClientCore::lock_signed_k(
     Err(e) => {
       k(Err(e))
       return
-    }
-  }
-  if tries == 0 {
-    match self.lock_pending_repeat_row(ws, kind, body) {
-      Some(row) => {
-        k(Ok(base_codec::json_obj([("pending", row)])))
-        return
-      }
-      None => ()
     }
   }
   let now_ms = self.rt.now().to_double()

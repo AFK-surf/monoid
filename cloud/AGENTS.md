@@ -80,8 +80,7 @@
   left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
-  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
-  lock receives a `cas: true` or `replace` write, it latches into strict linear CAS mode (`personal-lock-strict`):
+  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Both locks always use linear CAS. For personal locks,
   conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
   `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
   genesis, archiving the retired chain under `personal-lock-root:<root>`; `extendReplacedRevoke` accepts `device.remove`
@@ -92,8 +91,8 @@
   entry kept, differs from it and brings back nothing the kept chain took off (`shared/revocations.ts`), sent in one write (`tryReconcile`): a fork from before the CAS settled by the rules, never by the cloud. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
   `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
-  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
-  `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
+  `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace writes ignore `keep` and need no flag for CAS.
+  Conflicts return 409 with `{ head, entries }`. A new root only restarts an
   already-persisted `disable` chain (never in the same unverified batch). A device's lock write (`appendLock`) that
   leaves the chain holding, by the rules' own state, a station it did not hold past `stationCap(workspace)` is refused
   with 429 `too_many_stations` before anything is written (a restart counts from nothing); past a lowered cap, writes

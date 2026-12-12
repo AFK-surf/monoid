@@ -353,7 +353,7 @@ fn ClientCore::commit_genesis_k(
   let path = workspace_lock_path(ws)
   let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
   let may = fn() -> Bool { self.rt.now() < deadline && self.fence_broken(fence).is_none() }
-  let body = base_codec::json_obj([("entries", base_codec::json_arr([form_to_codec(genesis)])), ("cas", base_codec::json_bool(true))])
+  let body = base_codec::json_obj([("entries", base_codec::json_arr([form_to_codec(genesis)]))])
   self.cloud_lock_rate_limited_k(fence, "POST", path, Some(body), deadline, fn(step : CloudLockStep) -> Unit {
     match self.fence_broken(fence) {
       Some(e) => {

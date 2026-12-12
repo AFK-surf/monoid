@@ -240,7 +240,7 @@ export interface DirectoryHost {
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];
-  appendLockInternal(workspace: string, raw: unknown, fork?: boolean, cas?: boolean): Promise<LockHead | null>;
+  appendLockInternal(workspace: string, raw: unknown): Promise<LockHead | null>;
   stationSeesSub(station: string, sub: string, workspace?: string): boolean;
   resetFixesMarked(): void;
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;

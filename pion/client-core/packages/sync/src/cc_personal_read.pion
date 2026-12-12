@@ -95,9 +95,6 @@ struct PersonalRead {
   /// The last answer of each station to a read of the person's lock, and the station's stream it was sent on
   /// (`personLanded`, `streamOf`).
   landed : Map[String, (Int, PersonAsked)]
-  /// What is pending brought now (`#delivering`), and asked again meanwhile.
-  mut delivering : Bool
-  mut deliver_again : Bool
 }
 
 fn PersonalRead::new() -> PersonalRead {
@@ -134,8 +131,6 @@ fn PersonalRead::new() -> PersonalRead {
     asks: Map::new(),
     tags: Map::new(),
     landed: Map::new(),
-    delivering: false,
-    deliver_again: false,
   }
 }
 
@@ -1263,12 +1258,12 @@ pub fn personal_read_wanted(
   !carried || local_work || safe || grant || pairing || shown
 }
 
-/// Whether this device holds lock work of the person's not yet sent out (`hasLocalLockWork`): entries set aside or
-/// waiting, a first set-up under way. A lock pinned here is not such work: its stations are read as something tells it
+/// Whether this device holds lock work of the person's not yet sent out (`hasLocalLockWork`): entries set aside
+/// or a first set-up under way. A lock pinned here is not such work: its stations are read as something tells it
 /// moved on, as the person acts on it or shows it, never for a stream opening or going on again.
 fn ClientCore::personal_local_work(self : ClientCore) -> Bool {
   let st = self.lock_writes.personal
-  self.personal_aside().length() > 0 || st.pending.length() > 0 || st.tofu_wal.is_some()
+  self.personal_aside().length() > 0 || st.tofu_wal.is_some()
 }
 
 /// The stations of a background read (`backgroundRead`): None where every station it would ask is wanted (the read as

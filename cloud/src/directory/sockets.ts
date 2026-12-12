@@ -657,7 +657,6 @@ export class DirectorySockets {
       workspace?: unknown;
       genesis?: unknown;
       root?: unknown;
-      keep?: unknown;
       sub?: unknown;
       asks?: unknown;
       hashes?: unknown;
@@ -678,12 +677,10 @@ export class DirectorySockets {
       const off = typeof body.genesis === "string" ? this.#host.lockTurnedOff(workspace, body.genesis, after) : [];
       send(JSON.stringify({ type: "lock", entries: off.length > 0 ? off : this.#host.lockAfter(workspace, after), ...(named === null ? {} : { workspace }) }));
     } else if (body.type === "lock.put") {
-      // Refused when it does not follow: the station hears the cloud's head in the state frame and asks again. `keep`:
-      // what the station keeps of the lock that the cloud's chain parted from (its head an entry that lost), kept by
-      // the fork choice (a station from before says none, and is answered as before).
+      // On conflict the station gets the current head in a state frame.
       // (a `moved` it will not take, `handover_disabled`: answered with nothing, since its head said again would only have
       // the station put the same entries once more, for ever)
-      await this.#host.appendLockInternal(workspace, body.entries, body.keep === true).catch((error) => {
+      await this.#host.appendLockInternal(workspace, body.entries).catch((error) => {
         if (!(error instanceof Error && error.message === "handover_disabled")) this.sendState(station);
       });
     } else if (body.type === "person_lock.get") {
