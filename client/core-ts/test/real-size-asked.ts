@@ -220,7 +220,7 @@ function innerOf(parts: { host: FakeHost; store: Store; data: Data; views?: View
     pinnedOf: () => OWN_LOCK,
     nonCasHead: () => null,
     signerUnsaid: () => false,
-    pendingShown: () => ownPendingOf(parts.host.nowMs()).map((item) => ({ item, row: pendingRow(item, STATIONS.map((s) => s.name)) })),
+    pendingShown: () => ownPendingOf(parts.host.nowMs()).map((item) => ({ item, row: pendingRow(item) })),
   };
   const inner = {
     host: parts.host, store: parts.store, runner: parts.store.runner, data: parts.data, views: parts.views, workspaces,
@@ -576,12 +576,12 @@ export const CAUSES: Record<string, Cause> = {
       const said = messageAdded(base, t.host.nowMs(), chat, thingSaid(t.host.nowMs()));
       told(t, base, said);
       // (and the chat's whole log, where its things are found: views.ts `#thingsMade`)
-      t.set({ topic: "letters", station, thread: CHAT.thread }, lettersHeld(base, undefined, [(said[0]![1] as J).entries.at(-1)]));
+      t.set({ topic: "letters", station, thread: CHAT.thread, legacy: true }, lettersHeld(base, undefined, [(said[0]![1] as J).entries.at(-1)]));
       t.set({ topic: "letters", station, thread: CHAT.thread, things: true }, thingsHeld(base, [(said[0]![1] as J).entries.at(-1)]));
     },
   },
   // A letter more from another chat.
-  letter: { run: ({ t, base }) => t.set({ topic: "letters", station, thread: CHAT.thread }, lettersHeld(base, LETTERS_COUNT + 1)) },
+  letter: { run: ({ t, base }) => t.set({ topic: "letters", station, thread: CHAT.thread, legacy: true }, lettersHeld(base, LETTERS_COUNT + 1)) },
   // A chat of the viewer's coming to wait on a card: its row, and the notice it makes (attention.ts `look`).
   card: {
     run: ({ t, base, notices }) => {

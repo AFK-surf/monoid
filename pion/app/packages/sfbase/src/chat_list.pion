@@ -1428,24 +1428,31 @@ pub fn tell_focus(src : Source, r : ChatRef, v : ChatView, rd : Reading, seen : 
 
 ///|
 /// Asked at once, for a page made as nodes (its press's handler): the place kept forgotten, and where the
-/// window is short of the chat's end its latest page asked (true; false where it is not short of it).
-pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, failed? : () -> Unit) -> Bool {
+/// window is short of the chat's end its latest page asked (true; false where it is not short of it). `ok`: its
+/// answer came (the page may still be coming in its view); `failed`: it could not be had.
+pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, ok? : () -> Unit, failed? : () -> Unit) -> Bool {
+  let ok = match ok { Some(x) => x, None => fn() { } }
   let failed = match failed { Some(x) => x, None => fn() { } }
 
   place_forget(r.station + "\u{1}" + r.session)
   guard v.newer && v.thread is Some(th) else { return false }
   let rd = reading_of(r.station + "\u{1}" + r.session)
   rd.latest_asked = true
-  chat_latest_act(src, r.station, th, what, rd, failed=failed)
+  chat_latest_act(src, r.station, th, what, rd, ok=ok, failed=failed)
   true
 }
 
 ///|
-/// The chat's latest page asked (`chat.latest`), its Reading `rd` told where it fails, and `failed`.
-fn chat_latest_act(src : Source, station : String, th : Double, what : String, rd : Reading, failed? : () -> Unit) -> Unit {
+/// The chat's latest page asked (`chat.latest`), its Reading `rd` told as it is answered either way (asked no more: a
+/// press after it asks again), and `ok` or `failed`.
+fn chat_latest_act(src : Source, station : String, th : Double, what : String, rd : Reading, ok? : () -> Unit, failed? : () -> Unit) -> Unit {
+  let ok = match ok { Some(v) => v, None => fn() { } }
   let failed = match failed { Some(v) => v, None => fn() { } }
 
-  act(src, what, "", "chat.latest", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None))])), failed=fn() {
+  act(src, what, "", "chat.latest", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None))])), ok=fn(_) {
+    rd.latest_asked = false
+    ok()
+  }, failed=fn() {
     rd.latest_asked = false
     failed()
   })

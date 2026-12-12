@@ -590,6 +590,17 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
             job.deliver(reason, msg)
             st.remoting.drain_place_checks()
           }
+          Ok(Some(Job::WorkspaceWalk(job))) => {
+            let _ = waits.held.fetch_add(-1)
+            did = true
+            job.run(waits.stop_tok)
+          }
+          Ok(Some(Job::RemoteTree(job))) => {
+            let _ = waits.held.fetch_add(-1)
+            did = true
+            job.run(waits.stop_tok)
+            st.remoting.drain_place_checks()
+          }
           Ok(Some(Job::DiskLow(job))) => {
             let _ = waits.held.fetch_add(-1)
             did = true

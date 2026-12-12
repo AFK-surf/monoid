@@ -258,28 +258,26 @@ test("blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of a
   }
 });
 
-test("blackbox HTTP: GET /vault/asks: 128 legacy rows of rotated-out signers never take the scan budget from the 257th device's ask", { skip, timeout: 120000 }, async () => {
+test("blackbox HTTP: GET /vault/asks: 128 rows of rotated-out signers never take the scan budget from the 257th device's ask", { skip, timeout: 120000 }, async () => {
   const dKeys = Array.from({ length: 257 }, () => edKey());
   const dIds = dKeys.map((_, i) => hex64("d", i));
   const s = await lockedStation(dKeys.map((k, i) => ({ id: dIds[i]!, sign_key: k.id })));
   try {
     const legVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ6";
     s.vaults.putVault(s.vault(legVaultId, "LegacyRot257"));
-    // The first 128 devices' asks as a station from before kept them (vault_asks alone), by signers rotated out since.
-    const legacy = s.db.prepare("INSERT INTO vault_asks (ws, vault, device, box, at, body) VALUES (?, ?, ?, ?, ?, ?)");
     for (let i = 0; i < 128; i++) {
       const stale: KeyAsk = { v: 1, ws: "w1", vault: legVaultId, device: dIds[i]!, box: s.box, at: 9500 + i, sig: { key: `ed25519:dead${i.toString(16).padStart(60, "0")}`, alg: "Ed25519", sig: "00".repeat(64) } };
-      legacy.run("w1", legVaultId, dIds[i]!, stale.box, stale.at, JSON.stringify(stale));
+      s.vaults.putAsk(stale);
     }
     const valid257 = s.signAsk(dKeys[256]!, legVaultId, dIds[256]!, 2500);
     s.vaults.putAsk(valid257);
-    assert.deepEqual((await s.read()).filter((x) => x.vault === legVaultId), [valid257], "legacy rows of rotated signers filtered before the scan budget");
+    assert.deepEqual((await s.read()).filter((x) => x.vault === legVaultId), [valid257], "rows of rotated signers filtered before the scan budget");
   } finally {
     await s.stop();
   }
 });
 
-test("blackbox HTTP: a device's signer rotated (the old one retired) brings the legacy vault_boxes and vault_asks rows to the new one, for a station from before", { skip, timeout: 120000 }, async () => {
+test("blackbox HTTP: after signer rotation only the current ask is visible and both signer slots survive", { skip, timeout: 120000 }, async () => {
   const s = await lockedStation([]);
   try {
     const me = s.ep.id();
@@ -289,24 +287,21 @@ test("blackbox HTTP: a device's signer rotated (the old one retired) brings the 
       const unsigned = { v: 1 as const, ws: "w1", device: me, box: s.box, at };
       return { ...unsigned, sig: { key: by.id, alg: "Ed25519" as const, sig: by.sign(signedBytes(unsigned, TAG.box)) } };
     };
-    const legacyBox = () => JSON.parse((s.db.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device = ?").get("w1", me) as { body: string }).body).sig.key;
-    const legacyAsk = () => JSON.parse((s.db.prepare("SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?").get("w1", vaultId, me) as { body: string }).body).sig.key;
     const k0 = s.signer;
     const put0 = await s.ask("PUT", "/vault/boxes", cert(k0, 100));
     assert.equal(put0.status, 200, put0.text);
     const ask0 = await s.ask("PUT", "/vault/asks", s.signAsk(k0, vaultId, me, 100));
     assert.equal(ask0.status, 200, ask0.text);
-    assert.equal(legacyBox(), k0.id);
-    assert.equal(legacyAsk(), k0.id);
-    // K0 retired, K1 the device's signer: the rows an older station reads go to K1.
     const k1 = edKey();
     await s.rotate(k1, 2000);
     const put1 = await s.ask("PUT", "/vault/boxes", cert(k1, 200));
     assert.equal(put1.status, 200, put1.text);
-    assert.equal(legacyBox(), k1.id, "retiring K0 must bring the legacy vault_boxes row to K1");
     const ask1 = await s.ask("PUT", "/vault/asks", s.signAsk(k1, vaultId, me, 200));
     assert.equal(ask1.status, 200, ask1.text);
-    assert.equal(legacyAsk(), k1.id, "retiring K0 must bring the legacy vault_asks row to K1");
+    for (const key of [k0.id, k1.id]) {
+      assert.equal(s.vaults.box("w1", me, key)?.sig.key, key);
+      assert.equal(s.vaults.askSnapshot("w1", vaultId, me, key)?.value.sig.key, key);
+    }
     assert.deepEqual((await s.read()).filter((x) => x.vault === vaultId).map((x) => x.sig.key), [k1.id]);
   } finally {
     await s.stop();
@@ -326,7 +321,7 @@ function seedKey(seed: Buffer) {
   return { hex, id: `ed25519:${hex}`, sign: (bytes: Buffer) => nodeSign(null, bytes, key).toString("hex") };
 }
 
-test("blackbox HTTP: two members' devices claiming one device id in a moved workspace: bob's box certificate and key ask keep K1 in the legacy rows and are kept by his signer", { skip, timeout: 120000 }, async () => {
+test("blackbox HTTP: two members' devices claiming one device id in a moved workspace: both box certificates and asks survive", { skip, timeout: 120000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en" });
   const ws = "01HMOVEDCOLLIDECOLLIDECOLL";
@@ -398,14 +393,11 @@ test("blackbox HTTP: two members' devices claiming one device id in a moved work
       const unsigned = { v: 1 as const, ws, device: base.hex, box, at };
       return { ...unsigned, sig: { key: by.id, alg: "Ed25519" as const, sig: by.sign(signedBytes(unsigned, TAG.box)) } };
     };
-    const legacyBox = () => JSON.parse((db!.prepare("SELECT body FROM vault_boxes WHERE ws = ? AND device = ?").get(ws, base.hex) as { body: string }).body).sig.key;
     const keptBox = (signer: string) => (db!.prepare("SELECT body FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ?").get(ws, base.hex, signer) as { body: string } | undefined)?.body;
     const putA = await ask("alice", "PUT", "/vault/boxes", cert(k1, 200));
     assert.equal(putA.status, 200, putA.text);
-    assert.equal(legacyBox(), k1.id);
     const putB = await ask("bob", "PUT", "/vault/boxes", cert(kBob, 300));
     assert.equal(putB.status, 200, putB.text);
-    assert.equal(legacyBox(), k1.id, "an active cross-member collision keeps the active signer K1 in the legacy vault_boxes row");
     assert.equal(JSON.parse(keptBox(kBob.id) ?? "null")?.sig?.key, kBob.id, "bob's certificate kept in vault_box_signers");
     assert.equal(JSON.parse(keptBox(k1.id) ?? "null")?.sig?.key, k1.id, "alice's kept beside it");
 
@@ -416,14 +408,12 @@ test("blackbox HTTP: two members' devices claiming one device id in a moved work
       const unsigned = { v: 1 as const, ws, vault: vaultId, device: base.hex, box, at };
       return { ...unsigned, sig: { key: by.id, alg: "Ed25519", sig: by.sign(signedBytes(unsigned, TAG.ask)) } };
     };
-    const legacyAsk = () => JSON.parse((db!.prepare("SELECT body FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?").get(ws, vaultId, base.hex) as { body: string }).body).sig.key;
     const keptAsk = (signer: string) => (db!.prepare("SELECT body FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ? AND signer = ?").get(ws, vaultId, base.hex, signer) as { body: string } | undefined)?.body;
     const askA = await ask("alice", "PUT", "/vault/asks", keyAsk(k1, 200));
     assert.equal(askA.status, 200, askA.text);
-    assert.equal(legacyAsk(), k1.id);
     const askB = await ask("bob", "PUT", "/vault/asks", keyAsk(kBob, 300));
     assert.equal(askB.status, 200, askB.text);
-    assert.equal(legacyAsk(), k1.id, "an active cross-member collision keeps the active signer K1 in the legacy vault_asks row");
+    assert.equal(JSON.parse(keptAsk(k1.id) ?? "null")?.sig?.key, k1.id);
     assert.equal(JSON.parse(keptAsk(kBob.id) ?? "null")?.sig?.key, kBob.id, "bob's ask kept in vault_ask_signers");
   } finally {
     db?.close();

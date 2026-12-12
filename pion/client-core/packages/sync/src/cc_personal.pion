@@ -851,7 +851,17 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       _ => self.tofu_wal_take(None)
     }
     self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
-    // (roots said on a proved connection: kept only while nothing is pinned)
+    match pending {
+      Ok(Some(base_codec::Json::Arr(xs))) => if !foreign {
+        for i in 0..<xs.length() {
+          if lp_str_or(xs[i], "state") == "waiting" {
+            self.personal_put_failed(fence, rows)
+            break
+          }
+        }
+      }
+      _ => ()
+    }
     self.personal_take_join_roots(sub, read(personal_join_roots_key(sub)))
     // (persisted unverified foreign Cloud CAS head: survives offline restart, P2-1)
     match read(personal_non_cas_head_key(sub)) {
@@ -956,8 +966,18 @@ fn personal_pending_kept(v : base_codec::Json) -> Option[Array[base_codec::Json]
   }
   let out : Array[base_codec::Json] = []
   for i in 0..<xs.length() {
-    let whole = match (base_codec::json_get(xs[i], "id"), base_codec::json_get(xs[i], "entry"), base_codec::json_get(xs[i], "state")) {
-      (Some(base_codec::Json::Str(_)), Some(base_codec::Json::Obj(_)), Some(base_codec::Json::Str(st))) => st == "waiting" || st == "failed"
+    let state = lp_str_or(xs[i], "state")
+    if state == "waiting" {
+      if lp_str_or(xs[i], "act") == "" { continue }
+      match lp_legacy_failure(xs[i], personal=true) {
+        Some(row) => out.push(lp_encode_item(row))
+        None => return None
+      }
+      continue
+    }
+    if state != "failed" { continue }
+    let whole = match (base_codec::json_get(xs[i], "id"), base_codec::json_get(xs[i], "entry")) {
+      (Some(base_codec::Json::Str(_)), Some(base_codec::Json::Obj(_))) => true
       _ => false
     }
     if !whole {
@@ -965,7 +985,18 @@ fn personal_pending_kept(v : base_codec::Json) -> Option[Array[base_codec::Json]
     }
     out.push(xs[i])
   }
-  Some(out)
+  Some(personal_bounded_failures(out))
+}
+
+fn personal_bounded_failures(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  if rows.length() <= LOCK_PENDING_FAILED_MOST {
+    return rows
+  }
+  let kept : Array[base_codec::Json] = []
+  for i in (rows.length() - LOCK_PENDING_FAILED_MOST)..<rows.length() {
+    kept.push(rows[i])
+  }
+  kept
 }
 
 /// The genesis kept (`genesisAs`): what it goes in place of (`replace`, a root or none) and a genesis of this person's
@@ -1142,10 +1173,6 @@ fn ClientCore::personal_pin_k(
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
   st.unheld = false
-  // (pinned: what a root said waited for is done with, whichever way the lock came)
-  if entries.length() > 0 {
-    self.personal_join_roots_drop(sub)
-  }
   let was = self.person_lock_entries
   let had = self.person_lock_aside
   let was_root = if was.length() > 0 { lock_entry_hash(codec_to_form(was[0]), c) } else { "" }
@@ -1228,6 +1255,10 @@ fn ClientCore::personal_pin_k(
       k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
       return
     }
+    if entries.length() > 0 && self.personal_root() == Some(new_root) {
+      self.personal_join_roots_on_pin(sub, new_root)
+      if st.non_cas_head == Some(new_root) { let _ = self.personal_clear_non_cas_head(sub) }
+    }
     // (the genesis kept, let go of once this pin's own root is written and is not the root a restart goes in place of:
     // never by what is pinned now, a restart pinned meanwhile whose own write is still to come)
     match st.cloud_genesis {
@@ -1238,12 +1269,13 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
-    // (a pre-registration whose key the chain pinned now has on is claimed, `#pin`'s)
-    self.prereg_pinned_claim(fence)
-    // A device can be approved elsewhere even when no workspace lock moves.
-    self.pair_pending_prune()
-    self.pair_prompts_changed()
-    k(Ok(()))
+    self.prereg_after_pin_k(fence, new_root, fn(r) {
+      if self.personal_fence_broken(fence).is_none() {
+        self.pair_pending_prune()
+        self.pair_prompts_changed()
+      }
+      k(r)
+    })
   })
 }
 
@@ -1310,10 +1342,11 @@ fn ClientCore::personal_put_genesis_k(
 
 /// The failed rows of what this device signed kept (`#putPending`): written beside the lock, a failure leaving them
 /// held this run.
-fn ClientCore::personal_put_failed(self : ClientCore, fence : PersonalFence, rows : Array[base_codec::Json]) -> Unit {
+fn ClientCore::personal_put_failed(self : ClientCore, fence : PersonalFence, failures : Array[base_codec::Json]) -> Unit {
   if self.personal_fence_broken(fence).is_some() {
     return
   }
+  let rows = personal_bounded_failures(failures)
   let st = self.lock_writes.personal
   st.pending.clear()
   for i in 0..<rows.length() {
@@ -1383,34 +1416,6 @@ fn ClientCore::personal_blocked_err(self : ClientCore) -> Option[protocol::CoreE
   } else {
     None
   }
-}
-
-/// Whether what this device signed is still waiting for its stations from before (`#pendingTail`, written by the
-/// TypeScript core): nothing more is signed after it until it is decided, which this core does not do yet.
-fn ClientCore::personal_waiting_err(self : ClientCore) -> Option[protocol::CoreError] {
-  let st = self.lock_writes.personal
-  for i in 0..<st.pending.length() {
-    match base_codec::json_get(st.pending[i], "state") {
-      Some(base_codec::Json::Str("waiting")) =>
-      return Some(personal_err("lock_pending_full", i18n::tr(self.lang, "core-misc.lock.pending.past", [("stations", self.personal_station_names())])))
-      _ => ()
-    }
-  }
-  None
-}
-
-/// The person's stations by name, three at most, as a pending change waiting for them says them (`stationsText`).
-fn ClientCore::personal_station_names(self : ClientCore) -> String {
-  let at = self.personal_stations()
-  let names : Array[String] = []
-  for i in 0..<at.length() {
-    if names.length() >= 3 {
-      break
-    }
-    let (ws, id) = at[i]
-    names.push(self.lock_station_name(ws, id))
-  }
-  names.join(i18n::tr(self.lang, "core-misc.lock.listSep"))
 }
 
 /// Run `work` in the person's turn (`#turn`): one entry at a time.

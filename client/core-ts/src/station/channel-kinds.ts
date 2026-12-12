@@ -118,6 +118,9 @@ export function heldIn(data: Data, transcriptSpared?: (station: string, key: str
     unbrokenLowStep: (c) => data.logUnbrokenLowStep(table(c), c.station, c.id),
     span: (c) => data.logSpan(table(c), c.station, c.id),
     count: (c, from, to) => data.logCount(table(c), c.station, c.id, from, to),
+    present: (c, from, to) => c.kind === ENTRIES
+      ? data.entryPresent(c.station, c.id, from, to)
+      : data.logCount(table(c), c.station, c.id, from, to) > 0,
     put: (c, items, cutAfter) => (c.kind === TRANSCRIPT && cutAfter === null ? data.putItemsSoon(c.station, c.id, items) : data.putItems(table(c), c.station, c.id, items, cutAfter)),
     letGo: (c) => data.evicted(table(c), c.station, c.id) || (c.kind === TRANSCRIPT && (data.transcriptOverBudget(c.station, c.id) || transcriptSpared?.(c.station, c.id) === true)),
     head: (c) => (c.kind === ENTRIES ? data.threadLast(c.station, Number(c.id)) : c.kind === LETTERS ? lettersHead(c) : data.transcriptHead(c.station, c.id)),

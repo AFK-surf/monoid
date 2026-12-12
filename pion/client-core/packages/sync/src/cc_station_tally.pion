@@ -174,7 +174,9 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
   if kind == "chat_window" {
     t.chat = true
     t.non_row_touch = true
-    match base_codec::parse_int64_str(target) {
+    // (said as `thread:<n>` by the page calls, as the page's own reads say it: `page_overlay`)
+    let raw = if target.starts_with("thread:") { target.slice(7, target.length()) } else { target }
+    match base_codec::parse_int64_str(raw) {
       Some(th) => t.threads.set(chat_thread_key(at, th.to_int()), true)
       None => t.chat_all = true
     }

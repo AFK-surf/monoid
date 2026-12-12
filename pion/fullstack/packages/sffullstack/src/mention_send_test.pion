@@ -61,32 +61,64 @@ fn fs_send_setup(fs : Fs, n : Int, snapshot : sqlite_ffi::Db, first : Bool) -> I
 
 struct FsClick {
   mut take_enq : Int64
+  mut take_deq : Int64
   mut take_ok : Int64
   mut send_enq : Int64
+  mut send_deq : Int64
   mut send_ok : Int64
-  replies : Array[(String, String)]
+  mut take_req : String
+  mut send_req : String
+  mut take_reply : String
+  mut send_reply : String
 }
 
-// Each reply comes with the request handle_wire took from the inbox.
-fn FsClick::observe(self : FsClick, request : String, reply : Option[String]) -> Unit {
+// Keep the original wire text to check each request without decoding JSON during the click.
+fn FsClick::observe(self : FsClick, request : String, event : FsWireEvent) -> Unit {
   let at = fs_mono_us()
   let take = request.contains("\"call\":\"composer.take\"")
   if !take && !request.contains("\"call\":\"chat.send\"") { return }
-  match reply {
-    None => {
+  match event {
+    FsWireEvent::Enqueued => {
       if take {
         if self.take_enq != 0L { panic("duplicate take") }
+        self.take_req = request
         self.take_enq = at
       } else {
         if self.send_enq != 0L { panic("duplicate send") }
+        self.send_req = request
         self.send_enq = at
       }
     }
-    Some(s) => {
-      self.replies.push((request, s))
-      if take { self.take_ok = at } else { self.send_ok = at }
+    FsWireEvent::Dequeued => {
+      if take {
+        if self.take_deq != 0L || request != self.take_req { panic("unexpected take dequeue") }
+        self.take_deq = at
+      } else {
+        if self.send_deq != 0L || request != self.send_req { panic("unexpected send dequeue") }
+        self.send_deq = at
+      }
+    }
+    FsWireEvent::Replied(s) => {
+      if take {
+        if self.take_deq == 0L || self.take_ok != 0L || request != self.take_req { panic("unexpected take reply") }
+        self.take_reply = s
+        self.take_ok = at
+      } else {
+        if self.send_deq == 0L || self.send_ok != 0L || request != self.send_req { panic("unexpected send reply") }
+        self.send_reply = s
+        self.send_ok = at
+      }
     }
   }
+}
+
+fn fs_check_reply(request : String, reply : String) -> base_codec::Json {
+  let req = fc_json(request.to_bytes())
+  let res = fc_json(reply.to_bytes())
+  guard base_codec::json_get(req, "id") is Some(id) else { panic("missing call id") }
+  guard base_codec::json_get(res, "id") is Some(got) else { panic("missing reply id") }
+  if !base_codec::json_eq(id, got) || base_codec::json_get(res, "ok").is_none() { panic("unexpected reply: " + reply) }
+  id
 }
 
 fn fs_check_words(t : ui::Tester) -> Unit {
@@ -97,8 +129,8 @@ fn fs_check_words(t : ui::Tester) -> Unit {
 }
 
 fn fs_send_sample(seed : Int, n : Int, mention : Bool, snapshot : sqlite_ffi::Db, first : Bool) -> Array[Int64] {
-  let times = FsClick::{ take_enq: 0L, take_ok: 0L, send_enq: 0L, send_ok: 0L, replies: [] }
-  let fs = Fs::new(seed, observe=Some(fn(req, reply) { times.observe(req, reply) }))
+  let times = FsClick::{ take_enq: 0L, take_deq: 0L, take_ok: 0L, send_enq: 0L, send_deq: 0L, send_ok: 0L, take_req: "", send_req: "", take_reply: "", send_reply: "" }
+  let fs = Fs::new(seed, observe=Some(fn(req, event) { times.observe(req, event) }))
   let th = fs_send_setup(fs, n, snapshot, first)
   let core = fs.core
   let t = fs.t
@@ -137,19 +169,14 @@ fn fs_send_sample(seed : Int, n : Int, mention : Bool, snapshot : sqlite_ffi::Db
   fs.rt.advance(0)
   let (left, after) = core.chat_find_progress()
   if after <= before || after - before > 2 || left == 0 { panic("walk \{before}->\{after}, left=\{left}") }
-  if click <= 0L || frame < click || times.take_enq < click || times.take_ok < times.take_enq ||
-  times.send_enq < times.take_ok || times.send_ok < times.send_enq {
-    panic("bad order: \{click} \{frame} \{times.take_enq} \{times.take_ok} \{times.send_enq} \{times.send_ok}")
+  if click <= 0L || frame < click || times.take_enq < click || times.take_deq < times.take_enq || times.take_ok < times.take_deq ||
+  times.send_enq < times.take_ok || times.send_deq < times.send_enq || times.send_ok < times.send_deq {
+    panic("bad order: \{click} \{frame} \{times.take_enq} \{times.take_deq} \{times.take_ok} \{times.send_enq} \{times.send_deq} \{times.send_ok}")
   }
   // Decode outside the timed interval. Match both OKs to the original call IDs.
-  if times.replies.length() != 2 { panic("missing or duplicate replies") }
-  for pair in times.replies {
-    let req = fc_json(pair.0.to_bytes())
-    let res = fc_json(pair.1.to_bytes())
-    guard base_codec::json_get(req, "id") is Some(id) else { panic("missing call id") }
-    guard base_codec::json_get(res, "id") is Some(got) else { panic("missing reply id") }
-    if !base_codec::json_eq(id, got) || base_codec::json_get(res, "ok").is_none() { panic("unexpected reply: " + pair.1) }
-  }
+  let take_id = fs_check_reply(times.take_req, times.take_reply)
+  let send_id = fs_check_reply(times.send_req, times.send_reply)
+  if base_codec::json_eq(take_id, send_id) { panic("reused call id") }
   fs_check_words(t)
   core.chat_find_walk_turn()
   core.handle_wire("{\"id\":900001,\"unsubscribe\":true}")
@@ -158,7 +185,7 @@ fn fs_send_sample(seed : Int, n : Int, mention : Bool, snapshot : sqlite_ffi::Db
   fs_check_words(t)
   if fs_entries_said(fs, th, text) != 1 { panic("station did not keep one copy: " + text) }
   fs.close()
-  [frame - click, times.take_enq - click, times.send_enq - times.take_ok, times.send_enq - click, times.send_ok - click, (after - before).to_int64()]
+  [frame - click, times.take_enq - click, times.take_deq - click, times.send_enq - times.take_ok, times.send_enq - click, times.send_deq - click, times.send_ok - click, (after - before).to_int64()]
 }
 
 fn fs_send_dist(xs : Array[Int64]) -> String {
@@ -173,7 +200,7 @@ test "mention_send: a real click reaches chat.send during a live chatSearch" {
   let warm = if bench { 5 } else { 0 }
   let count = if bench { 100 } else { 2 }
   let sizes = if bench { [1000, 10000] } else { [1000] }
-  let labels = ["click_to_frame_us", "click_to_take_enq_us", "take_ok_to_send_enq_us", "click_to_send_enq_us", "click_to_send_ok_us", "walk_parts"]
+  let labels = ["click_to_frame_us", "click_to_take_enq_us", "click_to_take_deq_us", "take_ok_to_send_enq_us", "click_to_send_enq_us", "click_to_send_deq_us", "click_to_send_ok_us", "walk_parts"]
   for n in sizes {
     let snapshot = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE) {
       Ok(db) => db

@@ -335,7 +335,9 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
   for ws in self.hub.announced {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
-    self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND], after == 0L))
+    let id = "s" + self.serial.to_string()
+    self.hub.memory_sync.set(ws, id)
+    self.hub_send_text(station_mesh::hub_state_sync(id, ws, after, ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND], after == 0L))
     self.hub_put_describe(ws, true)
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
@@ -418,6 +420,13 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
     "state.sync.ok" => {
       let ws = hub_text(frame, "workspace")
       if !self.hub.announced.contains(ws) { return }
+      // A late snapshot must neither advance the cursor nor unblock a
+      // workspace waiting for the new connection's own reply.
+      match self.hub.memory_sync.get(ws) {
+        Some(id) if hub_text(frame, "id") != id => return
+        Some(_) => { let _ = self.hub.memory_sync.remove(ws) }
+        None => ()
+      }
       let mut mem_changed = false
       match base_codec::json_get(frame, "items") {
         Some(Arr(items)) => {
@@ -427,9 +436,13 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         }
         _ => ()
       }
-      if mem_changed { self.hub_notify_memory(ws) }
       let seq = hub_number(frame, "headSeq")
       if seq > self.hub.heads.get(ws).unwrap_or(0L) { self.hub.heads.set(ws, seq) }
+      // Publish readiness only after the whole snapshot, including an empty one.
+      let first = !self.hub.memory_loaded.contains(ws)
+      self.hub.memory_loaded.set(ws, true)
+      if self.hub_sync_carried(secs) { self.rosters_changed() }
+      if first || mem_changed { self.hub_notify_memory(ws) }
     }
     "fanout.ask.ok" | "sleep.ok" | "sleep.rejected" => { let _ = self.hub_answered(frame, kind, now, secs) }
     "state.put.ok" | "state.put.err" => self.hub_state_put_answered(frame, kind)

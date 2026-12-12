@@ -201,7 +201,7 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   let lent = lent_login(job,c,deadline)?
   let (external, renews) = if lent.is_some() { (lent, true) } else if c.runtime == "claude" {
     // (its login renewed first where it lasts less than the hour, as a turn's is: claude_handed.pion)
-    let got = match local_claude_login(w,data,profile.id) { Some((dir,machine)) => match claude_handed_token(w,job.stop,data,dir,machine) { Ok((t,renews,_)) => Ok((t,renews)); Err(e) => Err(e) }; None => match claude_token(w,profile) { Ok(t) => Ok((t, true)); Err(e) => Err(e) } }
+    let got = match local_claude_login(w,data,profile.id) { Some((dir,machine)) => match claude_handed_token(w,job.stop,data,dir,machine) { Ok(h) => Ok((h.token, h.renews)); Err(e) => Err(e) }; None => match claude_token(w,profile) { Ok(t) => Ok((t, true)); Err(e) => Err(e) } }
     match got { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
   } else { (None, true) }
   let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })

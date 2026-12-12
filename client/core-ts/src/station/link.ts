@@ -274,6 +274,9 @@ export class Link {
   /// The generation of the stream that opened last: one opening (or waiting to try again) is never begun again for a
   /// change; each try asks as it is wanted then, and it is looked at again as it opens (`openEvents`).
   openedGeneration = -1;
+  /// How many times a stream of it opened (each one, a stream back in the same reconnect loop too): what a read answered
+  /// without what it asked is asked again on the next.
+  streamsOpened = 0;
   replaced: Fiber.Fiber<void, never> | null = null;
   /// The sessions shown, the latest first (`OPEN_MOST`): those a stream opened asks again (`openWithKept`).
   recentOpen: string[] = [];
@@ -1157,6 +1160,8 @@ export class Links {
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
             if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);
+            // (counted before its readers are told it is online: what they asked on the stream before is asked again)
+            link.streamsOpened++;
             self.setLink(address, { state: "online" });
             // What it is wanted for changed while it opened: taken over once by one asking as it is wanted now.
             link.openedGeneration = generation;

@@ -4528,9 +4528,9 @@ export class Data {
   }
 
   /// People's `(seq, at, author)` metadata in chat `thread` up to `upTo` from covering index `entry_person`.
-  peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] {
+  peopleOutline(station: string, thread: number, upTo: number, low = 1): { seq: number; at: number | null; author: string }[] {
     this.#readQuery({ topic: "$log", table: "entry", station, id: String(thread) });
-    return this.of(station)?.peopleOutline(station, thread, upTo) ?? [];
+    return this.of(station)?.peopleOutline(station, thread, upTo, low) ?? [];
   }
 
   /// Targeted person messages and their edits for `seqs` up to `upTo` (`chat.outline.rows`, batched `chat.said.mine`).
@@ -4542,6 +4542,11 @@ export class Data {
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, unknown> {
     this.#readQuery({ topic: "$log", table, station, id });
     return this.of(station)?.logRange(table, station, id, from, to) ?? new Map();
+  }
+
+  thingsSnapshot(station: string, id: string, to: number): ReturnType<AccountDb["thingsSnapshot"]> | undefined {
+    this.#readQuery({ topic: "$log", table: "entry", station, id });
+    return this.of(station)?.thingsSnapshot(station, Number(id), to);
   }
 
   /// A chat's entries that may say something besides words (AccountDb.logThings), read as its log is.
@@ -4590,6 +4595,11 @@ export class Data {
   /// A log's span as kept, undefined where none is (`logs.ts` `logSpanKept`): no SQL.
   logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined {
     return this.of(station)?.logSpanKept(table, station, id);
+  }
+
+  entryPresent(station: string, id: string, from: number, to: number): boolean {
+    this.#readQuery({ topic: "$log", table: "entry", station, id });
+    return this.of(station)?.entryPresent(station, id, from, to) ?? false;
   }
 
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {

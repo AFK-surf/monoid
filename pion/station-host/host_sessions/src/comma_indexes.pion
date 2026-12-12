@@ -158,9 +158,24 @@ fn moved_json(moved : Map[String, ChatsMoved]) -> String {
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+struct IndexBuild {
+  ws : String
+  usage : Bool
+  moved : String
+  spent : String
+  gate : Option[(Channel[Bool], Channel[Bool])]
+}
+
+struct IndexNotice {
+  gen : Int
+  here : String
+  told : ImmArray[(String, String)]
+}
+
 struct IndexKeeper {
   w : World
-  s : Scope
+  builds : Channel[IndexBuild]
+  notices : Channel[IndexNotice]
   data : String
   bridge : host_connects::CommaBridge
   plane : Option[host_mesh::PlaneInbox]
@@ -432,9 +447,9 @@ fn comma_apply_rows(
 // `moved` (`moved_json`'s; "": every station whole): only those stations, each by what moved of it (stats.ts `#read`
 // with `moved`), its Task rows taken away as `comma_moved_drop` says. `spent` (a JSON array): the stations whose usage
 // is read too (stats.ts `usageOf`), alone of them unless `moved` names them or is "".
-fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = []) -> Result[(Int, Int, Int), String] {
+fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = [], pool~ : Option[Channel[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
   if moved != "" {
-    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids)
+    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids, pool=pool)
   }
   match build_gate { Some((entered, release)) => { let _ = entered.send(true); let _ = release.recv() }; None => () }
   let cloud = cloud_of(data)
@@ -471,7 +486,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
         _ => ()
       }
       if peer_ids.length() > 0 {
-        let (peer_rows, peer_unread) = comma_fetch_peers_parallel(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent))
+        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), pool=pool)
         for r in peer_rows { stations.push(r) }
         for u in peer_unread { unread.push(u); unread_ids.push(u) }
       }
@@ -508,7 +523,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
 // A chats-only build of what moved (`moved`: `moved_json`'s): this station when it says "", each other station of the
 // roster it names; a station read by key gives its chats that moved and those gone, one read whole (said `whole`, or
 // from before keys) all of them. Each station `spent` names gives its usage too, or alone when `moved` does not name it.
-fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = []) -> Result[(Int, Int, Int), String] {
+fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = [], pool~ : Option[Channel[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
   let by = match base_codec::json_parse(moved) { Ok(Obj(fs)) => fs; _ => return Err("what moved is not known") }
   // (each station read, with what of its chats: none but its spending's when only `spent` names it)
   let named : Array[String] = []
@@ -555,7 +570,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
         if prop(roster, "stations") is Arr(sts) { for st in sts { ids.set(field(st, "id"), true) } }
         let wanted : Array[String] = []
         for id in peers { if ids.contains(id) { wanted.push(id) } }
-        let (rows, missing) = comma_fetch_peers_parallel(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), moved=Some(changes), gone=gone)
+        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), moved=Some(changes), gone=gone, pool=pool)
         for r in rows { stations.push(r) }
         for id in missing { unread.push(id); unread_ids.push(id) }
       }
@@ -664,21 +679,25 @@ fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool
   let spent_json = ids_json(spent)
   if usage || !x.unread_needs_usage { x.retry_at = 0L }
   x.building = true
-  let w = self.w
-  let data = self.data
-  let plane = self.plane
-  let bridge = self.bridge
-  let stopping = self.stopping
-  let busy_ms = self.busy_ms
   let gate_once = match self.build_gate {
     Some(g) => if self.build_gated.fetch_add(1) == 0 { Some(g) } else { None }
     None => None
   }
-  spawn(self.s, fn() -> Unit {
+  let _ = self.builds.send(IndexBuild::{ws, usage, moved, spent: spent_json, gate: gate_once})
+}
+
+// Keep the indexer's database on its own thread. Workers receive only immutable
+// inputs and report completion to the keeper as before.
+fn index_build_worker(w : World, data : String, plane : Option[host_mesh::PlaneInbox], bridge : host_connects::CommaBridge, stopping : AtomicInt, busy_ms : Int, builds : Channel[IndexBuild], pool : Option[Channel[IndexPeerRead]]) -> Unit {
+  while true {
+    let b = match builds.recv() { Some(v) => v; None => break }
+    if stopping.load() != 0 { break }
+    let ws = b.ws
+    let usage = b.usage
     let ids : Array[String] = []
-    let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=gate_once, moved=moved, spent=spent_json, unread_ids=ids) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+    let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, pool=pool) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
     let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc, ids_json(ids)))
-  })
+  }
 }
 
 fn IndexKeeper::retry_unread(self : IndexKeeper, x : WsIndex, now : Int64) -> Unit {
@@ -851,7 +870,7 @@ fn notify_told_usage(usage : Bool, last : Bool, gen : Int, took : Int) -> Bool {
 }
 
 fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
-  let p = match self.plane { Some(p) => p; None => return }
+  if self.plane is None { return }
   let gen = self.notify_gen.fetch_add(1) + 1
   // What moved since the last telling, and what that one said when not every station took it (its tries spent: any
   // chat, so those read this station whole).
@@ -886,11 +905,16 @@ fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
   }
   let here = field(cloud, "station")
   let told = tells.to_imm()
-  let current = self.notify_gen
-  let took = self.notify_took
-  let spent = self.notify_spent
-  let w = self.w
-  spawn(self.s, fn() -> Unit {
+  let _ = self.notices.send(IndexNotice::{gen, here, told})
+}
+
+fn index_notice_worker(w : World, p : host_mesh::PlaneInbox, notices : Channel[IndexNotice], current : AtomicInt, took : AtomicInt, spent : AtomicInt) -> Unit {
+  while true {
+    let notice = match notices.recv() { Some(v) => v; None => break }
+    let gen = notice.gen
+    if current.load() != gen { continue }
+    let here = notice.here
+    let told = notice.told
     let mut all_took = true
     for t in told {
       let (ws, said) = t
@@ -918,8 +942,8 @@ fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
       )
       if !ok { all_took = false }
     }
-    if all_took { took.store(gen) } else if current.load() == gen { spent.store(gen) }
-  })
+    if current.load() == gen { if all_took { took.store(gen) } else { spent.store(gen) } }
+  }
 }
 
 // What each workspace's other stations are told of this station's reads, as `by` says it now; when they are told next.
@@ -931,7 +955,27 @@ fn take_active(active : Map[String, String], by : String, notify_at : Int64, now
 
 // The keeper's thread: until the bridge's asks close (the sessions actor stopping).
 pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None) -> Unit {
-  let k = IndexKeeper::{ w: w, s: s, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: AtomicInt::new(0), stopping: AtomicInt::new(0), active: Map::new(), notify_moved: ChatsMoved::new(), notify_last: ChatsMoved::new(), notify_took: AtomicInt::new(0), notify_spent: AtomicInt::new(-1), notify_usage_at: 0L, notify_usage: false, notify_last_usage: false, reads: None, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let builds : Channel[IndexBuild] = Channel::new(0)
+  let notices : Channel[IndexNotice] = Channel::new(0)
+  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: AtomicInt::new(0), stopping: AtomicInt::new(0), active: Map::new(), notify_moved: ChatsMoved::new(), notify_last: ChatsMoved::new(), notify_took: AtomicInt::new(0), notify_spent: AtomicInt::new(-1), notify_usage_at: 0L, notify_usage: false, notify_last_usage: false, reads: None, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let stopping = k.stopping
+  let current = k.notify_gen
+  let took = k.notify_took
+  let spent = k.notify_spent
+  // One peer pool per builder preserves the per-build concurrency limit.
+  // Only the builder closes its pool, after the last reply has arrived.
+  for _i in 0..<2 {
+    let pool = match plane { Some(_) => Some(index_peer_pool(s)); None => None }
+    spawn(s, fn() -> Unit {
+      index_build_worker(w, data, plane, bridge, stopping, busy_ms, builds, pool)
+      match pool { Some(work) => work.close(); None => () }
+    })
+  }
+  // Serialize acknowledgements. A slower notice must never replace a newer generation.
+  match plane {
+    Some(p) => spawn(s, fn() -> Unit { index_notice_worker(w, p, notices, current, took, spent) })
+    None => ()
+  }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   while true {
     let wait = k.due(clock_now_ms(w))
@@ -943,6 +987,8 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   k.stopping.store(1)
   let _ = bridge.index_kept.fetch_add(-1)
   let _ = k.notify_gen.fetch_add(1)
+  builds.close()
+  notices.close()
   for ws in k.all.keys() { k.all[ws].db.close() }
   match k.reads { Some(db) => db.close(); None => () }
 }

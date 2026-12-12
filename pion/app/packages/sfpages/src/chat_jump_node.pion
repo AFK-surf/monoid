@@ -774,15 +774,34 @@ fn chat_to_newest(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
   }
   let cv = signals::untracked(view)
   // (where it could not be had, the list no longer waiting for it: chat_goes_to's `newer`)
-  if sfbase::chat_latest_now(src, r, cv, sf::t("web-main.chat.toLatest"), failed=fn() {
-    jump.latest = false
-    jump.latest_asked.set(false)
-  }) {
-    jump.latest = true
-    jump.latest_asked.set(true)
-  } else {
+  if !chat_latest_ask(src, r, jump, cv) {
     chat_to_end(jump, place)
   }
+}
+
+///|
+/// Chat `r`'s latest page asked from here (`cv` its view as it is now), where its window is short of its end (true;
+/// false where it is not, nothing asked). Coming (`latest_asked`) only till it is answered, either way, so a press
+/// after it asks again and never waits on one that was answered; the list goes to its end as the page comes
+/// (`latest`) unless it could not be had.
+fn chat_latest_ask(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, cv : sfbase::ChatView) -> Bool {
+  // (what its answer said where it came before the ask returned: 1 had, 2 not had)
+  let said : signals::Ref[Int] = signals::ref_new(0)
+  let asked = sfbase::chat_latest_now(src, r, cv, sf::t("web-main.chat.toLatest"), ok=fn() {
+    said.v = 1
+    jump.latest_asked.set(false)
+  }, failed=fn() {
+    said.v = 2
+    jump.latest = false
+    jump.latest_asked.set(false)
+  })
+  if asked && said.v != 2 {
+    jump.latest = true
+    if said.v == 0 {
+      jump.latest_asked.set(true)
+    }
+  }
+  asked
 }
 
 ///|
@@ -1512,13 +1531,7 @@ fn chat_ask_press(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
     let cv = signals::untracked(view)
     if cv.state_ask == Some(seq) {
       // (the one the chat's end stands on: the chat's end, its latest page first where the window is short of it)
-      if sfbase::chat_latest_now(src, r, cv, sf::t("web-main.chat.toLatest"), failed=fn() {
-        jump.latest = false
-        jump.latest_asked.set(false)
-      }) {
-        jump.latest = true
-        jump.latest_asked.set(true)
-      } else {
+      if !chat_latest_ask(src, r, jump, cv) {
         chat_to_end(jump, place)
       }
       return

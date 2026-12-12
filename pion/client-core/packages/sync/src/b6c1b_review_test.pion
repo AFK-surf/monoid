@@ -102,7 +102,7 @@ test "b6c1b R2: consecutive acknowledged renames supersede old overlays and dele
     let _ = rt.run_ready()
     station.answer("PUT", "/threads/7/title", 200, "{}")
     let _ = rt.run_ready()
-    ch_must(core.local_outbox.queued_overlays.length() == 1 && core.local_outbox.queued_overlays[0].done, "only the latest done rename is shown")
+    ch_must(core.local_outbox.queued_overlays.length() == 1 && core.local_outbox.queued_overlays.values()[0].done, "only the latest done rename is shown")
   }
   b6b_event(core, "chat-shared-removed", "{\"id\":\"chat\"}")
   ch_must(core.local_outbox.queued_overlays.length() == 0, "a removed row retires its rename")

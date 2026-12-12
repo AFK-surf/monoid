@@ -106,7 +106,7 @@ pub fn ClientCore::attach_station_transport(
     Some(es) => Some(es.with_build(self.build_said).with_client_trace(station, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(station) })))
     None => None
   }
-  self.local_outbox.register_station_transport(station, transport)
+  self.local_outbox.register_traced_station_transport(station, transport)
   match streams {
     Some(x) => self.set_station_streams(station, x)
     None => self.station_streams.remove(station)

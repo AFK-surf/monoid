@@ -700,7 +700,6 @@ test("lock entries the plane brings that a full disk refuses to write are not ta
       hearLines(null);
     }
     assert.equal(sent.length, 0, `no lock.put given the plane: ${JSON.stringify(sent)}`);
-    assert.equal(w.cloud.planeParted.size, 0, "no parting kept");
     assert.equal(lines.filter((l) => /parted/.test(l.message)).length, 0, "no parting said");
     // Written once the disk has room: the plane's head is kept, nothing parted.
     presenceTs.applyState(w.cloud, JSON.stringify({ type: "lock", entries: [next] }), (f) => void sent.push(f));

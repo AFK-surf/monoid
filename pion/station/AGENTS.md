@@ -6,7 +6,7 @@ Standalone Pion station workspace (`pion.toml`) with pinned `AFK-surf/pion` tool
 
 - Keep `pion/station/` self-contained: do not depend on `pion/client-core/`, `pion/app/`, or UI packages.
 - Do not modify `pion/base/`, `pion/client-core/`, or `pion/app/` from station-migration work (propose upstream `pion/base/` fixes separately). Slice-wiring PRs may update the corresponding `station/src/` switch entrypoints alongside `pion/station/`.
-- Foreign threads in `packages/host_shim/native/station_host.c` never invoke Pion callbacks; they only enqueue native events and signal the single-threaded event loop. `sth_stop` drops only `STH_EV_SHELL_DONE` events and preserves queued stdin data and EOF.
+- Foreign threads in `host_shim` only signal native waiters. The sessions actor alone drains its queue. Workers wait for their own replies. `sth_stop` preserves stdin, EOF and system events.
 - Direct SQLite FFI in `packages/sqlite_ffi/native/station_sqlite.c` calls the `sqlite3_*` symbols bundled in `libstillfail_shell.a`, behind generation-checked handle tables (no UAF on double-close or double-finalize) looked up with no lock: a handle is used and closed only by the thread holding its `sql_db::Db`.
 - `--smoke-rc-soak` verifies deterministic RC reclamation and bounded RSS plateau for **acyclic object graphs** only; Pion RC does not auto-collect strong reference cycles, so long-lived station workers must break cycles via owner IDs or explicit `close()`.
 - A comment naming station/mb (a `.mbt` file, a MoonBit package) means the MoonBit station this was ported from, deleted with the MoonBit reader (`git show 3b36e2af87:station/mb/<path>`). It stays the reference for that format or protocol; keep such comments as they are.

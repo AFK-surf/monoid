@@ -528,3 +528,13 @@ test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follo
   debug_assert(ultra_too_old(h, words) == words.tr("station.login.ultraTooOld", [("runtime", "Hermes Agent"), ("version", "2.0")]), "too old")
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "overview base profiles reuse only the same workspace, role and home scope" {
+  let a = host_mesh::Viewer::{ sub: "a", email: "a@example.com", name: "A", role: "owner", workspace: "one", home: true, device: "d", lock_base: None, lock_proof: None }
+  let key = profile_projection_key(Some(a))
+  debug_assert(key == profile_projection_key(Some(host_mesh::Viewer::{..a, device: "other"})), "same profiles across devices")
+  debug_assert(key != profile_projection_key(None), "station view")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, role: "member"})), "member view")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, workspace: "two"})), "other workspace")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, home: false})), "joined workspace")
+}

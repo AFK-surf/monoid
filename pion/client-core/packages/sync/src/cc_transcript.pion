@@ -53,20 +53,6 @@ pub struct TOlder {
   misses : Int
 }
 
-/// Cached live transcript timeline and timeline-derived activity for one `(station, key)`.
-pub struct LiveTimeline {
-  db_id : Int
-  mut tr_gen : Int64
-  mut from : Int
-  mut end : Int
-  mut used : Int64
-  mut timeline : Array[base_codec::Json]
-  scan : present::TimelineScan
-  mut act_base : Option[present::ActivityTimeline]
-  mut act_lang : String
-  mut act_stations : Array[(String, String)]
-}
-
 /// Cached window read of `slack_said` for one `(station, session)` (`cc_elsewhere.pion`).
 pub struct SlackSaidCacheEntry {
   own : Option[String]

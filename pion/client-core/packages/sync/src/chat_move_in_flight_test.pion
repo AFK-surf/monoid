@@ -124,7 +124,7 @@ fn mif_landed(st : ChaosStation, th : Int) -> String {
 
 fn mif_outbox(core : ClientCore) -> String {
   let q : Array[String] = []
-  for m in core.local_outbox.queued_messages { q.push(m.client_key + "@" + m.station + "/" + m.thread.to_string() + " " + m.state) }
+  for m in core.local_outbox.queued_messages.values() { q.push(m.client_key + "@" + m.station + "/" + m.thread.to_string() + " " + m.state) }
   q.join("; ")
 }
 
@@ -358,14 +358,14 @@ test "chat move in flight: moved away and back before its POST is answered, the 
   mif_hand_over(s2, 42, s1, 7, back)
   chaos_pages_pump(core, rt, 500)
   let mut at = ""
-  for m in core.local_outbox.queued_messages { if m.client_key == "ck-a" { at = m.station + "/" + m.thread.to_string() } }
+  for m in core.local_outbox.queued_messages.values() { if m.client_key == "ck-a" { at = m.station + "/" + m.thread.to_string() } }
   if at != "ws/s1/7" { panic("fixture: ck-a back at the source, is at " + at + "; outbox " + mif_outbox(core)) }
   // the POST that went out from here is answered: written
   let _ = chaos_persist(s1, 7, "ck-a")
   let (_, k) = held1.posts[0]
   k(chaos_ok("{\"n\":1}"))
   chaos_pages_pump(core, rt, 3000)
-  if core.local_outbox.moved_flights.length() != 0 { panic("a flight left after its answer: " + core.local_outbox.moved_flights.length().to_string()) }
+  if core.local_outbox.delivering_threads.length() != 0 { panic("a flight left after its answer: " + core.local_outbox.delivering_threads.length().to_string()) }
   if core.local_outbox.in_flight_thread_count() != 0 { panic("a lane left held") }
   mif_send(core, 2, "ck-b", "")
   chaos_pages_pump(core, rt, 200)

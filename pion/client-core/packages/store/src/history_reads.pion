@@ -183,14 +183,14 @@ pub fn history_threads_behind(db : sql::Sql, st : String, first : Int) -> Array[
 
 /// How far a thread goes as its summary says (0 when none is held) (`threadLast`).
 pub fn history_thread_last(db : sql::Sql, st : String, thread : Int) -> Int {
+  history_thread_last_read(db, st, thread).unwrap_or(0)
+}
+
+/// A missing thread or a NULL last gives Some(0). Only a failed read gives None.
+pub fn history_thread_last_read(db : sql::Sql, st : String, thread : Int) -> Option[Int] {
   match db.all("SELECT last FROM thread WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(thread)]) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match sql::col_opt_int64(rows[0], 0) { Some(v) => v.to_int(); None => 0 }
-    } else {
-      0
-    }
-    sql::SqlResult::Err(_) => 0
+    sql::SqlResult::Ok(rows) => Some(if rows.length() > 0 { sql::col_opt_int64(rows[0], 0).unwrap_or(0L).to_int() } else { 0 })
+    sql::SqlResult::Err(_) => None
   }
 }
 
