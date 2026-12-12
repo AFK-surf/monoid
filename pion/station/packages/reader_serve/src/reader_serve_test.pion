@@ -321,7 +321,7 @@ fn slow_fields(j : base_codec::Json) -> Array[String] {
       for f in fields {
         match f.1 {
           base_codec::Json::Str(s) => out.push(f.0 + "=" + s)
-          base_codec::Json::Num(_, repr) => out.push(f.0 + "=" + repr)
+          base_codec::Json::Num(n, repr) => out.push(f.0 + "=" + base_codec::json_num_repr(n, repr))
           _ => out.push(f.0 + "=?")
         }
       }

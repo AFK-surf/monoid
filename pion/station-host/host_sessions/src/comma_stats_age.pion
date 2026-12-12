@@ -301,7 +301,7 @@ fn js_array_to_string(xs : Array[base_codec::Json]) -> Result[String, String] {
     if i > 0 { sb.write_string(",") }
     match xs[i] {
       Str(s) => sb.write_string(s)
-      Num(n, repr) => sb.write_string(if repr != "" { repr } else { n.to_string() })
+      Num(n, repr) => sb.write_string(base_codec::json_num_repr(n, repr))
       Bool(true) => sb.write_string("true")
       Bool(false) => sb.write_string("false")
       Null => ()
