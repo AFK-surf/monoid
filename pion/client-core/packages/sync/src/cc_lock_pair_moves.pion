@@ -10,6 +10,7 @@ import "protocol"
 /// A workspace's lock moved here (the cloud's word, a station's, or a write of this device's): a try still looking
 /// follows it, and one waiting for a lock to name it hears it (`pairs.moved`).
 pub fn ClientCore::pair_lock_moved(self : ClientCore, ws : String) -> Unit {
+  self.pair_pending_prune()
   match self.pair.moved_hook {
     Some(f) => f(ws)
     None => ()

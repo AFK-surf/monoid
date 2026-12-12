@@ -608,16 +608,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       for i in 0..<staged_job_ops.length() {
         self.apply_committed_job_op(staged_job_ops[i])
       }
-      if changed_chats.length() > 0 {
-        self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
-      }
-      self.take_rows_told(unlisted[0])
-      if changed_chats.length() > 0 {
-        match self.woke.on_chats_changed {
-          Some(cb) => cb(self.station, changed_chats)
-          None => ()
-        }
-      }
+      self.publish_changed_rows(changed_chats, unlisted[0])
       if live_thread_entries.length() > 0 {
         match self.woke.on_live_entries {
           Some(cb) => {
@@ -1346,7 +1337,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               let misses = self.attempts
               let cloud = if self.cloud_is_down() { "down" } else { "up" }
               let st_state = self.link.state
-              let err_msg = match self.link.message(self.shared_lang) {
+              let err_msg = match self.link.message(self.shared_lang, origin=self.shared_origin) {
                 Some(m) => m
                 None => match ended_err[0] { Some(e) => effect_error_text(e); None => "disconnected" }
               }

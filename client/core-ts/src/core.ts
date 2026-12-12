@@ -652,6 +652,7 @@ export class Core {
           ...ownLockEnv(inner),
           changed: () => {
             inner.adb.touched();
+            pairing.personalChanged(inner);
             inner.rigs?.touched();
             for (const [ws] of inner.workspaces.owned()) {
               lockSeen(inner).touch(`lock ${ws}`);

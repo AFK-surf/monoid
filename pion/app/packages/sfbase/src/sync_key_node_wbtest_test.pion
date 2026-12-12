@@ -318,3 +318,49 @@ test "sync key node: reset_on change between two active workspaces with delay_ms
     }
   }
 }
+
+///|
+test "sync key node: its even turning is a look by the clock, nothing built or painted for it, with motion reduced too" {
+  for reduced in [false, true] {
+    let syncing = signals::signal(Some("正在同步"))
+    let x = signals::signal(0.0)
+    let t = ui::Tester::tree(fn(root) {
+      root.clips(.Is(true)) |> ignore
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      root.box(fn(b) {
+        b.offset(.By(fn() { (x.get(), 0.0) })) |> ignore
+        sync_key_node(b, tips, 34.0, 20.0, fn() { syncing.get() }, delay_ms=0.0)
+      }) |> ignore
+    }, w=200.0, h=100.0, time=0.0, env=if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] })
+    t.run_for(motion::presence_in_ms + 50.0)
+    t.check_looks(false)
+    let before = sync_drawn_angle(t)
+    for _ in 0..<6 {
+      t.frame_at(t.time() + 16.0)
+      let perf = t.frame_perf()
+      if !perf.looks || perf.painted || t.built_why() != "" { panic("a turning frame was built or painted (reduced \{reduced}): \{t.built_why()}") }
+    }
+    if sync_drawn_angle(t) == before { panic("the mark did not turn (reduced \{reduced})") }
+    x.set(500.0)
+    t.run_for(100.0)
+    if t.wanted_after() != dmath::inf() { panic("a sync mark out of sight kept a frame pending: \{t.wanted_why()}") }
+    let requests = t.frames_on()
+    t.run_as_host(sync_turn_ms / 4.0, skip_unasked=true)
+    if t.frames_on() != requests { panic("the hidden mark asked for another frame") }
+    x.set(0.0)
+    t.frame_at(sync_turn_ms * 1.25)
+    if t.wanted_after() == dmath::inf() || (sync_drawn_angle(t) - sync_turned(0.25)).abs() > 0.00001 { panic("the mark did not resume at the current angle") }
+    // The tick stands still. Restart before the key fades, with the same mark still mounted.
+    syncing.set(Option::None)
+    t.draw()
+    t.run_for(sync_settle_most + sync_back_ms + sync_tick_ms)
+    if !sync_key_said(t, "正在同步") || sync_drawn_angle(t) != 0.0 || t.wanted_after() == 0.0 { panic("the completed mark did not stand still: \{t.wanted_why()}") }
+    syncing.set(Some("正在同步"))
+    t.draw()
+    t.run_for(motion::presence_in_ms + 50.0)
+    let next = t.time() + 16.0
+    t.frame_at(next)
+    let p = next / sync_turn_ms
+    if !t.frame_perf().looks || t.frame_perf().painted || (sync_drawn_angle(t) - sync_turned(p - p.floor())).abs() > 0.00001 { panic("the mark did not restart by the clock") }
+  }
+}

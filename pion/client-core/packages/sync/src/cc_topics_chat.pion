@@ -285,12 +285,17 @@ pub fn ClientCore::answer_chat_topic(
   host : TopicHost,
   for_sub : Bool = true,
   attend_session : Option[String] = None,
+  page_read : Bool = false,
 ) -> Option[protocol::CoreEvent] {
+  let deps = self.chat_page_reads.deps
+  let outer = deps.reading
+  if !page_read { deps.reading = None }
   // (the workspace's record read once while the page is made and shaped, `workspace_doc`)
   let answer_from = self.spent_begin()
   let out = self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
     self.answer_chat_topic_made(id, topic, host, for_sub, attend_session)
   })
+  deps.reading = outer
   self.spent_end("chat.answer", answer_from)
   out
 }
@@ -376,7 +381,8 @@ fn ClientCore::answer_chat_view(
     Ok(t) => t
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
   }
-  if !self.can_read_station(st) || !self.can_read_station(final_st) {
+  self.page_read_target(final_st, final_th, final_sess)
+  if !self.can_read_station(st) || !self.page_station_open(final_st, final_th) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let eff_th = match final_th {
@@ -386,15 +392,9 @@ fn ClientCore::answer_chat_view(
       None => None
     }
   }
+  self.page_read_target(final_st, eff_th, final_sess)
   self.note_chat_sub_target(id, final_st, eff_th)
-  let chat_confirm_key = match eff_th {
-    Some(th) => "chat:" + final_st + "/" + th.to_string()
-    None => "chats:" + final_st
-  }
-  if !self.can_read_station_key(final_st, chat_confirm_key) {
-    self.ensure_confirmed_station_refresh(final_st, chat_confirm_key, thread=eff_th)
-    return Some(protocol::CoreEvent::Waiting(id))
-  }
+  if !self.page_chat_confirmed(final_st, eff_th) { return Some(protocol::CoreEvent::Waiting(id)) }
   match (eff_th, final_sess) {
     (None, Some(key)) => {
       match self.transcripts.detail_refused.get(tk(final_st, key)) {
@@ -437,6 +437,9 @@ fn ClientCore::answer_chat_view(
   }
   let overview_from = self.spent_begin()
   let part = self.chat_overview(final_st)
+  if self.chat_page_reads.deps.reading.is_some() {
+    self.page_overview_read(final_st, part, ["slackUsers", "connects", "features", "move"])
+  }
   self.spent_end("chat.overview", overview_from)
   let profile = self.chat_profile_reader(final_st, part)
   let settlements : Array[(String, Int, views::SettledOutbox)] = []
@@ -500,6 +503,10 @@ fn ClientCore::answer_chat_view(
       let draw_from = self.spent_begin()
       let drawn = present::chat_drawn(self.draw_files_and_links(with_first, final_st, page.draw, host.lang))
       self.spent_end("chat.draw", draw_from)
+      if self.chat_page_reads.deps.reading.is_some() && shown_row.length() > 0 {
+        self.page_read_target(final_st, None, cj_string(shown_row[0], "id"))
+        self.page_read_target(final_st, None, cj_string(shown_row[0], "session"))
+      }
       let j = if shown_row.length() == 0 { drawn } else if eff_th.is_none() {
         with_agent_place(drawn, shown_row[0], part, host.lang)
       } else {
@@ -821,9 +828,7 @@ fn ClientCore::answer_pending_chat_topic(
   key : String,
   host : TopicHost,
 ) -> Option[protocol::CoreEvent] {
-  if !self.can_read_station(st) {
-    return Some(protocol::CoreEvent::Waiting(id))
-  }
+  if !self.page_station_open(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
   // (one asked for on another station is no chat of this one's)
   let compact = match topic.param("compact") {
     Some(base_codec::Json::Bool(b)) => b
@@ -839,6 +844,7 @@ fn ClientCore::answer_pending_chat_topic(
     None =>
     match self.resolve_made_pending_session(st, key) {
       Some((made_key, th)) if th > 0 => {
+        self.page_read_target(st, Some(th), Some(made_key))
         self.mark_chat_cold_done(st, th)
         let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
         if compact {
@@ -854,6 +860,7 @@ fn ClientCore::answer_pending_chat_topic(
   }
   match op.made {
     Some((made_key, th)) => {
+      self.page_read_target(st, Some(th), Some(made_key))
       self.mark_chat_cold_done(st, th)
       let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
       if compact {
@@ -865,11 +872,7 @@ fn ClientCore::answer_pending_chat_topic(
       }
     }
     None => {
-      let confirm_key = "chats:" + st
-      if !self.can_read_station_key(st, confirm_key) {
-        self.ensure_confirmed_station_refresh(st, confirm_key, thread=None)
-        return Some(protocol::CoreEvent::Waiting(id))
-      }
+      if !self.page_chat_confirmed(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
       self.note_pending_chat_shown(st, key)
       let view = views::project_pending_chat(
         op.queue,
@@ -925,7 +928,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   }
   let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
   let exclude = topic_text(topic, "exclude")
-  let _ = self.search_chat_state(topic, ws_scope, messages > 0 && words.length() > 0)
+  let _ = self.search_chat_state(topic, ws_scope)
   let cached_hits = match self.search_picker_chat_matches(briefs, words, exclude, lim + 1, opened) {
     sql::SqlResult::Ok(rows) => {
       if self.station_searches.find_partial && self.station_searches.find_defer {
@@ -980,7 +983,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
         said = present::cj_at(j, "words")
       }
       // (chats not ready to be found yet: what it lists may lack some, `cc_chat_find.pion`; always emitted as `ChatSearchView`'s default)
-      let reading = words.length() > 0 && self.chat_find_reading()
+      let reading = words.length() > 0 && (self.chat_find_reading() || (messages > 0 && self.search_said_reading(topic)))
       let fields = [("items", base_codec::json_arr(items)), ("words", said), ("messages", found), ("reading", base_codec::json_bool(reading))]
       let value = base_codec::json_obj(fields)
       return Some(protocol::CoreEvent::Value(id, self.search_out(id, value, active), None))

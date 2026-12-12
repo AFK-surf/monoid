@@ -84,6 +84,11 @@ struct SettingsFixture {
   mut pairing_code : String
   mut pairing_more : Bool
   mut pairing_clarity : Bool
+  mut pending_approval : Bool
+  mut pending_approval_ended : String
+  mut pending_approval_id : String
+  // its approval let in where it could and refused in the other (`failed`), still offered for what failed
+  mut pending_partial : Bool
   mut protecting : Bool
   pending : Array[String]
   mut upgrade : String
@@ -504,6 +509,10 @@ fn fixture_reset() -> Unit {
   fx.pairing_code = "482915"
   fx.pairing_more = false
   fx.pairing_clarity = false
+  fx.pending_approval = false
+  fx.pending_approval_ended = ""
+  fx.pending_approval_id = ""
+  fx.pending_partial = false
   fx.protecting = false
   fx.pending.clear()
   fx.upgrade = ""
@@ -695,6 +704,18 @@ pub fn fixture_draft_followed() -> Unit {
 /// How the new device's prompt went (`lockPrompt.deny` "deny", `lockPrompt.hide` "hide"; "" while it is up).
 pub fn fixture_pair_ended() -> String {
   fx.pair_ended
+}
+
+///|
+/// How a persisted pending approval prompt went (`lockPrompt.approvePending` "approve", `lockPrompt.dismissPending` "dismiss"; "" while up).
+pub fn fixture_pending_approval_ended() -> String {
+  fx.pending_approval_ended
+}
+
+///|
+/// The id passed to the last `lockPrompt.approvePending` or `lockPrompt.dismissPending` call.
+pub fn fixture_pending_approval_id() -> String {
+  fx.pending_approval_id
 }
 
 ///|
@@ -1428,6 +1449,11 @@ pub fn fixture_page(mode : String) -> String {
       fx.pairing = true
       fx.lock_case = "role"
     }
+    "settings-pending-approval" | "settings-pending-approval-other" | "settings-security-pending-approval" => fx.pending_approval = true
+    "settings-security-pending-approval-partial" => {
+      fx.pending_approval = true
+      fx.pending_partial = true
+    }
     // 密钥 before the library, this device not signing: verified once by a press, or what it waits for
     // 密钥 before the library, this device not signing: verified once by a press, or what it waits for
     "settings-vault-confirm" => fx.lock_case = "confirm"
@@ -1649,7 +1675,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connects-motion" => "connects"
     "settings-vault-motion" => "vault-items"
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
-    "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
+    "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-pending-approval" | "settings-security-pending-approval-partial" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
     m if m.starts_with("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     m if m.starts_with("settings-scheduling") => {
@@ -1660,7 +1686,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
-    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
+    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-pending-approval" | "settings-pending-approval-other" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
     "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     // (the notifications' page; the system having refused them: its banner's way to allow them)
@@ -3446,6 +3472,37 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       }])
     } else {
       codec::Json::Array([])
+    }), ("pendingApprovals", if fx.pending_approval {
+      let other = mode == "settings-pending-approval-other"
+      let remaining = fx.pending_partial && fx.pending_approval_ended == "approve"
+      let places = pairing_places()
+      let fields = [
+        ("id", str("pend-1")),
+        ("device", str("d-new")),
+        ("name", str(if other { "梅" } else { "林" })),
+        ("email", str(if other { "mei@example.com" } else { "lin@example.com" })),
+        ("kind", str("app")),
+        ("label", str("Pixel 9")),
+        ("deviceText", str("Pixel 9")),
+        ("deviceCode", str("K7M-4PX")),
+        ("ownRequest", if other { codec::Json::False } else { codec::Json::True }),
+        ("willSign", codec::Json::True),
+        ("workspaces", codec::Json::Array(if remaining { [places[1]] } else { places })),
+        ("created_at", codec::Json::Number(0.0, Option::None)),
+        ("expiresAt", codec::Json::Number(86400000.0, Option::None)),
+        ("untilText", str("12月12日 14:05 前有效")),
+      ]
+      if other {
+        fields.push(("roleText", str("「星火工作室」：批准后以管理员身份加入")))
+      } else if !remaining {
+        fields.push(("handoverVaults", codec::Json::Array([
+          obj([("id", str("v1")), ("name", str("林的库")), ("scope", str("personal")), ("items", codec::Json::Number(5.0, Option::None)), ("workspace", str("ws1")), ("workspaceName", str("星火工作室"))]),
+          obj([("id", str("v-ws")), ("name", str("Workspace 密钥库")), ("scope", str("workspace")), ("items", codec::Json::Number(3.0, Option::None)), ("workspace", str("ws1")), ("workspaceName", str("星火工作室"))]),
+        ])))
+      }
+      codec::Json::Array([obj(fields)])
+    } else {
+      codec::Json::Array([])
     })]),)
     // (远程's Maple, online beside Willow: its display, its browser to make a tab of)
     // (远程's Maple, online beside Willow: its display, its browser to make a tab of)
@@ -4057,6 +4114,19 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     "lockPrompt.deny" | "lockPrompt.hide" => {
       fx.pairing = false
       fx.pair_ended = if name == "lockPrompt.deny" { "deny" } else { "hide" }
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "lockPrompt.approvePending" if fx.pending_partial && fx.pending_approval_ended == "" => {
+      fx.pending_approval_ended = "approve"
+      fx.pending_approval_id = text(p, "id")
+      fx_changed()
+      Some(Ok(obj([("workspaces", codec::Json::Array([str("ws1")])), ("notKept", str("存储空间不足")), ("failed", codec::Json::Array([obj([("ws", str("ws2")), ("error", str("「个人」的站点暂时连不上"))])]))])))
+    }
+    "lockPrompt.approvePending" | "lockPrompt.dismissPending" => {
+      fx.pending_approval = false
+      fx.pending_approval_ended = if name == "lockPrompt.approvePending" { "approve" } else { "dismiss" }
+      fx.pending_approval_id = text(p, "id")
       fx_changed()
       Some(Ok(obj([])))
     }

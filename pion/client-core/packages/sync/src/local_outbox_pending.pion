@@ -1330,7 +1330,7 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   }
   // (its files let go of with it: `chatDiscard`'s `release`)
   (self.on_uploads_sent)(upload_ids_of(m.raw_json))
-  self.outbox.tell(CoreEvent::OverlayRolledBack(station, m.client_key, "chat.send", "discarded", ""))
+  self.tell_send_rollback(m, "discarded", "")
   // (what waited behind it goes now)
   if self.online {
     self.pump_thread(rt, station, thread)

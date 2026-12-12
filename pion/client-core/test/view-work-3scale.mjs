@@ -59,7 +59,6 @@ const SCALING_METRICS = ["rows", "bytes", "chatJsonRows", "rankedSearchRows"];
 // Every pair listed here MUST still grow (`s31 > s11`) — once fixed, remove it so the set only falls.
 // Notice: ZERO causes grow in `chatJsonRows` or `rankedSearchRows` under `shown ×3`!
 const OVER_SHOWN = {
-  quota: ["rows", "bytes"],
   message: ["rows", "bytes"],
   minute: ["rows", "bytes"],
   agent: ["rows", "bytes"],
@@ -74,15 +73,11 @@ const OVER_SHOWN = {
   down: ["rows", "bytes"],
   sample: ["rows", "bytes"],
   file: ["rows", "bytes"],
-  device: ["rows", "bytes"],
   approved: ["rows", "bytes"],
-  used: ["rows", "bytes"],
   member: ["rows", "bytes"],
   session: ["rows", "bytes"],
   decided: ["rows", "bytes"],
   updating: ["rows", "bytes"],
-  machine: ["rows", "bytes"],
-  login: ["rows", "bytes"],
   rates: ["rows", "bytes"],
   subchat: ["rows", "bytes"],
 };
@@ -157,7 +152,7 @@ const MENU_QUERIES = ["", "迁", "迁移", "迁移方", "a", "ab", "deploy", "sl
 /// The menu's `limit` (the corpus's `chatSearch`, as the app asks it).
 const MENU_LIMIT = 8;
 
-async function setupRig(pion, dbPath, scale, run) {
+export async function setupRig(pion, dbPath, scale, run) {
   const call = (op, args) => pion.call(null, op, args, false);
   const wire = (msg) => call("viewwork.wire", { msg });
   await call("viewwork.open", {
@@ -261,7 +256,7 @@ async function setupRig(pion, dbPath, scale, run) {
     ids.set(id, item.name);
     subMsgs.push({ id, subscribe: item.subscribe, keyed: true });
   }
-  await call("viewwork.wireBatch", { msgs: subMsgs });
+  const first = await call("viewwork.wireBatch", { msgs: subMsgs });
   if (!run.long) {
     await call("viewwork.streamChunk", {
       kind: "resources",
@@ -277,7 +272,7 @@ async function setupRig(pion, dbPath, scale, run) {
     });
   }
   await call("viewwork.advance", { ms: 299 });
-  return { call, wire, ids, nextId: () => next++ };
+  return { call, wire, ids, first: first.ok, nextId: () => next++ };
 }
 
 const SQL_COUNT_KEYS = [

@@ -1220,7 +1220,7 @@ fn publish_viz_live(parent : view::View, r : sfbase::ChatRef, k : String, a : sf
         sf::style_node(b, fn() { sfbase::viz_wait_under }, loc="src/sfpages/publish.pion@stillfail")
         b.box(fn(i) {
           sf::style_node(i, fn() { sfbase::viz_wait }, loc="src/sfpages/publish.pion@stillfail")
-          sf::breathe_node(i, loc="src/sfpages/publish.pion@stillfail")
+          sf::breathe_marks(i)
         }, loc="src/sfpages/publish.pion@stillfail")
         |> ignore
       })

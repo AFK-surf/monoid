@@ -545,26 +545,58 @@ pub fn days_new(key : String, days : Array[ChatDay]) -> Bool {
 }
 
 ///|
-/// `days` as shown: while `hold` (a finger on the list, or it moving) rows keep their
-/// places and their days, each with what is new of it, so the row about to be tapped does not move away; ones gone
-/// go, new ones come in where they would be in their day (a day not shown yet comes where it would be). Let go, the
-/// list is as it is.
-pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[ChatDay] {
+/// A date heading can change in place, for example when the only chat is pinned.
+/// A project group can also have subheadings, a collapsed state and a link for more chats.
+fn same_day_rows(shown : Array[ChatDay], days : Array[ChatDay]) -> Bool {
+  if shown.length() != days.length() { return false }
+  for i, d in days {
+    let old = shown[i]
+    if old.group_kind != "" || d.group_kind != "" || !old.day_breaks.is_empty() ||
+    !d.day_breaks.is_empty() || old.items.length() != d.items.length() {
+      return false
+    }
+    for j, item in d.items {
+      if row_name(item) != row_name(old.items[j]) { return false }
+    }
+  }
+  true
+}
+
+///|
+/// A tray keeps a position. The chat's current group can differ from the one just above the tray.
+fn restore_held_chat(out : Array[(ChatDay, Array[ChatItem])], day : ChatDay, item : ChatItem, anchor : String, at : Int) -> Unit {
+  let mut after = 0
+  for i, group in out {
+    if group.0.key == day.key {
+      let items = group.1
+      let slot = if anchor != day.key || at < 0 { 0 } else if at > items.length() { items.length() } else { at }
+      collections::arr_insert(items, slot, item)
+      return
+    }
+    if group.0.key == anchor { after = i + 1 }
+  }
+  // The archived chat was the last one in its group. Restore only that chat.
+  collections::arr_insert(out, after, (day, [item]))
+}
+
+///|
+/// Keep the rows under a hand in place, with fresh contents. Remove chats that disappeared.
+/// During mouse hover, defer insertions above any existing row. A page at the end can still appear.
+pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Bool = false, undo? : (String, String, Int)) -> Array[ChatDay] {
   let shown = collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([])
-  if !hold || shown.is_empty() {
+  if hold && !shown.is_empty() && !days_new(key, days) {
+    return shown
+  }
+  if !hold || shown.is_empty() || (hover && same_day_rows(shown, days)) {
     shown_days.set(key, days)
     held_from.set(key, days)
     return days
-  }
-  // (nothing come since the order shown was made: the very same, not made again each frame the list is held)
-  if !days_new(key, days) {
-    return shown
   }
   let fresh : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
   let meta : collections::OrderedMap[String, ChatDay] = collections::ordered_map_new()
   let row_day : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let index_day_breaks = fn(d : ChatDay, overwrite : Bool) {
-    if !d.day_breaks.is_empty() {
+    if !d.day_breaks.is_empty() || (hover && overwrite && d.group_kind != "") {
       let mut bi = 0
       let mut cur_lbl = ""
       for i, item in d.items {
@@ -572,7 +604,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
           cur_lbl = d.day_breaks[bi].1
           bi += 1
         }
-        if cur_lbl != "" {
+        if cur_lbl != "" || (hover && overwrite) {
           let rk = row_name(item)
           if overwrite || !collections::ordered_map_contains_mapkey(row_day, rk) {
             row_day.set(rk, cur_lbl)
@@ -594,7 +626,8 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
     }
   }
   let held : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let out : Array[(ChatDay, Array[ChatItem])] = collections::arr_map(shown, fn(d) {
+  let out : Array[(ChatDay, Array[ChatItem])] = []
+  for d in shown {
     let items : Array[ChatItem] = []
     for item in d.items {
       let rk = row_name(item)
@@ -606,12 +639,30 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
         Option::None => ()
       }
     }
-    let head = collections::ordered_map_get_mapkey(meta, d.key).unwrap_or(d)
-    (head, items)
-  })
+    // An empty group cannot block a page at the end of the last surviving group.
+    if !hover || !items.is_empty() {
+      out.push((collections::ordered_map_get_mapkey(meta, d.key).unwrap_or(d), items))
+    }
+  }
+  if hover && undo is Some((name, anchor, at)) &&
+  !collections::ordered_map_contains_mapkey(held, name) &&
+  collections::ordered_map_get_mapkey(fresh, name) is Some(item) {
+    for d in days {
+      if collections::arr_any(d.items, fn(row) { row_name(row) == name }) {
+        restore_held_chat(out, d, item, anchor, at)
+        held.set(name, true)
+        break
+      }
+    }
+  }
+  let mut left = held.length()
   for di, d in days {
     for i, item in d.items {
       if collections::ordered_map_contains_mapkey(held, row_name(item)) {
+        left -= 1
+        continue
+      }
+      if hover && left > 0 {
         continue
       }
       let mut found_into : Option[Int] = Option::None
@@ -623,6 +674,10 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
       }
       let into = match found_into {
         Some(k) => k
+        Option::None if hover => {
+          out.push((d, []))
+          out.length() - 1
+        }
         Option::None => {
           // before the first day shown that comes after it now
           let mut at = out.length()
@@ -647,7 +702,12 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
         }
       }
       let items = out[into].1
-      collections::arr_insert(items, if i < items.length() { i } else { items.length() }, item)
+      if hover {
+        // A group that now comes last can still have other groups below it on screen.
+        if into == out.length() - 1 { items.push(item) }
+      } else {
+        collections::arr_insert(items, if i < items.length() { i } else { items.length() }, item)
+      }
     }
   }
   let result = collections::arr_map(collections::arr_filter(out, fn(o) { o.1.length() > 0 }), fn(o : (ChatDay, Array[ChatItem])) {
@@ -673,11 +733,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
 }
 
 ///|
-/// Whether a row shown in list `key` was moved by the viewer since: pinned or let go, or
-/// written in by them, here or elsewhere (its last message theirs, one not shown before). It goes where it now is at
-/// once, even while the list is held still: the hand on the list keeps rows from moving away under it, not the
-/// viewer's own doing from showing (a pointer left resting on the list while they type is no tap to come). Nothing
-/// come since the order shown was made, none was.
+/// A pin change or a new message from the viewer overrides a touch or scroll hold.
 pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
   if !days_new(key, days) {
     return false

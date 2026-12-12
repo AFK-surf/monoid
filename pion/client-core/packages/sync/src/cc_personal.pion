@@ -1235,6 +1235,9 @@ fn ClientCore::personal_pin_k(
     }
     // (a pre-registration whose key the chain pinned now has on is claimed, `#pin`'s)
     self.prereg_pinned_claim(fence)
+    // A device can be approved elsewhere even when no workspace lock moves.
+    self.pair_pending_prune()
+    self.pair_prompts_changed()
     k(Ok(()))
   })
 }

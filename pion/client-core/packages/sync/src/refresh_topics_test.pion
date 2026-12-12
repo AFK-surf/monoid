@@ -58,12 +58,12 @@ test "refresh topics: every confirmed key's topics, in order, each once" {
   let chats = topics_for_confirmed_key("chats:w1/st1")
   rt_must(
     chats.join(",") ==
-    "chats,chatRow,chatWatch,chatPeek,chat,chatJobs,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,profilePace,modelCache,stationUpdates,fleet,usage,usageWorkload,agentRates,stationRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,imageNear,shareIn,connects,driveBrowse,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,otherPresets,decisionForm,policyForm,agentEnvForm,profileFlow,connectFlow,slackTokens",
+    "chats,chatRow,chatWatch,chatPeek,chat,chatJobs,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,profilePace,modelCache,stationUpdates,fleet,usage,usageWorkload,agentRates,stationRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,shareIn,connects,driveBrowse,connect,connectCandidates,profile,profileDetail,profileModels,profilePlaces,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,otherPresets,decisionForm,policyForm,agentEnvForm,profileFlow,connectFlow,slackTokens",
     "chats: " + chats.join(","),
   )
   rt_all_in(form_topic_names(), chats, "chats key (forms)")
   rt_all_in(station_read_topic_names(), chats, "chats key (station reads)")
-  rt_must(topics_for_confirmed_key("chat:w1/st1/7").join(",") == "chat,chatOutline,chatLetters,chatThings,imageNear", "chat")
+  rt_must(topics_for_confirmed_key("chat:w1/st1/7").join(",") == "chat", "chat")
   rt_must(topics_for_confirmed_key("chatJobs:w1/st1/7").join(",") == "chatJobs,longJobs,fleet", "chatJobs")
   rt_must(topics_for_confirmed_key("jobs:w1/st1").join(",") == "longJobs,fleet", "jobs")
   rt_must(topics_for_confirmed_key("other:w1").length() == 0, "an unknown key reads nothing")
@@ -81,7 +81,7 @@ test "refresh topics: the core's subscriptions go by the same table, a workspace
   rt_must(!confirmed_key_refreshes("w1", "stations:w1", "vaults"), "stations key reads no vaults")
   rt_must(confirmed_key_refreshes("w1", "chats:w1/st1", "slackTokens"), "a form")
   rt_must(confirmed_key_refreshes("w1", "chats:w1/st1", "presets"), "a station read")
-  rt_must(confirmed_key_refreshes("w1", "chat:w1/st1/7", "chatOutline"), "chat outline")
+  rt_must(!confirmed_key_refreshes("w1", "chat:w1/st1/7", "chatOutline"), "chat outline")
   rt_must(!confirmed_key_refreshes("w1", "chat:w1/st1/7", "chats"), "a chat's key reads no list")
   let keys = ["workspace:w1", "stations:w1", "chats:w1/st1", "chat:w1/st1/7", "chatJobs:w1/st1/7", "jobs:w1/st1"]
   for i in 0..<keys.length() {
