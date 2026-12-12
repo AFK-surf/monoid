@@ -8,6 +8,7 @@ import { conform } from "../src/conform.ts";
 import { copiesShown } from "../src/copies.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { request } from "../src/ops.ts";
+import { buildHandoffFallback } from "../src/station/handoff-fallback.ts";
 import { shapeOf } from "../src/present.ts";
 import { parseTopic } from "../src/protocol.ts";
 
@@ -391,4 +392,39 @@ test("backup settings: S3-only, mixed station+S3, partial failure, unconfigured,
   const partTopic = parseTopic({ topic: "stationPart", scope: "ws1", station: "ws1/st1", part: "copies" });
   assert.deepEqual(partTopic, { topic: "stationPart", scope: "ws1", station: "ws1/st1", part: "copies" });
   assert.deepEqual(shapeOf(partTopic!), { opt: "StationCopies" });
+});
+
+test("buildHandoffFallback reads cached thread, entries, outbox, and agents from local store", () => {
+  const originAddr = "ws1/origin-1";
+  const entries = new Map<number, unknown>([
+    [1, { n: 1, kind: "message", authorKind: "person", author: "u@x", authorName: "Alice", text: "first", at: 1000, attachments: [{ name: "a.png" }] }],
+    [2, { n: 2, kind: "message", authorKind: "agent", author: "chat:1", text: "reply", at: 2000 }],
+  ]);
+  const fakeInner = {
+    data: {
+      thread: (s: string, id: number) => (s === originAddr && id === 7 ? { id: 7, title: "A100 calc" } : undefined),
+      chatOfThread: (s: string, id: number) => (s === originAddr && id === 7 ? { agents: [{ key: "chat:1", runtime: "claude", model: "opus" }] } : undefined),
+      logEnds: (_t: string, s: string, id: string) => (s === originAddr && id === "7" ? { min: 1, max: 2 } : null),
+      numbersBelow: (s: string, id: number) => (s === originAddr && id === 7 ? [2, 1] : []),
+      logRange: (_t: string, s: string, id: string) => (s === originAddr && id === "7" ? entries : new Map()),
+    },
+    views: {
+      local: {
+        outbox: (s: string, id: number) => (s === originAddr && id === 7 ? [{ text: "unsent question", createdAt: 3000, state: "sending" }] : []),
+      },
+    },
+  } as any;
+  const fb = buildHandoffFallback(fakeInner, "ws1/target-2", "origin-1", 7);
+  assert.ok(fb !== null);
+  assert.equal(fb.title, "A100 calc");
+  assert.equal(fb.made, 3000);
+  assert.equal(fb.entries.length, 3);
+  assert.equal(fb.entries[0]?.text, "first");
+  assert.deepEqual(fb.entries[0]?.files, ["a.png"]);
+  assert.equal(fb.entries[1]?.author_kind, "agent");
+  assert.equal(fb.entries[2]?.text, "unsent question");
+  assert.equal(fb.entries[2]?.n, 3);
+  assert.equal(fb.sessions.length, 1);
+  assert.equal(fb.sessions[0]?.runtime, "claude");
+  assert.equal(buildHandoffFallback(fakeInner, "ws1/target-2", "origin-1", 999), null);
 });

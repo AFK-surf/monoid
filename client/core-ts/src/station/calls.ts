@@ -24,6 +24,7 @@ import * as logins from "./machine-logins.ts";
 import { filePeekKey, linkPreviewKey } from "./link.ts";
 import { linkPicture, peekPicture, peekShown } from "../peek-pictures.ts";
 import { CACHE_FIRST, CACHE_TITLES_STEP, type CacheChat } from "../db/kept-cache.ts";
+import { buildHandoffFallback } from "./handoff-fallback.ts";
 
 const parse = (station: string) => Effect.try({ try: () => StationAddr.parse(station), catch: asCoreError });
 
@@ -215,7 +216,14 @@ const sockets = new Map<string, (frame: Frame) => void>();
 export function install(): void {
   handlers.op = (inner, call, _progress, _at, ctx) => {
     const c = call as Extract<Call, { kind: "op" }>;
-    const op = c.op;
+    let op = c.op;
+    if (op.method === "POST" && op.path === "/copies/handoff" && op.body !== null && typeof op.body === "object" && !Array.isArray(op.body)) {
+      const b = op.body as Record<string, unknown>;
+      if (b.fallback === undefined && typeof b.origin === "string" && typeof b.thread === "number") {
+        const fb = buildHandoffFallback(inner, (op.target as { station: string }).station, b.origin, b.thread);
+        if (fb !== null) op = { ...op, body: { ...b, fallback: fb } };
+      }
+    }
     return Effect.andThen(
       parse((op.target as { station: string }).station),
       Effect.map(inner.stations.perform(op, ctx), (answer) => {

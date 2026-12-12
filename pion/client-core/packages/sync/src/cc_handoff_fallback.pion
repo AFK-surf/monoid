@@ -1,0 +1,298 @@
+// Bounded local-cache fallback snapshot for `copies.handoff` (1:1 with `client/core-ts/src/station/handoff-fallback.ts`):
+// reads at most the last 60 cached entries (plus any pending outbox messages, title, and agent metadata) of
+// `(originStation, thread)` from SQLite so the target station can continue the chat when no station backup holds it
+// or the local cache is newer.
+
+import "base_codec"
+import "sql"
+import "store"
+
+let HF_ENTRIES : Int = 60
+let HF_TEXT : Int = 4000
+let HF_BYTES : Int = 131072
+let HF_SESSIONS : Int = 20
+let HF_FILES : Int = 10
+
+fn hf_cut_text(s : String, most : Int) -> (String, Bool) {
+  if s.length() > most { (s.slice(0, most), true) } else { (s, false) }
+}
+
+fn hf_non_empty(j : base_codec::Json, key : String, most : Int) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => {
+      let t = s.trim()
+      if t == "" { None } else { Some(if t.length() > most { t.slice(0, most) } else { t }) }
+    }
+    _ => None
+  }
+}
+
+fn hf_num_i64(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(d, _)) if d == d && d >= -9007199254740991.0 && d <= 9007199254740991.0 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+fn hf_attachment_names(raw : Option[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match raw {
+    Some(base_codec::Json::Arr(xs)) => {
+      for item in xs {
+        if out.length() >= HF_FILES { break }
+        let name = match item {
+          base_codec::Json::Str(s) => Some(s)
+          base_codec::Json::Obj(_) => match j_opt_str(item, "name") {
+            Some(s) => Some(s)
+            None => j_opt_str(item, "filename")
+          }
+          _ => None
+        }
+        match name {
+          Some(s) if s.length() > 0 => out.push(base_codec::json_str(if s.length() > 300 { s.slice(0, 300) } else { s }))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn hf_origin_addr(target_station : String, origin : String) -> String {
+  if origin.contains("/") { return origin }
+  let slash = target_station.index_of("/")
+  if slash > 0 { target_station.slice(0, slash) + "/" + origin } else { origin }
+}
+
+fn hf_opt_str_j(o : Option[String]) -> base_codec::Json {
+  match o { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+}
+
+/// Build a bounded cached-chat fallback for `POST /copies/handoff`, or None if nothing of that chat is cached locally.
+fn ClientCore::build_handoff_fallback(self : ClientCore, target_station : String, origin : String, thread : Int64) -> Option[base_codec::Json] {
+  if thread <= 0L || thread > 2147483647L || origin == "" { return None }
+  let th = thread.to_int()
+  let origin_addr = hf_origin_addr(target_station, origin)
+
+  let mut title : Option[String] = None
+  match store::get_thread(self.db, origin_addr, th) {
+    sql::SqlResult::Ok(Some(tr)) => {
+      match base_codec::json_parse(tr.json) {
+        base_codec::JsonParseResult::Ok(tj) => {
+          title = match hf_non_empty(tj, "title", 1000) {
+            Some(s) => Some(s)
+            None => match hf_non_empty(tj, "autoTitle", 1000) {
+              Some(s) => Some(s)
+              None => hf_non_empty(tj, "auto_title", 1000)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+
+  let mut chat_json : Option[base_codec::Json] = None
+  match store::get_chat_by_thread_any(self.db, origin_addr, th) {
+    sql::SqlResult::Ok(Some(cr)) => {
+      match base_codec::json_parse(cr.json) {
+        base_codec::JsonParseResult::Ok(cj) => {
+          chat_json = Some(cj)
+          if title.is_none() {
+            title = match hf_non_empty(cj, "title", 1000) {
+              Some(s) => Some(s)
+              None => hf_non_empty(cj, "autoTitle", 1000)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+
+  let raw_entries : Array[(base_codec::Json, Int, Int64)] = []
+  let mut earlier = 0L
+  let mut max_n = 0
+
+  let top_n = match store::log_max_n(self.db, "entry", origin_addr, th) {
+    sql::SqlResult::Ok(n) => n
+    _ => 0
+  }
+  if top_n > 0 {
+    match store::history_entry_numbers_window_desc(self.db, origin_addr, th, top_n, HF_ENTRIES) {
+      sql::SqlResult::Ok(desc_nums) if desc_nums.length() > 0 => {
+        let min_n = desc_nums[desc_nums.length() - 1]
+        match store::has_entries_before(self.db, origin_addr, th, min_n) {
+          sql::SqlResult::Ok(true) => { earlier = 1L }
+          _ => ()
+        }
+        match store::log_range(self.db, "entry", origin_addr, th, min_n, top_n) {
+          sql::SqlResult::Ok(rows) => {
+            for r in rows {
+              let n = r.0
+              let entry = match base_codec::json_parse(r.1) {
+                base_codec::JsonParseResult::Ok(j) => j
+                _ => continue
+              }
+              match entry { base_codec::Json::Obj(_) => (); _ => continue }
+              let kind = if j_opt_str(entry, "kind").unwrap_or("") == "edit" { "edit" } else { "message" }
+              let target_j = match hf_num_i64(entry, "target") { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }
+              let ak_raw = match j_opt_str(entry, "authorKind") { Some(s) => s; None => j_opt_str(entry, "author_kind").unwrap_or("") }
+              let author_kind = if ak_raw == "agent" { "agent" } else { "person" }
+              let author_raw = match j_opt_str(entry, "authorName") {
+                Some(s) if s != "" => s
+                _ => j_opt_str(entry, "author").unwrap_or("")
+              }
+              let (author, _) = hf_cut_text(author_raw, 400)
+              let (text, cut_len) = hf_cut_text(j_opt_str(entry, "text").unwrap_or(""), HF_TEXT)
+              let at_v = match hf_num_i64(entry, "at") { Some(v) if v > 0L => v; _ => 0L }
+              let files = match base_codec::json_get(entry, "attachments") {
+                Some(_) => hf_attachment_names(base_codec::json_get(entry, "attachments"))
+                None => hf_attachment_names(base_codec::json_get(entry, "files"))
+              }
+              if n > max_n { max_n = n }
+              let size = text.to_bytes().length() + author.to_bytes().length() + 64
+              raw_entries.push((base_codec::json_obj([
+                ("n", base_codec::json_int(n)),
+                ("kind", base_codec::json_str(kind)),
+                ("target", target_j),
+                ("author_kind", base_codec::json_str(author_kind)),
+                ("author", base_codec::json_str(author)),
+                ("text", base_codec::json_str(text)),
+                ("cut", base_codec::json_bool(cut_len)),
+                ("at", base_codec::json_int64(at_v)),
+                ("files", base_codec::json_arr(files)),
+              ]), size, at_v))
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+
+  // Include unsent local outbox messages (typed while the origin station was offline/stalled).
+  match store::get_outbox(self.db, origin_addr, th) {
+    sql::SqlResult::Ok(Some(ob)) => {
+      match base_codec::json_parse(ob.json) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(msgs)) => {
+          let mut next_n = max_n
+          for m in msgs {
+            match m { base_codec::Json::Obj(_) => (); _ => continue }
+            if j_opt_str(m, "state").unwrap_or("") == "sent" { continue }
+            let raw_text = j_opt_str(m, "text").unwrap_or("")
+            let files = hf_attachment_names(base_codec::json_get(m, "attachments"))
+            if raw_text.trim() == "" && files.length() == 0 { continue }
+            let (text, cut_len) = hf_cut_text(raw_text, HF_TEXT)
+            let at_v = match hf_num_i64(m, "createdAt") { Some(v) if v > 0L => v; _ => 0L }
+            next_n += 1
+            let size = text.to_bytes().length() + 64
+            raw_entries.push((base_codec::json_obj([
+              ("n", base_codec::json_int(next_n)),
+              ("kind", base_codec::json_str("message")),
+              ("target", base_codec::json_null()),
+              ("author_kind", base_codec::json_str("person")),
+              ("author", base_codec::json_str("")),
+              ("text", base_codec::json_str(text)),
+              ("cut", base_codec::json_bool(cut_len)),
+              ("at", base_codec::json_int64(at_v)),
+              ("files", base_codec::json_arr(files)),
+            ]), size, at_v))
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+
+  let dropped_count = if raw_entries.length() > HF_ENTRIES { raw_entries.length() - HF_ENTRIES } else { 0 }
+  let kept_rev : Array[(base_codec::Json, Int64)] = []
+  let mut used_bytes = 0
+  let mut dropped_bytes = 0
+  let mut idx = raw_entries.length() - 1
+  while idx >= dropped_count {
+    let item = raw_entries[idx]
+    if kept_rev.length() > 0 && used_bytes + item.1 > HF_BYTES {
+      dropped_bytes += idx - dropped_count + 1
+      break
+    }
+    used_bytes += item.1
+    kept_rev.push((item.0, item.2))
+    idx -= 1
+  }
+  let entries : Array[base_codec::Json] = []
+  let mut made = 0L
+  let mut j = kept_rev.length() - 1
+  while j >= 0 {
+    entries.push(kept_rev[j].0)
+    if kept_rev[j].1 > made { made = kept_rev[j].1 }
+    j -= 1
+  }
+
+  let sessions : Array[base_codec::Json] = []
+  match chat_json {
+    Some(cj) => match base_codec::json_get(cj, "agents") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for a in xs {
+          if sessions.length() >= HF_SESSIONS { break }
+          match a { base_codec::Json::Obj(_) => (); _ => continue }
+          let skey = match hf_non_empty(a, "key", 200) {
+            Some(s) => s
+            None => hf_non_empty(a, "session", 200).unwrap_or("")
+          }
+          let rt = hf_non_empty(a, "runtime", 40)
+          let mdl = hf_non_empty(a, "model", 200)
+          if skey == "" && rt.is_none() && mdl.is_none() { continue }
+          sessions.push(base_codec::json_obj([
+            ("key", base_codec::json_str(skey)),
+            ("runtime", hf_opt_str_j(rt)),
+            ("model", hf_opt_str_j(mdl)),
+            ("title", hf_opt_str_j(hf_non_empty(a, "title", 1000))),
+            ("cwd", hf_opt_str_j(hf_non_empty(a, "cwd", 2000))),
+            ("workspace", hf_opt_str_j(hf_non_empty(a, "workspace", 2000))),
+            ("left_at", base_codec::json_null()),
+          ]))
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+
+  if entries.length() == 0 && title.is_none() { return None }
+  earlier += dropped_count.to_int64() + dropped_bytes.to_int64()
+  Some(base_codec::json_obj([
+    ("title", hf_opt_str_j(title)),
+    ("made", base_codec::json_int64(made)),
+    ("earlier", base_codec::json_int64(earlier)),
+    ("entries", base_codec::json_arr(entries)),
+    ("sessions", base_codec::json_arr(sessions)),
+  ]))
+}
+
+fn ClientCore::enrich_handoff_req(self : ClientCore, st_target : String, req : OpRequest) -> OpRequest {
+  match req.body {
+    Some(body) => {
+      if base_codec::json_get(body, "fallback").is_some() { return req }
+      let origin = j_opt_str(body, "origin").unwrap_or("")
+      let thread = hf_num_i64(body, "thread").unwrap_or(0L)
+      match self.build_handoff_fallback(st_target, origin, thread) {
+        Some(fb) => OpRequest::{
+          target: req.target,
+          method: req.method,
+          path: req.path,
+          body: Some(j_set_field(body, "fallback", fb)),
+          fallback: req.fallback,
+          effect: req.effect,
+        }
+        None => req
+      }
+    }
+    None => req
+  }
+}

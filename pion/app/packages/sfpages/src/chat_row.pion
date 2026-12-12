@@ -290,6 +290,10 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   }
   // its station not there: what asks it nothing now (open in window/tab on row, gone on with elsewhere on page,
   // archived once its station is back: the core holds it till then, its row out of the lists meanwhile)
+  let goes_on = match goes_on {
+    Some(g) => Some(g)
+    Option::None => chat_row_handoff_item(src, item, from=share_from)
+  }
   if item.offline is Some(_) {
     if page is None && sfbase::web_tab_opens() {
       if sfbase::chat_path(r.station, r.session) != "" {
@@ -435,7 +439,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }),))
     Option::None => ()
   }
-  // its station not answering: gone on with on another (chat_handoff.mbt), its page's alone
+  // continue on another station from backup or local cache anytime (chat_handoff.pion)
   if goes_on is Some(g) {
     items.push(Some(g))
   }
