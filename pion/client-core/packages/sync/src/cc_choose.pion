@@ -52,6 +52,7 @@ struct ChooseState {
   place_routes : Map[String, ChooseRoute]
   /// The profiles asked to be checked this run (`profile.check`), by `<station>\u{1}<id>` (`choose-calls.ts` `checked`).
   checked : Map[String, Bool]
+  checked_scanned : Map[String, Bool]
   /// The models each station runs for a workspace's chats as last made (`models.ts` `servingIn` / `stationModels`), by
   /// `<station>\u{1}<workspace>\u{1}<joined>`: made again only where the overview it was made of, the minute or the
   /// language moved, never once a page and again for each station's filter.
@@ -118,6 +119,7 @@ fn ChooseState::new() -> ChooseState {
     placements: Map::new(),
     place_routes: Map::new(),
     checked: Map::new(),
+    checked_scanned: Map::new(),
     models_made: Map::new(),
     lent_made: Map::new(),
     usual_cache_db_id: -1,
@@ -157,6 +159,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.placements.clear()
   self.place_routes.clear()
   self.checked.clear()
+  self.checked_scanned.clear()
   self.models_made.clear()
   self.lent_made.clear()
   self.usual_cache.clear()
@@ -208,6 +211,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
     self.lent_keys.push(left[i])
   }
   maps_drop(choose_keys_where(self.adding, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.adding.remove(k) })
+  maps_drop(choose_keys_where(self.checked_scanned, of_ws), fn(k : String) -> Unit { self.checked_scanned.remove(k) })
   maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
   maps_drop(choose_keys_where(self.lent_made, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.lent_made.remove(k) })
   maps_drop(choose_keys_where(self.usual_cache, fn(k : String) -> Bool { present::mn_split(k, 1)[0] == ws }), fn(k : String) -> Unit { self.usual_cache.remove(k) })

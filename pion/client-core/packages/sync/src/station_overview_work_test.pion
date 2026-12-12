@@ -28,7 +28,12 @@ test "an unrelated patch leaves clean accounts asleep and keeps earlier dirty wo
   or_patch(core, [("sharing", base_codec::json_bool(true))])
   pcs_must(core.pc.scheduled.contains(OPS_WS) && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1, "account edit schedules settle")
   pcs_turns(rt)
-  pcs_must(pcs_asked(s, before, s.ran.length(), slice) == 1, "one changed station read")
+  pcs_must(pcs_asked(s, before, s.ran.length(), slice) == 0, "the patch supplied the warm overview")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "sharing settled")
+  match store::pc_head_of(core.db, DL_ST) {
+    sql::SqlResult::Ok(Some(head)) => pcs_must(head.contains("\"sharing\":true"), "sharing kept")
+    _ => panic("missing sharing head")
+  }
   let again = s.ran.length()
   pcs_write(core, 1, pcs_overview(pcs_profiles(1), 3))
   or_patch(core, [("processesText", base_codec::json_str("still working"))])

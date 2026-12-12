@@ -3,6 +3,7 @@ import "protocol"
 import "sql"
 import "store"
 import "present"
+import "views"
 
 /// Fields projected into `station_part_profiles.profiled` (`schema.ts` `OVERVIEW_PROFILED`).
 let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
@@ -656,6 +657,19 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
   shown
 }
 
+/// The last parsed station row, only while this connection can prove it is current.
+fn ClientCore::warm_overview_fields(self : ClientCore, station : String) -> Option[(Int64, Array[(String, base_codec::Json)])] {
+  if self.db.is_read_only() { return None }
+  let events = if self.events.station == station { Some(self.events) } else { self.extra_events.get(station) }
+  match events {
+    Some(ev) => match ev.rd.kept {
+      Some((id, at, fs)) if id == self.db.id && at == store::station_overview_row_gen_sync(self.db, station) => Some((at, fs))
+      _ => None
+    }
+    None => None
+  }
+}
+
 /// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
 /// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
 /// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
@@ -934,6 +948,28 @@ let NON_OVERVIEW_FIT_FIELDS : Array[String] = [
   "accountSubsets", "modelSpeeds", "claudeTui", "sessionRuntimeChange", "connectRuntimeChange",
 ]
 
+/// The profile revision was read back in this burst. Discard these rows on rollback.
+fn StationEvents::rewrite_profile_rows(self : StationEvents, db : sql::Sql, value : base_codec::Json, key : String, revision : Option[Int64]) -> sql::SqlResult[Unit] {
+  let parts = key.split("/")
+  if parts.length() != 4 { return sql::SqlResult::Ok(()) }
+  let lang = parts[2]
+  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, lang) }
+  match revision {
+    Some(rev) => match views::rewrite_kept_profiles_parsed(db, self.station, key, lang, present::cj_arr(value,"profiles"), rev, self.rd.prepared, present::fm_served, decorate) {
+      sql::SqlResult::Ok(next) => self.rd.prepared = next
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    None => {
+      self.rd.prepared = None
+      match views::rewrite_kept_profiles(db, self.station, key, lang, present::fm_served, decorate) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
 /// Strip non-`Overview` metadata keys and (when `prior_fit == true`) already-validated unchanged
 /// `profiles` / `machineLogins` entries before `present::overview_shown` checks `Overview` shape fit.
 fn overview_for_fit_check(
@@ -945,9 +981,15 @@ fn overview_for_fit_check(
 ) -> base_codec::Json {
   match value {
     base_codec::Json::Obj(fields) => {
-      let ml_edited = match edited {
-        Some(ed) => ed.contains("machineLogins")
-        None => true
+      let ml_edited = match (edited, prev_fields) {
+        (Some(ed), _) if !ed.contains("machineLogins") => false
+        (_, Some(prev)) if prior_fit && !profiled_unchanged =>
+        match (base_codec::json_obj_get(prev, "machineLogins"), base_codec::json_obj_get(fields, "machineLogins")) {
+          (None, None) => false
+          (Some(base_codec::Json::Arr(a)), Some(base_codec::Json::Arr(b))) => !present::cj_eq(base_codec::json_arr(a), base_codec::json_arr(b))
+          _ => true
+        }
+        _ => true
       }
       let prev_profiles_opt = if prior_fit && !profiled_unchanged && !ml_edited {
         match prev_fields {

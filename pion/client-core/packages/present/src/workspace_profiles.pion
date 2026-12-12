@@ -369,7 +369,7 @@ fn wp_picked(v : base_codec::Json, keys : Array[String]) -> Array[(String, base_
 /// A station's profile as the clients show it (`present.ts` `profile`), with `listed` beside it: the row a station's
 /// accounts keep of it (`profile_listed_row`), what `views` prepares and keeps beside the station's part.
 pub fn profile_kept(p : base_codec::Json, lang : String) -> base_codec::Json {
-  let shown = present_profile(p, lang)
+  let shown = present_profile_core(p, lang, false)
   cj_with(shown, "listed", profile_listed_row(shown, lang))
 }
 
@@ -378,8 +378,9 @@ pub fn profile_kept(p : base_codec::Json, lang : String) -> base_codec::Json {
 /// its title and action; of its allowance `ROW_QUOTA_FIELDS`; of each window `ROW_WINDOW_FIELDS`, its moment, length
 /// and kind kept for the refill said at read and the overview's pools); no time in words, no refill.
 pub fn profile_listed_row(shown : base_codec::Json, lang : String) -> base_codec::Json {
-  let said = present_times(shown, PresentClock::{ now: 0L, offset_min: 0, lang, origin: "" })
-  let row = wp_picked(said, WP_ROW_FIELDS)
+  // The top-level time labels are not row fields. Walk each selected subtree intact.
+  let picked = base_codec::json_obj(wp_picked(shown, WP_ROW_FIELDS))
+  let row = cj_fields(present_times(picked, PresentClock::{ now: 0L, offset_min: 0, lang, origin: "" }))
   let out : Array[(String, base_codec::Json)] = []
   for f in row {
     match f {
