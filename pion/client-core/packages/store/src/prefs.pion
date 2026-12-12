@@ -23,7 +23,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "driveFavoritesHidden" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "monoidMixedDismissed" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
@@ -36,7 +36,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
   f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
-  f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
+  f == "driveFavorites" || f == "driveFavoritesHidden" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
   f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
@@ -464,6 +464,7 @@ pub fn apply_prefs_patch(
   prefs.remove("decisionsDeferred")
   prefs.remove("railUsage")
   prefs.remove("openLinks")
+  prefs.remove("hiddenWorkspaces")
   prefs.remove("pokeModel")
 
   let (patch_m, _) = obj_to_map(patch)
@@ -710,12 +711,6 @@ pub fn apply_prefs_patch(
           match entry {
             base_codec::Json::Str(s) => if !is_board_group(s) { return Err("invalid:boardGroups." + sk) }
             _ => return Err("invalid:boardGroups." + sk)
-          }
-        }
-        if field == "hiddenWorkspaces" {
-          match entry {
-            base_codec::Json::Bool(true) => ()
-            _ => return Err("invalid:hiddenWorkspaces." + sk)
           }
         }
         if field == "boardShowEmpty" {

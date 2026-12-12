@@ -661,13 +661,6 @@ pub fn workspace_in_view(src : Source) -> (Option[Workspace], Array[Workspace], 
       break
     }
   }
-  let hidden = settings::field(prefs.value, "hiddenWorkspaces")
-  let visible = match hidden {
-    Some(codec::Json::Object(m)) if !m.is_empty() => collections::arr_filter(all, fn(w) { w.id == kept || !settings::flag(hidden, w.id) })
-    _ => all
-  }
-  // If the last visible membership disappeared, keep one workspace reachable.
-  let visible = if visible.is_empty() && !all.is_empty() { [all[0]] } else { visible }
   let current = match found_kept {
     Some(w) => Some(w)
     // (a workspace's own window whose workspace is not there for now (its account's read failed, or not in yet): none
@@ -675,13 +668,13 @@ pub fn workspace_in_view(src : Source) -> (Option[Workspace], Array[Workspace], 
     // every account's are read whole without it: window_workspace.pion)
     Option::None if window_workspace_pin() != "" && kept == window_workspace_pin() => Option::None
     Option::None =>
-    if visible.length() > 0 && (kept == "" || answered) {
-      Some(visible[0])
+    if all.length() > 0 && (kept == "" || answered) {
+      Some(all[0])
     } else {
       Option::None
     }
   }
-  (current, visible, answered, invited)
+  (current, all, answered, invited)
 }
 
 ///|

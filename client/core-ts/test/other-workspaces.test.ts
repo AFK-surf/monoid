@@ -292,25 +292,33 @@ test("with otherWorkspaces off, a station asked not answering beside a workspace
   }
 });
 
-test("workspace visibility patches merge by ID and leave station links active", async () => {
+test("retired hiddenWorkspaces pref is rejected on set and scrubbed on device boot or write", async () => {
   const s = await started(base());
   const ui = s.core.connect();
   try {
-    subscribe(s.core, ui, 1, { topic: "prefs" });
+    const PREFS = { topic: "prefs" as const };
+    // Seed legacy stored hiddenWorkspaces, as an earlier build left it.
+    s.core.inner.data.set(PREFS, { ...(s.core.inner.data.get(PREFS) as Record<string, unknown> ?? {}), hiddenWorkspaces: { ws: true, other: true } });
+    subscribe(s.core, ui, 1, PREFS);
     await s.host.settle();
     const values = new Map();
     apply(s.host, values);
-    assert.deepEqual(v(values, 1).hiddenWorkspaces, {});
-    call(s.core, ui, 2, "prefs.set", { hiddenWorkspaces: { ws: true } });
-    call(s.core, ui, 3, "prefs.set", { hiddenWorkspaces: { other: true } });
+    assert.equal(v(values, 1).hiddenWorkspaces, undefined);
+    // `client.device` on boot scrubs legacy hiddenWorkspaces from storage immediately.
+    call(s.core, ui, 2, "client.device", { app: "desktop" });
     await s.host.settle();
-    apply(s.host, values);
-    assert.deepEqual(v(values, 1).hiddenWorkspaces, { ws: true, other: true });
+    assert.equal("hiddenWorkspaces" in (s.core.inner.data.get(PREFS) as Record<string, unknown>), false);
+    // Setting hiddenWorkspaces is refused as an unknown field and leaves station links active.
+    call(s.core, ui, 3, "prefs.set", { hiddenWorkspaces: { ws: true } });
+    await s.host.settle();
+    const err = s.host.emitted.find(([, m]) => (m as { id?: number; error?: { code?: string } }).id === 3) as [number, { error?: { code?: string } }] | undefined;
+    assert.equal(err?.[1].error?.code, "invalid_params");
     assert.ok(s.core.inner.stations.link(S));
-    call(s.core, ui, 4, "prefs.set", { hiddenWorkspaces: { ws: null } });
+    // Any subsequent prefs.set also scrubs legacy hiddenWorkspaces if still stored.
+    s.core.inner.data.set(PREFS, { ...(s.core.inner.data.get(PREFS) as Record<string, unknown> ?? {}), hiddenWorkspaces: { ws: true } });
+    call(s.core, ui, 4, "prefs.set", { motion: "reduce" });
     await s.host.settle();
-    apply(s.host, values);
-    assert.deepEqual(v(values, 1).hiddenWorkspaces, { other: true });
+    assert.equal("hiddenWorkspaces" in (s.core.inner.data.get(PREFS) as Record<string, unknown>), false);
   } finally {
     s.core.close();
   }

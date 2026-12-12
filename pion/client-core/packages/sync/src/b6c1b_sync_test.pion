@@ -297,19 +297,25 @@ test "b6c1b pace: delta keeps profile references and a nowAt-only change is a no
   }
 }
 
-test "b6c1b workspaces: visibility patches merge by ID and preserve attached stations" {
+test "b6c1b workspaces: retired hiddenWorkspaces is rejected, scrubbed on device boot, and preserves attached stations" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
   let st = ch_st("st1")
-  let _ = ch_ok(core, 1, "prefs.set", "{\"hiddenWorkspaces\":{\"ws\":true}}")
-  let _ = ch_ok(core, 2, "prefs.set", "{\"hiddenWorkspaces\":{\"other\":true}}")
-  let prefs = ch_ok(core, 3, "prefs.get", "{}")
-  shape_same(b6b_required(base_codec::json_get(prefs, "hiddenWorkspaces")), "{\"other\":true,\"ws\":true}", "two hidden workspaces")
-  let _ = ch_ok(core, 4, "prefs.set", "{\"hiddenWorkspaces\":{\"ws\":null}}")
-  let prefs = ch_ok(core, 5, "prefs.get", "{}")
-  shape_same(b6b_required(base_codec::json_get(prefs, "hiddenWorkspaces")), "{\"other\":true}", "null clears only that id")
-  ch_must(core.station_transport_of(st).is_some(), "visibility never detaches the link")
+  let _ = store::put_account_doc(core.db, "prefs", "{\"hiddenWorkspaces\":{\"ws\":true}}")
+  let prefs_before = ch_ok(core, 1, "prefs.get", "{}")
+  ch_must(base_codec::json_get(prefs_before, "hiddenWorkspaces") is None, "prefs view omits hiddenWorkspaces")
+  let _ = ch_ok(core, 2, "client.device", "{\"app\":\"desktop\"}")
+  let stored_after_boot = match store::get_account_doc(core.db, "prefs") {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => ""
+  }
+  ch_must(!stored_after_boot.contains("hiddenWorkspaces"), "client.device scrubs legacy hiddenWorkspaces")
+  match ch_call(core, 3, "prefs.set", "{\"hiddenWorkspaces\":{\"ws\":true}}") {
+    Some(ev) => ch_must(base_codec::json_stringify(ev).contains("\"code\":\"invalid_params\""), "retired hiddenWorkspaces rejected")
+    None => panic("expected invalid_params for retired hiddenWorkspaces")
+  }
+  ch_must(core.station_transport_of(st).is_some(), "retired visibility rejection never detaches the link")
   core.stop()
 }
 

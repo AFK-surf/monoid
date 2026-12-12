@@ -214,7 +214,6 @@ pub fn project_prefs(
     ("onlyWatching", base_codec::json_bool(false)),
     ("boardViews", base_codec::json_obj([])),
     ("boardGroups", base_codec::json_obj([])),
-    ("hiddenWorkspaces", base_codec::json_obj([])),
     ("boardShowEmpty", base_codec::json_obj([])),
     ("boardDrafts", base_codec::json_obj([])),
     ("listFilter", base_codec::json_obj([])),
@@ -294,7 +293,7 @@ pub fn project_prefs(
   let pkeys = prefs_m.keys()
   for i in 0..<pkeys.length() {
     let k = pkeys[i]
-    if prefs_view_made(k) {
+    if prefs_view_made(k) || k == "hiddenWorkspaces" {
       continue
     }
     match prefs_m.get(k) {
