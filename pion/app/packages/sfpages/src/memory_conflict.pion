@@ -111,6 +111,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
           // what it is: its head with how many there are, and why they are there
           col.box(fn(h) {
             sf::style_node(h, fn() { mc_head() }, loc="src/sfpages/memory_conflict.pion@stillfail")
+            h.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
             sf::words_node(h, fn() { sf::t("web-main.memory.conflict.title") }, fn() { mc_title }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
             memory_conflict_badge_node(h, fn() { sf::t("web-main.memory.conflict.count", args=[("n", all().length().to_string())]) })
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
