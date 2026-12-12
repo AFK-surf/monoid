@@ -518,6 +518,19 @@ describe("telegram posting", () => {
     });
   });
 
+  it("answers under a numeric message only: a button's cb- answer is posted plainly in the thread", async () => {
+    await withWorld({}, async (w) => {
+      await w.surface().post({ ...thread, replyTo: "cb-9" }, "Thanks", []);
+      await w.surface().post({ ...thread, replyTo: "42" }, "Thanks", []);
+      await w.surface().post({ ...thread, replyTo: "0" }, "Thanks", []);
+      const sent = w.fake.of("sendMessage");
+      assert.equal(sent.length, 3);
+      assert.equal("reply_parameters" in sent[0]!.params, false);
+      assert.deepEqual(sent[1]!.params.reply_parameters, { message_id: 42, allow_sending_without_reply: true });
+      assert.equal("reply_parameters" in sent[2]!.params, false);
+    });
+  });
+
   it("refuses a file over 50 MB before it sends anything, sends images as photos and the rest as documents", async () => {
     await withWorld({}, async (w) => {
       const big = join(w.dir, "big.bin");

@@ -361,7 +361,10 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   } else if person {
     match person_name_in(connect, author, data, people, telegram=surface.starts_with("telegram:")) {
       // (`formatInbound`: a Telegram person's `@username` where they have one, else their id)
-      Some(name) => name + " (" + host_connects::telegram_handle_of(connect, author).unwrap_or(author) + ")"
+      Some(name) => {
+        let handle = if surface.starts_with("telegram:") { host_connects::telegram_handle_of(connect, author) } else { None }
+        name + " (" + handle.unwrap_or(author) + ")"
+      }
       None => author
     }
   } else {

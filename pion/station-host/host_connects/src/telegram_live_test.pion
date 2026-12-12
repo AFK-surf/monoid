@@ -1,3 +1,4 @@
+import "host_runtime"
 import "base_codec"
 import "host_upkeep"
 import "station_connects"
@@ -235,4 +236,27 @@ test "telegram updates: with a state file that cannot be read the offset is held
   debug_assert(telegram_ask_offset(fresh, key, mem2) == Some(70L), "the file's offset is larger")
   let _ = telegram_process_updates(fresh, key, tg_test_updates("[{\"update_id\":60}]"), mem2, fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   debug_assert(!mem2.unwritten, "a kept write is no word")
+}
+
+test "telegram send: a reply goes under a numeric message only, a button's cb- answer plainly in the thread" {
+  let chunk = station_connects::TgChunk::{ md: "Thanks", v2: "Thanks" }
+  let has_reply = fn(r : Option[String]) -> Bool {
+    for p in tg_text_params("555", None, chunk, None, r) {
+      if p.0 == "reply_parameters" { return true }
+    }
+    false
+  }
+  debug_assert(!has_reply(Some("cb-9")), "a button's answer is no message to reply to")
+  debug_assert(!has_reply(Some("0")) && !has_reply(Some("")) && !has_reply(Some("-3")) && !has_reply(None), "nor is none, zero or a minus")
+  debug_assert(has_reply(Some("42")), "a message id is")
+}
+
+test "telegram download: a stop given asks Telegram nothing and is said as stopped" {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  match telegram_download_with(words, "1:x", "a.png", station_connects::TG_FILE_SCHEME + "id", stop, -1) {
+    Err(e) => debug_assert(e == tg_stopped_error(), "stopped, not a network error: " + e)
+    Ok(_) => panic("a stopped download must not give bytes")
+  }
 }

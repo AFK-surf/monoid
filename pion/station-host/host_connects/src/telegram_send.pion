@@ -172,6 +172,48 @@ fn tg_attempt(
   }
 }
 
+/// A text's parameters. `reply_parameters` only for a numeric message id: a button's answer is kept as `cb-<id>`, which
+/// Telegram refuses, so that one is posted plainly in the thread.
+pub fn tg_text_params(
+  chat : String,
+  topic : Option[String],
+  chunk : station_connects::TgChunk,
+  keyboard : Option[base_codec::Json],
+  reply_to : Option[String],
+) -> Array[(String, base_codec::Json)] {
+  let mut params : Array[(String, base_codec::Json)] = [("chat_id", tg_chat_json(chat))]
+  match topic {
+    Some(t) => params.push(("message_thread_id", tg_id_json(t)))
+    None => ()
+  }
+  match reply_to {
+    Some(r) if tg_is_message_id(r) => {
+      params.push(("reply_parameters", base_codec::json_obj([
+        ("message_id", tg_id_json(r)),
+        ("allow_sending_without_reply", base_codec::json_bool(true)),
+      ])))
+    }
+    _ => ()
+  }
+  params.push(("text", base_codec::json_str(chunk.v2)))
+  params.push(("parse_mode", base_codec::json_str("MarkdownV2")))
+  match keyboard {
+    Some(k) => params.push(("reply_markup", k))
+    None => ()
+  }
+  params
+}
+
+/// `^[1-9][0-9]*$`: what Telegram takes as a message id.
+fn tg_is_message_id(id : String) -> Bool {
+  let b = id.to_bytes()
+  if b.length() == 0 || b[0].to_int() < 49 || b[0].to_int() > 57 { return false }
+  for i in 1..<b.length() {
+    if b[i].to_int() < 48 || b[i].to_int() > 57 { return false }
+  }
+  true
+}
+
 fn tg_send_text(
   w : World,
   stop : host_runtime::CancelToken,
@@ -184,26 +226,7 @@ fn tg_send_text(
   fallback : Option[station_connects::TgChunk],
   reply_to : Option[String],
 ) -> Result[(String, String), String] {
-  let mut params : Array[(String, base_codec::Json)] = [("chat_id", tg_chat_json(chat))]
-  match topic {
-    Some(t) => params.push(("message_thread_id", tg_id_json(t)))
-    None => ()
-  }
-  match reply_to {
-    Some(r) => {
-      params.push(("reply_parameters", base_codec::json_obj([
-        ("message_id", tg_id_json(r)),
-        ("allow_sending_without_reply", base_codec::json_bool(true)),
-      ])))
-    }
-    None => ()
-  }
-  params.push(("text", base_codec::json_str(chunk.v2)))
-  params.push(("parse_mode", base_codec::json_str("MarkdownV2")))
-  match keyboard {
-    Some(k) => params.push(("reply_markup", k))
-    None => ()
-  }
+  let params = tg_text_params(chat, topic, chunk, keyboard, reply_to)
   tg_attempt(w, stop, words, token, params, chat, chunk, fallback, keyboard.is_some())
 }
 
@@ -429,14 +452,24 @@ pub fn telegram_session_link(url : String, label : String) -> String {
   "[" + label + "](" + url + ")"
 }
 
-/// A file a person sent, by its `tg-file:<file_id>` url (the connect's download limit).
-pub fn telegram_download(words : host_upkeep::Words, token : String, name : String, url : String, stop : host_runtime::CancelToken) -> Result[Bytes, String] {
+/// A file a person sent, by its `tg-file:<file_id>` url (the connect's download limit). A stop ends it, as it ends a send.
+pub fn telegram_download(w : World, words : host_upkeep::Words, token : String, name : String, url : String, stop : host_runtime::CancelToken) -> Result[Bytes, String] {
+  let cancel_fd = host_runtime::subscribe(stop)
+  let res = telegram_download_with(words, token, name, url, stop, cancel_fd)
+  if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+  res
+}
+
+/// `telegram_download` over a stop's descriptor (`host_runtime::subscribe`, -1 for none): a stop already given asks
+/// Telegram nothing.
+pub fn telegram_download_with(words : host_upkeep::Words, token : String, name : String, url : String, stop : host_runtime::CancelToken, cancel_fd : Int) -> Result[Bytes, String] {
+  if host_runtime::cancelled(stop) { return Err(tg_stopped_error()) }
   if !url.starts_with(station_connects::TG_FILE_SCHEME) {
     return Err(words.tr("station.telegram.fileTooBigIn", [("name", name)]))
   }
   let id = url.slice(station_connects::TG_FILE_SCHEME.length(), url.length())
-  match tg_download(token, id, station_connects::TG_MAX_DOWNLOAD_BYTES, -1) {
+  match tg_download(token, id, station_connects::TG_MAX_DOWNLOAD_BYTES, cancel_fd) {
     Ok(b) => Ok(b)
-    Err(e) => Err(tg_refused_text(words, e))
+    Err(e) => if host_runtime::cancelled(stop) { Err(tg_stopped_error()) } else { Err(tg_refused_text(words, e)) }
   }
 }

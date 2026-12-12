@@ -2486,9 +2486,11 @@
             "reports Telegram's status, never a URL or the token, and asks only api.telegram.org",
             "sends text as MarkdownV2, once more as plain text where Telegram cannot read it",
             "says the numbered words as plain words when the keyboard is refused first and then the markup",
-            "says the numbered words as plain words when the markup is refused first and then the keyboard"
+            "says the numbered words as plain words when the markup is refused first and then the keyboard",
+            "answers under a numeric message only: a button's cb- answer is posted plainly in the thread"
           ],
           "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a reply goes under a numeric message only, a button's cb- answer plainly in the thread",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram errors never carry the token",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram uploads say sizes as Telegram people read them",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a keyboard Telegram refuses gives the numbered words, as markup or as plain words by what stands",
