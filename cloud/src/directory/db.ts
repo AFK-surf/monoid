@@ -6,6 +6,11 @@ import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
 
+// Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
+function stationScope(workspace: string | null) {
+  return workspace === null ? { sql: "", args: [] } : { sql: " AND m.workspace = ?", args: [workspace] };
+}
+
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
   readonly ctx: DurableObjectState;
@@ -143,9 +148,11 @@ export class DirectoryDb {
    * there, `joined` where it is not the station's home (a station in one workspace says nothing of it).
    */
   stationViews(workspace: string | null): (StationView & { workspace: string })[] {
+    const scope = stationScope(workspace);
     return this.rows(`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
         EXISTS (SELECT 1 FROM station_members o WHERE o.station = m.station AND o.rig IS NULL AND (o.enrolled_at < m.enrolled_at OR (o.enrolled_at = m.enrolled_at AND o.rowid < m.rowid))) AS joined
-      FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE (? IS NULL OR m.workspace = ?) AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid`, workspace, workspace)
+      FROM station_members m LEFT JOIN stations s ON s.id = m.station
+      WHERE m.rig IS NULL${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args)
       .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];
   }
 
@@ -157,8 +164,10 @@ export class DirectoryDb {
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */
   rigViews(workspace: string | null): RigView[] {
+    const scope = stationScope(workspace);
     const rows = this.rows(`SELECT m.workspace, m.station AS id, m.name, m.enrolled_at, m.enrolled_by AS owner, COALESCE(u.email, '') AS owner_email, COALESCE(u.name, '') AS owner_name, s.last_seen, s.version
-      FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by WHERE (? IS NULL OR m.workspace = ?) AND m.rig = 1 ORDER BY m.enrolled_at, m.rowid`, workspace, workspace);
+      FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by
+      WHERE m.rig = 1${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args);
     return (workspace === null ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
   }
 
