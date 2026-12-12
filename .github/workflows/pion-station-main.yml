@@ -1078,8 +1078,12 @@ jobs:
             rm -f "$hc_bin"
             bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
             rc_hc=0
-            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --core-only 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
-            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /' ) & p_hc2=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
+            (
+              set -euo pipefail
+              bash scripts/with-timeout.sh "$deadline" "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
+              bash scripts/with-timeout.sh "$deadline" "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
+            ) & p_hc2=$!
             ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
             ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
             wait "$p_hc1" || rc_hc=1
