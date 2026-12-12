@@ -574,9 +574,10 @@ export class TelegramSurface implements Connection {
   }
 
   /// One text: as MarkdownV2, as plain words when Telegram cannot read its markup, as numbered words when it refuses its
-  /// keyboard; to the supergroup a group became when Telegram says so.
+  /// keyboard; to the supergroup a group became when Telegram says so. It answers under `replyTo` only where that is a
+  /// message id: a button's answer is kept as `cb-<id>`, which Telegram refuses, and is posted plainly in the thread.
   private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string } | null, replyTo?: string): Promise<{ id: string; chat: number }> {
-    const base: Json = { chat_id: address.chat, ...(address.topic !== null ? { message_thread_id: address.topic } : {}), ...(replyTo !== undefined ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {}) };
+    const base: Json = { chat_id: address.chat, ...(address.topic !== null ? { message_thread_id: address.topic } : {}), ...(replyTo !== undefined && /^[1-9][0-9]*$/.test(replyTo) ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {}) };
     // (`words` are the ones `params.text` says, as markup and as plain: what a failed parse falls back to)
     const attempt = async (params: Json, words: { md: string; v2: string }): Promise<{ id: string; chat: number }> => {
       try {

@@ -470,3 +470,29 @@ test "doing_public_params: preserves UI locator keys and call-scoped option/titl
   let ren_filtered = base_codec::json_stringify(doing_public_params("chat.rename", ddt_obj("{\"station\":\"ws1/st1\",\"session\":\"s1\",\"title\":\"New Name\",\"option\":\"drop-opt\"}")))
   ch_must(ren_filtered.contains("\"title\":\"New Name\"") && !ren_filtered.contains("drop-opt"), "chat.rename keeps title alone: " + ren_filtered)
 }
+
+test "DoingTracker never keeps a Telegram bot token, and the allow list drops it first" {
+  let tracker = DoingTracker::new()
+  let params = base_codec::json_obj([
+    ("station", base_codec::json_str("s")),
+    ("id", base_codec::json_str("c")),
+    ("botToken", base_codec::json_str("1:x")),
+  ])
+  let _ = tracker.start("telegram.setToken", params, 0L)
+  let mut kept = 0
+  for p in tracker.entries[0].params {
+    ch_must(p.0 != "botToken", "a bot token reached the doing topic")
+    kept = kept + 1
+  }
+  ch_must(kept == 2, "the other params are kept")
+  for call in ["telegram.setToken", "telegram.createConnect"] {
+    match doing_public_params(call, params) {
+      base_codec::Json::Obj(fs) => {
+        for f in fs {
+          ch_must(f.0 != "botToken", call + ": the allow list kept the bot token")
+        }
+      }
+      _ => ()
+    }
+  }
+}

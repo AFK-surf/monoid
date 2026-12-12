@@ -17,7 +17,7 @@ fn telegram_config_of(data : String, connect_id : String) -> Option[host_connect
 /// A file a person sent, fetched from Telegram by its `tg-file:<file_id>`.
 fn telegram_download_file(w : World, data : String, connect_id : String, name : String, url : String, stop : host_runtime::CancelToken) -> Result[Bytes, String] {
   match telegram_config_of(data, connect_id) {
-    Some(c) => host_connects::telegram_download(host_upkeep::config_lang(w, data), c.telegram_bot_token, name, url, stop)
+    Some(c) => host_connects::telegram_download(w, host_upkeep::config_lang(w, data), c.telegram_bot_token, name, url, stop)
     None => Err("unknown telegram connect " + connect_id)
   }
 }
