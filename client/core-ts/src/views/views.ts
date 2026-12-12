@@ -6990,7 +6990,9 @@ export class Views implements Owner {
       // asking for a state (回复即可继续), or one cut off by a non-update station restart, and is still where the session
       // stands: 重试, as a reply would (station actor.ts `retryable`).
       const status = present.sessionStatus(session);
-      const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
+      const chatOverview = this.#chatOverview(station);
+      const canContinue = get(chatOverview, "continueFailed") === true;
+      const canCancelRefill = get(chatOverview, "cancelRefill") === true;
       const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
         : outcome === "failed" && status === "queued" && detail === "other: session_cap" ? "againSession"
@@ -6999,12 +7001,16 @@ export class Views implements Owner {
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
         : outcome === "completed" && status === "unexpected" ? "againSession"
         : outcome === "aborted" && status === "aborted" && detail === "other: cut off by restart" ? "againSession" : null;
+      const cancelRefill = canCancelRefill && outcome === "failed" && status === "failed" && detail.startsWith("rate_limit:");
       const nonReportable = outcome === "failed" && (detail === "other: session_cap" || NON_REPORTABLE_DETAIL.some((p) => detail.startsWith(p)));
-      if (mark === null && !nonReportable) continue;
+      if (mark === null && !cancelRefill && !nonReportable) continue;
       const at = messages.findIndex((m) => m.system === true && m.seq === get(about, "seq") && m.ts === get(about, "ts"));
       const notice = messages[at];
       if (notice && isObject(notice.notice)) {
-        const next: J = { ...notice, ...(mark !== null ? { notice: { ...notice.notice, [mark]: key } } : {}) };
+        const marks = mark !== null || cancelRefill
+          ? { ...(mark !== null ? { [mark]: key } : {}), ...(cancelRefill ? { retrySession: key } : {}) }
+          : null;
+        const next: J = { ...notice, ...(marks !== null ? { notice: { ...notice.notice, ...marks } } : {}) };
         if (nonReportable && next.reportable !== undefined) delete next.reportable;
         messages[at] = next;
       }

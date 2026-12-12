@@ -1283,7 +1283,7 @@ pub fn project_chat(
   }
   cards_in_messages(messages, pending, sending, lang, pending_system=row_system)
   let under = blocked_under(messages)
-  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
+  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"))
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
   // run of notices is not folded across one.
   let own_thread = match thread_rec {

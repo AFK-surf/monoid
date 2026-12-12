@@ -344,18 +344,20 @@ fn cancel_waiting(owner : TurnOwner, key : String) -> Unit {
 
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover.
-fn stop_wait_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.run("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap'))", [base_codec::json_str(key)]) {
+fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false) -> Bool {
+  match db.run("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap') OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })]) {
     Ok(n) => n > 0
     Err(_) => false
   }
 }
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let had_wait = owner.waiting.contains(key)
   cancel_waiting(owner, key)
   net_forget(owner, key)
+  let _ = owner.failover.refill_failures.remove(key)
   let _ = owner.failover.cap_queue.remove(key)
-  stop_wait_in_db(db, key)
+  stop_wait_in_db(db, key, refill=had_wait)
 }
 
 fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Array[String], home_ws : String, rig_only : Bool) -> Unit {
