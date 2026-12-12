@@ -961,7 +961,7 @@ fn StationEvents::write_overview(
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
       store::station_overview_row_written(b.db, self.station, st_gen_before)
-      if edited.is_none() && prior_fields.is_some() {
+      if edited.is_none() {
         self.rd.kept = match value {
           base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
           _ => None

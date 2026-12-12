@@ -78,7 +78,7 @@ fn ClientCore::station_cloud_says_offline(self : ClientCore, st : String) -> Boo
 fn ClientCore::station_down_cause(self : ClientCore, st : String, down_at : Option[Int64], now : Int64) -> String {
   if self.cloud_down() {
     "network"
-  } else if views::down_updating(self.choose_overview(st), down_at, now) {
+  } else if views::down_updating(self.chat_overview_warm(st), down_at, now) {
     "updating"
   } else if self.station_cloud_says_offline(st) {
     "station"
@@ -191,7 +191,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   let down_since = match down_at { Some(at) => Some(at); None => Some(now) }
   // (went down as its update took it down: said so, and taken for down, `#cause`'s `updating`)
   let cause_updating = fn(at : Option[Int64]) -> Option[String] {
-    if views::down_updating(self.choose_overview(st), at, now) { Some("updating") } else { None }
+    if views::down_updating(self.chat_overview_warm(st), at, now) { Some("updating") } else { None }
   }
   let retry_at = match state {
     ConnectionState::Reconnecting(delay) => Some(now + delay.to_int64())
