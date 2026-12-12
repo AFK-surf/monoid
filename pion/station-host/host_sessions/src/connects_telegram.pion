@@ -86,8 +86,23 @@ fn tg_existing(asker : Asker, cfg : base_codec::Json, id : String) -> Result[bas
   Err(refusal(404, "unknown connect " + id))
 }
 
+fn tg_moving(moving : Bool, id : String) -> Result[Unit, Refusal] {
+  if moving { return Err(refusal(409, "connect " + id + " is moving to another station: edit it once it is there")) }
+  Ok(())
+}
+
 fn tg_busy(w : World, data : String, id : String) -> Result[Unit, Refusal] {
-  if host_upkeep::connect_busy(w, data, id) { return Err(refusal(409, "connect " + id + " is moving to another station: edit it once it is there")) }
+  tg_moving(host_upkeep::connect_busy(w, data, id), id)
+}
+
+// A bot one Bot API reader serves: another workspace of this station connected it already, and two would read the same
+// updates. Said without naming that workspace, its connect or its people (the asker may not see them).
+fn tg_bot_in_use(asker : Asker, cfg : base_codec::Json, bot_id : String) -> Result[Unit, Refusal] {
+  for c in connects_of(cfg) {
+    if field(c, "kind") == "telegram" && field(prop(c, "telegram"), "botId") == bot_id && !asker.sees(c) {
+      return Err(refusal(409, asker.tr("station.telegram.botInUse", [])))
+    }
+  }
   Ok(())
 }
 
@@ -116,6 +131,7 @@ fn telegram_create(w : World, job : MemberConnects, asker : Asker, call : Connec
       return Ok(Answered::{ body: base_codec::json_obj([("id", base_codec::json_str(field(c, "id"))), ("pairing", p)]), overview: "overview", changed: false, reconnect: "", clear_binding: "" })
     }
   }
+  tg_bot_in_use(asker, cfg, bot_id)?
   let held = held_by(job.plane, ws, "telegram", base_codec::json_obj([("botId", base_codec::json_str(bot_id))]))
   if held != "" { return Err(refusal(409, asker.tr("station.connect.heldElsewhere", [("station", held)]))) }
   if l.webhook != "" {
@@ -135,7 +151,8 @@ fn telegram_create(w : World, job : MemberConnects, asker : Asker, call : Connec
     ("botName", base_codec::json_str(name)),
     ("users", base_codec::json_arr([])),
   ])
-  add_connect_held(w, job, asker, id, with_input(input, "telegram", fields))?
+  // (checked again where it is written: Telegram and the webhook were asked meanwhile)
+  add_connect_held_guarded(w, job, asker, id, with_input(input, "telegram", fields), fn(doc : Array[(String, base_codec::Json)]) -> Result[Unit, Refusal] { tg_bot_in_use(asker, base_codec::json_obj(doc), bot_id) })?
   let p = pair(id)?
   Ok(Answered::{ body: base_codec::json_obj([("id", base_codec::json_str(id)), ("pairing", p)]), overview: "overview", changed: true, reconnect: "", clear_binding: "" })
 }
@@ -212,10 +229,22 @@ fn telegram_set_token(w : World, job : MemberConnects, asker : Asker, call : Con
     return Err(refusal(400, asker.tr("station.telegram.otherBot", [("username", field(l.me, "username"))])))
   }
   let me = l.me
-  set_connect_part(w, job.data, id, "telegram", fn(own : base_codec::Json) -> base_codec::Json {
-    let username = if field(me, "username") != "" { field(me, "username") } else { field(own, "username") }
-    let name = if field(me, "first_name") != "" { field(me, "first_name") } else { field(own, "botName") }
-    with_key(with_key(with_key(own, "botToken", base_codec::json_str(token)), "username", base_codec::json_str(username)), "botName", base_codec::json_str(name))
+  edit_config(w, job.data, fn(doc : Array[(String, base_codec::Json)]) -> Result[Bool, Refusal] {
+    // (a move may have begun while Telegram was asked)
+    tg_busy(w, job.data, id)?
+    let list : Array[base_codec::Json] = []
+    for c in connects_of(base_codec::json_obj(doc)) {
+      if field(c, "id") == id {
+        let own = prop(c, "telegram")
+        let username = if field(me, "username") != "" { field(me, "username") } else { field(own, "username") }
+        let name = if field(me, "first_name") != "" { field(me, "first_name") } else { field(own, "botName") }
+        list.push(with_key(c, "telegram", with_key(with_key(with_key(own, "botToken", base_codec::json_str(token)), "username", base_codec::json_str(username)), "botName", base_codec::json_str(name))))
+      } else {
+        list.push(c)
+      }
+    }
+    base_codec::json_obj_set(doc, "connects", base_codec::json_arr(list))
+    Ok(true)
   })?
   Ok(route_answer(base_codec::json_null(), "*", true))
 }

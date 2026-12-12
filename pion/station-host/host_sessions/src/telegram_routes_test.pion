@@ -87,3 +87,28 @@ test "telegram connect: one with as many people as it takes is full, so no code 
   debug_assert(tg_connect_full(people(TG_MAX_USERS)), "all places taken")
   debug_assert(!tg_connect_full(tg_jp("{}")), "no users kept")
 }
+
+test "a bot another workspace of this station connected is refused, naming nothing of it, and its own workspace's is no one's else" {
+  let cfg = tg_jp("{\"connects\":[{\"id\":\"my-bot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"123456\"}},{\"id\":\"o\",\"kind\":\"slack\",\"workspace\":\"wsA\"}]}")
+  let mine = asker_as("owner", "wsA", "wsHome")
+  let other = asker_as("owner", "wsB", "wsHome")
+  debug_assert(tg_bot_in_use(mine, cfg, "123456") is Ok(_), "its own workspace's connect is not another's")
+  debug_assert(tg_bot_in_use(other, cfg, "999") is Ok(_), "another bot")
+  match tg_bot_in_use(other, cfg, "123456") {
+    Err(r) => {
+      debug_assert(r.status == 409 && r.words == "This bot is already connected on this station. Use another bot, or remove the bot's other connect first.", "the words: " + r.words)
+      debug_assert(!r.words.contains("wsA") && !r.words.contains("my-bot"), "nothing of the other connect")
+    }
+    Ok(_) => panic("another workspace's bot is refused")
+  }
+  // on a station with no home workspace every connect is the asker's
+  debug_assert(tg_bot_in_use(asker_as("owner", "wsB", ""), cfg, "123456") is Ok(_), "no home: one workspace")
+}
+
+test "a connect that is moving is refused with its words, wherever the check is made" {
+  match tg_moving(true, "my-bot") {
+    Err(r) => debug_assert(r.status == 409 && r.words == "connect my-bot is moving to another station: edit it once it is there", "words: " + r.words)
+    Ok(_) => panic("a moving connect is refused")
+  }
+  debug_assert(tg_moving(false, "my-bot") is Ok(_), "not moving")
+}

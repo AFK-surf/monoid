@@ -2557,6 +2557,19 @@
           ]
         },
         {
+          "assertion": "a Telegram connect is not changed while it is moving, even when the move begins while Telegram is asked, and a bot another workspace of the station connected is refused in words that name nothing of it, where it is asked and where it is written",
+          "why": "Node's route handlers over a fake Bot API; the Pion member door decides the same by `tg_moving`, `tg_bot_in_use` and the guard of `add_connect_held_guarded`",
+          "node_tests": [
+            "refuses to change a moving connect's token, even when the move starts while Telegram is asked",
+            "refuses a create whose id another station of the workspace already holds",
+            "refuses a bot another workspace of this station connected, naming nothing of it, and stays idempotent in its own"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a bot another workspace of this station connected is refused, naming nothing of it, and its own workspace's is no one's else",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a connect that is moving is refused with its words, wherever the check is made"
+          ]
+        },
+        {
           "assertion": "a person with no username named to the agent by their numeric id",
           "why": "the agent's prompt is made by Node's formatInbound; the binary's prompt for a person with a username is the black-box case's",
           "node_tests": [

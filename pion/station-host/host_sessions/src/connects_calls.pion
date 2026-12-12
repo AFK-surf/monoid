@@ -95,6 +95,12 @@ fn claimed_elsewhere(w : World, data : String, plane : Option[host_mesh::PlaneIn
 // `add_connect` after checking the connect directory (`claimed_elsewhere`) and asking the workspace's other stations
 // whether one with its secret runs there (`held_by`).
 fn add_connect_held(w : World, job : MemberConnects, asker : Asker, id : String, input : base_codec::Json) -> Result[Unit,Refusal] {
+  add_connect_held_guarded(w,job,asker,id,input,fn(_cfg : Array[(String,base_codec::Json)]) -> Result[Unit,Refusal] { Ok(()) })
+}
+
+// The same, with `refuse` run on the config where the connect is written, after every wait (connects.ts `putConnect`'s
+// `guard`): it refuses what a check made earlier could no longer see.
+fn add_connect_held_guarded(w : World, job : MemberConnects, asker : Asker, id : String, input : base_codec::Json, refuse : (Array[(String,base_codec::Json)]) -> Result[Unit,Refusal]) -> Result[Unit,Refusal] {
   let kind = if field(input,"kind") == "" { "slack" } else { field(input,"kind") }
   let own = match kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null()) { Ok(Some(o)) => o; _ => base_codec::json_null() }
   let ws = if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
@@ -103,7 +109,10 @@ fn add_connect_held(w : World, job : MemberConnects, asker : Asker, id : String,
   let held = held_by(job.plane,ws,kind,own)
   if held != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",held)]))) }
   if !(prop(input,"enabled") is Bool(false)) { hub_check_duplicate(job,ws,connect_print(kind,own))? }
-  add_connect(w,job.data,asker,id,input)
+  edit_config(w,job.data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+    refuse(cfg)?
+    match put_new_connect(cfg,asker,id,input) { Ok(_) => Ok(true); Err(r) => Err(r) }
+  })
 }
 
 fn hub_check_duplicate(job : MemberConnects, workspace : String, fp : String) -> Result[Unit,Refusal] {
