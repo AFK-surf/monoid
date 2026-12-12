@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 
 ///|
@@ -72,16 +73,19 @@ test "pool account workspace and station rows preserve status and quota" {
     ("profileStates", settings::obj([("pool:sh1", state)])),
   ])
   let item = pool_test_with(row, [("station", settings::str("ws1/st1")), ("state", state)])
+  let ordinary_item = pool_test_with(item, [("key", settings::str("sub:claude:local"))])
+  let ordinary_profile = pool_test_with(profile, [("share", codec::Json::Null)])
   let scopes = ["", "ws1/st1"]
   for only in scopes {
+    let pooled = signals::signal(true)
     let t = setting_tester(.Profiles(only), 320.0, platform=2, h=844.0, host=fn(t) { t.set_font_scale(1.3) }, over_pages=fn(s) {
       sfbase::Source::{ ..s, topic_read: fn(name, params) {
         let r = (s.topic_read)(name, params)
         match name {
-          "profiles" => sfbase::Topic::{ ..r, value: Some(settings::obj([("items", codec::Json::Array([item]))])) }
+          "profiles" => sfbase::Topic::{ ..r, value: Some(settings::obj([("items", codec::Json::Array([if pooled.get() { item } else { ordinary_item }]))])) }
           "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([station])) }
           "station" => sfbase::Topic::{ ..r, value: Some(station) }
-          "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([profile])) }
+          "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([if pooled.get() { profile } else { ordinary_profile }])) }
           _ => r
         }
       } }
@@ -98,6 +102,18 @@ test "pool account workspace and station rows preserve status and quota" {
     let english = t.find("Provided by Monoid") is Some(_)
     sf::set_language(None)
     if !english { panic("pool label did not update to English") }
+
+    // This changes the station share without changing its profile ID.
+    pooled.set(false)
+    t.run_for(ui::move_most_ms)
+    if t.find("Monoid 下发") is Some(_) || t.find("额度查询失败") is None {
+      panic("an ordinary row must lose the pool label and keep the status")
+    }
+    pooled.set(true)
+    t.run_for(ui::move_most_ms)
+    if t.find("Monoid 下发") is None || t.find("额度查询失败") is None {
+      panic("a pooled row must restore its label and keep the status")
+    }
   }
 }
 
