@@ -508,12 +508,21 @@ test("chat list renders reuse the confirmed stations' parts and list markers", a
       const run = { ...scale.runs[0], long: true, initialEntries: { entries: [] },
         asked: scale.runs[0].asked.filter(a => ["chats", "chats grouped"].includes(a.name)) };
       const body = JSON.parse(db.all("SELECT json FROM chat WHERE station=? AND archived=0 AND thread=2009", [station])[0][0]);
-      pion.log = [];
-      await setupRig({ call: (_, op, args) => pion.call(db, op, args, false) }, undefined, scale, run);
+      // Attaching stations can read parts in another workspace. Measure from the first subscription.
+      const { first, ids } = await setupRig({
+        call: (_, op, args) => {
+          if (op === "viewwork.wireBatch") pion.log = [];
+          return pion.call(db, op, args, false);
+        },
+      }, undefined, scale, run);
+      assert.deepEqual([...ids.values()], ["chats", "chats grouped"]);
+      assert.deepEqual(first.filter(f => f.value !== undefined).map(f => f.id).sort(), [...ids.keys()].sort());
       const parts = () => pion.log.filter(x => x.sql.startsWith("SELECT part IS NOT NULL, part FROM station_part"));
       const listed = () => pion.log.filter(x => x.sql === "SELECT 1 FROM list WHERE station = ? AND list = 'chats'");
-      const cold = [new Set(parts().map(x => x.params[0])).size, new Set(listed().map(x => x.params[0])).size];
-      assert.deepEqual(cold, [n, n]);
+      const expected = new Set(scale.wsView.stations.map(s => "ws/" + s.id));
+      assert.equal(expected.size, n);
+      assert.deepEqual(new Set(parts().map(x => x.params[0])), expected);
+      assert.deepEqual(new Set(listed().map(x => x.params[0])), expected);
       for (const process of ["cold", "running"]) {
         body.agents[0].process = process;
         pion.log = [];
