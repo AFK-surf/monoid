@@ -2887,9 +2887,14 @@ function approvedOf(m: Met, a: Record<string, unknown>, adoptWs?: string, later?
       return Effect.succeed({ approved: { t: "approved", workspaces: [adoptWs], wsRoots: a.wsRoots, failed: arr(a.failed) } });
     }
     if (m.first === undefined) {
-      // (of where this try asked alone, as `pair_sanitize_approved` takes one: the rest of what it says dropped, the
-      // vaults of a place not taken with it; none left, no approval)
-      const inn = [...new Set(workspaces.filter((w): w is string => typeof w === "string" && m.workspaces.includes(w) && (m.requested === undefined || m.requested.includes(w))))];
+      // A carried member can ask for their own lock in the hello or confirmation while requesting only a workspace.
+      // As in pair_sanitize_approved, the trusted device must also have named it with the code.
+      const askedSubs = [m.hello, later].flatMap((h) => arr(get(get(h, "personal"), "subs")).filter((s): s is string => typeof s === "string"));
+      const inn = [...new Set(workspaces.filter((w): w is string =>
+        typeof w === "string"
+        && m.workspaces.includes(w)
+        && (m.requested === undefined || m.requested.includes(w) || (isPerson(w) && askedSubs.includes(w.slice("person:".length))))
+      ))];
       if (inn.length === 0) return Effect.fail(unsigned(a));
       const personal = inn.some((w) => w.startsWith("person:"));
       const vaults = arr(a.vaults).filter((v) => {
