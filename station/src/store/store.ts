@@ -4126,7 +4126,9 @@ export class Store {
   /// `before` runs under the write lock; `inserted` runs there after the new entry has its number. Either may throw
   /// to roll back, and must only do bounded, synchronous work. If another writer has the lock, MessageWriteBusy says
   /// nothing was written and the caller may retry later.
-  insertMessage(m: NewMessage, before?: () => void, inserted?: (n: number) => void): [number, boolean] {
+  /// `files`: unfetched platform files of the message, recorded in the same transaction and told after it is committed
+  /// (a message kept without them could never get them: its redelivery is the same message).
+  insertMessage(m: NewMessage, before?: () => void, inserted?: (n: number) => void, files?: readonly DeferredFileRow[]): [number, boolean] {
     return this.#with((changes) => {
       const existing = this.messageNumberAt(m.thread, m.ts);
       if (existing !== null) return [existing, false];
@@ -4153,8 +4155,9 @@ export class Store {
         before,
         before !== undefined,
         undefined,
-        inserted,
+        files !== undefined && files.length > 0 ? (n) => { inserted?.(n); this.#recordDeferredFilesIn(m.thread, n, files); } : inserted,
       );
+      if (files !== undefined && files.length > 0) changes.push({ type: "thread", id: m.thread, entries: [] });
       return [entry.n, true];
     });
   }
@@ -4233,21 +4236,26 @@ export class Store {
   recordDeferredFiles(thread: number, n: number, files: readonly DeferredFileRow[]): void {
     if (files.length === 0) return;
     this.#with((changes) => {
-      const existing = this.#one("SELECT COALESCE(MAX(ord), -1) AS max_ord FROM deferred_files WHERE thread = ? AND n = ?", thread, n);
-      let ord = Number(existing?.max_ord ?? -1) + 1;
-      for (const f of files) {
-        const fid = deferredFileId(f);
-        const uploadName = safeUploadName(fid, f.name);
-        const thumbUrl = typeof f.thumbUrl === "string" && f.thumbUrl !== "" ? f.thumbUrl : null;
-        const width = typeof f.width === "number" && Number.isFinite(f.width) && f.width > 0 ? Math.trunc(f.width) : null;
-        const height = typeof f.height === "number" && Number.isFinite(f.height) && f.height > 0 ? Math.trunc(f.height) : null;
-        this.#run(
-          "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          thread, n, fid, f.name, f.size, f.url, ord++, thumbUrl, width, height, uploadName,
-        );
-      }
+      this.#recordDeferredFilesIn(thread, n, files);
       changes.push({ type: "thread", id: thread, entries: [] });
     });
+  }
+
+  /// The rows of `recordDeferredFiles`, written where the caller's transaction is; what they change is told by the caller.
+  #recordDeferredFilesIn(thread: number, n: number, files: readonly DeferredFileRow[]): void {
+    const existing = this.#one("SELECT COALESCE(MAX(ord), -1) AS max_ord FROM deferred_files WHERE thread = ? AND n = ?", thread, n);
+    let ord = Number(existing?.max_ord ?? -1) + 1;
+    for (const f of files) {
+      const fid = deferredFileId(f);
+      const uploadName = safeUploadName(fid, f.name);
+      const thumbUrl = typeof f.thumbUrl === "string" && f.thumbUrl !== "" ? f.thumbUrl : null;
+      const width = typeof f.width === "number" && Number.isFinite(f.width) && f.width > 0 ? Math.trunc(f.width) : null;
+      const height = typeof f.height === "number" && Number.isFinite(f.height) && f.height > 0 ? Math.trunc(f.height) : null;
+      this.#run(
+        "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        thread, n, fid, f.name, f.size, f.url, ord++, thumbUrl, width, height, uploadName,
+      );
+    }
   }
 
   /// Unfetched platform files for the given message numbers in `thread`, in original order (indexed & bounded).

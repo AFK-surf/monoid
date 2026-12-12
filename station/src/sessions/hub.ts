@@ -2182,7 +2182,8 @@ export class Hub {
     const [n, fresh] = this.store.insertMessage(
       { thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) },
       undefined,
-      (made) => { if (deferred.length > 0) this.store.recordDeferredFiles(thread.id, made, deferred); },
+      undefined,
+      deferred,
     );
     if (fresh) {
       // (recorded above)
@@ -2250,7 +2251,8 @@ export class Hub {
       this.store.insertMessage(
         { thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) },
         undefined,
-        (made) => { if (m.files && m.files.length > 0) this.store.recordDeferredFiles(thread.id, made, m.files); },
+        undefined,
+        m.files,
       );
     }
     return thread;

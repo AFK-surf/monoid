@@ -426,6 +426,38 @@ test("a write waits its turn while another of the station's writers writes, not 
   other.close();
 });
 
+test("a message's deferred files are told after the message is committed, once, and not at all when the message rolls back", () => {
+  const path = join(tempdir(), "deferred.db");
+  const store = open(path);
+  session(store, "k");
+  const thread = store.openThread("chat", "CHAT", "1.0", null, null).id;
+  const files = [{ id: "F1", name: "a.png", size: 3, url: "https://files.example/a.png" }];
+  // (another connection reads what is committed: a listener told inside the transaction sees none of it)
+  const reader = new DatabaseSync(path, { readOnly: true });
+  const committed = () => Number(reader.prepare("SELECT count(*) AS n FROM deferred_files WHERE thread = ?").get(thread)!.n);
+  const seen: number[] = [];
+  const stop = store.subscribe((c) => {
+    if (c.type === "thread" && c.id === thread) seen.push(committed());
+  });
+  const [n, fresh] = store.insertMessage(newMessage(thread, "1.1", "person", "u", "see"), undefined, undefined, files);
+  assert.equal(fresh, true);
+  assert.deepEqual(store.deferredFiles(thread, [n]).get(n)?.map((f) => f.name), ["a.png"], "recorded with the message");
+  assert.ok(seen.length > 0 && seen.every((c) => c === 1), `every change is told once it is committed: ${seen}`);
+  // the message already there (a redelivery) is the same message: its files are not recorded twice
+  const before = seen.length;
+  store.insertMessage(newMessage(thread, "1.1", "person", "u", "see"), undefined, undefined, files);
+  assert.equal(committed(), 1);
+  assert.equal(seen.length, before, "nothing is told of what did not change");
+  // a message that rolls back leaves no file, and tells nothing of it
+  seen.length = 0;
+  assert.throws(() => store.insertMessage(newMessage(thread, "1.2", "person", "u", "again"), undefined, () => { throw new Error("no"); }, files), /no/);
+  assert.equal(committed(), 1, "no file of the rolled back message");
+  assert.deepEqual(seen.filter((c) => c !== 1), [], "nothing told of it either");
+  assert.equal(store.messageNumberAt(thread, "1.2"), null);
+  stop();
+  reader.close();
+});
+
 test("a database of another schema version is refused", () => {
   const path = join(tempdir(), "ember.db");
   const db = new DatabaseSync(path);
