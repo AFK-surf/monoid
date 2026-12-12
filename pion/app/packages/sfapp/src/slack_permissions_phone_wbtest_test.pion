@@ -1,0 +1,9 @@
+import "collections"
+
+///|
+test "phone Slack permission summaries and bulk actions fit at large text sizes" {
+  let t = screen_in("settings-new-connect-app", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+  let actions = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("Turn all on") })
+  if !actions.is_empty() { panic(actions.join("\n")) }
+  if t.find("Turn all on") is Option::None { panic("The bulk permission action is missing") }
+}

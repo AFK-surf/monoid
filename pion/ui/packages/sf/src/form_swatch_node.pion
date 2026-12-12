@@ -152,6 +152,7 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
     style_node(loc=loc, b, fn() { check_groups() })
     b.box(fn(l) {
       style_node(loc=loc, l, fn() { check_groups_line() })
+      l.wraps(.Is(Some(ui::Space::S2.px())), loc=loc) |> ignore
       let summary = fn() { (said.summary)(count(), every().length()) }
       action_box_node(loc=loc, l, summary, expanded=open, fn(_) { toggle() }, fn(s) {
         style_node(loc=loc, s, fn() { check_groups_summary() }, in_row=true)
