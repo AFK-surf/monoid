@@ -679,25 +679,34 @@ class JobInputsTest(unittest.TestCase):
         self.assertGreater(checked, 0)
 
     def test_the_moved_parity_files_plan_the_contract_on_every_input(self) -> None:
-        # (parity-real-size and parity-view-work-3scale run beside the live contract: whatever their parity_cli links)
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             text = fh.read()
         blocks = _job_blocks(text)
-        for f in ("parity-real-size.test.mjs", "parity-view-work-3scale.test.mjs"):
-            self.assertIn(f, blocks["pion-client-core-contract"], f)
+        moved = ("parity-real-size.test.mjs", "parity-view-work-3scale.test.mjs", "pc-scale-gate.test.mjs")
+        for f in moved:
+            self.assertIn(f, _code_of(blocks["pion-client-core-contract"]), f)
             self.assertNotIn(f, blocks["pion-client-core-test"], f)
             self.assertEqual(text.count(f"pion/client-core/test/{f}"), 1, f"{f} runs once")
-        for p in sorted(_package_closure("pion/client-core/packages/parity_cli")) + [
+        # Some workspace manifests only trigger on main. A PR must keep every input the old job covered.
+        for p in sorted(_package_closure("pion/client-core/packages/parity_cli")):
+            self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
+            pr = plan_paths([p])
+            self.assertTrue(pr["client_core_contract"] or not pr["client_core_test"], p)
+        for p in [
+            *(f"pion/client-core/test/{f}" for f in moved),
             "pion/client-core/test/real-size/corpus.json.br",
             "pion/client-core/test/fixtures/view-work/corpus.json.br",
+            "pion/client-core/test/fixtures/pc-scale.json.br",
+            "pion/client-core/test/pc-scale-gate-support.mjs",
+            "pion/client-core/test/stations-scale-gate-support.mjs",
+            "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+            "pion/client-core/test/ci-node-tmp.sh",
+            "client/core-ts/src/db/schema.ts",
             ".node-version",
             ".github/actions/node/action.yml",
         ]:
-            if os.path.exists(os.path.join(REPO_ROOT, os.path.dirname(p))):
-                # (main: every input; a branch: every one that ran them in pion-client-core-test before)
-                self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
-                pr = plan_paths([p])
-                self.assertTrue(pr["client_core_contract"] or not pr["client_core_test"], p)
+            for main in (False, True):
+                self.assertTrue(plan_paths([p], main=main)["client_core_contract"], (p, main))
         for main in (False, True):
             self.assertFalse(plan_paths(["pion/sched/packages/sched_core/src/x.pion"], main=main)["client_core_contract"])
 
