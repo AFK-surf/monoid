@@ -1,8 +1,7 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` runs on pushes (`branches: ["**"]`): `scripts/plan.sh` picks checks and main beta deploys
-  (`scripts/plan-covers.ts` checks inputs). `contributions` runs fork PRs with no secrets; never give pipeline a fork's
-  trigger.
+- `workflows/pipeline.yml` skips pushes to `gh-readonly-queue/**`. `scripts/plan.sh` picks checks and beta deploys
+  (`scripts/plan-covers.ts` checks inputs). Fork PRs use `contributions` (no secrets), never pipeline.
 - A PR merges once checks pass (`gh pr merge --squash`). Red on main blocks no one and is fixed forward.
 - `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`,
   `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use
@@ -53,7 +52,7 @@
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
   use `macos-26` on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`, `desktop-build` via R2 `--hand`;
   `workflows/macos-pion-cache.yml` warms `macos-26` CAS/toolchain on main for PRs). A branch plans `natives-mac`
-  only when used, `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
+  only when used, `natives-mac-reader` for `check-mac`/`mac-build`/`station-host-macos-sessions`, `natives-mac-shell-station` for
   `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
   `station`/`mac_build_macos`/`release_smoke`. Those four on main's self-hosted Macs and
   `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
