@@ -256,7 +256,7 @@ fn ClientCore::merge_search(
   let failing : Array[base_codec::Json] = []
   let lang = self.lang
   let clock = self.station_clock()
-  let hint = store::device_archive_hint(self.db)
+  let hint = self.current_archive_hint()
   for brief in briefs {
     if !views::station_on(brief) || !self.station_read_open(brief.address) || self.station_transport_of(brief.address).is_none() {
       continue

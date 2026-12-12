@@ -90,6 +90,7 @@ pub fn project_chat_row_with_source(
   allow_station : Option[(String) -> Bool],
   menu : Bool,
   resolved : Option[Option[store::ChatLocation]] = None,
+  archive_hint : Option[String] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   match allow_station {
     Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
@@ -120,7 +121,7 @@ pub fn project_chat_row_with_source(
     None => return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
     Some(r) => r
   }
-  project_chat_row_of_record(db, cur_st, cur_sess, rec.id, rec.unread, parse_json_or_null(rec.json), briefs, marks, now_ms, lang, menu)
+  project_chat_row_of_record(db, cur_st, cur_sess, rec.id, rec.unread, parse_json_or_null(rec.json), briefs, marks, now_ms, lang, menu, archive_hint=archive_hint)
 }
 
 /// One chat's row whole (`views.ts` `#wholeOf`) of `raw`, its record `rec_id` of `cur_st` as asked by `cur_sess`
@@ -153,6 +154,7 @@ pub fn project_chat_row_of_record(
   now_ms : Int64,
   lang : String,
   menu : Bool,
+  archive_hint : Option[String] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   if j_bool(raw, "archived") {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
@@ -222,7 +224,7 @@ pub fn project_chat_row_of_record(
     has_draft,
     marks,
     db_unread=db_unread,
-    archive_hint=if menu { store::device_archive_hint(db) } else { "done" },
+    archive_hint=if menu { match archive_hint { Some(h) => h; None => store::device_archive_hint(db) } } else { "done" },
     lang=lang,
   )
   if eff_archived {

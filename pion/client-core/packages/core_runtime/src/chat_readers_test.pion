@@ -24,11 +24,11 @@ test "chat dispatch: a delayed frame sees replacements and skips a reader reused
   keys.set(sync::chat_thread_key(st, 3), true)
   keys.set(sync::chat_thread_key(st, 7), true)
   let seen : Array[Int] = []
-  refresh_later(sess, "chat", touched_threads=Some(keys), only=fn(t) {
+  refresh_later(sess, "chat", touched_threads=Some(keys), only=Some(fn(t) {
     if t.param("thread") is Some(base_codec::Json::Num(n, _)) { seen.push(n.to_int()) }
     if seen.length() == 1 { put(0L, 3) }
     false
-  })
+  }))
   // The host drains only the current message's work between wakes.
   let steps = sess.telemetry.steps
   steps.own_mark = sess.sh.rt.ready_mark()
