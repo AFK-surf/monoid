@@ -2077,5 +2077,9 @@ export function migrate(sql: Sql): boolean {
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
   }
+  // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {
+    sql.exec("CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz'");
+  }
   return true;
 }
