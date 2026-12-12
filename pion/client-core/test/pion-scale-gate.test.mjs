@@ -22,12 +22,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { dropOneFails, held, judge, said, wouldBe } from "../../../scripts/scale-gate.ts";
 import { Pion } from "./parity-b6d2-budgets-support.mjs";
 import { FACTOR, KNOBS, SIZES, corpusDir, corpusIn } from "./pion-scale-corpus.mjs";
-import { FULLSCAN, GROWS_RUN, KNOWN_RUN, WHY } from "./pion-scale-known.mjs";
+import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
 import { Replay, loadRealSize, seedOf } from "./real-size-replay.mjs";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-/// The daily run's ten times (`SCALE_FACTOR=10`): the tables, kept at three, held by their keys alone.
+/// The daily run's ten times (`SCALE_FACTOR=10`): held to `KNOWN_TEN` alone, every entry to its number and taken out once
+/// nothing fails it, the tables kept at three only to their whys.
 const DAILY = FACTOR !== 3;
 /// How many sizes are made and replayed at once: a runner's two cores.
 const AT_ONCE = Number(process.env.PION_SCALE_AT_ONCE ?? "2");
@@ -122,11 +123,12 @@ test("what the Pion core runs answering each way the app asks follows what it se
       if (b !== undefined) violations.push(...judge(way, knob, a, b));
     }
   }
-  const faults = held(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set(Object.keys(one)), (fp) => text[fp], DAILY);
-  // (what each table lists would fail it: each less its first entry, judged again on these counts)
-  if (!DAILY) assert.ok(dropOneFails(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set(Object.keys(one))), "a table less one entry passes: the gate would let it in");
+  const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];
+  const faults = held(violations, tables, WHY, new Set(Object.keys(one)), (fp) => text[fp], others);
   if (print) console.log(`${violations.map((v) => said(v, (fp) => text[fp])).join("\n")}\nThe tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES`);
   assert.deepEqual(faults, []);
+  // (what each table lists would fail it: each less its first entry, judged again on these counts)
+  assert.ok(dropOneFails(violations, tables, WHY, new Set(Object.keys(one)), others), "a table less one entry passes: the gate would let it in");
 });
 
 test("wasmSql external writes invalidate warm hot-table row_caches and list_caches", async () => {

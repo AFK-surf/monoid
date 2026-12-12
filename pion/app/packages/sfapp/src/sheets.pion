@@ -2366,7 +2366,8 @@ fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
       let nv = fn() { Some(n.get().1) }
       sf::style_node(row, fn() { job_notice() }, loc="src/sfapp/sheets.pion@stillfail")
       row.box(fn(b) {
-        b.width(.Is(Some(job_clock_w)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+        b.min_width(.Is(Some(job_clock_w)), loc="src/sfapp/sheets.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         job_words_node(b, fn() { settings::text(nv(), "clock") }, fn() { job_words(sf::theme().t.meta, wrap=false) }, fn() {
           sf::theme().p.subtle
         })
@@ -2531,7 +2532,7 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
 // moved to 00_init_order.pion: job_no_notices
 
 ///|
-/// A notice: its clock in a column 48 wide, its words 10 after it.
+/// A notice: its clock in a column at least 48 wide, its words 10 after it.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_notice
 

@@ -251,6 +251,11 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
         continue;
       }
       const { op, args } = msg;
+      if (op === "sql.all.bin") {
+        // This host only sends JSON. Count the read when the client retries with sql.all.
+        proc.stdin.write(JSON.stringify({ error: "no operation sql.all.bin" }) + "\n");
+        continue;
+      }
       let value;
       if (op === "sql.open") {
         opens.push(args.name);

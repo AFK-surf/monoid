@@ -218,7 +218,7 @@ fn decode_hex_str(hex : String) -> Result[Bytes, FsErr] {
 
 fn json_num_exact_field(v : base_codec::Json, key : String) -> String {
   match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, repr)) => if repr != "" { repr } else { d.to_string() }
+    Some(base_codec::Json::Num(d, repr)) => base_codec::json_num_repr(d, repr)
     _ => "0"
   }
 }

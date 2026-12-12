@@ -1,9 +1,8 @@
-# The scale gate at ten times, once a day on main (scripts/scale-gate.ts): what each journey of the TypeScript core
-# (client/core-ts/test/topic-work.test.ts), the Pion core (pion/client-core/test/pion-scale-gate.test.mjs) and the
-# station (station/test/scale-reads.test.ts, scale-propagate.test.ts) runs at the workspace and at ten times each thing
-# it holds, held to what it gives out. The tables, kept at three times, are held by their keys alone there: a
-# violation no table names fails it. It blocks nothing; a failure says which statement, its counts at both sizes and
-# the commits since the last day it passed, for the scale gate's owners to mend forward. Never run again to pass.
+# Run each journey at the base size and at 10x. Each suite checks its own KNOWN_TEN limits.
+# A new violation, an increase above a limit or an obsolete entry fails the daily check.
+# The 3x checks use separate limits. The daily check does not block a merge.
+# On failure, report the statement, both counts and the commits since the last successful run.
+# Fix the cause on main. Never rerun a failed check to pass.
 # A failure is the database performance line's: CI's watch hands it to the session that leads that line, which finds
 # what grew and mends it forward.
 name: scale-daily
