@@ -634,6 +634,20 @@ test "A pairing code with time left is a QR code beside its code (a phone's: abo
   }
 }
 
+test "The waiting row puts its words a gap right of the spinner, as the other status rows do" {
+  let t = tg_pair_tester("settings-new-connect-telegram-pair", 1280.0)
+  let (wx, _, _, _) = match t.rect_of(sf::t("web-pages.connect.telegram.waiting")) {
+    Some(r) => r
+    Option::None => panic("the waiting row has its words")
+  }
+  let (lx, _, _, _) = match t.rect_of(sf::t("web-pages.connect.telegram.pairLead")) {
+    Some(r) => r
+    Option::None => panic("the how-to is drawn")
+  }
+  // (the spinner stands at the row's left, 14 wide; the words 8 on)
+  if !(wx - lx >= 14.0 + 8.0) { panic("the words start 8 right of the spinner, not against it: " + (wx - lx).to_string()) }
+}
+
 test "A pairing code whose time is gone says so and where to ask for a new one" {
   let gone = tg_pair_tester("settings-new-connect-telegram-pair-expired", 1280.0)
   if gone.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("an expired code says it, and where to ask for a new one") }

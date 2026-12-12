@@ -830,7 +830,7 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
         2 => sf::verify_ok_node(p, fn() { sf::t("web-pages.connect.telegram.paired", args=[("name", paired())]) }, loc="src/sfpages/new_connect.pion@stillfail")
         _ =>
         p.box(fn(l) {
-          sf::style_node(l, fn() { desk_said_line }, loc="src/sfpages/new_connect.pion@stillfail")
+          sf::style_node(l, fn() { nc_tg_wait_line() }, loc="src/sfpages/new_connect.pion@stillfail")
           if how == 1 {
             sf::spinner_node(l, size=cd_icon, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
             sf::words_node(l, fn() { sf::t("web-pages.connect.telegram.waiting") }, fn() { sf::card_body }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore

@@ -6015,6 +6015,11 @@ fn nc_scan_waits() -> ui::Style {
   css_kept("w=Full gap=S2_5 align=AStart")
 }
 
+/// The Telegram pairing step's waiting row: its spinner and words 8 apart.
+fn nc_tg_wait_line() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter")
+}
+
 // origin: new_connect.mbt:1246:1:36:36
 fn nc_platform_mark() -> ui::Style {
   css_kept("w=S7 h=S7 align=ACenter justify=JCenter")
