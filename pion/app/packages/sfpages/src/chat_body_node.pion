@@ -1471,7 +1471,13 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     clear_list_keys_index()
     (listed.rest_unwatched)()
   }
-  v.on_rest(fn() {
+  let park = v.lent(sfbase::covered_park_lent)
+  let seen_left_gen = signals::ref_new(match park { Some(p) => p.left_gen.v, None => 0 })
+  let was_at_end = signals::ref_new(false)
+  let wake_seq = signals::ref_new(0)
+  let from_left = signals::ref_new(false)
+  let rest_chat = fn() {
+    wake_seq.v += 1
     // (put by at rest, its list too, a glide still going stopped and what it has in sight told no more
     // (ListPlace::rest); let go, its list's let go with it)
     cancel_sent_check()
@@ -1494,17 +1500,15 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
     if v.alive() {
       reopening.v = true
+      if park is Some(_) {
+        was_at_end.v = signals::untracked(fn() { !(here.view)().newer && (scroll.at_foot_now() || scroll.glides_to_foot()) })
+      }
       place.rest()
     } else {
       reopening.v = false
     }
     (rest_body.v)()
-  }, wake=fn() {
-    place.wake()
-    reopening.v = true
-    reopen_gen.set(reopen_gen.untracked() + 1)
-  })
-  |> ignore
+  }
   let sent_as = fn() {
     taken_over.get() |> ignore
     kept.sent_as
@@ -1963,6 +1967,43 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       place.follow_from(Some(k), margin=room + sfbase::follow_margin)
     }
   }, at_start=false)
+  let finish_wake = fn() {
+    let seq = wake_seq.v
+    ui::after_frame(fn() {
+      guard v.alive() && wake_seq.v == seq else { return }
+      reopening.v = false
+      (on_reopened.v)(false)
+    })
+  }
+  v.on_rest(rest_chat, wake=fn() {
+    place.wake()
+    reopening.v = true
+    from_left.v = match park {
+      Some(p) => {
+        let left = p.left_gen.v != seen_left_gen.v
+        seen_left_gen.v = p.left_gen.v
+        left
+      }
+      None => true
+    }
+    let follow = was_at_end.v
+    was_at_end.v = false
+    if from_left.v {
+      reopen_gen.set(reopen_gen.untracked() + 1)
+      return
+    }
+    // The reader stayed in this chat. Keep the scroll position, including a scroll away from an old unread line.
+    // Let the unread-line reaction place a new line that arrived while the page was covered.
+    sent_then.v = signals::untracked(fn() { sfbase::sent_here_count(chat) })
+    newest_was.v = collections::opt_map(signals::untracked(newest), fn(n) { n.0 })
+    if follow && !collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) &&
+    signals::untracked(fn() { !(here.view)().newer && !(list.has("line") && !lined.v) }) {
+      place.to_end(glide=false)
+      place.wake()
+    }
+    finish_wake()
+  })
+  |> ignore
   // (taken back from the stack's kept left: once the chat's first answer since is there, put where it opens as it was
   // first made (chat_open_place: where it was left, its unread line), or at its end; what came meanwhile is simply
   // there, the list as it was left where nothing did)
@@ -1982,7 +2023,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       (g, false)
     }
   }, at_start=false, fn(st) {
-    guard st.1 && reopening.v else { return }
+    guard st.1 && reopening.v && from_left.v else { return }
     lined.v = signals::untracked(fn() { list.has("line") })
     sent_then.v = signals::untracked(fn() { sfbase::sent_here_count(chat) })
     newest_was.v = collections::opt_map(signals::untracked(newest), fn(n) { n.0 })
@@ -2008,10 +2049,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       place.wake()
       (on_reopened.v)(true)
     }
-    ui::after_frame(fn() {
-      reopening.v = false
-      (on_reopened.v)(false)
-    })
+    finish_wake()
   })
   read(place, scroll, list, fn() { reopening.v }, on_reopened)
   v

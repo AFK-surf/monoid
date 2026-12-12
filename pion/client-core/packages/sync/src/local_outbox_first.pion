@@ -268,7 +268,7 @@ fn LocalOutbox::flush_first_sends(self : LocalOutbox, rt : effect::Runtime, stat
 }
 
 fn LocalOutbox::first_sends_failed(self : LocalOutbox, first : FirstChatSends, reason : String, code~ : Option[base_codec::Json] = None) -> Unit {
-  for m in first.queue { self.send_failed(first.station, j_str(m, "id")) }
+  for m in first.queue { self.send_failed(first.station, None, Some(first.session), j_str(m, "id")) }
   let queue = queue_marked(first.queue, "failed", Some(reason), false, code=code)
   let failed = FirstChatSends::{ ..first, queue, making: false, failed: Some(reason), failed_code: code }
   match self.keep_first_sends(failed) {
@@ -427,7 +427,7 @@ fn LocalOutbox::promote_first_sends(self : LocalOutbox, rt : effect::Runtime, fi
       for slot in added {
         let msg = slot.value
         let target = store::ChatLocation::{ station, session: first.session, thread: Some(thread) }
-        self.retarget_send(self.send_trace_id(station, msg.client_key), target)
+        self.retarget_send(self.send_trace_id(station, None, Some(first.session), msg.client_key), target)
         self.outbox.tell(CoreEvent::OutboxQueued(station, thread, msg.client_key, msg.text))
       }
       self.pump_thread(rt, station, thread)
@@ -458,7 +458,7 @@ fn LocalOutbox::edit_first_send(self : LocalOutbox, rt : effect::Runtime, statio
     sql::SqlResult::Ok(_) => {
       for message in dropped {
         (self.on_uploads_sent)(upload_ids_of(message))
-        self.send_failed(station, j_str(message, "id"))
+        self.send_failed(station, None, Some(session), j_str(message, "id"))
       }
       if retry { self.dispatch_first_sends(rt, next) }
       sql::SqlResult::Ok(())

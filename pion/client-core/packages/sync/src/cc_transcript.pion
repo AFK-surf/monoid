@@ -1075,7 +1075,7 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
 /// station's sessions listed where they were not this run.
 pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
-  if st.length() == 0 {
+  if st.length() == 0 || st == "hub" {
     return
   }
   let key = topic_text(topic, "key")

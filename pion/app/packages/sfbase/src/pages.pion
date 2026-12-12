@@ -300,6 +300,15 @@ pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
   }
 }
 
+/// The narrow stack can park a page twice, first under another page and then off the stack.
+/// The outer page counts departures even when the inner page is already at rest.
+pub struct CoveredPark {
+  pub left_gen : signals::Ref[Int]
+  pub on_active_stack : () -> Bool
+}
+
+pub let covered_park_lent : view::Lent[CoveredPark] = view::Lent::new()
+
 ///|
 /// Whether node `n` is made in a side chat's pane (its tab beside the chat or its sheet, sent or not: sfpages'
 /// side_pane): what is kept of a chat by its key for the main pane's page (its column's way, where its foot dropped)

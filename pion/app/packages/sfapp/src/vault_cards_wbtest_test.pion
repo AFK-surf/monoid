@@ -227,6 +227,67 @@ test "a card's mine checkbox box aligns on the card's text column and centers on
 }
 
 ///|
+/// The card's row for its owner's chats as `t` draws its ground under the hand: the least drawn that holds its box and
+/// its words.
+fn mine_row_ground(t : ui::Tester, box_rect : (Double, Double, Double, Double), label : (Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)] {
+  let holds = fn(r : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) {
+    r.0 <= b.0 + 0.5 && r.1 <= b.1 + 0.5 && r.0 + r.2 >= b.0 + b.2 - 0.5 && r.1 + r.3 >= b.1 + b.3 - 0.5
+  }
+  let mut row : Option[(Double, Double, Double, Double)] = Option::None
+  for r in t.drawn_rects() {
+    let r4 = (r.0, r.1, r.2, r.3)
+    let smaller = match row {
+      Some(b) => r.2 * r.3 < b.2 * b.3
+      Option::None => true
+    }
+    if holds(r4, box_rect) && holds(r4, label) && smaller {
+      row = Some(r4)
+    }
+  }
+  row
+}
+
+///|
+test "a card's row for its owner's chats lit under the mouse: its ground as far over 允许 as 允许 stands from the card's foot (concentric with its corner), narrow, at 1.3 and wide" {
+  let cases : Array[(String, Double, Double, Int, Double)] = [
+    ("narrow 1x", 390.0, 844.0, 2, 1.0),
+    ("narrow 1.3x", 390.0, 844.0, 2, 1.3),
+    ("narrow 320", 320.0, 568.0, 2, 1.0),
+    ("wide 1x", 1200.0, 800.0, 0, 1.0),
+  ]
+  let want = sf::card_foot_in(sf::button_height())
+  for c in cases {
+    let (at, w, h, platform, scale) = c
+    new_run()
+    sf::presenters_reset()
+    let calls : Array[String] = []
+    let t = ask_card(vault_src(["r1"], true, calls), timeout_kind="idle", timeout_seconds=3600, w=w, h=h, platform=platform, pointing=.Mouse, mine=true)
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+    }
+    t.draw()
+    vt_rest(t)
+    let box_rect = t.get(.Checkbox, label="我在这台 station 上的对话都可用").rect
+    let label = collections::opt_unwrap(t.rect_of("我在这台 station 上的对话都可用"))
+    t.move_to(label.0 + label.2 / 2.0, label.1 + label.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    let row = match mine_row_ground(t, box_rect, label) {
+      Some(r) => r
+      Option::None => panic("assertion failed at vault_cards_wbtest: \{at}: no ground lit under the row")
+    }
+    let allow = collections::opt_unwrap(t.query(.Button, label="允许")).rect
+    let over = allow.1 - (row.1 + row.3)
+    if !((over - want).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: the row \{dmath::format_double_shortest(over)} over 允许, want \{dmath::format_double_shortest(want)}")
+    }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+    if !(faults.is_empty()) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: audit faults: " + faults.join(" | "))
+    }
+  }
+}
+
+///|
 test "a card the station offers for all its owner's chats there, its item shared: the row on the card ticked, how long still chosen; 7 days fixed, approved for the chat, mine" {
   let calls = []
   let t = mine_card(calls, mine=true)

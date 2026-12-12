@@ -55,7 +55,9 @@ pub fn HistoryRead::path(self : HistoryRead) -> String {
 /// of its first threads is known, `behind` those until each one's latest is here.
 pub struct HistoryCatching {
   epoch : Int
-  mut tallied : Bool
+  tallied : Bool
+  mut tallying : Bool
+  caught : Map[Int, Bool]
   behind : Map[Int, Bool]
   boosted : Map[Int, Bool]
 }
@@ -201,16 +203,17 @@ fn ClientCore::history_stands(self : ClientCore, st : String, f : HistoryFence) 
     return false
   }
   let se = match self.history.station_epochs.get(st) { Some(v) => v; None => 0L }
-  if se != f.station_epoch || self.auth.workspace_auth_gen(f.ws) != f.gen {
-    return false
-  }
-  if self.membership.has_pending_auth_confirm(f.ws) || !self.station_read_open(st) {
+  if se != f.station_epoch || !self.history_read_permitted(st, f) {
     return false
   }
   match self.history.links.get(st) {
     Some(link) => link.sweep == f.sweep
     None => false
   }
+}
+
+fn ClientCore::history_read_permitted(self : ClientCore, st : String, f : HistoryFence) -> Bool {
+  self.auth.workspace_auth_gen(f.ws) == f.gen && !self.membership.has_pending_auth_confirm(f.ws) && self.station_read_open(st)
 }
 
 fn ClientCore::history_link(self : ClientCore, st : String) -> HistoryLink {
@@ -300,7 +303,7 @@ fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : B
   self.client_reports.first_round_begins(st, resumed)
   let link = self.history_link(st)
   link.catching_epoch += 1
-  link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, behind: Map::new(), boosted: Map::new() })
+  link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, tallying: false, caught: Map::new(), behind: Map::new(), boosted: Map::new() })
   self.fresh_link(st)
   self.history_told(station=st)
 }
@@ -316,22 +319,13 @@ fn ClientCore::history_tally(self : ClientCore, st : String) -> Unit {
     Some(c) => c
     None => return
   }
-  if c.tallied {
+  if c.tallied || c.tallying { return }
+  if !self.history_link_busy(st, link) {
+    self.history_tally_end(st, link, None)
     return
   }
-  let behind = store::history_threads_behind(self.db, st, PRIORITY_THREADS)
-  let busy = link.queued > 0 || (match self.station_sync(st) { Some(sy) => sy.lane.busy(); None => false })
-  if behind.length() == 0 || !busy {
-    link.catching = None
-  } else {
-    let m : Map[Int, Bool] = Map::new()
-    for id in behind {
-      m.set(id, true)
-    }
-    link.catching = Some(HistoryCatching::{ epoch: c.epoch, tallied: true, behind: m, boosted: c.boosted })
-  }
-  self.fresh_link(st)
-  self.history_told(station=st)
+  c.tallying = true
+  self.history_tally_start(st, link, c)
 }
 
 /// `#lull`: a station's lane with nothing left to run: done catching up, whatever is still behind.
@@ -342,7 +336,7 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
     // the next first-layer read. Only history_rest can close that gap.
     Some(link) => if link.queued == 0 && !link.each_busy {
       match link.catching {
-        Some(c) => if c.tallied {
+        Some(c) => if c.tallied || c.tallying {
           link.catching = None
           self.fresh_link(st)
           self.history_told(station=st)
@@ -373,7 +367,13 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
     Some(c) => c
     None => return
   }
-  if !c.tallied || c.behind.get(id).is_none() || (!gone && self.history_thread_behind(st, id)) {
+  if !c.tallied {
+    if c.tallying && !c.caught.contains(id) && (gone || !self.history_thread_behind(st, id)) {
+      c.caught.set(id, true)
+    }
+    return
+  }
+  if c.behind.get(id).is_none() || (!gone && self.history_thread_behind(st, id)) {
     return
   }
   c.behind.remove(id)

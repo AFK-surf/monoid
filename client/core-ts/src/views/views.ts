@@ -90,6 +90,7 @@ import { STALE_BUILD_MS } from "../station/oldest.ts";
 import { resourcesView } from "./resources.ts";
 import { stationProfileSummary, workspaceProfiles } from "./profiles.ts";
 import { profilesOverview } from "./profiles-overview.ts";
+import { key as modelKey } from "../shapes/model-key.ts";
 import { boundedProfileDetail, profileModelsPage } from "./profile-models.ts";
 import { CACHE_SPANS, type CacheSpanName, modelCaches } from "./model-cache.ts";
 import type { ProgressChoice } from "../progress-prefs.ts";
@@ -97,7 +98,7 @@ import { settingsView } from "./settings.ts";
 import { waysView, type WaysView } from "./ways.ts";
 import { keptWays } from "./ways-stations.ts";
 import { admin, sources as adminSources } from "./admin.ts";
-import { attention, choices, find, models, quotaFor, runnableOn, runtimes, servingIn } from "./models.ts";
+import { attention, choices, find, models, quotaFor, runnableOn, runtimes, servingIn, stationModels, subsetEfforts } from "./models.ts";
 import { sessionSpeedMarkText } from "../choose.ts";
 import * as brief from "./brief.ts";
 import * as xshare from "./xshare.ts";
@@ -2455,7 +2456,8 @@ export class Views implements Owner {
         break;
       case "connectCandidates":
         scope = view.scope as string;
-        perStation = (s) => (s === view.station ? [{ topic: "overview", station: s }, { topic: "sessions", station: s }] : []);
+        perStation = (s) => view.station === "hub" ? [{ topic: "overview", station: s }] :
+          (s === view.station ? [{ topic: "overview", station: s }, { topic: "sessions", station: s }] : []);
         break;
       case "chatJobs":
         return [{ topic: "chat", station, thread: view.thread ?? null, session: view.session ?? null, ...(view.compact === true ? { compact: true } : {}) }];
@@ -6892,6 +6894,49 @@ export class Views implements Owner {
     return kept !== undefined ? kept : this.#core.store.select({ topic: "overview", station }, connectsPartOf);
   }
 
+  /// Read only the eligible stations' account slices, while the model dialog is open. The Hub can send the
+  /// same model to several stations, so offer only efforts shared by its providers.
+  #hubModels(scope: string, stations: StationInfo[], row: J): J[] {
+    const runtime = str(get(row.bind, "runtime"));
+    if (!runtime) return [];
+    const profiles = arr(get(row.bind, "profiles")).filter((id) => typeof id === "string" && id !== "");
+    const single = str(get(row.bind, "profile"));
+    const allowed = profiles.length ? profiles : single ? [single] : [];
+    const ws = this.ok({ topic: "workspace", workspace: scope });
+    const hosts = directory.directoryStations(stations, get(ws, "stations"));
+    const keyOf = (id: string) => runtime === "acp" ? id : modelKey(id);
+    const bound = str(get(row.bind, "model"));
+    const options = new Map<string, { id: string; name: string; efforts: string[]; count: number }>();
+    let targets = 0;
+    const now = this.#clock().now;
+    for (const [i, s] of stations.entries()) {
+      if (!s.online || !hosts[i]!.full) continue;
+      const parts = this.#stationShownOf(s.address);
+      if (row.autoStation === true ? !parts.acceptAutoChats.get() : !arr(row.allowlist).includes(s.id)) continue;
+      targets++;
+      if (parts.unreadable.get()) continue;
+      const overview = this.#core.data.overviewProfiled(s.address);
+      if (overview === undefined) continue;
+      for (const option of stationModels(servingIn(overview, scope, s.joined), now)) {
+        const id = str(option.model);
+        if (!id || !arr(option.runtimes).includes(runtime)) continue;
+        const accounts = arr(get(option.accounts, runtime)).filter((a) => allowed.includes(a.id));
+        if (allowed.length && !accounts.length) continue;
+        const efforts = allowed.length ? subsetEfforts(accounts, runtime) : arr(get(option.efforts, runtime));
+        // stationModels already groups each station by this key. Keep a writable ID, never the key itself.
+        const key = keyOf(id);
+        const prev = options.get(key);
+        if (prev) {
+          prev.efforts = prev.efforts.filter((e) => efforts.includes(e));
+          prev.count++;
+        } else {
+          options.set(key, { id: bound && keyOf(bound) === key ? bound : id, name: option.name, efforts, count: 1 });
+        }
+      }
+    }
+    return [...options.values()].map(({ count, ...option }) => count < targets ? { ...option, partial: true } : option);
+  }
+
   /// One connect of a scope's station, by its id: its page (`page`, ConnectView) or the sessions its choice of one lists
   /// (`candidates`, ConnectCandidates). None while its station's overview is not read, why where it could not be; null
   /// where the scope has no such station up, or it no such connect.
@@ -6901,8 +6946,11 @@ export class Views implements Owner {
     const hub = this.#core.hubConnectorsOf?.(scope);
     const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
     if (station === "hub") {
-      if (kind === "candidates") return { ok: { candidates: [] } };
       const row = hub?.rows.find((r) => r.connectId === id);
+      if (kind === "candidates") {
+        const canPick = hubFlags.hubCanManage && row && str(get(row.bind, "runtime"));
+        return { ok: canPick ? { hubModels: this.#hubModels(scope, stations, row) } : {} };
+      }
       if (row === undefined) return { ok: null };
       return { ok: {
         station, stationName: "Monoid Hub", hubHosted: true, ...hubFlags,

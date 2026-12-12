@@ -6320,6 +6320,7 @@ let words_keys : String =
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
+"core-logic.hubConnect.changed\u{1e}" +
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
 "core-logic.jobs.every.watches\u{1e}" +
@@ -8236,6 +8237,8 @@ let words_keys : String =
 "web-pages.connect.hub.hosted\u{1e}" +
 "web-pages.connect.hub.installSlack\u{1e}" +
 "web-pages.connect.hub.manual\u{1e}" +
+"web-pages.connect.hub.modelPartial\u{1e}" +
+"web-pages.connect.hub.modelsUnavailable\u{1e}" +
 "web-pages.connect.hub.moveIn\u{1e}" +
 "web-pages.connect.hub.moveInLead\u{1e}" +
 "web-pages.connect.hub.moveOut\u{1e}" +
@@ -11257,6 +11260,7 @@ let en_packed : String =
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
+"The connection changed. Reopen its details and try again.\u{1e}" +
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
 "Scheduled watches\u{1e}" +
@@ -13173,6 +13177,8 @@ let en_packed : String =
 "Host on Monoid Hub\u{1e}" +
 "Install Slack app\u{1e}" +
 "Enter credentials\u{1e}" +
+"Some online Stations do not support this model. New conversations may fail. Adjust the selection in “New conversations run on”.\u{1e}" +
+"No models available. Check which Stations receive new conversations and which accounts are bound.\u{1e}" +
 "Move to Monoid Hub\u{1e}" +
 "The Station disconnects first. Monoid Hub then takes over message delivery.\u{1e}" +
 "Move to a Station\u{1e}" +
@@ -16182,6 +16188,7 @@ let ja_packed : String =
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
+"接続が変更されました。詳細を開き直して再試行してください。\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
 "定期監視\u{1e}" +
@@ -18098,6 +18105,8 @@ let ja_packed : String =
 "Monoid Hub でホスト\u{1e}" +
 "Slack アプリをインストール\u{1e}" +
 "認証情報を入力\u{1e}" +
+"一部のオンラインの Station はこのモデルに対応していないため、新しいチャットが失敗することがあります。「新しいチャットの実行先」で対象を変更できます。\u{1e}" +
+"利用できるモデルがありません。新しいチャットを受け取る Station の範囲と連携アカウントを確認してください。\u{1e}" +
 "Monoid Hub に移行\u{1e}" +
 "最初に Station が切断され、その後 Monoid Hub がメッセージの配信を引き継ぎます。\u{1e}" +
 "Station に戻す\u{1e}" +
@@ -21107,6 +21116,7 @@ let ko_packed : String =
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +
+"연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
 "예약 모니터링\u{1e}" +
@@ -23023,6 +23033,8 @@ let ko_packed : String =
 "Monoid Hub에서 호스팅\u{1e}" +
 "Slack 앱 설치\u{1e}" +
 "인증 정보 입력\u{1e}" +
+"일부 온라인 Station에서 이 모델을 지원하지 않아 새 대화가 실패할 수 있습니다. ‘새 대화 실행 위치’에서 범위를 조정하세요.\u{1e}" +
+"사용 가능한 모델이 없습니다. 새 대화를 받을 Station 범위와 연결된 계정을 확인하세요.\u{1e}" +
 "Monoid Hub로 이전\u{1e}" +
 "먼저 Station 연결을 끊고 Monoid Hub에서 메시지 전송을 이어갑니다.\u{1e}" +
 "Station으로 이전\u{1e}" +
@@ -26032,6 +26044,7 @@ let zh_packed : String =
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
+"连接已变更。重新打开详情后再试。\u{1e}" +
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
 "定时监控\u{1e}" +
@@ -27948,6 +27961,8 @@ let zh_packed : String =
 "由 Monoid Hub 托管\u{1e}" +
 "安装 Slack 应用\u{1e}" +
 "手动输入凭据\u{1e}" +
+"部分在线 Station 不支持这个模型，新对话可能失败。可在「新对话开在」中调整范围。\u{1e}" +
+"没有可用的模型。请检查接收新对话的 Station 范围及绑定账号。\u{1e}" +
 "迁入 Monoid Hub\u{1e}" +
 "Station 将断开。Monoid Hub 接管后会继续接收消息。\u{1e}" +
 "迁回 Station\u{1e}" +
@@ -30957,6 +30972,7 @@ let zh_tw_packed : String =
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
+"連線已變更。重新開啟詳細資料後再試。\u{1e}" +
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
 "定時監控\u{1e}" +
@@ -32873,6 +32889,8 @@ let zh_tw_packed : String =
 "由 Monoid Hub 託管\u{1e}" +
 "安裝 Slack 應用程式\u{1e}" +
 "手動輸入憑證\u{1e}" +
+"部分線上 Station 不支援這個模型，新對話可能失敗。可在「新對話開在」中調整範圍。\u{1e}" +
+"沒有可用的模型。請檢查接收新對話的 Station 範圍及綁定帳號。\u{1e}" +
 "遷入 Monoid Hub\u{1e}" +
 "Station 將中斷連線。Monoid Hub 接手後會繼續接收訊息。\u{1e}" +
 "遷回 Station\u{1e}" +

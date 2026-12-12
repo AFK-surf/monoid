@@ -1,11 +1,5 @@
-# still.fail's pipeline (docs/operations.md, "CI"), on GitHub's Linux runners and self-hosted Macs:
-#   a branch: the full check (scripts/check.sh) of what it changes from main, and every part it touches built and
-#             bundled (deploy.py --dry-run): evidence for its merge; nothing deployed, no secrets.
-#   main:     the full check of what changed since the last deploy (the tag deployed/beta), then what changed of it goes
-#             out, the API first: api, then the test channel's web app (app.youdid.wtf), admin, preview and youdid.wtf,
-#             its station release (then the configured test station updates to it), its Android app and its desktop app (built
-#             and signed on GitHub's macOS runner with the existing certificate).
-#             Nothing goes out after a step that fails; the tag moves to the commit once all of it is out.
+# Ready PRs run Linux checks. The merge queue checks the combined change on all platforms.
+# Pushes to main publish the beta parts that changed since deployed/beta. A dispatch can also run checks.
 # The native parts (scripts/native.ts: the station's mesh addon, launcher and runner, the web's iroh, Android's shell
 # and engine, the media service's ffmpeg) are prebuilt: the natives job builds those whose key the release
 # native-artifacts lacks, on macos-ci, and on main publishes them there; every other job gets them from the release (a
@@ -16,13 +10,16 @@
 name: pipeline
 on:
   push:
-    branches: ["**", "!gh-readonly-queue/**"]
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
-# A branch: only its newest commit matters, a push stops the run before it. main: a run going on finishes (stopped
-# halfway, with a merge every few minutes, nothing went out for an hour on 2026-10-02); pushes meanwhile wait as one
-# run of the newest, which the tag deployed/beta makes carry what the ones skipped brought.
+# Cancel stale PR and queue runs. Let each main deployment finish. The next one covers all changes since deployed/beta.
 concurrency:
-  group: pipeline-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('pipeline-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pipeline-mq-{0}', github.ref) || format('pipeline-{0}', github.ref)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
@@ -52,9 +49,8 @@ env:
   BRANCH_HARNESS: pion-harness:linux-x64
 jobs:
   plan:
-    # Trusted repository pushes only. Never add pull_request or pull_request_target here:
-    # deployment jobs use production secrets; local signing stays isolated.
-    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # Forks use contributions.yml. Only main can deploy.
+    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -119,7 +115,12 @@ jobs:
       - id: plan
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then base=$(git rev-parse -q --verify "refs/tags/deployed/beta^{commit}" || true)
-          else base=$(git merge-base origin/main HEAD); fi
+          elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$base" || true
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=$(git rev-parse -q --verify HEAD^1 || git merge-base origin/main HEAD || true)
+          else base=$(git merge-base origin/main HEAD || true); fi
           if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; changed=$(git diff --name-only "$base" "$GITHUB_SHA"); else range=all; changed=$(git ls-files); fi
           # Part by part: scripts/plan.sh.
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
@@ -146,8 +147,16 @@ jobs:
           non_apple() { printf '%s\n' $all | grep -vE ':(darwin|ios)-' | grep . || true; }
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all=$(node scripts/native.ts missing --linux --mac)
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # pion-station-main still needs the ARM64 shell for its portable host tests.
+            want="$BRANCH_NATIVES"
+            if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
+              want="$want screen-linux:linux-x64 pion-reader:linux-x64 station-pion:linux-x64 shell-station:linux-arm64"
+            fi
+            all=$(node scripts/native.ts missing $want $BRANCH_HARNESS)
           else
-            want="$BRANCH_NATIVES $BRANCH_HARNESS"
+            want="$BRANCH_NATIVES"
+            if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then want="$want $BRANCH_HARNESS"; fi
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
               want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
@@ -172,6 +181,16 @@ jobs:
             missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-reader|cli):darwin-arm64$' || true)
             missing_mac_shell_station=$(printf '%s\n' $all_mac | grep -E '^shell-apple-station:darwin-arm64$' || true)
             missing_mac_station_pion=$(printf '%s\n' $all_mac | grep -E '^station-pion:darwin-arm64$' || true)
+            missing_mac_main=""
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            missing=$(pick $want)
+            missing_harness=""
+            if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
+            missing_win=""
+            missing_mac=""
+            missing_mac_reader=""
+            missing_mac_shell_station=""
+            missing_mac_station_pion=""
             missing_mac_main=""
           else
             missing_want="$BRANCH_NATIVES"
@@ -1095,7 +1114,7 @@ jobs:
   # ARM64's on windows-11-arm.
   windows-natives:
     needs: plan
-    if: needs.plan.outputs.windows_natives == 'true'
+    if: needs.plan.outputs.windows_natives == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -1136,7 +1155,7 @@ jobs:
   # screen's tests there (station/native/screen: its service pipe's security, svc_pipe.rs), for a change to the screen.
   launcher-windows:
     needs: plan
-    if: needs.plan.outputs.launcher_windows == 'true'
+    if: needs.plan.outputs.launcher_windows == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     runs-on: windows-2025
     timeout-minutes: 5
     defaults:
@@ -1205,7 +1224,7 @@ jobs:
   # whose runner has a signed-in person's session as a station's machine does. For a change to the station.
   ui-windows:
     needs: [plan, natives-build, natives-win-reader, natives-win-reader-main]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') && github.event_name != 'pull_request' }}
     runs-on: windows-2025
     timeout-minutes: 5
     defaults:
@@ -1286,7 +1305,7 @@ jobs:
   # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
   station-win-arm64:
     needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1382,7 +1401,7 @@ jobs:
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
   station-win-arm64-tests:
     needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1404,7 +1423,7 @@ jobs:
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:
     needs: plan
-    if: ${{ (needs.plan.outputs.station == 'true' || needs.plan.outputs.win_installer_test == 'true') && github.ref != 'refs/heads/main' }}
+    if: ${{ (needs.plan.outputs.station == 'true' || needs.plan.outputs.win_installer_test == 'true') && github.ref != 'refs/heads/main' && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1450,7 +1469,7 @@ jobs:
   # runners of their own (check-station), and the rest beside them on Linux (check-linux).
   check-base:
     needs: [plan, natives-build-linux, natives-readers-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     # Usually under 2 minutes, all of it with Rust built anew a few: a test that hangs (one waiting on what never comes,
     # up to its 10 minutes each) held one of macos-ci's four runners for most of an hour, and every run behind it waited
@@ -1472,6 +1491,7 @@ jobs:
       - name: Fetch minimal git history
         run: |
           set -euo pipefail
+          range='${{ needs.plan.outputs.range }}'
           head_sha=$(git rev-parse HEAD)
           git_dir=$(git rev-parse --git-dir)
           fetch_retry() {
@@ -1485,7 +1505,6 @@ jobs:
           }
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             refs=(+refs/heads/main:refs/remotes/origin/main)
-            range='${{ needs.plan.outputs.range }}'
             base_sha=""
             if [ "$range" != all ] && [ "${range#*..}" != "$range" ]; then
               base_sha="${range%%..*}"
@@ -1534,6 +1553,9 @@ jobs:
             if ! shallow_covers_window && [ -f "$git_dir/shallow" ]; then
               fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
             fi
+          fi
+          if [[ "$range" == *..* ]] && ! git cat-file -e "${range%%..*}^{commit}" 2>/dev/null; then
+            fetch_retry --depth=1 origin "${range%%..*}"
           fi
       - uses: ./.github/actions/setup
       # Use the reader and station-pion built by natives so this test job does not repeat their cold builds.
@@ -1608,7 +1630,7 @@ jobs:
   # Rust checks have their own runners so several cold Cargo builds cannot exhaust one job's five minutes.
   check-rust:
     needs: plan
-    if: needs.plan.outputs.check_rust == 'true' && needs.plan.outputs.check_rust_matrix != '{"include":[]}'
+    if: needs.plan.outputs.check_rust == 'true' && needs.plan.outputs.check_rust_matrix != '{"include":[]}' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
@@ -1623,6 +1645,8 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh main
+        env:
+          PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - uses: ./.github/actions/node
       - uses: actions/cache@v4
         with:
@@ -1647,7 +1671,7 @@ jobs:
   # vars.MINI1 == 'off' puts main's there too.
   check-mac:
     needs: [plan, natives-mac, natives-mac-reader]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.result == 'success' && needs.plan.outputs.check_mac == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.result == 'success' && needs.plan.outputs.check_mac == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     env:
@@ -1662,6 +1686,8 @@ jobs:
         uses: actions/checkout@v5
       - if: runner.environment != 'self-hosted'
         run: bash scripts/git-history.sh main
+        env:
+          PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
@@ -1738,7 +1764,7 @@ jobs:
   # engine); what passed before at the same inputs is kept in the Actions cache (scripts/check.sh, `remembered`).
   check-linux:
     needs: [plan, natives-build-linux, natives-readers-linux]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1753,6 +1779,8 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh main
+        env:
+          PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -1806,7 +1834,7 @@ jobs:
   # 5m0s with 4 files left when setup took 54 s.
   check-station:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-harness]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.station_tests == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.station_tests == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1843,7 +1871,7 @@ jobs:
   # 6045382883, 43272321433, 2026-11-12). More files: more slices (here, in `shard` and STILLFAIL_CORE_SHARD).
   check-core:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-harness]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.core_tests == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.core_tests == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1955,7 +1983,7 @@ jobs:
   # case it runs on macos-15 to execute the Darwin bundle directly without burning hosted macOS slots on routine PRs.
   mac-build:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') && github.event_name != 'pull_request' }}
     runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -2096,7 +2124,7 @@ jobs:
   # cancellation, or unexpected skip blocks branch merges while keeping Linux station-host under 3m.
   station-host-sessions:
     needs: [plan, natives-build-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2179,11 +2207,11 @@ jobs:
         with: { mode: save, slot: pipeline-station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
   # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
-  # Main runs on Mini1 (`macos-ci`, matching `check-mac`) so main's own 3 shards do not take hosted `macos-26` slots
+  # A manual run on main uses Mini1 (`macos-ci`, matching `check-mac`) so main's own 3 shards do not take hosted `macos-26` slots
   # from `desktop-build`/`desktop`/`station`; branches and `vars.MINI1 == 'off'` stay on `macos-26`.
   station-host-macos:
     needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -2276,7 +2304,7 @@ jobs:
   # macOS arm64 host_sessions unit test shard (parallel with station-host-macos and station-host-macos-build).
   station-host-macos-sessions:
     needs: [plan, natives-mac-shell-station, natives-mac-reader]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.outputs.station_host_macos == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.outputs.station_host_macos == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -2364,7 +2392,7 @@ jobs:
   # macOS arm64 station-host build and contract/integration shard (parallel with unit test shards).
   station-host-macos-build:
     needs: [plan, natives-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -2539,7 +2567,7 @@ jobs:
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
-    if: always() && github.ref != 'refs/heads/main'
+    if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -2586,9 +2614,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/gate-rerun-check.mjs
 
-  # Main deploys beta parts directly after plan (and their own builds/natives) without waiting synchronously on
-  # check/check-mac/check-linux/check-station/check-core, which already passed in the PR gate and still run in parallel
-  # on main so any concurrent-merge break turns main red for forward-fix.
+  # The merge queue already ran the checks. Main deploys each beta part as soon as its inputs are ready.
   api:
     needs: [plan]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.api == 'true' }}
@@ -3317,14 +3343,14 @@ jobs:
       hand: ${{ steps.hand.outputs.key }}
       hand_sha256: ${{ steps.hand.outputs.sha256 }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
-    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    timeout-minutes: ${{ github.event_name != 'workflow_dispatch' && 5 || 10 }}
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
       # (when the job is cut, its timeout-minutes above, for its build's own limit to the second, scripts/with-timeout.sh;
       # less the 1-5 s of "Set up job" before this step)
       - run: |
-          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name != 'workflow_dispatch' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
           if [ "${{ runner.environment }}" = "self-hosted" ]; then
             echo "HBC_CACHE=$HOME/stillfail-ci/mbui-mac-beta/hbc" >> "$GITHUB_ENV"
             echo "HBC_CACHE_KEEP=8" >> "$GITHUB_ENV"
@@ -5042,12 +5068,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
         run: sh scripts/changelog-put.sh
 
-  # main, once all of it is out (every part the plan said to release is put: its put-* succeeded) and every main
-  # check passed: the tag the next run's range starts from, so a red check or a part not out holds deployed/beta back
-  # and the next run re-plans and re-runs it until forward-fixed.
+  # Move deployed/beta only after every planned release and any checks run by a manual dispatch pass.
   done:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-station, put-android, put-mac, put-win, put-win-arm64, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check-base.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.station != 'true' || needs.put-station.result == 'success') && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.check-core.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.station != 'true' || needs.put-station.result == 'success') && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: [self-hosted, quick]
     timeout-minutes: 5
     permissions:
