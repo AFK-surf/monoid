@@ -807,7 +807,7 @@ pub struct StationEvents {
   mut on_searched : () -> Unit
   mut on_state_changed : (ConnectionState) -> Unit
   // last observed overview projections for volatile-tick isolation (`overview_fit.pion`)
-  mut last_page_fields : Option[(base_codec::Json, base_codec::Json)]
+  mut last_page_fields : Option[(base_codec::Json, base_codec::Json, Bool)]
   mut last_model_overview : Option[base_codec::Json]
   mut last_agent_overview : Option[base_codec::Json]
   mut last_profiled_overview : Option[base_codec::Json]
