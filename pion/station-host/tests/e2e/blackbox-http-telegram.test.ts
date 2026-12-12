@@ -24,6 +24,9 @@ class FakeBot {
   readonly calls: Call[] = [];
   webhook = "";
   conflict = false;
+  /// While set, the first `deleteWebhook` is answered only once this settles (a station asking Telegram, after it
+  /// looked at the config, so that another request can write its connect meanwhile).
+  holdDelete: Promise<void> | null = null;
   #taken = new Map<string, number>();
   #waiting: { method: string; pred: (c: Call) => boolean; resolve: (c: Call) => void }[] = [];
   #queue: Json[] = [];
@@ -113,9 +116,15 @@ class FakeBot {
         return this.#answer(res, { ok: true, result: { id: 424242, is_bot: true, first_name: "E2E Bot", username: "e2e_bot", can_join_groups: true, can_read_all_group_messages: false } });
       case "getWebhookInfo":
         return this.#answer(res, { ok: true, result: { url: this.webhook, pending_update_count: 0 } });
-      case "deleteWebhook":
+      case "deleteWebhook": {
+        const held = this.holdDelete;
+        if (held !== null) {
+          this.holdDelete = null;
+          await held;
+        }
         this.webhook = "";
         return this.#answer(res, { ok: true, result: true });
+      }
       case "getUpdates": {
         if (this.conflict) {
           this.conflict = false;
@@ -181,9 +190,21 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     assert.equal(refused.status, 409, refused.text);
     assert.ok(refused.text.includes("hooks.example.test"), refused.text);
     assert.ok(!refused.text.includes(TOKEN), "no token in an answer");
-    const created = await ask("POST", "/telegram/connects", { bind, telegram: { botToken: TOKEN, takeOverWebhook: true } });
+    // (two requests of one bot at once: whichever order they run in, one connect is made and both are given its id)
+    // (the first is held while Telegram is asked to let the webhook go, after it looked at the config and found no
+    // connect of the bot; the second runs to its end meanwhile, so the first writes after the second did)
+    let release!: () => void;
+    bot.holdDelete = new Promise<void>((r) => (release = r));
+    const firstCall = ask("POST", "/telegram/connects", { bind, telegram: { botToken: TOKEN, takeOverWebhook: true } });
+    await bot.expect("deleteWebhook");
+    const twin = await ask("POST", "/telegram/connects", { bind, telegram: { botToken: TOKEN, takeOverWebhook: true } });
+    release();
+    const created = await firstCall;
     assert.equal(created.status, 200, created.text);
+    assert.equal(twin.status, 200, twin.text);
     const id: string = created.json.id;
+    assert.equal(twin.json.id, id, "the same bot, at once, is the same connect");
+    assert.equal((await ask("GET", "/overview")).json.connects.filter((c: Json) => c.kind === "telegram").length, 1, "one connect, not a second slug");
     assert.match(created.json.pairing.code, /^[2-9A-HJ-NP-Z]{8}$/);
     assert.equal(created.json.pairing.link, `https://t.me/e2e_bot?start=${created.json.pairing.code}`);
     assert.equal((await bot.expect("deleteWebhook")).json.drop_pending_updates, false);
