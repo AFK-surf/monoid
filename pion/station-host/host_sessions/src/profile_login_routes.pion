@@ -5,10 +5,7 @@ import "host_upkeep"
 import "http"
 
 fn profile_login_words(words : host_upkeep::Words, ask : host_mesh::MemberAsk) -> host_upkeep::Words {
-  match base_codec::json_parse(ask.headers) {
-    Ok(doc) => words.in_lang(field(doc,"stillfail-lang"))
-    Err(_) => words
-  }
+  words.in_lang(station_ops::core_lang_of(ask.headers))
 }
 
 // P1-3: Member routes NEVER match empty-workspace (local-admin) logins.

@@ -392,6 +392,67 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       }
       return shell::AskResult::Ok(base_codec::json_arr(out))
     }
+    if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" {
+      let st = p_str(p, 0)
+      let th = p_int(p, 1)
+      let out : Array[base_codec::Json] = []
+      match inner.entries.get(st + " " + th.to_string()) {
+        Some(es) if es.length() > 0 => {
+          let mut best = es[0].0
+          for ei in 1..<es.length() {
+            if es[ei].0 > best {
+              best = es[ei].0
+            }
+          }
+          out.push(base_codec::json_arr([base_codec::json_int(best)]))
+        }
+        _ => ()
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
+    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN ") {
+      let st = p_str(p, 1)
+      let out : Array[base_codec::Json] = []
+      match base_codec::json_parse(p_str(p, 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              base_codec::Json::Num(v, _) => {
+                let tid = v.to_int()
+                let last_n = match trows.get(st + ":" + tid.to_string()) {
+                  Some(tr) => match tr.last { Some(l) => l; None => 0 }
+                  None => 0
+                }
+                let mut cnt = 0
+                let mut min_n = 0
+                let mut max_n = 0
+                match inner.entries.get(st + " " + tid.to_string()) {
+                  Some(es) => {
+                    cnt = es.length()
+                    for ei in 0..<es.length() {
+                      let n = es[ei].0
+                      if min_n == 0 || n < min_n { min_n = n }
+                      if n > max_n { max_n = n }
+                    }
+                  }
+                  None => ()
+                }
+                out.push(base_codec::json_arr([
+                  base_codec::json_int(tid),
+                  base_codec::json_int(last_n),
+                  base_codec::json_int(cnt),
+                  base_codec::json_int(min_n),
+                  base_codec::json_int(max_n),
+                ]))
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
     inner.answer(op, args)
   }
   let sh = shell::Shell::stood_in(

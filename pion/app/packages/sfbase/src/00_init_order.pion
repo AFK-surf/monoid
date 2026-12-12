@@ -195,27 +195,27 @@ let avatar_white : Int64 = 0xFFFFFFFFL
 
 // origin: app_icon.mbt:275:1:32:32
 fn avatar_tiles() -> ui::Style {
-  css_kept(0, "w=Full pt=S4 pb=S2_5 gap=S1_5")
+  css_kept("w=Full pt=S4 pb=S2_5 gap=S1_5")
 }
 
 // origin: app_icon.mbt:279:1:36:36
 fn avatar_tiles_row() -> ui::Style {
-  css_kept(1, "row w=Full gap=S1_5")
+  css_kept("row w=Full gap=S1_5")
 }
 
 // origin: app_icon.mbt:283:1:31:31
 fn avatar_tile() -> ui::Style {
-  css_kept(2, "radius=Lg clip border=B0_5 border_color=Line align=ACenter justify=JCenter hovered{border_color=Border}")
+  css_kept("radius=Lg clip border=B0_5 border_color=Line align=ACenter justify=JCenter hovered{border_color=Border}")
 }
 
 // origin: app_icon.mbt:288:1:35:35
 fn avatar_tile_lit() -> ui::Style {
-  style_kept(3, fn() { avatar_tile().then(ui::css("border_color=Border")) })
+  style_kept("avatar_tile_lit", fn() { avatar_tile().then(ui::css("border_color=Border")) })
 }
 
 // origin: app_icon.mbt:292:1:34:34
 fn avatar_tile_on() -> ui::Style {
-  style_kept(4, fn() { avatar_tile().then(ui::css("border=B2 border_color=Fg")) })
+  style_kept("avatar_tile_on", fn() { avatar_tile().then(ui::css("border=B2 border_color=Fg")) })
 }
 
 // origin: awake.mbt:9:1:37:37
@@ -563,17 +563,17 @@ let notice_over : Double = 8.0
 
 // origin: composer_notice_node.mbt:204:1:30:30
 fn notice_box() -> ui::Style {
-  css_kept(5, "pr=S4 py=S2 gap=S1")
+  css_kept("pr=S4 py=S2 gap=S1")
 }
 
 // origin: composer_notice_node.mbt:209:1:32:32
 fn notice_box_x() -> ui::Style {
-  css_kept(6, "gap=S1")
+  css_kept("gap=S1")
 }
 
 // origin: composer_notice_node.mbt:213:1:35:35
 fn notice_offer_at() -> ui::Style {
-  css_kept(7, "pl=S3")
+  css_kept("pl=S3")
 }
 
 // origin: composer_notice_node.mbt:217:1:37:37
@@ -590,7 +590,7 @@ let notice_offer_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medi
 
 // origin: composer_waiting_node.mbt:114:1:37:37
 fn card_waiting_node() -> ui::Style {
-  style_kept(8, fn() { ui::style(row=true, max_w=.Fixed(sf::file_card_w), h=.S14, px=.S4, py=.S2, gap=.S2, align=.ACenter) })
+  style_kept("card_waiting_node", fn() { ui::style(row=true, max_w=.Fixed(sf::file_card_w), h=.S14, px=.S4, py=.S2, gap=.S2, align=.ACenter) })
 }
 
 // origin: derived.mbt:50:1:30:30
@@ -3931,27 +3931,27 @@ pub let login_card_body : ui::Style = ui::style(w=.Cut, p=sf::inset_room, gap=.S
 
 // origin: login_step_card_node.mbt:425:1:41:41
 fn login_card_body_glass() -> ui::Style {
-  style_kept(9, fn() { ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::look_radius(sf::login_card_corner), align=.AStart) })
+  style_kept("login_card_body_glass", fn() { ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::look_radius(sf::login_card_corner), align=.AStart) })
 }
 
 // origin: login_step_card_node.mbt:429:1:48:48
 fn login_card_body_glass_marked() -> ui::Style {
-  style_kept(10, fn() { login_card_body_glass().then(ui::css("bg=A(Accent,O10)")) })
+  style_kept("login_card_body_glass_marked", fn() { login_card_body_glass().then(ui::css("bg=A(Accent,O10)")) })
 }
 
 // origin: login_step_card_node.mbt:433:1:36:36
 fn login_card_glass() -> ui::Style {
-  style_kept(11, fn() { login_card_body_glass().then(ui::style(min_w=sf::login_card_least, max_w=sf::login_card_most)) })
+  style_kept("login_card_glass", fn() { login_card_body_glass().then(ui::style(min_w=sf::login_card_least, max_w=sf::login_card_most)) })
 }
 
 // origin: login_step_card_node.mbt:437:1:42:42
 fn lc_card_step_glass_lit() -> ui::Style {
-  style_kept(12, fn() { login_card_glass().then(ui::css("bg=Hover")) })
+  style_kept("lc_card_step_glass_lit", fn() { login_card_glass().then(ui::css("bg=Hover")) })
 }
 
 // origin: login_step_card_node.mbt:442:1:29:29
 fn lc_active() -> ui::Style {
-  css_kept(13, "gap=S0_5")
+  css_kept("gap=S0_5")
 }
 
 // origin: login_step_card_node.mbt:446:5:46:46
@@ -3971,7 +3971,7 @@ pub let login_room_sheet : ui::Style = ui::css("w=Full align=AStart")
 
 // origin: login_step_card_node.mbt:467:1:34:34
 fn lc_card_across() -> ui::Style {
-  css_kept(14, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: login_step_card_node.mbt:472:5:39:39
@@ -4000,17 +4000,17 @@ let lc_step_reach_sheet : Double = sf::corner_inset - paint::capsule_in(sf::quie
 
 // origin: login_step_card_node.mbt:532:1:36:36
 fn lc_step_mx_sheet() -> ui::Style {
-  style_kept(15, fn() { ui::style(mx=sf::room_of(-lc_step_reach_sheet)) })
+  style_kept("lc_step_mx_sheet", fn() { ui::style(mx=sf::room_of(-lc_step_reach_sheet)) })
 }
 
 // origin: login_step_card_node.mbt:536:1:39:39
 fn lc_foot_reach_sheet() -> ui::Style {
-  style_kept(16, fn() { ui::style(mb=sf::room_of(-lc_step_reach_sheet)) })
+  style_kept("lc_foot_reach_sheet", fn() { ui::style(mb=sf::room_of(-lc_step_reach_sheet)) })
 }
 
 // origin: login_step_card_node.mbt:540:1:34:34
 fn lc_paste_sheet() -> ui::Style {
-  style_kept(17, fn() { ui::style(mx=sf::room_of(-lc_step_reach_sheet), mb=sf::room_of(-lc_step_reach_sheet)) })
+  style_kept("lc_paste_sheet", fn() { ui::style(mx=sf::room_of(-lc_step_reach_sheet), mb=sf::room_of(-lc_step_reach_sheet)) })
 }
 
 // origin: login_step_card_node.mbt:543:1:31:31
@@ -4024,7 +4024,7 @@ pub let login_cancel : ui::Style = ui::css("w=S6 h=S6 radius=Full align=ACenter 
 
 // origin: login_step_card_node.mbt:508:1:33:33
 fn lc_cancel_lit() -> ui::Style {
-  style_kept(18, fn() { login_cancel.then(ui::css("bg=Hover")) })
+  style_kept("lc_cancel_lit", fn() { login_cancel.then(ui::css("bg=Hover")) })
 }
 
 // origin: login_step_card_node.mbt:521:1:36:36
@@ -4032,7 +4032,7 @@ let lc_cancel_off_sheet : Double = paint::capsule_in(sf::quiet_card_corner, lc_c
 
 // origin: login_step_card_node.mbt:525:1:35:35
 fn lc_cancel_sheet() -> ui::Style {
-  style_kept(19, fn() { ui::style(mt=sf::room_of(lc_cancel_off_sheet), mr=sf::room_of(lc_cancel_off_sheet)) })
+  style_kept("lc_cancel_sheet", fn() { ui::style(mt=sf::room_of(lc_cancel_off_sheet), mr=sf::room_of(lc_cancel_off_sheet)) })
 }
 
 // origin: login_step_card_node.mbt:548:5:34:34
@@ -4064,12 +4064,12 @@ pub let login_step_solid : ui::Style = login_step.then(ui::css("bg=Primary hover
 
 // origin: login_step_card_node.mbt:593:1:31:31
 fn lc_step_lit() -> ui::Style {
-  style_kept(20, fn() { login_step.then(ui::css("bg=Hover")) })
+  style_kept("lc_step_lit", fn() { login_step.then(ui::css("bg=Hover")) })
 }
 
 // origin: login_step_card_node.mbt:597:1:37:37
 fn lc_step_solid_lit() -> ui::Style {
-  style_kept(21, fn() { login_step_solid.then(ui::css("bg=Over(Primary, A(Bg, O15))")) })
+  style_kept("lc_step_solid_lit", fn() { login_step_solid.then(ui::css("bg=Over(Primary, A(Bg, O15))")) })
 }
 
 // origin: login_step_card_node.mbt:603:5:38:38
@@ -4086,7 +4086,7 @@ pub let login_more : ui::Style = ui::css("w=S8 h=S8 radius=Inner bg=A(Fg,O5) ali
 
 // origin: login_step_card_node.mbt:624:1:31:31
 fn lc_more_lit() -> ui::Style {
-  style_kept(22, fn() { login_more.then(ui::css("bg=Hover")) })
+  style_kept("lc_more_lit", fn() { login_more.then(ui::css("bg=Hover")) })
 }
 
 // origin: login_step_card_node.mbt:628:5:44:44
@@ -4106,7 +4106,7 @@ pub let login_done : ui::Style = ui::css("row h=S6 px=S3 radius=Inner bg=Primary
 
 // origin: login_step_card_node.mbt:655:1:31:31
 fn lc_done_lit() -> ui::Style {
-  style_kept(23, fn() { login_done.then(ui::css("bg=Over(Primary, A(Bg, O15))")) })
+  style_kept("lc_done_lit", fn() { login_done.then(ui::css("bg=Over(Primary, A(Bg, O15))")) })
 }
 
 // origin: login_step_card_node.mbt:659:5:39:39
@@ -4213,6 +4213,9 @@ let link_later : Array[String] = []
 
 // origin: open_links.mbt:87:1:44:44
 let links_waiting : signals::Signal[Int] = signals::signal(0)
+
+///|
+let outside_ask_seq : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: outside.mbt:49:5:54:61
 pub let outside_ask : signals::Signal[Option[OutsideAsk]] = signals::signal_ref(Option::None)
@@ -4336,7 +4339,7 @@ let peek_image_most : Int = 8192
 
 // origin: peek_cards_node.mbt:809:1:29:29
 fn peek_tile() -> ui::Style {
-  css_kept(24, "row w=Full gap=S2_5 align=AStart")
+  css_kept("row w=Full gap=S2_5 align=AStart")
 }
 
 // origin: peek_cards_node.mbt:826:1:31:31
@@ -4344,12 +4347,12 @@ let peek_thumb_out : Double = sf::r_menu - sf::small_corner - sf::panel_pad - pe
 
 // origin: peek_cards_node.mbt:820:1:36:36
 fn peek_thumb_under() -> ui::Style {
-  style_kept(25, fn() { ui::css("w=S9 h=S9 bg=Hover align=ACenter justify=JCenter clip=true").then(ui::style(radius=sf::look_radius(sf::small_radius), ml=sf::room_of(peek_thumb_out))) })
+  style_kept("peek_thumb_under", fn() { ui::css("w=S9 h=S9 bg=Hover align=ACenter justify=JCenter clip=true").then(ui::style(radius=sf::look_radius(sf::small_radius), ml=sf::room_of(peek_thumb_out))) })
 }
 
 // origin: peek_cards_node.mbt:815:1:30:30
 fn peek_thumb() -> ui::Style {
-  style_kept(26, fn() { peek_thumb_under().then(ui::style(mt=sf::room_of(peek_thumb_out))) })
+  style_kept("peek_thumb", fn() { peek_thumb_under().then(ui::style(mt=sf::room_of(peek_thumb_out))) })
 }
 
 // origin: peek_cards_node.mbt:829:1:32:32
@@ -4360,7 +4363,7 @@ let peek_thumb_icon : Double = 18.0
 
 // origin: peek_cards_node.mbt:837:1:34:34
 fn peek_tile_body() -> ui::Style {
-  style_kept(27, fn() { ui::css("gap=SPx").then(ui::style(w=sf::grow)) })
+  style_kept("peek_tile_body", fn() { ui::css("gap=SPx").then(ui::style(w=sf::grow)) })
 }
 
 // origin: peek_cards_node.mbt:841:5:43:43
@@ -4371,12 +4374,12 @@ let peek_tile_url : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wra
 
 // origin: peek_cards_node.mbt:850:1:37:37
 fn peek_with_picture() -> ui::Style {
-  css_kept(28, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: peek_cards_node.mbt:857:1:32:32
 fn peek_picture() -> ui::Style {
-  style_kept(29, fn() { ui::style(w=.Full, mx=sf::room_of(peek_thumb_out), mt=sf::room_of(peek_thumb_out)) })
+  style_kept("peek_picture", fn() { ui::style(w=.Full, mx=sf::room_of(peek_thumb_out), mt=sf::room_of(peek_thumb_out)) })
 }
 
 // origin: peek_cards_node.mbt:861:1:36:36
@@ -4388,12 +4391,12 @@ let peek_picture_r : Double = sf::small_corner
 
 // origin: peek_cards_node.mbt:870:1:29:29
 fn peek_rich() -> ui::Style {
-  css_kept(30, "w=Full gap=S2")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: peek_cards_node.mbt:875:1:29:29
 fn peek_meta() -> ui::Style {
-  css_kept(31, "row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S2 align=ACenter")
 }
 
 // origin: peek_cards_node.mbt:900:1:31:31
@@ -4404,22 +4407,22 @@ let peek_capsule_in : Double = paint::capsule_in(sf::r_menu, peek_capsule_h) - s
 
 // origin: peek_cards_node.mbt:881:1:44:44
 fn peek_meta_capsule_bottom() -> ui::Style {
-  style_kept(32, fn() { ui::css("row w=Full gap=S2 align=ACenter").then(ui::style(mb=sf::room_of(peek_capsule_in), ml=sf::room_of(peek_capsule_in))) })
+  style_kept("peek_meta_capsule_bottom", fn() { ui::css("row w=Full gap=S2 align=ACenter").then(ui::style(mb=sf::room_of(peek_capsule_in), ml=sf::room_of(peek_capsule_in))) })
 }
 
 // origin: peek_cards_node.mbt:889:1:36:36
 fn peek_change_meta() -> ui::Style {
-  style_kept(33, fn() { ui::css("row w=Full gap=S2 align=ACenter").then(ui::style(mt=sf::room_of(peek_capsule_in), ml=sf::room_of(peek_capsule_in))) })
+  style_kept("peek_change_meta", fn() { ui::css("row w=Full gap=S2 align=ACenter").then(ui::style(mt=sf::room_of(peek_capsule_in), ml=sf::room_of(peek_capsule_in))) })
 }
 
 // origin: peek_cards_node.mbt:914:1:32:32
 fn peek_ago_cut() -> ui::Style {
-  css_kept(34, "row w=Cut")
+  css_kept("row w=Cut")
 }
 
 // origin: peek_cards_node.mbt:918:1:28:28
 fn peek_ref() -> ui::Style {
-  style_kept(35, fn() { ui::css("clip=true").then(ui::style(w=sf::grow)) })
+  style_kept("peek_ref", fn() { ui::css("clip=true").then(ui::style(w=sf::grow)) })
 }
 
 // origin: peek_cards_node.mbt:922:1:39:39
@@ -4430,22 +4433,22 @@ let peek_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=
 
 // origin: peek_cards_node.mbt:932:1:30:30
 fn peek_facts() -> ui::Style {
-  style_kept(36, fn() { ui::css("row gap=S2 align=ACenter").then(ui::style(w=sf::grow)) })
+  style_kept("peek_facts", fn() { ui::css("row gap=S2 align=ACenter").then(ui::style(w=sf::grow)) })
 }
 
 // origin: peek_cards_node.mbt:938:1:35:35
 fn peek_facts_line() -> ui::Style {
-  style_kept(37, fn() { ui::css("row w=Full gap=S2 align=AEnd").then(ui::style(mb=sf::room_of(peek_capsule_in), ml=sf::room_of(peek_capsule_in))) })
+  style_kept("peek_facts_line", fn() { ui::css("row w=Full gap=S2 align=AEnd").then(ui::style(mb=sf::room_of(peek_capsule_in), ml=sf::room_of(peek_capsule_in))) })
 }
 
 // origin: peek_cards_node.mbt:951:1:31:31
 fn peek_person() -> ui::Style {
-  css_kept(38, "row gap=S1_5 align=ACenter")
+  css_kept("row gap=S1_5 align=ACenter")
 }
 
 // origin: peek_cards_node.mbt:955:1:31:31
 fn peek_avatar() -> ui::Style {
-  css_kept(39, "w=S5 h=S5 radius=Full bg=Line")
+  css_kept("w=S5 h=S5 radius=Full bg=Line")
 }
 
 // origin: peek_cards_node.mbt:958:1:30:30
@@ -4456,7 +4459,7 @@ let peek_person_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wr
 
 // origin: peek_cards_node.mbt:968:1:29:29
 fn peek_chip() -> ui::Style {
-  css_kept(40, "row h=S5 gap=S1_5 px=S1_5 radius=Full bg=Hover align=ACenter")
+  css_kept("row h=S5 gap=S1_5 px=S1_5 radius=Full bg=Hover align=ACenter")
 }
 
 // origin: peek_cards_node.mbt:972:1:32:32
@@ -4470,7 +4473,7 @@ pub let peek_state : ui::Style = ui::css("row h=S5 gap=S1 pl=S1_5 pr=S2 radius=F
 
 // origin: peek_cards_node.mbt:986:1:41:41
 fn peek_state_words_only() -> ui::Style {
-  css_kept(41, "row h=S5 gap=S1 px=S2 radius=Full align=ACenter")
+  css_kept("row h=S5 gap=S1 px=S2 radius=Full align=ACenter")
 }
 
 // origin: peek_cards_node.mbt:989:1:27:27
@@ -4481,13 +4484,36 @@ let peek_state_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium
 
 // origin: peek_cards_node.mbt:998:1:35:35
 fn peek_chat_title() -> ui::Style {
-  css_kept(42, "row w=Full gap=S1_5 align=ACenter")
+  css_kept("row w=Full gap=S1_5 align=ACenter")
 }
 
 // origin: peek_cards_node.mbt:1003:1:35:35
 fn peek_chat_where() -> ui::Style {
-  css_kept(43, "row w=Cut gap=S1 align=ACenter clip=true")
+  css_kept("row w=Cut gap=S1 align=ACenter clip=true")
 }
+
+// (the agents at a chat card's foot: one a line, peek_chat_agents_node's)
+fn peek_chat_agents() -> ui::Style {
+  css_kept("w=Full gap=S0_5")
+}
+
+// (an agent's line: who it is, what the chat is at on its end)
+fn peek_chat_agent_line() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AStart")
+}
+
+// (who an agent is: its maker's mark on its words' first line, 6 before them, giving way to what the chat is at)
+fn peek_chat_agent() -> ui::Style {
+  style_kept("peek_chat_agent", fn() { ui::css("row gap=S1_5 align=AStart").then(ui::style(w=sf::grow)) })
+}
+
+// (what the chat is at, at an agent's line's end: its mark 4 before its words, kept whole)
+fn peek_chat_agent_state() -> ui::Style {
+  css_kept("row gap=S1 align=AStart")
+}
+
+// (a model a chat's agent runs: wrapping where it is longer than its line, never cut, so how hard it thinks is said)
+let peek_models_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: peek_cards_node.mbt:1008:1:36:36
 let peek_excerpt : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Full, max_lines=3)
@@ -4500,7 +4526,7 @@ let peek_note : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, w=.Full)
 
 // origin: peek_cards_node.mbt:1023:1:34:34
 fn peek_file_head() -> ui::Style {
-  css_kept(44, "w=Full gap=S0_5")
+  css_kept("w=Full gap=S0_5")
 }
 
 // origin: peek_cards_node.mbt:1026:1:31:31
@@ -4511,17 +4537,17 @@ let peek_file_path : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted,
 
 // origin: peek_cards_node.mbt:1036:1:35:35
 fn peek_file_lines() -> ui::Style {
-  css_kept(45, "w=Full py=S1_5 radius=Sm bg=Hover clip=true")
+  css_kept("w=Full py=S1_5 radius=Sm bg=Hover clip=true")
 }
 
 // origin: peek_cards_node.mbt:1041:1:34:34
 fn peek_file_line() -> ui::Style {
-  css_kept(46, "row w=Full pr=S2 align=ACenter")
+  css_kept("row w=Full pr=S2 align=ACenter")
 }
 
 // origin: peek_cards_node.mbt:1045:1:37:37
 fn peek_file_line_at() -> ui::Style {
-  css_kept(47, "row w=Full pr=S2 align=ACenter bg=AccentBg")
+  css_kept("row w=Full pr=S2 align=ACenter bg=AccentBg")
 }
 
 // origin: peek_cards_node.mbt:1053:1:31:31
@@ -4529,7 +4555,7 @@ let peek_file_no_w : Double = 34.0
 
 // origin: peek_cards_node.mbt:1050:1:37:37
 fn peek_file_line_no() -> ui::Style {
-  style_kept(48, fn() { ui::css("pr=S2 align=AEnd").then(ui::style(w=.Fixed(peek_file_no_w))) })
+  style_kept("peek_file_line_no", fn() { ui::css("pr=S2 align=AEnd").then(ui::style(w=.Fixed(peek_file_no_w))) })
 }
 
 // origin: peek_cards_node.mbt:1057:1:36:36
@@ -4549,17 +4575,17 @@ let peek_file_image_r : Double = 8.0
 
 // origin: peek_cards_node.mbt:1079:1:37:37
 fn peek_file_entries() -> ui::Style {
-  css_kept(49, "w=Full gap=S0_5 py=S1_5 px=S2 radius=Sm bg=Hover")
+  css_kept("w=Full gap=S0_5 py=S1_5 px=S2 radius=Sm bg=Hover")
 }
 
 // origin: peek_cards_node.mbt:1083:1:39:39
 fn peek_file_entry_row() -> ui::Style {
-  css_kept(50, "row w=Full gap=S3")
+  css_kept("row w=Full gap=S3")
 }
 
 // origin: peek_cards_node.mbt:1088:1:35:35
 fn peek_file_entry() -> ui::Style {
-  style_kept(51, fn() { ui::css("row gap=S1_25 align=ACenter clip=true").then(ui::style(w=sf::grow)) })
+  style_kept("peek_file_entry", fn() { ui::css("row gap=S1_25 align=ACenter clip=true").then(ui::style(w=sf::grow)) })
 }
 
 // origin: peek_cards_node.mbt:1091:1:37:37
@@ -4570,37 +4596,37 @@ let peek_button_in : Double = paint::capsule_in(sf::r_menu, 24.0) - sf::panel_pa
 
 // origin: peek_cards_node.mbt:946:1:33:33
 fn peek_copy_end() -> ui::Style {
-  style_kept(52, fn() { ui::style(mr=sf::room_of(peek_button_in), mb=sf::room_of(peek_button_in - peek_capsule_in)) })
+  style_kept("peek_copy_end", fn() { ui::style(mr=sf::room_of(peek_button_in), mb=sf::room_of(peek_button_in - peek_capsule_in)) })
 }
 
 // origin: peek_cards_node.mbt:1097:1:34:34
 fn peek_file_foot() -> ui::Style {
-  style_kept(53, fn() { ui::css("row w=Full gap=S2 align=ACenter").then(ui::style(mb=sf::room_of(peek_button_in), mr=sf::room_of(peek_button_in))) })
+  style_kept("peek_file_foot", fn() { ui::css("row w=Full gap=S2 align=ACenter").then(ui::style(mb=sf::room_of(peek_button_in), mr=sf::room_of(peek_button_in))) })
 }
 
 // origin: peek_cards_node.mbt:1109:1:33:33
 fn link_card_box() -> ui::Style {
-  style_kept(54, fn() { ui::style(row=true, w=sf::link_card_w, h=sf::file_capsule_h, pl=.S3_5, pr=sf::room_of(sf::file_capsule_words_end), gap=.S2, align=.ACenter, radius=.Full, bg=.Neutral) })
+  style_kept("link_card_box", fn() { ui::style(row=true, w=sf::link_card_w, h=sf::file_capsule_h, pl=.S3_5, pr=sf::room_of(sf::file_capsule_words_end), gap=.S2, align=.ACenter, radius=.Full, bg=.Neutral) })
 }
 
 // origin: peek_cards_node.mbt:1124:1:38:38
 fn link_card_mark_box() -> ui::Style {
-  css_kept(55, "w=S6 h=S6 align=ACenter justify=JCenter")
+  css_kept("w=S6 h=S6 align=ACenter justify=JCenter")
 }
 
 // origin: peek_cards_node.mbt:1129:1:35:35
 fn link_card_words() -> ui::Style {
-  css_kept(14, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: peek_cards_node.mbt:1135:1:40:40
 fn link_title_line_node() -> ui::Style {
-  css_kept(56, "w=Full min_h=S5")
+  css_kept("w=Full min_h=S5")
 }
 
 // origin: peek_cards_node.mbt:1139:1:39:39
 fn link_line_line_node() -> ui::Style {
-  css_kept(57, "w=Full min_h=S4")
+  css_kept("w=Full min_h=S4")
 }
 
 // origin: peek_cards_node.mbt:1144:1:39:39
@@ -4828,12 +4854,12 @@ let proposal_optimistic : collections::OrderedMap[String, (String, Option[String
 
 // origin: quota_chip.mbt:104:1:37:37
 fn quota_chips_parts() -> ui::Style {
-  css_kept(58, "w=Full gap=S1_5")
+  css_kept("w=Full gap=S1_5")
 }
 
 // origin: quota_chip.mbt:108:1:36:36
 fn quota_chips_part() -> ui::Style {
-  css_kept(59, "row w=Full align=ACenter")
+  css_kept("row w=Full align=ACenter")
 }
 
 // origin: quota_chip.mbt:112:1:39:39
@@ -4844,17 +4870,17 @@ let nav_quota_group : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted
 
 // origin: quota_chip.mbt:194:1:34:34
 fn meter_line_way() -> ui::Style {
-  css_kept(60, "row gap=S2 align=ACenter")
+  css_kept("row gap=S2 align=ACenter")
 }
 
 // origin: quota_chip.mbt:202:1:35:35
 fn quota_chips_row() -> ui::Style {
-  css_kept(61, "row align=ACenter")
+  css_kept("row align=ACenter")
 }
 
 // origin: quota_chip.mbt:207:1:36:36
 fn quota_chips_line() -> ui::Style {
-  css_kept(59, "row w=Full align=ACenter")
+  css_kept("row w=Full align=ACenter")
 }
 
 // origin: quota_node.mbt:332:1:41:41
@@ -4885,7 +4911,7 @@ let init_quota_node : Unit = {
 
 // origin: quota_node.mbt:1110:1:37:37
 fn quota_absent_slot() -> ui::Style {
-  css_kept(62, "row radius=Full px=S1_25 align=ACenter justify=JCenter")
+  css_kept("row radius=Full px=S1_25 align=ACenter justify=JCenter")
 }
 
 // origin: quota_node.mbt:1115:1:41:41
@@ -4893,17 +4919,17 @@ let quota_absent_mark : ui::TextStyle = ui::text_style(size=.Caption, weight=.No
 
 // origin: quota_node.mbt:1126:1:37:37
 fn quota_compact_row() -> ui::Style {
-  css_kept(42, "row w=Full gap=S1_5 align=ACenter")
+  css_kept("row w=Full gap=S1_5 align=ACenter")
 }
 
 // origin: quota_node.mbt:1130:1:39:39
 fn quota_compact_pools() -> ui::Style {
-  css_kept(63, "w=Full gap=S1")
+  css_kept("w=Full gap=S1")
 }
 
 // origin: quota_node.mbt:1134:1:42:42
 fn quota_compact_pool_row() -> ui::Style {
-  css_kept(31, "row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S2 align=ACenter")
 }
 
 // origin: refs.mbt:38:1:42:61
@@ -4914,9 +4940,6 @@ let paste_bound : signals::Signal[Int] = signals::signal(0)
 
 // origin: refs.mbt:47:1:37:49
 let paste_bound_asked : signals::Ref[Bool] = signals::ref_new(false)
-
-// origin: refs.mbt:63:1:39:58
-let refs_kept : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 // origin: refs.mbt:396:1:31:31
 let mark_ink_share : Double = 0.55
@@ -5109,7 +5132,7 @@ pub let page_shows_lent : view::Lent[() -> Bool] = view::Lent::new()
 
 // origin: screen_links_node.mbt:422:1:35:35
 fn peek_frame_node() -> ui::Style {
-  css_kept(64, "w=Full align=ACenter justify=JCenter bg=Wash clip")
+  css_kept("w=Full align=ACenter justify=JCenter bg=Wash clip")
 }
 
 // origin: sent.mbt:9:1:61:61
@@ -5425,17 +5448,17 @@ let station_choice_chevron : Double = 12.0
 
 // origin: station_choice_node.mbt:119:1:38:38
 fn station_choice_box() -> ui::Style {
-  css_kept(65, "row px=S1 py=S0_5 gap=S1_25 align=ACenter radius=Full")
+  css_kept("row px=S1 py=S0_5 gap=S1_25 align=ACenter radius=Full")
 }
 
 // origin: station_choice_node.mbt:124:1:40:40
 fn station_choice_round() -> ui::Style {
-  css_kept(66, "row px=S2 py=S0_5 gap=S1_25 align=ACenter radius=Full")
+  css_kept("row px=S2 py=S0_5 gap=S1_25 align=ACenter radius=Full")
 }
 
 // origin: station_choice_node.mbt:130:1:42:42
 fn station_choice_chooser() -> ui::Style {
-  css_kept(67, "row h=S7 px=S2 gap=S1_5 align=ACenter radius=Full")
+  css_kept("row h=S7 px=S2 gap=S1_5 align=ACenter radius=Full")
 }
 
 // origin: station_choice_node.mbt:134:1:44:44
@@ -5446,7 +5469,7 @@ let station_choice_chooser_words : ui::TextStyle = ui::text_style(size=.Meta, le
 
 // origin: station_choice_node.mbt:144:1:44:44
 fn station_choice_name_most() -> ui::Style {
-  style_kept(68, fn() { ui::style(max_w=sf::glass_chooser_station_most) })
+  style_kept("station_choice_name_most", fn() { ui::style(max_w=sf::glass_chooser_station_most) })
 }
 
 // origin: strings.mbt:8:1:47:85
@@ -6174,7 +6197,6 @@ let words_keys : String =
 "android-misc.wide.empty\u{1e}" +
 "android-misc.workspace.account\u{1e}" +
 "android-misc.workspace.addAccount\u{1e}" +
-"android-misc.workspace.addAccount.sub\u{1e}" +
 "android-misc.workspace.create\u{1e}" +
 "android-misc.workspace.createButton\u{1e}" +
 "android-misc.workspace.createOne\u{1e}" +
@@ -6302,10 +6324,20 @@ let words_keys : String =
 "core-misc.personal.elsewhereNotMine\u{1e}" +
 "core-misc.personal.elsewhereUndo\u{1e}" +
 "core-misc.vault.words.count\u{1e}" +
+"core-views.choose.acp_default\u{1e}" +
+"core-views.flow.acp_args\u{1e}" +
+"core-views.flow.acp_args_placeholder\u{1e}" +
+"core-views.flow.acp_command\u{1e}" +
+"core-views.flow.acp_command_placeholder\u{1e}" +
+"core-views.flow.acp_env\u{1e}" +
+"core-views.flow.acp_env_placeholder\u{1e}" +
+"core-views.flow.acp_name\u{1e}" +
+"core-views.flow.acp_name_placeholder\u{1e}" +
 "core-views.list_separator\u{1e}" +
 "core-views.new_chat\u{1e}" +
 "core-views.present.done\u{1e}" +
 "core-views.present.profile.disabledHere\u{1e}" +
+"core-views.present.profile.reauth_due\u{1e}" +
 "core-views.screen.control\u{1e}" +
 "core-views.screen.kind.browser\u{1e}" +
 "core-views.screen.kind.desktop\u{1e}" +
@@ -6928,6 +6960,7 @@ let words_keys : String =
 "web-main.outline.title\u{1e}" +
 "web-main.outside.anyway\u{1e}" +
 "web-main.outside.cannot\u{1e}" +
+"web-main.outside.changed\u{1e}" +
 "web-main.outside.failed\u{1e}" +
 "web-main.outside.from\u{1e}" +
 "web-main.outside.lead\u{1e}" +
@@ -8787,6 +8820,9 @@ let words_keys : String =
 "web-pages.presets.none\u{1e}" +
 "web-pages.presets.title\u{1e}" +
 "web-pages.profiles.account\u{1e}" +
+"web-pages.profiles.acpArgs\u{1e}" +
+"web-pages.profiles.acpCommand\u{1e}" +
+"web-pages.profiles.acpEdit\u{1e}" +
 "web-pages.profiles.addModel\u{1e}" +
 "web-pages.profiles.addModelPlaceholder\u{1e}" +
 "web-pages.profiles.addModelWhat\u{1e}" +
@@ -8820,6 +8856,53 @@ let words_keys : String =
 "web-pages.profiles.batch.why.several\u{1e}" +
 "web-pages.profiles.batch.why.unshareable\u{1e}" +
 "web-pages.profiles.batch.why.unsupported\u{1e}" +
+"web-pages.profiles.bulk.add\u{1e}" +
+"web-pages.profiles.bulk.adjust\u{1e}" +
+"web-pages.profiles.bulk.adjustNote\u{1e}" +
+"web-pages.profiles.bulk.apply\u{1e}" +
+"web-pages.profiles.bulk.count\u{1e}" +
+"web-pages.profiles.bulk.disableNote\u{1e}" +
+"web-pages.profiles.bulk.excluded\u{1e}" +
+"web-pages.profiles.bulk.failed\u{1e}" +
+"web-pages.profiles.bulk.hidden\u{1e}" +
+"web-pages.profiles.bulk.include\u{1e}" +
+"web-pages.profiles.bulk.included\u{1e}" +
+"web-pages.profiles.bulk.integer\u{1e}" +
+"web-pages.profiles.bulk.keep\u{1e}" +
+"web-pages.profiles.bulk.latest\u{1e}" +
+"web-pages.profiles.bulk.limit\u{1e}" +
+"web-pages.profiles.bulk.models\u{1e}" +
+"web-pages.profiles.bulk.modify\u{1e}" +
+"web-pages.profiles.bulk.noModels\u{1e}" +
+"web-pages.profiles.bulk.on\u{1e}" +
+"web-pages.profiles.bulk.outside\u{1e}" +
+"web-pages.profiles.bulk.pending\u{1e}" +
+"web-pages.profiles.bulk.preferences\u{1e}" +
+"web-pages.profiles.bulk.prefsNote\u{1e}" +
+"web-pages.profiles.bulk.progress\u{1e}" +
+"web-pages.profiles.bulk.protectNote\u{1e}" +
+"web-pages.profiles.bulk.protected\u{1e}" +
+"web-pages.profiles.bulk.recheck\u{1e}" +
+"web-pages.profiles.bulk.remove\u{1e}" +
+"web-pages.profiles.bulk.report\u{1e}" +
+"web-pages.profiles.bulk.reselect\u{1e}" +
+"web-pages.profiles.bulk.retry\u{1e}" +
+"web-pages.profiles.bulk.running\u{1e}" +
+"web-pages.profiles.bulk.same\u{1e}" +
+"web-pages.profiles.bulk.saved\u{1e}" +
+"web-pages.profiles.bulk.selection\u{1e}" +
+"web-pages.profiles.bulk.sessions\u{1e}" +
+"web-pages.profiles.bulk.settings\u{1e}" +
+"web-pages.profiles.bulk.sharedScope\u{1e}" +
+"web-pages.profiles.bulk.skipped\u{1e}" +
+"web-pages.profiles.bulk.stop\u{1e}" +
+"web-pages.profiles.bulk.stopped\u{1e}" +
+"web-pages.profiles.bulk.success\u{1e}" +
+"web-pages.profiles.bulk.support\u{1e}" +
+"web-pages.profiles.bulk.unavailable\u{1e}" +
+"web-pages.profiles.bulk.unsupported\u{1e}" +
+"web-pages.profiles.bulk.waiting\u{1e}" +
+"web-pages.profiles.bulk.workspace\u{1e}" +
 "web-pages.profiles.checkedAt\u{1e}" +
 "web-pages.profiles.claudeArtifacts\u{1e}" +
 "web-pages.profiles.claudeArtifactsNote\u{1e}" +
@@ -8936,6 +9019,13 @@ let words_keys : String =
 "web-pages.profiles.maxConcurrentSessionsProtectionNote\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsSaved\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsUnlimited\u{1e}" +
+"web-pages.profiles.modelPolicy\u{1e}" +
+"web-pages.profiles.modelPolicyCopy\u{1e}" +
+"web-pages.profiles.modelPolicyNewOn\u{1e}" +
+"web-pages.profiles.modelPolicyNewOnHint\u{1e}" +
+"web-pages.profiles.modelPolicySelected\u{1e}" +
+"web-pages.profiles.modelPolicySelectedHint\u{1e}" +
+"web-pages.profiles.modelPolicyUpdate\u{1e}" +
 "web-pages.profiles.modelsAbout\u{1e}" +
 "web-pages.profiles.modelsAboutNone\u{1e}" +
 "web-pages.profiles.modelsNote\u{1e}" +
@@ -8955,6 +9045,14 @@ let words_keys : String =
 "web-pages.profiles.pasteAddress\u{1e}" +
 "web-pages.profiles.pasteCode\u{1e}" +
 "web-pages.profiles.pasteKey\u{1e}" +
+"web-pages.profiles.pool.autoFold\u{1e}" +
+"web-pages.profiles.pool.host\u{1e}" +
+"web-pages.profiles.pool.left\u{1e}" +
+"web-pages.profiles.pool.model\u{1e}" +
+"web-pages.profiles.pool.noApi\u{1e}" +
+"web-pages.profiles.pool.noApiNote\u{1e}" +
+"web-pages.profiles.pool.signIn\u{1e}" +
+"web-pages.profiles.pool.spentInGroup\u{1e}" +
 "web-pages.profiles.priority.done\u{1e}" +
 "web-pages.profiles.priority.hint\u{1e}" +
 "web-pages.profiles.priority.moveDown\u{1e}" +
@@ -8999,6 +9097,7 @@ let words_keys : String =
 "web-pages.profiles.share.hereNote\u{1e}" +
 "web-pages.profiles.share.hostUnprotectedNote\u{1e}" +
 "web-pages.profiles.share.localNote\u{1e}" +
+"web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
 "web-pages.profiles.share.stationHostUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotected\u{1e}" +
@@ -10066,6 +10165,8 @@ let words_keys : String =
 "web-pages.terminal.title\u{1e}" +
 "web-pages.terminal.typing\u{1e}" +
 "web-pages.vault.alreadyKeyed\u{1e}" +
+"web-pages.vault.approveOnOtherDevice\u{1e}" +
+"web-pages.vault.approveOnlineHint\u{1e}" +
 "web-pages.vault.askPerson\u{1e}" +
 "web-pages.vault.askSelf\u{1e}" +
 "web-pages.vault.askTargetAdminNote\u{1e}" +
@@ -10109,6 +10210,8 @@ let words_keys : String =
 "web-pages.vault.lockCodeCopied\u{1e}" +
 "web-pages.vault.lockCodeNote\u{1e}" +
 "web-pages.vault.lockCodeTitle\u{1e}" +
+"web-pages.vault.lockedNote\u{1e}" +
+"web-pages.vault.lockedTitle\u{1e}" +
 "web-pages.vault.members.approve\u{1e}" +
 "web-pages.vault.members.approveWhat\u{1e}" +
 "web-pages.vault.members.approved\u{1e}" +
@@ -10145,6 +10248,10 @@ let words_keys : String =
 "web-pages.vault.recoverReplaced.title\u{1e}" +
 "web-pages.vault.recoveredPartialUnrecoverable\u{1e}" +
 "web-pages.vault.recoveryLost\u{1e}" +
+"web-pages.vault.resetConfirmAction\u{1e}" +
+"web-pages.vault.resetConfirmNote\u{1e}" +
+"web-pages.vault.resetConfirmTitle\u{1e}" +
+"web-pages.vault.resetLostLink\u{1e}" +
 "web-pages.vault.setupConfirm.action\u{1e}" +
 "web-pages.vault.setupConfirm.body\u{1e}" +
 "web-pages.vault.setupConfirm.bodyExisting\u{1e}" +
@@ -10178,6 +10285,7 @@ let words_keys : String =
 "web-pages.vault.tofuConfirm.title\u{1e}" +
 "web-pages.vault.tofuConfirm.words\u{1e}" +
 "web-pages.vault.tofuConfirm.wordsUnnamed\u{1e}" +
+"web-pages.vault.unlockWithRecovery\u{1e}" +
 "web-pages.vault.words.confirmAction\u{1e}" +
 "web-pages.vault.words.confirmBody\u{1e}" +
 "web-pages.vault.words.confirmTitle\u{1e}" +
@@ -11006,7 +11114,6 @@ let en_packed : String =
 "No chats yet\u{1e}" +
 "Account\u{1e}" +
 "Add account\u{1e}" +
-"Keep signed-in accounts and add another\u{1e}" +
 "Create workspace\u{1e}" +
 "Create\u{1e}" +
 "Create a workspace\u{1e}" +
@@ -11134,10 +11241,20 @@ let en_packed : String =
 "Not mine\u{1e}" +
 "Undo\u{1e}" +
 "The recovery words are 24, and there are {n} here: check for a missing or extra word\u{1e}" +
+"Default model\u{1e}" +
+"Arguments (one per line, optional)\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"Command\u{1e}" +
+"Executable name or path, e.g. acp-agent or /usr/local/bin/my-acp\u{1e}" +
+"Environment variables (one KEY=VALUE per line, optional)\u{1e}" +
+"e.g.\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"Name (optional)\u{1e}" +
+"Leave blank to use the agent's reported name\u{1e}" +
 ", \u{1e}" +
 "New chat\u{1e}" +
 "Done\u{1e}" +
 "Disabled in this workspace\u{1e}" +
+"Sign in again\u{1e}" +
 "Controlling\u{1e}" +
 "Browser tab\u{1e}" +
 "Desktop\u{1e}" +
@@ -11760,6 +11877,7 @@ let en_packed : String =
 "Outline\u{1e}" +
 "Send anyway\u{1e}" +
 "Only its starter or an admin can share this\u{1e}" +
+"The draft changed. Review it and send again.\u{1e}" +
 "Couldn't share: {error}\u{1e}" +
 "from {name}\u{1e}" +
 "Once sent, agents in this workspace can read the following (after 6 hours unused, it must be shared again):\u{1e}" +
@@ -13619,6 +13737,9 @@ let en_packed : String =
 "No presets yet\u{1e}" +
 "Presets\u{1e}" +
 "Account\u{1e}" +
+"Arguments\u{1e}" +
+"ACP command\u{1e}" +
+"Edit ACP command\u{1e}" +
 "Add\u{1e}" +
 "Add a model by name, e.g. qwen3.8-flash\u{1e}" +
 "add this model\u{1e}" +
@@ -13652,6 +13773,53 @@ let en_packed : String =
 "Signed in on several stations; open it to set each\u{1e}" +
 "Can't be shared\u{1e}" +
 "Its station can't share\u{1e}" +
+"Add\u{1e}" +
+"Edit station lists\u{1e}" +
+"Only change the stations you select on custom lists. Keep the host and all other stations.\u{1e}" +
+"Apply to {n}\u{1e}" +
+"{n} accounts\u{1e}" +
+"Disabling the last workspace disables the account everywhere. Active sessions switch accounts or stop if none are available.\u{1e}" +
+"{n} hidden\u{1e}" +
+"Failed\u{1e}" +
+"Hidden\u{1e}" +
+"Include {n} protected accounts\u{1e}" +
+"Includes {n} hidden\u{1e}" +
+"Positive integer\u{1e}" +
+"Keep\u{1e}" +
+"Keep the latest models in each series for each account.\u{1e}" +
+"Set limit\u{1e}" +
+"Models\u{1e}" +
+"Will change\u{1e}" +
+"These accounts will have no available models.\u{1e}" +
+"Enable\u{1e}" +
+"Include {n} hidden items\u{1e}" +
+"Unverified\u{1e}" +
+"Runtime preferences\u{1e}" +
+"Fast, context limit and more\u{1e}" +
+"Processed {n}/{total}\u{1e}" +
+"Changing the limit ends new account protection.\u{1e}" +
+"Protected\u{1e}" +
+"Account settings changed. Review them again.\u{1e}" +
+"Remove\u{1e}" +
+"Batch results\u{1e}" +
+"Select this batch again\u{1e}" +
+"Select failed accounts\u{1e}" +
+"In progress\u{1e}" +
+"Already set\u{1e}" +
+"Updated {n}, skipped {skip}\u{1e}" +
+"{n} accounts on {hosts} stations\u{1e}" +
+"Sessions per account\u{1e}" +
+"Bulk edit\u{1e}" +
+"Applies to all workspaces that use these accounts.\u{1e}" +
+"Skipped\u{1e}" +
+"Stop remaining actions\u{1e}" +
+"Not run\u{1e}" +
+"Completed\u{1e}" +
+"{n} supported, {on} enabled\u{1e}" +
+"None of these accounts have preferences you can change.\u{1e}" +
+"Unsupported\u{1e}" +
+"Waiting\u{1e}" +
+"Enable or disable\u{1e}" +
 "Checked {time}\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "Allow Claude Code sessions on this profile to publish claude.ai Artifacts. Turn off for shared team accounts.\u{1e}" +
@@ -13768,6 +13936,13 @@ let en_packed : String =
 "Default new-account protection limit to avoid early high-concurrency risk; adjust or turn off above\u{1e}" +
 "Concurrency limit updated\u{1e}" +
 "Unlimited\u{1e}" +
+"Model policy\u{1e}" +
+"Change the model policy on the host Station.\u{1e}" +
+"Enable new models\u{1e}" +
+"New models are enabled when they appear.\u{1e}" +
+"Selected models only\u{1e}" +
+"New models stay off until you select them.\u{1e}" +
+"Update this Station to change the model policy.\u{1e}" +
 "Every listed model can be chosen for new chats and connects\u{1e}" +
 "After the profile is checked, its available models appear here.\u{1e}" +
 "Choose which models this account can run\u{1e}" +
@@ -13787,6 +13962,14 @@ let en_packed : String =
 "Paste the address\u{1e}" +
 "Paste code\u{1e}" +
 "Paste key\u{1e}" +
+"Auto-collapse accounts out of quota\u{1e}" +
+"on {station}\u{1e}" +
+"{left}% left\u{1e}" +
+"{model} (model)\u{1e}" +
+"No quota API\u{1e}" +
+"This account's provider has no API to read its allowance, so what is left cannot be shown.\u{1e}" +
+"Sign in\u{1e}" +
+"{group}, accounts out of quota ({n})\u{1e}" +
 "Done\u{1e}" +
 "Matched in this order when multiple providers offer a model; retries briefly on 402 or low credits before moving to the next key\u{1e}" +
 "Move down\u{1e}" +
@@ -13831,6 +14014,7 @@ let en_packed : String =
 "Let chats on this station use this shared account\u{1e}" +
 "Not in Safe Mode · cannot share to protected stations\u{1e}" +
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
+"Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
 "Protected · cannot receive shares from unprotected host\u{1e}" +
 "Unprotected · cannot receive shares\u{1e}" +
@@ -14898,6 +15082,8 @@ let en_packed : String =
 "Terminal\u{1e}" +
 "{name} is typing\u{1e}" +
 "This device already holds the key to this vault\u{1e}" +
+"Approve on another device\u{1e}" +
+"Requires another authorized device to be online\u{1e}" +
 "Ask {name} for the key\u{1e}" +
 "Ask my other devices\u{1e}" +
 "Admin\u{1e}" +
@@ -14941,6 +15127,8 @@ let en_packed : String =
 "Vault code copied\u{1e}" +
 "Compare this code when confirming on your other devices\u{1e}" +
 "Vault verification code\u{1e}" +
+"This device hasn't unlocked your vault yet. Approve it on another authorized device, or enter your 24-word recovery key.\u{1e}" +
+"Unlock Vault\u{1e}" +
 "Approve\u{1e}" +
 "approve join request\u{1e}" +
 "Approved and added to workspace vault\u{1e}" +
@@ -14977,6 +15165,10 @@ let en_packed : String =
 "Recover your previous personal vault\u{1e}" +
 "Recovered {n} vault(s); {u} damaged or unverified earlier secret(s) could not be migrated\u{1e}" +
 "This personal vault currently has no usable recovery code. Keep at least one other trusted device so you can recover access if this device is lost.\u{1e}" +
+"Reset Vault\u{1e}" +
+"Resetting starts a fresh vault. Previously encrypted secrets cannot be recovered (existing ciphertexts on stations are not erased).\u{1e}" +
+"Reset Vault\u{1e}" +
+"Reset Vault\u{1e}" +
 "Turn on\u{1e}" +
 "Only authorized devices can decrypt your vault. Other devices need approval to open it.\u{1e}" +
 "Your personal vault only decrypts on authorized devices. Any unauthorized device will need approval from an authorized device while it's online.\u{1e}" +
@@ -15010,6 +15202,7 @@ let en_packed : String =
 "Confirm personal vault\u{1e}" +
 "Your device {device} turned on your personal vault and trusted this device.\u{1e}" +
 "Another of your devices turned on your personal vault and trusted this device.\u{1e}" +
+"Use recovery key\u{1e}" +
 "Close\u{1e}" +
 "These 24 words won't be shown again once closed. Make sure you've copied, saved, or written them down safely.\u{1e}" +
 "Confirm recovery words saved\u{1e}" +
@@ -15826,7 +16019,6 @@ let ja_packed : String =
 "チャットはまだありません\u{1e}" +
 "アカウント\u{1e}" +
 "別のアカウントを追加\u{1e}" +
-"サインイン済みのアカウントを残したまま別のアカウントを追加します\u{1e}" +
 "ワークスペースを作成\u{1e}" +
 "作成\u{1e}" +
 "ワークスペースを作成\u{1e}" +
@@ -15954,10 +16146,20 @@ let ja_packed : String =
 "自分のものではない\u{1e}" +
 "元に戻す\u{1e}" +
 "復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください\u{1e}" +
+"デフォルトモデル\u{1e}" +
+"起動引数（1行に1つ、任意）\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"起動コマンド\u{1e}" +
+"実行ファイル名またはパス（例: acp-agent、/usr/local/bin/my-acp）\u{1e}" +
+"環境変数（1 行につき KEY=VALUE、任意）\u{1e}" +
+"例：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"名前（任意）\u{1e}" +
+"空欄の場合はエージェントの名前を使用\u{1e}" +
 "、\u{1e}" +
 "新規チャット\u{1e}" +
 "完了\u{1e}" +
 "このワークスペースでは無効\u{1e}" +
+"再ログインが必要\u{1e}" +
 "操作\u{1e}" +
 "ブラウザタブ\u{1e}" +
 "デスクトップ\u{1e}" +
@@ -16580,6 +16782,7 @@ let ja_packed : String =
 "アウトライン\u{1e}" +
 "そのまま送信\u{1e}" +
 "共有権限がありません。作成者または管理者が共有する必要があります\u{1e}" +
+"下書きが変更されたため、送信しませんでした。内容を確認して再送信してください。\u{1e}" +
 "共有できませんでした：{error}\u{1e}" +
 "{name} より\u{1e}" +
 "送信すると、このワークスペース内の agent が以下の内容を読み取れるようになります（6 時間連続で使用されないと失効します）：\u{1e}" +
@@ -18439,6 +18642,9 @@ let ja_packed : String =
 "プリセットはまだありません\u{1e}" +
 "プリセット\u{1e}" +
 "アカウント\u{1e}" +
+"起動引数\u{1e}" +
+"ACP コマンド\u{1e}" +
+"ACP コマンドを編集\u{1e}" +
 "追加\u{1e}" +
 "モデル名で追加（例：qwen3.8-flash）\u{1e}" +
 "このモデルを追加\u{1e}" +
@@ -18472,6 +18678,53 @@ let ja_packed : String =
 "複数の station で個別にサインイン中のため、開いて個別に設定してください\u{1e}" +
 "共有に対応していません\u{1e}" +
 "所属 station が共有に対応していません\u{1e}" +
+"追加\u{1e}" +
+"共有先を変更\u{1e}" +
+"個別のリストで選択した共有先だけを変更します。ホストと他の共有先は変わりません。\u{1e}" +
+"{n} 件に適用\u{1e}" +
+"{n} 件\u{1e}" +
+"最後のワークスペースで無効にすると、すべてで無効になります。実行中のセッションは他のアカウントに切り替わるか、なければ停止します。\u{1e}" +
+"対象外 {n} 件\u{1e}" +
+"失敗\u{1e}" +
+"対象外\u{1e}" +
+"保護中の {n} 件を含める\u{1e}" +
+"対象外 {n} 件を含む\u{1e}" +
+"正の整数\u{1e}" +
+"変更なし\u{1e}" +
+"アカウントごとに各シリーズの最新モデルを残します。\u{1e}" +
+"上限を設定\u{1e}" +
+"モデル\u{1e}" +
+"変更予定\u{1e}" +
+"利用できるモデルがなくなります。\u{1e}" +
+"有効\u{1e}" +
+"対象外の {n} 件を含める\u{1e}" +
+"未確認\u{1e}" +
+"実行設定\u{1e}" +
+"Fast、コンテキスト上限など\u{1e}" +
+"{n}/{total} 件処理済み\u{1e}" +
+"上限を変更すると新規アカウントの保護が終了します。\u{1e}" +
+"保護中\u{1e}" +
+"設定が変更されました。再確認してください。\u{1e}" +
+"削除\u{1e}" +
+"一括操作の結果\u{1e}" +
+"この一括対象を再選択\u{1e}" +
+"失敗した項目のみ選択\u{1e}" +
+"処理中\u{1e}" +
+"変更不要\u{1e}" +
+"{n} 件変更、{skip} 件スキップ\u{1e}" +
+"{hosts} 台の station で {n} 件選択\u{1e}" +
+"アカウントごとの同時実行数\u{1e}" +
+"一括設定\u{1e}" +
+"このアカウントを使う全ワークスペースが対象です。\u{1e}" +
+"スキップ\u{1e}" +
+"残りを中止\u{1e}" +
+"未実行\u{1e}" +
+"完了\u{1e}" +
+"対応 {n} 件、有効 {on} 件\u{1e}" +
+"選択したアカウントには変更できる設定がありません。\u{1e}" +
+"非対応\u{1e}" +
+"待機中\u{1e}" +
+"有効・無効\u{1e}" +
 "{time}に確認\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "このアカウントの Claude Code セッションで claude.ai Artifacts の公開を許可します。チーム共有アカウントではオフを推奨します\u{1e}" +
@@ -18588,6 +18841,13 @@ let ja_packed : String =
 "新規アカウント保護期間のデフォルト上限（追加直後の高負荷による制限を回避）。調整または上からオフにできます\u{1e}" +
 "同時実行数の上限を更新しました\u{1e}" +
 "無制限\u{1e}" +
+"モデルの設定\u{1e}" +
+"モデルの設定はホスト Station で変更してください。\u{1e}" +
+"新しいモデルを有効化\u{1e}" +
+"追加されたモデルは自動で有効になります。\u{1e}" +
+"選択したモデルのみ\u{1e}" +
+"追加されたモデルは選択するまで無効です。\u{1e}" +
+"モデルの有効化ポリシーを変更するには、この Station を更新してください。\u{1e}" +
 "一覧にあるモデルはすべて新しいチャットや接続で選択できます\u{1e}" +
 "Profile の確認後、利用可能なモデルがここに表示されます。\u{1e}" +
 "このアカウントで使用できるモデルを選択します\u{1e}" +
@@ -18607,6 +18867,14 @@ let ja_packed : String =
 "アドレスを貼り付け\u{1e}" +
 "認証コードを貼り付け\u{1e}" +
 "キーを貼り付け\u{1e}" +
+"残量ゼロのアカウントを自動で折りたたむ\u{1e}" +
+"ホスト {station}\u{1e}" +
+"残り {left}%\u{1e}" +
+"{model}（モデル）\u{1e}" +
+"残量 API なし\u{1e}" +
+"このアカウントのプロバイダーには残量を取得する API がないため、残量を表示できません。\u{1e}" +
+"ログイン\u{1e}" +
+"{group}、残量ゼロのアカウント {n} 件\u{1e}" +
 "完了\u{1e}" +
 "複数のプロバイダが同じモデルを提供している場合、この順序で優先的に使用されます。402 エラーや残高不足の際は短時間リトライした後、次のキーに切り替えます\u{1e}" +
 "下へ移動\u{1e}" +
@@ -18651,6 +18919,7 @@ let ja_packed : String =
 "この station のチャットでこの共有アカウントの使用を許可します\u{1e}" +
 "セーフモード未参加・保護済み station への共有不可\u{1e}" +
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
+"古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
 "保護済み・未保護 station からの共有は不可\u{1e}" +
 "未保護のため共有を受信できません\u{1e}" +
@@ -19718,6 +19987,8 @@ let ja_packed : String =
 "ターミナル\u{1e}" +
 "{name} が操作中\u{1e}" +
 "このデバイスはすでにこのキー保管庫のキーを保持しています\u{1e}" +
+"他のデバイスで承認\u{1e}" +
+"別の認証済みデバイスがオンラインである必要があります\u{1e}" +
 "{name} にキーをリクエスト\u{1e}" +
 "自分の他のデバイスにリクエスト\u{1e}" +
 "管理者\u{1e}" +
@@ -19761,6 +20032,8 @@ let ja_packed : String =
 "キー保管庫の確認コードをコピーしました\u{1e}" +
 "他の事前登録デバイスで参加を確認する際にこのコードを照合してください\u{1e}" +
 "キー保管庫の確認コード\u{1e}" +
+"このデバイスはまだキー保管庫のロックが解除されていません。他の認証済みデバイスで承認するか、24語のリカバリーキーを入力してください。\u{1e}" +
+"キー保管庫のロック解除\u{1e}" +
 "承認\u{1e}" +
 "参加申請の承認\u{1e}" +
 "承認してワークスペースのキー保管庫に追加しました\u{1e}" +
@@ -19797,6 +20070,10 @@ let ja_packed : String =
 "以前の個人キー庫を復元\u{1e}" +
 "{n} 件の保管庫を復元しました（破損または検証できない旧シークレット {u} 件は移行できませんでした）\u{1e}" +
 "この個人キー保管庫には現在利用可能なリカバリーコードがありません。このデバイスを紛失した際に復元できるよう、他の信頼済みデバイスを少なくとも 1 台保持してください。\u{1e}" +
+"リセットを確認\u{1e}" +
+"リセットすると新しいキー保管庫が作成されます。以前の暗号化されたシークレットは復元できません（古いステーション上の暗号文は消去されません）。\u{1e}" +
+"キー保管庫をリセット\u{1e}" +
+"キー保管庫をリセット\u{1e}" +
 "有効にする\u{1e}" +
 "有効にすると承認済みデバイスでのみ復号でき、他のデバイスから開くにはオンラインでの承認が必要になります。\u{1e}" +
 "個人キー保管庫は承認済みデバイスでのみ復号されます。未承認のデバイスから開くには、オンラインの承認済みデバイスによる承認が必要です。\u{1e}" +
@@ -19830,6 +20107,7 @@ let ja_packed : String =
 "個人キー保管庫への参加確認\u{1e}" +
 "お使いのデバイス「{device}」で個人キー保管庫が有効化され、このデバイスが信頼済みデバイスに設定されました。\u{1e}" +
 "お使いの別のデバイスで個人キー保管庫が有効化され、このデバイスが信頼済みデバイスに設定されました。\u{1e}" +
+"リカバリーキーでロック解除\u{1e}" +
 "確認して閉じる\u{1e}" +
 "閉じると、この 24 個のリカバリーワードは二度と表示されません。コピー、ファイル保存、または書き留めて安全に保管したことをご確認ください。\u{1e}" +
 "リカバリーワードの保存確認\u{1e}" +
@@ -20646,7 +20924,6 @@ let ko_packed : String =
 "아직 대화 없음\u{1e}" +
 "계정\u{1e}" +
 "계정 추가\u{1e}" +
-"로그인된 계정을 유지한 채 다른 계정을 추가합니다\u{1e}" +
 "워크스페이스 만들기\u{1e}" +
 "만들기\u{1e}" +
 "워크스페이스 만들기\u{1e}" +
@@ -20774,10 +21051,20 @@ let ko_packed : String =
 "내 기기가 아님\u{1e}" +
 "실행 취소\u{1e}" +
 "복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요\u{1e}" +
+"기본 모델\u{1e}" +
+"실행 인수(한 줄에 하나씩, 선택)\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"실행 명령\u{1e}" +
+"실행 파일 이름 또는 경로(예: acp-agent 또는 /usr/local/bin/my-acp)\u{1e}" +
+"환경 변수 (한 줄에 KEY=VALUE, 선택)\u{1e}" +
+"예:\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"이름(선택)\u{1e}" +
+"비워 두면 에이전트가 보고한 이름을 사용합니다\u{1e}" +
 ", \u{1e}" +
 "새 대화\u{1e}" +
 "완료됨\u{1e}" +
 "이 워크스페이스에서 비활성화됨\u{1e}" +
+"다시 로그인 필요\u{1e}" +
 "제어 중\u{1e}" +
 "브라우저 탭\u{1e}" +
 "데스크톱\u{1e}" +
@@ -21400,6 +21687,7 @@ let ko_packed : String =
 "대화 목차\u{1e}" +
 "그냥 전송\u{1e}" +
 "대화를 시작한 사람이나 관리자만 공유할 수 있습니다\u{1e}" +
+"초안이 변경되어 전송하지 않았습니다. 내용을 확인한 후 다시 보내세요.\u{1e}" +
 "공유할 수 없습니다: {error}\u{1e}" +
 "{name}에서\u{1e}" +
 "전송하면 이 워크스페이스의 agent가 다음 내용을 읽을 수 있습니다 (6시간 동안 사용하지 않으면 만료됨):\u{1e}" +
@@ -23259,6 +23547,9 @@ let ko_packed : String =
 "아직 프리셋이 없습니다\u{1e}" +
 "프리셋\u{1e}" +
 "계정\u{1e}" +
+"실행 인수\u{1e}" +
+"ACP 명령\u{1e}" +
+"ACP 명령 편집\u{1e}" +
 "추가\u{1e}" +
 "이름으로 모델 추가, 예: qwen3.8-flash\u{1e}" +
 "이 모델 추가\u{1e}" +
@@ -23292,6 +23583,53 @@ let ko_packed : String =
 "여러 station에 개별 로그인되어 있어 열어서 각각 설정해야 합니다\u{1e}" +
 "공유할 수 없음\u{1e}" +
 "소속 station이 공유를 지원하지 않음\u{1e}" +
+"추가\u{1e}" +
+"공유 스테이션 변경\u{1e}" +
+"사용자 지정 목록에서 선택한 스테이션만 변경합니다. 호스트와 나머지 스테이션은 유지합니다.\u{1e}" +
+"{n}개에 적용\u{1e}" +
+"계정 {n}개\u{1e}" +
+"마지막 워크스페이스에서 끄면 모든 곳에서 비활성화됩니다. 실행 중인 세션은 다른 계정으로 전환하거나 중지됩니다.\u{1e}" +
+"필터 밖 {n}개\u{1e}" +
+"실패\u{1e}" +
+"필터 밖\u{1e}" +
+"보호 중인 계정 {n}개 포함\u{1e}" +
+"필터 밖 {n}개 포함됨\u{1e}" +
+"양의 정수\u{1e}" +
+"유지\u{1e}" +
+"각 계정에서 시리즈별 최신 모델을 유지합니다.\u{1e}" +
+"한도 지정\u{1e}" +
+"모델\u{1e}" +
+"변경 예정\u{1e}" +
+"사용 가능한 모델이 없어집니다.\u{1e}" +
+"사용\u{1e}" +
+"필터 밖 {n}개 포함\u{1e}" +
+"미확인\u{1e}" +
+"실행 설정\u{1e}" +
+"Fast, 컨텍스트 한도 등\u{1e}" +
+"{n}/{total}개 처리함\u{1e}" +
+"한도를 변경하면 신규 계정 보호가 해제됩니다.\u{1e}" +
+"보호 중\u{1e}" +
+"설정이 변경되었습니다. 다시 확인해 주세요.\u{1e}" +
+"제거\u{1e}" +
+"일괄 작업 결과\u{1e}" +
+"이 일괄 작업 다시 선택\u{1e}" +
+"실패한 계정만 선택\u{1e}" +
+"처리 중\u{1e}" +
+"이미 설정됨\u{1e}" +
+"{n}개 변경, {skip}개 건너뜀\u{1e}" +
+"station {hosts}대에서 계정 {n}개 선택\u{1e}" +
+"계정별 동시 세션 수\u{1e}" +
+"일괄 설정\u{1e}" +
+"해당 계정을 사용하는 모든 워크스페이스에 적용됩니다.\u{1e}" +
+"건너뜀\u{1e}" +
+"남은 작업 중지\u{1e}" +
+"실행 안 됨\u{1e}" +
+"완료\u{1e}" +
+"지원 {n}개, 사용 {on}개\u{1e}" +
+"선택한 계정에 변경할 수 있는 환경설정이 없습니다.\u{1e}" +
+"지원 안 됨\u{1e}" +
+"대기 중\u{1e}" +
+"사용 설정\u{1e}" +
 "{time} 확인됨\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "이 계정의 Claude Code 세션에서 claude.ai Artifacts 게시를 허용합니다. 팀 공유 계정에서는 끄는 것을 권장합니다.\u{1e}" +
@@ -23408,6 +23746,13 @@ let ko_packed : String =
 "초기 과도한 동시 실행으로 인한 위험 제어를 방지하기 위한 신규 계정 보호 기본 한도입니다. 조정하거나 위에서 바로 끌 수 있습니다\u{1e}" +
 "동시 실행 한도 업데이트됨\u{1e}" +
 "무제한\u{1e}" +
+"모델 정책\u{1e}" +
+"호스트 Station에서 모델 정책을 변경하세요.\u{1e}" +
+"새 모델 자동 활성화\u{1e}" +
+"카탈로그에 추가된 모델은 자동으로 활성화됩니다.\u{1e}" +
+"선택한 모델만 활성화\u{1e}" +
+"새 모델은 선택할 때까지 비활성화됩니다.\u{1e}" +
+"모델 정책을 변경하려면 이 Station을 업데이트하세요.\u{1e}" +
 "표시된 모든 모델을 새 대화와 연결에서 선택할 수 있습니다\u{1e}" +
 "Profile 확인이 끝나면 사용 가능한 모델이 여기에 표시됩니다.\u{1e}" +
 "이 계정에서 사용할 모델을 선택합니다\u{1e}" +
@@ -23427,6 +23772,14 @@ let ko_packed : String =
 "주소 붙여넣기\u{1e}" +
 "인증 코드 붙여넣기\u{1e}" +
 "키 붙여넣기\u{1e}" +
+"한도를 소진한 계정 자동 접기\u{1e}" +
+"호스트 {station}\u{1e}" +
+"{left}% 남음\u{1e}" +
+"{model} (모델)\u{1e}" +
+"한도 API 없음\u{1e}" +
+"이 계정의 제공업체는 한도 조회 API가 없어 남은 한도를 표시할 수 없습니다.\u{1e}" +
+"로그인\u{1e}" +
+"{group}, 한도를 소진한 계정 {n}개\u{1e}" +
 "완료\u{1e}" +
 "여러 제공자가 같은 모델을 제공할 때 이 순서대로 우선 사용하며, 402 오류나 잔액 부족 시 잠시 재시도한 후 다음 키로 넘어갑니다\u{1e}" +
 "아래로 이동\u{1e}" +
@@ -23471,6 +23824,7 @@ let ko_packed : String =
 "이 station의 대화가 이 공유 계정을 사용하도록 허용\u{1e}" +
 "안전 모드 미참여 · 보호된 station에 공유할 수 없음\u{1e}" +
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
+"이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
 "보호됨 · 미보호 station의 공유를 받을 수 없음\u{1e}" +
 "미보호 상태 · 공유를 받을 수 없음\u{1e}" +
@@ -24538,6 +24892,8 @@ let ko_packed : String =
 "터미널\u{1e}" +
 "{name} 입력 중\u{1e}" +
 "이 기기는 이미 이 키 보관함의 키를 보유하고 있습니다\u{1e}" +
+"다른 기기에서 승인\u{1e}" +
+"다른 승인된 기기가 온라인 상태여야 합니다\u{1e}" +
 "{name}님에게 키 요청\u{1e}" +
 "내 다른 기기에 요청\u{1e}" +
 "관리자\u{1e}" +
@@ -24581,6 +24937,8 @@ let ko_packed : String =
 "키 보관함 확인 코드 복사됨\u{1e}" +
 "다른 기기에서 참여를 확인할 때 이 코드를 대조하세요\u{1e}" +
 "키 보관함 확인 코드\u{1e}" +
+"이 기기에서는 아직 키 보관함이 잠금 해제되지 않았습니다. 다른 승인된 기기에서 승인하거나 24단어 복구 키를 입력하세요.\u{1e}" +
+"키 보관함 잠금 해제\u{1e}" +
 "승인\u{1e}" +
 "참여 요청 승인\u{1e}" +
 "승인되어 워크스페이스 키 보관함에 추가되었습니다\u{1e}" +
@@ -24617,6 +24975,10 @@ let ko_packed : String =
 "이전 개인 키 볼트 복구\u{1e}" +
 "{n}개의 보관함을 복구했습니다(손상되었거나 검증할 수 없는 이전 비밀 {u}개는 마이그레이션하지 못했습니다)\u{1e}" +
 "이 개인 키 보관함에는 현재 사용 가능한 복구 코드가 없습니다. 이 기기를 분실했을 때 복구할 수 있도록 다른 신뢰할 수 있는 기기를 최소 한 대 이상 유지하세요.\u{1e}" +
+"재설정 확인\u{1e}" +
+"재설정하면 새 키 보관함이 시작됩니다. 이전에 암호화된 비밀은 복구할 수 없습니다(기존 스테이션의 암호문은 삭제되지 않습니다).\u{1e}" +
+"키 보관함 재설정\u{1e}" +
+"키 보관함 재설정\u{1e}" +
 "켜기\u{1e}" +
 "켜면 승인된 기기에서만 키 보관함을 복호화할 수 있으며, 다른 기기는 온라인 승인을 받아야 열 수 있습니다.\u{1e}" +
 "개인 키 보관함은 승인된 기기에서만 복호화됩니다. 승인되지 않은 다른 기기는 승인된 기기가 온라인일 때 승인을 받아야 열 수 있습니다.\u{1e}" +
@@ -24650,6 +25012,7 @@ let ko_packed : String =
 "개인 키 보관함 참여 확인\u{1e}" +
 "회원님의 기기 '{device}'에서 개인 키 보관함을 켜고 이 기기를 신뢰할 수 있는 기기로 지정했습니다.\u{1e}" +
 "회원님의 다른 기기에서 개인 키 보관함을 켜고 이 기기를 신뢰할 수 있는 기기로 지정했습니다.\u{1e}" +
+"복구 키로 잠금 해제\u{1e}" +
 "확인 후 닫기\u{1e}" +
 "창을 닫으면 이 24개의 복구 단어를 다시 볼 수 없습니다. 복사하거나 파일로 저장하거나 따로 적어 안전하게 보관했는지 확인하세요.\u{1e}" +
 "복구 단어 저장 확인\u{1e}" +
@@ -25466,7 +25829,6 @@ let zh_packed : String =
 "暂无会话\u{1e}" +
 "所属账号\u{1e}" +
 "登录其他账号\u{1e}" +
-"保留已登录账号，添加另一个账号\u{1e}" +
 "创建 workspace\u{1e}" +
 "新建\u{1e}" +
 "创建 workspace\u{1e}" +
@@ -25594,10 +25956,20 @@ let zh_packed : String =
 "这不是我的\u{1e}" +
 "撤销\u{1e}" +
 "恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词\u{1e}" +
+"默认模型\u{1e}" +
+"启动参数（每行一个，可选）\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"启动命令\u{1e}" +
+"可执行文件名或路径，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"环境变量（每行 KEY=VALUE，可选）\u{1e}" +
+"例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"名称（可选）\u{1e}" +
+"留空则使用 agent 返回的名称\u{1e}" +
 "、\u{1e}" +
 "新对话\u{1e}" +
 "已完成\u{1e}" +
 "对此 workspace 停用\u{1e}" +
+"需重新登录\u{1e}" +
 "控制\u{1e}" +
 "浏览器标签页\u{1e}" +
 "桌面\u{1e}" +
@@ -26220,6 +26592,7 @@ let zh_packed : String =
 "对话目录\u{1e}" +
 "仍然发送\u{1e}" +
 "你没有分享权限，需由发起人或管理员分享\u{1e}" +
+"草稿已更改，消息未发送。请确认内容后重新发送。\u{1e}" +
 "分享失败：{error}\u{1e}" +
 "来自 {name}\u{1e}" +
 "发送后，此 workspace 中的 agent 可读取以下内容（连续 6 小时未使用即失效）：\u{1e}" +
@@ -28079,6 +28452,9 @@ let zh_packed : String =
 "还没有预设\u{1e}" +
 "预设\u{1e}" +
 "账号\u{1e}" +
+"启动参数\u{1e}" +
+"ACP 命令\u{1e}" +
+"编辑 ACP 命令\u{1e}" +
 "添加\u{1e}" +
 "按名称添加模型，如 qwen3.8-flash\u{1e}" +
 "添加这个模型\u{1e}" +
@@ -28112,6 +28488,53 @@ let zh_packed : String =
 "多台 station 独立登录，请点进分别设置\u{1e}" +
 "不支持分享\u{1e}" +
 "所在 station 不支持分享\u{1e}" +
+"追加\u{1e}" +
+"增减共享站点\u{1e}" +
+"只改自定义名单中的指定站点，保留托管站和其他站点。\u{1e}" +
+"应用到 {n} 个账号\u{1e}" +
+"{n} 个账号\u{1e}" +
+"停用最后一个工作区会全局停用账号。进行中的会话会切换账号，没有可用账号时会停止。\u{1e}" +
+"筛选外 {n} 项\u{1e}" +
+"失败\u{1e}" +
+"筛选外\u{1e}" +
+"包含 {n} 个保护期内的新号\u{1e}" +
+"已含筛选外 {n} 项\u{1e}" +
+"输入正整数\u{1e}" +
+"保持原值\u{1e}" +
+"按每个账号的模型目录，分别保留各系列的最新模型。\u{1e}" +
+"指定上限\u{1e}" +
+"模型\u{1e}" +
+"将修改\u{1e}" +
+"这些账号将没有可用模型。\u{1e}" +
+"启用\u{1e}" +
+"包含筛选外的 {n} 项\u{1e}" +
+"待核对\u{1e}" +
+"运行偏好\u{1e}" +
+"Fast、上下文上限等\u{1e}" +
+"已处理 {n}/{total}\u{1e}" +
+"修改上限会结束新号保护。\u{1e}" +
+"新号保护中\u{1e}" +
+"账号设置已变化，请重新核对。\u{1e}" +
+"移除\u{1e}" +
+"批量结果\u{1e}" +
+"重新选中本批\u{1e}" +
+"仅选失败项\u{1e}" +
+"处理中\u{1e}" +
+"已符合\u{1e}" +
+"已修改 {n} 个账号，跳过 {skip} 个\u{1e}" +
+"已选 {n} 个账号，分布在 {hosts} 台 station\u{1e}" +
+"每个账号的并发会话数\u{1e}" +
+"批量设置\u{1e}" +
+"影响使用这些账号的所有工作区。\u{1e}" +
+"已跳过\u{1e}" +
+"停止剩余操作\u{1e}" +
+"未执行\u{1e}" +
+"已完成\u{1e}" +
+"支持 {n} 个，已启用 {on} 个\u{1e}" +
+"所选账号没有可修改的运行偏好。\u{1e}" +
+"不支持设置\u{1e}" +
+"等待中\u{1e}" +
+"启用与停用\u{1e}" +
 "{time}检查\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "允许此账号的 Claude Code 会话发布 claude.ai Artifacts，团队共享账号建议关闭\u{1e}" +
@@ -28228,6 +28651,13 @@ let zh_packed : String =
 "新号保护期默认上限，避免刚接入时高并发触发风控；可调整或在上方一键关闭\u{1e}" +
 "已更新并发上限\u{1e}" +
 "不限\u{1e}" +
+"模型启用策略\u{1e}" +
+"请在账号所在的 Station 更改模型策略。\u{1e}" +
+"新模型默认启用\u{1e}" +
+"目录新增的模型会自动启用。\u{1e}" +
+"仅启用已选\u{1e}" +
+"目录新增的模型需勾选后才会启用。\u{1e}" +
+"升级此 Station 后可切换模型启用策略。\u{1e}" +
 "列出的模型都可在新对话和连接中选择\u{1e}" +
 "检查 Profile 后，此处会列出它可用的模型。\u{1e}" +
 "勾选此账号允许使用的模型\u{1e}" +
@@ -28247,6 +28677,14 @@ let zh_packed : String =
 "粘贴网址\u{1e}" +
 "粘贴授权码\u{1e}" +
 "粘贴 key\u{1e}" +
+"自动折叠已耗尽的账号\u{1e}" +
+"主机 {station}\u{1e}" +
+"剩 {left}%\u{1e}" +
+"{model}（模型）\u{1e}" +
+"无额度接口\u{1e}" +
+"这个账号的服务商没有提供额度查询接口，所以无法显示剩余额度。\u{1e}" +
+"去登录\u{1e}" +
+"{group}，{n} 个已耗尽的账号\u{1e}" +
 "完成\u{1e}" +
 "多服务商提供同一模型时按此顺序优先命中；遇到 402 或余额不足会短暂重试后再顺延下一个\u{1e}" +
 "下移\u{1e}" +
@@ -28291,6 +28729,7 @@ let zh_packed : String =
 "允许此 station 上的对话使用此共享账号\u{1e}" +
 "未加入安全模式，暂无法分享给受保护 station\u{1e}" +
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
+"请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "已受保护，无法接收未受保护 station 分享\u{1e}" +
 "未受保护，暂无法接收分享\u{1e}" +
@@ -29358,6 +29797,8 @@ let zh_packed : String =
 "终端\u{1e}" +
 "{name} 控制中\u{1e}" +
 "此设备已获该密钥库的钥匙，无需重复申请\u{1e}" +
+"在其他设备上批准\u{1e}" +
+"需要另一台已授权设备当前在线\u{1e}" +
 "向 {name} 申请授权\u{1e}" +
 "向我的其它设备申请\u{1e}" +
 "管理员\u{1e}" +
@@ -29401,6 +29842,8 @@ let zh_packed : String =
 "已复制密钥库核对码\u{1e}" +
 "其他预登记设备确认加入时请核对此码\u{1e}" +
 "密钥库核对码\u{1e}" +
+"此设备尚未解锁你的密钥库。你可以在其他已授权设备上批准，或输入 24 词恢复密钥解锁。\u{1e}" +
+"解锁密钥库\u{1e}" +
 "通过\u{1e}" +
 "通过加入申请\u{1e}" +
 "已通过并拉入团队密钥库\u{1e}" +
@@ -29437,6 +29880,10 @@ let zh_packed : String =
 "找回之前的个人密钥库\u{1e}" +
 "已恢复 {n} 个库，另有 {u} 条受损或无法验证的旧密钥未能迁移\u{1e}" +
 "这个个人密钥库目前没有可用的恢复码。请保留至少一台其他受信任设备，以便本机丢失时找回。\u{1e}" +
+"确认重置\u{1e}" +
+"重置将为你开启全新的密钥库。旧密钥库中已加密的秘密无法找回（旧站点上的密文不会被清除）。\u{1e}" +
+"重置密钥库\u{1e}" +
+"重置密钥库\u{1e}" +
 "确认开启\u{1e}" +
 "开启后仅已授权设备可解密，其他设备需在线批准后才能打开。\u{1e}" +
 "密钥库仅在已授权的设备上解密。尚未授权的其他设备需要由已授权设备在线批准后才能打开。\u{1e}" +
@@ -29470,6 +29917,7 @@ let zh_packed : String =
 "确认加入个人密钥库\u{1e}" +
 "你的设备「{device}」开启了个人密钥库，并将本设备设为受信任设备。\u{1e}" +
 "你的另一台设备开启了个人密钥库，并将本设备设为受信任设备。\u{1e}" +
+"输入恢复密钥解锁\u{1e}" +
 "确认关闭\u{1e}" +
 "关闭后将无法再次查看这 24 个词的恢复码。请确认已通过复制、保存文件或抄写妥善保存。\u{1e}" +
 "确认已保存恢复码\u{1e}" +
@@ -30286,7 +30734,6 @@ let zh_tw_packed : String =
 "暫無對話\u{1e}" +
 "所屬帳號\u{1e}" +
 "登入其他帳號\u{1e}" +
-"保留已登入帳號，新增另一個帳號\u{1e}" +
 "建立 workspace\u{1e}" +
 "建立\u{1e}" +
 "建立 workspace\u{1e}" +
@@ -30414,10 +30861,20 @@ let zh_tw_packed : String =
 "這不是我的\u{1e}" +
 "復原\u{1e}" +
 "復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字\u{1e}" +
+"預設模型\u{1e}" +
+"啟動參數（每行一個，選填）\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"啟動命令\u{1e}" +
+"可執行檔名稱或路徑，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"環境變數（每行 KEY=VALUE，可選）\u{1e}" +
+"例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"名稱（選填）\u{1e}" +
+"留空則使用 agent 回傳的名稱\u{1e}" +
 "、\u{1e}" +
 "新對話\u{1e}" +
 "已完成\u{1e}" +
 "對此 workspace 停用\u{1e}" +
+"需重新登入\u{1e}" +
 "控制\u{1e}" +
 "瀏覽器分頁\u{1e}" +
 "桌面\u{1e}" +
@@ -31040,6 +31497,7 @@ let zh_tw_packed : String =
 "對話目錄\u{1e}" +
 "仍然傳送\u{1e}" +
 "你沒有分享權限，需由發起人或管理員分享\u{1e}" +
+"草稿已變更，訊息未送出。請確認內容後重新傳送。\u{1e}" +
 "分享失敗：{error}\u{1e}" +
 "來自 {name}\u{1e}" +
 "傳送後，此 workspace 中的 agent 可讀取以下內容（連續 6 小時未使用即失效）：\u{1e}" +
@@ -32899,6 +33357,9 @@ let zh_tw_packed : String =
 "還沒有預設\u{1e}" +
 "預設\u{1e}" +
 "帳號\u{1e}" +
+"啟動參數\u{1e}" +
+"ACP 命令\u{1e}" +
+"編輯 ACP 命令\u{1e}" +
 "新增\u{1e}" +
 "依名稱新增模型，如 qwen3.8-flash\u{1e}" +
 "新增這個模型\u{1e}" +
@@ -32932,6 +33393,53 @@ let zh_tw_packed : String =
 "多台 station 獨立登入，請點進分別設定\u{1e}" +
 "不支援分享\u{1e}" +
 "所在 station 不支援分享\u{1e}" +
+"加入\u{1e}" +
+"增減共享站點\u{1e}" +
+"只變更自訂名單中的指定站點，保留託管站和其他站點。\u{1e}" +
+"套用至 {n} 個帳號\u{1e}" +
+"{n} 個帳號\u{1e}" +
+"停用最後一個工作區會全域停用帳號。進行中的工作階段會切換帳號，沒有可用帳號時會停止。\u{1e}" +
+"篩選外 {n} 項\u{1e}" +
+"失敗\u{1e}" +
+"篩選外\u{1e}" +
+"包含 {n} 個保護期內的新帳號\u{1e}" +
+"已含篩選外 {n} 項\u{1e}" +
+"輸入正整數\u{1e}" +
+"保持原值\u{1e}" +
+"依各帳號的模型目錄，分別保留各系列的最新模型。\u{1e}" +
+"指定上限\u{1e}" +
+"模型\u{1e}" +
+"將修改\u{1e}" +
+"這些帳號將沒有可用模型。\u{1e}" +
+"啟用\u{1e}" +
+"包含篩選外的 {n} 項\u{1e}" +
+"待核對\u{1e}" +
+"執行偏好\u{1e}" +
+"Fast、上下文上限等\u{1e}" +
+"已處理 {n}/{total}\u{1e}" +
+"修改上限會結束新帳號保護。\u{1e}" +
+"新帳號保護中\u{1e}" +
+"帳號設定已變更，請重新核對。\u{1e}" +
+"移除\u{1e}" +
+"批次結果\u{1e}" +
+"重新選取此批\u{1e}" +
+"只選失敗項目\u{1e}" +
+"處理中\u{1e}" +
+"已符合\u{1e}" +
+"已修改 {n} 個帳號，略過 {skip} 個\u{1e}" +
+"已選 {n} 個帳號，分布於 {hosts} 台 station\u{1e}" +
+"每個帳號的並行工作階段數\u{1e}" +
+"批次設定\u{1e}" +
+"影響使用這些帳號的所有工作區。\u{1e}" +
+"已略過\u{1e}" +
+"停止剩餘操作\u{1e}" +
+"未執行\u{1e}" +
+"已完成\u{1e}" +
+"支援 {n} 個，已啟用 {on} 個\u{1e}" +
+"所選帳號沒有可變更的執行偏好。\u{1e}" +
+"不支援設定\u{1e}" +
+"等候中\u{1e}" +
+"啟用與停用\u{1e}" +
 "{time}檢查\u{1e}" +
 "Claude Code Artifacts\u{1e}" +
 "允許此帳號的 Claude Code 對話發布 claude.ai Artifacts，團隊共用帳號建議關閉\u{1e}" +
@@ -33048,6 +33556,13 @@ let zh_tw_packed : String =
 "新帳號保護期預設上限，避免剛接入時高並行觸發風控；可調整或在上方一鍵關閉\u{1e}" +
 "已更新並行上限\u{1e}" +
 "不限\u{1e}" +
+"模型啟用策略\u{1e}" +
+"請在帳號所在的 Station 更改模型策略。\u{1e}" +
+"新模型預設啟用\u{1e}" +
+"目錄新增的模型會自動啟用。\u{1e}" +
+"僅啟用已選\u{1e}" +
+"目錄新增的模型需勾選後才會啟用。\u{1e}" +
+"升級此 Station 後可切換模型啟用策略。\u{1e}" +
 "列出的模型都可在新對話和連線中選擇\u{1e}" +
 "檢查 Profile 後，此處會列出它可用的模型。\u{1e}" +
 "勾選此帳號允許使用的模型\u{1e}" +
@@ -33067,6 +33582,14 @@ let zh_tw_packed : String =
 "貼上網址\u{1e}" +
 "貼上授權碼\u{1e}" +
 "貼上 key\u{1e}" +
+"自動摺疊已耗盡的帳號\u{1e}" +
+"主機 {station}\u{1e}" +
+"剩 {left}%\u{1e}" +
+"{model}（模型）\u{1e}" +
+"無額度介面\u{1e}" +
+"這個帳號的服務商沒有提供額度查詢介面，所以無法顯示剩餘額度。\u{1e}" +
+"去登入\u{1e}" +
+"{group}，{n} 個已耗盡的帳號\u{1e}" +
 "完成\u{1e}" +
 "多服務商提供同一模型時依此順序優先命中；遇到 402 或餘額不足會短暫重試後再順延下一個\u{1e}" +
 "下移\u{1e}" +
@@ -33111,6 +33634,7 @@ let zh_tw_packed : String =
 "允許此 station 上的對話使用此共享帳號\u{1e}" +
 "未加入安全模式，暫無法分享給受保護 station\u{1e}" +
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
+"請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "已受保護，無法接收未受保護 station 分享\u{1e}" +
 "未受保護，暫無法接收分享\u{1e}" +
@@ -34178,6 +34702,8 @@ let zh_tw_packed : String =
 "終端機\u{1e}" +
 "{name} 控制中\u{1e}" +
 "此裝置已取得該金鑰庫的鑰匙，無需重複申請\u{1e}" +
+"在其他裝置上批准\u{1e}" +
+"需要另一台已授權裝置目前線上\u{1e}" +
 "向 {name} 申請授權\u{1e}" +
 "向我的其他裝置申請\u{1e}" +
 "管理員\u{1e}" +
@@ -34221,6 +34747,8 @@ let zh_tw_packed : String =
 "已複製金鑰庫核對碼\u{1e}" +
 "其他預先登記裝置確認加入時請核對此碼\u{1e}" +
 "金鑰庫核對碼\u{1e}" +
+"此裝置尚未解鎖你的金鑰庫。你可以在其他已授權裝置上批准，或輸入 24 詞復原金鑰解鎖。\u{1e}" +
+"解鎖金鑰庫\u{1e}" +
 "通過\u{1e}" +
 "通過加入申請\u{1e}" +
 "已通過並拉入團隊金鑰庫\u{1e}" +
@@ -34257,6 +34785,10 @@ let zh_tw_packed : String =
 "找回先前的個人金鑰庫\u{1e}" +
 "已恢復 {n} 個庫，另有 {u} 條受損或無法驗證的舊金鑰未能遷移\u{1e}" +
 "這個個人金鑰庫目前沒有可用的復原碼。請保留至少一台其他受信任裝置，以便本機遺失時找回。\u{1e}" +
+"確認重設\u{1e}" +
+"重設將為你開啟全新的金鑰庫。舊金鑰庫中已加密的秘密無法找回（舊站點上的密文不會被清除）。\u{1e}" +
+"重設金鑰庫\u{1e}" +
+"重設金鑰庫\u{1e}" +
 "確認開啟\u{1e}" +
 "開啟後僅已授權裝置可解密，其他裝置需線上核准後才能開啟。\u{1e}" +
 "金鑰庫僅在已授權的裝置上解密。尚未授權的其他裝置需要由已授權裝置線上核准後才能開啟。\u{1e}" +
@@ -34290,6 +34822,7 @@ let zh_tw_packed : String =
 "確認加入個人金鑰庫\u{1e}" +
 "你的裝置「{device}」開啟了個人金鑰庫，並將本裝置設為受信任裝置。\u{1e}" +
 "你的另一台裝置開啟了個人金鑰庫，並將本裝置設為受信任裝置。\u{1e}" +
+"輸入復原金鑰解鎖\u{1e}" +
 "確認關閉\u{1e}" +
 "關閉後將無法再次檢視這 24 個詞的復原碼。請確認已透過複製、儲存檔案或抄寫妥善保存。\u{1e}" +
 "確認已儲存復原碼\u{1e}" +
@@ -34532,17 +35065,17 @@ let update_news_line : ui::TextStyle = sf::body.then(sf::full_words)
 
 // origin: updates.mbt:997:1:31:31
 fn update_body() -> ui::Style {
-  css_kept(30, "w=Full gap=S2")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: updates.mbt:1001:1:32:32
 fn update_going() -> ui::Style {
-  css_kept(69, "w=Full pt=S2")
+  css_kept("w=Full pt=S2")
 }
 
 // origin: updates.mbt:1006:1:35:35
 fn update_bar_room() -> ui::Style {
-  css_kept(70, "w=Full pb=S1_5")
+  css_kept("w=Full pb=S1_5")
 }
 
 // origin: updates.mbt:1011:1:30:42
@@ -35075,7 +35608,7 @@ pub let wheel_rest_ms : Double = 160.0
 
 // origin: viewer_tree.mbt:1988:1:41:41
 fn viewer_info_row_style() -> ui::Style {
-  style_kept(71, fn() { ui::css("row w=Full py=S1_5 gap=S3 align=AStart").then(ui::style(px=sf::room_of(sf::text_in))) })
+  style_kept("viewer_info_row_style", fn() { ui::css("row w=Full py=S1_5 gap=S3 align=AStart").then(ui::style(px=sf::room_of(sf::text_in))) })
 }
 
 // origin: viewer_tree.mbt:1993:1:46:46
@@ -35110,62 +35643,62 @@ let viz_pie_track_h : ui::Len = viz_fixed_len(12.0)
 
 // origin: viz_chart_node.mbt:77:1:30:30
 fn viz_col_s2() -> ui::Style {
-  css_kept(30, "w=Full gap=S2")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: viz_chart_node.mbt:81:1:30:30
 fn viz_col_s1() -> ui::Style {
-  css_kept(63, "w=Full gap=S1")
+  css_kept("w=Full gap=S1")
 }
 
 // origin: viz_chart_node.mbt:85:1:32:32
 fn viz_col_s0_5() -> ui::Style {
-  css_kept(44, "w=Full gap=S0_5")
+  css_kept("w=Full gap=S0_5")
 }
 
 // origin: viz_chart_node.mbt:89:1:38:38
 fn viz_row_between_s2() -> ui::Style {
-  css_kept(72, "row w=Full justify=JBetween align=ACenter gap=S2")
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S2")
 }
 
 // origin: viz_chart_node.mbt:93:1:34:34
 fn viz_legend_row() -> ui::Style {
-  css_kept(73, "row w=Full gap=S3 align=ACenter")
+  css_kept("row w=Full gap=S3 align=ACenter")
 }
 
 // origin: viz_chart_node.mbt:97:1:35:35
 fn viz_legend_item() -> ui::Style {
-  css_kept(74, "row gap=S1_25 align=ACenter")
+  css_kept("row gap=S1_25 align=ACenter")
 }
 
 // origin: viz_chart_node.mbt:101:1:32:32
 fn viz_axis_row() -> ui::Style {
-  css_kept(59, "row w=Full align=ACenter")
+  css_kept("row w=Full align=ACenter")
 }
 
 // origin: viz_chart_node.mbt:105:1:33:33
 fn viz_axis_cell() -> ui::Style {
-  style_kept(75, fn() { ui::style(w=sf::grow, align=.ACenter) })
+  style_kept("viz_axis_cell", fn() { ui::style(w=sf::grow, align=.ACenter) })
 }
 
 // origin: viz_chart_node.mbt:109:1:32:32
 fn viz_plot_row() -> ui::Style {
-  css_kept(76, "row w=Full align=AEnd gap=S2 pt=S1")
+  css_kept("row w=Full align=AEnd gap=S2 pt=S1")
 }
 
 // origin: viz_chart_node.mbt:113:1:31:31
 fn viz_cat_col() -> ui::Style {
-  style_kept(77, fn() { ui::style(w=sf::grow, align=.ACenter, justify=.JEnd, gap=.S1) })
+  style_kept("viz_cat_col", fn() { ui::style(w=sf::grow, align=.ACenter, justify=.JEnd, gap=.S1) })
 }
 
 // origin: viz_chart_node.mbt:117:1:37:37
 fn viz_bar_group_row() -> ui::Style {
-  css_kept(78, "row align=AEnd justify=JCenter gap=S1")
+  css_kept("row align=AEnd justify=JCenter gap=S1")
 }
 
 // origin: viz_chart_node.mbt:121:1:36:36
 fn viz_bar_item_col() -> ui::Style {
-  css_kept(79, "align=ACenter justify=JEnd gap=S0_5")
+  css_kept("align=ACenter justify=JEnd gap=S0_5")
 }
 
 // origin: viz_file.mbt:16:5:29:29
@@ -35206,82 +35739,82 @@ let viz_dot_len : ui::Len = viz_fixed_len(8.0)
 
 // origin: viz_mbui_node.mbt:199:1:32:32
 fn viz_root_col() -> ui::Style {
-  css_kept(28, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: viz_mbui_node.mbt:203:1:32:32
 fn viz_card_box() -> ui::Style {
-  style_kept(80, fn() { ui::style(w=.Full, p=.S4_5, gap=.S2_5, radius=sf::look_radius(sf::row_radius), bg=.Card) })
+  style_kept("viz_card_box", fn() { ui::style(w=.Full, p=.S4_5, gap=.S2_5, radius=sf::look_radius(sf::row_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:207:1:38:38
 fn viz_inner_card_box() -> ui::Style {
-  style_kept(81, fn() { ui::style(w=.Full, p=.S3, gap=.S2, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  style_kept("viz_inner_card_box", fn() { ui::style(w=.Full, p=.S3, gap=.S2, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:211:1:32:32
 fn viz_stat_box() -> ui::Style {
-  style_kept(82, fn() { ui::style(w=.Full, p=.S3_5, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
+  style_kept("viz_stat_box", fn() { ui::style(w=.Full, p=.S3_5, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:215:1:38:38
 fn viz_inner_stat_box() -> ui::Style {
-  style_kept(83, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  style_kept("viz_inner_stat_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:219:1:37:37
 fn viz_flow_node_box() -> ui::Style {
-  style_kept(84, fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Card) })
+  style_kept("viz_flow_node_box", fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:223:1:43:43
 fn viz_inner_flow_node_box() -> ui::Style {
-  style_kept(85, fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  style_kept("viz_inner_flow_node_box", fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:227:1:32:32
 fn viz_code_box() -> ui::Style {
-  style_kept(86, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
+  style_kept("viz_code_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
 // origin: viz_mbui_node.mbt:231:1:38:38
 fn viz_inner_code_box() -> ui::Style {
-  style_kept(87, fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  style_kept("viz_inner_code_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
 // origin: viz_mbui_node.mbt:235:1:33:33
 fn viz_table_box() -> ui::Style {
-  css_kept(88, "w=Full py=S1 gap=S1_5")
+  css_kept("w=Full py=S1 gap=S1_5")
 }
 
 // origin: viz_mbui_node.mbt:239:1:36:36
 fn viz_divider_line() -> ui::Style {
-  style_kept(89, fn() { sf::rule_line })
+  style_kept("viz_divider_line", fn() { sf::rule_line })
 }
 
 // origin: viz_mbui_node.mbt:243:1:35:35
 fn viz_row_wrap_s2() -> ui::Style {
-  css_kept(31, "row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S2 align=ACenter")
 }
 
 // origin: viz_mbui_node.mbt:247:1:32:32
 fn viz_row_s1_5() -> ui::Style {
-  css_kept(38, "row gap=S1_5 align=ACenter")
+  css_kept("row gap=S1_5 align=ACenter")
 }
 
 // origin: viz_mbui_node.mbt:251:1:38:38
 fn viz_row_first_line() -> ui::Style {
-  css_kept(90, "row min_h=S5 align=ACenter")
+  css_kept("row min_h=S5 align=ACenter")
 }
 
 // origin: viz_mbui_node.mbt:255:1:44:44
 fn viz_row_between_start_s2() -> ui::Style {
-  css_kept(91, "row w=Full gap=S2 align=AStart justify=JBetween")
+  css_kept("row w=Full gap=S2 align=AStart justify=JBetween")
 }
 
 // origin: viz_mbui_node.mbt:259:1:36:36
 fn viz_details_head() -> ui::Style {
-  style_kept(92, fn() { ui::style(row=true, w=.Full, px=.S2_5, py=.S2, gap=.S2, align=.AStart, radius=sf::look_radius(sf::small_radius), hovered=ui::patch(bg=.Hover)) })
+  style_kept("viz_details_head", fn() { ui::style(row=true, w=.Full, px=.S2_5, py=.S2, gap=.S2, align=.AStart, radius=sf::look_radius(sf::small_radius), hovered=ui::patch(bg=.Hover)) })
 }
 
 // origin: viz_mbui_node.mbt:271:1:32:32
@@ -35289,22 +35822,22 @@ let viz_details_out : Double = 10.0
 
 // origin: viz_mbui_node.mbt:275:1:44:44
 fn viz_details_head_in_card() -> ui::Style {
-  style_kept(93, fn() { viz_details_head().then(ui::style(mx=sf::room_of(-viz_details_out))) })
+  style_kept("viz_details_head_in_card", fn() { viz_details_head().then(ui::style(mx=sf::room_of(-viz_details_out))) })
 }
 
 // origin: viz_mbui_node.mbt:281:1:36:36
 fn viz_details_body() -> ui::Style {
-  css_kept(94, "w=Full pt=S2 gap=S2")
+  css_kept("w=Full pt=S2 gap=S2")
 }
 
 // origin: viz_mbui_node.mbt:285:1:30:30
 fn viz_w_full() -> ui::Style {
-  css_kept(14, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: viz_mbui_node.mbt:289:1:34:34
 fn viz_row_end_s1() -> ui::Style {
-  css_kept(95, "row gap=S1 align=AEnd")
+  css_kept("row gap=S1 align=AEnd")
 }
 
 // origin: viz_mbui_node.mbt:298:1:36:36
@@ -35315,7 +35848,7 @@ let viz_stat_unit : ui::TextStyle = sf::caption.then(ui::text_style(wrap=false))
 
 // origin: viz_mbui_node.mbt:2416:1:32:32
 fn viz_col_s2_5() -> ui::Style {
-  css_kept(28, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: viz_mermaid.mbt:18:1:50:69
@@ -35438,7 +35971,7 @@ pub let viz_full_page : ui::Style = ui::style(w=.Full, h=sf::grow, px=.S3)
 
 // origin: viz_page.mbt:808:1:37:37
 fn viz_full_mbui_box() -> ui::Style {
-  style_kept(96, fn() { ui::style(w=.Full, h=sf::grow, py=.S3) })
+  style_kept("viz_full_mbui_box", fn() { ui::style(w=.Full, h=sf::grow, py=.S3) })
 }
 
 // origin: viz_page.mbt:812:5:39:39
@@ -37018,7 +37551,7 @@ pub let window_zoom_levels : Array[(String, Double)] = [("50", 0.5), ("67", 0.67
 
 // origin: workspace_row_node.mbt:224:1:32:32
 fn ws_label_box() -> ui::Style {
-  css_kept(97, "pt=S1_5 pb=S0_5")
+  css_kept("pt=S1_5 pb=S0_5")
 }
 
 // origin: workspace_row_node.mbt:228:1:38:38
@@ -37026,12 +37559,12 @@ let ws_label_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wr
 
 // origin: workspace_row_node.mbt:233:1:29:29
 fn ws_row_in() -> ui::Style {
-  css_kept(14, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: workspace_row_node.mbt:239:1:26:26
 fn ws_row() -> ui::Style {
-  style_kept(98, fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
+  style_kept("ws_row", fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
 }
 
 // origin: workspace_row_node.pion
@@ -37039,17 +37572,23 @@ let ws_row_small : Double = 40.0
 
 // origin: workspace_row_node.mbt:245:1:31:31
 fn ws_row_lead() -> ui::Style {
-  css_kept(55, "w=S6 h=S6 align=ACenter justify=JCenter")
+  css_kept("w=S6 h=S6 align=ACenter justify=JCenter")
 }
 
 // origin: workspace_row_node.mbt:248:1:28:28
 let ws_row_mark : Double = 16.0
 
 // origin: workspace_row_node.pion
-let ws_mark_tile : ui::Style = ui::css("w=S6 h=S6 radius=Sm bg=Hover align=ACenter justify=JCenter clip")
+let ws_mark_tile : ui::Style = ui::css("w=S6 h=S6 radius=Sm align=ACenter justify=JCenter clip")
 
 // origin: workspace_row_node.mbt:251:1:28:28
 let ws_row_icon : Double = 20.0
+
+let ws_action_icon_mouse : Double = 15.0
+
+let ws_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5, gap=.S1_5)
+
+let ws_row_mouse_comma : ui::Style = ui::style(min_h=.S8, py=.S1, gap=.S1_5)
 
 // origin: workspace_row_node.mbt:254:1:29:29
 let ws_row_check : Double = 14.0
@@ -37060,12 +37599,16 @@ let ws_row_letter : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, c
 // origin: workspace_row_node.mbt:263:1:36:36
 let ws_row_label : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
 
+let ws_row_label_active : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
+
+let ws_action_label : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false)
+
 // origin: workspace_row_node.mbt:267:1:34:34
 let ws_row_sub : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut, leading=sf::pick_sub_line)
 
 // origin: workspace_row_node.mbt:272:1:31:31
 fn invite_line() -> ui::Style {
-  css_kept(99, "row w=Full px=S5 py=S2 gap=S2 align=AStart")
+  css_kept("row w=Full px=S5 py=S2 gap=S2 align=AStart")
 }
 
 // origin: workspace_row_node.mbt:276:1:29:29
@@ -37082,11 +37625,19 @@ let invite_line_email : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 
 // origin: workspace_row_node.mbt:293:1:34:34
 fn provider_badge() -> ui::Style {
-  style_kept(100, fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))).then(sf::card_mark_out) })
+  style_kept("provider_badge", fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))).then(sf::card_mark_out) })
 }
 
 // origin: workspace_switch.mbt:22:5:35:35
 pub let switch_wait_ms : Double = 300.0
+
+pub let interaction_timing : signals::Ref[Option[(InteractionTiming) -> Unit]] = signals::ref_new(Option::None)
+
+let interaction_now : signals::Ref[Option[Interaction]] = signals::ref_new(Option::None)
+
+let interaction_most_ms : Double = 60000.0
+
+let stack_timer : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: workspace_switch.mbt:41:1:48:60
 let opening_pictures : signals::Ref[(String) -> Bool] = signals::ref_new(fn(_) { false })

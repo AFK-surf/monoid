@@ -1,7 +1,7 @@
 // The accounts' part of the admin API (admin/mod.rs): profiles made, edited,
 // checked, signed in and deleted; allowances read and reset; sign-ins for new profiles; the automatic decisions'
 // settings. Edits answer with the overview, as the Rust station's do.
-import { type Request, type Answer, error, segment, ok, input, param } from "../request.ts";
+import { type Request, type Answer, error, segment, ok, input, param, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { type Accounts, Refusal } from "../../accounts/index.ts";
 import { LOGIN_COMMITTING } from "../../accounts/login.ts";
@@ -52,7 +52,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     try {
       return await f(accounts);
     } catch (e) {
-      if (e instanceof Refusal) return error(e.status, e.message);
+      if (e instanceof Refusal) return refusedAnswer(e);
       return error(500, (e as Error)?.message ?? String(e));
     }
   };
@@ -154,11 +154,11 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         await a.putProfile(profile, body, r.viewer, r.lang);
         const answered = ok(await view(r));
         // Its new state is reported once known (skip external check when only priority changed, or when only
-        // disabledModels changed on a profile with no decision capability to re-probe).
+        // only model enablement changed on a profile with no decision capability to re-probe).
         const keys = Object.keys(body);
         const onlyScopeOrPriority =
           keys.length > 0 &&
-          keys.every((k) => k === "priority" || k === "withheld" || k === "workspaces" || k === "contextDefault" || (k === "disabledModels" && !a.hasDecisionCapability(profile)));
+          keys.every((k) => k === "priority" || k === "withheld" || k === "workspaces" || k === "contextDefault" || ((["disabledModels", "enableModels", "disableModels", "modelPolicy", "allowedModels", "expectedPolicy"].includes(k)) && !a.hasDecisionCapability(profile)));
         const skipCheck = onlyScopeOrPriority || a.profiles().find((p) => p.id === profile)?.enabled === false;
         if (!skipCheck) void a.check(profile).catch(() => {});
         return answered;
@@ -173,7 +173,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     // Each account's last hours, as the Profile overview draws them (accounts/pace.ts): read off the main thread when
     // the station's readers are wired, else synchronously from the store.
     route("GET", /^\/*profiles\/+pace\/*$/, (r) => answer(async (a) => ok(await a.paceResponseAsync(r.viewer, { v: param(r, "v"), sinceRev: param(r, "sinceRev") })))),
-    route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true)))),
+    route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true, undefined, r.viewer)))),
     route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (_r, [id]) => answer((a) => ok({ fusion: a.fusionView(segment(id!)) }))),
     route("POST", /^\/*profiles\/+([^/]+)\/+reset-quota(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
@@ -271,7 +271,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         try {
           await sharing.shareSkill(skill, body.on !== false, stations(body.allow));
         } catch (e) {
-          // (the code only a `CodedRefusal` brings: `answer` above stays text alone, the profile routes share it)
+          // (preserve the code of a categorized refusal while returning this route's 409 status)
           return error(409, (e as Error).message, e instanceof CodedRefusal ? e.errorCode : undefined);
         }
         return ok({});

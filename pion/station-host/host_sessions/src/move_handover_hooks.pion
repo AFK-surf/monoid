@@ -252,10 +252,10 @@ fn MoveHandle::hold_all_for_move(self : MoveHandle, box : host_runtime::Mailbox[
   }
 }
 
-fn MoveHandle::kept_sends_fn(self : MoveHandle) -> (Map[Int64, Int64]) -> Array[base_codec::Json] {
-  fn(threads : Map[Int64, Int64]) -> Array[base_codec::Json] { self.once.kept_sends(threads) }
+fn MoveHandle::kept_sends_fn(self : MoveHandle) -> (Map[Int64, Int64]) -> Result[Array[base_codec::Json], String] {
+  fn(threads : Map[Int64, Int64]) -> Result[Array[base_codec::Json], String] { self.once.kept_sends(threads) }
 }
 
-fn MoveHandle::keep_sends_fn(self : MoveHandle) -> (Array[base_codec::Json], String) -> Unit {
-  fn(sends : Array[base_codec::Json], ws : String) -> Unit { self.once.keep_sends(sends, ws=ws) }
+fn MoveHandle::keep_sends_fn(self : MoveHandle) -> (Array[base_codec::Json], String) -> Result[Unit, String] {
+  fn(sends : Array[base_codec::Json], ws : String) -> Result[Unit, String] { self.once.keep_sends(sends, ws=ws) }
 }

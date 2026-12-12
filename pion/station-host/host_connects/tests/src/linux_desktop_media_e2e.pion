@@ -583,7 +583,7 @@ fn test_linux_session_discovery_and_native_fallback_e2e(w : World, base : String
 
   // 2a. Wayland logind + systemctl -> native returns capture:false -> falls back to portal with isolated Wayland env.
   ldm_set_env("SF_NATIVE_OK", "0")
-  ldm_write_exec(bin + "/loginctl", "#!/bin/sh\nif [ \"$1\" = list-sessions ]; then\n  printf '7 " + uid + " lin seat0 tty2\\n'\nelse\n  printf 'User=" + uid + "\\nType=wayland\\nClass=user\\nActive=yes\\nRemote=no\\nDisplay=\\n'\nfi\n")?
+  ldm_write_exec(bin + "/loginctl", "#!/bin/sh\ncase \"$*\" in *--property=*,*) exit 0;; esac\nif [ \"$1\" = list-sessions ]; then\n  printf '7 " + uid + " lin seat0 tty2\\n'\nelse\n  printf 'User=" + uid + "\\nType=wayland\\nClass=user\\nActive=yes\\nRemote=no\\nDisplay=\\n'\nfi\n")?
   ldm_write_exec(bin + "/systemctl", "#!/bin/sh\nprintf 'WAYLAND_DISPLAY=wayland-9\\n'\n")?
   let res_a = host_connects::with_desktop_frames(w, host_runtime::CancelToken::new(), None, data, assets, fn(frames : host_connects::DesktopFrames) -> Result[Unit, String] {
     let pic = frames.picture()?
@@ -599,7 +599,7 @@ fn test_linux_session_discovery_and_native_fallback_e2e(w : World, base : String
 
   // 2b. X11 logind + systemctl -> native returns capture:true -> prefers native with DISPLAY=:9 and no stale XAUTHORITY.
   ldm_set_env("SF_NATIVE_OK", "1")
-  ldm_write_exec(bin + "/loginctl", "#!/bin/sh\nif [ \"$1\" = list-sessions ]; then\n  printf '7 " + uid + " lin seat0 tty2\\n'\nelse\n  printf 'User=" + uid + "\\nType=x11\\nClass=user\\nActive=yes\\nRemote=no\\nDisplay=:9\\n'\nfi\n")?
+  ldm_write_exec(bin + "/loginctl", "#!/bin/sh\ncase \"$*\" in *--property=*,*) exit 0;; esac\nif [ \"$1\" = list-sessions ]; then\n  printf '7 " + uid + " lin seat0 tty2\\n'\nelse\n  printf 'User=" + uid + "\\nType=x11\\nClass=user\\nActive=yes\\nRemote=no\\nDisplay=:9\\n'\nfi\n")?
   ldm_write_exec(bin + "/systemctl", "#!/bin/sh\nprintf 'DISPLAY=:9\\n'\n")?
   let res_b = host_connects::with_desktop_frames(w, host_runtime::CancelToken::new(), None, data, assets, fn(frames : host_connects::DesktopFrames) -> Result[Unit, String] {
     let pic = frames.picture()?

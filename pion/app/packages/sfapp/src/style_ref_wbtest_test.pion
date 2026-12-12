@@ -66,39 +66,43 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // others dot overlaid inside the 16pt right-padded workspace pill.
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   // Narrow glass controls cast iOS 27's shadow (sf::glass_control_shadow), one in light and dark.
+  // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
+  // The wide spinner's cycle_look pivot comes from the Float instance bounds, within one ULP
+  // of the former Double pivot. At 3× Metal, finding differs in 4 of 9,216,000 pixels and
+  // checking in 6, by at most 1/255 per channel. Both dark frames match exactly.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 78809:26996cf9
-    #|waiting wide 139308:9376c603
-    #|waiting-dark narrow 78714:8046624
-    #|waiting-dark wide 139222:8b4e01db
-    #|finding narrow 101968:9718954
-    #|finding wide 163931:edc12b12
-    #|finding-dark narrow 101875:4e131b58
-    #|finding-dark wide 163847:d69675db
-    #|code narrow 85597:1bf2878
-    #|code wide 146232:9363d390
-    #|code-dark narrow 85455:6690bd7d
-    #|code-dark wide 146099:bbb790b2
-    #|wrong narrow 79074:312ab33b
-    #|wrong wide 139746:7f7c04d2
-    #|wrong-dark narrow 78889:f57cac4
-    #|wrong-dark wide 139570:83c70b8c
-    #|checking narrow 86834:130058f8
-    #|checking wide 148703:8585ace5
-    #|checking-dark narrow 86779:7485640c
-    #|checking-dark wide 148657:c189976e
-    #|none narrow 94003:ddfa0c61
-    #|none wide 154763:937bcfd8
-    #|none-dark narrow 93869:ce03c25a
-    #|none-dark wide 154638:f23e08ee
-    #|failed narrow 74100:5db9263d
-    #|failed wide 134168:b06a64e5
-    #|failed-dark narrow 74029:9a7839b0
-    #|failed-dark wide 134106:7b922347
-    #|nocode narrow 78809:26996cf9
-    #|nocode wide 139308:9376c603
-    #|nocode-dark narrow 78714:8046624
-    #|nocode-dark wide 139222:8b4e01db
+    #|waiting narrow 13605:b5b5b623
+    #|waiting wide 14758:83159ea7
+    #|waiting-dark narrow 13527:5a6a3c6c
+    #|waiting-dark wide 14700:b95fc3df
+    #|finding narrow 22470:e1773f69
+    #|finding wide 23942:3db6f7e9
+    #|finding-dark narrow 22397:d402a871
+    #|finding-dark wide 23889:371e5e88
+    #|code narrow 13467:b03b6740
+    #|code wide 14735:7cf55bfe
+    #|code-dark narrow 13344:12d306ed
+    #|code-dark wide 14632:73e2aa48
+    #|wrong narrow 13870:2c4b1f21
+    #|wrong wide 15196:a8fca381
+    #|wrong-dark narrow 13702:8cbf402a
+    #|wrong-dark wide 15048:93d56d41
+    #|checking narrow 20493:e52f9887
+    #|checking wide 21913:e2b04779
+    #|checking-dark narrow 20455:5c5124b9
+    #|checking-dark wide 21895:f9aa36bc
+    #|none narrow 15890:5799084d
+    #|none wide 17267:8f86bcf8
+    #|none-dark narrow 15776:b9eb288
+    #|none-dark wide 17173:8073966a
+    #|failed narrow 8894:66bdea9d
+    #|failed wide 9617:ac75c2da
+    #|failed-dark narrow 8840:f3b12e4e
+    #|failed-dark wide 9583:f4fbef7a
+    #|nocode narrow 13605:b5b5b623
+    #|nocode wide 14758:83159ea7
+    #|nocode-dark narrow 13527:5a6a3c6c
+    #|nocode-dark wide 14700:b95fc3df
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -150,19 +154,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // pane_stack omits redundant full-pane nav_flat_view bg fill on Large (paned_shell already paints theme bg underneath; -128..148 bytes on wide drawlists, 0 pixel diff).
   // The account page's delete row under a danger zone heading.
   // Narrow glass controls cast iOS 27's shadow (sf::glass_control_shadow), one in light and dark.
+  // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 316296:c27e1b13
-    #|station narrow 131102:104b221c
-    #|me-reading narrow 50640:6062c8c1
-    #|settings wide 506460:bf1725cb
-    #|station wide 610324:5e7bb315
-    #|me-reading wide 500233:25f71c17
-    #|settings-dark narrow 316232:6c42ce31
-    #|station-dark narrow 130793:b82a33bd
-    #|me-reading-dark narrow 50709:cf077228
-    #|settings-dark wide 506000:71f93ac
-    #|station-dark wide 609681:d139f03b
-    #|me-reading-dark wide 499904:a116fe0d
+    #|settings narrow 36980:271a559
+    #|station narrow 65679:f696bb54
+    #|me-reading narrow 30655:e23a0a8c
+    #|settings wide 58173:41ad258f
+    #|station wide 86272:d80d3a38
+    #|me-reading wide 51950:6ad66648
+    #|settings-dark narrow 36963:eba983bd
+    #|station-dark narrow 65387:3a4e3e3b
+    #|me-reading-dark narrow 30732:1c058303
+    #|settings-dark wide 57768:ce4b3b7d
+    #|station-dark wide 85696:f4c84847
+    #|me-reading-dark wide 51675:488d3936
     #|
 
   ), "style_ref_wbtest.mbt:186")

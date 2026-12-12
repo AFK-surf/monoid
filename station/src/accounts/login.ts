@@ -74,7 +74,7 @@ import { withShellCommand } from "../ops/shell-path.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { platform } from "../platform/index.ts";
 import { started } from "../platform/processes.ts";
-import { loopbackOf, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
+import { callbackError, loopbackOf, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
 import type { LoginPages } from "../logins/pages.ts";
 
 export type LoginState = "starting" | "needs_code" | "needs_project" | "needs_approval" | "verifying" | "done" | "failed" | "cancelled";
@@ -469,9 +469,11 @@ export class LoginManager {
       pathCommand = this.commands.agy ?? "agy";
       if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.agyNoTerminal"), undefined, profile.pool === true);
       [command, args] = terminal;
-    } else {
+    } else if (profile.runtime === "codex") {
       env.CODEX_HOME = profile.home;
       [command, args] = [this.commands.codex, ["login", "--device-auth"]];
+    } else {
+      return this.refused(profile.id, profile.runtime, `unknown runtime ${profile.runtime}`);
     }
     const now = this.background.now();
     const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
@@ -607,7 +609,11 @@ export class LoginManager {
       const after = current.said !== undefined ? lastLines(stripAnsi(current.said)) : "";
       const said = after !== "" ? after : lastLines(current.output);
       const shown = code !== null ? String(code) : signal ? "signal" : "signal";
-      this.finish(id, "failed", said !== "" ? said : tr(lang, "station.login.exited", { code: shown }));
+      const why = said !== "" ? said : tr(lang, "station.login.exited", { code: shown });
+      // Its page in the station's browser may say what the command does not (Claude Code: only that no code came), and
+      // the tab goes with the sign-in: read before it does.
+      const refused = callbackError(this.pages?.askedOf(pageKey(id)) ?? null) ?? callbackError(this.pages?.urlOf(pageKey(id)) ?? null);
+      this.finish(id, "failed", refused === null ? why : `${tr(lang, "station.login.callbackError", { reason: refused })}\n${why}`);
     });
     log.info("login", "login started", { profile: id, runtime: profile.runtime });
     this.emit(id);

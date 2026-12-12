@@ -636,7 +636,14 @@ impl Shell {
         counted(op, true);
         counted(op, false);
         // `preempted` and `refused` only for a call that gave a budget or opened a step (sql.rs `SqlFail`).
-        let done = if op.starts_with("sql.") { self.inner.sql(op, &args) } else { self.inner.run_sync(op, &args).map_err(sql::SqlFail::Error) };
+        let done = match op {
+            "sql.all.bin" => match self.inner.sql_all_bin(&args) {
+                Ok(frame) => return frame,
+                Err(e) => Err(e),
+            },
+            _ if op.starts_with("sql.") => self.inner.sql(op, &args),
+            _ => self.inner.run_sync(op, &args).map_err(sql::SqlFail::Error),
+        };
         let out = match done {
             Ok(value) => json!({ "value": value }),
             Err(sql::SqlFail::Error(error)) => json!({ "error": error }),

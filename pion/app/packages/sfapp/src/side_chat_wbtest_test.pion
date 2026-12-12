@@ -72,14 +72,14 @@ test "大屏: 侧边问 over picked words opens the side NewChat with the chat's
   if !(sfbase::app.nav.top() is .Chat(r) && r.session == "s-c1") { panic("left the chat") }
   if !(side_tabs_now(src) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) { panic("the side NewChat's tab is not open in front") }
   let draft = sfbase::writing(src, sfpages::side_draft_key(side_parent()))
-  if !(draft.field.text() == "@[整理发布清单] ") { panic("the side NewChat's draft is \{draft.field.text()}") }
+  if !(draft.field.text() == "@整理发布清单 ") { panic("the side NewChat's draft is \{draft.field.text()}") }
   let quotes = signals::untracked(fn() { draft.quotes.get() })
   if !(quotes.length() == 1 && settings::text(Some(quotes[0]), "text").contains("滚动位置记成")) { panic("the side NewChat's draft does not hold the picked words as its quote") }
   // (whose words and what they say, of no message: its message is the chat beside it's, nowhere to go to from the new
   // chat (a quote's card with a ts jumps within its own chat))
   if !(settings::text(Some(quotes[0]), "author") != "" && settings::text(Some(quotes[0]), "ts") == "") { panic("the side quote: \{quotes[0].stringify()}") }
   if !(sfbase::writing(src, "ws1/st1:s-c1").quotes.untracked().is_empty()) { panic("the chat's own draft got the quote") }
-  if !(named(calls, "chat.ref").length() == 1 && named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("made or sent something") }
+  if !(named(calls, "chat.ref").length() == 0 && named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("made or sent something") }
   // (the NewChat page's own UI beside the chat: its composer at the window's right)
   if !(collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label == "发送" && s.rect.0 > 900.0 })) { panic("no NewChat composer in the side panel") }
 }
@@ -90,7 +90,7 @@ test "大屏: the side NewChat sent makes a chat as NewChat does, the panel then
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
   sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
   t.run_for(ui::move_most_ms)
-  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@整理发布清单 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
   side_tap_send(t)
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
@@ -116,7 +116,7 @@ test "/btw opens the side NewChat with the mark and its question, nothing sent" 
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("left the chat") }
   if !(side_tabs_now(src) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) { panic("the side NewChat's tab is not open") }
-  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@整理发布清单 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
   if !(named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("sent something") }
 }
 
@@ -132,7 +132,7 @@ test "小屏: the side NewChat opens in a sheet over the chat" {
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("left the chat") }
   if !(t.find("侧边对话") is Some(_)) { panic("no side chat's sheet") }
   if !(side_tabs_now(src).0.is_empty()) { panic("a side panel's tab opened on a phone") }
-  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@整理发布清单 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
 }
 
 ///|
@@ -163,7 +163,7 @@ test "大屏: 侧边问 and its send touch nothing of the workspace's NewChat: i
   sfbase::fresh.made.set("s-main-made")
   sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
   t.run_for(ui::move_most_ms)
-  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@整理发布清单 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
   if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").text.untracked() == "新对话页上写到一半") { panic("the NewChat's draft changed by 侧边问") }
   if !(sfbase::fresh.made.untracked() == "s-main-made") { panic("the NewChat's chat being made let go by 侧边问") }
   side_tap_send(t)
@@ -193,7 +193,7 @@ test "大屏: the side NewChat's chat not made (newChat.create failing): its tab
   t.run_for(ui::move_most_ms)
   if !(side_tabs_now(src) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) { panic("the side tab not the side NewChat again: " + side_tabs_now(src).0.join(",")) }
   if !(sfbase::app.nav.top() is .Chat(r) && r.session == "s-c1") { panic("the chat beside it left") }
-  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not back: \{sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text()}") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@整理发布清单 截图放在哪个目录？") { panic("the side NewChat's draft not back: \{sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text()}") }
   if !(collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label == "发送" && s.rect.0 > 900.0 })) { panic("no NewChat composer in the side panel again") }
 }
 
@@ -479,7 +479,7 @@ test "大屏: asked aside again while its chat is being made: that send untouche
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   if !(side_tabs_now(src).1 == sfpages::side_new_tab()) { panic("the ask not made as the chat was: " + side_tabs_now(src).0.join(",")) }
-  if !(draft.field.text() == "@[整理发布清单] 第二个问题") { panic("the ask's words: \{draft.field.text()}") }
+  if !(draft.field.text() == "@整理发布清单 第二个问题") { panic("the ask's words: \{draft.field.text()}") }
 }
 
 ///|

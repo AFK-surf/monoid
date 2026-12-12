@@ -139,6 +139,34 @@ export function rowRefillsOf(resetsAt: unknown, left: number, now: number): Retu
   return refillsOf(resetsAt, left, now);
 }
 
+/// When a time-limited subscription sign-in (such as Google AI Ultra's 7-day OAuth grant) must be renewed, in words.
+export function reauthTextOf(reauthAt: number, c: Clock): string {
+  if (reauthAt <= c.now) return t("core-views.present.profile.reauth_due");
+  return t("core-views.present.profile.reauth_at", { time: format.dateClock(reauthAt, c.offsetMin) });
+}
+
+/// A kept profile row tracks the minute only when it has a next sign-in time to show.
+export function rowReauthText(reauthAt: unknown, c: Clock): string | undefined {
+  if (typeof reauthAt !== "number" || !Number.isFinite(reauthAt) || reauthAt <= 0) return undefined;
+  byMinute();
+  return reauthTextOf(reauthAt, c);
+}
+
+/// The renewal said short for a narrow row: its time today, its month/day after, or that it is due.
+export function reauthShortOf(reauthAt: number, c: Clock): string {
+  if (reauthAt <= c.now) return t("core-views.present.profile.reauth_due");
+  const [, month, day] = format.local(reauthAt, c.offsetMin);
+  const date = format.localDay(reauthAt, c.offsetMin) === format.localDay(c.now, c.offsetMin) ? format.clock(reauthAt, c.offsetMin) : `${month}/${day}`;
+  return t("core-views.present.profile.reauth_short", { date });
+}
+
+/// As `rowReauthText`, said short.
+export function rowReauthShort(reauthAt: unknown, c: Clock): string | undefined {
+  if (typeof reauthAt !== "number" || !Number.isFinite(reauthAt) || reauthAt <= 0) return undefined;
+  byMinute();
+  return reauthShortOf(reauthAt, c);
+}
+
 /// What a window with `used` percent of it used has left, and how full it is.
 export function leftLevel(used: number): [number, string] {
   return [format.round(Math.max(100 - used, 0)), used >= 90 ? "red" : used >= 70 ? "amber" : "ok"];
@@ -320,6 +348,12 @@ export function times(value: unknown, c: Clock): unknown {
     if (typeof v === "number" && v > 0) {
       if (SECONDS.has(key)) (stamps ??= {})[key] = stamp(v * 1000, c);
       else if (MILLIS.has(key)) (stamps ??= {})[key] = stamp(v, c);
+      else if (key === "reauthAt" && !("state" in from) && c.now > 0) {
+        byMinute();
+        map ??= { ...from };
+        map.reauthText = reauthTextOf(v, c);
+        map.reauthShort = reauthShortOf(v, c);
+      }
     } else if (key === "windows" && Array.isArray(v) && [v, (map ?? from).scoped].some((l) => Array.isArray(l) && l.some((w) => get(w, "usedPercent") !== undefined))) {
       // What its models have to themselves (`scoped`: Fable's week) drawn after the account's own. Where one model
       // is asked about (a chat's agent, an account to run a model on), views/models.ts quotaFor has left only its.
@@ -1271,26 +1305,30 @@ export function profile(p: J): J {
   // models the profile offers and lets each be toggled on or off independently of other profiles.
   const enabled = strs(arr(o.models) ?? []);
   const disabled = strs(arr(o.disabledModels) ?? []);
-  const allSeen = new Set(enabled.map(model.key));
+  const allowlist = o.modelPolicy === "allowlist";
+  const keyOf = allowlist ? (m: string) => m.trim().toLowerCase() : model.key;
+  const allSeen = new Set(enabled.map(keyOf));
   const all = [...enabled];
   for (const m of disabled) {
-    const k = model.key(m);
+    const k = keyOf(m);
     if (m === "" || allSeen.has(k)) continue;
     allSeen.add(k);
     all.push(m);
   }
-  const found = new Set(strs(arr(get(o.check, "models")) ?? []).map(model.key));
+  const found = new Set(strs(arr(get(o.check, "models")) ?? []).map(keyOf));
   const makers: Record<string, J> = {};
   for (const m of all) makers[m] = maker(m);
   const modelsText =
-    all.length === 0
+    allowlist
+      ? t("core-views.present.profile.models_allowlist", { enabled: enabled.length, total: all.length })
+      : all.length === 0
       ? t("core-views.present.profile.no_models")
       : enabled.length === all.length
         ? t("core-views.present.profile.models", { n: all.length })
         : t("core-views.present.profile.models_enabled", { enabled: enabled.length, total: all.length });
   const bySeries = series([...all].sort());
   // Named by hand and not listed by its provider: the ones that can be taken off.
-  const added = strs(arr(o.named) ?? []).filter((m) => !found.has(model.key(m)));
+  const added = strs(arr(o.named) ?? []).filter((m) => !found.has(keyOf(m)));
   const names: Record<string, string> = {};
   for (const m of [...all, ...strs(o.model !== undefined ? [o.model] : [])]) if (m !== "") names[m] = model.name(m);
   const [usesList, provider] = uses(o);
@@ -1329,8 +1367,8 @@ export function profile(p: J): J {
   o.disabledModels = disabled;
   o.added = added;
   o.modelsReading = !isObject(o.check) && !decisionOnly && kind !== "service";
-  // What it is, in a word (a page's facts): the machine's own login, its provider, else its kind of account.
-  o.kindText = o.machine === true ? t("core-views.present.profile.machine") : (o.providerName ?? accessLabel(str(kind) ?? ""));
+  // What it is, in a word (a page's facts): the machine's own login, custom ACP harness, its provider, else its kind of account.
+  o.kindText = o.machine === true ? t("core-views.present.profile.machine") : o.runtime === "acp" ? t("core-views.flow.acp") : (o.providerName ?? accessLabel(str(kind) ?? ""));
   // Who a sign-in goes to and the steps' words for it, as the add-profile pages say them (`signInOf`).
   const signInAccess = kind === "opencode-go" ? "opencode-go" : get(o.access, "provider") === "kimi-code" ? "kimi-code" : "";
   const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "", str(get(o.access, "plan")) ?? "");
@@ -1346,6 +1384,12 @@ export function profile(p: J): J {
   o.checkLine = o.enabled === false ? "" : isObject(o.check)
     ? withoutPart(detail, o.runtime === "claude" && checkPlan?.toLowerCase() === "ultra" ? "max" : "")
     : t("core-views.present.profile.never_checked");
+  const checkReauthAt = get(o.check, "reauthAt");
+  if (o.enabled !== false && get(o.check, "state") === "ok" && typeof checkReauthAt === "number" && Number.isFinite(checkReauthAt) && checkReauthAt > 0) {
+    o.reauthAt = checkReauthAt;
+  } else {
+    delete o.reauthAt;
+  }
   return o;
 }
 

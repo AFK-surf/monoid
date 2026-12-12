@@ -89,6 +89,9 @@ pub enum Request {
   PlaceDrain
   PostFiled(PostFiled)
   RunnerReady(String, String, Option[String])
+  // A thread's command for a session, taken as delivered (thread_command.pion): its session, the command, and the
+  // message saying it (thread, n).
+  ThreadCommandAsked(String, ThreadCommand, Int64, Int64)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)
@@ -213,7 +216,7 @@ pub enum Request {
   // Automatic-decision refresh or review completed off-thread (decisions_member.pion).
   Decisions(DecisionsDone)
   // A profile created on the wait pool (POST /profiles or /profiles/machine): answer with scrubbed viewer overview & publish (P0).
-  ProfileCreated(String, host_mesh::MemberAsk, Bool)
+  ProfileCreated(String, host_mesh::MemberAsk, Bool, String)
   // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
   HandoffOpen(String,Channel[String])
   // A machine session going on in a chat, as far as the wait pool took it (machine_sessions.pion).

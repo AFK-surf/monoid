@@ -2,7 +2,9 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "sql_db"
 import "station_replica"
+import "station_store"
 
 // The copies actor publishes its newest export in one slot. The S3 worker owns
 // all holdings and retries, and never holds a shared lock during I/O.
@@ -228,13 +230,37 @@ fn S3Backup::sync(
       held.head = s3_read_head(client,base,key,head)?
     }
     state.known = Some(held)
-    level_s3(level, real, head, held, fn(hashes : Array[String]) -> Result[Map[String,String],String] {
+    let mut retire_wm = 0L
+    match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) {
+      Ok(db) => {
+        retire_wm = station_store::retire_old_gens_needed(db, head.workspace, target.id).unwrap_or(0L)
+        db.close()
+      }
+      Err(_) => ()
+    }
+    let missing = level_s3(level, real, head, held, fn(hashes : Array[String]) -> Result[Map[String,String],String] {
       export_sources(exports, fn() -> Bool { host_runtime::cancelled(stop) }, hashes)
     }, fn(to : Int64) -> Unit {
       state.to = to
       state.at = Some(now_ms())
       self.record(slot,state,None)
-    })
+    }, retire_older_gens=retire_wm > 0L)?
+    if retire_wm > 0L && missing == 0 && !held.capped {
+      let mut has_other_gen = false
+      for g in held.heads.keys() {
+        if g != head.gen { has_other_gen = true; break }
+      }
+      if !has_other_gen {
+        match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) {
+          Ok(db) => {
+            let _ = station_store::clear_retire_old_gens(db, head.workspace, target.id, retire_wm)
+            db.close()
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    Ok(missing)
   }()
   if host_runtime::cancelled(stop) { state.known = None; return }
   match result {

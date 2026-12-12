@@ -7,7 +7,7 @@ import { handlers } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
 import * as format from "../format.ts";
 import { t } from "../i18n.ts";
-import { markdown } from "../markdown.ts";
+import { markdown, mdForOrigin } from "../markdown.ts";
 import { placeFiles } from "../placed.ts";
 import * as present from "../present.ts";
 import { redact } from "../redact.ts";
@@ -60,7 +60,7 @@ function entryOfSnapshot(e: J, own: J[]): J {
 /// them, what looks like a secret hidden in all they say), each with how many things in it were hidden (`messages`, by
 /// its n), and all its attachments together, to tick. `messages` is also each as a snapshot holds it, for the panels
 /// from before pictures.
-export function previewShown(answer: J, clock: present.Clock, members: J[] = [], listed: (entries: J[]) => J[] = () => []): J {
+export function previewShown(answer: J, clock: present.Clock, members: J[] = [], listed: (entries: J[]) => J[] = () => [], origin?: string): J {
   const views = get(answer, "views");
   const hiddenAt = new Map<number, number>();
   for (const r of arr(isObject(views) ? get(views, "hidden") : get(answer, "redacted"))) hiddenAt.set(num(get(r, "n")), (hiddenAt.get(num(get(r, "n"))) ?? 0) + num(get(r, "count")));
@@ -90,7 +90,7 @@ export function previewShown(answer: J, clock: present.Clock, members: J[] = [],
       ...(str(e.runtime) !== null ? { runtime: str(e.runtime) } : {}),
       ...(pictureOf(members, str(e.person)) !== null ? { picture: pictureOf(members, str(e.person)) } : {}),
       text,
-      ...(agent ? { md: markdown(text) } : {}),
+      ...(agent ? { md: mdForOrigin(markdown(text), origin) } : {}),
       files: own,
       ...(placed.length > 0 ? { placed } : {}),
       hidden,
@@ -232,7 +232,7 @@ export function install(inner: Inner): void {
     return Effect.sync(() => {
       const answer = heldPreview(inner, c.station, c.thread);
       const members = arr(get(inner.data.shared({ topic: "workspace", workspace: ofAddress(c.station) }), "members"));
-      return previewShown(c.turn === null ? answer : turnShown(answer, c.turn), clock(), members, (entries) => inner.views.listed(c.station, c.thread, entries));
+      return previewShown(c.turn === null ? answer : turnShown(answer, c.turn), clock(), members, (entries) => inner.views.listed(c.station, c.thread, entries), inner.host.cloudOrigin());
     });
   };
 }

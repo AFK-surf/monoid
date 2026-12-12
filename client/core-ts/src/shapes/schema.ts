@@ -97,6 +97,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   longJobs: "LongJobsView",
   profiles: "ProfilesView",
   profileDetail: "ProfileDetail",
+  profileModels: "ProfileModels",
   profilePlaces: "ProfilePlacesView",
   profilesOverview: "ProfilesOverviewView",
   modelCache: "ModelCacheView",

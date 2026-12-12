@@ -22,7 +22,7 @@ export { workloadWindow } from "../src/views/usage-workload.ts";
 export { ASKED, CAUSES, LONG, WINDOWS, WINDOW_STEP, held, topicOf } from "./real-size-asked.ts";
 export {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, CHAT_MESSAGES, JOB, JOB_LOG_LINES, LETTERS_COUNT, MOVES_ASKED, OUTLINED, PEOPLE, STATIONS, UP,
-  changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, liveStepped, messageAdded, more, othersPresetsOf,
+  changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
   outlinedEdit, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
   chatArchived, chatRenamed, DRIVE, driveAdded, SEARCH, subchatSearchOf,
   devicesAdded, hostReading, memberJoined, overviewMoved, quotaChanged, netOf, resourcesOf,

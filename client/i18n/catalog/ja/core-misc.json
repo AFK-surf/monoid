@@ -297,10 +297,13 @@
   "core-misc.lock.pairUnsigned": "セキュリティコードを表示しているデバイスでこのデバイスを承認できませんでした：{error}",
   "core-misc.lock.pairConfirming": "セキュリティコードを表示しているデバイスで本人確認を完了してください",
   "core-misc.lock.pairRetryCancelled": "セキュリティコードを表示しているデバイスで本人確認がキャンセルされました。そのデバイスで {brand} を開いてから、ここにもう一度同じコードを入力してください",
+  "core-misc.lock.pairRetryCancelledKept": "セキュリティコードを表示しているデバイスで本人確認がキャンセルされました。そのデバイスで {brand} を開いて「設定 › セキュリティ › 未完了のデバイス承認」で「承認」を選ぶか、ここにもう一度同じコードを入力してください",
   "core-misc.lock.pairRetryAway": "セキュリティコードを表示しているデバイスで {brand} が前面に表示されていなかったため、本人確認できませんでした。そのデバイスで {brand} を開いてから、ここにもう一度同じコードを入力してください",
+  "core-misc.lock.pairRetryAwayKept": "セキュリティコードを表示しているデバイスで {brand} が前面に表示されていなかったため、本人確認できませんでした。そのデバイスで {brand} を開いて「設定 › セキュリティ › 未完了のデバイス承認」で「承認」を選ぶか、ここにもう一度同じコードを入力してください",
   "core-misc.lock.pairElsewhere": "このデバイスは「{names}」では承認済みですが、ここではこのワークスペースの管理者またはここでのあなたの信頼済みデバイスによる承認が必要です",
   "core-misc.lock.pairJoins": "（「{names}」のセキュリティモードには未参加です。承認するとメンバーとして追加されます）",
   "core-misc.lock.pairRole": "承認すると{role}として追加されます",
+  "core-misc.lock.pendingGone": "この承認リクエストは無効になりました。新しいデバイスでもう一度申請してください",
   "core-misc.lock.keyNotKept": "このデバイスのセキュリティキーを読み取るか保存できませんでした：{error}",
   "core-misc.lock.inWorkspace": "「{name}」：{error}",
   "core-misc.lock.listSep": "；",
@@ -377,6 +380,8 @@
   "core-misc.vault.unknownItem": "項目が見つかりません",
   "core-misc.vault.scopeTooLong": "このシークレットにはそこまで長い期間の許可を与えられません",
   "core-misc.vault.mineShared": "自分の会話間で承認を共有できるのは個人のキー保管庫のシークレットだけです。このシークレットは会話ごとに承認するか、個人のキー保管庫に保存してください",
+  "core-misc.vault.mineUntaken": "申請した station がこのシークレットの共有設定をまだ受け取っていないため、承認は送られていません。接続されてからもう一度承認してください",
+  "core-misc.vault.itemChanged": "承認中にこのシークレットが更新されました。最新バージョンを使うにはもう一度承認してください",
   "core-misc.vault.untrusted": "この項目はキー保管庫のメンバーによって署名されていません",
   "core-misc.vault.waiting": "「{name}」からデバイスが削除され、station「{station}」でオーナーのデバイスによるキー更新を待っています。完了するまで変更できません",
   "core-misc.vault.noRequest": "このリクエストは処理済みです",
@@ -510,5 +515,9 @@
   "core-misc.cloud.l4es_images_full": "L4ES ワークスペースのカスタムイメージが上限（5 個）に達しています。L4ES で使わないイメージを削除してから、もう一度お試しください。",
   "core-misc.cloud.l4es_unreachable": "L4ES はこのワークスペースの接続を受け付けなくなりました（トークンが取り消されたか、接続したメンバーが L4ES ワークスペースを離れました）。L4ES にもう一度接続してください。サーバーレス Station を削除するには、Monoid からのみ削除できます。",
   "core-misc.cloud.l4es_not_configured": "このクラウドには L4ES 接続がまだ設定されていないため、L4ES に接続できません。運用者に連絡してください。",
-  "core-misc.cloud.l4es_misconfigured": "L4ES の認証情報が無効です。管理者に連絡してください。"
+  "core-misc.cloud.l4es_misconfigured": "L4ES の認証情報が無効です。管理者に連絡してください。",
+  "core-misc.vault.securityNoticeUnapproved": "別のデバイスがキー保管庫をリセットして新しい空の保管庫を作成しました（既存の秘密情報は読み取れません）。心当たりがない場合はアカウントのセキュリティを確認してください。",
+  "core-misc.vault.recoveryStationsOffline": "ステーションがオフラインのためリカバリーキーを検証できません。接続後に再試行してください。",
+  "core-misc.vault.recoveryPinMissing": "このキー保管庫にはリカバリー公開鍵が紐付けられていないため、リカバリーキーのみでは解除できません。既存の信頼済みデバイスで承認するか、キー保管庫をリセットしてください。",
+  "core-misc.vault.recoveryWrongWords": "リカバリーキーが一致しません。24語を確認してもう一度お試しください。"
 }

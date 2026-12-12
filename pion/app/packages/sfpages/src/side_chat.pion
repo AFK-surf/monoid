@@ -155,7 +155,8 @@ fn side_ask_now(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
   let prefill = fn(mark : String) {
     // Read `target.text.get()` first so `writing_adopt` loads any persisted core draft before we prepend `lead`.
     let adopted = signals::untracked(fn() { target.text.get() })
-    let prev = if target.field.text() != "" { target.field.text() } else { adopted }
+    let cur_ser = sfbase::refs_serialized(target.key, target.field)
+    let prev = if cur_ser != "" { cur_ser } else { adopted }
     // (marked already, as a pick asked aside before: the mark not again)
     let mark = if mark != "" && prev.contains(mark) { "" } else { mark }
     let lead = if mark != "" {
@@ -167,7 +168,7 @@ fn side_ask_now(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
       return
     }
     let next = if utf16::trim(prev, chars=" \t\n\r") == "" { lead } else { lead + "\n" + prev }
-    sfbase::writing_set_text(src, target.key, next, caret=utf16::len(lead))
+    sfbase::writing_set_text(src, target.key, next, caret=sfbase::refs_editor_len(lead))
   }
   sfbase::refs_make_mark(src, ws, r.station, r.session, title, fn(mark) { prefill(mark) }, fn(why) {
     prefill("")

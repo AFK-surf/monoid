@@ -79,6 +79,8 @@ pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::
 }
 
 /// Wakes the cloud archive thread for a bounded upkeep round without waiting on it (`cloud-archive.ts` `kick`).
+pub fn cloud_archive_kick_now(now : Int64) -> Unit { cloud_archive_kick(now) }
+
 fn cloud_archive_kick(now : Int64) -> Unit {
   let wakes = CLOUD_BACK_WAKE.lock()
   let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
@@ -613,13 +615,15 @@ pub fn cloud_bring_back(
           Ok(None) => continue
           Err(e) => return Err(e.message)
         }
-        let real_ws = match station_sys::realpath(workspace) { Some(p) => p; None => continue }
-        // (the files of a chat this station's own directory holds, never a person's own repository's)
-        if !real_ws.starts_with(real_data + "/") { continue }
-        let path = real_ws + "/uploads/" + a.name
+        let up_dir = match station_sys::realpath(workspace) {
+          Some(real_ws) if real_ws.starts_with(real_data + "/sessions/") => real_ws + "/uploads"
+          _ => real_data + "/session-uploads/" + crypto::sha256_hex(a.session.to_bytes()).slice(0, 24)
+        }
+        if !up_dir.starts_with(real_data + "/") { continue }
+        let path = up_dir + "/" + a.name
         if station_sys::lstat_raw(path) is Some(_) { continue }
-        let _ = station_sys::mkdir_p(real_ws + "/uploads")
-        cloud_blob_back(src, a, range_bytes, real_ws + "/uploads")?
+        let _ = station_sys::mkdir_p(up_dir)
+        cloud_blob_back(src, a, range_bytes, up_dir)?
       }
       match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
@@ -756,10 +760,11 @@ fn cloud_file_back(src : CloudSource, real_data : String, t : station_replica::C
   let mut off = 0L
   let mut err = ""
   for c in t.chunks {
-    let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: station_replica::cloud_chunk_logical(c.sha256) }
+    let logical = if c.raw { station_replica::cloud_chunk_raw_logical(c.sha256) } else { station_replica::cloud_chunk_logical(c.sha256) }
+    let ctx = station_replica::Sfb1Context::{ ws: src.receipt.ws, origin: src.origin, logical_path: logical }
     let piece = match s3_get(src.client, c.key) {
       Ok(enc) => match station_replica::sfb1_open(src.key, ctx, enc) {
-        Ok(comp) => match unzstd_all(comp) { Ok(p) => p; Err(e) => { err = e; break } }
+        Ok(opened) => if c.raw { opened } else { match unzstd_all(opened) { Ok(p) => p; Err(e) => { err = e; break } } }
         Err(e) => { err = e; break }
       }
       Err(e) => { err = e; break }

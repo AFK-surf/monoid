@@ -508,14 +508,6 @@ pub fn project_chat_peek(
 // 2. `link.parse` (`client/core-ts/src/asks.ts` `linkTarget` + `linkNow` + `views.ts` `stationNow`)
 // ---------------------------------------------------------------------------
 
-fn is_cloud_host(h : String) -> Bool {
-  h == "app.still.fail" ||
-  h == "app.youdid.wtf" ||
-  h == "ember.3720.org" ||
-  h == "app.monoid.build" ||
-  h == "app.monoid.zone"
-}
-
 fn ascii_lower_str(s : String) -> String {
   let bs = s.to_bytes()
   let sb = StringBuilder::new()

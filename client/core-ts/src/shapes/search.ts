@@ -6,6 +6,7 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["items", vec("ChatItem")],
     ["words", vec("String"), { default: true, doc: "The words looked for, as a found message marks them in its chat when opened (with `messages`)." }],
     ["messages", vec("FoundMessage"), { default: true, doc: "The messages that have the words (asked for by `messages`, at most that many), newest first: only in the chats\nlisted. Empty when not asked for." }],
+    ["reading", "bool", { default: true, doc: "Some chats are not ready to be found yet (what finds each is still being made of its record, after an update, or a\nlong search is still walking in parts): `items` may lack some, the menu says it is reading; said again once they are." }],
   ], { doc: "The chats a few words find (the `chatSearch` topic): those whose title has the words first, then those found\nby what else they say; each the chats opened on this device first, the latest first, then the rest by when they\nwere last active, pinned chats as any other (refs.ts). What the composer's `@` menu and the switcher list.", keepNone: true }),
   SearchView: struct([
     ["items", vec("ChatItem"), { doc: "The chats found: those the sidebar has whose title (or else agent, station, line) has the words, then those\nthe stations found (archived ones too, `archived`); with nothing typed, the latest chats. At most 8 with every kind." }],

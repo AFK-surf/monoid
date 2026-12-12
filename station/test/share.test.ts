@@ -196,6 +196,30 @@ test("a shared key profile is copied to the other station, key and all; stopping
   assert.equal(a.config.raw().profiles[0].share, undefined);
 });
 
+test("a shared allowlist refuses old peers and copies with a stale selection", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  const allowedModels = ["OpenAI/GPT-OSS-120B"];
+  const a = station(cloud, A, () => all, [{ ...KEY, modelPolicy: "allowlist", allowedModels }]);
+  const b = station(cloud, B, () => all);
+  all.set(A, a).set(B, b);
+  await a.sharing.shareProfile(KEY.id, true, null);
+  await settle(a, b);
+  const id = a.config.raw().profiles[0].share.id;
+  const copy = b.config.raw().profiles[0];
+  assert.deepEqual(copy.allowedModels, allowedModels);
+  assert.equal(b.sharing.needsRemoteSlot(copy), true);
+  const old = await a.sharing.handle(B, { method: "share.get", id }, "w");
+  assert.equal(old.enabled, false);
+  assert.equal(old.profile.access.key, undefined);
+  for (const method of ["share.slotClaim", "share.lend", "share.copilotLease"]) {
+    await assert.rejects(a.sharing.handle(B, { method, id, session: "old" }, "w"), /disabled on its host/);
+  }
+  assert.deepEqual(await b.sharing.claimBorrowedSlot(copy, "current"), { ok: true });
+  a.config.update((raw) => { raw.profiles[0].allowedModels = []; });
+  await assert.rejects(b.sharing.claimBorrowedSlot(copy, "stale"), /disabled on its host/);
+});
+
 test("a station left out of a share's stations does not get it, and refuses to be asked for it", async () => {
   const cloud = new FakeCloud();
   const all = new Map<string, Station>();

@@ -65,6 +65,13 @@ fn policy_base_of(name : String) -> PolicyBase {
   if name == "jobLog" || name == "chatFeedback" {
     return pb_delta(8, None)
   }
+  // (HOME_DELTA)
+  if name == "status" {
+    return pb_delta(8, None)
+  }
+  if name == "doing" {
+    return pb_delta(1, None)
+  }
   if name == "presets" || name == "otherPresets" || name == "usageWorkload" || name == "projects" || name == "tags" ||
   name == "connectCandidates" || name == "chatOutline" {
     return pb_view_kept(8)
@@ -232,7 +239,7 @@ fn js_string_of(v : Option[base_codec::Json]) -> String {
     Some(base_codec::Json::Null) => ""
     Some(base_codec::Json::Str(s)) => s
     Some(base_codec::Json::Bool(b)) => if b { "true" } else { "false" }
-    Some(base_codec::Json::Num(_, repr)) => repr
+    Some(base_codec::Json::Num(n, repr)) => base_codec::json_num_repr(n, repr)
     Some(other) => base_codec::json_stringify(other)
   }
 }

@@ -172,7 +172,7 @@ test "S3 publishes a head with unavailable attachments but requires transcript c
       }
       test_s3_reply(200,Bytes::new(0))
   })
-  let known = S3Holding::{files:Map::new(),batches:Map::new(),head:None}
+  let known = S3Holding::{files:Map::new(),batches:Map::new(),heads:Map::new(),capped:false,head:None}
   let level = S3Level::{client:client,key:key,base:base,stop:host_runtime::CancelToken::new()}
   let head = test_head(2L,[S3_BATCH],files)
   let source = fn(_ : Array[String]) -> Result[Map[String,String],String] { Ok(paths) }

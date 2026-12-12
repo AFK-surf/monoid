@@ -1,8 +1,10 @@
 import "base_codec"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
+import "station_devices"
 import "station_drivers"
 import "station_jobs"
 import "station_sys"
@@ -478,9 +480,24 @@ fn ProfileLogins::kill_and_finalize_pty(self : ProfileLogins, p : ProfileLogin, 
 // What Claude Code says of a code it will not take (login.ts `CLAUDE_CODE_REFUSED`).
 let CLAUDE_CODE_REFUSED : String = "make sure the full code was copied"
 
-// Why a sign-in whose command exited unsigned failed (login.ts): its last lines since the code (all it said where no
-// code was given), else the words saying how it exited.
+// Why a sign-in whose command exited unsigned failed (login.ts): what the command said, after the error its page in
+// the station's browser came back with, if any. The command may not say it (Claude Code: only that no code came), and
+// the tab goes with the sign-in: read before it does.
 fn profile_login_exit_error(p : ProfileLogin) -> String {
+  let why = profile_login_exit_said(p)
+  let asked = station_devices::callback_error(p.page.asked_url())
+  let refused = if asked.is_some() { asked } else { station_devices::callback_error(p.page.current_url()) }
+  match refused {
+    Some(reason) => {
+      let _ = host_shim::write_stderr_line("login: the sign-in page returned an error (" + p.id + "): " + reason)
+      p.words.tr("station.login.callbackError", [("reason", reason)]) + "\n" + why
+    }
+    None => why
+  }
+}
+
+// Its last lines since the code (all it said where no code was given), else the words saying how it exited.
+fn profile_login_exit_said(p : ProfileLogin) -> String {
   match login_ultra(p) {
     Some(h) if (h.too_old)(strip_ansi_full(p.raw_output)) => return ultra_too_old(h, p.words)
     _ => ()

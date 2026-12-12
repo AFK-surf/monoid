@@ -147,12 +147,11 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
 
 fn LetterFilesJob::run(self : LetterFilesJob, w : World, stop : host_runtime::CancelToken) -> Unit {
   let places = places_for_session(w, stop, self.data, self.drive_state)
-  let files = match uploads_of(self.data,self.dest) {
+  let files = match uploads_of_session(self.data, self.to, self.dest) {
     None => Err("cannot open the chat's uploads")
-    Some(_) => {
-      let up = self.dest + "/uploads"
+    Some(up) => {
       if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { Err("cannot open the chat's uploads") } else {
-        match uploads_of(self.data,self.dest) {
+        match uploads_of_session(self.data, self.to, self.dest) {
           Some(real) => match copy_attachments(self.room,real,self.paths,host_shim::wall_ms(),places) { Ok(made) => Ok(base_codec::json_stringify(base_codec::json_arr(made))); Err(e) => Err(e) }
           None => Err("cannot open the chat's uploads")
         }

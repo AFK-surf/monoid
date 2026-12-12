@@ -1,0 +1,187 @@
+// Cached `(min, max, count)` span of each thread's held `entry` rows, 1:1 with `client/core-ts/src/db/logs.ts`
+// `#logSpans` and `cc_transcript_span.pion`: bounded to 256 LRU entries, guarded by `(db.id, table_generation("entry"))`,
+// seeded from `history_entries_batch`, and maintained incrementally when history pages commit so consecutive
+// pagination never re-runs `COUNT/MIN/MAX` over all held entries.
+
+import "base_codec"
+import "sql"
+
+let ENTRY_SPAN_CACHE_LIMIT : Int = 256
+
+/// Cached `(min_n, max_n, cnt)` span of one `(station, thread)` entry log (`None` when 0 rows held).
+pub struct EntrySpanCache {
+  db_id : Int
+  mut entry_gen : Int64
+  mut used : Int64
+  mut span : Option[(Int, Int, Int)]
+}
+
+fn entry_span_key(st : String, id : Int) -> String {
+  st + "\n" + id.to_string()
+}
+
+/// Drop all cached entry spans belonging to `stations`.
+fn entry_span_drop_stations(spans : Map[String, EntrySpanCache], stations : Array[String]) -> Unit {
+  if spans.length() == 0 || stations.length() == 0 {
+    return
+  }
+  let drop : Array[String] = []
+  for k in spans.keys() {
+    for st in stations {
+      if k.starts_with(st + "\n") {
+        drop.push(k)
+        break
+      }
+    }
+  }
+  for k in drop {
+    spans.remove(k)
+  }
+}
+
+/// Insert or refresh a cached entry span under `(self.db.id, entry_gen)`, evicting the LRU slot past 256.
+fn ClientCore::entry_span_put(
+  self : ClientCore,
+  st : String,
+  id : Int,
+  entry_gen : Int64,
+  span : Option[(Int, Int, Int)],
+) -> Unit {
+  let k = entry_span_key(st, id)
+  let kept = self.history.entry_spans
+  self.history.entry_span_clock += 1L
+  let now_tick = self.history.entry_span_clock
+  if kept.get(k).is_none() && kept.length() >= ENTRY_SPAN_CACHE_LIMIT {
+    let mut oldest = now_tick + 1L
+    let mut evict = ""
+    for ek in kept.keys() {
+      match kept.get(ek) {
+        Some(v) if v.used < oldest => {
+          oldest = v.used
+          evict = ek
+        }
+        _ => ()
+      }
+    }
+    if evict.length() > 0 {
+      kept.remove(evict)
+    }
+  }
+  kept.set(k, EntrySpanCache::{ db_id: self.db.id, entry_gen, used: now_tick, span })
+}
+
+/// Look up cached `(min, max, count)` for `(st, id)`:
+/// 1. Hot whole `log_indices` entry (O(1), 0 SQL).
+/// 2. `entry_spans` LRU cache guarded by `(self.db.id, self.db.table_generation("entry"))`.
+/// Returns `None` on cache miss, or `Some(span_opt)` on cache hit.
+fn ClientCore::entry_span_cached(self : ClientCore, st : String, id : Int) -> Option[Option[(Int, Int, Int)]] {
+  match self.log_indices.get(log_index_key(st, id.to_string(), true), self.db.write_generation()) {
+    Some(idx) if idx.from == -1 => {
+      let n = idx.numbers.length()
+      if n == 0 {
+        return Some(None)
+      }
+      return Some(Some((idx.numbers[0], idx.numbers[n - 1], n)))
+    }
+    _ => ()
+  }
+  let entry_gen = self.db.table_generation("entry")
+  let k = entry_span_key(st, id)
+  match self.history.entry_spans.get(k) {
+    Some(c) if c.db_id == self.db.id && c.entry_gen == entry_gen => {
+      self.history.entry_span_clock += 1L
+      c.used = self.history.entry_span_clock
+      Some(c.span)
+    }
+    _ => None
+  }
+}
+
+/// Incrementally update `entry_spans` after a burst commits entry pages for `st`:
+/// - Untouched threads at `(db.id, before_gen)` advance their `entry_gen` to `after_gen`.
+/// - Touched threads update `(lo, hi, cnt)` exactly when previously empty or contiguous (`hi - lo + 1 == cnt`),
+///   and fail closed (evict cache slot) when previously non-contiguous.
+fn ClientCore::entry_span_committed(
+  self : ClientCore,
+  st : String,
+  before_gen : Int64,
+  after_gen : Int64,
+  committed : Array[(Int, Array[base_codec::Json])],
+) -> Unit {
+  if self.db.is_read_only() { return }
+  self.entry_suffix_committed(st, before_gen, after_gen, committed)
+  if self.history.entry_spans.length() == 0 {
+    return
+  }
+  let touched : Map[String, Bool] = Map::new()
+  for item in committed {
+    touched.set(entry_span_key(st, item.0), true)
+  }
+  if before_gen != after_gen {
+    for other_k in self.history.entry_spans.keys() {
+      if touched.contains(other_k) {
+        continue
+      }
+      match self.history.entry_spans.get(other_k) {
+        Some(other) if other.db_id == self.db.id && other.entry_gen == before_gen => other.entry_gen = after_gen
+        _ => ()
+      }
+    }
+  }
+  for item in committed {
+    let k = entry_span_key(st, item.0)
+    let cached = match self.history.entry_spans.get(k) {
+      Some(c) => c
+      None => continue
+    }
+    if cached.db_id != self.db.id || cached.entry_gen != before_gen {
+      self.history.entry_spans.remove(k)
+      continue
+    }
+    let seen : Map[Int, Bool] = Map::new()
+    for e in item.1 {
+      let n_opt = match base_codec::json_get(e, "n") {
+        Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+        _ => match base_codec::json_get(e, "seq") {
+          Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+          _ => None
+        }
+      }
+      match n_opt {
+        Some(n) if n > 0 => seen.set(n, true)
+        _ => ()
+      }
+    }
+    if seen.length() == 0 {
+      cached.entry_gen = after_gen
+      continue
+    }
+    match cached.span {
+      None => {
+        let mut lo = 0
+        let mut hi = 0
+        for n in seen.keys() {
+          if lo == 0 || n < lo { lo = n }
+          if n > hi { hi = n }
+        }
+        cached.span = Some((lo, hi, seen.length()))
+        cached.entry_gen = after_gen
+      }
+      Some((lo, hi, cnt)) if lo >= 1 && (hi.to_int64() - lo.to_int64() + 1L) == cnt.to_int64() => {
+        let mut next_lo = lo
+        let mut next_hi = hi
+        let mut added = 0
+        for n in seen.keys() {
+          if n < lo || n > hi {
+            added += 1
+            if n < next_lo { next_lo = n }
+            if n > next_hi { next_hi = n }
+          }
+        }
+        cached.span = Some((next_lo, next_hi, cnt + added))
+        cached.entry_gen = after_gen
+      }
+      Some(_) => self.history.entry_spans.remove(k)
+    }
+  }
+}

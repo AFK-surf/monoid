@@ -587,6 +587,14 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           ids.push(due[i].0)
         }
         (self.on_uploads_sent)(ids)
+        // The last progress update may have been consumed before the
+        // upload placeholder gets a path and an owner on the chat page.
+        for file in files {
+          if views::is_image_name(j_str(file, "name")) {
+            (self.on_thread_outbox)(msg.station, msg.thread)
+            break
+          }
+        }
         self.dispatch_message(rt, next)
       }
       Err(e) => {
@@ -607,7 +615,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
           (self.on_uploads_sent)(upload_ids_of(msg.raw_json))
-          self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", e.code, e.message))
+          self.tell_send_rollback(msg, e.code, e.message)
           self.pump_thread(rt, msg.station, msg.thread)
         } else {
           // Keep the failed message in the outbox with `state = "failed"` and its upload source intact so
@@ -618,7 +626,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           msg.error = Some(e.message)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
-          self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", e.code, e.message))
+          self.tell_send_rollback(msg, e.code, e.message)
           self.pump_thread(rt, msg.station, msg.thread)
         }
       }

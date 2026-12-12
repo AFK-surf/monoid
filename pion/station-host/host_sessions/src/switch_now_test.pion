@@ -56,3 +56,123 @@ test "a person's stop after a change of the run lets the change go" {
   debug_assert(owner.stopping.get(key) == Some("t-1"), "it ends as stopped")
   engine.close()
 }
+
+// A model change and a terminal event can cross, both here and as the station hands the turn on.
+fn switch_end_case(mode : String, handing : Bool) -> Unit {
+  let dir = scratch("switch-end-" + mode)
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  let turn = "t-1"
+  let input = RunnerInput::{ ..warm_input("thread-a"), key: key, turn: turn }
+  let run = Running::{ ..waiting_run(turn, input.stop), thread_id: 5L, input: input.inbox }
+  owner.active.set(key, run)
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-1','chat:c1',5,'input',100)").is_ok(), "turn")
+  if mode != "undeclared" {
+    debug_assert(db.exec("UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id='t-1'").is_ok(), "declared")
+  }
+  let inherited = mode == "sent" || mode == "pending"
+  if inherited {
+    let switching : Map[String,String] = Map::new()
+    switching.set(key, turn)
+    resume_handed_switching(owner, switching)
+  } else {
+    debug_assert(switch_now(db, owner, key, switch_run_of("a"), switch_run_of("b")), "switch")
+  }
+  if mode == "stop" {
+    debug_assert(stop_session_at(db, owner, key, waiting_jobs(dir), 200L, fn() -> Result[Unit,(Int,String)] { Ok(()) }).is_ok(), "stop overrides switch")
+  }
+  let box = input.sessions
+  if mode == "declared" || mode == "undeclared" {
+    debug_assert(box.send(Request::Ended(key, turn, None, TurnFailKind::Other)), "natural end")
+  } else if mode != "open" {
+    let state = arh_codex_state(input)
+    let followed = CodexRun::{ ..CodexRun::none(), taken: true, followed: [handover_codex_request(input)] }
+    if inherited { codex_restore_interrupt(followed.interrupts, turn, input.stop, false, true, mode == "pending") }
+    let status = if mode == "interrupted" { "interrupted" } else { "completed" }
+    let lines : Array[String] = []
+    let interrupt = mode == "stop" || mode == "interrupted" || mode == "cancelled"
+    if interrupt { lines.push("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt\"}}}") }
+    lines.push("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-a\",\"turn\":{\"id\":\"rt\",\"status\":\"" + status + "\"}}}")
+    let script = ScriptedIo::new(lines, fn(_ : String) -> Option[String] { None })
+    let _ = codex_actor_loop_on(script.io(), arh_account(), state, None, followed)
+    debug_assert(state.turns.length() == 0, "driver delivered the terminal event")
+    if interrupt {
+      debug_assert(script.given.length() == 1 && script.given[0].contains("turn/interrupt"), "one interrupt")
+    } else {
+      debug_assert(script.given.length() == 0, "no extra interrupt")
+    }
+  }
+  let resume = mode == "undeclared" || mode == "interrupted" || mode == "open"
+  let stopped = mode == "stop"
+  if handing {
+    let (handed, _) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 300L })
+    debug_assert(!handed.contains(key), "no live runner")
+    debug_assert(hr_running_flag(db, key) == (if resume { 1 } else { 0 }), "only unfinished work left running: " + mode)
+    let mut resumed = 0
+    adopt_cut_off_turns_with(engine, db, wt_test_owner(dir), handed, true, 400L,
+      fn(_ : String, _ : String, _ : Int64) -> Unit { resumed += 1 },
+      fn(_ : String, _ : String) -> Unit { panic("unexpected cut off") },
+      fn(msg : String) -> Unit { panic(msg) })
+    debug_assert(resumed == (if resume { 1 } else { 0 }), "successor resumes only unfinished work: " + mode)
+  } else {
+    let mut finished = false
+    let mut go_on = false
+    match box.receive() {
+      Some(Ended(k, t, error, kind)) => {
+        debug_assert(k == key && t == turn, "the same turn")
+        debug_assert(error == (if mode == "interrupted" { Some("agent stopped") } else { None }), "server outcome: " + mode)
+        let _ = actor_handle_ended_with(None, None, engine, db, owner, k, t, error, dir, 300L, 300L, fail_kind=kind,
+          on_finished=fn() -> Unit { finished = true },
+          on_stopping=fn(_ : Running) -> Unit {
+            go_on = owner.switching.get(key) == Some(turn)
+            let _ = owner.switching.remove(key)
+            debug_assert(finish_stopped_with(None, engine, db, dir, key, turn, 300L, say=!go_on).is_ok(), "finish stopped")
+        })
+      }
+      _ => panic("missing terminal event")
+    }
+    debug_assert(go_on == resume && finished == (!resume && !stopped), "finish or go on exactly once: " + mode)
+  }
+  debug_assert(!owner.active.contains(key) && !owner.switching.contains(key) && !owner.stopping.contains(key), "old turn settled")
+  debug_assert(hr_running_flag(db, key) == 0, "the old turn is no longer running after adoption")
+  let row = match db.first("SELECT outcome,declared FROM turns WHERE id='t-1'", []) { Ok(Some(r)) => r; _ => panic("turn row") }
+  if !resume && !stopped {
+    debug_assert(text_column(row, "outcome") == "completed" && text_column(row, "declared") == "waiting", "declared outcome kept")
+    debug_assert(owner.waiting.contains(key) && owner.waiting[key].seconds == 60L, "waiting timer kept")
+  } else {
+    debug_assert(!owner.waiting.contains(key), "no waiting timer on stop or resume")
+    if stopped { debug_assert(text_column(row, "outcome") == "aborted", "person's stop wins") }
+  }
+  let said = match db.first("SELECT 1 FROM entries WHERE notice LIKE '%station.notice.stopped%'", []) { Ok(Some(_)) => true; _ => false }
+  debug_assert(said == stopped, "only a person's stop is announced")
+  engine.close()
+}
+
+test "switch end: a declared success finishes normally with its waiting timer" {
+  switch_end_case("declared", false)
+}
+
+test "switch end: handover settles a declared success before recovery" {
+  switch_end_case("declared", true)
+}
+
+test "switch end: a Codex completion can win before or after the interrupt" {
+  for mode in ["early", "cancelled", "sent", "pending"] {
+    switch_end_case(mode, false)
+    switch_end_case(mode, true)
+  }
+}
+
+test "switch end: a person's stop wins even if Codex reports completed" {
+  switch_end_case("stop", false)
+  switch_end_case("stop", true)
+}
+
+test "switch end: an interrupted or undeclared turn still resumes, as does one without an end" {
+  for mode in ["interrupted", "undeclared"] {
+    switch_end_case(mode, false)
+    switch_end_case(mode, true)
+  }
+  switch_end_case("open", true)
+}

@@ -584,9 +584,8 @@ pub fn validate_bundle(fs : station_ops::OpsFs, dir : String, sep : String = "/"
   let has_station = fs.exists(nodepath::join(sep, [dir, "station", "main.js"])) ||
   fs.exists(nodepath::join(sep, [dir, "station", "stillfail-pion"])) ||
   fs.exists(nodepath::join(sep, [dir, "station", "stillfail-pion.exe"])) ||
-  fs.exists(nodepath::join(sep, [dir, "station", "stillfail-reader"])) ||
-  fs.exists(nodepath::join(sep, [dir, "station", "stillfail-reader.exe"])) ||
-  fs.exists(nodepath::join(sep, [dir, "station", "stillfail-station-pion"]))
+  fs.exists(nodepath::join(sep, [dir, "station", "stillfail-station-pion"])) ||
+  fs.exists(nodepath::join(sep, [dir, "station", "stillfail-station-pion.exe"]))
   if !has_bin || !has_station {
     return Err("invalid station bundle in " + dir + " (missing bin/stillfail or station runtime)")
   }

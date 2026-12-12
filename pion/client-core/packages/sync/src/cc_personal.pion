@@ -141,6 +141,13 @@ struct PersonalState {
   mut join_roots : Option[PersonalJoinRoots]
   mut join_pulling : Bool
   mut join_again : Bool
+  /// Whether Cloud advertised `"person-retire"` in `GET /v1/me/personal-lock` `serves`.
+  mut cloud_retire_served : Bool
+  /// Deterministic non-CAS-head downgrade (Opus P0-1 / Astra #5): Some(cloud_root) when Cloud's verified active CAS
+  /// head differs from this device's pinned root with no verified recovery succession or `chain.retire { by: "recovery" }`.
+  mut non_cas_head : Option[String]
+  /// Guards single-flight background draining of `stage: "retire_pending"` Recovery WAL entries.
+  mut retire_draining : Bool
 }
 
 fn PersonalState::new() -> PersonalState {
@@ -186,6 +193,9 @@ fn PersonalState::new() -> PersonalState {
     join_roots: None,
     join_pulling: false,
     join_again: false,
+    cloud_retire_served: false,
+    non_cas_head: None,
+    retire_draining: false,
   }
 }
 
@@ -309,7 +319,7 @@ fn personal_is_retired(entries : Array[form::Json]) -> Bool {
 
 /// What a chain says (`checkChain`): the person's devices by key, None where it does not hold. An empty chain is
 /// none's (no device).
-fn personal_check(entries : Array[form::Json], sub : String, c : lock::Crypto = native_person_crypto()) -> Option[form::OrderedMap[lock::PersonDevice]] {
+fn personal_check(entries : Array[form::Json], sub : String, c : lock::Crypto) -> Option[form::OrderedMap[lock::PersonDevice]] {
   if entries.length() == 0 {
     return Some(form::OrderedMap::new())
   }
@@ -320,7 +330,7 @@ fn personal_check(entries : Array[form::Json], sub : String, c : lock::Crypto = 
 }
 
 /// Like `personal_check`, returning None when the chain is terminally retired (`p.retired`).
-fn personal_check_active(entries : Array[form::Json], sub : String, c : lock::Crypto = native_person_crypto()) -> Option[form::OrderedMap[lock::PersonDevice]] {
+fn personal_check_active(entries : Array[form::Json], sub : String, c : lock::Crypto) -> Option[form::OrderedMap[lock::PersonDevice]] {
   if entries.length() == 0 {
     return Some(form::OrderedMap::new())
   }
@@ -331,7 +341,7 @@ fn personal_check_active(entries : Array[form::Json], sub : String, c : lock::Cr
 }
 
 /// Whether `entries` folds validly for `sub` AND is terminally retired.
-fn personal_valid_retired(entries : Array[form::Json], sub : String, c : lock::Crypto = native_person_crypto()) -> Bool {
+fn personal_valid_retired(entries : Array[form::Json], sub : String, c : lock::Crypto) -> Bool {
   if !personal_is_retired(entries) {
     return false
   }
@@ -580,8 +590,8 @@ fn personal_tofu_wal_key(sub : String) -> String {
 /// What a set-up's record is (`#load`): `active` (`personal_tofu_wal_of` takes it), `sweep` (being let go of, or its
 /// words' keep took it over), `retire` (of a root pinned no more), `migrate` (an app from before's done set-up), else
 /// `bad` (not of the shape written, or naming a slot not of its words: never taken).
-fn personal_wal_kind(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json]) -> String {
-  if personal_tofu_wal_of(w, sub, keep, pinned).is_some() && tofu_wal_slot_of(w, sub).is_ok() {
+fn personal_wal_kind(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json], pc : lock::Crypto) -> String {
+  if personal_tofu_wal_of(w, sub, keep, pinned, pc).is_some() && tofu_wal_slot_of(w, sub).is_ok() {
     return "active"
   }
   match (base_codec::json_get(w, "v"), base_codec::json_get(w, "sub"), base_codec::json_get(w, "ws"), base_codec::json_get(w, "root"), base_codec::json_get(w, "stage")) {
@@ -593,7 +603,7 @@ fn personal_wal_kind(w : base_codec::Json, sub : String, keep : Option[base_code
       "migrate"
     } else if stage == "cleanup_pending" {
       "sweep"
-    } else if personal_tofu_wal_of(w, sub, None, []).is_none() {
+    } else if personal_tofu_wal_of(w, sub, None, [], pc).is_none() {
       // (not whole: never let go of, whatever is pinned)
       "bad"
     } else if pinned.length() > 0 && personal_root_of(pinned) != r {
@@ -608,7 +618,7 @@ fn personal_wal_kind(w : base_codec::Json, sub : String, keep : Option[base_code
 
 /// A set-up's record as an app from before keeps it (`TofuWal`): its root, the batch it signed, its stage (`signed`, an
 /// older one's, read as `publishing`); None where it is not of that shape (it holds the acts back all the same).
-fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json]) -> Option[(String, Array[form::Json], String)] {
+fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json], pc : lock::Crypto) -> Option[(String, Array[form::Json], String)] {
   // (the record of a set-up of this person's alone, of the shape written: `v: 1`, `sub`, `ws`, `root`, `chain`, `stage`)
   match base_codec::json_get(w, "v") {
     Some(base_codec::Json::Num(n, _)) => if n != 1.0 { return None }
@@ -668,7 +678,7 @@ fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_c
     Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { chain.push(codec_to_form(xs[i])) } }
     _ => return None
   }
-  if chain.length() == 0 || personal_root_of(chain) != root || personal_check(chain, sub).is_none() {
+  if chain.length() == 0 || personal_root_of(chain) != root || personal_check(chain, sub, pc).is_none() {
     return None
   }
   Some((root, chain, stage))
@@ -716,7 +726,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
     (personal_prereg_key(sub), true), (personal_tofu_wal_key(sub), true),
     (personal_tofu_keep_key(sub), false), (personal_stated_key(sub), false),
     (personal_not_mine_key(sub), false), (personal_rejected_key(sub), true),
-    (personal_join_roots_key(sub), false),
+    (personal_join_roots_key(sub), false), (personal_non_cas_head_key(sub), false),
   ]
   let prereg_ver0 = [0]
   let replies : Map[String, Result[Option[base_codec::Json], String]] = Map::new()
@@ -782,7 +792,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       _ => []
     }
     let gen = match genesis {
-      Ok(Some(g)) => match personal_genesis_kept(g, sub) {
+      Ok(Some(g)) => match personal_genesis_kept(g, sub, self.verified_person_crypto()) {
         Some(x) => Some(x)
         None => {
           let_go()
@@ -799,7 +809,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
     // `vault.setup`; one let go of or taken over by its words' keep swept, one of a root pinned no
     // more retired, as `#load` does; another holds the acts back)
     let wal_kind = match wal {
-      Ok(Some(w)) => personal_wal_kind(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned())
+      Ok(Some(w)) => personal_wal_kind(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned(), self.verified_person_crypto())
       _ => "none"
     }
     // (this device's pre-registration, `cc_vault_prereg.pion`: taken up where it is of the shape
@@ -838,6 +848,17 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
     self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
     // (roots said on a proved connection: kept only while nothing is pinned)
     self.personal_take_join_roots(sub, read(personal_join_roots_key(sub)))
+    // (persisted unverified foreign Cloud CAS head: survives offline restart, P2-1)
+    match read(personal_non_cas_head_key(sub)) {
+      Ok(Some(doc)) => {
+        let cr = vj_text(doc, "cloudRoot")
+        let pr = self.person_lock_root()
+        if cr.length() == 64 && pr.length() == 64 && cr != pr {
+          st.non_cas_head = Some(cr)
+        }
+      }
+      _ => ()
+    }
     // (what statements showed, as kept: what is not of that shape is let be, as the TypeScript core does)
     personal_take_stated(st, stated)
     // (the geneses said not the person's: one not read whole decides nothing and is never written over)
@@ -944,7 +965,7 @@ fn personal_pending_kept(v : base_codec::Json) -> Option[Array[base_codec::Json]
 
 /// The genesis kept (`genesisAs`): what it goes in place of (`replace`, a root or none) and a genesis of this person's
 /// that holds; None where it is not that.
-fn personal_genesis_kept(g : base_codec::Json, sub : String) -> Option[(Option[String], form::Json)] {
+fn personal_genesis_kept(g : base_codec::Json, sub : String, pc : lock::Crypto) -> Option[(Option[String], form::Json)] {
   let replace = match base_codec::json_get(g, "replace") {
     Some(base_codec::Json::Str(r)) => if is_hex64(r) { Some(r) } else { return None }
     Some(base_codec::Json::Null) => None
@@ -957,7 +978,7 @@ fn personal_genesis_kept(g : base_codec::Json, sub : String) -> Option[(Option[S
     }
     None => return None
   }
-  if lock_entry_seq(fe) != 0 || form_str(fe, "kind") != Some("genesis") || personal_check([fe], sub).is_none() {
+  if lock_entry_seq(fe) != 0 || form_str(fe, "kind") != Some("genesis") || personal_check([fe], sub, pc).is_none() {
     return None
   }
   Some((replace, fe))
@@ -979,6 +1000,7 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
   }
   // (this device pre-registered where a station said it keeps such records before this was read)
   self.prereg_soon_all()
+  self.personal_drain_pending_retire(self.membership.effective_sub())
 }
 
 /// An entry kept aside on the disk (`asideAs`) that may stand beside the chain: of this person's lock, its signature
@@ -1213,6 +1235,9 @@ fn ClientCore::personal_pin_k(
     }
     // (a pre-registration whose key the chain pinned now has on is claimed, `#pin`'s)
     self.prereg_pinned_claim(fence)
+    // A device can be approved elsewhere even when no workspace lock moves.
+    self.pair_pending_prune()
+    self.pair_prompts_changed()
     k(Ok(()))
   })
 }

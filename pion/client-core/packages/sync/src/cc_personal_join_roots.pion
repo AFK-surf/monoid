@@ -164,7 +164,7 @@ fn ClientCore::personal_joinable(self : ClientCore, sub : String, entries : Arra
   if by.length() == 0 {
     return false
   }
-  let devs = match personal_check(entries, sub) {
+  let devs = match personal_check(entries, sub, self.verified_person_crypto()) {
     Some(d) => d
     None => return false
   }
@@ -268,7 +268,7 @@ fn ClientCore::personal_join_candidate(self : ClientCore, sub : String, chains :
   let order : Array[String] = []
   let by_root : Map[String, Array[form::Json]] = Map::new()
   for c in chains {
-    if c.length() == 0 || self.personal_is_left(c) || personal_check(c, sub).is_none() {
+    if c.length() == 0 || self.personal_is_left(c) || personal_check(c, sub, self.verified_person_crypto()).is_none() {
       continue
     }
     let r = personal_root_of(c)
@@ -276,7 +276,7 @@ fn ClientCore::personal_join_candidate(self : ClientCore, sub : String, chains :
       continue
     }
     match by_root.get(r) {
-      Some(had) => by_root.set(r, personal_merge_same_root(sub, r, had, c))
+      Some(had) => by_root.set(r, personal_merge_same_root(sub, r, had, c, self.verified_person_crypto()))
       None => {
         order.push(r)
         by_root.set(r, c)

@@ -188,13 +188,14 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       Err(e) => return Some(said(503,e))
     }
   }
-  if path == "/projects/info" || path == "/preset-projects" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {
+  if path == "/projects/info" || path == "/preset-projects" || path == "/tags/rename" || path == "/tags/delete" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { at.address.split("/")[0] }
+        let is_rig = (path == "/tags/rename" || path == "/tags/delete") && (is_rig_station(w,owner.data) || (ws != "" && match host_devices::sqlite_workspace_is_rig(owner.data + "/stillfail.db",ws) { Ok(true) => true; _ => false }))
         let answered = if path == "/preset-projects" {
           preset_projects_route(db,remoting.events,at.home,home_workspace(w,owner.data),ask.viewer,ask.method,ask.body)
-        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer)) }
+        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer),home_ws=home_workspace(w,owner.data),is_rig=is_rig) }
         match answered { Some(r) => return Some(r); None => () }
       }
       Err(e) => return Some(said(503,e))
@@ -348,7 +349,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       Err((code,e)) => said_refusal(code,e)
     }
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
-    ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
+    ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.text()) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) {
       Ok(v) => {
@@ -365,7 +366,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     // (read by the reader's own readops on the members' read lane: a timeline's end told back for its lengths)
     _ if ask.method == "GET" || (ask.method == "POST" && path.starts_with("/changed/")) => {
@@ -386,7 +387,7 @@ fn post_member_message_with_cc(
   thread : String,
   author : String,
 ) -> host_http::Reply {
-  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner), lang=ask_lang(ask), viewer_ws=ask.viewer.workspace)
+  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner), lang=ask_lang(ask), viewer_ws=ask.viewer.workspace, receipt=ask.send_receipt())
   if resp.status == 200 {
     match sql_db::parse_int64_strict(thread) {
       Some(tid) if tid > 0L => {

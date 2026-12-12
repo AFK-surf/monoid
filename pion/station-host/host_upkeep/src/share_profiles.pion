@@ -18,6 +18,34 @@ let NOT_THERE : String = "that share is not for this station's workspaces"
 let STATIONS_UNKNOWN : String = "this station does not know its workspaces' stations yet"
 let NOT_SHARED : String = "this station does not share that"
 let HOST_DISABLED : String = "this profile is disabled on its host"
+let POLICY_MOVE_UPGRADE : String = "Upgrade the target Station before moving this allowlist account."
+let MODEL_POLICY_CAPS : base_codec::Json = base_codec::json_arr([base_codec::json_str("modelPolicy")])
+
+fn policy_capable(request : base_codec::Json) -> Bool { json_strings(jget(request, "caps")).contains("modelPolicy") }
+
+// A borrower must use the current selection, even before share.changed reaches it.
+fn policy_fingerprint(profile : base_codec::Json) -> String {
+  if jstr(profile, "modelPolicy") != "allowlist" { return "" }
+  let allowed = base_codec::json_get(profile, "allowedModels").unwrap_or(base_codec::json_arr([]))
+  crypto::sha256_hex(base_codec::json_stringify(allowed).to_bytes())
+}
+
+fn policy_allows_request(profile : base_codec::Json, request : base_codec::Json) -> Bool {
+  jstr(profile, "modelPolicy") != "allowlist" || (policy_capable(request) && jstr(request, "policyFingerprint") == policy_fingerprint(profile))
+}
+
+fn policy_allows_peer(profile : base_codec::Json, req : host_mesh::PeerRequest) -> Bool {
+  if jstr(profile, "modelPolicy") != "allowlist" { return true }
+  match base_codec::json_parse(req.request) { Ok(request) => policy_allows_request(profile, request); Err(_) => false }
+}
+
+fn borrow_profile_for(p : base_codec::Json, compatible : Bool) -> base_codec::Json {
+  if compatible || jstr(p, "modelPolicy") != "allowlist" { return share_lent(p) }
+  let access : Array[(String, base_codec::Json)] = []
+  for kv in obj_fields(jget(p,"access")) { if kv.0 != "key" { access.push(kv) } }
+  base_codec::json_obj([("name",jget(p,"name")),("runtime",jget(p,"runtime")),("access",base_codec::json_obj(access)),
+    ("enabled",base_codec::json_bool(false)),("models",base_codec::json_arr([])),("env",base_codec::json_obj([]))])
+}
 let AUTO_UNKNOWN : String = "this station has not heard yet whether the asking one is on the workspace's whitelist"
 let NOT_SIGNED_IN : String = "this profile is not signed in on its host"
 
@@ -59,9 +87,14 @@ pub fn share_lent(p : base_codec::Json) -> base_codec::Json {
 // variables goes with it, as it does not when it is only lent.
 fn portable_moving(p : base_codec::Json) -> base_codec::Json { portable_of(p,true) }
 
+fn nonportable_acp(p : base_codec::Json) -> Bool {
+  jstr(p,"runtime") == "acp" || base_codec::json_get(p,"acp").is_some()
+}
+
 fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
+  if nonportable_acp(p) { return base_codec::json_null() }
   let out : Array[(String,base_codec::Json)] = []
-  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault","egressGroup","labels","taints","sourceProfileId"] {
+  for k in ["name","runtime","access","env","model","models","disabledModels","modelPolicy","allowedModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault","egressGroup","labels","taints","sourceProfileId"] {
     match base_codec::json_get(p,k) {
       None => ()
       Some(v) => {
@@ -115,6 +148,7 @@ fn remove_key(fields : Array[(String,base_codec::Json)], key : String) -> Unit {
 
 // Why profile `p`'s login cannot be shared with other stations (index.ts `shareRefusal`).
 pub fn share_refusal(p : base_codec::Json) -> Option[String] {
+  if nonportable_acp(p) { return Some("station.share.acpLocalOnly") }
   if borrowed_profile(p) { return Some("this profile is another station's") }
   let access = jget(p,"access")
   if jstr(access,"kind") == "service" { return Some("a service profile cannot be shared with other stations yet") }
@@ -464,6 +498,8 @@ fn email_of_disk(data : String, p : base_codec::Json) -> Option[String] {
     "cursor" => match read_json_disk(home + "/cursor/auth.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
     "devin" => match read_json_disk(home + "/devin/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
     "kiro" => match read_json_disk(home + "/kiro/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
+    "pi" => match read_json_disk(home + "/pi/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
+    "fx" => match read_json_disk(home + "/fx/home/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
     "grok" => match read_json_disk(home + "/grok/auth.json") {
       Some(j) => {
         for kv in obj_fields(j) {

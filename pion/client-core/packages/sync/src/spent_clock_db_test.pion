@@ -5,10 +5,11 @@ import "effect"
 import "sql"
 
 fn scd_timed(core : ClientCore, what : String) -> Unit {
-  let (n, us) = (core.db.statements, core.db.statement_us)
+  let t = sql::statements(core.db.shell)
+  let (n, us) = (t.calls, t.us)
   let _ = core.db.all("SELECT 1")
-  if core.db.statements != n + 1L || core.db.statement_us <= us {
-    panic("spent clock db: " + what + ": a statement counted and timed: " + core.db.statements.to_string() + " " + core.db.statement_us.to_string())
+  if t.calls != n + 1L || t.us <= us {
+    panic("spent clock db: " + what + ": a statement counted and timed: " + t.calls.to_string() + " " + t.us.to_string())
   }
 }
 

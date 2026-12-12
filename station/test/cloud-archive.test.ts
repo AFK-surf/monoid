@@ -2,10 +2,12 @@
 // S3/R2 target, let go of the disk only past `evictArchivedAfterDays` and only while the archive checks out ("没有在云端
 // 归档的，不删"), its chat, history and files brought back as they are read or the conversation is shown again.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { AGY_REMADE, AGY_SCRATCH } from "../src/agents/agy-kept.ts";
 import { agyConversations } from "../src/agents/agy.ts";
 import { readBackupConfig } from "../src/replica/backup-config.ts";
 import { type ArchiveClient, AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS } from "../src/replica/cloud-archive.ts";
@@ -279,10 +281,9 @@ test("a target no longer configured: reading the chat says what to do", async ()
   await r.close();
 });
 
-test("an archived Antigravity conversation's derived caches go; what it ran by stays", async () => {
-  const { r, cloud } = rig();
-  const id = "bbbbbbbb-0000-4000-8000-000000000002";
-  const { key } = await archivedSession(r);
+/// Antigravity conversation `id` of archived session `key`, kept in its profile's home: what it makes again, its scratch
+/// and its plan.
+function agyBrain(r: Rig, key: string, id: string) {
   r.store.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'cc', 0, 'agy')").run(key, id);
   const brain = join(dirname(agyConversations(r.config.profiles[0]!.home)), "brain", id);
   for (const d of AGY_DERIVED) {
@@ -290,9 +291,101 @@ test("an archived Antigravity conversation's derived caches go; what it ran by s
     writeFileSync(join(brain, d, "cache.bin"), "derived");
   }
   writeFileSync(join(brain, "plan.md"), "kept");
-  assert.equal(await cloud.dropDerivedCaches(r.store.conversationOf(key)), AGY_DERIVED.length);
-  for (const d of AGY_DERIVED) assert.ok(!existsSync(join(brain, d)));
+  return brain;
+}
+
+test("an archived Antigravity conversation's derived caches go; its scratch and what it ran by stay", async () => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000002");
+  assert.equal(await cloud.dropDerivedCaches(r.store.conversationOf(key)), AGY_REMADE.length);
+  for (const d of AGY_REMADE) assert.ok(!existsSync(join(brain, d)));
+  assert.equal(readFileSync(join(brain, AGY_SCRATCH, "cache.bin"), "utf8"), "derived", "its scratch stays: no archive holds it");
   assert.equal(readFileSync(join(brain, "plan.md"), "utf8"), "kept");
+  await r.close();
+});
+
+test("an Antigravity conversation's scratch stays as its archive fails to upload, as it is sealed and as it is let go", async () => {
+  const { r, bucket, cloud } = rig();
+  const { key, transcript } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000003");
+  const scratch = join(brain, AGY_SCRATCH, "cache.bin");
+  const archivedAt = r.session(key).archivedAt!;
+  bucket.failPuts = true;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 2 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.ok(existsSync(scratch), "upload failed: its scratch stays");
+  bucket.failPuts = false;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 3 * DAY_MS), { sealed: 1, evicted: 0 });
+  const [receipt] = receipts(r, key);
+  assert.ok(receipt !== undefined);
+  assert.ok(existsSync(scratch), "sealed: its scratch stays");
+  assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 1 });
+  assert.ok(!onDisk(transcript) && !existsSync(join(brain, "plan.md")), "let go: what its archive holds");
+  assert.equal(readFileSync(scratch, "utf8"), "derived", "let go: its scratch stays all the same");
+  await r.close();
+});
+
+test("an archived Antigravity conversation's caches reached through a link to another directory of the station stay", async () => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const id = "bbbbbbbb-0000-4000-8000-000000000004";
+  r.store.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'cc', 0, 'agy')").run(key, id);
+  const elsewhere = join(r.config.dataDir, "elsewhere");
+  for (const d of AGY_REMADE) {
+    mkdirSync(join(elsewhere, d), { recursive: true });
+    writeFileSync(join(elsewhere, d, "theirs.bin"), "theirs");
+  }
+  const brain = join(dirname(agyConversations(r.config.profiles[0]!.home)), "brain", id);
+  mkdirSync(dirname(brain), { recursive: true });
+  symlinkSync(elsewhere, brain);
+  assert.equal(await cloud.dropDerivedCaches(r.store.conversationOf(key)), 0);
+  for (const d of AGY_REMADE) assert.equal(readFileSync(join(elsewhere, d, "theirs.bin"), "utf8"), "theirs");
+  await r.close();
+});
+
+test("an Antigravity conversation whose scratch holds more than a walk takes (a checkout, deeper than it goes) is sealed all the same, its scratch not walked into and left where it is", async () => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000005");
+  let deep = join(brain, AGY_SCRATCH, "checkout");
+  for (let i = 0; i < 40; i++) deep = join(deep, `d${i}`);
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, "source.ts"), "deep");
+  const archivedAt = r.session(key).archivedAt!;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 3 * DAY_MS), { sealed: 1, evicted: 0 }, "sealed, not cut short by its scratch");
+  assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 1 });
+  assert.ok(!existsSync(join(brain, "plan.md")), "what its archive holds is let go");
+  assert.equal(readFileSync(join(deep, "source.ts"), "utf8"), "deep", "its scratch stays where it is");
+  await r.close();
+});
+
+test("an archived Antigravity conversation's caches let go stay on the data directory's file system: one mounted in or as what is made again stays", { skip: (process.platform !== "linux" || process.getuid?.() !== 0) && "mounting a file system needs root on Linux" }, async (t) => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000006");
+  const [asIt, inIt] = AGY_REMADE.map((d) => join(brain, d)) as [string, string];
+  const inner = join(inIt, "mnt");
+  mkdirSync(inner);
+  const mounted: string[] = [];
+  try {
+    for (const at of [asIt, inner]) {
+      execFileSync("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", at], { stdio: "ignore" });
+      mounted.push(at);
+      writeFileSync(join(at, "theirs.bin"), "theirs");
+    }
+  } catch {
+    for (const at of mounted) execFileSync("umount", [at], { stdio: "ignore" });
+    t.skip("tmpfs cannot be mounted here");
+    await r.close();
+    return;
+  }
+  try {
+    await cloud.dropDerivedCaches(r.store.conversationOf(key));
+    for (const at of [asIt, inner]) assert.equal(readFileSync(join(at, "theirs.bin"), "utf8"), "theirs", `${at}: what the other file system keeps stays`);
+    assert.ok(!existsSync(join(inIt, "cache.bin")), "what is on the data directory's goes");
+  } finally {
+    for (const at of mounted) execFileSync("umount", [at], { stdio: "ignore" });
+  }
   await r.close();
 });
 
@@ -602,6 +695,37 @@ test("its upkeep is started on the archive's beat, never waited on there, and st
   answer();
   await stopped;
   assert.ok(true);
+  await r.close();
+});
+
+test("a station stopping while a conversation's chat is sent: its seal refused, nothing thrown out of the station", async () => {
+  const { r, bucket, cloud, cloudOf } = rig();
+  const { key } = await archivedSession(r);
+  const anchor = r.store.conversationOf(key);
+  const client = bucket.client();
+  // (the station stops as the chat's upload begins: the rows' stream throws as it is first read)
+  bucket.client = () => ({ ...client, putStream: (k: string, s: AsyncIterable<Buffer>) => {
+    if (k.endsWith("/chat.jsonl.zst.enc")) void cloud.stop();
+    return client.putStream(k, s);
+  } }) as ArchiveClient;
+  // (an `error` with no listener: thrown out of an event, it ended the station)
+  const thrown: unknown[] = [];
+  const heard = (e: unknown) => thrown.push(e);
+  process.on("uncaughtException", heard);
+  process.on("unhandledRejection", heard);
+  try {
+    await assert.rejects(cloud.seal(anchor, "r2"), /the station is stopping/);
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off("uncaughtException", heard);
+    process.off("unhandledRejection", heard);
+  }
+  assert.deepEqual(thrown, []);
+  assert.equal(receipts(r, key).length, 0);
+  assert.ok(![...bucket.objects.keys()].some((k) => k.endsWith("/chat.jsonl.zst.enc")), "no chat object left");
+  bucket.client = () => client;
+  await cloudOf().seal(anchor, "r2");
+  assert.equal(receipts(r, key).length, 1, "sealed whole by the next station");
   await r.close();
 });
 

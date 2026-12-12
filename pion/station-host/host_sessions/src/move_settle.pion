@@ -40,7 +40,7 @@ fn MoveHandle::start_usage_sync(self : MoveHandle, w : World, s : Scope, data : 
 }
 
 // What hand-overs from here still owe the other stations (host_upkeep `settle_outs`), at start and before each turn.
-fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String, kept_sends : Option[(Map[Int64, Int64]) -> Array[base_codec::Json]] = None) -> Unit {
+fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None) -> Unit {
   let (here, _) = here_of(plane)
   if here == "" { return }
   let lang = host_upkeep::config_lang(w, data)

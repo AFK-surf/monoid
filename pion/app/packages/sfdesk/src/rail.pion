@@ -340,9 +340,10 @@ fn rail_box_w(bar : Bool, moving : Option[FoldLook]) -> Double {
 ///|
 /// The open rail's place in the window's corner: its ground follows that corner where the system's corner and the
 /// theme's ranges allow it. When the ground is round, its centre follows the system's circular corner instead.
-fn rail_window_in() -> Double {
+fn rail_window_in(roots? : paint::CornerRoots) -> Double {
+  let roots = match roots { Some(v) => v, None => ui::corner_roots() }
   let window : paint::CornerOf = .Window
-  let corner = window.radius(ui::corner_roots())
+  let corner = window.radius(roots)
   let base = closed_bar_in + rail_closed_ground_in
   if corner <= base {
     return base - rail_ground_in

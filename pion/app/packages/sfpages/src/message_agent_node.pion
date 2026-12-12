@@ -40,16 +40,23 @@ fn agent_card_kind(m : sfbase::Message) -> String {
 
 ///|
 /// A station's screens' cards in what message `m` says (screen_links_node), each one's preview by the message and its
-/// link, as the old view's (message.mbt's screen_links): by the message it is as each card is made (a block put by and
-/// taken for another row's message: View::scrolls_window's `reused`).
+/// link, as the old view's (message.mbt's screen_links): keyed by `m().ts` for live screen cards so a block put by and
+/// taken for another row's message (View::scrolls_window's `reused`) with the same screen link rebinds its Peek to the
+/// new message's key instead of sharing the prior message's preview lifecycle.
 fn agent_screens(src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> sf::ScreensNode {
-  let of = fn() {
-    sfbase::screen_links_node(src, message=here.station + "/" + here.session + "/" + signals::untracked(m).ts)
+  let of = fn(ts : String) {
+    sfbase::screen_links_node(src, message=here.station + "/" + here.session + "/" + ts)
   }
   sf::ScreensNode::{
-    card: fn(v, href, to, words) { (of().card)(v, href, to, words) },
-    title: fn(href, to) { (of().title)(href, to) },
-    service: fn(href, to) { (of().service)(href, to) },
+    card: fn(v, href, to, words) {
+      if to.card == "screen" {
+        v.pick(fn() { m().ts }, fn(b, ts) { (of(ts).card)(b, href, to, words) }, loc="src/sfpages/message_agent_node.pion@stillfail")
+      } else {
+        (of(signals::untracked(m).ts).card)(v, href, to, words)
+      }
+    },
+    title: fn(href, to) { (of("").title)(href, to) },
+    service: fn(href, to) { (of("").service)(href, to) },
   }
 }
 

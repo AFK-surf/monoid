@@ -520,6 +520,11 @@ pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
 }
 
 fn CloudSync::me_reconcile_attempt(self : CloudSync, retried : Bool, list_only : Bool) -> Unit {
+  // Signed out (`clear_token`): no bearer, so nothing is asked, as `accounts.ts` `accessToken` fails
+  // `signedOut` before any request. A callback queued before the sign-out lands here after it.
+  if self.token.length() == 0 {
+    return
+  }
   let req_seq = self.next_req_seq()
   let orig_sub = self.bound_sub
   let orig_session = self.bound_session
@@ -644,7 +649,8 @@ pub fn CloudSync::start_events_ws(
             let cur_token = self.token
             // (the account's gate closed: read as it opens, `cc_account_limited.pion`)
             let waits = self.workspace_waits(wid)
-            let _ = if waits { None } else { Some(self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // No bearer (signed out while the event was queued): nothing is asked.
+            let _ = if waits || cur_token.length() == 0 { None } else { Some(self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
               fetch_workspace_structured_k(
                 self.sh,
                 cur_origin,
@@ -703,7 +709,8 @@ pub fn CloudSync::start_events_ws(
             let cur_token = self.token
             // (the account's gate closed: read as it opens, `cc_account_limited.pion`)
             let waits = self.workspace_waits(wid)
-            let _ = if waits { None } else { Some(self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // No bearer (signed out while the event was queued): nothing is asked.
+            let _ = if waits || cur_token.length() == 0 { None } else { Some(self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
               fetch_workspace_structured_k(
                 self.sh,
                 cur_origin,

@@ -144,7 +144,7 @@ fn create_chat_in_db(
         match base_codec::json_get(p, "model") {
           Some(Obj(mfs)) => {
             preset_has_model = true
-            for k in ["runtime", "model", "effort", "fast", "speed", "context"] {
+            for k in ["profile", "runtime", "model", "effort", "fast", "speed", "context"] {
               if base_codec::json_get(args, k).is_some() && !(prop(args, k) is Null) {
                 return Err(reject("preset already names its model: leave runtime, model, effort, fast, speed and context out"))
               }
@@ -174,7 +174,14 @@ fn create_chat_in_db(
       let explicit_rt = optional(field(args,"runtime"))
       let explicit_mod = match base_codec::json_get(args,"model") { Some(Str(s)) => optional(s); _ => None }
       let has_cfg_profiles = values(prop(cfg,"profiles")).length() > 0
-      if explicit_mod.is_none() && has_cfg_profiles {
+      let selected = field(args,"profile").trim()
+      if explicit_rt == Some("acp") || (explicit_rt.is_none() && selected != "" && config_profile_has_runtime(cfg,config_profile_named(cfg,selected)?,"acp")) {
+        let profile = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),"acp",explicit_mod,selected)?
+        use_rt = base_codec::json_str("acp")
+        use_prof = base_codec::json_str(profile.id)
+        use_model = nullable_text(explicit_mod.unwrap_or(""))
+        use_effort = nullable_text(field(args,"effort"))
+      } else if explicit_mod.is_none() && has_cfg_profiles && selected == "" {
         let chosen = chosen_here(t,cfg,statuses,opener_str,optional(text_column(src,"ws")),optional(field(cloud,"workspace")),explicit_rt,now)?
         let profile = pick_profile(ws,field(cloud,"workspace"),chosen.runtime,chosen.model)?
         use_rt = base_codec::json_str(chosen.runtime)
@@ -194,8 +201,10 @@ fn create_chat_in_db(
         }
         match base_codec::json_get(args,"model") { Some(v) => use_model=v; _ => () }
         let mod = match use_model { Str(s) => optional(s); _ => None }
-        if rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
-          let profile = pick_profile(ws,field(cloud,"workspace"),rt,mod)?
+        if selected != "" || rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
+          let profile = if selected != "" { peer_profile_at(None,t,data,ws,field(cloud,"workspace"),rt,mod,selected)? } else {
+            pick_profile(ws,field(cloud,"workspace"),rt,mod)?
+          }
           use_rt = base_codec::json_str(rt)
           use_prof = base_codec::json_str(profile.id)
         }
@@ -209,10 +218,14 @@ fn create_chat_in_db(
         }
       }
     }
+    if jtext(use_rt) == "acp" && preset_has_model {
+      let profile = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),"acp",optional(jtext(use_model)),field(model,"profile"))?
+      use_prof = base_codec::json_str(profile.id)
+    }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
     let (key,thread) = new_chat_with_mkdir(t,data,field(args,"title"),opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
-    set_created_chat_options(t,key,args,model,field(model,"profile")!="",false)?
+    set_created_chat_options(t,key,args,model,jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
     let child_ws = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
       Some(wr) => text_column(wr, "workspace")
       None => ""

@@ -371,7 +371,7 @@ export class Updates {
   private follows = 0;
 
   /// The runtimes whose versions are read (none on a rig).
-  private readonly kinds: readonly RuntimeKind[];
+  private readonly kinds: readonly Exclude<Kind, "station">[];
   /// Local override metadata (<app>/OVERRIDE), read at construction and refreshed in readStation.
   private override: OverrideMeta | null;
   /// Verified latest release on the active channel, and its verified included manifest (when needed by autoUpdateWhen).
@@ -439,6 +439,7 @@ export class Updates {
   /// A runtime a session found not on PATH: read again when the pages still say it is there (removed since the last
   /// check), so what they offer is installing it.
   missing(kind: RuntimeKind) {
+    if (kind === "acp") return;
     if (!this.items[kind].installed || this.items[kind].updating !== null) return;
     this.spawn(async () => {
       const read = await this.readRuntime(kind);
@@ -1192,7 +1193,7 @@ export class Updates {
     this.spawn(() => this.uninstallRuntime(kind, how));
   }
 
-  private async uninstallRuntime(kind: RuntimeKind, how: How) {
+  private async uninstallRuntime(kind: Exclude<Kind, "station">, how: How) {
     log.info("updates", "uninstalling a runtime", { runtime: kind, program: how.program, args: how.args });
     let failed: Words | null = null;
     try {

@@ -516,11 +516,47 @@ pub fn StationEvents::wants_open(self : StationEvents) -> Option[Array[String]] 
   self.wants_open
 }
 
-/// What the stream is opened for changed: one running is taken over by a new one (quietly where it is alive: heard
-/// within `STREAM_QUIET_MS`, or by the Hub the Hub's socket heard), one not running asks so as it opens.
+/// What the stream is opened for changed: looked at at once, or at the end of the turn where a turn looks at them
+/// (`StreamHandoff.wants_queue`), every change of a turn as one.
 fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Unit {
+  match self.handoff.wants_queue {
+    Some(q) => {
+      if !self.handoff.wants_queued {
+        self.handoff.wants_queued = true
+        q.push(self.station)
+      }
+    }
+    None => self.reconcile_wants(rt)
+  }
+}
+
+/// What the stream asks for and what it is wanted for now, made one where nothing is on its way that will look again:
+/// a try that has not done its first round (opening, or opened again at once after one ended) is left to it, looking
+/// again as it does (never begun again for a change); so is one with a new one opening in its place; one that asks for
+/// it already is left as it is (a retry of a new one for something else let go of); one open and alive is taken over
+/// by a new one asking for it (quietly: heard within `STREAM_QUIET_MS`, or by the Hub the Hub's socket heard); one
+/// open but not alive is opened again; one not open (waiting to dial, or its link in doubt) asks as it is now as it
+/// dials or comes back. Looked at as a turn ends, as a try does its first round, and as its link comes back; each look
+/// a comparison of two strings where nothing is to be done.
+pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime) -> Unit {
+  self.handoff.wants_queued = false
   if self.stopped || self.paused_for_admission || self.stream_fiber.is_none() {
     return
+  }
+  if !self.handoff.first_done || self.handoff.probe.is_some() {
+    return
+  }
+  if self.wants_now() == self.handoff.wants_said {
+    self.stop_probe_retry()
+    return
+  }
+  if self.handoff.retry.is_some() {
+    return
+  }
+  match self.state {
+    ConnectionState::Connected => ()
+    // (waiting to open again, or its link in doubt: its next try, or its coming back, asks as it is now)
+    _ => return
   }
   // (taken over quietly only from a stream alive: one quiet longer than `STREAM_QUIET_MS` may have died unnoticed, and
   // what it missed is read as a stream opened anew reads it; one the Hub carries asks no pings of the station
@@ -535,14 +571,8 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
   } else {
     rt.now() - self.heard_at < STREAM_QUIET_MS
   })
-  let handover = match self.state {
-    ConnectionState::Connected => heard
-    ConnectionState::Connecting => false
-    // (waiting to open again: its next try asks as it is now)
-    _ => return
-  }
   // (one open and heard goes on till a new one opens in its place: `station_events_handoff.pion`)
-  if handover {
+  if heard {
     self.probe_open(rt)
     return
   }
@@ -723,7 +753,7 @@ fn StationEvents::schedule_reconnect_k(
   if self.is_recording() {
     let reason = self.reconnect_wait_reason(tried_at)
     let misses = self.attempts
-    let why = match self.link.message(self.shared_lang) { Some(m) => m; None => "" }
+    let why = match self.link.message(self.shared_lang, origin=self.shared_origin) { Some(m) => m; None => "" }
     self.record_line("link wait", fn() -> String {
       record_station_tag(self.heard_address()) + " " + ((delay + 500) / 1000).to_string() + "s (" + reason + ") misses=" + misses.to_string() + " why=" + record_said(why)
     })

@@ -222,19 +222,16 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       }
     }
   })
-  // Progressive scroll-edge blur (`narrow_bar_scrim_node`): keep collapsed bars on their full-height fade (matching #8101),
-  // and smoothly narrow the bottom fade band to 52pt as Row 2 or breadcrumbs open so the full-blur plateau follows the
-  // descended title down while leaving the first message 16pt past the foot clear (smoothstep has zero slope at ramp=1).
+  // Keep the page color up to the title’s line box. The second row is measured with 8pt below its words.
   let collapsed_h = fn(s : view::View) { status_top_now(s.window_w()) + bar_h + 28.0 }
   // (and the room of 待处理 gone through under it while this chat is the one gone through: review_bar_node's, veiled as
   // the bar's own)
   let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() + review_room(serial, stint) }
-  narrow_bar_scrim_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
-    let base = bar_h + 28.0
-    let extra : Double = extra_h(s)
-    let expanded_fade = sf::dmin(collapsed_h(s) + extra, 52.0)
-    base + (expanded_fade - base) * bar_clamp01(extra / 24.0)
-  })
+  sf::top_ground_fade_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
+    let below = sf::dmax(0.0, (bar_h - sf::node_sp(s, chat_title_line)) / 2.0)
+    let open = state.open_way.shown(s)
+    28.0 + below + (8.0 - below) * open
+  }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   g.reacts(can_toggle, fn(ok) {
     if !ok && state.manual_expanded.get() {
       state.manual_expanded.set(false)

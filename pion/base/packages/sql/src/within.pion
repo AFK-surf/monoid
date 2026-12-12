@@ -54,6 +54,7 @@ fn Sql::rolled_back(self : Sql) -> Unit {
   self.any_table_gen += 1L
   self.occupied = None
   self.row_caches.clear()
+  self.list_caches.clear()
 }
 
 /// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an
@@ -65,19 +66,9 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
-  match self.asked("sql.all", args) {
-    shell::AskResult::Err(e) => within_of(e)
-    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
-      let out : Array[Array[base_codec::Json]] = []
-      for r in rows {
-        match r {
-          base_codec::Json::Arr(cols) => out.push(cols)
-          _ => out.push([])
-        }
-      }
-      Within::Done(out)
-    }
-    shell::AskResult::Ok(ans) => Within::Failed(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
+  match self.read_rows(args) {
+    SqlResult::Err(e) => within_of(e)
+    SqlResult::Ok(rows) => Within::Done(rows)
   }
 }
 
@@ -99,7 +90,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
-  match self.asked("sql.run", args) {
+  match self.shell.ask("sql.run", args) {
     shell::AskResult::Err(e) => {
       let w : Within[Int] = within_of(e)
       match w { Within::Out(_) => self.rolled_back(); _ => () }
@@ -122,7 +113,7 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
     SqlResult::Ok(_) => ()
   }
   let id = base_codec::json_int(self.id)
-  // (the step's opening and its end are no statements the caller asked: not counted, `Sql::asked`)
+  // (the step's opening and its end are no statements the caller asked: not counted, `sql::statements`)
   match self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) {
     shell::AskResult::Err(e) => return within_of(e)
     shell::AskResult::Ok(_) => ()
@@ -160,6 +151,32 @@ pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Js
   match sh.ask("sql.meter", base_codec::json_obj([("take", base_codec::json_bool(take))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(j) => SqlResult::Ok(j)
+  }
+}
+
+/// The statements asked of a shell (`exec`, `run`, `all`, budgeted or not), the writes among them.
+pub let STATEMENT_OPS : Array[String] = ["sql.exec", "sql.run", "sql.all", "sql.all.bin"]
+pub let WRITE_OPS : Array[String] = ["sql.exec", "sql.run"]
+
+/// The statements asked of `sh` so far, how many and their µs, the writes apart (`shell::AskTally`, only ever growing).
+pub fn statements(sh : shell::Shell) -> shell::AskTally {
+  sh.tally_asks(STATEMENT_OPS, WRITE_OPS)
+}
+
+/// Every statement this shell's databases ran so far and the µs they took, only ever growing (`sql.total`): `(calls,
+/// us)`.
+pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
+  match sh.ask("sql.total", base_codec::json_obj([])) {
+    shell::AskResult::Err(e) => SqlResult::Err(e)
+    shell::AskResult::Ok(j) => {
+      let n = fn(k : String) -> Int64 {
+        match base_codec::json_get(j, k) {
+          Some(base_codec::Json::Num(d, _)) => d.to_int64()
+          _ => 0L
+        }
+      }
+      SqlResult::Ok((n("calls"), n("us")))
+    }
   }
 }
 

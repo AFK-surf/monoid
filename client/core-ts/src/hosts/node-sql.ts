@@ -2,8 +2,10 @@
 // statement is prepared once and kept; rows come as arrays.
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { type Sql, type SqlRow, type SqlValue, sqlError } from "../host.ts";
+import { sqlTimed } from "../spent.ts";
 
 export class NodeSql implements Sql {
+  entryGeneration = 0;
   readonly db: DatabaseSync;
   readonly #statements = new Map<string, StatementSync>();
   #closed = false;
@@ -39,16 +41,18 @@ export class NodeSql implements Sql {
   }
 
   exec(sql: string): void {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     try {
-      this.db.exec(sql);
+      sqlTimed(() => this.db.exec(sql), true);
     } catch (e) {
       throw sqlError(e);
     }
   }
 
   run(sql: string, params: readonly SqlValue[] = []): number {
+    if (/\bentry\b/i.test(sql)) this.entryGeneration++;
     try {
-      return Number(this.#prepare(sql).run(...(params as SqlValue[])).changes);
+      return sqlTimed(() => Number(this.#prepare(sql).run(...(params as SqlValue[])).changes), true);
     } catch (e) {
       throw sqlError(e);
     }
@@ -56,7 +60,7 @@ export class NodeSql implements Sql {
 
   all(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
     try {
-      return this.#prepare(sql).all(...(params as SqlValue[])) as unknown as SqlRow[];
+      return sqlTimed(() => this.#prepare(sql).all(...(params as SqlValue[])) as unknown as SqlRow[], false);
     } catch (e) {
       throw sqlError(e);
     }

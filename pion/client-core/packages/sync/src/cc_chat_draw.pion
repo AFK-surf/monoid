@@ -239,6 +239,12 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
 
 fn ClientCore::forget_drawn_file(self : ClientCore, st : String, session : String, name : Option[String]) -> Unit {
   let prefix = st + "\u{1}" + session + "\u{1}"
+  let deps = self.chat_page_reads.deps
+  let source = self.page_station(st) + "\u{1}" + session + "\u{1}"
+  match name {
+    Some(n) => deps.changed("file:" + source + n)
+    None => deps.changed("files:" + source)
+  }
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
     match name {
@@ -258,7 +264,7 @@ fn draw_index_from(text : String, a : Int, b : Int, from : Int, n : Int) -> Int 
   -1
 }
 
-fn hrefs_in(text : String) -> Array[String] {
+fn hrefs_in(text : String, origin~ : String = "") -> Array[String] {
   let out : Array[String] = []
   if !text.contains("/chats/") && !text.contains("/o/") { return out }
   // (each `](…)` found from where the last one ended, the text never cut but for the link itself)
@@ -271,10 +277,10 @@ fn hrefs_in(text : String) -> Array[String] {
     let end = draw_index_from(text, 41, -1, at, n)
     if end < 0 { break }
     let href = text.slice(at, end)
-    if !tl_has_space(href) && views::is_chat_link(href) && !out.contains(href) { out.push(href); at = end + 1 }
+    if !tl_has_space(href) && views::is_chat_link(href, origin~) && !out.contains(href) { out.push(href); at = end + 1 }
   }
   for href in views::bare_link_urls(text) {
-    if views::is_chat_link(href) && !out.contains(href) { out.push(href) }
+    if views::is_chat_link(href, origin~) && !out.contains(href) { out.push(href) }
   }
   out
 }
@@ -327,11 +333,11 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
   let messages = present::hw_arr(view, "messages")
   let refs : Array[Array[String]] = []
   for m in messages {
-    let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""))
+    let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""), origin=self.cloud_origin)
     refs.push(urls)
     for href in urls {
       if linked.contains(href) { continue }
-      let (origin, id) = match chat_link_target(href, station) { Some(t) => t; None => continue }
+      let (origin, id) = match chat_link_target(href, station, cloud_origin=self.cloud_origin) { Some(t) => t; None => continue }
       let st = match stations.get(origin) {
         Some(s) => s
         None => {
@@ -387,6 +393,17 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           if p.length() == 0 { continue }
           let name = views::chat_file_name(p)
           let key = station + "\u{1}" + owner + "\u{1}" + name
+          // Only the by-session image reader takes attachment flags from
+          // this chat window. Thread pages draw their own full history.
+          let deps = self.chat_page_reads.deps
+          match deps.reading {
+            Some(reader) if reader.name == "imageNear" && reader.immediate => {
+              let source = self.page_station(station) + "\u{1}" + owner + "\u{1}"
+              deps.read("file:" + source + name)
+              deps.read("files:" + source)
+            }
+            _ => ()
+          }
           let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
           let kept = match was {
             Some(b) => b

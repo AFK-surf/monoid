@@ -25,6 +25,7 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 : "${JOB_END:?JOB_END must be set}"
+PIPELINE_HEAD_SHA="${PIPELINE_HEAD_SHA:-${GITHUB_SHA:-}}"
 
 poll_sleep="${WAIT_SHELL_POLL_SLEEP:-15}"
 no_run_grace="${WAIT_SHELL_NO_RUN_GRACE:-25}"
@@ -186,8 +187,8 @@ while :; do
   # Refresh pipeline.yml run metadata (re-queried if not yet found or still active).
   if [ -z "$pipe_run" ] || [ "$pipe_status" != completed ]; then
     rc=0
-    pipe_info="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
-      '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null)" || rc=$?
+    pipe_info="$(api "actions/workflows/pipeline.yml/runs?head_sha=$PIPELINE_HEAD_SHA&event=push&per_page=5" \
+      '([.workflow_runs[]? | select(.conclusion != "cancelled")][0] // .workflow_runs[0]) | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null)" || rc=$?
     [ "$rc" -eq 124 ] && break
     read -r p_id p_st p_con <<< "${pipe_info:-}"
     if [ -n "${p_id:-}" ]; then
@@ -429,12 +430,12 @@ while :; do
         if [ -n "$arts_json" ]; then
           if [ "$part" = shell-station ]; then
             art="$(printf '%s' "$arts_json" | jq -r \
-              --arg a "natives-$target-$slot-$GITHUB_SHA" \
+              --arg a "natives-$target-$slot-$PIPELINE_HEAD_SHA" \
               '[.artifacts[]? | select((.expired | not) and .name == $a) | .name][0] // empty' 2>/dev/null || true)"
           else
             art="$(printf '%s' "$arts_json" | jq -r \
-              --arg a "natives-$target-$slot-$GITHUB_SHA" \
-              --arg b "natives-$target-$GITHUB_SHA" \
+              --arg a "natives-$target-$slot-$PIPELINE_HEAD_SHA" \
+              --arg b "natives-$target-$PIPELINE_HEAD_SHA" \
               '[.artifacts[]? | select((.expired | not) and (.name == $a or .name == $b)) | .name][0] // empty' 2>/dev/null || true)"
           fi
         fi

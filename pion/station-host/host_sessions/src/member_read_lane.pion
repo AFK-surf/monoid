@@ -3,6 +3,7 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_store"
 
@@ -167,8 +168,8 @@ enum LaneAfter {
   Probe(String, String)
   // a session's timeline: its end told back to the actor's transcript lengths (`TimelineEnd`)
   Timeline(String, host_runtime::Mailbox[Request])
-  // GET /usage: the dirty chats' upkeep asked for, answered as one event where the device follows (`get_usage`)
-  Usage(Bool)
+  // GET /usage: the dirty chats' upkeep asked for, answered as one event where the device follows (`get_usage`), or with exact ETag / 304
+  Usage(Bool, String)
   // a session made: `{key, thread}` with the chat as GET /threads/:id has it (machine_sessions `session_made`)
   Made(String)
   // a chat's process the asker sees ended (member_ops.pion `process_end`): its watch, pid (-1 none) and chat, ended
@@ -442,9 +443,12 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
     match queue.recv() {
       None => break
       Some(job) => {
-        // (taken once the station began to stop, its reads cancelled: told so, never read to be cut short)
+        // (taken once the station began to stop, its reads cancelled: told so, never read to be cut short;
+        // `SharedOf` and `SessionsOf` carry their own per-job cancel token and are drained by
+        // `drain_shared_for_handover` before `stop_member_read_lane` sets `self.stopped`)
+        let handover_drain_job = match job { SharedOf(_) | SessionsOf(_) => true; _ => false }
         match conn {
-          Some(c) if self.stopped.load() == 0 && !host_runtime::cancelled(active_read_cancel()) => {
+          Some(c) if self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel())) => {
             self.before_next(c)
             let tok = job.asker()
             self.run(w, c, job)
@@ -550,8 +554,8 @@ fn MemberReadLane::run(self : MemberReadLane, w : World, conn : ReadConn, job : 
     Read(r) => r.run(w, conn, clock_now_ms(w))
     Line(l) => l.run(w, conn, clock_now_ms(w))
     Whole(b) => b.run(w, conn, clock_now_ms(w))
-    SharedOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(BringBudget::lane(w, false, waits=true)))
-    SessionsOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(BringBudget::lane(w, false, waits=true)))
+    SharedOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
+    SessionsOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
     JobsEnds(j) => j.run_on(conn)
   }
   // (a read that left its snapshot open, or a step its write, as `builder_loop` guards: the next read starts afresh)
@@ -632,9 +636,22 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
         }
         answer_member_s1a_or_projected(ask, raw, None)
       }
-      Usage(sse) => {
+      Usage(sse, extra) => {
         if has_usage_chat_dirty(conn.db) { enqueue_usage_maintenance() }
-        if sse { answer_sse_once(ask, "usage", raw) } else { answer_member_s1a_or_projected(ask, raw, None) }
+        if sse {
+          answer_sse_once(ask, "usage", raw)
+        } else if raw.status == 200 {
+          let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+          let inm = header_ci_opt(heads, "if-none-match")
+          let tag = readops_core::s1a_etag("usage", viewer_json(ask.viewer), extra, raw.body)
+          if readops_core::if_none_match_hit(inm, tag) {
+            ask.answer_headers(304, [("etag", tag)], "")
+          } else {
+            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], raw.body)
+          }
+        } else {
+          answer_member_s1a_or_projected(ask, raw, None)
+        }
       }
       EndProcess(pool, watch, pid, key, stop) => {
         let r = if raw.status != 200 { raw } else {
@@ -830,9 +847,9 @@ struct BringBudget {
   said_ms : Int64
 }
 
-/// A member's read on the lane (`waits` the events' reads, which waited on the wait pool before).
-fn BringBudget::lane(w : World, shown : Bool, waits~ : Bool = false) -> BringBudget {
-  BringBudget::with_clock(fn() -> Int64 { clock_now_ms(w) }, shown, waits=waits)
+/// A member's read on the lane.
+fn BringBudget::lane(w : World, shown : Bool) -> BringBudget {
+  BringBudget::with_clock(fn() -> Int64 { clock_now_ms(w) }, shown)
 }
 
 fn BringBudget::with_clock(now : () -> Int64, shown : Bool, waits~ : Bool = false) -> BringBudget {
@@ -842,6 +859,13 @@ fn BringBudget::with_clock(now : () -> Int64, shown : Bool, waits~ : Bool = fals
 /// What a wait pool's read brings on: all of it, waiting as long as it takes (comma_outflow_job.pion).
 fn BringBudget::whole() -> BringBudget {
   BringBudget::{ steps: 2147483647, until: 9223372036854775807L, now: fn() -> Int64 { 0L }, shown: false, waits: true, said_ms: 0L }
+}
+
+/// The bring budget `MemberReadLane::run` gives `SharedOf` and `SessionsOf` event reads: unbounded steps and wall
+/// time (still bounded by each job's `CancelToken` and handover drain deadline) so heavy load never triggers
+/// `BRING_OVER` 503 and `fail_shared()`.
+fn lane_events_bring_budget() -> BringBudget {
+  BringBudget::whole()
 }
 
 /// Whether one more step may be taken (counted as it is).

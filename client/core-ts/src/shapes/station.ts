@@ -30,6 +30,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
     ["claudeTokenSignIn", opt("bool"), { doc: "A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older\nthan it: not offered." }],
+    ["canManageAcp", opt("bool"), { doc: "Whether the viewer is a home workspace owner/admin and may register or edit custom ACP harnesses." }],
     ["profileDisabledModels", opt("bool"), { doc: "A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older\nthan it: checkboxes stay read-only with an update note." }],
     ["profileWithheld", opt("bool"), { doc: "An owned profile can be disabled per workspace (`profile.put` `withheld`), including the station's home workspace. Absent from a station older than it." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them)." }],
@@ -62,6 +63,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
+    ["canManageAcp", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "As Overview's." }],
@@ -812,6 +814,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["status", "String", { doc: "disabled | connecting | ready | reconnecting | failed | stopped" }],
     ["toolCount", "u32"],
     ["tools", vec("String"), { default: true }],
+    ["toolsTruncated", "bool", { default: true, doc: "Whether the server's tool list was truncated at the per-server limit (false from older stations)." }],
     ["error", opt("String"), { said: true }],
   ], { doc: "A station-managed third-party MCP server as shown in the station's settings (secrets masked)." }),
   AgentEnvDraft: struct([

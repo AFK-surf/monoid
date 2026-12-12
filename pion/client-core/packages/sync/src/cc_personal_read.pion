@@ -656,6 +656,7 @@ fn ClientCore::personal_refresh_with_pin_k(
   if self.person_lock_entries.length() > 0 {
     self.pair_after(LOCK_ASKED_MS, "personal read deadline", fn() -> Unit { once(Ok(None)) })
   }
+  self.personal_drain_pending_retire(fence.sub)
   self.personal_refresh_k(fence, at, once, corroborate=corroborate)
 }
 
@@ -728,7 +729,7 @@ fn ClientCore::personal_read_cloud_k(
       }
       // Cloud Account DO is account-wide across every workspace: explicit empty `entries: []` (or a valid chain for
       // WAL resume) confirms absence of any competing root; malformed responses or invalid chains stay fail-closed.
-      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub).is_some())
+      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub, self.verified_person_crypto()).is_some())
       let store_fresh = if corroborate && (self.personal_unasked().length() > 0 || rd.unanswered.length() > 0) { false } else { cloud_fresh }
       let made = match no {
         Some(x) => Some(self.personal_heard_of(x, [entries], cloud_fresh, if self.personal_stations().length() == 0 { true } else { rd.reached_answered }, [], unanswered=rd.unanswered, store_fresh=Some(store_fresh)))
@@ -780,9 +781,14 @@ fn ClientCore::personal_read_cloud_k(
       }
     }
     let (entries, entries_explicit) = match step {
-      CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-        Some(xs) => (xs, true)
-        None => ([], false)
+      CloudLockStep::Done(j) => {
+        if mv_strings(base_codec::json_get(j, "serves")).contains("person-retire") {
+          self.lock_writes.personal.cloud_retire_served = true
+        }
+        match cloud_lock_entries_of(j) {
+          Some(xs) => (xs, true)
+          None => ([], false)
+        }
       }
       CloudLockStep::Refused(e, _, _) => {
         if fallback_to_fail_closed {
@@ -800,8 +806,9 @@ fn ClientCore::personal_read_cloud_k(
     }
     let pinned = self.personal_pinned()
     if pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) != personal_root_of(pinned) {
-      // (the cloud's root is another: the pinned root's own history read too, so its removals reach this device)
-      let path = PERSONAL_LOCK_PATH + "?root=" + personal_root_of(pinned)
+      let pinned_root = personal_root_of(pinned)
+      // (the cloud's root is another: the pinned root's own history read too, so its removals and recovery retire reach this device)
+      let path = PERSONAL_LOCK_PATH + "?root=" + pinned_root
       self.cloud_lock_req_k(sub, "GET", path, None, LOCK_ASKED_MS, may, fn(old : CloudLockStep) -> Unit {
         let olds = match old {
           CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
@@ -810,13 +817,18 @@ fn ClientCore::personal_read_cloud_k(
           }
           _ => []
         }
-        if olds.length() > 0 && personal_root_of(olds) == personal_root_of(pinned) {
+        self.personal_eval_cloud_root_diff(sub, pinned, entries, olds)
+        if olds.length() > 0 && personal_root_of(olds) == pinned_root {
           heard(olds, true)
         } else {
           heard(entries, entries_explicit)
         }
       })
       return
+    } else if pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) == personal_root_of(pinned) {
+      if self.personal_clear_non_cas_head(sub) {
+        self.adb_lock_changed()
+      }
     }
     heard(entries, entries_explicit)
   })

@@ -1560,7 +1560,7 @@ test "w17b2_shared_clone_packs_and_preview_frame_reader" {
     "r1",
     "/data/repos/r1",
     true,
-    fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool) -> (Bool, String) {
+    fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
       git_calls.push(args.join(" "))
       if args.length() >= 3 && args[2] == "--get-all" {
         (true, "false\nfalse\n")
@@ -1587,9 +1587,13 @@ test "w17b2_shared_clone_packs_and_preview_frame_reader" {
   let gc_runs = [0]
   let hooks = UpkeepHooks::{
     ..empty_upkeep_hooks(),
-    repo_git: Some(fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool) -> (Bool, String) {
+    repo_git: Some(fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
       if args.length() >= 3 && args[2] == "--get-all" {
         (true, if args[3] == "gc.auto" { "0\n" } else { "false\n" })
+      } else if args.contains("--get-regexp") {
+        (false, "")
+      } else if !args.contains("gc") {
+        (false, "")
       } else {
         gc_runs[0] = gc_runs[0] + 1
         (false, "timeout")
@@ -1606,7 +1610,7 @@ test "w17b2_shared_clone_packs_and_preview_frame_reader" {
     }
   }
   drive_round(upkeep, now, hooks) // daily round: runs gc, records failure
-  expect(gc_runs[0] == 1 && upkeep.gc_failed.contains("/data/repos/r1"), "daily round ran gc and recorded failure")
+  expect(gc_runs[0] == 1 && upkeep.gc_failures.contains("/data/repos/r1"), "daily round ran gc and recorded failure")
   drive_round(upkeep, now + 60000L, hooks) // non-daily round: skips failed clone
   expect(gc_runs[0] == 1, "non-daily round skipped failed clone")
   drive_round(upkeep, now + REPO_BRANCHES_EVERY_MS + 1000L, hooks) // next daily round: retries
