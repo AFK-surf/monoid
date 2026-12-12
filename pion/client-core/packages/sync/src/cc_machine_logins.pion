@@ -104,9 +104,9 @@ fn ClientCore::ml_next_seq(self : ClientCore, st : String) -> Int64 {
   n
 }
 
-fn ClientCore::push_machine_logins(self : ClientCore, st : String) -> Unit {
+fn ClientCore::push_machine_logins(self : ClientCore, st : String, with_marks : Bool = true) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    if t.name == "workspaceMarks" { return true }
+    if t.name == "workspaceMarks" { return with_marks }
     (t.name == "machineLogins" || t.name == "machineLogin" || t.name == "machineLoginScreen") && topic_text(t, "station") == st
   })
 }
@@ -338,7 +338,8 @@ fn ClientCore::machine_logins_shown(self : ClientCore, topic : protocol::Topic) 
 /// down says why at once (`topics.ts` `LINKED`).
 fn ClientCore::machine_logins_link_moved(self : ClientCore, st : String) -> Unit {
   if self.machine_logins_held(st).supported.is_none() {
-    self.push_machine_logins(st)
+    // A mark reads the held name and expiry (mark_login), neither of which the link changes.
+    self.push_machine_logins(st, with_marks=false)
   }
 }
 

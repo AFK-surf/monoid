@@ -86,6 +86,18 @@ fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], change
 /// (the core, or a runtime answering it itself with its own changed keys), so none is left stale or kept for ever.
 /// A scoped list (`ws_scope`) takes only its own workspace's rows: another's stay for that one's list.
 fn ClientCore::take_dirty_rows(self : ClientCore, ws_scope : String, changed_keys : Option[Array[(String, String)]]) -> Option[Array[(String, String)]] {
+  // A failed thread lookup cannot tell us which IDs changed. Consume the
+  // wider refresh only when answering a list that covers that station.
+  let mut all = false
+  if self.pending_dirty_stations.length() > 0 {
+    for st in self.pending_dirty_stations.keys() {
+      if ws_scope.length() == 0 || self.membership.station_workspace(st, fallback_ws=self.workspace) == ws_scope {
+        self.pending_dirty_stations.remove(st)
+        all = true
+      }
+    }
+  }
+  let changed_keys = if all { None } else { changed_keys }
   if self.pending_dirty_rows.length() == 0 {
     return changed_keys
   }
@@ -103,6 +115,7 @@ fn ClientCore::take_dirty_rows(self : ClientCore, ws_scope : String, changed_key
     return changed_keys
   }
   self.pending_dirty_rows.clear()
+  self.pending_dirty_index = None
   for i in 0..<left.length() {
     self.pending_dirty_rows.push(left[i])
   }
@@ -112,6 +125,16 @@ fn ClientCore::take_dirty_rows(self : ClientCore, ws_scope : String, changed_key
       let out : Array[(String, String)] = []
       for i in 0..<keys.length() {
         out.push(keys[i])
+      }
+      // Only index the suffix. Two dirty rows on a long prefix should
+      // cost no map, and callers may supply a prefix with duplicates.
+      if dirty.length() > DIRTY_LINEAR {
+        let remaining = dirty_row_index(dirty)
+        for row in keys { let _ = take_dirty_key(remaining, row) }
+        for row in dirty {
+          if take_dirty_key(remaining, row) { out.push(row) }
+        }
+        return Some(out)
       }
       for i in 0..<dirty.length() {
         let mut seen = false
