@@ -637,6 +637,21 @@ pub fn move_workspace(src : Source, id : String, onto : String) -> Unit {
 }
 
 ///|
+/// The workspace used by a chat's settings and station rows.
+pub fn chat_workspace(src : Source, r : ChatRef) -> Workspace {
+  let (now, all, _, _) = workspace_in_view(src)
+  // Legacy station names carry no workspace. A qualified address must never borrow the shell's workspace.
+  let id = settings::workspace_of(r.station)
+  if id == r.station {
+    return now.unwrap_or(Workspace::{ id: "", name: "", emoji: "", icon: "", email: "" })
+  }
+  for w in all {
+    if w.id == id { return w }
+  }
+  Workspace::{ id: id, name: "", emoji: "", icon: "", email: "" }
+}
+
+///|
 /// The workspace in view (the one switched to here, else the one last open, else the first once every account has
 /// answered; None while none is known yet: the prefs, which say the one last open, not read yet among them), every
 /// workspace visible in navigation, whether every account has answered, whether invitations wait.

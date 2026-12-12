@@ -122,8 +122,7 @@ pub fn open_fixture(mode : String) -> Unit {
     "chat-model-pop" | "chat-model-pop-acp" => sfpages::open_triple(r.station, "session:s-c1")
     "chat-model-accounts" => sfpages::open_triple_accounts(r.station, "session:s-c1")
     // (what is typed is looked for as the bar is first drawn)
-    // (what is typed is looked for as the bar is first drawn)
-    "chat-find" => sfpages::find_preset(side_key(r), "截图")
+    "chat-find" => find_at_start.v = Some((side_key(r), "截图"))
     // the long chat of two people (outline_fixture.mbt), the list away from its end, at a message of 昨天's; its
     // outline opened from what shows (its rail on a wide page, else its round button), words typed in it
     // (chat-outline-long: one of 240 said by people, its list holding the last forty, its outline open)

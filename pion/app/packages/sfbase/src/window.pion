@@ -61,7 +61,7 @@ pub fn first_lone_page() -> Option[Page] {
 ///|
 /// The size a window of its own for `p` opens at, and the least it is made (WindowSpec: w, h, minW, minH, in points),
 /// and its role, by the kind of page: a station's screen, a terminal, a chat's tab.
-fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
+fn window_spec(p : Page, notice : Bool) -> (String, Double, Double, Double, Double) {
   match p {
     Page::Terminal(_) => ("terminal", 880.0, 580.0, 420.0, 300.0)
     // (a picture, a film or a song sent from the whole window's viewer: as big as that showed it)
@@ -72,6 +72,8 @@ fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
     .DrivePlay(_) => ("player", 1120.0, 720.0, 480.0, 320.0)
     .Service(_, _) | .PreviewFile(_, _, _, _) => ("service", 1120.0, 800.0, 420.0, 320.0)
     // (a chat of its own: its messages' column and its composer, as a desktop's chat reads)
+    // Hosts save the last window size by role. Keep the two initial sizes independent.
+    .Chat(_) if notice => ("chat-notice", 560.0, 640.0, 420.0, 360.0)
     .Chat(_) => ("chat", 960.0, 780.0, 420.0, 360.0)
     .WebPage(_) => ("browser", 1160.0, 800.0, 480.0, 360.0)
     _ => ("screen", 1120.0, 760.0, 480.0, 360.0)
@@ -138,7 +140,7 @@ pub fn window_title(p : Page) -> String {
 /// What a window of its own is started with to show `p` (window_page reads it back): a station's screen, a terminal, a
 /// chat's tab (`screen`, `terminal`, `sideTab`), and how the window is made, as every host reads it (`role`, `title`,
 /// `w`, `h`, `minW`, `minH`: window_spec); None for a page that goes in none.
-pub fn window_text(p : Page) -> Option[String] {
+pub fn window_text(p : Page, notice? : Bool) -> Option[String] {
   let (what, title) : (collections::OrderedMap[String, codec::Json], String) = match p {
     Page::Screen(at) =>
     (({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("screen", codec::Json::String(at.screen)), ("title", codec::Json::String(at.title)), ("owner", codec::Json::String(window_page_owner(p)))])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
@@ -161,7 +163,7 @@ pub fn window_text(p : Page) -> Option[String] {
     (collections::ordered_map_from_array([("webPage", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(at.id)), ("url", codec::Json::String(at.url)), ("owner", codec::Json::String(at.owner))])))]), window_title(p))
     _ => return Option::None
   }
-  let (role, w, h, min_w, min_h) = window_spec(p)
+  let (role, w, h, min_w, min_h) = window_spec(p, notice.unwrap_or(false))
   what.set("role", codec::Json::String(role))
   what.set("title", codec::Json::String(title))
   what.set("w", codec::Json::Number(w, Option::None))
@@ -318,12 +320,12 @@ enum WindowOpened {
 ///|
 /// Page `p` opened in a window of its own (window_opens_for): whether it was. Where it showed, the caller takes it off;
 /// a window of this run takes over what it showed (window_has_screen).
-pub fn open_window(p : Page) -> Bool {
+pub fn open_window(p : Page, notice? : Bool) -> Bool {
   guard window_opens_for(p) else { return false }
   if window_front(p) {
     return true
   }
-  match (window_text(p), window_key(p)) {
+  match (window_text(p, notice?=notice), window_key(p)) {
     (Some(what), Some(key)) => {
       if ui::windows_here() {
         // (what it plays goes on there as it was, not paused nor closed as the node that drew it here goes)
@@ -851,9 +853,21 @@ pub fn window_jump(p : Page) -> Bool {
 }
 
 ///|
-/// Page `p` taken back from the window of this run that shows it (移回此处, 移回主窗口): what it holds handed back as it
-/// is (window_gives_back), the window closed, the first window to the front. Whether a window showed it.
+/// Take the page back here. Other kinds of pages still return to the first window.
 pub fn window_take_back(p : Page) -> Bool {
+  guard window_hand_back(p) else { return false }
+  if p is .Chat(_) {
+    let here = current_shell()
+    if here == 0 { first_window_back() } else { ui::window_front_here(here) |> ignore }
+  } else {
+    hostapi::window_front_id(0) |> ignore
+  }
+  true
+}
+
+///|
+/// Hand the page back before the caller brings its destination to the front.
+fn window_hand_back(p : Page) -> Bool {
   guard signals::untracked(fn() { window_showing(p) }) is Some(wid) else { return false }
   // (told where it was only once the window is closed: what it holds, a site view, a player's picture, placed there
   // after that window let go of it, never before)
@@ -863,7 +877,6 @@ pub fn window_take_back(p : Page) -> Bool {
     ui::window_close_here(wid)
     windows_here_changed()
   })
-  hostapi::window_front_id(0) |> ignore
   true
 }
 

@@ -247,7 +247,9 @@ fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v :
       _ => false
     }
   }
-  neighbour(src, w, 1)
+  if here() {
+    neighbour(src, w, 1)
+  }
   if here() {
     neighbour(src, w, -1)
   }

@@ -68,6 +68,7 @@ pub fn reset() -> Unit {
   first_page_ready_timing.v = Option::None
   place_switch.put(1.0, loc="src/sfapp/app.pion@stillfail")
   home_sheet_at_start.v = false
+  find_at_start.v = Option::None
   sfbase::peeks_reset()
   share_files_handed.v = false
   share_in.shared.set(Option::None)
@@ -746,7 +747,14 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
 /// view in it, built the old way on the window's ground (`view` the old frame around it: what every state shares, the
 /// theme, the window's sides, the layers over it).
 pub fn app_tree(src : sfbase::Source) -> (view::View) -> Unit {
-  fn(root) { window_shell_tree(root, src, 0) }
+  fn(root) {
+    // A fixture can be prepared before the Tester creates the window that owns the find field.
+    if find_at_start.v is Some((key, words)) {
+      find_at_start.v = Option::None
+      sfpages::find_preset(key, words)
+    }
+    window_shell_tree(root, src, 0)
+  }
 }
 
 ///|
@@ -1231,6 +1239,15 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
           let (ws, pages, wide, _, _) = said
           sfbase::history_note(ws, wide && pages == [.Home], src=src)
         })
+        // Resolve the owner before a cold-start notification can open its window.
+        // A version change alone must not restore stale owners. A read error must release a pending tap.
+        v.reacts(fn() {
+          let ws = src.topic("workspaces", collections::ordered_map_new()).get()
+          (ws.value, ws.error is Some(_))
+        }, fn(ws) {
+          sfbase::workspace_owners_sync_json(ws.0)
+          if sfbase::process_host_is(wid) && !src.read_only { sfbase::notices_resume(src) }
+        })
         // a tapped notification consumed ahead of first_page_node (between frames via outside_notice, or on cold start)
         sfbase::notices_opened_node(v, src, host=fn() { sfbase::process_host_is(wid) })
         // the first page's wait, at the moments its causes come (first_page_node)
@@ -1265,10 +1282,6 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         // signed in, the shell it is laid out in a node picked by the window's width and what is in view
         // (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels' nodes
         // (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width
-        // keep per-workspace account ownership in sync outside computed getters
-        v.reacts(fn() { src.topic("workspaces", collections::ordered_map_new()).get().value }, fn(ws) {
-          sfbase::workspace_owners_sync_json(ws)
-        })
         // notify workspace switches across ALL entrypoints (switcher, deep links, history restore, notifications)
         let prev_picked = signals::ref_new(sfbase::app.picked.untracked())
         v.reacts(fn() { sfbase::app.picked.get() }, fn(now) {
@@ -1429,6 +1442,11 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       // by its button there)
       Some((.Chat(r), 0)) => {
         q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+        if !src.read_only {
+          q.reacts(fn() { ui::window_visible_of(wid) && ui::window_focused_of(wid) }, fn(active) {
+            sfbase::notices_window_chat(wid, if active { Some(r) } else { None })
+          })
+        }
         sfdesk::chat_window_node(q, src, r)
       }
       Some((.Chat(_), 1)) => {

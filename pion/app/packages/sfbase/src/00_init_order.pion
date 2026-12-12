@@ -37935,6 +37935,12 @@ let notice_cancelled_by : collections::OrderedMap[Int, String] = collections::or
 let notice_targets : collections::OrderedMap[String, LinkTarget] = collections::ordered_map_new()
 let notice_target_order : Array[String] = []
 
+// A parsed tap has no account to bind it to until the workspace is known. Never carry it past sign-out.
+let notice_waiting : Array[(LinkTarget, Option[Double], Bool)] = []
+let init_notice_waiting : Unit = on_account_revoked(fn(old) {
+  if old != "" { notice_waiting.clear() }
+})
+
 // (the library's copy keys say a copy the system refused in the toast, as the app's own do: act.pion's copy_then)
 let init_copy_failed : Unit = sf::set_copy_failed(copy_failed_said)
 
