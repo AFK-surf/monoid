@@ -516,6 +516,9 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      // (a thread whose messages are taken again is told anew should its chats be refused again: Node's `workspace.ts`
+      // clears its mark as the thread recovers)
+      away_told_clear(away_key_of(ws.unwrap_or(""), ev.connect_id, ev.channel, ev.thread_ts))
       for item in said { cloud_notify_said_entries(w, db, data, owner, item.0, [item.1], now) }
       for key in made { chat_made(owner, key, now) }
       remote_meta_warm_inbound(owner.stop, data, ws.unwrap_or(""), ev.connect_id, ev.author, owner.box)
@@ -530,14 +533,23 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       v
     }
     Err(e) => {
-      // (a Telegram message whose new chat is refused for good is acked, so the bot's offset moves on and no update waits
-      // behind it for ever; its thread is told below. Any other error is not: the update comes again)
-      match ack { Some(ch) => { let _ = ch.send(ev.kind == "telegram" && inbound_refused_for_good(e)) }; None => () }
       match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
+      // (a Telegram message whose new chat is refused for good is told, and acked only once its notice went or Telegram
+      // can never take it, so the bot's offset moves on and no update waits behind it for ever, and one whose notice
+      // failed for now comes again, as Node's post-then-ack does. Any other error is not acked: the update comes again)
+      let for_good = ev.kind == "telegram" && inbound_refused_for_good(e)
       match refusal {
-        Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
-        // (a Telegram message not acked is taken again later, so nothing is said of it: only a refusal for good is told, as Node)
-        _ => if ev.kind != "telegram" || inbound_refused_for_good(e) { connect_refused_told(owner, home, ev, e) }
+        Some(out) if e.starts_with(CONNECT_REFUSED) => {
+          out.push(e)
+          match ack { Some(ch) => { let _ = ch.send(for_good) }; None => () }
+        }
+        _ => if for_good {
+          connect_refused_told_ack(owner, home, ev, e, ack)
+        } else {
+          match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+          // (a Telegram message not acked is taken again later, so nothing is said of it: only a refusal for good is told, as Node)
+          if ev.kind != "telegram" { connect_refused_told(owner, home, ev, e) }
+        }
       }
       false
     }

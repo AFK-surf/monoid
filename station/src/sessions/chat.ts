@@ -140,6 +140,9 @@ export interface ChatSurface {
   /// carry files refuse them. `card`: the question it asks (an options or text card, chat_post's), where `cards` says
   /// the platform shows them.
   post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string>;
+  /// Whether a failed `post` is one the platform can never take (a chat that is gone, a bot kicked): the hub passes an
+  /// update whose notice fails so, where it keeps one that may go later. Absent: no post fails so.
+  undeliverable?(error: unknown): boolean;
   /// The answer cards it shows (options and text; Slack's and Feishu's buttons and fields): absent, none but the
   /// station's chats.
   cards?: boolean;

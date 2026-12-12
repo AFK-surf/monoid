@@ -336,6 +336,53 @@ describe("telegram polling", () => {
     }
   });
 
+  it("a refused chat's notice that Telegram refuses for now keeps the offset; one it can never take is passed", async () => {
+    // (an ACP connect that binds no profile: its new chat is refused for good, and its thread is told so)
+    const run = async (refuse: Json | null, f: (o: { state: TelegramState; fake: ReturnType<typeof makeFake>; time: ReturnType<typeof testClock>; push: () => void }) => Promise<void>) => {
+      const dir = makeTemp();
+      const time = testClock();
+      const store = Store.open(":memory:", null, time.clock);
+      const cfg = hubConfig({ profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h") }], connects: [{ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "acp" } }] }, dir);
+      const fake = makeFake();
+      if (refuse !== null) fake.handlers.sendMessage = () => fake.fail(refuse.status, refuse.description) as unknown as Json;
+      const state = new TelegramState(join(dir, "telegram-state.json"));
+      const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+      const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "mybot" ? surface : undefined), drivers: [new FakeDriver("claude")], mcpUrl: "http://127.0.0.1:1/mcp", internal: null });
+      hub.actor = (() => ({ kick() {}, stop() {}, compact() {} })) as unknown as typeof hub.actor;
+      try {
+        fake.push([update(7, message(10, "hello"))]);
+        await surface.start((ev) => hub.receive("mybot", ev));
+        await settle();
+        await f({ state, fake, time, push: () => fake.push([update(7, message(10, "hello"))]) });
+      } finally {
+        await surface.stop();
+        await hub.shutdown();
+        store.close();
+      }
+    };
+    // 500: Telegram is failing for now. The update is kept, and comes again, and is passed once the notice went.
+    await run({ status: 500, description: "Internal Server Error" }, async ({ state, fake, time, push }) => {
+      assert.equal(fake.of("sendMessage").length, 1, "the notice was tried");
+      assert.equal(state.offset("k"), null, "not acked: the update comes again");
+      fake.handlers.sendMessage = undefined as never;
+      push();
+      await time.adjust(1000);
+      await settle();
+      assert.equal(state.offset("k"), 8, "the notice went: acked");
+    });
+    // 403 (the bot was blocked or kicked) and a chat or topic gone: no notice will ever go, so the update is passed
+    for (const never of [{ status: 403, description: "Forbidden: bot was blocked by the user" }, { status: 400, description: "Bad Request: chat not found" }, { status: 400, description: "Bad Request: TOPIC_CLOSED" }, { status: 400, description: "Bad Request: message thread not found" }]) {
+      await run(never, async ({ state, fake }) => {
+        assert.equal(fake.of("sendMessage").length, 1, never.description);
+        assert.equal(state.offset("k"), 8, `${never.description}: passed, so a dead chat blocks no other`);
+      });
+    }
+    // a 400 that is no such thing (the words are wrong) is not passed
+    await run({ status: 400, description: "Bad Request: message is too long" }, async ({ state }) => {
+      assert.equal(state.offset("k"), null);
+    });
+  });
+
   it("keeps a photo's file when its update comes again after the files could not be written", async () => {
     const dir = makeTemp();
     const time = testClock();

@@ -18,12 +18,40 @@ pub struct TgOutFile {
 enum TgFail {
   Api(TgApiError)
   Said(String)
+  // Said, and one Telegram will never take (a blocked or kicked bot)
+  Never(String)
 }
 
 fn tg_fail_text(f : TgFail) -> String {
   match f {
     Api(e) => e.text()
     Said(s) => s
+    Never(s) => s
+  }
+}
+
+/// A post that failed: what people are told, and whether Telegram can never take it (a 403, or a 400 saying the chat or
+/// topic is gone, closed or the bot cannot write there: surface.ts `undeliverable`). A notice that fails so is passed,
+/// where one that may go later keeps its update (connects_live.pion).
+pub struct TgPostError {
+  pub text : String
+  pub never : Bool
+}
+
+fn tg_post_said(text : String) -> TgPostError { TgPostError::{ text, never: false } }
+
+/// `/chat not found|bot was kicked|TOPIC_CLOSED|message thread not found|not enough rights/i` of a 400.
+pub fn tg_undeliverable_400(status : Int, description : String) -> Bool {
+  if status != 400 { return false }
+  let d = station_common::ascii_lower(description)
+  d.contains("chat not found") || d.contains("bot was kicked") || d.contains("topic_closed") || d.contains("message thread not found") || d.contains("not enough rights")
+}
+
+fn tg_fail_error(f : TgFail) -> TgPostError {
+  match f {
+    Api(e) => TgPostError::{ text: e.text(), never: tg_undeliverable_400(e.status, e.description) }
+    Said(s) => TgPostError::{ text: s, never: false }
+    Never(s) => TgPostError::{ text: s, never: true }
   }
 }
 
@@ -113,7 +141,7 @@ fn tg_sending(
           if host_runtime::cancelled(stop) { return Err(TgFail::Said(tg_stopped_error())) }
           tg_sending(w, stop, words, call, true)
         }
-        Blocked => Err(TgFail::Said(tg_refused_text(words, e)))
+        Blocked => Err(TgFail::Never(tg_refused_text(words, e)))
         RateLimited(_) => Err(TgFail::Said(tg_refused_text(words, e)))
         _ => Err(TgFail::Api(e))
       }
@@ -142,11 +170,12 @@ fn tg_attempt(
   cur : station_connects::TgChunk,
   fallback : Array[station_connects::TgChunk],
   has_keyboard : Bool,
-) -> Result[(String, String), String] {
+) -> Result[(String, String), TgPostError] {
   let call = fn() -> Result[base_codec::Json, TgApiError] { tg_api(token, "sendMessage", base_codec::json_obj(params)) }
   match tg_sending(w, stop, words, call, false) {
     Ok(sent) => Ok((tg_message_id(sent), chat))
-    Err(Said(s)) => Err(s)
+    Err(Said(s)) => Err(tg_post_said(s))
+    Err(Never(s)) => Err(TgPostError::{ text: s, never: true })
     Err(Api(e)) => {
       let action = station_connects::tg_send_action(
         e.status,
@@ -180,7 +209,7 @@ fn tg_attempt(
           tg_attempt(w, stop, words, token, tg_set(tg_set(bare, "chat_id", tg_chat_json(at)), "text", base_codec::json_str(text)), at, next, fallback, has_keyboard)
         }
         Migrate(to) => tg_attempt(w, stop, words, token, tg_set(params, "chat_id", tg_chat_json(to)), to, cur, fallback, has_keyboard)
-        _ => Err(e.text())
+        _ => Err(tg_fail_error(TgFail::Api(e)))
       }
     }
   }
@@ -245,7 +274,7 @@ fn tg_send_text(
   keyboard : Option[base_codec::Json],
   fallback : Array[station_connects::TgChunk],
   reply_to : Option[String],
-) -> Result[(String, String), String] {
+) -> Result[(String, String), TgPostError] {
   let params = tg_text_params(chat, topic, chunk, keyboard, reply_to)
   tg_attempt(w, stop, words, token, params, chat, chunk, fallback, keyboard.is_some())
 }
@@ -289,25 +318,44 @@ pub fn telegram_post(
   card : Option[base_codec::Json],
   files : Array[TgOutFile],
 ) -> Result[String, String] {
-  if host_runtime::cancelled(stop) { return Err(tg_stopped_error()) }
+  match telegram_post_typed(w, stop, words, token, channel, thread_ts, reply_to, message, card, files) {
+    Ok(id) => Ok(id)
+    Err(e) => Err(e.text)
+  }
+}
+
+/// `telegram_post`, its failure told with whether Telegram can never take it (`TgPostError`).
+pub fn telegram_post_typed(
+  w : World,
+  stop : host_runtime::CancelToken,
+  words : host_upkeep::Words,
+  token : String,
+  channel : String,
+  thread_ts : String,
+  reply_to : Option[String],
+  message : String,
+  card : Option[base_codec::Json],
+  files : Array[TgOutFile],
+) -> Result[String, TgPostError] {
+  if host_runtime::cancelled(stop) { return Err(tg_post_said(tg_stopped_error())) }
   let (chat0, topic) = match station_connects::tg_address_of(channel, thread_ts) {
     Some(a) => a
-    None => return Err("not a Telegram thread: " + channel + "/" + thread_ts)
+    None => return Err(tg_post_said("not a Telegram thread: " + channel + "/" + thread_ts))
   }
   let sizes : Array[Int64] = []
   for f in files {
     let size = match tg_file_size(f.path) {
       Some(s) => s
-      None => return Err("cannot read file " + f.name)
+      None => return Err(tg_post_said("cannot read file " + f.name))
     }
     if size > station_connects::TG_MAX_UPLOAD_BYTES {
-      return Err(words.tr("station.telegram.fileTooBig", [("name", f.name), ("size", tg_size_text(size))]))
+      return Err(tg_post_said(words.tr("station.telegram.fileTooBig", [("name", f.name), ("size", tg_size_text(size))])))
     }
     sizes.push(size)
   }
   let formatted = station_connects::tg_format_card(message, card, words.tr("station.telegram.replyHint", []))
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
-  if chunks.length() == 0 && files.length() == 0 { return Err("nothing to post") }
+  if chunks.length() == 0 && files.length() == 0 { return Err(tg_post_said("nothing to post")) }
   let fallback : Array[station_connects::TgChunk] = match (formatted.keyboard, card) {
     (Some(_), Some(c)) => station_connects::tg_fallback_chunks(chunks, station_connects::tg_numbered_options(c), station_connects::TG_MAX_CHUNK)
     _ => []
@@ -318,7 +366,7 @@ pub fn telegram_post(
   let mut chat = chat0
   let mut i = 0
   while i < chunks.length() {
-    if host_runtime::cancelled(stop) { return Err(tg_stopped_error()) }
+    if host_runtime::cancelled(stop) { return Err(tg_post_said(tg_stopped_error())) }
     let last = i == chunks.length() - 1
     let kb : Option[base_codec::Json] = if last { formatted.keyboard } else { None }
     let fb : Array[station_connects::TgChunk] = if last { fallback } else { [] }
@@ -333,11 +381,11 @@ pub fn telegram_post(
   }
   let mut k = 0
   while k < files.length() {
-    if host_runtime::cancelled(stop) { return Err(tg_stopped_error()) }
+    if host_runtime::cancelled(stop) { return Err(tg_post_said(tg_stopped_error())) }
     let f = files[k]
     let bytes = match tg_read_file(f.path) {
       Ok(b) => b
-      Err(e) => return Err(e)
+      Err(e) => return Err(tg_post_said(e))
     }
     let kind = if station_connects::tg_is_photo(f.name, sizes[k]) { "photo" } else { "document" }
     let call = fn() -> Result[base_codec::Json, TgApiError] { tg_send_file(token, kind, chat, topic, f.name, bytes) }
@@ -345,7 +393,7 @@ pub fn telegram_post(
       Ok(sent) => {
         if first.is_none() { first = Some(tg_message_id(sent)) }
       }
-      Err(e) => return Err(tg_fail_text(e))
+      Err(e) => return Err(tg_fail_error(e))
     }
     k = k + 1
   }
@@ -353,7 +401,7 @@ pub fn telegram_post(
     Some(a) => Ok(a)
     None => match first {
       Some(f) => Ok(f)
-      None => Err("nothing to post")
+      None => Err(tg_post_said("nothing to post"))
     }
   }
 }

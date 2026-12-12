@@ -2112,7 +2112,11 @@ export class Hub {
         if ((connect.kind === "weixin" || connect.kind === "telegram") && !(error instanceof PermanentSessionError)) {
           throw error;
         }
-        await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
+        // (a notice that fails keeps the update, as a durable-cursor transport must; one its platform can never take is passed)
+        await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []).catch((e) => {
+          if (chat.undeliverable?.(e) !== true) throw e;
+          log.warn("hub", "notice of a refused chat cannot be delivered; its update is passed", { session: key, error: (e as Error).message });
+        });
         return;
       }
       // As the broker did: a new session says first where it can be followed. Once, as it starts; not waited for. In

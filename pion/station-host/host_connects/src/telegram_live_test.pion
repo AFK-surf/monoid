@@ -346,6 +346,29 @@ test "telegram: an update the handler answers Ok to moves the offset on past it,
   debug_assert(telegram_state_offset(data2, key).is_none() && telegram_ask_offset(data2, key, mem2).is_none(), "its offset is kept: it comes again")
 }
 
+test "a refusal whose notice fails stops the batch at it; the next chat's update in the same batch waits and is taken after it" {
+  let data = make_temp_dir("tg_notice_fails")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let seen : Array[Int64] = []
+  // (update 31 is a refused chat's message whose notice could not be sent for now: its ack is false)
+  let failing = fn(u : base_codec::Json) -> Result[Unit, String] {
+    let id = tg_update_id(u).unwrap_or(0L)
+    seen.push(id)
+    if id == 31L { Err("telegram inbound delivery not durably accepted") } else { Ok(()) }
+  }
+  let batch = tg_test_updates("[{\"update_id\":30},{\"update_id\":31},{\"update_id\":32}]")
+  let first = telegram_process_updates(data, key, batch, mem, failing)
+  debug_assert(first is Err(_) && seen == [30L, 31L], "stopped at the refusal: the next chat's update is not handled")
+  debug_assert(telegram_state_offset(data, key) == Some(31L) && telegram_ask_offset(data, key, mem) == Some(31L), "the offset stays at the refusal's update")
+  // the notice goes this time (or can never go): the refusal is acked and the next chat's update follows in the same batch
+  let seen2 : Array[Int64] = []
+  let taking = fn(u : base_codec::Json) -> Result[Unit, String] { seen2.push(tg_update_id(u).unwrap_or(0L)); Ok(()) }
+  let again = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":31},{\"update_id\":32}]"), mem, taking)
+  debug_assert(again is Ok(2) && seen2 == [31L, 32L], "both are taken")
+  debug_assert(telegram_state_offset(data, key) == Some(33L), "the offset is past the next chat's update")
+}
+
 test "telegram send: a text card's last message is the one it is ended on, as a question's with its keyboard is" {
   debug_assert(tg_card_is_asked(true, "options"), "a question with its keyboard")
   debug_assert(tg_card_is_asked(false, "options"), "its buttons refused: its last numbered message")

@@ -24,6 +24,13 @@ type Json = any;
 const MAX_BACKOFF_MS = 60_000;
 const MAX_RETRY_AFTER_MS = 300_000;
 const MAX_SEND_WAIT_S = 30;
+
+/// A send Telegram refused for good: the bot was blocked or kicked (403), or the chat or topic is gone or closed. It is
+/// worded for people as it is thrown. Nothing sent there will ever go, so a notice that fails so is no reason to keep an
+/// update (`TelegramSurface.undeliverable`).
+export class TelegramUndeliverable extends Error {}
+const UNDELIVERABLE_RE = /chat not found|bot was kicked|TOPIC_CLOSED|message thread not found|not enough rights/i;
+
 /// Failures in a row before the status says so (the first ones are what a connection does).
 const QUIET_FAILURES = 3;
 const MAX_LABEL = 64;
@@ -587,9 +594,16 @@ export class TelegramSurface implements Connection {
     }
   }
 
+  /// Whether a failed post is one Telegram can never take (a 403, or a 400 that says the chat or topic is gone): the hub
+  /// then passes the update its notice was for, so a dead chat never holds the bot's other chats back.
+  undeliverable(e: unknown): boolean {
+    if (e instanceof TelegramUndeliverable) return true;
+    return e instanceof TelegramApiError && e.status === 400 && UNDELIVERABLE_RE.test(e.description);
+  }
+
   private refused(e: TelegramApiError): Error {
     const lang = stationLang();
-    if (e.status === 403) return new Error(tr(lang, "station.telegram.blocked", { error: e.description }));
+    if (e.status === 403) return new TelegramUndeliverable(tr(lang, "station.telegram.blocked", { error: e.description }));
     if (e.status === 429) return new Error(tr(lang, "station.telegram.rateLimited", { seconds: e.retryAfter ?? 0 }));
     return e;
   }

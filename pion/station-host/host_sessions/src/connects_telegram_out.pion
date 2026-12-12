@@ -46,13 +46,21 @@ fn telegram_post_job_message(w : World, job : ConnectPostJob, staged_files : Arr
 /// A peer's `post` of a Telegram connect this station holds (remote.ts `post`): the agent's words and files, with a
 /// card's keyboard or numbered words. Gives the message's id as `telegram_post` does.
 fn telegram_peer_post(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken, channel : String, thread_ts : String, reply_to : String, text : String, files : Array[String], card : Option[base_codec::Json]) -> Result[String, String] {
+  match telegram_peer_post_typed(w, data, connect_id, stop, channel, thread_ts, reply_to, text, files, card) {
+    Ok(id) => Ok(id)
+    Err(e) => Err(e.text)
+  }
+}
+
+/// `telegram_peer_post`, its failure told with whether Telegram can never take it (`host_connects::TgPostError`).
+fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken, channel : String, thread_ts : String, reply_to : String, text : String, files : Array[String], card : Option[base_codec::Json]) -> Result[String, host_connects::TgPostError] {
   let cfg = match telegram_config_of(data, connect_id) {
     Some(c) => c
-    None => return Err("unknown telegram connect " + connect_id)
+    None => return Err(host_connects::TgPostError::{ text: "unknown telegram connect " + connect_id, never: false })
   }
   let out : Array[host_connects::TgOutFile] = []
   for p in files { out.push(host_connects::TgOutFile::{ path: p, name: basename_of(p) }) }
-  host_connects::telegram_post(w, stop, host_upkeep::config_lang(w, data), cfg.telegram_bot_token, channel, thread_ts, if reply_to != "" { Some(reply_to) } else { None }, text, card, out)
+  host_connects::telegram_post_typed(w, stop, host_upkeep::config_lang(w, data), cfg.telegram_bot_token, channel, thread_ts, if reply_to != "" { Some(reply_to) } else { None }, text, card, out)
 }
 
 /// The token a peer's `working` of a Telegram connect is sent with: none for a connect with no token here, a blank status,

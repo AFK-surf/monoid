@@ -717,7 +717,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalFeishuWorking(_) => ()
     LocalSlackLive(j) => j.refuse()
     TelegramShow(_) => ()
-    ConnectRefused(_) => ()
+    ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => {
       if rid != "" {
