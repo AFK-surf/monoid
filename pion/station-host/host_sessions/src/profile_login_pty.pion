@@ -356,7 +356,7 @@ fn prepare_cli_login_spec(
     // Keep the Google OAuth and Google Cloud choices that agy 1.5.30 no longer shows by default.
     env_set_kv(env, "AGY_UNIFIED_LOGIN", "0")
     env_set_kv(env, "HOME", stage); env_set_kv(env, "USERPROFILE", stage); env.push("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
-    env.push("SSH_CLIENT=127.0.0.1 0 0"); env.push("AGY_CLI_DISABLE_AUTO_UPDATE=1")
+    env.push("SSH_CLIENT=127.0.0.1 0 0"); env.push(station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE)
     return match pty_wrap_command("agy", [], PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
       Some((prog, args)) => Ok((prog, args, stage, None, Some(AgyLoginSteps::new(agy_enterprise, stage))))
       None => { let _ = (station_jobs::sys_fs().remove_dir_all)(stage); Err((400, words.tr("station.login.agyNoTerminal", []))) }

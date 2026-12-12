@@ -2,6 +2,7 @@ import "base_codec"
 import "host_runtime"
 import "host_mesh"
 import "js_json"
+import "station_drivers"
 
 // An Antigravity CLI subscription's sign-in lent (share/index.ts `lendAgyHere`, agents/agy.ts `agyRenew`,
 // `agyLentFile`): its host lends the access token it has while it lasts AGY_LEND_MS; one closer to its end is renewed
@@ -127,7 +128,7 @@ fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json
   write_private(marked,base_codec::json_stringify(agy_marked(had)))?
   let args : Array[String] = ["env"]
   for name in AGY_SCRUBBED { args.push("-u"); args.push(name) }
-  for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,"AGY_CLI_DISABLE_AUTO_UPDATE=1","AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
+  for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE,"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
   let ran = command(w,t,args,AGY_RENEW_MS)
   let fresh = match ran { Ok(_) => read_json(w,marked)?; Err(_) => base_codec::json_null() }
   if ran.is_err() || agy_expiry(fresh) <= clock_now_ms(w) {
