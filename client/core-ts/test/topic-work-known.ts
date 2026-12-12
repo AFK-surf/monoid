@@ -420,6 +420,8 @@ export const KNOWN_TEN: Record<string, number> = {
   "renamed held | stations | ba902e4033e13c6b | steps": 215,
   "renamed held | stations | ba902e4033e13c6b | stepsMax": 215,
   "renamed held | stations | bdbc83913b3f6e8d | stepsMax": 169,
+  "renamed held | stations | d176f615f68239c2 | steps": 1915,
+  "renamed held | stations | d176f615f68239c2 | stepsMax": 1915,
   "said held | messages | 02cbda330df041fe | steps": 124901,
   "said held | messages | 02cbda330df041fe | stepsMax": 124901,
   "said held | stations | 0a4a29f1cd2a419b | calls": 12,
@@ -590,6 +592,8 @@ export const WHY: Record<string, string> = {
     "Run once a station: whether a station's list is kept (list), read again for each of the workspace's stations, so its runs grow with them." + " " + CACHE_TEN,
   "cf97499dd924727e":
     "connect's cold read takes a station's whole thread list (listed) and uses part of it: linear in the chats while what it sends stays. Mender: the database performance line, ordering it by what core.held shows in use.",
+  "d176f615f68239c2":
+    "The chat_find_recent fallback for non-title matches checks +f.station IN (?+). Its station list grows from 5 to 50, as in 2012af066aeb00bd, ba902e4033e13c6b, and bdbc83913b3f6e8d. With SQLite 3.54.1 (#11885), VM steps grow from 1680 to 1915, two above the limit of 1913 (Math.ceil(1680 * 1.1) + 64). Mender: the database performance line.",
   "d4fd80dfd7816815":
     "A station's connects part (station_part.connects)." + " " + CACHE_TEN,
   "dd17ec1ecdc359ec":
