@@ -1,4 +1,5 @@
 import "collections"
+import "dmath"
 import "motion"
 import "sf"
 import "sfbase"
@@ -237,7 +238,9 @@ fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> I
 /// The lead's icon (lead_icon's) in `parent`, 14 in its 10 wide column (2 out of it each side), in `ink` as it is now:
 /// a bell, a check, the archive box; waiting's arc with its three dots breathing one after another; watching's dot
 /// beating, its arcs lit after it, every lead_loop_ms (at rest with motion reduced). `centred`: in the middle of a
-/// column at least as wide as it instead (an option's disc's: need_card_node).
+/// column at least as wide as it instead (an option's disc's: need_card_node). Each part that breathes or is lit is a
+/// node of its own over the icon, its opacity a look by the resident clock (lead_look): a step of it changes only those
+/// looks, never what holds the icon. Watching's beating dot is scaled as it is laid out (its binding reads the clock).
 fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred? : Bool) -> Unit {
   let centred = match centred { Some(x) => x, None => false }
 
@@ -246,14 +249,11 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
     "done" => "check"
     _ => lead
   }
-  // (where in its loop a part `delay` late is: 0 to 1, at rest with motion reduced)
-  let at = fn(v : view::View, delay : Double) {
-    if ui::reduced_motion() {
-      0.0
-    } else {
-      let g = motion::resident_cycle(v, lead_loop_ms) - delay / lead_loop_ms
-      g - g.floor()
-    }
+  // (the parts `parts` of the icon in ink, over the rest of it)
+  let part = fn(b : view::View, parts : Array[Int]) -> view::View {
+    let v = sf::icon_parts_node(b, name, parts, state_icon, .By(ink), loc="src/sfpages/chat_mark_node.pion@stillfail")
+    v.over(.Is(true), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+    v
   }
   parent.box(fn(b) {
     b
@@ -262,29 +262,28 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
     .offset(.Is((if centred { 0.0 } else { -state_icon_out }, 0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail")
     |> ignore
     match lead {
-      // (its arc, and its dots breathing one after another, in one icon)
-      // (its arc, and its dots breathing one after another, in one icon)
-      "wait" =>
-      sf::icon_inks_node(b, name, state_icon, fn(v) {
-        let out = [([0], ink())]
+      // (its arc, and its dots breathing one after another)
+      "wait" => {
+        ui::icon_group(b)
+        part(b, [0]) |> ignore
         for k, d in wait_delays {
-          out.push(([k + 1], sf::alpha(ink(), lead_breathe(at(v, d)))))
+          lead_look(part(b, [k + 1]), d, lead_breathe)
         }
-        out
-      }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-      |> ignore
-      // (its arcs lit after its dot in one icon; its dot beating over them)
-      // (its arcs lit after its dot in one icon; its dot beating over them)
+      }
+      // (its arcs lit after its dot; its dot beating over them, its dot at rest under the one that beats: the icon
+      // read whole)
       "watch" => {
-        sf::icon_inks_node(b, name, state_icon, fn(v) {
-          // (its dot at rest under the one that beats: the icon read whole)
-          collections::arr_concat([([0], ink())], collections::arr_mapi(watch_delays, fn(k, d) { ([2 * k + 1, 2 * k + 2], sf::alpha(ink(), lead_lit(at(v, d)))) }))
-        }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-        |> ignore
+        ui::icon_group(b)
+        part(b, [0]) |> ignore
+        for k, d in watch_delays {
+          lead_look(part(b, [2 * k + 1, 2 * k + 2]), d, lead_lit)
+        }
         b.box(fn(o) {
           o.over(.Is(true), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+          // (scaled as it is laid out, not by a look: a look scales what was drawn at its own size, its edge blurred
+          // and off by a fraction of a pixel from the dot drawn at the size it beats to)
           let dot = sf::icon_parts_node(o, name, [0], state_icon, .By(ink), loc="src/sfpages/chat_mark_node.pion@stillfail")
-          dot.scale(.By(fn() { lead_beat(at(dot, 0.0)) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+          dot.scale(.By(fn() { if ui::reduced_motion() { 1.0 } else { lead_beat(motion::resident_cycle(dot, lead_loop_ms)) } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/chat_mark_node.pion@stillfail")
         |> ignore
       }
@@ -292,6 +291,17 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Each part steps on the same clock. At phase zero every delayed part is in the quiet tail of its
+/// previous loop, at the same opacity as the first part. Holding there also covers reduced motion.
+/// The list, board and chat use opaque inks. Round their opacity to a byte as sf::alpha did.
+fn lead_look(v : view::View, delay : Double, opacity : (Double) -> Double) -> Unit {
+  ui::cycle_look(v, lead_loop_ms, fn(p) {
+    let g = p - delay / lead_loop_ms
+    ui::look(alpha=dmath::round_half_up(255.0 * opacity(g - g.floor())) / 255.0)
+  }, resident=true, held=true, same_box=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
 }
 
 ///|
