@@ -151,8 +151,9 @@ const update = (id: number, msg: Json, kind = "message") => ({ update_id: id, [k
 
 /// A station's Telegram part over a config.json in a temp directory, the fake Bot API and a TestClock; `received` is
 /// what the hub is handed. Connect `mybot` is in the config, with Alice paired.
-async function world(opts: { receive?: (connect: string, event: ChatEvent) => Promise<void>; users?: Json[]; connects?: boolean } = {}) {
+async function world(opts: { receive?: (connect: string, event: ChatEvent) => Promise<void>; users?: Json[]; connects?: boolean; stateFile?: string } = {}) {
   const dir = makeTemp();
+  if (opts.stateFile !== undefined) writeFileSync(join(dir, "telegram-state.json"), opts.stateFile);
   const time = testClock();
   const fake = makeFake();
   const config = new ConfigFile(dir);
@@ -916,6 +917,27 @@ describe("telegram routes", () => {
     }
     throw new Error(`no route ${method} ${path}`);
   };
+
+  it("tells a person whose pairing code the station cannot keep what to do next, and a connect just made stays without one", async () => {
+    await withWorld({ connects: false, stateFile: "{garbage" }, async (w) => {
+      const routes = route(w.parts, w);
+      const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+      const made = await call(routes, "POST", "/telegram/connects", body);
+      assert.equal(made.status, 503);
+      assert.equal(made.body.error, tr("en", "station.telegram.pairingNotKept"));
+      assert.match(made.body.error, /New code/);
+      assert.equal(w.config.raw().connects.length, 1, "the connect was made");
+      const id = w.config.raw().connects[0].id;
+      const again = await call(routes, "POST", `/telegram/connects/${id}/pairings`);
+      assert.equal(again.status, 503, "a code asked for from the connect's page is refused the same way");
+      assert.equal(again.body.error, tr("en", "station.telegram.pairingNotKept"));
+      // the file put right: New code works
+      writeFileSync(join(w.dir, "telegram-state.json"), '{"v":1,"bots":{},"pairings":[]}');
+      const fresh = await call(routes, "POST", `/telegram/connects/${id}/pairings`);
+      assert.equal(fresh.status, 200);
+      assert.match(fresh.body.code, /^[A-Z2-9]{8}$/);
+    });
+  });
 
   it("verifies a token, makes a connect once per bot with a code for its maker, and refuses what is not right", async () => {
     await withWorld({ connects: false }, async (w) => {

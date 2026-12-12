@@ -17,6 +17,13 @@ export type Pairing = {
   expiresAt: number;
 };
 
+/// A pairing code that could not be kept: the file cannot be read, so none is made (the routes say what to do next).
+export class PairingNotKept extends Error {
+  constructor() {
+    super("the pairing code could not be kept");
+  }
+}
+
 type Kept = { v: 1; bots: Record<string, { offset: number }>; pairings: Pairing[] };
 
 export class TelegramState {
@@ -109,7 +116,7 @@ export class TelegramState {
   /// Keeps `p` as the only code its member has for its connect; the expired ones go.
   addPairing(p: Pairing, now: number) {
     if (this.#blocked) this.#load();
-    if (this.#blocked) throw new Error("the pairing code could not be kept");
+    if (this.#blocked) throw new PairingNotKept();
     this.kept.pairings = [...this.pairings(now).filter((q) => !(q.connect === p.connect && q.by === p.by)), p];
     this.save(now);
   }
