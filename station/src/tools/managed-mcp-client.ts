@@ -24,6 +24,7 @@ const HTTP_CLOSE_TIMEOUT_MS = 2_000;
 const MAX_FRAME_BYTES = 12 * 1024 * 1024;
 const MAX_STDERR_BYTES = 4 * 1024;
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+const MAX_LIST_PAGES = 64;
 
 export type UpstreamTool = {
   name: string;
@@ -37,6 +38,7 @@ export type McpClientEvents = {
 };
 
 export type McpClient = {
+  readonly toolsTruncated?: boolean;
   connect(signal?: AbortSignal): Promise<UpstreamTool[]>;
   listTools(signal?: AbortSignal): Promise<UpstreamTool[]>;
   callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply>;
@@ -70,6 +72,35 @@ function parseToolsResult(result: unknown): { tools: UpstreamTool[]; nextCursor?
   }
   const nextCursor = typeof r?.nextCursor === "string" && r.nextCursor !== "" ? r.nextCursor : undefined;
   return { tools, nextCursor };
+}
+
+async function listPagedTools(
+  fetchPage: (cursor: string | undefined) => Promise<unknown>,
+): Promise<{ tools: UpstreamTool[]; truncated: boolean }> {
+  const all: UpstreamTool[] = [];
+  let cursor: string | undefined;
+  let truncated = false;
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const result = await fetchPage(cursor);
+    const parsed = parseToolsResult(result);
+    for (const t of parsed.tools) {
+      if (all.length >= MOST_TOOLS_PER_SERVER) {
+        truncated = true;
+        break;
+      }
+      all.push(t);
+    }
+    if (truncated) break;
+    if (!parsed.nextCursor) {
+      return { tools: all, truncated: false };
+    }
+    if (all.length >= MOST_TOOLS_PER_SERVER) {
+      truncated = true;
+      break;
+    }
+    cursor = parsed.nextCursor;
+  }
+  return { tools: all, truncated: true };
 }
 
 function parseCallResult(result: unknown): ToolReply {
@@ -173,6 +204,7 @@ export class StdioMcpClient implements McpClient {
   private stderrBuf = "";
   private closed = false;
   private exited = false;
+  toolsTruncated = false;
 
   constructor(name: string, cfg: StdioMcpServerConfig, events: McpClientEvents = {}) {
     this.name = name;
@@ -239,19 +271,11 @@ export class StdioMcpClient implements McpClient {
   }
 
   async listTools(signal?: AbortSignal): Promise<UpstreamTool[]> {
-    const all: UpstreamTool[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < 16; page++) {
-      const result = await this.request("tools/list", cursor ? { cursor } : {}, HANDSHAKE_TIMEOUT_MS, signal);
-      const parsed = parseToolsResult(result);
-      for (const t of parsed.tools) {
-        if (all.length >= MOST_TOOLS_PER_SERVER) return all;
-        all.push(t);
-      }
-      if (!parsed.nextCursor) break;
-      cursor = parsed.nextCursor;
-    }
-    return all;
+    const { tools, truncated } = await listPagedTools((cursor) =>
+      this.request("tools/list", cursor ? { cursor } : {}, HANDSHAKE_TIMEOUT_MS, signal),
+    );
+    this.toolsTruncated = truncated;
+    return tools;
   }
 
   async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
@@ -404,6 +428,7 @@ export class RemoteMcpClient implements McpClient {
   private sseEndpoint: string | null = null;
   private sseAbort: AbortController | null = null;
   private ssePending = new Map<number, PendingRpc>();
+  toolsTruncated = false;
 
   constructor(
     name: string,
@@ -438,19 +463,11 @@ export class RemoteMcpClient implements McpClient {
   }
 
   async listTools(signal?: AbortSignal): Promise<UpstreamTool[]> {
-    const all: UpstreamTool[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < 16; page++) {
-      const result = await this.request("tools/list", cursor ? { cursor } : {}, HANDSHAKE_TIMEOUT_MS, signal);
-      const parsed = parseToolsResult(result);
-      for (const t of parsed.tools) {
-        if (all.length >= MOST_TOOLS_PER_SERVER) return all;
-        all.push(t);
-      }
-      if (!parsed.nextCursor) break;
-      cursor = parsed.nextCursor;
-    }
-    return all;
+    const { tools, truncated } = await listPagedTools((cursor) =>
+      this.request("tools/list", cursor ? { cursor } : {}, HANDSHAKE_TIMEOUT_MS, signal),
+    );
+    this.toolsTruncated = truncated;
+    return tools;
   }
 
   async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
