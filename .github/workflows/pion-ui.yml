@@ -132,8 +132,8 @@ permissions:
 
 jobs:
   plan:
-    # (a push to main is planned against its last run unless `vars.PION_UI_MAIN_PLAN` is `off` (`shadow`: logged, all
-    # run); called or dispatched, everything runs)
+    # Main can reuse a pass across one planned skip. With PION_UI_MAIN_PLAN set to off or shadow,
+    # or on a call or dispatch, all jobs run. Shadow also logs the plan.
     if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft) || (github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PION_UI_MAIN_PLAN != 'off')
     # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
     # selected-workflows restriction, and canary prerequisites; this expression is not a fork boundary).
@@ -183,8 +183,8 @@ jobs:
             exit 0
           fi
           if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
-            # (against the last run of main that started: what it saw pass and nothing it reads changed is not run
-            # again; ci_plan_pion_ui.py logs each group's reason, and anything it cannot read runs all)
+            # Reuse a pass only if the inputs stayed unchanged since that run.
+            # ci_plan_pion_ui.py logs the evidence for each group.
             shadow=""
             [ "${PION_UI_MAIN_PLAN:-}" != shadow ] || shadow=--shadow
             plan_out=""
