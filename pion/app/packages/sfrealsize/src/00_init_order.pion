@@ -452,6 +452,15 @@ let init_c_connects__session : Unit = {
   put_changes(asked, "session", messages)
 }
 
+// origin: c_connects__telegramPaired.mbt (client/core-ts/test/real-size-app.ts)
+let init_c_connects__telegramPaired : Unit = {
+  let asked =
+  #|{"topic":"connects","scope":"ws","mine":false}
+  let messages =
+  #|[[{"path":["items",8,"connect","telegram","users"],"append":[{"id":"555000222","name":"Bob","by":"lina@acme.dev"}]}]]
+  put_changes(asked, "telegramPaired", messages)
+}
+
 // origin: c_connects_mine__down.mbt:4:1:9:53
 let init_c_connects_mine__down : Unit = {
   let asked =
@@ -468,6 +477,15 @@ let init_c_connects_mine__session : Unit = {
   let messages =
   #|[[{"path":["items",0,"connect","sessions"],"set":34}]]
   put_changes(asked, "session", messages)
+}
+
+// origin: c_connects_mine__telegramPaired.mbt (client/core-ts/test/real-size-app.ts)
+let init_c_connects_mine__telegramPaired : Unit = {
+  let asked =
+  #|{"topic":"connects","scope":"ws","mine":true}
+  let messages =
+  #|[[{"path":["items",2,"connect","telegram","users"],"append":[{"id":"555000222","name":"Bob","by":"lina@acme.dev"}]}]]
+  put_changes(asked, "telegramPaired", messages)
 }
 
 // origin: c_drivebrowse_columns__file.mbt:4:1:9:59

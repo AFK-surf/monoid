@@ -59,7 +59,7 @@ export function telegramConnects(raw: Json): TelegramConnect[] {
 export const CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 export const PAIRING_MS = 10 * 60_000;
 
-const newCode = (): string => Array.from(randomBytes(8), (b) => CODE_ALPHABET[b & 31]).join("");
+const randomCode = (): string => Array.from(randomBytes(8), (b) => CODE_ALPHABET[b & 31]).join("");
 
 const CODE_SHAPE = new RegExp(`^[${CODE_ALPHABET}]{8}$`);
 
@@ -81,6 +81,8 @@ export type TelegramOptions = ConnectsOptions & {
   create?: (connect: TelegramConnect, book: NameBook, state: TelegramState) => Connection;
   /// Where the state file is written (a test's stand-in for it).
   stateFile?: StateFile;
+  /// Where a pairing code comes from (a test's, to know it): eight characters of `CODE_ALPHABET`.
+  newCode?: () => string;
 };
 
 export type TelegramParts = ReturnType<typeof makeTelegram>;
@@ -179,7 +181,7 @@ export function makeTelegram(options: TelegramOptions) {
       async start(id: string, workspace: string | null, by: string, byName: string) {
         const c = find(id);
         if (c === undefined) throw new UnknownConnect(`unknown connect ${id}`);
-        const p: Pairing = { connect: id, workspace, code: newCode(), by, byName, expiresAt: now() + PAIRING_MS };
+        const p: Pairing = { connect: id, workspace, code: (options.newCode ?? randomCode)(), by, byName, expiresAt: now() + PAIRING_MS };
         // (given only once the file has it: a code a restart would lose is none)
         await state.addPairing(p, now());
         connects.tell();

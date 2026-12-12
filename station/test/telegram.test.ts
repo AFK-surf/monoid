@@ -152,7 +152,7 @@ const update = (id: number, msg: Json, kind = "message") => ({ update_id: id, [k
 
 /// A station's Telegram part over a config.json in a temp directory, the fake Bot API and a TestClock; `received` is
 /// what the hub is handed. Connect `mybot` is in the config, with Alice paired.
-async function world(opts: { receive?: (connect: string, event: ChatEvent) => Promise<void>; users?: Json[]; connects?: boolean; stateFile?: string; file?: (path: string) => { write(text: string): Promise<void>; written(): Promise<void> } } = {}) {
+async function world(opts: { receive?: (connect: string, event: ChatEvent) => Promise<void>; users?: Json[]; connects?: boolean; stateFile?: string; newCode?: () => string; file?: (path: string) => { write(text: string): Promise<void>; written(): Promise<void> } } = {}) {
   const dir = makeTemp();
   if (opts.stateFile !== undefined) writeFileSync(join(dir, "telegram-state.json"), opts.stateFile);
   const time = testClock();
@@ -175,6 +175,7 @@ async function world(opts: { receive?: (connect: string, event: ChatEvent) => Pr
     clock: time.clock,
     station: () => "Mac",
     ...(opts.file !== undefined ? { stateFile: opts.file(join(dir, "telegram-state.json")) } : {}),
+    ...(opts.newCode !== undefined ? { newCode: opts.newCode } : {}),
   });
   await parts.reconcile();
   await settle();
@@ -1242,7 +1243,8 @@ describe("telegram routes", () => {
   });
 
   it("refuses a bot another workspace of this station connected, naming nothing of it, and stays idempotent in its own", async () => {
-    await withWorld({ connects: false }, async (w) => {
+    const codes = ["AAAA2222", "BBBB3333"];
+    await withWorld({ connects: false, newCode: () => codes.shift()! }, async (w) => {
       const routes = route(w.parts, w, { place: () => ({ origin: "https://cloud.example", workspace: "wsHome", station: "Mac" }) });
       const a = { ...viewer, workspace: "wsA" };
       const b = { ...viewer, email: "bob@example.com", sub: "u2", workspace: "wsB" };
@@ -1259,7 +1261,7 @@ describe("telegram routes", () => {
       const again = await call(routes, "POST", "/telegram/connects", body, a);
       assert.equal(again.status, 200);
       assert.equal(again.body.id, first.body.id);
-      assert.notEqual(again.body.pairing.code, first.body.pairing.code);
+      assert.deepEqual([first.body.pairing.code, again.body.pairing.code], ["AAAA2222", "BBBB3333"], "the later request's code replaced the first");
     });
   });
 
@@ -1285,7 +1287,8 @@ describe("telegram routes", () => {
   });
 
   it("two creates of one bot in one workspace at once give one connect and the same id", async () => {
-    await withWorld({ connects: false }, async (w) => {
+    const codes = ["CCCC4444", "DDDD5555"];
+    await withWorld({ connects: false, newCode: () => codes.shift()! }, async (w) => {
       const a = { ...viewer, workspace: "wsA" };
       const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
       // (the first request waits while the station asks who else holds the bot; the second runs to the end meanwhile)
@@ -1306,7 +1309,7 @@ describe("telegram routes", () => {
       assert.equal(done.status, 200);
       assert.equal(done.body.id, second.body.id);
       assert.equal(w.config.raw().connects.length, 1, "one connect, not a second slug");
-      assert.notEqual(done.body.pairing.code, second.body.pairing.code, "each request got a code, the later one replaced the first");
+      assert.deepEqual([second.body.pairing.code, done.body.pairing.code], ["CCCC4444", "DDDD5555"], "each request got a code, in the order they asked, the later one replacing the first");
       assert.deepEqual(w.parts.pairings.of("alice@example.com", "wsA").map((p) => p.connect), [second.body.id]);
     });
   });

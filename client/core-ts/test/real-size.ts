@@ -1409,6 +1409,18 @@ export function overviewMoved(base: number, at: number, what: "decided" | "updat
   return { ...o, automaticDecisions: { ...ad, recent: [made, ...ad.recent.slice(0, -1)], policy: { ...ad.policy, checked: ad.policy.checked + 1 } } };
 }
 
+/// What Willow says of its Telegram connect as it moves: a new pairing code for it (`code`), the code used by a second
+/// person who is then listed among the connect's users (`paired`).
+export function telegramMoved(base: number, at: number, what: "code" | "paired"): J {
+  const o = overviewOf(base, 1);
+  if (what === "code") return { ...o, telegramPairings: [{ ...o.telegramPairings[0], code: "R3N7W5KD", link: "https://t.me/still_fail_bot?start=R3N7W5KD", expiresAt: at + 10 * MIN }] };
+  return {
+    ...o,
+    telegramPairings: [],
+    connects: o.connects.map((c: J) => (c.kind === "telegram" ? { ...c, telegram: { ...c.telegram, users: [...c.telegram.users, { id: "555000222", name: "Bob", by: PEOPLE[1].email }] } } : c)),
+  };
+}
+
 /// The person's presets as the device carries them (src/presets-kept.ts): Maple's two and one made on Willow, one of
 /// theirs deleted; none of a station from before.
 function presetRecordsOf(now: number): J {
