@@ -1,4 +1,4 @@
-FROM alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # The iroh-relay Beijing's and Hong Kong's run, from still.fail's branch of iroh (station/native/mesh/Cargo.toml's
 # iroh-relay rev; .github/workflows/relay.yml puts it in the releases bucket): a packet that waited 200 ms for a slow
 # client dropped, not queued for seconds; it knows `access.signed_token` (relay-entrypoint.sh's RELAY_ACCESS). Change it
