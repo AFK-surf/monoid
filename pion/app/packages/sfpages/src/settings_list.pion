@@ -1169,12 +1169,18 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
     Some(Space(_, _)) => .LeadTile(fn(l) { settings_space_node(l, row, stint) })
     None => .NoLead
   }
+  let value = said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } })
+  let under_title = fn() { key == "vault" && sf::look_node(v) is .Narrow && ui::font_scale() >= 1.6 }
+  let bad = fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }
+  let note = said(fn(r) { r.line })
   sf::link_row_node(v, said(fn(r) { r.title }), fn() {
     match signals::untracked(row) {
       Some(r) => settings_search_chose(r, open)
       None => ()
     }
-  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false), note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
+  }, value=fn() { if under_title() { "" } else { value() } }, value_bad=bad, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=fn() {
+    if under_title() && !bad() && value() != "" { value() } else { note() }
+  }, trouble=fn() { if under_title() && bad() { value() } else { "" } }, strong=collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false), note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
 }
 
 ///|
