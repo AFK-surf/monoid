@@ -4,6 +4,7 @@ import { UNTRACKED_OPERATIONS } from "./operations.ts";
 // worker being replaced. Each tab has a dedicated Worker; one of them runs the
 // core and the others' relay to it (worker.ts).
 import { BUILT_AT } from "./built.ts";
+import { workerPage } from "./worker-page.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
 import { t } from "../i18n.ts";
@@ -980,14 +981,11 @@ const workerName = `stillfail-core-${BUILT_AT}${BETA ? "-test" : ""}`;
 function workerOpener(): Opener {
   void navigator.storage?.persist?.().catch(() => false);
   return (onMessage, onFail) => {
-    const receive = (event: MessageEvent) => {
-      onMessage(event.data);
-    };
     // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: workerName });
-    worker.onmessage = receive;
+    const page = workerPage(worker, onMessage);
     worker.onerror = (event) => onFail(event.message || t("web-main.core.workerFailed"));
-    return { post: (message) => worker.postMessage(message), close: () => worker.terminate() };
+    return { post: page.postMessage, close: page.terminate };
   };
 }
 
