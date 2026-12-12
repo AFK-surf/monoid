@@ -4,6 +4,7 @@
 // Each table keeps the station's payload of a row as JSON (`json`), passed through as it is, so a field a station adds
 // needs no migration; next to it, the columns the core finds, sorts and filters rows by, and the fields that change
 // often on their own (a thread's read position), which are columns only and updated in place.
+import { CHAT_COUNTS_REMAKE, madeStart, oldMadeStart, countsTable, countsTriggers, refillCounts } from "./chat-counts.ts";
 import type { StepCtx, Stepped } from "./maintenance.ts";
 import TASKS_JSON from "./maintenance.json" with { type: "json" };
 import type { Sql } from "../host.ts";
@@ -601,6 +602,12 @@ const overviewTriggers = (): [string, string][] => [
 /// A statement as compared with sqlite_master's: its spaces and line breaks one space.
 const spaced = (s: string) => s.replace(/\s+/g, " ").trim();
 
+// sqlite_master omits IF NOT EXISTS and the trailing semicolon.
+export function chatCountsMatch(snapshot: SchemaSnapshot): boolean {
+  return spaced(snapshot.tables.get("chat_counts") ?? "") === spaced(countsTable.replace(" IF NOT EXISTS", "").slice(0, -1)) &&
+    countsTriggers.every(([name, sql]) => spaced(snapshot.triggers.get(name) ?? "") === spaced(sql));
+}
+
 /// Each station's overview's part the chat list reads (overviewPartOf), what a station's row reads (overviewRowOf, its
 /// own column), what a chat's page reads (overviewChatOf), the stations it took the place of (overviewFormerlyOf), its
 /// profiles by id (overviewProfilesOf) and what the workspace's profiles read of it (overviewProfiledOf), kept beside
@@ -707,7 +714,7 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// How this core derives a chat record's columns beyond those every core writes (CHAT_COLUMNS, `state`): another number
 /// whenever one of them would come out otherwise of the same record, so that rows derived before are derived again.
 /// `CHAT_MADE_ALT` is an equivalent marker that `PUT_CHAT`'s `ON CONFLICT DO UPDATE` alternates with `CHAT_MADE` so
-/// `chat_made_set` (`WHEN old.made IS new.made`) skips this core's own upserts while still catching in-place JSON
+/// `chat_made_set` (`WHEN old.made IS new.made AND old.json IS NOT new.json`) skips this core's own upserts while still catching in-place JSON
 /// updates from older cores that leave `made` untouched.
 export const CHAT_MADE = 5;
 export const CHAT_MADE_ALT = -5;
@@ -805,9 +812,8 @@ const chatTriggers = (): [string, string][] => [
   // (a record's JSON changed in place: this core's writer alternates `made` between CHAT_MADE and CHAT_MADE_ALT so
   // `old.made IS NOT new.made`; another core leaves `made` untouched, so its columns are made of it again at once, and
   // it is marked to be derived again at the next open; also refresh `chat_tag` since recursive_triggers is off)
-  ["chat_made_set", `CREATE TRIGGER chat_made_set AFTER UPDATE OF json ON chat
-      WHEN old.made IS new.made
-      BEGIN
+  ...countsTriggers,
+  ["chat_made_set", `${madeStart}
         UPDATE chat SET made = NULL, ${CHAT_COLUMNS.map(([c, of]) => `${c} = ${of("new.json")}`).join(", ")} WHERE rowid = new.rowid;
         DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;
         ${chatTagsDerived("new")}
@@ -866,6 +872,7 @@ export function ensureChatColumns(
     return rows.length > 0 ? String(rows[0]![0]) : null;
   };
   if (
+    snap.tables.has("chat_counts") &&
     snap.tables.has("chat_agent") &&
     snap.tables.has("chat_tag") &&
     listedSql !== undefined &&
@@ -983,6 +990,7 @@ export function ensureChatColumns(
     if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
     sql.exec("DROP INDEX IF EXISTS chat_marked; DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
     sql.exec(CHAT_TABLES);
+    sql.exec(countsTable);
     // (each index missing made now where its table is empty or nothing is to wait (`later` not given); else named in
     // `later`, made after the first views (`Data.#ensureLogNumbers`), its reads walking the table meanwhile (`unbuilt`);
     // `chat_unmade` always now: this open's own check of rows to derive reads it, and it goes missing only as CHAT_MADE
@@ -1001,12 +1009,15 @@ export function ensureChatColumns(
     }
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableAltered;
+    let countsChanged = !snap.tables.has("chat_counts");
     for (const [name, statement] of chatTriggers()) {
       const was = had.get(name);
       if (was !== undefined && spaced(was) === spaced(statement)) continue;
       if (was !== undefined) sql.exec(`DROP TRIGGER ${name}`);
       sql.exec(statement);
-      remade = true;
+      if (name.startsWith("chat_counts_") || name === "chat_made_set") countsChanged = true;
+      // Adding the counts to chat_made_set leaves the existing tag and agent rows valid.
+      if (!name.startsWith("chat_counts_") && (name !== "chat_made_set" || !was || spaced(was) !== spaced(statement.replace(madeStart, oldMadeStart)))) remade = true;
     }
     const out: ChatColumnsMade = { rows: 0, read: 0, bytes: 0 };
     const chatEmpty = isEmpty("chat");
@@ -1028,9 +1039,16 @@ export function ensureChatColumns(
         if (deriveChatStep(sql, derive, 256, out)) later.push(CHAT_DERIVE);
       }
     }
-    // (`chat_agent` and `chat_tag` made again whole where a trigger or `chat_tag` was made again: now where `chat` is
-    // empty or nothing is to wait; else marked in `meta` in this transaction, so that an app stopped before it is done
-    // does it at its next open (`AccountDb`), its triggers already this core's)
+    // With recursive_triggers off a legacy REPLACE skips the old row's DELETE trigger.
+    // Reuse the derive probe and rebuild after chat.derive, even if all rows fit on the first page.
+    if (!chatEmpty && (countsChanged || out.rows > 0 || later?.includes(CHAT_DERIVE))) {
+      if (later === undefined) rebuildChatCounts(sql);
+      else {
+        sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [CHAT_COUNTS_REMAKE]);
+        later.push(CHAT_COUNTS_REMAKE);
+      }
+    }
+    // Persist the tag/agent rebuild across interruptions as well.
     if (remade) {
       if (later === undefined || isEmpty("chat")) remakeChatTags(sql);
       else {
@@ -1048,6 +1066,13 @@ export function ensureChatColumns(
     }
     throw e;
   }
+}
+
+/// Run in a single maintenance step. An interruption rolls all three statements back.
+export function rebuildChatCounts(sql: Sql): void {
+  sql.exec("DELETE FROM chat_counts");
+  sql.exec(refillCounts);
+  sql.run("DELETE FROM meta WHERE key = ?", [CHAT_COUNTS_REMAKE]);
 }
 
 /// The `meta` key marking `chat_agent` and `chat_tag` to be made again whole (ensureChatColumns), and its name in

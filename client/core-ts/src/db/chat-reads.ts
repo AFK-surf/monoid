@@ -16,6 +16,7 @@
 //
 // Rows a read finds come back as (station, archived, id) first, then its own columns; the records of those it shows
 // are taken from the database's cache by those keys, their JSON read only where none is held (account.ts #byKey).
+import { listCounts, projectCounts } from "./chat-counts.ts";
 import type { SqlValue } from "../host.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -83,6 +84,9 @@ export type ChatRead<P> = {
   /// Whether what it finds are rows whose records are read with them (its first three columns: station, archived, id).
   readonly records: boolean;
   readonly sql: string;
+  /// Use these statements after the rebuild. The original statement also supplies the invalidation key.
+  readonly counted?: (p: P, stations: string[]) => [string, SqlValue[]];
+  readonly emptyCount?: boolean;
   readonly params: (p: P) => SqlValue[];
   /// The keys an answer depends on.
   readonly keys: (p: P) => ReadKey[];
@@ -167,6 +171,21 @@ export function chatKeys(station: string, archived: boolean, id: string, record:
 /// What puts a row in the window and the counts but the station and `archived` (its keys): whose it is, hidden, led,
 /// watched, and the keys it is read apart by (`apart`, overlaid here).
 const shown = (c: ChatKeys) => [c.mine, c.hidden, c.led, c.watched, c.thread, c.session];
+
+function counted(kind: "list" | "project" | "hidden" | "watched" | "unread" | "groups" | "groupsUnread") {
+  const groups = kind === "groups" || kind === "groupsUnread";
+  const unread = kind === "unread" || kind === "groupsUnread";
+  const plain = listCounts(false, groups, unread);
+  return (p: StationWindow & Partial<StationWindowProject>, stations: string[]): [string, SqlValue[]] => {
+    const { threads, sessions } = p;
+    const args: SqlValue[] = [JSON.stringify(stations), p.mine ? 1 : 0, kind === "hidden" ? 1 : p.hidden,
+      kind === "watched" || p.watching ? 1 : 0, kind === "list" ? 0 : kind === "project" && !p.projectMode ? -1 : p.projectMode ?? 0, p.project ?? "", unread ? 1 : 0];
+    if (!threads.length && !sessions.length) return [plain, args];
+    return [plain, [...args, JSON.stringify(threads), JSON.stringify(sessions)]];
+  };
+}
+
+const projectsSql = projectCounts(false);
 
 export const CHAT_READS = {
   /// A listed chat by its id.
@@ -364,6 +383,7 @@ export const CHAT_READS = {
   /// many: of `chat_listed` alone. A station's alone, read and kept by itself (Data #chatRows), so that one chat of one
   /// station starting or ending its work reads that station's count again, not every station's of the list.
   counts: {
+    counted: counted("list"), emptyCount: true,
     name: "$chat-counts", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_listed
@@ -380,6 +400,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindow>,
   /// Per-station counts filtered to watched chats (`watched = 1`), covering partial index `chat_watched`.
   countsWatched: {
+    counted: counted("watched"), emptyCount: true,
     name: "$chat-counts-watched", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_watched
@@ -394,6 +415,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station counts filtered to hidden chats (`hidden = 1`), covering partial index `chat_hidden`.
   countsHidden: {
+    counted: counted("hidden"), emptyCount: true,
     name: "$chat-counts-hidden", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_hidden
@@ -455,6 +477,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<ListWindowTag>,
   /// Per-station counts filtered by project or unclassified (`projectMode`: 1 = IS NULL OR '', 2 = exact `project`), covering `chat_group`.
   countsProject: {
+    counted: counted("project"), emptyCount: true,
     name: "$chat-counts-project", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_group
@@ -483,12 +506,13 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindowTag>,
   /// Per-station project summary (`GROUP BY project`) using `chat_group` covering index alone (no `led = 1`, no temp B-tree).
   projectSummary: {
+    counted: (_p: { station: string }, stations: string[]): [string, SqlValue[]] => [projectsSql, [JSON.stringify(stations)]],
     name: "$chat-project-summary", bound: "count", records: false,
     sql: `SELECT c.project, count(*), sum(c.state IS 'run'), max(c.last_active),
         sum(c.tone IS 'alert'),
         sum(c.asks = 1),
         sum(c.tone IS 'done'),
-        sum(c.waiting = 1)
+        sum(coalesce(c.waiting = 1, 0))
       FROM chat AS c INDEXED BY chat_group
       WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0
       GROUP BY c.project`,
@@ -513,6 +537,7 @@ export const CHAT_READS = {
   /// in JS) under the active list filter, excluding overlaid rows, using `chat_group` partial covering index alone (no
   /// `led = 1`, no temp B-tree). Excludes `max(last_active)` so streaming `lastActive` ticks run 0 `groupSummary` SQL.
   groupSummary: {
+    counted: counted("groups"),
     name: "$chat-group-summary", bound: "count", records: false,
     sql: `SELECT
         c.project,
@@ -618,6 +643,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<ListWindowTag>,
   /// Per-station counts filtered to unread (`unread = 1`, and optional project/unclassified), covering `chat_listed`.
   countsUnread: {
+    counted: counted("unread"), emptyCount: true,
     name: "$chat-counts-unread", bound: "count", records: false,
     sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
       FROM chat AS c INDEXED BY chat_listed
@@ -648,6 +674,7 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationWindowTag>,
   /// Per-station full-scope project-group header summary when filtered to unread (`unread = 1`), covering `chat_group` (no `led = 1`, no temp B-tree).
   groupSummaryUnread: {
+    counted: counted("groupsUnread"),
     name: "$chat-group-summary-unread", bound: "count", records: false,
     sql: `SELECT
         c.project,

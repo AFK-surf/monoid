@@ -5,7 +5,7 @@
 // index (`chat_project`, `chat_unread`, `chat_tag_window`, `chat_tag_unread`; a station's counts of `chat_listed` or
 // `chat_tag_station`), never `chat` whole.
 //
-// Counts use `chat_listed` or `chat_tag_station` across the requested stations. A project group's header says how many run. A
+// Counts use `chat_counts` when ready and `chat_tag_station` for tags. A project group's header says how many run. A
 // row whose `state` the TypeScript core has not derived yet runs by its `running` column (`chat_tag` keeps no
 // `running`: its row's own, by its key), as `projects_view.pion`'s summary reads it.
 
@@ -408,9 +408,105 @@ fn count_params(q : ChatWindowQuery, f : ChatListFilter, with_project : Bool) ->
   ps
 }
 
+fn unpack_chat_groups(rows : Array[Array[base_codec::Json]]) -> Array[Array[base_codec::Json]] {
+  let items : Array[Array[base_codec::Json]] = []
+  if rows.length() > 0 {
+    match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          match x {
+            base_codec::Json::Arr(cols) => items.push(cols)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  items
+}
+
+// Keep NULL and "" separate through the overlay subtraction. Their latest rows use distinct index seeks.
+fn bucket_key(row : Array[base_codec::Json], start : Int, groups : Bool) -> String {
+  if !groups { return sql::col_text(row, start) }
+  base_codec::json_stringify(base_codec::json_arr([row[start], row[start + 1]]))
+}
+
+// The rows are private to this answer. Publish them only after all point reads have succeeded.
+fn chat_bucket_query(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, groups : Bool) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
+  let args = [json_array_param(q.stations), b01(q.mine), base_codec::json_int(q.hidden), b01(q.watching), base_codec::json_int(f.project_mode), base_codec::json_str(f.project), b01(f.unread)]
+  let stmt = if groups { CHAT_COUNTS_GROUPS } else { CHAT_COUNTS_LIST }
+  let rows = match db.all(stmt, params=args) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => if groups { unpack_chat_groups(rs) } else { rs }
+  }
+  if rows.length() == 0 || (q.apart_threads.length() == 0 && q.apart_sessions.length() == 0) {
+    return sql::SqlResult::Ok(rows)
+  }
+  args.push(json_array_param(q.apart_threads))
+  args.push(json_array_param(q.apart_sessions))
+  let apart = match db.all(CHAT_COUNTS_APART, params=args) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let by_key : Map[String, Array[base_codec::Json]] = Map::new()
+  let seek : Map[String, Array[String]] = Map::new()
+  for row in rows { by_key.set(bucket_key(row, 0, groups), row) }
+  for c in apart {
+    let id = sql::col_text(c, 0)
+    if seen.contains(id) { continue }
+    seen.set(id, true)
+    let key = bucket_key(c, 1, groups)
+    let row = match by_key.get(key) { Some(r) => r; None => continue }
+    if !groups {
+      row[1] = base_codec::json_int(sql::col_int(row, 1) - 1)
+      row[2] = base_codec::json_int(sql::col_int(row, 2) - sql::col_int(c, 3))
+    } else {
+      row[2] = base_codec::json_int(sql::col_int(row, 2) - 1)
+      row[3] = base_codec::json_int(sql::col_int(row, 3) - sql::col_int(c, 4))
+      row[4] = base_codec::json_int(sql::col_int(row, 4) - sql::col_int(c, 5))
+      row[5] = base_codec::json_int(sql::col_int(row, 5) - sql::col_int(c, 6))
+      row[7] = base_codec::json_int(sql::col_int(row, 7) - sql::col_int(c, 7))
+      match seek.get(key) {
+        Some(ids) => ids.push(id)
+        None => seek.set(key, [id])
+      }
+    }
+  }
+  if !groups { return sql::SqlResult::Ok(rows) }
+  let kept : Array[Array[base_codec::Json]] = []
+  for row in rows {
+    if sql::col_int(row, 2) == 0 { continue }
+    match seek.get(bucket_key(row, 0, true)) {
+      Some(ids) => {
+        let ps = [row[0], args[1], args[2], args[3], row[1], json_array_param(ids), args[6]]
+        match db.all(CHAT_COUNTS_LATEST, params=ps) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => if rs.length() > 0 { row[6] = rs[0][0] }
+        }
+      }
+      None => ()
+    }
+    kept.push(row)
+  }
+  sql::SqlResult::Ok(kept)
+}
+
 /// The count of the rows `f` filters across the list's stations, without those read separately (`#window`'s
 /// `counts`: `countsTagUnread`, `countsUnread`, `countsTag`, `countsProject` or `counts`).
 pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)]) -> sql::SqlResult[Unit] {
+  if q.stations.length() == 0 { return sql::SqlResult::Ok(()) }
+  if f.tag.is_none() && db.verified_tables.contains("chat_counts") {
+    match chat_bucket_query(db, q, f, false) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for st in q.stations { counts.set(st, (0, 0)) }
+        for row in rows { counts.set(sql::col_text(row, 0), (sql::col_int(row, 1), sql::col_int(row, 2))) }
+        return sql::SqlResult::Ok(())
+      }
+    }
+  }
   let use_watched = f.tag.is_none() && !f.unread && q.watching
   let use_hidden = f.tag.is_none() && !f.unread && !q.watching && q.hidden == 1
   let with_project = f.tag.is_some() || f.unread || f.project_mode != 0 || use_watched || use_hidden
@@ -461,30 +557,23 @@ pub fn read_chat_group_sums_by_station(
   if q.stations.length() == 0 {
     return sql::SqlResult::Ok(())
   }
-  let stmt = match f.tag {
-    Some(_) => sql_chat_group_summary_tag(f.unread)
-    None => sql_chat_group_summary(f.unread)
+  let counted = f.tag.is_none() && db.verified_tables.contains("chat_counts")
+  let result = if counted {
+    chat_bucket_query(db, q, f, true)
+  } else {
+    let stmt = match f.tag {
+      Some(_) => sql_chat_group_summary_tag(f.unread)
+      None => sql_chat_group_summary(f.unread)
+    }
+    db.all(stmt, params=count_params(q, f, true))
   }
-  match db.all(stmt, params=count_params(q, f, true)) {
+  match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for st in q.stations {
         into.set(st, [])
       }
-      let items : Array[Array[base_codec::Json]] = []
-      if rows.length() > 0 {
-        match base_codec::json_parse(sql::col_text(rows[0], 0)) {
-          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
-            for x in xs {
-              match x {
-                base_codec::Json::Arr(cols) => items.push(cols)
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-      }
+      let items = if counted { rows } else { unpack_chat_groups(rows) }
       for i in 0..<items.length() {
         let r = items[i]
         let st = sql::col_text(r, 0)
