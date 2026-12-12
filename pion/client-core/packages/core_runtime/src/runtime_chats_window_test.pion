@@ -15,7 +15,7 @@ fn r7w_must(cond : Bool, msg : String) -> Unit {
 
 /// `n` chats listed on Maple (`c-<i>`, the later the newer), read as the list's window reads them: its `LIMIT` the
 /// window's.
-fn r7w_chats(h : Harness, station : String, n : Int) -> Unit {
+fn r7w_chats(h : Harness, station : String, n : Int, reads : Array[(String, Int)] = []) -> Unit {
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
     if stmt == store::sql_chat_window() {
       let limit = r7w_int(p, 6)
@@ -28,6 +28,7 @@ fn r7w_chats(h : Harness, station : String, n : Int) -> Unit {
         ]))
         i -= 1
       }
+      reads.push(("window", out.length()))
       return Some(out)
     }
     if stmt == store::sql_chat_window_payloads() {
@@ -51,9 +52,11 @@ fn r7w_chats(h : Harness, station : String, n : Int) -> Unit {
         }
         _ => ()
       }
+      reads.push(("payloads", out.length()))
       return Some(out)
     }
     if stmt == store::sql_chat_counts() {
+      reads.push(("counts", 1))
       return Some([base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(0), base_codec::json_int(0)])])
     }
     None
@@ -162,4 +165,45 @@ test "runtime: 7G-4 chats.window grows a keyed chats list the runtime answers by
   send(h, sess, "{\"id\":34,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
   let _ = drain_and_emit(sess)
   r7w_must(r7w_rows(r7w_frames(34)[0]) == 50, "asked anew: the first 50")
+}
+
+test "runtime: sidebar prefs update the device and prefs subscribers without rereading a keyed chat list" {
+  let h = Harness::new()
+  let (sess, station) = rsl_session(h)
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
+  let reads : Array[(String, Int)] = []
+  r7w_chats(h, station, 80, reads=reads)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":29,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"rows\":30}}")
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  send(h, sess, "{\"id\":31,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let _ = drain_and_emit(sess)
+  r7w_must(r7w_rows(r7w_frames(30)[0]) == 30 && reads.contains(("window", 30)) &&
+    reads.contains(("payloads", 30)) && reads.contains(("counts", 1)), "the keyed list read its first 30")
+  let mut prefs = emitted_view(31L)
+  for value in ["240,closed", "240"] {
+    reads.clear()
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":32,\"call\":\"prefs.set\",\"params\":{\"sidebars\":{\"\\nside\":\"" + value + "\"}}}")
+    let _ = drain_and_emit(sess)
+    r7w_must(emitted("\"id\":32,\"ok\"") == 1, "sidebar write succeeded: " + emitted_text())
+    prefs = emitted_view(31L, previous=prefs)
+    let sidebars = base_codec::json_get(prefs, "sidebars")
+    r7w_must(opt_str_param(sidebars.unwrap_or(base_codec::Json::Null), "\nside") == Some(value) &&
+      opt_str_param(sess.prefs.get("sidebars").unwrap_or(base_codec::Json::Null), "\nside") == Some(value), "device and subscriber agree on " + value)
+    r7w_must(reads.length() == 0 && r7w_frames(30).length() == 0, "sidebar " + value + " caused " + reads.length().to_string() + " list queries")
+  }
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":33,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"rows\":42}}")
+  let _ = drain_and_emit(sess)
+  let grown = r7w_frames(30)
+  r7w_must(grown.length() == 1 && grown[0].contains("\"delta\"") && grown[0].contains("Chat 38"), "the list still grows by keyed ops")
+
+  for patch in ["{\"sidebars\":{\"\\nside\":\"240,closed\"},\"archiveHint\":\"off\"}", "{\"language\":\"en\"}"] {
+    reads.clear()
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":34,\"call\":\"prefs.set\",\"params\":" + patch + "}")
+    let _ = drain_and_emit(sess)
+    r7w_must(emitted("\"id\":34,\"ok\"") == 1 && reads.contains(("window", 42)), "list refreshed for " + patch)
+  }
 }
