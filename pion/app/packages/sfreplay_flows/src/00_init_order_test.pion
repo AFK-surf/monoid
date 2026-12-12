@@ -116,7 +116,10 @@ let init_topic_bytes_known_test : Unit = {
     // features +120 B) and wire `conn`/`authGen` (#8960, +37 B/value))
     ("notice-looking", 29, 3, 0), ("notify-off", 62, 7, 0), ("offline-retry", 37, 8, 0), ("open-link", 30, 0, 0), ("paste-long", 26, 1, 0), ("paste-short", 25, 0, 0), ("pick-words", 24, 1, 0), ("pin", 40, 2, 0), ("places", 25, 6, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0), ("send-flying", 24, 1, 0), // (send-paced recorded again 2026-11-20 with MBUI_CHAT_ROW on: its chats' list's rows each `chatRow` (1.2 KB), and
     // what main's shell asks since (`prefs` 11.9 KB, `workspace` 1.2 KB): 31 KB, the values that came again whole down)
-    ("send-paced", 31, 1, 0), ("send-text", 25, 0, 0), ("service-page", 26, 3, 0), ("settings-add-station", 37, 2, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-decisions", 27, 1, 0), ("settings-device-pages", 36, 6, 0), ("settings-profile", 51, 2, 0), ("settings-run-settings", 28, 2, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0), ("settings-workspace-people", 38, 0, 0), ("share", 27, 3, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
+    ("send-paced", 31, 1, 0), ("send-text", 25, 0, 0), ("service-page", 26, 3, 0), ("settings-add-station", 37, 2, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-decisions", 27, 1, 0), ("settings-device-pages", 36, 6, 0),
+    // Since the previous recording, changes on main added 3239 B to provider groups and 3051 B to prefs.
+    ("settings-profile", 53, 1, 0),
+    ("settings-run-settings", 28, 2, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0), ("settings-workspace-people", 38, 0, 0), ("share", 27, 3, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
     // before the run goes on to the chats (drive 0.4 KB, driveBrowse 0.3 KB, what 主目录 shows; the old run let go of
     // them unanswered), and stationUpdates, which the shell asks since the last recording (0.15 KB): 31 KB)
     ("wide-places", 31, 6, 0), ("wide-resize", 40, 1, 0), ("wide-row-menu", 19, 0, 0), ("wide-send", 26, 0, 0), ("wide-switcher", 31, 2, 0), ("workspace-members", 36, 0, 0)])
@@ -175,7 +178,10 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     // main's prefs grown, no page's)
     ("prefs", 13),
     ("previewLoad", 1),
-    ("profileFlow", 13),
+    // The account page reads its details and places separately.
+    ("profileDetail", 2),
+    ("profileFlow", 16),
+    ("profilePlaces", 1),
     ("profiles", 4),
     ("resources", 6),
     ("screens", 1),
@@ -184,6 +190,8 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     // (share-files recorded again 2026-11-20: 2417 B, the trace's whole down from 38 KB to 29 KB, again 4 to 2)
     ("shareIn", 3),
     ("slackTokens", 1),
+    // Adding a provider reads the station's machine logins.
+    ("station", 13),
     ("stationNet", 1),
     // (a station's parts as 归档与自动决策 reads them: `archiving`, `automaticDecisions`)
     ("stationPart", 2),
@@ -208,7 +216,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
 }
 
 // origin: trace_switches_test.mbt:64:1:41:60
-let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("MBUI_PLACES_BAR", 41), ("MBUI_DEVICES", 41), ("MBUI_STATION_ROWS", 41), ("MBUI_HAVE_SAME", 41), ("MBUI_OUTLINE", 41), ("MBUI_CONNECT_ROWS", 41), ("MBUI_KEEP_CHAT", 41), ("MBUI_CHAT_ROW", 42), ("MBUI_CHATS_WINDOW", 42), ("MBUI_MARKS_ONE", 42), ("MBUI_PROFILE_ROWS", 43), ("MBUI_HOME_SAME", 43), ("MBUI_SWITCH_AHEAD", 43), ("MBUI_STATION_UPDATES", 43), ("MBUI_STATION_MOVE", 43), ("MBUI_STATION_WORKSPACES", 74), ("MBUI_TERMINALS", 43), ("MBUI_AGENT_RATES", 45), ("MBUI_USAGE_WORKLOAD", 77), ("MBUI_PASSWORDS_PLUGIN", 77), ("MBUI_SWR_VIEWS", 43), ("MBUI_OPEN_WHOLE", 43), ("MBUI_PAGE_PICTURES", 43), ("MBUI_START_PAGE", 43), ("MBUI_TOPIC_POLICY", 75), ("MBUI_HUB", 77), ("MBUI_LOCK_LIVE", 77), ("MBUI_PLACES_SEED", 77), ("MBUI_COVERED_PARK", 77), ("MBUI_HOME_DELTA", 77)])
+let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("MBUI_PLACES_BAR", 40), ("MBUI_DEVICES", 40), ("MBUI_STATION_ROWS", 40), ("MBUI_HAVE_SAME", 40), ("MBUI_OUTLINE", 40), ("MBUI_CONNECT_ROWS", 40), ("MBUI_KEEP_CHAT", 40), ("MBUI_CHAT_ROW", 41), ("MBUI_CHATS_WINDOW", 41), ("MBUI_MARKS_ONE", 41), ("MBUI_PROFILE_ROWS", 42), ("MBUI_HOME_SAME", 42), ("MBUI_SWITCH_AHEAD", 42), ("MBUI_STATION_UPDATES", 42), ("MBUI_STATION_MOVE", 42), ("MBUI_STATION_WORKSPACES", 73), ("MBUI_TERMINALS", 42), ("MBUI_AGENT_RATES", 44), ("MBUI_USAGE_WORKLOAD", 76), ("MBUI_PASSWORDS_PLUGIN", 76), ("MBUI_SWR_VIEWS", 42), ("MBUI_OPEN_WHOLE", 42), ("MBUI_PAGE_PICTURES", 42), ("MBUI_START_PAGE", 42), ("MBUI_TOPIC_POLICY", 74), ("MBUI_HUB", 76), ("MBUI_LOCK_LIVE", 76), ("MBUI_PLACES_SEED", 76), ("MBUI_COVERED_PARK", 76), ("MBUI_HOME_DELTA", 76)])
 
 // origin: wide_places_test.mbt:35:1:40:40
 let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":49,\"subscribe\":{\"topic\":\"stationUpdates\""]

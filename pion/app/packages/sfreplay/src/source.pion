@@ -117,6 +117,12 @@ pub fn use_recorded_jobs(r : core::Replay) -> Unit {
 }
 
 ///|
+/// A pending account page has no value yet. Only older recordings need the whole profile.
+fn use_recorded_account_pages(r : core::Replay) -> Unit {
+  legacy_account_pages.v = !r.has_account_pages()
+}
+
+///|
 fn replay_topic_params(name : String, params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
   let out = sfbase::core_topic_params(name, params)
   if name == "chatJobs" && legacy_chat_jobs.v {
@@ -475,7 +481,7 @@ pub fn source() -> sfbase::Source {
   sfbase::Source::{
     topic_read: fn(name, params) {
       // (an account's bounded page, of a run from before it was asked: made of what the run said of its account)
-      if (name == "profileDetail" || name == "profilePlaces") && core::follow_topic(name, params=replay_topic_params(name, params)).value is Option::None {
+      if legacy_account_pages.v && (name == "profileDetail" || name == "profilePlaces") {
         return replay_account_page(name, params)
       }
       if chat_rows_listed() && name == "chatRow" {

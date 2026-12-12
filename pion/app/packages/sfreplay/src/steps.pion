@@ -198,6 +198,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   if !switch_was_on(r, env, "MBUI_STATION_ROWS") {
     r.keep_stations()
   }
+  use_recorded_account_pages(r)
   // (asks the run's timing made, with what came for them: each test says which and why)
   for text in drop {
     if r.drop(text) == 0 {
