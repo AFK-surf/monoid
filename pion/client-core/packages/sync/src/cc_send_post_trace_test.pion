@@ -1,0 +1,382 @@
+// The POST that carries a message goes as a child of that message's own `chat.send.e2e`, through the outbox and the
+// station's traced transport (`send_post_headers`, `with_client_trace`), and of no other send or generation.
+import "base_codec"
+import "effect"
+import "present"
+
+let SP_ROUTE : String = "POST /admin/api/threads/:id/messages"
+
+/// A core with reporting begun (`init_client_reporting`) and, unless `consent` is None, said on or off.
+fn sp_core(rt : effect::Runtime, station : ChStation, consent : Option[Bool] = Some(true)) -> ClientCore {
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), station.transport())
+  core.init_client_reporting(base_codec::json_obj([]))
+  match consent {
+    Some(on) => {
+      let _ = ch_ok(core, 900, "client.reports", if on { "{\"on\":true}" } else { "{\"on\":false}" })
+    }
+    None => ()
+  }
+  core
+}
+
+/// Every `traceparent` the `nth` request asked as `method path` said, by any case of its name.
+fn sp_parents(station : ChStation, method : String, path : String, nth : Int = 0) -> Array[String] {
+  let mut seen = 0
+  for i in 0..<station.asked.length() {
+    let (m, p, _, _) = station.asked[i]
+    if m == method && p == path {
+      if seen == nth {
+        let out : Array[String] = []
+        for h in station.heads[i] {
+          if ascii_lower(h.0) == "traceparent" {
+            out.push(h.1)
+          }
+        }
+        return out
+      }
+      seen += 1
+    }
+  }
+  ch_must(false, "nothing asked as " + method + " " + path + " #" + nth.to_string())
+  []
+}
+
+/// The one `traceparent` a request said.
+fn sp_parent(station : ChStation, method : String, path : String, nth : Int = 0) -> String {
+  let said = sp_parents(station, method, path, nth=nth)
+  ch_must(said.length() == 1 && said[0].length() == 55, "one traceparent: " + said.length().to_string())
+  said[0]
+}
+
+fn sp_trace_of(parent : String) -> String {
+  parent.slice(3, 35)
+}
+
+fn sp_span_of(parent : String) -> String {
+  parent.slice(36, 52)
+}
+
+/// The latest send begun: its trace and span ids.
+fn sp_latest_send(core : ClientCore) -> (String, String) {
+  match core.client_reports.sends.get(core.client_reports.send_seq) {
+    Some(t) => (t.span.trace_id, t.span.span_id)
+    None => {
+      ch_must(false, "no send out")
+      ("", "")
+    }
+  }
+}
+
+fn sp_named(spans : Array[base_codec::Json], name : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for span in spans {
+    if present::hw_s(span, "name") == name {
+      out.push(span)
+    }
+  }
+  out
+}
+
+/// The HTTP span of the POST `parent` names (its span id), a child of the send span `send`: same trace, its parent.
+fn sp_child_of(spans : Array[base_codec::Json], parent : String, send : base_codec::Json) -> base_codec::Json {
+  for span in sp_named(spans, SP_ROUTE) {
+    if j_str(span, "spanId") == sp_span_of(parent) {
+      ch_must(j_str(span, "traceId") == j_str(send, "traceId") && sp_trace_of(parent) == j_str(send, "traceId"), "one trace: " + base_codec::json_stringify(span))
+      ch_must(j_str(span, "parentSpanId") == j_str(send, "spanId") && sp_span_of(parent) != j_str(send, "spanId"), "the POST's own span goes on, under the send's")
+      ch_must(present::hw_num(span, "kind") == Some(3.0), "a client span")
+      return span
+    }
+  }
+  ch_must(false, "no HTTP span named by " + parent)
+  base_codec::Json::Null
+}
+
+/// Nothing of the words, keys or the chat's ids said anywhere.
+fn sp_private(spans : Array[base_codec::Json]) -> Unit {
+  for span in spans {
+    let said = base_codec::json_stringify(span)
+    ch_must(!said.contains("private words") && !said.contains("msg-") && !said.contains("session-") && !said.contains("/threads/7") && !said.contains("/threads/8"), "nothing private: " + said)
+  }
+}
+
+test "a send's POST goes as the child of its chat.send.e2e, from the POST to its answer" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = sp_core(rt, station)
+  let st = ch_st("st1")
+  send_trace_skewed(core, rt)
+  let began = send_trace_at(rt)
+  send_trace_call(core, st, 1, 7, "session-a")
+  let parent = sp_parent(station, "POST", "/threads/7/messages")
+  ch_must(parent.ends_with("-01"), "said sampled under consent: " + parent)
+  rt.advance(120)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  rt.advance(80)
+  send_trace_live(core, st, "session-a")
+  let spans = core.take_client_spans()
+  sp_private(spans)
+  let sends = sp_named(spans, "chat.send.e2e")
+  ch_must(sends.length() == 1 && base_codec::json_get(sends[0], "parentSpanId").is_none(), "the send stays a root")
+  let send = sends[0]
+  let (s0, s1) = send_trace_times(send)
+  ch_must(s0 == began && s1 == began + 200L, "the send runs as before: " + base_codec::json_stringify(send))
+  let attrs = span_attrs(send)
+  ch_must(present::hw_num(attrs, "stillfail.ack_ms") == Some(120.0) && present::hw_num(attrs, "stillfail.first_live_ms") == Some(200.0) && j_str(attrs, "stillfail.outcome") == "live", base_codec::json_stringify(attrs))
+  ch_must(sp_named(spans, SP_ROUTE).length() == 1, "one POST span")
+  let post = sp_child_of(spans, parent, send)
+  let (p0, p1) = send_trace_times(post)
+  ch_must(p0 == began && p1 == began + 120L, "the POST from its going to its answer: " + base_codec::json_stringify(post))
+  let pa = span_attrs(post)
+  ch_must(j_str(pa, "url.path") == "/admin/api/threads/:id/messages" && present::hw_num(pa, "http.response.status_code") == Some(200.0) && j_str(pa, "stillfail.station") == "st1", base_codec::json_stringify(pa))
+  core.stop()
+}
+
+test "sends at once each carry their own span, and a 409 MOVED's next POST stays under the same send" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = sp_core(rt, station)
+  let target = ChStation::new()
+  let st = ch_st("st1")
+  let to = ch_st("st2")
+  core.attach_station_transport(to, target.transport())
+  send_trace_call(core, st, 1, 7, "session-a")
+  let (a_trace, a_span) = sp_latest_send(core)
+  send_trace_call(core, st, 2, 8, "session-b")
+  let (b_trace, b_span) = sp_latest_send(core)
+  let pa = sp_parent(station, "POST", "/threads/7/messages")
+  let pb = sp_parent(station, "POST", "/threads/8/messages")
+  ch_must(sp_trace_of(pa) == a_trace && sp_trace_of(pb) == b_trace && a_trace != b_trace && sp_span_of(pa) != a_span && sp_span_of(pb) != b_span, "each its own")
+  station.answer("POST", "/threads/8/messages", 200, "{\"n\":3}")
+  station.answer("POST", "/threads/7/messages", 409, "{\"error\":\"moved\",\"moved\":" + b6b_moved_row("session-a", "st2", 7, 42) + "}")
+  let _ = rt.run_ready()
+  let moved = sp_parent(target, "POST", "/threads/42/messages")
+  ch_must(sp_trace_of(moved) == a_trace && sp_span_of(moved) != sp_span_of(pa), "the POST where it went is the same send's")
+  target.answer("POST", "/threads/42/messages", 200, "{\"n\":4}")
+  send_trace_live(core, st, "session-b")
+  send_trace_live(core, to, "session-a")
+  let spans = core.take_client_spans()
+  sp_private(spans)
+  let sends = sp_named(spans, "chat.send.e2e")
+  ch_must(sends.length() == 2 && sp_named(spans, SP_ROUTE).length() == 3, "two sends, three POSTs")
+  for send in sends {
+    if j_str(send, "traceId") == a_trace {
+      let first = sp_child_of(spans, pa, send)
+      let second = sp_child_of(spans, moved, send)
+      ch_must(present::hw_num(span_attrs(first), "http.response.status_code") == Some(409.0) && j_str(span_attrs(second), "stillfail.station") == "st2", "both of its POSTs")
+    } else {
+      let _ = sp_child_of(spans, pb, send)
+    }
+  }
+  core.stop()
+}
+
+/// A first message waiting for its chat: made, the POST goes as the chat is made.
+fn sp_pending(core : ClientCore, st : String, id : Int) -> String {
+  let created = ch_ok(core, id, "chat.create", b6b_params(st, fields=",\"runtime\":\"codex\""))
+  j_str(created, "session", fallback=j_str(created, "key"))
+}
+
+fn sp_queue(core : ClientCore, st : String, id : Int, pending : String) -> Unit {
+  let _ = ch_ok(core, id, "chat.send", b6b_params(st, fields=",\"session\":\"" + pending + "\",\"text\":\"private words\""))
+  let _ = core.rt.run_ready()
+}
+
+test "a first message's POST, sent as its chat is made, is the child of its send; the chat's making is not" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = sp_core(rt, station)
+  let st = ch_st("st1")
+  let pending = sp_pending(core, st, 1)
+  sp_queue(core, st, 2, pending)
+  let (trace, _) = sp_latest_send(core)
+  let made = sp_parents(station, "POST", "/sessions")
+  ch_must(made.length() <= 1 && (made.length() == 0 || sp_trace_of(made[0]) != trace), "the chat's making is no part of the send")
+  rt.advance(25)
+  station.answer("POST", "/sessions", 200, "{\"key\":\"made\",\"thread\":{\"id\":7}}")
+  let _ = rt.run_ready()
+  let parent = sp_parent(station, "POST", "/threads/7/messages")
+  ch_must(sp_trace_of(parent) == trace, "the message's POST is the send's")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  send_trace_event(core, st, "ab.2", "session", "{\"key\":\"made\",\"running\":true}")
+  let spans = core.take_client_spans()
+  sp_private(spans)
+  let sends = sp_named(spans, "chat.send.e2e")
+  ch_must(sends.length() == 1 && present::hw_num(span_attrs(sends[0]), "stillfail.ack_ms") == Some(25.0), "acknowledged as before")
+  let _ = sp_child_of(spans, parent, sends[0])
+  core.stop()
+}
+
+/// The POST `nth` of `/threads/7/messages` is no child of the send of `trace`: a span of its own, none of the send's.
+fn sp_unlinked(station : ChStation, trace : String, nth : Int = 0) -> String {
+  let parent = sp_parent(station, "POST", "/threads/7/messages", nth=nth)
+  ch_must(sp_trace_of(parent) != trace, "not the old send's: " + parent)
+  parent
+}
+
+test "a send superseded, timed out, past a reporting boundary or with reporting turned off lends its POST nothing" {
+  for mode in 0..<4 {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let core = sp_core(rt, station)
+    let st = ch_st("st1")
+    let pending = sp_pending(core, st, 1)
+    sp_queue(core, st, 2, pending)
+    let (old, _) = sp_latest_send(core)
+    let mut newer = ""
+    if mode == 0 {
+      // (a second message to the same chat supersedes the first's send; each POST goes as its own)
+      sp_queue(core, st, 3, pending)
+      newer = sp_latest_send(core).0
+    } else if mode == 1 {
+      rt.advance(SEND_TRACE_TIMEOUT_MS)
+    } else if mode == 2 {
+      core.clear_client_spans()
+    } else {
+      let _ = ch_ok(core, 3, "client.reports", "{\"on\":false}")
+    }
+    let _ = core.take_client_spans()
+    station.answer("POST", "/sessions", 200, "{\"key\":\"made\",\"thread\":{\"id\":7}}")
+    let _ = rt.run_ready()
+    let first = sp_unlinked(station, old)
+    if mode == 3 {
+      ch_must(first.ends_with("-00"), "off: said unsampled")
+    }
+    station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+    let _ = rt.run_ready()
+    if mode == 0 {
+      let second = sp_parent(station, "POST", "/threads/7/messages", nth=1)
+      ch_must(sp_trace_of(second) == newer && newer != old && sp_trace_of(first) != newer, "the newer message's POST is the newer send's alone")
+      station.answer("POST", "/threads/7/messages", 200, "{\"n\":5}")
+    }
+    let spans = core.take_client_spans()
+    sp_private(spans)
+    for span in sp_named(spans, SP_ROUTE) {
+      ch_must(j_str(span, "traceId") != old, "no POST span in the old send's trace, mode " + mode.to_string())
+    }
+    core.stop()
+  }
+}
+
+test "before consent is said the POST is the send's child but says it unsampled" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = sp_core(rt, station, consent=None)
+  let st = ch_st("st1")
+  send_trace_call(core, st, 1, 7, "session-a")
+  let (trace, span) = sp_latest_send(core)
+  let parent = sp_parent(station, "POST", "/threads/7/messages")
+  ch_must(sp_trace_of(parent) == trace && sp_span_of(parent) != span && parent.ends_with("-00"), "unsampled until consent: " + parent)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  core.stop()
+}
+
+test "a station whose transport is not the traced one is sent no trace head at all" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = sp_core(rt, station)
+  let st = ch_st("st1")
+  // (the same station's transport put in the outbox bare, as a test rig or a path bypassing `attach_station_transport`)
+  core.local_outbox.register_station_transport(st, station.transport())
+  send_trace_call(core, st, 1, 7, "session-a")
+  ch_must(sp_parents(station, "POST", "/threads/7/messages").length() == 0, "nothing of the send's span leaves bare")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  core.stop()
+}
+
+test "reporting not begun links nothing and leaves the head as it was" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  core.attach_station_transport(st, station.transport())
+  send_trace_call(core, st, 1, 7, "session-a")
+  ch_must(sp_parents(station, "POST", "/threads/7/messages").length() == 0, "no head without reporting begun")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  core.stop()
+}
+
+test "a transport put in between a POST's dispatch and its going: the POST goes as the transport it was taken with says" {
+  for mode in 0..<2 {
+    let rt = effect::Runtime::new()
+    let first = ChStation::new()
+    let core = sp_core(rt, first)
+    let other = ChStation::new()
+    let st = ch_st("st1")
+    if mode == 0 {
+      // (taken bare, the traced one attached before it goes)
+      core.local_outbox.register_station_transport(st, first.transport())
+    }
+    send_trace_call(core, st, 1, 7, "session-a")
+    send_trace_call(core, st, 2, 7, "session-a")
+    let (second, _) = sp_latest_send(core)
+    ch_must(first.count("POST", "/threads/7/messages") == 1, "the second waits behind the first")
+    // (the first answered: the second is taken from the outbox with its transport, and goes on the next turn)
+    first.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+    if mode == 0 {
+      core.attach_station_transport(st, other.transport())
+    } else {
+      core.local_outbox.register_station_transport(st, other.transport())
+    }
+    let _ = rt.run_ready()
+    ch_must(first.count("POST", "/threads/7/messages") == 2 && other.count("POST", "/threads/7/messages") == 0, "it goes on the transport it was taken with, mode " + mode.to_string())
+    let said = sp_parents(first, "POST", "/threads/7/messages", nth=1)
+    if mode == 0 {
+      ch_must(said.length() == 0, "taken bare: nothing of the send leaves, though a traced one came after")
+    } else {
+      ch_must(said.length() == 1 && sp_trace_of(said[0]) == second, "taken traced: still the child of its own send, though a bare one came after")
+    }
+    first.answer("POST", "/threads/7/messages", 200, "{\"n\":5}")
+    core.stop()
+  }
+}
+
+fn sp_send_keyed(core : ClientCore, st : String, id : Int, thread : Int, session : String, idem : String) -> Unit {
+  let _ = ch_ok(core, id, "chat.send", b6b_params(st, fields=",\"thread\":" + thread.to_string() + ",\"session\":\"" + session + "\",\"text\":\"private words\",\"idem\":\"" + idem + "\""))
+  let _ = core.rt.run_ready()
+}
+
+test "one key said in two threads of a station: a POST sent later never takes the other thread's send" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = sp_core(rt, station)
+  let st = ch_st("st1")
+  // (thread 7: one out, the next with the key `dup` waiting behind it)
+  sp_send_keyed(core, st, 1, 7, "session-a", "lead-7")
+  let (lead, _) = sp_latest_send(core)
+  sp_send_keyed(core, st, 2, 7, "session-a", "dup")
+  // (thread 8: the same key, sent at once; the key's index now names this one)
+  sp_send_keyed(core, st, 3, 8, "session-b", "dup")
+  let (other, other_span) = sp_latest_send(core)
+  ch_must(station.count("POST", "/threads/7/messages") == 1 && station.count("POST", "/threads/8/messages") == 1, "thread 7's second waits")
+  ch_must(sp_trace_of(sp_parent(station, "POST", "/threads/7/messages")) == lead, "the first of thread 7 is its own send's")
+  ch_must(sp_trace_of(sp_parent(station, "POST", "/threads/8/messages")) == other, "thread 8's is its own send's")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 2, "thread 7's second goes after the first")
+  let later = sp_parent(station, "POST", "/threads/7/messages", nth=1)
+  ch_must(sp_trace_of(later) != other && sp_trace_of(later) != lead, "not another thread's send, nor the one before it: " + later)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":5}")
+  station.answer("POST", "/threads/8/messages", 200, "{\"n\":3}")
+  send_trace_live(core, st, "session-b")
+  let spans = core.take_client_spans()
+  sp_private(spans)
+  let mut found = false
+  for span in sp_named(spans, SP_ROUTE) {
+    if j_str(span, "spanId") == sp_span_of(later) {
+      found = true
+      ch_must(j_str(span, "traceId") != other && j_str(span, "parentSpanId") != other_span, "the later POST's span is under no other thread's send: " + base_codec::json_stringify(span))
+    }
+  }
+  ch_must(found, "the later POST's span is said")
+  let sends = sp_named(spans, "chat.send.e2e")
+  let mut linked = 0
+  for send in sends {
+    if j_str(send, "traceId") == other {
+      let _ = sp_child_of(spans, sp_parent(station, "POST", "/threads/8/messages"), send)
+      linked += 1
+    }
+  }
+  ch_must(linked == 1, "thread 8's send ends live with its own POST under it")
+  core.stop()
+}

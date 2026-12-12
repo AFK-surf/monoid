@@ -1,6 +1,7 @@
 // chat.send.e2e follows the live stream after the station POST. Request keys identify the write locally. Its span is
 // opened as the send is asked (a root of its own, under that reporting generation) and ended where it settles, so its
 // start and end are the send's own; a boundary between them (`clear_client_spans`) keeps it from being said.
+// The POST that carries it goes as a child of it (`send_post_headers`), never one of another send's or generation's.
 import "base_codec"
 import "effect"
 import "shell"
@@ -170,6 +171,28 @@ fn ClientReports::send_ack(self : ClientReports, id : Option[Int], now : Int64) 
 
 fn LocalOutbox::send_trace_id(self : LocalOutbox, st : String, key : String) -> Option[Int] {
   match self.send_reports { Some(r) => r.send_id(st, key); None => None }
+}
+
+/// The head of the POST that carries a send (`dispatch_message`): its `traceparent` names the send's own span, so the
+/// traced transport's HTTP span (`with_client_trace`, `request_parent`) is its child and that child's alone goes on.
+/// Only for the send `send` was taken for that is still out: the same station, thread and key (a key said by the
+/// page may be said again in another thread, and the key's index names only the latest), not ended, of this reporting
+/// generation, reporting not off, on the transport `traced` says was taken with the request's `req_fn` (one entry of
+/// `station_transports`, read together); otherwise the head as it was.
+fn LocalOutbox::send_post_headers(
+  self : LocalOutbox, st : String, thread : Int, key : String, send : Option[Int], traced : Bool,
+  headers : Array[(String, String)],
+) -> Array[(String, String)] {
+  let r = match self.send_reports { Some(reports) => reports; None => return headers }
+  let id = match send { Some(i) => i; None => return headers }
+  if !traced || !r.enabled || r.on == Some(false) || r.send_id(st, key) != Some(id) {
+    return headers
+  }
+  match r.sends.get(id) {
+    Some(t) if t.station == st && t.thread == Some(thread) && t.key == key && !t.span.ended && t.span.generation == r.generation =>
+    station_trace_headers(headers, t.span, live=r.may_send_sampled(t.span.generation))
+    _ => headers
+  }
 }
 
 fn LocalOutbox::send_failed(self : LocalOutbox, st : String, key : String) -> Unit {

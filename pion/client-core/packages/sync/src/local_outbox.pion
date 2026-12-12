@@ -113,7 +113,9 @@ pub struct LocalOutbox {
   pub mut db : sql::Sql
   pub outbox : outbox::FrameOutbox[CoreEvent]
   pub transport : StationTransport
-  station_transports : Map[String, StationTransport]
+  /// Each station's transport, and whether it is the core's traced one (`attach_station_transport`, through
+  /// `with_client_trace`): only such a transport carries a send's head (`send_post_headers`), read with it in one go.
+  station_transports : Map[String, (StationTransport, Bool)]
   mut online : Bool
   mut next_msg_seq : Int
   mut next_change_id : Int
@@ -370,7 +372,14 @@ pub fn LocalOutbox::register_station_transport(
   transport : StationTransport,
 ) -> Unit {
   if station.length() > 0 {
-    self.station_transports.set(station, transport)
+    self.station_transports.set(station, (transport, false))
+  }
+}
+
+/// The core's own registration (`attach_station_transport`) of a transport it wrapped with `with_client_trace`.
+fn LocalOutbox::register_traced_station_transport(self : LocalOutbox, station : String, transport : StationTransport) -> Unit {
+  if station.length() > 0 {
+    self.station_transports.set(station, (transport, true))
   }
 }
 
@@ -436,9 +445,14 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
 
 /// Resolve transport for `station`: NEVER silently fall back to `self.transport` for a different station!
 fn LocalOutbox::transport_for(self : LocalOutbox, station : String) -> Option[StationTransport] {
+  match self.transport_entry(station) { Some(e) => Some(e.0); None => None }
+}
+
+/// `transport_for` with whether it is traced; the fallback `self.transport` never is.
+fn LocalOutbox::transport_entry(self : LocalOutbox, station : String) -> Option[(StationTransport, Bool)] {
   match self.station_transports.get(station) {
-    Some(t) => Some(t)
-    None => if station == self.station { Some(self.transport) } else { None }
+    Some(e) => Some(e)
+    None => if station == self.station { Some((self.transport, false)) } else { None }
   }
 }
 
@@ -980,8 +994,8 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   // after a move back to the same station, thread and message key.
   let attempt = OutboxAttempt::{ key: msg.client_key }
   self.in_flight_threads.set(fk, attempt)
-  let transport = match self.transport_for(msg.station) {
-    Some(t) => t
+  let (transport, traced) = match self.transport_entry(msg.station) {
+    Some(e) => e
     None => {
       self.in_flight_threads.remove(fk)
       self.mark_message_transient_failed(
@@ -1034,7 +1048,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   let delivery = OutboxDelivery::{ key: msg.client_key, station: msg.station, thread: msg.thread }
   self.delivering_threads.set(fk, delivery)
   let _ = rt.fork_quiet_named("outbox-send:" + msg.station + ":" + msg.client_key, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    req_fn("POST", path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    req_fn("POST", path, self.send_post_headers(msg.station, msg.thread, msg.client_key, send, traced, headers), body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       let lane = thread_flight_key(delivery.station, delivery.thread)
       match self.delivering_threads.get(lane) {
         Some(current) if physical_equal(current, delivery) => ()
