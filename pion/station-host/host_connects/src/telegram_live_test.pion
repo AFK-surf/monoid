@@ -58,6 +58,30 @@ test "telegram state keeps what it does not own and prunes what left" {
   debug_assert(telegram_state_offset(odd, "k") is None, "v2 is none")
 }
 
+test "telegram state: a write leaves no code past its time in the file" {
+  let data = make_temp_dir("tg_state_dead")
+  let seed = "{\"v\":1,\"bots\":{},\"pairings\":[{\"connect\":\"mybot\",\"workspace\":null,\"code\":\"DEAD2345\",\"by\":\"a\",\"byName\":\"A\",\"expiresAt\":1000},{\"connect\":\"mybot\",\"workspace\":null,\"code\":\"LIVE2345\",\"by\":\"b\",\"byName\":\"B\",\"expiresAt\":9000000000000}]}"
+  debug_assert(station_sys::write_file_atomic(telegram_state_path(data), seed.to_bytes(), mode=384), "seeded")
+  debug_assert(telegram_state_set_offset(data, "k", 1L), "an offset written")
+  let got = tg_test_read(data)
+  debug_assert(!got.contains("DEAD2345") && got.contains("LIVE2345"), "the dead code went, the live stayed: " + got)
+  // a prune that changes nothing else still drops one that has run out
+  let again = make_temp_dir("tg_state_dead2")
+  let only_dead = "{\"v\":1,\"bots\":{\"k\":{\"offset\":1}},\"pairings\":[{\"connect\":\"mybot\",\"workspace\":null,\"code\":\"DEAD2345\",\"by\":\"a\",\"byName\":\"A\",\"expiresAt\":1000}]}"
+  debug_assert(station_sys::write_file_atomic(telegram_state_path(again), only_dead.to_bytes(), mode=384), "seeded")
+  debug_assert(telegram_prune(again, ["k"], ["mybot"]), "pruned")
+  debug_assert(tg_test_read(again) == "{\"v\":1,\"bots\":{\"k\":{\"offset\":1}},\"pairings\":[]}", "prune drops it: " + tg_test_read(again))
+}
+
+test "telegram state: a file that could not be read is written again once it is mended" {
+  let data = make_temp_dir("tg_state_mend")
+  debug_assert(station_sys::write_file_atomic(telegram_state_path(data), "{bad".to_bytes(), mode=384), "seeded")
+  debug_assert(!telegram_state_set_offset(data, "ws|1|k", 5L), "not written over")
+  debug_assert(station_sys::write_file_atomic(telegram_state_path(data), "{\"v\":1,\"bots\":{},\"pairings\":[]}".to_bytes(), mode=384), "put right")
+  debug_assert(telegram_state_set_offset(data, "ws|1|k", 6L), "kept again")
+  debug_assert(telegram_state_offset(data, "ws|1|k") == Some(6L), "read back")
+}
+
 test "telegram state: a file that is there but cannot be read is never written over, by any writer" {
   let data = make_temp_dir("tg_state_bad")
   let _ = station_sys::write_file_atomic(telegram_state_path(data), "{bad".to_bytes(), mode=384)
@@ -285,10 +309,12 @@ test "telegram status comes back to open once the state file can be written agai
   debug_assert(telegram_batch_status(steady_was, mem.unwritten) is Same, "a batch kept as the one before says nothing more")
 }
 
-test "telegram status says the station cannot keep messages after three failed batches in a row, once" {
-  debug_assert(!telegram_not_kept(1) && !telegram_not_kept(2), "the first failures are what a busy station does")
-  debug_assert(telegram_not_kept(3), "the third is said")
-  debug_assert(!telegram_not_kept(4) && !telegram_not_kept(0), "said once, and not before any failed")
+test "telegram status says the station cannot keep messages from the third failed batch in a row, on each until it is said" {
+  debug_assert(!telegram_not_kept(1, false) && !telegram_not_kept(2, false), "the first failures are what a busy station does")
+  debug_assert(telegram_not_kept(3, false), "the third is said")
+  debug_assert(telegram_not_kept(4, false) && telegram_not_kept(9, false), "a later one is said too, where the status no longer says it (a getUpdates failure put its words in its place)")
+  debug_assert(!telegram_not_kept(4, true), "but not again while it stands")
+  debug_assert(!telegram_not_kept(0, false), "and not before any failed")
 }
 
 test "telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept" {

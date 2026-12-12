@@ -2534,13 +2534,17 @@
           "why": "Node's in-process surface and state file against a fake Bot API; the Pion worker decides the same by `telegram_batch_status` and `telegram_not_kept`",
           "node_tests": [
             "never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so",
-            "says the station cannot keep messages after three failed batches, and clears it once one is taken"
+            "says the station cannot keep messages after three failed batches, and clears it once one is taken",
+            "writes again, as the Pion station does, once a file it could not read is mended",
+            "leaves no pairing code past its time in the file, whatever writes it"
           ],
           "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that could not be read is written again once it is mended",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a write leaves no code past its time in the file",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status comes back to open once the state file can be written again",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status says the station cannot keep messages after three failed batches in a row, once"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status says the station cannot keep messages from the third failed batch in a row, on each until it is said"
           ]
         },
         {
@@ -2553,7 +2557,7 @@
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked and told; a store error is not acked",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::inbound_refused_for_good: what only this chat's account can put right, and not a store's error",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: an update refused for good moves the offset on, the next chat's update is taken, and a restart asks after both"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept"
           ]
         },
         {

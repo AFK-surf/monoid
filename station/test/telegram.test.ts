@@ -1143,6 +1143,45 @@ describe("telegram state and addresses", () => {
     assert.equal(JSON.parse(readFileSync(path, "utf8")).bots.k.offset, 6);
   });
 
+  it("writes again, as the Pion station does, once a file it could not read is mended", async () => {
+    const dir = makeTemp();
+    const path = join(dir, "telegram-state.json");
+    writeFileSync(path, "{garbage");
+    const state = new TelegramState(path);
+    state.setOffset("k", 5);
+    await state.written();
+    assert.equal(state.unwritable(), true);
+    assert.equal(readFileSync(path, "utf8"), "{garbage", "never written over");
+    // the file is put right: the next write reads it again and keeps what was held in memory beside what it says
+    writeFileSync(path, '{"v":1,"bots":{"other":{"offset":9}},"pairings":[]}');
+    state.setOffset("k", 6);
+    await state.written();
+    assert.equal(state.unwritable(), false, "mended: no longer said unwritable");
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { v: 1, bots: { other: { offset: 9 }, k: { offset: 6 } }, pairings: [] });
+    // and a pairing code is taken again, not refused for ever
+    state.addPairing({ connect: "mybot", workspace: null, code: "ABCD2345", by: "u", byName: "U", expiresAt: 10 }, 0);
+    await state.written();
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).pairings.length, 1);
+  });
+
+  it("leaves no pairing code past its time in the file, whatever writes it", async () => {
+    const dir = makeTemp();
+    const path = join(dir, "telegram-state.json");
+    const dead = { connect: "mybot", workspace: null, code: "DEAD2345", by: "a", byName: "A", expiresAt: 1000 };
+    const live = { connect: "mybot", workspace: null, code: "LIVE2345", by: "b", byName: "B", expiresAt: 9000 };
+    writeFileSync(path, JSON.stringify({ v: 1, bots: {}, pairings: [dead, live] }));
+    let now = 5000;
+    const state = new TelegramState(path, () => now);
+    state.setOffset("k", 1);
+    await state.written();
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).pairings, [live], "an offset written drops the dead code");
+    // a prune that changes nothing else still drops one that has run out since
+    now = 10000;
+    state.prune(new Set(["k"]), new Set(["mybot"]));
+    await state.written();
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).pairings, [], "prune drops it");
+  });
+
   it("names threads: chats, supergroups, forum topics, and not what is no address", () => {
     for (const a of vectors.addresses) assert.deepEqual(parseThreadAddress(a.address), a.parsed, a.address);
     assert.deepEqual(addressOf("tg_-1001234567890", "tg_-1001234567890.t42"), { chat: -1001234567890, topic: 42 });
