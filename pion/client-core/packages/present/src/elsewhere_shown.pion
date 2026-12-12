@@ -132,6 +132,40 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
   let connects = hw_arr(cx.overview, "connects")
   let heard : Map[String, Bool] = Map::new()
   let mut others : Option[Array[base_codec::Json]] = None
+  let other_sessions = fn() -> Array[base_codec::Json] {
+    match others {
+      Some(sessions) => sessions
+      None => {
+        let sessions = (cx.sessions)()
+        others = Some(sessions)
+        sessions
+      }
+    }
+  }
+  let known_owner = managed_upload_owner(fn() {
+    let keys : Array[String] = []
+    for agent in agents { keys.push(agent.key) }
+    keys
+  })
+  let other_owner = managed_upload_owner(fn() {
+    let keys : Array[String] = []
+    for session in other_sessions() {
+      if hw_str(session, "key") is Some(key) { keys.push(key) }
+    }
+    keys
+  })
+  let keeper = fn(path : String, agent : ElsewhereAgent) -> String {
+    if !path.contains("/") && !path.contains("\\") { return agent.key }
+    if known_owner(path) is Some(key) { return key }
+    if other_owner(path) is Some(key) { return key }
+    if es_within(hw_str(agent.session, "workspace"), path) { return agent.key }
+    for session in other_sessions() {
+      if es_within(hw_str(session, "workspace"), path) {
+        return hw_str(session, "key").unwrap_or(agent.key)
+      }
+    }
+    agent.key
+  }
   let msg_seqs : Array[Int64] = []
   let msg_ats : Array[Double] = []
   let mut monotonic = true
@@ -302,29 +336,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
         let atts : Array[base_codec::Json] = []
         for f in files {
           let fields = heard_json(f)
-          let owner = if !f.path.contains("/") && !f.path.contains("\\") {
-            key
-          } else if es_within(hw_str(a.session, "workspace"), f.path) {
-            key
-          } else {
-            let list = match others {
-              Some(l) => l
-              None => {
-                let l = (cx.sessions)()
-                others = Some(l)
-                l
-              }
-            }
-            let mut found = key
-            for o in list {
-              if es_within(hw_str(o, "workspace"), f.path) {
-                found = hw_str(o, "key").unwrap_or(key)
-                break
-              }
-            }
-            found
-          }
-          fields.push(("owner", base_codec::json_str(owner)))
+          fields.push(("owner", base_codec::json_str(keeper(f.path, a))))
           atts.push(base_codec::json_obj(fields))
         }
         item.push(("attachments", base_codec::json_arr(atts)))

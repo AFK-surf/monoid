@@ -126,19 +126,15 @@ runs:
         restore-keys: |
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-
-    # On non-Windows, share pion-ui.yml's pruned platform-independent pion-ui-git-v7 cache (~117 MB vs ~216-461 MB
-    # unpruned per-OS v1 caches with bare repos/ and historical revisions), falling back to legacy per-OS v1 keys only
-    # when v7 has not yet been populated.
+    # Linux and macOS share sparse checkouts. Older caches can replace them with full checkouts.
     - id: git
       if: inputs.mode == 'restore' && runner.os != 'Windows'
       uses: actions/cache/restore@v4
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
         restore-keys: |
-          pion-ui-git-v7-
-          pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
-          pion-ui-git-${{ steps.pin.outputs.os }}-v1-
+          pion-ui-git-v8-
     # Prefer the same-toolchain seed (pion-ui.yml's warm CAS for this exact pion_sha) before falling back to an older
     # toolchain's slot CAS (whose C/C++ stubs still help when no same-toolchain seed exists yet).
     - id: cas
@@ -325,7 +321,7 @@ runs:
         if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock; then
           echo "ok=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v7 cache save"
+          echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v8 cache save"
           echo "ok=false" >> "$GITHUB_OUTPUT"
         fi
     - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true' && steps.prune-git.outputs.ok == 'true'
@@ -333,4 +329,4 @@ runs:
       continue-on-error: true
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}

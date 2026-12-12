@@ -218,7 +218,7 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   owner.failed_input.set("s-open", mark_cap)
   let cq = owner.failover.cap_queue.state.lock()
   cq.order.push("s-open")
-  cq.queued.set("s-open", CapPausedInfo::{ profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap })
+  cq.queued.set("s-open", CapPausedInfo::{ profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap, turn: "", offered: false, choice: None })
   owner.failover.cap_queue.state.unlock()
   debug_assert(owner.failover.cap_queue.is_queued("s-open"), "cap_queue holds s-open before stop")
   notices[0] = 0

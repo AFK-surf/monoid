@@ -116,12 +116,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
 
 /// Whether a `chats` topic of window `key` is subscribed now, the core's own or a runtime's.
 fn ClientCore::chats_window_held(self : ClientCore, key : String) -> Bool {
-  for t in self.all_active_topics() {
-    if t.name == "chats" && chats_window_key(t) == key {
-      return true
-    }
-  }
-  false
+  self.holders.lists.contains(key) || self.extra_held(fn(t) { t.name == "chats" && chats_window_key(t) == key })
 }
 
 /// A `chats` topic let go of (`views.ts` `stop`): its window is let go of once nothing shows a list of it for

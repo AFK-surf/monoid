@@ -269,6 +269,8 @@ fn home_of_profile(data : String, p : base_codec::Json) -> String {
 }
 
 fn is_borrowed(p : base_codec::Json) -> Bool { prop(prop(p,"share"),"borrowed") is Bool(true) }
+fn is_pool_copy(p : base_codec::Json) -> Bool { is_borrowed(p) && field(prop(p,"share"),"origin") == "pool" }
+fn claude_artifacts_enabled(p : base_codec::Json) -> Bool { !is_pool_copy(p) && !(prop(p,"claudeArtifacts") is Bool(false)) }
 fn claude_subscription(p : base_codec::Json) -> Bool { field(p,"runtime") == "claude" && field(prop(p,"access"),"kind") == "subscription" }
 
 // Profile `id`'s check and allowance as kept (`profile_status`).

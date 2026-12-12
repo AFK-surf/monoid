@@ -238,6 +238,9 @@ pub struct Mesh {
   mut held : Array[HeldWait]
   fibers : effect::EffectScope
   links : Map[String, Opening]
+  mut by_peer : LinkIndex
+  mut by_address : LinkIndex
+  mut order_dirty : Bool
   mut live : Array[Link]
   mut change : effect::Deferred[Unit]
   racing : Map[String, Race]
@@ -289,6 +292,7 @@ pub struct Mesh {
   hot : Hot
   // on-demand places, their holds and idle timers (`lease.pion`), and whether the program is in the background
   leases : Map[String, Lease]
+  demand_counts : Map[String, Int]
   mut background : Bool
   // Shared by the links. Empty it during close to break the reference cycle.
   owner : Array[Option[Mesh]]
@@ -432,6 +436,9 @@ pub fn Mesh::make_k(
                     held: [],
                     fibers: sh.rt.new_scope(),
                     links: Map::new(),
+                    by_peer: LinkIndex::new(),
+                    by_address: LinkIndex::new(),
+                    order_dirty: false,
                     live: [],
                     change: effect::Deferred::new(),
                     racing: Map::new(),
@@ -477,6 +484,7 @@ pub fn Mesh::make_k(
                     linked_ended: Map::new(),
                     hot: Hot::new(),
                     leases: Map::new(),
+                    demand_counts: Map::new(),
                     background: false,
                     owner: [None],
                   }
@@ -738,7 +746,7 @@ fn Mesh::dial(
   }
   own("relay", SpanValue::Str(self.relay_status(self.endpoint)))
   opening.span = Some(sp)
-  self.links.set(pk, opening)
+  self.set_opening(opening)
   if self.hot.hot.contains(place.peer) {
     self.relax_station(place.peer)
   }
@@ -970,7 +978,7 @@ fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
     }
     Some(Opened::Failed(_, _)) => ()
   }
-  self.links.remove(pk)
+  self.remove_opening(pk)
   self.relax_station(place.peer)
   match self.ways_of.get(pk) {
     Some(ws) => {
@@ -1322,7 +1330,7 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       None => ()
     }
   }
-  self.links.clear()
+  self.clear_openings()
   for i in 0..<openings.length() {
     let op = openings[i]
     match op.span {

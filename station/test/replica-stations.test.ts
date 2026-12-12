@@ -13,15 +13,16 @@ import { afterEach, test } from "node:test";
 import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { type Fs, direct } from "../src/drive/fs.ts";
-import { LAN_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { CHECK_BYTES, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { Copies, GATHER_MS, HANDOVER_QUIET_MS, NOT_LAN_FIRST_MS, NOT_LAN_MS, PEER_LEVEL_MIN_MS, RETRY_MOST_MS, RETRY_MS, keptDir, levelNewest } from "../src/replica/copies.ts";
 import { type Head, asHead, isHex64 } from "../src/replica/format.ts";
 import { keepers } from "../src/replica/peers.ts";
-import { FolderPlace, type Known, type Place, level, nothingHeld } from "../src/replica/places.ts";
+import { handOver, FolderPlace, type Known, type Place, level, nothingHeld } from "../src/replica/places.ts";
 import { readCopy, takeBack } from "./reference/replica-restore.ts";
+import type { Told } from "../src/replica/export.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { Store } from "../src/store/store.ts";
 import { HOME, OTHER, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
@@ -298,6 +299,345 @@ test("a workspace's copies are kept only by its own stations, and a station that
   assert.equal(existsSync(join(s.data, "replica", "own", HOME)), false);
   // and P asked by a station not of the workspace refuses
   await assert.rejects(q.bus.ask(P, { method: "replica.list", workspace: HOME }));
+});
+
+async function closePair(stay = false) {
+  const mesh = new Mesh();
+  const [A, B] = [id("a"), id("b")];
+  mesh.rosters.set(HOME, [A, B]);
+  const a = mesh.add(A, [HOME]);
+  const b = mesh.add(B, [HOME]);
+  if (stay) chat(a.store, a.data, "chat:stay", null, 1);
+  const thread = chat(a.store, a.data, "chat:gone", null, 1);
+  const file = attach(a.data, "chat:gone", "only.txt", "exclusive");
+  a.store.insertMessage({ thread, ts: "file", authorKind: "person", author: "a@example.com", text: "gone", attachments: [file] });
+  await b.copies.start();
+  await a.copies.start();
+  await mesh.settle();
+  const peer = new FolderPlace(keptDir(b.data));
+  const before = await peer.held(HOME, A);
+  const gen = before.gens[0]!.gen;
+  const dir = join(peer.dir(HOME, A), gen);
+  assert.equal(before.files.length, 1);
+  mesh.log.length = 0;
+  return { mesh, a, b, peer, gen, dir, runner: (a as Json).runner as InlineRunner };
+}
+
+for (const stay of [false, true]) test(`close sends the deletion to the online keeper before exit (survivor: ${stay})`, async () => {
+  const { a, b, mesh, gen, dir, peer } = await closePair(stay);
+  a.store.deleteSession("chat:gone");
+  await a.copies.close();
+  const held = await peer.held(HOME, a.id);
+  assert.deepEqual(held.gens.map(g => g.gen), [gen]);
+  assert.equal(held.gens[0]!.head!.chats, Number(stay));
+  assert.deepEqual(held.files, []);
+  assert.deepEqual(readCopy(dir).folded.table("entries").map(r => r.text), stay ? ["chat:stay says 0"] : []);
+  assert.equal(mesh.log.filter(r => r.to === b.id && r.what === "put:head").length, 1);
+  assert.ok(!mesh.log.some(r => r.what === "replica.hello"));
+});
+
+test("close sends a deletion after a transient keeper error", async () => {
+  const { a, b, mesh, dir } = await closePair();
+  mesh.slow.add(b.id);
+  chat(a.store, a.data, "chat:next", null, 1);
+  await a.copies.settle();
+  const keeper = (await a.copies.overview(HOME) as Json).keepers[0];
+  assert.equal(keeper.reason, "error");
+  assert.match(keeper.error, /timed out/);
+  mesh.slow.delete(b.id);
+  mesh.log.length = 0;
+  a.store.deleteSession("chat:gone");
+  await a.copies.close();
+  assert.deepEqual(readCopy(dir).folded.table("entries").map(r => r.text), ["chat:next says 0"]);
+  assert.equal(mesh.log.filter(r => r.what === "put:head").length, 1);
+  assert.ok(!mesh.log.some(r => r.what === "replica.hello"));
+});
+
+test("close does not retry a keeper failure during shutdown", async () => {
+  const { a, mesh, dir } = await closePair();
+  const entered = deferred(), release = deferred();
+  const ask = a.bus.ask.bind(a.bus);
+  let attempts = 0;
+  a.bus.ask = async (to, request) => {
+    if (request.kind?.startsWith("head")) {
+      attempts++;
+      entered.resolve();
+      await release.promise;
+      throw new Error("timed out");
+    }
+    return ask(to, request);
+  };
+  a.store.deleteSession("chat:gone");
+  await a.copies.settleExport();
+  await entered.promise;
+  const closed = a.copies.close();
+  release.resolve();
+  await closed;
+  assert.equal(attempts, 1);
+  assert.ok(!mesh.log.some(r => r.what === "replica.hello"));
+  assert.equal(readCopy(dir).folded.table("entries").length, 2);
+});
+
+for (const shared of [false, true]) test(`close sends a thread deletion across workspaces (shared: ${shared})`, async () => {
+  const mesh = new Mesh();
+  const [A, B, C] = [id("a"), id("b"), id("c")];
+  mesh.rosters.set(HOME, [A, B]);
+  mesh.rosters.set(OTHER, [A, C]);
+  const a = mesh.add(A, [HOME, OTHER]);
+  const b = mesh.add(B, [HOME]);
+  const c = mesh.add(C, [OTHER]);
+  const thread = chat(a.store, a.data, "chat:origin", null, 1);
+  chat(a.store, a.data, "chat:other", OTHER, 1);
+  a.store.joinThread(thread, "chat:other", "other");
+  for (const n of [b, c, a]) await n.copies.start();
+  await mesh.settle();
+  const dir = join(keptDir(c.data), OTHER, A);
+  const path = join(dir, readdirSync(dir)[0]!);
+  const home = join(keptDir(b.data), HOME, A);
+  const first = join(home, readdirSync(home)[0]!);
+  const hasThread = (root: string) => readCopy(root).folded.table("entries").some(r => r.thread === thread);
+  assert.ok(hasThread(first) && hasThread(path));
+  const before = JSON.parse(readFileSync(join(path, "head.json"), "utf8"));
+  mesh.log.length = 0;
+  if (shared) a.store.deleteSession("chat:origin");
+  else a.copies.told({ type: "threadRemoved", id: thread });
+  await a.copies.close();
+  const own = join(a.data, "replica", "own", OTHER, before.gen);
+  const latest = JSON.parse(readFileSync(join(own, "head.json"), "utf8"));
+  assert.ok(latest.to > before.to);
+  assert.equal(hasThread(own), shared);
+  assert.equal(JSON.parse(readFileSync(join(path, "head.json"), "utf8")).to, latest.to);
+  assert.equal(hasThread(path), shared);
+  if (!shared) assert.equal(hasThread(first), false);
+  assert.equal(mesh.log.filter(r => r.to === B && r.what === "put:head").length, 1);
+  assert.equal(mesh.log.filter(r => r.to === C && r.what === "put:head").length, 1);
+});
+
+for (const state of ["unchanged", "confirmed", "refused", "old", "off LAN", "removed", "partial", "export failed"]) {
+  test(`close skips a keeper when ${state}`, async () => {
+    const { a, b, mesh, runner } = await closePair();
+    if (state === "partial" || state === "export failed") {
+      const pass = runner.pass.bind(runner);
+      runner.pass = async told => {
+        if (state === "export failed") throw new Error("export failed");
+        const result = await pass(told);
+        result.heads[HOME] = { ...result.heads[HOME]!, partial: true };
+        return result;
+      };
+    }
+    if (state === "refused") a.copies.heard(b.id, HOME, [], false);
+    if (state === "old") {
+      mesh.old.add(b.id);
+      await a.copies.answering(HOME, b.id);
+    }
+    if (state === "off LAN") {
+      mesh.offLan.add(b.id);
+      a.copies.heard(b.id, HOME, []);
+      await a.copies.levelsSettled();
+      assert.ok(mesh.offLanRefused > 0);
+    }
+    if (state === "removed") mesh.rosters.set(HOME, [a.id]);
+    if (state !== "unchanged") a.store.deleteSession("chat:gone");
+    if (state === "confirmed") await a.copies.settle();
+    mesh.log.length = 0;
+    const refused = mesh.offLanRefused;
+    await a.copies.close();
+    assert.deepEqual(mesh.log, []);
+    assert.equal(mesh.offLanRefused, refused);
+  });
+}
+
+for (const pending of [false, true]) test(`close leaves a keeper ahead in the same generation (pending: ${pending})`, async t => {
+  const { a, b, mesh, dir, runner } = await closePair();
+  const path = join(dir, "head.json");
+  const ahead = { ...JSON.parse(readFileSync(path, "utf8")), to: 100000 };
+  writeFileSync(path, JSON.stringify(ahead));
+  const reset = t.mock.method(runner, "newGenerations");
+  const release = deferred();
+  if (pending) {
+    const ask = a.bus.ask.bind(a.bus);
+    a.bus.ask = async (to, request) => {
+      const answer = await ask(to, request);
+      await release.promise;
+      return answer;
+    };
+    a.copies.heard(b.id, HOME, []);
+  }
+  a.store.deleteSession("chat:gone");
+  const closed = a.copies.close();
+  release.resolve();
+  await closed;
+  assert.equal(reset.mock.callCount(), 0);
+  assert.deepEqual(mesh.log.map(r => r.what), ["replica.held"]);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), ahead);
+});
+
+for (const newer of [false, true]) test(`close waits for a keeper's pending head (newer deletion: ${newer})`, async () => {
+  const { a, mesh, dir } = await closePair(true);
+  const entered = deferred(), release = deferred();
+  const ask = a.bus.ask.bind(a.bus);
+  a.bus.ask = async (to, request) => {
+    const answer = await ask(to, request);
+    if (request.kind?.startsWith("head")) {
+      entered.resolve();
+      await release.promise;
+    }
+    return answer;
+  };
+  a.store.deleteSession("chat:gone");
+  await a.copies.settleExport();
+  await entered.promise;
+  if (newer) a.store.deleteSession("chat:stay");
+  const closed = a.copies.close();
+  release.resolve();
+  await closed;
+  assert.equal(mesh.log.filter(r => r.what === "put:head").length, newer ? 2 : 1);
+  assert.equal(readCopy(dir).folded.table("entries").length, newer ? 0 : 1);
+});
+
+test("close stops the pending head at the original deadline", async () => {
+  const { a, mesh, dir } = await closePair();
+  const entered = deferred<Json>();
+  const release = deferred();
+  const ask = a.bus.ask.bind(a.bus);
+  a.bus.ask = async (to, request) => {
+    if (!request.kind?.startsWith("head")) return ask(to, request);
+    entered.resolve(request);
+    await release.promise;
+    throw new Error("no response");
+  };
+  a.store.deleteSession("chat:gone");
+  const closed = a.copies.close();
+  const request = await entered.promise;
+  assert.equal(request[REUSE_ONLY], true);
+  assert.equal(request[LAN_ONLY], true);
+  await mesh.clock.move(9_999);
+  request[CHECK_BYTES]();
+  await mesh.clock.move(1);
+  await closed;
+  release.resolve();
+  assert.throws(() => request[CHECK_BYTES](), /stopping/);
+  await assert.rejects(bytesOf(request)![Symbol.asyncIterator]().next(), /stopping/);
+  assert.equal(readCopy(dir).folded.table("entries").length, 2);
+  assert.deepEqual(mesh.log.map(r => r.what), ["replica.held"]);
+});
+
+for (const reuse of [false, true]) test(`close exports a deletion before the gather timer and keeps it out of a later handover (reuse: ${reuse})`, async () => {
+  const mesh = new Mesh();
+  const [A, B] = [id("a"), id("b")];
+  const work = [HOME, OTHER];
+  for (const ws of work) mesh.rosters.set(ws, [A, B]);
+  const a = mesh.add(A, work);
+  const b = mesh.add(B, work);
+  chat(a.store, a.data, "chat:other", OTHER, 1);
+  chat(a.store, a.data, "chat:stay", null, 1);
+  const key = "chat:gone";
+  const thread = chat(a.store, a.data, key, null, 1);
+  const file = attach(a.data, key, "only.txt", "exclusive");
+  a.store.insertMessage({ thread, ts: "file", authorKind: "person", author: "p@x", text: "gone", attachments: [file] });
+  await b.copies.start();
+  await a.copies.start();
+  await mesh.settle();
+  const peer = new FolderPlace(keptDir(b.data));
+  const before = await peer.held(HOME, A);
+  const gen = before.gens[0]!.gen;
+  const hash = before.files[0]!;
+  const rows = (place: FolderPlace, ws: string, g: string) => readCopy(join(place.dir(ws, A), g)).folded.table("entries").map((r) => r.text);
+  assert.ok(rows(peer, HOME, gen).includes("gone"));
+  assert.equal(readFileSync(join(peer.dir(HOME, A), "files", hash), "utf8"), "exclusive");
+
+  b.up = false;
+  // As before a chat handoff, learn the peer is offline before shutdown starts.
+  assert.equal(await a.copies.answering(HOME, B), false);
+  const asks = mesh.asks;
+  a.store.deleteSession(key);
+  if (reuse) {
+    const fresh = chat(a.store, a.data, key, null, 0);
+    a.store.insertMessage({ thread: fresh, ts: "new", authorKind: "person", author: "p@x", text: "new instance" });
+  }
+  await a.copies.close();
+  assert.equal(mesh.asks, asks);
+  a.store.close();
+  b.up = true;
+  const next = mesh.add(A, work, { data: a.data, store: Store.open(join(a.data, "stillfail.db"), join(a.data, "archive")) });
+  await next.copies.start();
+  await mesh.settle();
+  const dest = new FolderPlace(dataDir("handover"));
+  const put = dest.put.bind(dest);
+  dest.put = async (...args) => {
+    if (args[3] === "head") throw new Error("interrupted");
+    return put(...args);
+  };
+  await assert.rejects(handOver(peer, dest, HOME, A), /interrupted/);
+  dest.put = put;
+  assert.ok(await handOver(peer, dest, HOME, A));
+  assert.ok(await handOver(peer, dest, OTHER, A));
+  for (const place of [peer, dest]) {
+    const held = await place.held(HOME, A);
+    assert.deepEqual(held.gens.map((g) => g.gen), [gen]);
+    assert.deepEqual(rows(place, HOME, gen), reuse ? ["chat:stay says 0", "new instance"] : ["chat:stay says 0"]);
+    assert.deepEqual(held.files, []);
+    assert.ok(!existsSync(join(place.dir(HOME, A), "files", hash)));
+    assert.deepEqual(rows(place, OTHER, (await place.held(OTHER, A)).gens[0]!.gen), ["chat:other says 0"]);
+  }
+});
+
+test("close takes a second deletion during a pass and finishes its remaining pages", async () => {
+  const mesh = new Mesh();
+  const a = mesh.add(id("a"), [HOME]);
+  const runner = (a as Json).runner as InlineRunner;
+  const gate = Promise.withResolvers<void>();
+  const calls: Told[] = [];
+  runner.pass = async (told) => {
+    calls.push(told);
+    if (calls.length === 1) await gate.promise;
+    return { heads: {}, wrote: 1, read: 0, more: calls.length === 2, empty: false };
+  };
+  a.copies.told({ type: "threadRemoved", id: 5 });
+  await mesh.clock.move(GATHER_MS);
+  assert.equal(calls.length, 1);
+  const tails = { entries: 2, letters: 1 };
+  a.copies.told({ type: "sessionRemoved", key: "gone", tails });
+  a.copies.told({ type: "session", key: "new" });
+  const closed = a.copies.close();
+  a.copies.told({ type: "threadRemoved", id: 6 });
+  gate.resolve();
+  await closed;
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0]!.removedThreads, [{ id: 5, ws: null }]);
+  assert.deepEqual(calls[1]!.removedSessions, [{ key: "gone", ws: null, tails }]);
+  assert.deepEqual(calls[1]!.sessions, ["new"]);
+  assert.deepEqual(calls[1]!.removedThreads, []);
+  assert.deepEqual(calls[2]!.removedSessions, []);
+});
+
+test("close shares its deadline with archive shutdown and stops exporting after it", async () => {
+  const mesh = new Mesh();
+  const a = mesh.add(id("a"), [HOME]);
+  const runner = (a as Json).runner as InlineRunner;
+  let exports = 0;
+  runner.pass = async () => {
+    exports++;
+    return { heads: {}, wrote: 0, read: 0, more: false, empty: false };
+  };
+  a.copies.told({ type: "threadRemoved", id: 5 });
+  const archive = Promise.withResolvers<void>();
+  let stops = 0, closed = false;
+  const closing = a.copies.close(() => {
+    stops++;
+    return archive.promise;
+  });
+  void closing.then(() => { closed = true; });
+  assert.equal(a.copies.close(), closing);
+  await mesh.clock.move(9999);
+  assert.equal(closed, false);
+  assert.equal(exports, 0);
+  await mesh.clock.move(1);
+  await closing;
+  archive.resolve();
+  await Promise.resolve();
+  assert.equal(stops, 1);
+  assert.equal(exports, 0);
 });
 
 test("a station rolled back to an older copy of its data loses nothing the others hold: a new generation beside it", async () => {
@@ -1911,7 +2251,9 @@ test("levelNewest with a known holding (as an S3 target or keeper after a whole 
   assert.deepEqual(Object.fromEntries(w.counts.batch), { [b0]: 1, [b1]: 1, [b2f]: 1 });
 });
 
-test("PeerBus.close() before Copies.close() during an active displaced-keeper handover finishes immediately without sleeping waitMs", async () => {
+for (const busFirst of [true, false]) test(busFirst
+  ? "PeerBus.close() before Copies.close() during an active displaced-keeper handover finishes immediately without sleeping waitMs"
+  : "Copies.close() stops follow-up requests during a handover while the bus is still attached", async () => {
   const mesh = new Mesh();
   const A = id("a");
   const others = ["b", "c", "d"].map(id);
@@ -1938,7 +2280,7 @@ test("PeerBus.close() before Copies.close() during an active displaced-keeper ha
   await mesh.settle();
 
   // Pause third's handover on its first replica.held to first, let it SUCCEED (returning empty held so first
-  // lacks all batches/files) after MeshLive closes PeerBus, and count any subsequent RPCs to first or second.
+  // lacks all batches/files) during shutdown, and count any subsequent RPCs to first or second.
   const firstReached = deferred<void>();
   const firstResume = deferred<void>();
   let askedFirstTotal = 0;
@@ -1968,17 +2310,17 @@ test("PeerBus.close() before Copies.close() during an active displaced-keeper ha
   const startFirst = firstNode.copies.start();
   await firstReached.promise;
 
-  // Simulate station teardown order: Layer 1 (MeshLive) closes PeerBus before Layer 2 (CopiesLive) closes Copies.
+  // Exercise the fallback when the bus has already closed.
   closing = true;
-  thirdNode.bus.close();
+  if (busFirst) thirdNode.bus.close();
   const closed = thirdNode.copies.close();
   firstResume.resolve();
   await closed;
   await startFirst;
 
-  assert.equal(sleeps, 0, "PeerBus.close() must reject follow-up asks immediately without entering waitMs");
-  assert.equal(askedFirstTotal, 1, "no replica.put sent after PeerBus.close()");
-  assert.equal(askedSecondAfterClose, 0, "no follow-up asks reached remaining peers after PeerBus.close()");
+  assert.equal(sleeps, 0, "shutdown must reject follow-up asks immediately without entering waitMs");
+  assert.equal(askedFirstTotal, 1, "no replica.put sent during shutdown");
+  assert.equal(askedSecondAfterClose, 0, "no follow-up asks reached remaining peers during shutdown");
   assert.ok(existsSync(join(keptDir(thirdNode.data), HOME, A)), "local kept copy preserved when stopped mid-handover");
 });
 
@@ -2145,6 +2487,7 @@ test("large-head peer keeper syncs coalesce continuous write bursts to PEER_LEVE
   await b.copies.start();
 
   // Seed enough chat attachments (>= 250 files => estimatedPeerHeadBytes >= 16 KiB) to trigger burst coalescing.
+  chat(a.store, a.data, "chat:close", null, 1);
   const thread = chat(a.store, a.data, "chat:burst", null, 1);
   for (let i = 0; i < 250; i++) {
     const att = attach(a.data, "chat:burst", `f-${i}.txt`, `payload-${i}`);
@@ -2214,4 +2557,26 @@ test("large-head peer keeper syncs coalesce continuous write bursts to PEER_LEVE
   await m.settle();
   const afterSettle = m.asked.get(B)?.get("put:head") ?? 0;
   assert.equal(afterSettle - afterCoalesce, 1, "settle() must flush pending coalesced peer sync immediately");
+
+  a.store.deleteSession("chat:close");
+  await a.copies.settleExport();
+  assert.equal(m.asked.get(B)?.get("put:head"), afterSettle);
+  await a.copies.close();
+  assert.equal(m.asked.get(B)?.get("put:head"), afterSettle + 1);
+});
+
+test("levelNewest follows ENOENT to a folded deletion but skips an unused generation", async () => {
+  const w = staleWorld();
+  const first = w.headOf(1, []);
+  w.goneBatches.add(w.batch);
+  const follow = (to: number) => levelNewest(
+    first, null, async () => ({ ...w.headOf(to, [], 2000, []), chats: 0, messages: 0 }),
+    (h, known, onProgress) => level(w.place, HOME, w.own(h), known, { onProgress }),
+  );
+  await assert.rejects(follow(0), { code: "ENOENT" });
+  const { head, done } = await follow(2);
+  assert.equal(done.behind, false);
+  assert.equal(head.to, 2);
+  assert.deepEqual((await w.place.held(HOME, first.origin)).gens[0]?.head, head);
+  assert.equal(w.counts.batch.size, 0);
 });

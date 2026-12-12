@@ -932,6 +932,14 @@ export interface ProfileShare {
 	role: string;
 	/** The station that has it. */
 	host: string;
+	/** For a copy: `pool` when lent by an account pool of another workspace; absent for normal workspace sharing. */
+	origin?: string;
+	/** For a pool copy: true when the viewer may edit its local runtime settings. */
+	poolSettings?: boolean;
+	/** For a pool copy: positive token ceiling set by the pool for default context; absent when the pool sets no ceiling. */
+	poolContextMax?: number;
+	/** For a pool copy: positive concurrency ceiling set by the pool for maxConcurrentSessions; absent when the pool sets no ceiling. */
+	poolSessionMax?: number;
 	/** The stations that may use it; absent: every station of the workspace. */
 	allow?: string[];
 	/**
@@ -1686,6 +1694,10 @@ export interface CopyBackup {
 	uploadMbps?: number;
 	/** Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive. */
 	evictArchivedAfterDays?: number;
+	/** Whether this viewer can request early cleanup of deleted cloud backup content in this workspace. */
+	canCompact?: boolean;
+	/** Snapshot version of the station's S3 backup targets, sent back as expectedS3Version on S3 updates. Absent from older stations. */
+	s3Version?: string;
 	/** Other stations in the workspace available as backup targets. */
 	peers: CopyPeerChoice[];
 	/** Configured external R2/S3 backup targets and their sync status. */
@@ -2554,8 +2566,8 @@ export interface NoticeShown {
 	/** The session waiting to retry at capacity, while this exact notice can cancel its retry. */
 	retrySession?: string;
 	/**
-	 * The session whose turn failed where its allowance, asked again, showed a limit, while this exact notice can move it
-	 * to another account (重新分配账号: `session.reassign`).
+	 * The session this notice can move to another account (`session.reassign`). When `againSession` names the same
+	 * session, it is queued at its account’s concurrency cap and can retry there or switch. Otherwise its allowance ran out.
 	 */
 	reassignSession?: string;
 	/**

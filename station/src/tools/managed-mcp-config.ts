@@ -13,6 +13,7 @@ export {
   mountDisplayName,
   mountOf,
   parseMount,
+  piMountName,
 } from "./mcp-mounts.ts";
 
 /// Maximum number of managed MCP servers configured on one station.
@@ -76,13 +77,38 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 
 /// Adapt only schema positions. Defaults, examples and enum values can contain arbitrary JSON.
 /// Keep this in sync with station_tools::normalize_tool_schema.
+/// Rewritten: the root (an object, its `properties` taking those of its `allOf`/`anyOf`/`oneOf` branches it lacks, the
+/// first branch's first, never their `required`; `not` dropped) and, nested to 32 levels, `properties`, `required`,
+/// `const`, `prefixItems`, `items`, `$defs`, `definitions`, `additionalProperties`, `anyOf`, `oneOf`, `allOf`. Left as
+/// they are: `patternProperties`, `dependentSchemas`, `if`/`then`/`else` and draft-07 array `items`.
 export function normalizeToolSchema(schema: unknown): Record<string, unknown> {
   const root = isObject(schema) ? schema : {};
   const out: Record<string, unknown> = { type: "object", ...root };
   out.type = "object";
-  if (!isObject(out.properties)) out.properties = {};
+  // A Map, so a property named __proto__ is kept as one and each name is looked up once.
+  const props = new Map<string, unknown>(isObject(out.properties) ? Object.entries(out.properties) : []);
+  branchProperties(root, props, 0);
+  out.properties = Object.fromEntries(props);
   for (const key of ["anyOf", "oneOf", "allOf", "not", "$schema"]) delete out[key];
   return normalizeSchemaNode(out, 0);
+}
+
+const UNIONS = ["allOf", "anyOf", "oneOf"];
+
+/// The properties of a schema's union branches (theirs, then their own branches') not yet in `props`.
+function branchProperties(schema: Record<string, unknown>, props: Map<string, unknown>, depth: number) {
+  if (depth >= 32) return;
+  for (const key of UNIONS) {
+    const choices = schema[key];
+    if (!Array.isArray(choices)) continue;
+    for (const choice of choices) {
+      if (!isObject(choice)) continue;
+      if (isObject(choice.properties)) {
+        for (const [k, v] of Object.entries(choice.properties)) if (!props.has(k)) props.set(k, v);
+      }
+      branchProperties(choice, props, depth + 1);
+    }
+  }
 }
 
 function normalizeSchemaNode(schema: Record<string, unknown>, depth: number): Record<string, unknown> {
@@ -108,8 +134,12 @@ function normalizeSchemaNode(schema: Record<string, unknown>, depth: number): Re
     if (keys.length) out.required = [...new Set(keys)];
     else delete out.required;
   }
-  const unions = ["anyOf", "oneOf", "allOf"];
-  if (isObject(props) && !Object.hasOwn(out, "type") && !unions.some((k) => Object.hasOwn(out, k))) {
+  // A union left with no schema in it says nothing: it goes, and does not keep `type` off the node.
+  for (const key of UNIONS) {
+    const choices = out[key];
+    if (Array.isArray(choices) && !choices.some(isObject)) delete out[key];
+  }
+  if (isObject(props) && !Object.hasOwn(out, "type") && !UNIONS.some((k) => Object.hasOwn(out, k))) {
     out.type = "object";
   }
 
@@ -130,7 +160,7 @@ function normalizeSchemaNode(schema: Record<string, unknown>, depth: number): Re
   for (const key of ["items", "additionalProperties"]) {
     if (isObject(out[key])) out[key] = child(out[key]);
   }
-  for (const key of unions) {
+  for (const key of UNIONS) {
     const choices = out[key];
     if (Array.isArray(choices)) out[key] = choices.filter(isObject).map(child);
   }

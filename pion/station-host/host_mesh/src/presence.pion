@@ -887,7 +887,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
                 body: body,
                 token: token,
                 inbox: p.inbox,
-                once: None,
+                completion: None, once: None,
                 cancel: host_runtime::CancelToken::new(),
                 gone: AtomicInt::new(0),
               }

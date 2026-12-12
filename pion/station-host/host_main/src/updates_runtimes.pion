@@ -230,92 +230,6 @@ fn claude_native_uninstall_with_home(home : String, found : Found) -> Plan {
   how("/bin/sh", args)
 }
 
-/// Where Antigravity CLI's installer stages a download (`platform/unix.ts` / `windows.ts` `agyStaging`).
-fn agy_staging_path(os : String, home : String, url : String) -> Option[String] {
-  if home == "" { return None }
-  if os == "win32" {
-    let base = if url.ends_with(".zip") { "agy.zip" } else { "agy.exe" }
-    return Some(home + "\\antigravity\\staging\\" + base)
-  }
-  let base = if url.ends_with(".tar.gz") { "agy.tar.gz" } else { "agy" }
-  Some(home + "/.cache/antigravity/staging/" + base)
-}
-
-/// Current host's Antigravity CLI build target (`platform/index.ts` `agyBuild`).
-fn agy_host_build() -> Option[String] {
-  let os = match station_sys::os_name() {
-    "darwin" => "darwin"
-    "linux" => "linux"
-    "win32" => "windows"
-    _ => return None
-  }
-  let arch = match station_sys::arch_name() {
-    "arm64" => "arm64"
-    "x64" => "amd64"
-    _ => return None
-  }
-  if os == "linux" && (station_sys::stat_raw("/lib/libc.musl-x86_64.so.1").is_some() || station_sys::stat_raw("/lib/libc.musl-aarch64.so.1").is_some()) {
-    return None
-  }
-  Some(os + "_" + arch)
-}
-
-/// Polled staging-file progress watcher (`updates/agy-download.ts` `watchAgyDownload`).
-struct AgyDownloadWatcher {
-  version : String
-  staging_file : String
-  total_bytes : Int64
-  mut stopped : Bool
-  mut last_reported : Int64
-}
-
-fn AgyDownloadWatcher::from_manifest(
-  manifest_json : String,
-  total_bytes : Int64,
-  os : String,
-  home : String,
-) -> Option[AgyDownloadWatcher] {
-  if total_bytes <= 0L { return None }
-  let parsed = match base_codec::json_parse(manifest_json) { Ok(j) => j; Err(_) => return None }
-  let version = match base_codec::json_get(parsed, "version") { Some(Str(s)) if s != "" => s; _ => return None }
-  let url = match base_codec::json_get(parsed, "url") { Some(Str(s)) if s != "" => s; _ => return None }
-  let staging = match agy_staging_path(os, home, url) { Some(p) => p; None => return None }
-  Some(AgyDownloadWatcher::{ version: version, staging_file: staging, total_bytes: total_bytes, stopped: false, last_reported: -1L })
-}
-
-fn AgyDownloadWatcher::stop(self : AgyDownloadWatcher) -> Unit {
-  self.stopped = true
-}
-
-/// Checks the staging file once. Returns `true` if the watcher should keep polling (500ms interval),
-/// `false` once stopped or the download is whole.
-fn AgyDownloadWatcher::tick(self : AgyDownloadWatcher, said : (String, Int64, Int64) -> Unit) -> Bool {
-  if self.stopped { return false }
-  match station_sys::stat_raw(self.staging_file) {
-    Some(raw) if raw.starts_with("file|") => {
-      let parts = raw.split("|")
-      if parts.length() >= 2 {
-        match sql_db::parse_int64_strict(parts[1]) {
-          Some(sz) if sz >= 0L => {
-            let clamped = if sz > self.total_bytes { self.total_bytes } else { sz }
-            if clamped != self.last_reported {
-              self.last_reported = clamped
-              said(self.version, clamped, self.total_bytes)
-            }
-            if clamped >= self.total_bytes {
-              self.stopped = true
-              return false
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  !self.stopped
-}
-
 fn devin_install_for_os(os : String) -> Plan {
   if os == "win32" {
     return how("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$s = irm https://cli.devin.ai/install.ps1; iex ($s -replace '(?m)^\\s*&\\s*\\S+\\s+setup\\s*$', '')"])
@@ -577,67 +491,6 @@ fn step_of(line : String) -> Option[host_upkeep::Said] {
   None
 }
 
-/// Watches Antigravity CLI's staging file while its installer runs (`updates/agy-download.ts` `watchAgyDownload`).
-fn agy_content_length(headers_raw : String) -> Int64 {
-  for line in headers_raw.split("\n") {
-    let trimmed = line.trim()
-    let colon = trimmed.index_of(":")
-    if colon <= 0 { continue }
-    let key = station_common::ascii_lower(trimmed.slice(0, colon).trim())
-    if key == "content-length" {
-      let raw_val = trimmed.slice(colon + 1, trimmed.length()).trim()
-      match sql_db::parse_int64_strict(raw_val) {
-        Some(n) if n > 0L => return n
-        _ => ()
-      }
-    }
-  }
-  0L
-}
-
-let AGY_MANIFESTS_URL : String = host_connects::AGY_MANIFESTS_URL
-
-fn agy_manifest_url(build : String) -> String {
-  host_connects::agy_manifest_url(None, build)
-}
-
-fn watch_agy_download(
-  w : World,
-  stop : host_runtime::CancelToken,
-  watch_stop : host_runtime::CancelToken,
-  door : host_upkeep::UpdatesDoor,
-  works : Works,
-  home : String,
-) -> Unit {
-  let build = match agy_host_build() { Some(b) => b; None => return }
-  let manifest_url = agy_manifest_url(build)
-  let manifest_body = match host_connects::http_request_cancel(w, watch_stop, "GET", manifest_url, [("user-agent", "stillfail-station")], "", 15000) {
-    Ok((200, body, _)) => body
-    _ => return
-  }
-  let dl_url = match base_codec::json_parse(manifest_body) {
-    Ok(j) => match base_codec::json_get(j, "url") { Some(Str(u)) if u != "" => u; _ => return }
-    Err(_) => return
-  }
-  let total = match host_connects::http_request_cancel(w, watch_stop, "HEAD", dl_url, [("user-agent", "stillfail-station")], "", 15000) {
-    Ok((200, _, hdrs)) => agy_content_length(hdrs)
-    _ => return
-  }
-  let watcher = match AgyDownloadWatcher::from_manifest(manifest_body, total, station_sys::os_name(), home) {
-    Some(wt) => wt
-    None => return
-  }
-  while !host_runtime::cancelled(stop) && !host_runtime::cancelled(watch_stop) {
-    let keep = watcher.tick(fn(_ver : String, got : Int64, tot : Int64) -> Unit {
-      let pct = if tot > 0L { ((got * 100L) / tot).to_int() } else { 0 }
-      works.put(door, Work::Progress("agy", said("station.updates.downloading", []), Some(pct)))
-    })
-    if !keep { break }
-    sleep_ms(w, 500) // timer: poll agy installer staging file size every 500ms until whole or cancelled
-  }
-  watcher.stop()
-}
-
 /// `updateRuntime` / `uninstallRuntime` on a worker: `how` run to its end, each line's step said; then read again.
 fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, plan : How, removal : Bool) -> Unit {
   let data = self.data
@@ -659,12 +512,41 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
       None => ()
     }
     let path = path_with_own_nodes(base_path, data)
+    // (an npm package's builds fetched here first, measured; `plan` pinned to them)
+    let asked = plan
+    let fetched = if removal { None } else { fetch_npm_builds(w, s, stop, door, works, kind, asked, path) }
+    let plan = match fetched { Some(v) => pin_npm_version(asked, kind_package(kind), v, false); None => asked }
     let watch_stop = host_runtime::CancelToken::new()
+    let home = env_get(w, "HOME").unwrap_or("")
     if kind == "agy" && !removal {
-      let home = env_get(w, "HOME").unwrap_or("")
       spawn(s, fn() -> Unit { watch_agy_download(w, stop, watch_stop, door, works, home) })
     }
-    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress(kind, step, None)); None => () } })
+    // (Claude Code's own installer, not `claude update` nor Homebrew)
+    if kind == "claude" && !removal && (plan.program == "/bin/sh" || plan.program == "powershell") {
+      let profile = if station_sys::os_name() == "win32" { env_get(w, "USERPROFILE").unwrap_or("") } else { home }
+      spawn(s, fn() -> Unit { watch_claude_download(w, stop, watch_stop, door, works, profile) })
+    }
+    if kind == "kiro" && !removal && plan.program == "/bin/sh" {
+      let places = kiro_places(env_get(w, "TMPDIR"), home).to_imm()
+      let before = kiro_staging_now(places).to_imm()
+      spawn(s, fn() -> Unit { watch_kiro_download(w, stop, watch_stop, door, works, places, before) })
+    }
+    let on_line = fn(line : String) -> Unit {
+      match step_of(line) {
+        Some(step) => {
+          // (Claude Code's installer setting its build up: its download looked at no more)
+          if kind == "claude" && step.same(said("station.updates.installing", [])) { host_runtime::cancel(watch_stop) }
+          works.put(door, Work::Progress(kind, step, None))
+        }
+        None => ()
+      }
+    }
+    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, on_line)
+    // (an index npm cached before the version fetched: read again)
+    let (ok, said_text, code) = match fetched {
+      Some(v) if !ok && no_such_version(said_text) => run_lines(w, stop, pin_npm_version(asked, kind_package(kind), v, true), path, [], RUNTIME_LIMIT_MS, on_line)
+      _ => (ok, said_text, code)
+    }
     host_runtime::cancel(watch_stop)
     let words = host_upkeep::config_lang(w, data)
     let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
@@ -700,7 +582,15 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
       None => ()
     }
     let path = path_with_own_nodes(base_path, data)
-    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress("codex", step, None)); None => () } })
+    let fetched = fetch_npm_builds(w, s, stop, door, works, "codex", plan, path)
+    let on_line = fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress("codex", step, None)); None => () } }
+    let pinned = match fetched { Some(v) => pin_npm_version(plan, "@openai/codex", v, false); None => plan }
+    let (ok, said_text, code) = run_lines(w, stop, pinned, path, [], RUNTIME_LIMIT_MS, on_line)
+    // (an index npm cached before the version fetched: read again)
+    let (ok, said_text, code) = match fetched {
+      Some(v) if !ok && no_such_version(said_text) => run_lines(w, stop, pin_npm_version(plan, "@openai/codex", v, true), path, [], RUNTIME_LIMIT_MS, on_line)
+      _ => (ok, said_text, code)
+    }
     let words = host_upkeep::config_lang(w, data)
     let launcher = prefix + "/bin/codex"
     let failed : Option[host_upkeep::Said] = if code == -2 {

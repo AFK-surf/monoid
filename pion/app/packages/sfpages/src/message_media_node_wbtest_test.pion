@@ -328,3 +328,109 @@ test "coming_pill shows a compact circular spinner badge past 300ms before first
   if !(pills_now().length() == 0 && t.find("35%") is Option::None) { panic("expected coming pill cleared on resolve") }
   if !(t.audit() == []) { panic("audit failed after resolve") }
 }
+
+///|
+test "comma look: sent image border follows the flying image on every mid-flight frame and lands with it" {
+  for dark in [false, true] {
+    sfbase::file_viewer_reset()
+    let show = signals::signal(false)
+    let att = sfbase::Attachment::{ ..media_one(), path: "upload:u1", upload: "u1" }
+    let from_rect = (24.0, 520.0, 56.0, 56.0)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      sfbase::sent_reset()
+      sf::set_comma_look(true)
+      sf::set_dark(Some(dark))
+      sfbase::sent_picture_kept("upload\u{1}u1", "sent-pic")
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      let fly = SentFly::{
+        flight: sent_flight(0.0),
+        lead: sfbase::file_key(att),
+        led: fn(_) { },
+        dy_told: fn(_) { },
+      }
+      col.show(at_once=true, fn() { show.get() }, fn(slot) {
+        message_files_node(
+          slot,
+          files_src(),
+          tips,
+          files_place(),
+          fn() { [att] },
+          fn() { true },
+          fn() { Option::None },
+          fn() { "o:local:1/f" },
+          flies_of=fn(part) { if part == sfbase::file_key(att) { Some(from_rect) } else { Option::None } },
+          fly=fly,
+        )
+      }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      col.show(at_once=true, fn() { !show.get() }, fn(b) {
+        sf::button_node(b, fn() { "send" }, fn() { show.set(true) }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=640.0, platform=0, images=[("sent-pic", 800, 600)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    t.tap_text("send")
+    t.draw()
+    let border_rects = fn() {
+      collections::arr_filter(t.drawn_instances(), fn(a) {
+        a[5] == 0.0 && a[6] > 0.5 && a[15] > 0.5 && a[2] > 50.0 && a[3] > 50.0
+      })
+    }
+    let mut saw_mid_flight = false
+    for _ in 0..<8 {
+      t.run_for(40.0)
+      let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 20.0 && i[3] > 20.0 })
+      let borders = border_rects()
+      if !(imgs.length() == 1 && borders.length() == 1) {
+        sf::set_dark(Option::None)
+        sf::set_comma_look(false)
+        panic("expected 1 image and 1 border during flight (dark=\{dark}), got imgs=\{imgs.length()} borders=\{borders.length()}")
+      }
+      let img = imgs[0]
+      let brd = borders[0]
+      if (img[0] - brd[0]).abs() > 0.5 || (img[1] - brd[1]).abs() > 0.5 || (img[2] - brd[2]).abs() > 0.5 || (img[3] - brd[3]).abs() > 0.5 {
+        sf::set_dark(Option::None)
+        sf::set_comma_look(false)
+        panic("sent image border misaligned mid-flight (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) border=(\{brd[0]},\{brd[1]},\{brd[2]},\{brd[3]})")
+      }
+      if (img[1] - 0.0).abs() > 20.0 && (img[2] - media_test_w).abs() > 10.0 {
+        saw_mid_flight = true
+      }
+    }
+    if !saw_mid_flight {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("expected image to fly from composer tile to message slot (dark=\{dark})")
+    }
+    t.run_for(comma_send_duration_ms + 100.0)
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 20.0 && i[3] > 20.0 })
+    let borders = border_rects()
+    if !(imgs.length() == 1 && borders.length() == 1) {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("expected 1 image and 1 border at rest (dark=\{dark}), got imgs=\{imgs.length()} borders=\{borders.length()}")
+    }
+    let img = imgs[0]
+    let brd = borders[0]
+    if (img[2] - media_test_w).abs() > 0.5 || (img[3] - media_test_h).abs() > 0.5 || (img[0] - brd[0]).abs() > 0.5 || (img[1] - brd[1]).abs() > 0.5 || (img[2] - brd[2]).abs() > 0.5 || (img[3] - brd[3]).abs() > 0.5 {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("sent image border misaligned at rest (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) border=(\{brd[0]},\{brd[1]},\{brd[2]},\{brd[3]})")
+    }
+    if !(t.audit() == []) {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("audit failed after comma sent image flight (dark=\{dark})")
+    }
+  }
+  sf::set_dark(Option::None)
+  sf::set_comma_look(false)
+}

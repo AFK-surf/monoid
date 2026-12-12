@@ -568,6 +568,7 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
         active: (error as any).active,
         cap: (error as any).cap,
         protection: Boolean((error as any).protection),
+        wait: (error as any).wait && { ...(error as any).wait, profileId: (error as any).profileId },
       }
     : {};
   return {
@@ -625,12 +626,17 @@ export class MbActor {
   /// Its runtime sessions, by the number the program knows each by.
   /// `heard`: how many requests its token had made of the station's tools as it was opened (none for one taken up).
   /// `nudgeHeard`: how many requests its token had made when the previous undeclared turn ended (checked after a nudge).
-  readonly #agents = new Map<number, { generation: number; session: AgentSession; heard?: number; nudgeHeard?: number }>();
+  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; heard?: number; nudgeHeard?: number }>();
   #generation = 0;
   #closed = false;
   #draining = false;
   #onHandoverOpenAborted: (() => void) | null = null;
   #warming = 0;
+  // A stop can already be waiting in the actor's queue while its current task awaits a borrowed slot.
+  #interrupts = 0;
+  acceptsCapMove(): boolean {
+    return !this.#closed && !this.#draining && this.#interrupts === 0;
+  }
   #compacting = 0;
   /// What is being read and formatted for it (`pendingAndFormat`): given up at once on a stop or a suspension.
   #formatAbort: AbortController | null = null;
@@ -667,7 +673,10 @@ export class MbActor {
   #call(method: string, args: Json[] = []): Promise<Json> {
     if (this.#closed) return Promise.resolve(null);
     this.#sent++;
-    return this.#program.call(this.key, method, args, this);
+    const result = this.#program.call(this.key, method, args, this);
+    if (method !== "stop" && method !== "stopFromSlack" && method !== "suspend" && method !== "dispose") return result;
+    this.#interrupts++;
+    return result.finally(() => { this.#interrupts--; });
   }
 
   /// What it had been given that its model had not read, read as its model is asked (`requesting`): so at once here,
@@ -706,6 +715,14 @@ export class MbActor {
   processState(): "running" | "warm" | "cold" {
     if (this.#mirror.turn || this.#mirror.warm || this.#mirror.deferredEnd || this.#mirror.codexUpdate || this.#session()?.busy()) return "running";
     return this.#mirror.agent !== null ? "warm" : "cold";
+  }
+
+  /// The account of the process itself. The session row may already name its next account.
+  processProfile(): string | null {
+    const handle = this.#mirror.agent;
+    if (handle !== null) return this.#agents.get(handle)?.profile ?? null;
+    // A successful open is registered here before the actor mirrors its new handle.
+    return this.#agents.size === 1 ? this.#agents.values().next().value?.profile ?? null : null;
   }
 
   startFailed(): boolean {
@@ -795,6 +812,8 @@ export class MbActor {
   }
   /// `now`: a person changed its run while a turn ran, which is stopped and taken up again on the new run.
   changed(restart = false, now = false) { return this.#call("changed", now ? [restart, true] : [restart]).then(() => undefined); }
+  /// A borrowed account ceased to serve this chat's workspace. Retire its process even during a wait.
+  profileWithdrawn(id: string) { return this.#call("changed", [true, true, id]).then(() => undefined); }
   /// Ends its process if idle; `force` (its session archived) even with work left in its background (`holding`).
   evict(force = false) { return this.#call("evict", [force]).then(() => undefined); }
   async compact(say = false): Promise<string | null> {
@@ -885,6 +904,7 @@ export class MbActor {
       this.#agents.set(handle, {
         generation: this.#generation,
         session: agent,
+        profile,
         ...(heard === undefined ? {} : { heard }),
         ...(nudgeHeard === undefined ? {} : { nudgeHeard }),
       });
@@ -1238,7 +1258,7 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        this.#agents.set(handle, { generation, session: opened.session, ...(heard === undefined ? {} : { heard }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, ...(heard === undefined ? {} : { heard }) });
         this.#route(opened.session, generation);
         const { session: _, ...rest } = opened;
         return { ...rest, handle, runtime };
@@ -1398,6 +1418,9 @@ export class MbActor {
 
   /// actor.ts `pendingAndFormat`, what each message is said to the program as it needs it.
   async #pendingAndFormat(allowEmpty: boolean): Promise<Json> {
+    // A turn can finish or recover (allowEmpty) as its files move. Its next input waits.
+    const defer = () => !allowEmpty && this.#deps.moving?.(this.key);
+    if (defer()) return null;
     const abort = new AbortController();
     this.#formatAbort = abort;
     try {
@@ -1406,6 +1429,7 @@ export class MbActor {
       if (!allowEmpty && pending.length === 0) return null;
       const [text, widgets] = await formatDelivery(this.#deps, this.key, pending, abort.signal);
       if (abort.signal.aborted) throw new Error("delivery cancelled");
+      if (defer()) return null;
       const light = pending.map((m: Json) => ({
         connect: m.connect, channel: m.channel, threadTs: m.threadTs, surface: m.surface,
         ts: m.message.ts, thread: m.message.thread, n: m.message.n, apart: m.message.apart === true,

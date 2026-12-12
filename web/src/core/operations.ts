@@ -11,8 +11,9 @@ export interface OperationParams {
   "mcpServers.reload": { name?: string | null | undefined };
   "search.setPersonal": { personal: boolean };
   "network.setCongestion": { congestion: string };
-  "copies.setSettings": { mode?: string | null | undefined; stations?: string[] | null | undefined; acceptOthers?: boolean | null | undefined; uploadMbps?: number | null | undefined; evictArchivedAfterDays?: number | null | undefined; s3?: unknown };
-  "copies.testS3": { id?: string | null | undefined; endpoint?: string | null | undefined; region?: string | null | undefined; bucket?: string | null | undefined; prefix?: string | null | undefined; forcePathStyle?: boolean | null | undefined; accessKeyId?: string | null | undefined; secretAccessKey?: string | null | undefined; encryptionKey?: string | null | undefined };
+  "copies.compact": {  };
+  "copies.setSettings": { mode?: string | null | undefined; stations?: string[] | null | undefined; acceptOthers?: boolean | null | undefined; uploadMbps?: number | null | undefined; evictArchivedAfterDays?: number | null | undefined; s3?: unknown; forceRemovePending?: boolean | null | undefined; expectedS3Version?: string | null | undefined; forceRemoveToken?: string | null | undefined };
+  "copies.testS3": { id?: string | null | undefined; endpoint?: string | null | undefined; region?: string | null | undefined; bucket?: string | null | undefined; prefix?: string | null | undefined; forcePathStyle?: boolean | null | undefined; includeTranscripts?: boolean | null | undefined; accessKeyId?: string | null | undefined; secretAccessKey?: string | null | undefined; encryptionKey?: string | null | undefined };
   "copies.restore": { origin: string; gen: string; fromStation?: string | null | undefined; fromS3?: string | null | undefined };
   "copies.history": { limit?: number | null | undefined };
   "copies.handoff": { origin: string; thread: number; key?: string | null | undefined; runtime?: string | null | undefined; model?: string | null | undefined };
@@ -268,6 +269,7 @@ export function bindStationOperations(call: Call) {
     mcpServersReload: <T = unknown>(params: OperationParams["mcpServers.reload"] = {}) => call("mcpServers.reload", params) as Promise<T>,
     searchSetPersonal: <T = unknown>(params: OperationParams["search.setPersonal"]) => call("search.setPersonal", params) as Promise<T>,
     networkSetCongestion: <T = unknown>(params: OperationParams["network.setCongestion"]) => call("network.setCongestion", params) as Promise<T>,
+    copiesCompact: <T = unknown>(params: OperationParams["copies.compact"] = {}) => call("copies.compact", params) as Promise<T>,
     copiesSetSettings: <T = unknown>(params: OperationParams["copies.setSettings"] = {}) => call("copies.setSettings", params) as Promise<T>,
     copiesTestS3: <T = unknown>(params: OperationParams["copies.testS3"] = {}) => call("copies.testS3", params) as Promise<T>,
     copiesRestore: <T = unknown>(params: OperationParams["copies.restore"]) => call("copies.restore", params) as Promise<T>,

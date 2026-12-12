@@ -77,6 +77,7 @@ type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retirin
 /// session's history, where its reading stands in memory).
 type Asked = {
   ask: Ask;
+  priority: "interactive" | "bounded" | "bulk";
   session: string | null;
   home: Slot | null;
   /// After every other read waiting, one at a time (`read`).
@@ -137,16 +138,38 @@ const stopping = () => new HttpError(502, "station stopping", { errorCode: code(
 /// and `memory` walks always leave one slot for them.
 const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "sharedOf", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "turnNotices", "saidNotices", "recentChatList", "searchChatList", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
 
-/// One thread's current or older page is interactive. An `after` or explicit range can ask for an unbounded amount on
-/// older clients, so it remains in the background until that request is paged end to end.
-function interactive(a: Asked): boolean {
-  if (INTERACTIVE.has(a.ask.op)) return true;
-  if (a.ask.op === "changed") return (a.ask.args as { op?: unknown } | undefined)?.op === "sharedChats";
-  if (a.ask.op === "openJobs") return a.ask.args?.chats === false;
-  if (a.ask.op !== "entries" && a.ask.op !== "letters") return false;
-  const params = a.ask.args?.params;
-  const keys = Array.isArray(params) ? params.map((p: unknown) => Array.isArray(p) ? p[0] : null) : Object.keys(params ?? {});
-  return !keys.includes("after") && !keys.includes("from") && !keys.includes("to");
+/// Match readops_views/entries.pion. Only a string limit bounds an after query.
+/// A range uses both ends of the (thread, n) key and ignores the limit.
+function pagePriority(params: unknown): Asked["priority"] {
+  if (params == null) return "interactive";
+  if (typeof params !== "object") return "bulk";
+  const pairs = Array.isArray(params) ? params : Object.entries(params);
+  // Keep the existing treatment of latest and before pages.
+  if (!pairs.some((p) => Array.isArray(p) && (p[0] === "after" || p[0] === "from" || p[0] === "to"))) return "interactive";
+  if (pairs.length < 2 || pairs.length > 3) return "bulk";
+  const page = new Map<string, number>();
+  for (const pair of pairs) {
+    if (!Array.isArray(pair) || pair.length !== 2) return "bulk";
+    const [key, value] = pair;
+    if (key !== "after" && key !== "limit" && key !== "from" && key !== "to") return "bulk";
+    if (page.has(key) || typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) return "bulk";
+    const n = Number(value);
+    if (!Number.isSafeInteger(n)) return "bulk";
+    page.set(key, n);
+  }
+  const limit = page.get("limit");
+  if (limit !== undefined && (limit < 1 || limit > 500)) return "bulk";
+  if (page.has("after")) return limit !== undefined && page.size === 2 ? "bounded" : "bulk";
+  const from = page.get("from"), to = page.get("to");
+  return from !== undefined && to !== undefined && from <= to && to - from < 500 ? "bounded" : "bulk";
+}
+
+function priority(ask: Ask): Asked["priority"] {
+  if (INTERACTIVE.has(ask.op) || ask.op === CHECKPOINT) return "interactive";
+  if (ask.op === "changed" && ask.args?.op === "sharedChats") return "interactive";
+  if (ask.op === "openJobs" && ask.args?.chats === false) return "interactive";
+  if (ask.op === "entries" || ask.op === "letters") return pagePriority(ask.args?.params);
+  return "bulk";
 }
 
 /// A stretch of a session's history in brief (`from` and `to`): what a client fills in of it in the background, where its
@@ -166,9 +189,23 @@ const PAGES = new Set(["timeline"]);
 /// start), so that each reads on from what the reader it was read in last keeps (`homes`). Live tail reads (`tailRead`)
 /// run on their own `tail` line so they are never queued behind slow history scans.
 const HISTORY = new Set(["timeline", "transcriptState"]);
+/// Reader::answer_in_result and answer_in (reader_data/src/lib.pion) pass only args from the request to these reads.
+/// Keep new reads in MOVED with the full ask until we know they need none of its maps.
+const MOVED_ARGS_ONLY = [
+  "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion",
+  "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile",
+  "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "usageWorkload", "outflowMessages",
+  "archiveLook", "recentChatList", "searchChatList", "threadList", "internalCardEditPage", "internalCardMessagePage",
+  "internalMeshControl", "internalJobsEnds", "internalProfileHours",
+];
+export const ARGS_ONLY: ReadonlySet<string> = new Set([...MOVED_ARGS_ONLY, "memory", "machineSessions", "machineSession", "transcriptState", TAIL_READ]);
 /// The reads the reader answers itself (stillfail-pion) on the shared DB line (`moved`): with
 /// `HISTORY`, `PLACE_OPS`, `TAIL_READ`, and the checkpoint, every read there is.
-const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
+const MOVED = new Set([
+  ...MOVED_ARGS_ONLY, "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads",
+  "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage",
+  "outflowUsage", "changed",
+]);
 /// Every read the reader answers, by its name: what the scale gate's coverage is counted of (test/scale-reads.test.ts).
 export const READ_OPS: readonly string[] = [...MOVED, ...HISTORY, ...PLACE_OPS, TAIL_READ];
 /// The reads of this machine's own Claude Code and Codex sessions: the reader is told where they are kept, from
@@ -270,7 +307,7 @@ export class Readers {
   /// What answers in a program's place: a test's reference (test/reference.ts).
   private readonly reference: ((data: string) => ReaderLike) | undefined;
   private readonly backfill: BackfillOptions;
-  /// People's names as their credentials say them (the admin API's `deps.names`), given to every read.
+  /// People's names as their credentials say them (the admin API's `deps.names`), given to reads that use them.
   readonly names = new Map<string, string>();
   /// Explicit `mbReader` binary override set by tests (`Object.assign(new Readers(...), { mbReader: mb })`).
   /// When set, `start()` ALWAYS spawns `#explicitBinary` and never auto-selects.
@@ -297,7 +334,7 @@ export class Readers {
   /// connection, waiting for no lock (services.ts); one found busy is tried again after a pause. None given: on a
   /// connection of its own, made for it.
   repairEdits: (() => void) | null = null;
-  /// What only the hub knows, given to every read: sessions' process states and client keys (the hub sets these).
+  /// What only the hub knows: sessions' process states and client keys (the hub sets these).
   processes: () => Map<string, string> = () => new Map();
   clientKeys: () => Map<string, string> = () => new Map();
 
@@ -330,7 +367,7 @@ export class Readers {
         if (slot.held !== null) throw new Error("meterAll: a reader is reading");
         const text = await new Promise<Text>((resolve, reject) => {
           const ask: Ask = { id: this.next++, op: "meter", args: { take: o.take === true, cold: o.cold === true }, lang: "en", names: [], processes: [], clientKeys: [] };
-          this.give(slot, { ask, session: null, home: null, background: false, at: wall.now(), took: 0, resolve, reject });
+          this.give(slot, { ask, priority: "bulk", session: null, home: null, background: false, at: wall.now(), took: 0, resolve, reject });
         });
         out.push(JSON.parse(typeof text === "string" ? text : String(text)));
       }
@@ -1043,7 +1080,7 @@ export class Readers {
       let finished = false;
       const done = () => { finished = true; signal?.removeEventListener("abort", abort); };
       const asked: Asked = {
-        ask, session, home: home !== undefined && line.slots.includes(home) ? home : null, background, at: wall.now(), took: 0,
+        ask, priority: background ? "bulk" : priority(ask), session, home: home !== undefined && line.slots.includes(home) ? home : null, background, at: wall.now(), took: 0,
         ...(onTag ? { onTag } : {}),
         resolve: (text) => { if (!finished) { done(); resolve(text); } },
         reject: (error) => { if (!finished) { done(); reject(error); } },
@@ -1072,7 +1109,7 @@ export class Readers {
   private pump(line: Line) {
     if (this.closed) return;
     while (line.waiting.length > 0) {
-      const bulkHeld = line.slots.filter((s) => s.held !== null && !interactive(s.held) && !s.held.background).length;
+      const bulkHeld = line.slots.filter((s) => s.held?.priority === "bulk" && !s.held.background).length;
       const limited = line.room && line.size > 1 && bulkHeld >= line.size - 1;
       // A background read only when no other waits, none of its kind is being read, and a reader is left beside it.
       const foreground = line.waiting.findIndex((a) => !a.background);
@@ -1080,8 +1117,11 @@ export class Readers {
       const resting = line.rested !== undefined && wall.now() < line.rested;
       const behind = resting || line.slots.some((s) => s.held?.background === true) || (free < 2 && line.size > 1) ? -1 : line.waiting.findIndex((a) => a.background);
       // (a background read of a kind someone waits on, a batch's chat, is a background read: one at a time, after a rest)
-      const first = line.waiting.findIndex((a) => !a.background && (interactive(a) || a.ask.op === CHECKPOINT));
-      const at = limited || first >= 0 ? first : foreground >= 0 ? foreground : behind;
+      const first = line.waiting.findIndex((a) => !a.background && a.priority === "interactive");
+      // Bounded pages may borrow the reserved reader. Everywhere else they wait their turn with other foreground reads.
+      const at = first >= 0 ? first
+        : limited ? line.waiting.findIndex((a) => !a.background && a.priority === "bounded")
+        : foreground >= 0 ? foreground : behind;
       if (at < 0) {
         // A background read waiting while the line rests: looked at again once it has, however early a timer fires
         // (one armed for as long as the read took woke a moment before it was over, the read left waiting for good).
@@ -1128,9 +1168,11 @@ export class Readers {
       this.homes.set(asked.session, slot);
       while (this.homes.size > HOMES) this.homes.delete(this.homes.keys().next().value!);
     }
-    asked.ask.names = [...this.names];
-    asked.ask.processes = [...this.processes()];
-    asked.ask.clientKeys = [...this.clientKeys()];
+    if (!(slot.worker instanceof MbReader) || !ARGS_ONLY.has(asked.ask.op)) {
+      asked.ask.names = [...this.names];
+      asked.ask.processes = [...this.processes()];
+      asked.ask.clientKeys = [...this.clientKeys()];
+    }
     // (the reader's prices are the catalog's as well: read/usage.ts `price`)
     const current = catalog();
     if (slot.catalogVersion !== current.version) {

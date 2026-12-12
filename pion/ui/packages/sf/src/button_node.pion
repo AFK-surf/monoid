@@ -32,7 +32,7 @@ import "view"
 /// (refused_shake), its press not run.
 /// The node.
 
-pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, loc~ : String = "") -> view::View {
   let tone = match tone { Some(v) => v, None => Tone::Plain }
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -42,7 +42,7 @@ pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit
   let on_night = match on_night { Some(v) => v, None => false }
   let done = match done { Some(v) => v, None => fn() { false } }
 
-  button_by(loc=loc, parent, label, fn(_) { press() }, tone, busy, disabled, across, icon, card_words, default_on=default_on, on_night=on_night, done=done)
+  button_by(loc=loc, parent, label, fn(_) { press() }, tone, busy, disabled, across, icon, card_words, default_on=default_on, on_night=on_night, done=done, pad_x?=pad_x, min_width?=min_width)
 }
 
 ///|
@@ -59,7 +59,7 @@ pub fn button_opens_node(parent : view::View, label : () -> String, open : (view
 ///|
 /// button_node's button, `press` given the button itself as it is pressed.
 
-fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, loc~ : String = "") -> view::View {
+fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, loc~ : String = "") -> view::View {
   let on_night = match on_night { Some(x) => x, None => false }
   let done = match done { Some(x) => x, None => fn() { false } }
 
@@ -201,7 +201,10 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       }
     }
     let gap = fn() { if theme().touch { 8.0 } else { 6.0 } }
-    let padx = if card_words && icon == "" && !across { card_foot_words_in(height) } else { button_padx }
+    let padx = match pad_x {
+      Some(x) => x
+      Option::None => if card_words && icon == "" && !across { card_foot_words_in(height) } else { button_padx }
+    }
     v
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
@@ -240,6 +243,10 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       v.shrink(.Is(1.0), loc="src/controls/button_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/button_node.pion@ui").padding(.Is((0.0, 2.0, 0.0, 2.0)), loc="src/controls/button_node.pion@ui") |> ignore
     } else {
       v.padding(.Is((padx, 2.0, padx, 2.0)), loc="src/controls/button_node.pion@ui") |> ignore
+      match min_width {
+        Some(w) => v.min_width(.Is(Some(w)), loc="src/controls/button_node.pion@ui") |> ignore
+        Option::None => ()
+      }
       if v.lent(foot_fills_lent).unwrap_or(false) {
         // (at a sheet's foot, in a thumb's reach: its share of the foot's width, as the old button's there, foot_fills;
         // never narrower than its words and its ends need, what is beside it giving way first, as the old one's `keep`)

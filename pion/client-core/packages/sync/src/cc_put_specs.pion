@@ -2,7 +2,7 @@
 // a write a few lines here, every one of them read off the operation's own params (`client/core-ts/src/ops.ts`), so
 // what is shown is what is sent. A write whose params ask something else (a secret, a field this cannot say before the
 // station does, a value of another shape) is no write here: it goes as every other operation does. Each operation of
-// `ops.ts` is classed in `pion/client-core/write-classes.json`, held by `scripts/check-structure.mjs`.
+// `ops.ts` is classed in `client/core-ts/src/write-classes.json`, held by `scripts/check-structure.mjs`.
 
 import "base_codec"
 import "present"

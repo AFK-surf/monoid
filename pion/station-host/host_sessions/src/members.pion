@@ -285,7 +285,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   if ask.method == "GET" && path == "/copies/settings" {
     if !viewer.manages() { return coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
     return match owner.copies {
-      Some(copies) => reply(200,base_codec::json_stringify(copies.s3_settings(w,owner.data,viewer.workspace)))
+      Some(copies) => reply(200,base_codec::json_stringify(host_upkeep::compact_status(copies.s3_settings(w,owner.data,viewer.workspace), viewer.manages())))
       None => said(404,"backup settings are not available on this station")
     }
   }
@@ -400,7 +400,7 @@ fn post_member_message_with_cc(
         let viewer = ask.viewer
         let who = if viewer.name != "" { viewer.name } else { author }
         let email = if viewer.email != "" { viewer.email } else { author }
-        dispatch_cc_for_message(w, db, owner, owner.cmft.pool, Some(events), tid, ask.body, who, email, viewer.workspace, ask_lang(ask), files_json)
+        dispatch_cc_for_message(w, db, owner, owner.cmft.pool, Some(events), tid, ask, who, email, viewer.workspace, ask_lang(ask), files_json)
       }
       _ => ()
     }

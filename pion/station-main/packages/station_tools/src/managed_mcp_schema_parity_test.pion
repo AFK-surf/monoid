@@ -115,3 +115,115 @@ test "invalid roots fall back to empty objects and recursion stops after 32 sche
     ("type", base_codec::json_str("object")), ("items", expected), ("properties", base_codec::json_obj([])),
   ]))
 }
+
+test "a root union's branches give the root their properties, the root's and the first branch's first, never required" {
+  let input =
+  #|{"type":"object","properties":{"a":{"type":"string"}},"required":["a","b","c","f","g"],
+  #| "allOf":[{"properties":{"a":{"type":"number"},"b":{"const":1}},"required":["b"]}],
+  #| "anyOf":[{"properties":{"c":{"type":"string"}},"required":["c"]},
+  #|   {"properties":{"c":{"type":"number"},"d":{"type":"boolean"}},"allOf":[{"properties":{"e":{"type":"array","prefixItems":[{"type":"string"}]}}}]}],
+  #| "oneOf":[{"properties":{"f":{"type":"null"}},"required":["f"]},null,3,{"properties":[]}],
+  #| "not":{"properties":{"g":{"type":"string"}}}}
+  let expected =
+  #|{"type":"object","required":["a","b","c","f"],"properties":{
+  #|  "a":{"type":"string"},"b":{"enum":[1],"type":"number"},"c":{"type":"string"},"d":{"type":"boolean"},
+  #|  "e":{"type":"array","items":{"type":"string"}},"f":{"type":"null"}}}
+  check_mcp_schema(mmc_t_json(input), mmc_t_json(expected))
+  let bare =
+  #|{"oneOf":[{"properties":{"x":{"const":"a"}},"required":["x"]},{"properties":{"y":{"type":"integer"}}}]}
+  check_mcp_schema(mmc_t_json(bare), mmc_t_json("{\"type\":\"object\",\"properties\":{\"x\":{\"enum\":[\"a\"],\"type\":\"string\"},\"y\":{\"type\":\"integer\"}}}"))
+  let listed =
+  #|{"properties":[],"anyOf":[{"properties":{"x":{"type":"string"}}}]}
+  check_mcp_schema(mmc_t_json(listed), mmc_t_json("{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\"}}}"))
+}
+
+test "a root union's branches are read 32 levels down at most" {
+  let mut deep = mmc_t_json("{\"properties\":{\"end\":{\"type\":\"string\"}}}")
+  let mut i = 127
+  while i >= 0 {
+    deep = base_codec::json_obj([
+      ("properties", base_codec::json_obj([("p" + i.to_string(), mmc_t_json("{\"type\":\"integer\"}"))])),
+      ("allOf", base_codec::json_arr([deep])),
+    ])
+    i = i - 1
+  }
+  let result = normalize_tool_schema(Some(base_codec::json_obj([("allOf", base_codec::json_arr([deep]))])))
+  let keys = match base_codec::json_get(result, "properties") { Some(Obj(fs)) => fs; _ => panic("properties") }
+  assert_eq_int(keys.length(), 32, "32 levels of branches")
+  for k in 0..<keys.length() { assert_eq_str(keys[k].0, "p" + k.to_string(), "branch order") }
+  check_mcp_schema(result, result)
+}
+
+test "a nested union left with no schema goes, and does not keep type off a node with properties" {
+  let input =
+  #|{"properties":{
+  #|  "a":{"properties":{"x":{"type":"string"}},"anyOf":[]},
+  #|  "b":{"properties":{},"anyOf":[null,false],"oneOf":[3],"allOf":[]},
+  #|  "c":{"anyOf":[],"type":"string"},
+  #|  "d":{"anyOf":[null,{"type":"string"}]},
+  #|  "e":{"properties":{},"anyOf":"x"}
+  #|}}
+  let expected =
+  #|{"type":"object","properties":{
+  #|  "a":{"properties":{"x":{"type":"string"}},"type":"object"},
+  #|  "b":{"properties":{},"type":"object"},
+  #|  "c":{"type":"string"},
+  #|  "d":{"anyOf":[{"type":"string"}]},
+  #|  "e":{"properties":{},"anyOf":"x"}
+  #|}}
+  check_mcp_schema(mmc_t_json(input), mmc_t_json(expected))
+}
+
+test "a branch property named __proto__ is kept as a property, required by the root" {
+  let input =
+  #|{"required":["__proto__","a"],"allOf":[{"properties":{"__proto__":{"type":"string"},"a":{"type":"number"}}},{"properties":{"__proto__":{"type":"null"}}}]}
+  let want =
+  #|{"type":"object","required":["__proto__","a"],"properties":{"__proto__":{"type":"string"},"a":{"type":"number"}}}
+  check_mcp_schema(mmc_t_json(input), mmc_t_json(want))
+  assert_eq_str(base_codec::json_stringify(normalize_tool_schema(Some(mmc_t_json(input)))), want, "byte for byte as normalizeToolSchema says it")
+}
+
+test "Pi's mount names: sf_<display> where Pi keeps the display as it is, sfx_<head>_<hash8> else, never alike" {
+  // (the same bytes as mcp-mounts.ts piMountName: pi.test.ts)
+  let vectors : Array[(String, String)] = [
+    ("Vellum", "sf_Vellum"),
+    ("cft", "sf_cft"),
+    ("dev_tools", "sf_dev_tools"),
+    ("dev-tools", "sfx_dev_tools_3219ce06"),
+    ("plugins", "sfx_plugins_92cd10e6"),
+    ("sf_plugins", "sf_sf_plugins"),
+    ("my-cft", "sfx_my_cft_2a244787"),
+    ("a--b", "sfx_a_b_90827a2e"),
+    ("--", "sfx_d8156bae"),
+    ("", "sfx_e3b0c442"),
+    (pmn_xs(45), "sf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+    (pmn_xs(46), "sfx_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_404e0d6b"),
+    ("customer-feedback-triage-and-routing-service-v2", "sfx_customer_feedback_triage_and_routin_a76964df"),
+    ("customer-feedback-triage-and-ro_a76964", "sfx_customer_feedback_triage_and_ro_a76_4aaf3fbb"),
+    ("数据-工具", "sfx_6e26a618"),
+    ("__a__b__", "sfx_a_b_b7fa08f0"),
+    ("a_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-c", "sfx_a_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_b82f0ba3"),
+    ("abcdefghijklmnopqrstuvwxyz0123456_-z", "sfx_abcdefghijklmnopqrstuvwxyz0123456_z_ffcc322b"),
+    ("a_", "sfx_a_571fb0e3"),
+    ("_a", "sfx_a_34fb7160"),
+  ]
+  let seen : Map[String, Bool] = Map::new()
+  for v in vectors {
+    let got = pi_mount_name(v.0)
+    assert_eq_str(got, v.1, v.0)
+    assert_true(got.length() <= 48 && !got.contains("__"), got)
+    let bytes = got.to_bytes()
+    for i in 0..<bytes.length() {
+      let c = bytes[i].to_int()
+      assert_true((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95, got)
+    }
+    assert_true(!seen.contains(got), "no two alike: " + got)
+    seen.set(got, true)
+  }
+}
+
+fn pmn_xs(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string("x") }
+  sb.to_string()
+}

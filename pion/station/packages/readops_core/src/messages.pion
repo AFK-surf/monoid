@@ -40,15 +40,11 @@ fn is_absent_jv(v : Option[js_json::JValue]) -> Bool {
 }
 
 pub fn parse_attachment(a : js_json::JValue) -> Option[base_codec::Json] {
-  match a {
-    js_json::JValue::Obj(_) => ()
-    _ => return None
-  }
+  attachment_with_path(a, jstr(jfield(a, "path"))?)
+}
+
+fn attachment_with_path(a : js_json::JValue, path : String) -> Option[base_codec::Json] {
   let name = match jstr(jfield(a, "name")) {
-    Some(s) => s
-    None => return None
-  }
-  let path = match jstr(jfield(a, "path")) {
     Some(s) => s
     None => return None
   }
@@ -123,7 +119,12 @@ pub fn preview_text(bytes : Bytes) -> Bool {
 pub fn entry_attachments(raw : base_codec::Json) -> base_codec::Json {
   let mut left = INLINE_PREVIEW_BYTES
   json_list(raw, fn(a : js_json::JValue) -> Option[base_codec::Json] {
-    let file = parse_attachment(a)?
+    let path = match jfield(a, "path") {
+      None => ""
+      value => jstr(value)?
+    }
+    let file = attachment_with_path(a, path)?
+    if path == "" { return Some(file) }
     match (file, jfield(a, "inlinePreview")) {
       (base_codec::Json::Obj(fields), Some(js_json::JValue::Str(units))) if units.length() > 0 && units.length() <= left => {
         let text = js_json::sanitize_str(units)

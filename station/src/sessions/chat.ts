@@ -7,6 +7,9 @@ import { tr, stationLang } from "../ops/i18n.ts";
 
 export type Json = any;
 
+/// A multi-session connect's session for one thread.
+export const sessionKey = (connect: string, channel: string, threadTs: string) => `${connect}:${channel}:${threadTs}`;
+
 /// `replyTo`: a message of the conversation the post answers under, in its thread (Feishu: the agent's `reply_to`);
 /// a surface that has no such threads posts where the conversation is.
 export type ThreadRef = { channel: string; threadTs: string; replyTo?: string };

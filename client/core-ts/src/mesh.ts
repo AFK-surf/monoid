@@ -1277,6 +1277,7 @@ export class Mesh {
   /// put on.
   #relayToken: RelayToken | null = null;
   readonly #links = new Map<string, Opening>();
+  readonly #byStation = new Map<string, { addresses: Set<string>; readers: number }>();
   readonly #reclaim = new Map<string, ReclaimState>();
   readonly #released = new WeakSet<Link>();
   readonly #dialEpoch = new WeakMap<Link, Deferred.Deferred<void>>();
@@ -1561,6 +1562,44 @@ export class Mesh {
     });
   }
 
+  #setOpening(addr: string, opening: Opening): void {
+    this.#links.set(addr, opening);
+    const id = endpointId(addr);
+    const group = this.#byStation.get(id);
+    if (group) group.addresses.add(addr);
+    else this.#byStation.set(id, { addresses: new Set([addr]), readers: 0 });
+  }
+
+  #removeOpening(addr: string): void {
+    if (!this.#links.delete(addr)) return;
+    const id = endpointId(addr);
+    const group = this.#byStation.get(id)!;
+    group.addresses.delete(addr);
+    if (!group.readers && !group.addresses.size) this.#byStation.delete(id);
+  }
+
+  #clearOpenings(): void {
+    this.#links.clear();
+    for (const [id, group] of this.#byStation) {
+      if (group.readers) group.addresses.clear();
+      else this.#byStation.delete(id);
+    }
+  }
+
+  // Like iterating #links, a synchronous callback may change later entries or even
+  // empty and refill this station. Keep its live iterator attached until the last reader leaves.
+  *#stationLinks(id: string): Generator<[string, Opening]> {
+    const group = this.#byStation.get(id);
+    if (!group) return;
+    group.readers++;
+    try {
+      for (const addr of group.addresses) yield [addr, this.#links.get(addr)!];
+    } finally {
+      group.readers--;
+      if (!group.readers && !group.addresses.size) this.#byStation.delete(id);
+    }
+  }
+
   #openLinks(): [string, Link][] {
     const out: [string, Link][] = [];
     for (const [addr, o] of this.#links) if (o.result && "ok" in o.result && o.result.ok.usable()) out.push([addr, o.result.ok]);
@@ -1596,7 +1635,7 @@ export class Mesh {
     if (ways !== undefined) for (const w of ways) snapped.add(w.link);
     if (includeSiblings) {
       const id = endpointId(addr);
-      for (const [a, o] of this.#links) if (endpointId(a) === id && o.result && "ok" in o.result) snapped.add(o.result.ok);
+      for (const [, o] of this.#stationLinks(id)) if (o.result && "ok" in o.result) snapped.add(o.result.ok);
     }
     for (const l of snapped) l.beginSnap();
     try {
@@ -1638,7 +1677,7 @@ export class Mesh {
   /// What the station's links carried on this device today, both ways (in every workspace it is reached in).
   today(addr: string): [number, number] {
     const id = endpointId(addr);
-    for (const [a, o] of this.#links) if (endpointId(a) === id && o.result && "ok" in o.result) this.#count(a, o.result.ok);
+    for (const [a, o] of this.#stationLinks(id)) if (o.result && "ok" in o.result) this.#count(a, o.result.ok);
     const d = this.#days[id];
     return d && d.day === this.#localDay() ? [d.rx, d.tx] : [0, 0];
   }
@@ -2067,7 +2106,7 @@ export class Mesh {
     if (prev?.controls) for (const c of prev.controls) cancelDial(c);
     const done = Deferred.makeUnsafe<Link, CoreError>();
     Deferred.doneUnsafe(done, Effect.succeed(next));
-    this.#links.set(addr, { done, result: { ok: next }, controls: control ? [control] : [] });
+    this.#setOpening(addr, { done, result: { ok: next }, controls: control ? [control] : [] });
     this.#retire(addr, (this.#ways.get(addr) ?? []).find((w) => w.link === old) ?? new Way(old));
     this.#adopt(addr, next);
     commitDial(control);
@@ -2186,14 +2225,14 @@ export class Mesh {
     const seen = new Set<Link>();
     const out: [string, Link][] = [];
     for (const [addr, o] of this.#links) {
-      if (o.result && "ok" in o.result && o.result.ok.usable() && o.result.ok.pinned === null && o.result.ok.endpoint === this.#endpoint) {
+      if (o.result && "ok" in o.result && this.#openOnMain(o.result.ok)) {
         seen.add(o.result.ok);
         out.push([addr, o.result.ok]);
       }
     }
     for (const [addr, ways] of this.#ways) {
       for (const w of ways) {
-        if (!seen.has(w.link) && w.link.usable() && w.link.pinned === null && w.link.endpoint === this.#endpoint) {
+        if (!seen.has(w.link) && this.#openOnMain(w.link)) {
           seen.add(w.link);
           out.push([addr, w.link]);
         }
@@ -2202,8 +2241,18 @@ export class Mesh {
     return out;
   }
 
+  #openOnMain(link: Link): boolean {
+    return link.usable() && link.pinned === null && link.endpoint === this.#endpoint;
+  }
+
   #anyOpen(): boolean {
-    return this.#openMainLinks().length > 0 || this.#peersOpen(this.#endpoint);
+    for (const o of this.#links.values()) {
+      if (o.result && "ok" in o.result && this.#openOnMain(o.result.ok)) return true;
+    }
+    for (const ways of this.#ways.values()) {
+      for (const w of ways) if (this.#openOnMain(w.link)) return true;
+    }
+    return this.#peersOpen(this.#endpoint);
   }
 
   #isStuck(endpoint = this.#endpoint): boolean {
@@ -2582,8 +2631,7 @@ export class Mesh {
     const check = this.#env.idle;
     if (typeof check !== "function") return false;
     let any = false;
-    for (const [a, o] of this.#links) {
-      if (endpointId(a) !== id) continue;
+    for (const [a, o] of this.#stationLinks(id)) {
       if (o.result === null) return false;
       if ("ok" in o.result && o.result.ok.usable()) {
         any = true;
@@ -2635,8 +2683,7 @@ export class Mesh {
   }
 
   #hasStationLinks(id: string): boolean {
-    for (const [a] of this.#links) if (endpointId(a) === id) return true;
-    return false;
+    return (this.#byStation.get(id)?.addresses.size ?? 0) > 0;
   }
 
   #activeStationIds(): Set<string> {
@@ -2656,8 +2703,7 @@ export class Mesh {
   /// it has an empty `off` list (nothing turned off: official relays, custom relays, `direct`, `lan`, `tailnet`, `ours`).
   #stationEligibleForHot(id: string): boolean {
     let hasOpen = false;
-    for (const [a, o] of this.#links) {
-      if (endpointId(a) !== id) continue;
+    for (const [a, o] of this.#stationLinks(id)) {
       if ((this.#off.get(a)?.length ?? 0) > 0 || !this.#mainOn(a)) return false;
       if (o.result === null) return false;
       if ("ok" in o.result && o.result.ok.usable()) {
@@ -2682,8 +2728,7 @@ export class Mesh {
     };
     for (const r of this.relays) add(r);
     for (const e of this.entries) add(e);
-    for (const [a, o] of this.#links) {
-      if (endpointId(a) !== id) continue;
+    for (const [a, o] of this.#stationLinks(id)) {
       for (const r of this.#theirs.get(a) ?? []) add(r);
       if (o.result && "ok" in o.result && o.result.ok.pinned === null && o.result.ok.usable()) {
         for (const p of o.result.ok.conn.paths()) if (p.relay !== null) add(p.relay);
@@ -2702,11 +2747,11 @@ export class Mesh {
     if (
       this.#mainDialing > 0 ||
       this.#dialing > 0 ||
-      (this.#env.takes?.length ?? 0) > 0 ||
-      [...this.#links.values()].some((o) => o.result === null)
+      (this.#env.takes?.length ?? 0) > 0
     ) {
       return [...this.relays];
     }
+    for (const o of this.#links.values()) if (o.result === null) return [...this.relays];
     const mainStations = this.#openMainStationIds();
     if (mainStations.size === 0) {
       const standby = this.#links.size === 0 && [...this.#reclaim.values()].some((state) => state.onDemand && state.standby);
@@ -3007,8 +3052,7 @@ export class Mesh {
     const now = this.now();
     if (now - (this.#relaxedAt.get(id) ?? -Infinity) < HOT_SETTLE_MS) return;
     const mainLinks: [string, Link][] = [];
-    for (const [a, o] of this.#links) {
-      if (endpointId(a) !== id) continue;
+    for (const [a, o] of this.#stationLinks(id)) {
       if (o.result === null || (this.#off.get(a)?.length ?? 0) > 0 || !this.#mainOn(a)) return;
       if (!("ok" in o.result) || !o.result.ok.usable()) continue;
       const l = o.result.ok;
@@ -3349,7 +3393,7 @@ export class Mesh {
     return Effect.andThen(state.lock.withPermits(1)(Effect.sync(() => {
       if ((timer !== undefined && state.timer !== timer) || !this.#canRelease(addr, state)) return false;
       const opening = this.#links.get(addr);
-      this.#links.delete(addr);
+      this.#removeOpening(addr);
       const links = new Set((this.#ways.get(addr) ?? []).map((way) => way.link));
       if (opening?.result && "ok" in opening.result) links.add(opening.result.ok);
       for (const [link, owner] of this.#retiring) if (owner === addr) {
@@ -3445,7 +3489,7 @@ export class Mesh {
       const opening: Opening = { done: Deferred.makeUnsafe<Link, CoreError>(), result: null, controls: [firstControl, hedgeControl] };
       const before = this.#links.get(addr);
       if (before?.controls) for (const c of before.controls) cancelDial(c);
-      this.#links.set(addr, opening);
+      this.#setOpening(addr, opening);
       if (this.#hot.has(endpointId(addr))) this.#relaxStation(endpointId(addr));
       if (before?.result && "ok" in before.result) this.#count(addr, before.result.ok);
       this.#notify();
@@ -3602,7 +3646,7 @@ export class Mesh {
     const opening = this.#links.get(addr);
     if (opening?.controls) for (const c of opening.controls) cancelDial(c);
     cancelDial(this.#hedges.get(addr)?.control);
-    this.#links.delete(addr);
+    this.#removeOpening(addr);
     this.#rescued.delete(addr);
     this.#wakeSteer(addr);
     this.#notify();
@@ -3684,7 +3728,7 @@ export class Mesh {
       }
       this.#pinned.clear();
       const links = [...this.#links];
-      this.#links.clear();
+      this.#clearOpenings();
       for (const ways of this.#ways.values()) for (const w of ways) w.link.conn.close(0, "device key replaced");
       this.#ways.clear();
       this.#notify();
@@ -4215,7 +4259,7 @@ export class Mesh {
   #besideOf(addr: string): string {
     const id = endpointId(addr);
     const out: string[] = [];
-    for (const [a, o] of this.#links) if (a !== addr && endpointId(a) === id && o.result && "ok" in o.result && o.result.ok.closed() === null) out.push(`${a.slice(0, a.length - id.length - 1)}: ${o.result.ok.paths()}`);
+    for (const [a, o] of this.#stationLinks(id)) if (a !== addr && o.result && "ok" in o.result && o.result.ok.closed() === null) out.push(`${a.slice(0, a.length - id.length - 1)}: ${o.result.ok.paths()}`);
     return out.join(" | ");
   }
 
@@ -4517,7 +4561,7 @@ export class Mesh {
     const prev = this.#links.get(addr);
     const done = Deferred.makeUnsafe<Link, CoreError>();
     Deferred.doneUnsafe(done, Effect.succeed(way.link));
-    this.#links.set(addr, { done, result: { ok: way.link }, controls: prev?.controls });
+    this.#setOpening(addr, { done, result: { ok: way.link }, controls: prev?.controls });
     if (before !== null) this.#count(addr, before);
     const via = way.link.via();
     this.#moved.set(addr, via !== null ? relayHost(via) : "direct");
@@ -5787,7 +5831,7 @@ export class Mesh {
       for (const h of this.#hedges.values()) cancelDial(h.control);
       for (const addr of [...this.#steerWakes.keys()]) this.#wakeSteer(addr);
       for (const [, o] of this.#links) if (o.result && "ok" in o.result) o.result.ok.close();
-      this.#links.clear();
+      this.#clearOpenings();
       this.#stationSyncLocks.clear();
       this.#relaySyncLocks.clear();
       this.#notify();

@@ -29,6 +29,7 @@ import type { Host, SqlValue } from "../host.ts";
 import type { Runner } from "../runtime.ts";
 import type { Store } from "../store.ts";
 import type { Owner } from "../core/routing.ts";
+import { managedUploadOwner } from "./attachment-owner.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
 import { inlinePreviews, previewFiles, type PreviewChat, type PreviewRow } from "../inline-previews.ts";
@@ -192,6 +193,7 @@ function linkValue(v: Value | undefined): J {
   return { state: get(v.ok, "state") ?? "connecting", message: get(v.ok, "message") ?? null, last: get(v.ok, "last") ?? null, ...(get(v.ok, "hostUnreadable") === true ? { hostUnreadable: true } : {}), ...(get(v.ok, "retrying") === true ? { retrying: true } : {}), ...(typeof cause === "string" ? { cause } : {}), ...(typeof catching === "number" ? { catching } : {}), ...(old === "station" || old === "app" ? { old } : {}) };
 }
 
+const moveUnconfirmed = (v: Value | undefined): boolean => get(linkValue(v), "state") !== "online";
 const stationOnline = (v: Value | undefined): boolean => !down(linkValue(v));
 /// Stable `store.select` pickers for `Views.archiveLink` so `store.select`'s WeakMap reuses one `computed` per station.
 const pickArchiveLink = (v: Value | undefined): string => {
@@ -1160,7 +1162,7 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
 
 import * as brand from "../brand.ts";
 import { isExternalFailure, noticeOf, softwareNoticeTarget } from "../notice.ts";
-import { codeWords, errorSaid, noticeClassOf, noticeShown } from "../notice-code.ts";
+import { codeWords, errorSaid, noticeClassOf, noticeShown, validCode } from "../notice-code.ts";
 import { runChangeOf } from "../run-change.ts";
 import { isOwnSurface, isStationAuthor, withoutMentions } from "../titles.ts";
 export { noticeOf, softwareNoticeTarget };
@@ -3348,9 +3350,10 @@ export class Views implements Owner {
       if (get(v.link, "cause") === "updating") v.updating = true;
       if (Array.isArray(v.outbox)) v.outbox = looks.outboxHeld(v.outbox);
     }
-    // Going to another station now (its overview's `move.chats`): its composer shut, saying where, till it is there.
+    // Going to another station now (its overview's `move.chats`, or a move of it asked here its station took and has
+    // not said yet: `#movingNow`): its composer shut, saying where and what it is doing, till it is there.
     const moveKeys = [...(session === null ? [] : [session]), ...arr(v.agents).map((a) => str(get(get(a, "session"), "key")) ?? "")];
-    const moving = looks.movingOf(get(get(overview, "move"), "chats"), moveKeys, (id) => this.stationName(`${ofAddress(station)}/${id}`));
+    const moving = this.#movingNow(station, get(overview, "move"), moveKeys, this.#confirmingMove(station, v.offline === true || get(v.link, "state") !== "online"), false);
     if (moving !== null) v.moving = moving;
     else {
       const dismissed = this.local.moveFailedDismissed(station);
@@ -4495,7 +4498,10 @@ export class Views implements Owner {
           }
           moveFailedKey = [moveFailedList, relevantMoving, relevantDismissed];
         }
-        const failedKey = JSON.stringify([[...failed].map(([thread, m]) => [thread, get(m, "id"), get(m, "text")]), [...going], moveFailedKey]);
+        // (and the chats going now, as the overview says them or as asked here: `#movingNow`)
+        const movingList = arr(get(movePart, "chats"));
+        const movingKey = movingList.length > 0 || this.local.anyMoveAsked(s.address) ? [movingList, this.local.movesAskedKey(s.address), this.#confirmingMove(s.address)] : null;
+        const failedKey = JSON.stringify([[...failed].map(([thread, m]) => [thread, get(m, "id"), get(m, "text")]), [...going], moveFailedKey, movingKey]);
         const quiet = asked.length === 0 && this.local.rowsQuiet(s.address);
         let made: (J | null)[];
         if (quiet && was !== undefined && was.sig === sig && was.failedKey === failedKey) {
@@ -4845,7 +4851,8 @@ export class Views implements Owner {
         if (made && part === prevPart) return prev;
         prevPart = part;
         const rawSlack = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
-        const move = get(part, "move");
+        // (its chats going without how far each is: a list's rows say no more of them, `#moveFailedRow`)
+        const move = looks.moveListed(get(part, "move"));
         const slackUsers = made && equal(prev.slackUsers, rawSlack) ? prev.slackUsers : rawSlack;
         const sameMove = made && equal(prev.move, move);
         if (made && slackUsers === prev.slackUsers && sameMove) return prev;
@@ -6022,22 +6029,63 @@ export class Views implements Owner {
     return withMove(marked);
   }
 
+  /// A row of `station` as its chat's move stands (its overview's move part `movePart`, else read): going to another
+  /// station now (`moving`, `#movingNow` brief: where, its stage, its lock; never how far, which would make the list
+  /// again with each byte), or else its latest failed or refused move not let be (`moveFailed`); else the row as it is.
   #moveFailedRow(station: string, row: J, movePart?: J, moveDismissed?: ReadonlyMap<string, number>): J {
     const move = movePart !== undefined ? movePart : get(this.#core.data.overviewPart(station), "move");
-    const failed = get(move, "failed");
-    if (!Array.isArray(failed) || failed.length === 0) return row;
     const session = str(row.session);
     if (session === null || session === "") return row;
-    const named = (id: string) => this.stationName(`${ofAddress(station)}/${id}`);
-    if (looks.movingOf(get(move, "chats"), [session], named) !== null) return row;
-    const dismissed = moveDismissed ?? this.local.moveFailedDismissed(station);
-    const mf = looks.moveFailedOf(failed, [session], named, (k) => dismissed.get(k) ?? 0);
-    if (mf === null) return row;
-    const marked: J = { ...row, moveFailed: mf };
+    const active = arr(get(move, "chats")).length > 0 || this.local.anyMoveAsked(station);
+    const moving = active ? this.#movingNow(station, move, [session], this.#confirmingMove(station), true) : null;
+    let marked: J;
+    if (moving !== null) marked = { ...row, moving };
+    else {
+      const failed = get(move, "failed");
+      if (!Array.isArray(failed) || failed.length === 0) return row;
+      const named = (id: string) => this.stationName(`${ofAddress(station)}/${id}`);
+      const dismissed = moveDismissed ?? this.local.moveFailedDismissed(station);
+      const mf = looks.moveFailedOf(failed, [session], named, (k) => dismissed.get(k) ?? 0);
+      if (mf === null) return row;
+      marked = { ...row, moveFailed: mf };
+    }
     deepFreeze(marked);
     const pinned = pinnedAt.get(row);
     if (pinned !== undefined) pinnedAt.set(marked, pinned);
     return marked;
+  }
+
+  /// A stale stage or byte count is misleading even during a brief reconnect.
+  #confirmingMove(station: string, offline = this.#core.store.select({ topic: "link", station }, moveUnconfirmed)): "offline" | "checking" | false {
+    return offline ? "offline" : this.local.checkingMoves(station) ? "checking" : false;
+  }
+
+  /// Whether any chat of `station` goes to another station now, as its overview says or as asked here (what a call's
+  /// gate looks at first: moving-gate.ts).
+  anyMoving(station: string): boolean {
+    return untracked(() => arr(get(get(this.#core.data.overviewPart(station), "move"), "chats")).length > 0 || this.local.anyMoveAsked(station));
+  }
+
+  /// The chat of `keys` of `station` going to another station now, as a list's row says it (`#movingNow` brief); none
+  /// where it does not.
+  movingNowOf(station: string, keys: string[]): J {
+    return untracked(() => this.#movingNow(station, get(this.#core.data.overviewPart(station), "move"), keys, false, true));
+  }
+
+  /// The chat of `keys` of `station` going to another station now: as its overview's move part `move` says
+  /// (`looks.movingOf`), else as a move of it asked here and taken says (`local.ts` `askMove`) till its station says what
+  /// came of it; none otherwise. `brief`: a list's row, without how far.
+  #movingNow(station: string, move: J, keys: string[], check: "offline" | "checking" | false, brief: boolean): J {
+    const named = (id: string) => this.stationName(`${ofAddress(station)}/${id}`);
+    const moving = looks.movingOf(get(move, "chats"), keys, named, { offline: check === "offline", checking: check === "checking", brief });
+    if (moving !== null) return moving;
+    const asked = this.local.moveAsked(station, keys);
+    if (asked === null) return null;
+    // (one failed past what it said before the ask: over, whatever is held of it till its overview is heard)
+    const failed = looks.moveFailedOf(get(move, "failed"), keys, named);
+    if (failed !== null && typeof failed.at === "number" && failed.at > asked.failedBefore) return null;
+    const listed = named(asked.to);
+    return looks.movingAsked(listed !== "" && listed !== asked.to ? listed : asked.to.slice(0, 12), check === "offline", check === "checking");
   }
 
   /// A row's local calendar day, kept with it while the zone is as it was (the zone's offset at each row's time was
@@ -7066,16 +7114,16 @@ export class Views implements Owner {
       const key = str(get(session, "key"));
       const detail = str(get(turn, "detail")) ?? "";
       const outcome = get(turn, "outcome");
-      if (key === undefined || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
-      // Waiting to retry at capacity, or with its model not reached: 取消; else one that failed for the provider or the connection, or is queued at its
-      // account concurrency cap (`other: session_cap`, where `retryFailed` jumps the queue), or one the station stopped
-      // asking for a state (回复即可继续), or one cut off by a non-update station restart, and is still where the session
-      // stands: 重试, as a reply would (station actor.ts `retryable`).
+      if (!key || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
+      // A pending retry at capacity or on a lost connection offers cancellation. A provider or connection failure,
+      // a pause at the account cap, a missing final state or a restart interruption can offer another attempt.
+      // With an account choice only an explicit retry jumps the queue. Older notices also allow a reply to do so.
       const status = present.sessionStatus(session);
       const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
+      const capped = outcome === "failed" && status === "queued" && detail === "other: session_cap";
       const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
-        : outcome === "failed" && status === "queued" && detail === "other: session_cap" ? "againSession"
+        : capped ? "againSession"
         : canContinue && outcome === "failed" && status === "failed" && CONTINUE.some((reason) => detail.startsWith(`${reason}:`)) ? "continueSession"
         // Its allowance asked again showed a limit its words did not name: 重新分配账号 (actor.ts `LIMIT_SHOWN`).
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
@@ -7087,6 +7135,16 @@ export class Views implements Owner {
       const notice = messages[at];
       if (notice && isObject(notice.notice)) {
         const next: J = { ...notice, ...(mark !== null ? { notice: { ...notice.notice, [mark]: key } } : {}) };
+        // Only the station's offer on this very turn authorizes switching. Read the merged entry by identity:
+        // shownMessage drops its code, and blockedUnder can remove earlier rows.
+        if (capped && notice.ts && typeof notice.ts === "string") {
+          const raw = said.find((m) => m.seq === notice.seq && m.ts === notice.ts);
+          const code = raw?.noticeCode;
+          if (raw && (raw.thread === null || raw.thread === id) && validCode(code) && !code.failed && code.restAt === undefined &&
+              (code.key === "station.notice.accountCapChoice" || code.key === "station.notice.accountCapProtectionChoice")) {
+            next.notice.reassignSession = key;
+          }
+        }
         if (nonReportable && next.reportable !== undefined) delete next.reportable;
         messages[at] = next;
       }
@@ -8274,15 +8332,25 @@ export class Views implements Owner {
     // (pengxiao, 2026-11-16). The station's sessions read only once a file is not the hearer's.
     let others: J[] | null = null;
     let usedOthers = false;
-    const keeper = (path: string, hearer: J, key: string): string => {
-      if (!path.includes("/") && !path.includes("\\")) return key;
-      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
-      if (within(str(get(hearer, "workspace")))) return key;
+    const otherSessions = () => {
       if (others === null) {
         usedOthers = true;
         others = arr(this.ok({ topic: "sessions", station }));
       }
-      return str(get(others.find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
+      return others;
+    };
+    const knownOwner = managedUploadOwner(() => activeMeta.map((a) => a.key));
+    const otherOwner = managedUploadOwner(() => otherSessions().flatMap((s) => {
+      const key = str(get(s, "key"));
+      return key === null ? [] : [key];
+    }));
+    const keeper = (path: string, hearer: J, key: string): string => {
+      if (!path.includes("/") && !path.includes("\\")) return key;
+      const managed = knownOwner(path) ?? otherOwner(path);
+      if (managed !== undefined) return managed;
+      const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
+      if (within(str(get(hearer, "workspace")))) return key;
+      return str(get(otherSessions().find((s) => within(str(get(s, "workspace")))), "key")) ?? key;
     };
     let validLen = 0;
     let monotonic = true;
@@ -8836,9 +8904,12 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
   const view = { ...(out.ok as J) };
   const agents = arr(view.agents);
   const keys = new Set(agents.map((a) => str(get(a.session, "key"))).filter((k): k is string => k !== null));
+  const uploadOwner = managedUploadOwner(() => keys);
   // An agent's message's files are its own session's even when the chat's agents leave it out (its detail not had):
   // asked of another agent's session they answered 404, shown as 暂时无法预览 for good (左子健, 2026-11-08).
   const owner = (path: unknown, author: string | null) => {
+    const managed = typeof path === "string" ? uploadOwner(path) : undefined;
+    if (managed !== undefined) return managed;
     const by = typeof path === "string" ? agents.find((a) => path.startsWith(`${str(get(a.session, "workspace")) ?? "\0"}/`)) : undefined;
     return str(get(by?.session, "key")) ?? author ?? str(get(agents[0]?.session, "key"));
   };
@@ -8856,7 +8927,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
       // One sent from here before it was up: its picture is still here, under its upload's id.
       const upload = uploadOf(get(f, "path"));
       const path = str(get(f, "path")) ?? "";
-      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(path.lastIndexOf("/") + 1));
+      const kept = key !== null && held !== undefined && path !== "" && held(key, path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1));
       parts.push(key, upload, kept);
     }
     return parts;

@@ -25,7 +25,7 @@ pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json
 })
 
 // origin: act.mbt:15:5:27:27
-pub let acting : Acting = Acting::{ doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
+pub let acting : Acting = Acting::{ moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
 
 // origin: act.mbt:134:1:26:26
 let failed_ms : Double = 6000.0
@@ -475,7 +475,7 @@ let opening_looks : signals::Ref[Int] = signals::ref_new(0)
 let opening_indexed : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: chat_move_watch.mbt:6:1:52:71
-let chat_move_watchers : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
+let chat_move_watchers : collections::OrderedMap[String, ChatMoveWatcher] = collections::ordered_map_new()
 
 // origin: chat_screens.mbt:9:5:50:62
 pub let terminals_capable_fn : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
@@ -3877,6 +3877,9 @@ let held_read_now : signals::Ref[Array[HeldTopic]] = signals::ref_new([])
 // origin: held.mbt:32:1:33:45
 let held_building : signals::Ref[Bool] = signals::ref_new(false)
 
+// kept across runs: only a change matters to readers that still wait for a page to hold its row.
+let chat_row_opened : signals::Signal[Int] = signals::signal(0)
+
 // origin: held.mbt:170:5:32:32
 pub let drive_scope : String = "drive"
 
@@ -6312,6 +6315,7 @@ let words_keys : String =
 "common.search\u{1e}" +
 "common.sort.asc\u{1e}" +
 "common.sort.desc\u{1e}" +
+"common.switchAccount\u{1e}" +
 "common.telemetry.note\u{1e}" +
 "common.telemetry.title\u{1e}" +
 "common.uploadConfirming\u{1e}" +
@@ -6429,6 +6433,7 @@ let words_keys : String =
 "desktop.window.maximize\u{1e}" +
 "desktop.window.restore\u{1e}" +
 "station.drive.exists\u{1e}" +
+"station.refused.copies.cleanupPending\u{1e}" +
 "web-main.act.failed\u{1e}" +
 "web-main.activity.busy\u{1e}" +
 "web-main.activity.lastAt\u{1e}" +
@@ -6549,8 +6554,10 @@ let words_keys : String =
 "web-main.chat.moveFailedDismiss\u{1e}" +
 "web-main.chat.moveFailedTitle\u{1e}" +
 "web-main.chat.moveFailedToast\u{1e}" +
+"web-main.chat.moveRequesting\u{1e}" +
 "web-main.chat.moveRetry\u{1e}" +
 "web-main.chat.moveStarted\u{1e}" +
+"web-main.chat.movingReadOnly\u{1e}" +
 "web-main.chat.movingTo\u{1e}" +
 "web-main.chat.mute\u{1e}" +
 "web-main.chat.mutedMark\u{1e}" +
@@ -6636,6 +6643,7 @@ let words_keys : String =
 "web-main.composer.pastedText\u{1e}" +
 "web-main.composer.placeholder\u{1e}" +
 "web-main.composer.placeholderArchived\u{1e}" +
+"web-main.composer.placeholderMoving\u{1e}" +
 "web-main.composer.placeholderOffline\u{1e}" +
 "web-main.composer.placeholderUpdating\u{1e}" +
 "web-main.composer.pressToTypeCjk\u{1e}" +
@@ -7976,6 +7984,11 @@ let words_keys : String =
 "web-pages.backup.s3.partialCount\u{1e}" +
 "web-pages.backup.s3.partialNames\u{1e}" +
 "web-pages.backup.station.adminOnly\u{1e}" +
+"web-pages.backup.station.compactAccepted\u{1e}" +
+"web-pages.backup.station.compactAction\u{1e}" +
+"web-pages.backup.station.compactNote\u{1e}" +
+"web-pages.backup.station.compactTitle\u{1e}" +
+"web-pages.backup.station.compactWhat\u{1e}" +
 "web-pages.backup.station.history\u{1e}" +
 "web-pages.backup.station.historyBatches\u{1e}" +
 "web-pages.backup.station.historyChats\u{1e}" +
@@ -9111,6 +9124,17 @@ let words_keys : String =
 "web-pages.profiles.share.localNote\u{1e}" +
 "web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
+"web-pages.profiles.share.poolArtifactsOffNote\u{1e}" +
+"web-pages.profiles.share.poolContextCapNote\u{1e}" +
+"web-pages.profiles.share.poolEnableHere\u{1e}" +
+"web-pages.profiles.share.poolFollow\u{1e}" +
+"web-pages.profiles.share.poolFollowCap\u{1e}" +
+"web-pages.profiles.share.poolProvided\u{1e}" +
+"web-pages.profiles.share.poolSessionCapHint\u{1e}" +
+"web-pages.profiles.share.poolSessionCapNote\u{1e}" +
+"web-pages.profiles.share.poolSessionFollowHint\u{1e}" +
+"web-pages.profiles.share.poolSessionOverCap\u{1e}" +
+"web-pages.profiles.share.poolUnreachable\u{1e}" +
 "web-pages.profiles.share.stationHostUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotectedTooOld\u{1e}" +
@@ -9761,6 +9785,7 @@ let words_keys : String =
 "web-pages.stations.copies.restoreTitle\u{1e}" +
 "web-pages.stations.copies.restoreWhat\u{1e}" +
 "web-pages.stations.copies.s3Add\u{1e}" +
+"web-pages.stations.copies.s3ConditionalHelp\u{1e}" +
 "web-pages.stations.copies.s3Delete\u{1e}" +
 "web-pages.stations.copies.s3DeleteBody\u{1e}" +
 "web-pages.stations.copies.s3DeleteTitle\u{1e}" +
@@ -9779,12 +9804,16 @@ let words_keys : String =
 "web-pages.stations.copies.s3FieldRegion\u{1e}" +
 "web-pages.stations.copies.s3FieldSecretKeep\u{1e}" +
 "web-pages.stations.copies.s3FieldSecretKey\u{1e}" +
+"web-pages.stations.copies.s3ForceRemove\u{1e}" +
+"web-pages.stations.copies.s3ForceRemoveTitle\u{1e}" +
 "web-pages.stations.copies.s3FormAddTitle\u{1e}" +
 "web-pages.stations.copies.s3FormEditTitle\u{1e}" +
 "web-pages.stations.copies.s3Heading\u{1e}" +
 "web-pages.stations.copies.s3KeyFp\u{1e}" +
 "web-pages.stations.copies.s3Test\u{1e}" +
+"web-pages.stations.copies.s3TestConditionalFail\u{1e}" +
 "web-pages.stations.copies.s3TestFail\u{1e}" +
+"web-pages.stations.copies.s3TestNote\u{1e}" +
 "web-pages.stations.copies.s3TestOk\u{1e}" +
 "web-pages.stations.copies.saveWhat\u{1e}" +
 "web-pages.stations.copies.saved\u{1e}" +
@@ -11255,6 +11284,7 @@ let en_packed : String =
 "Search\u{1e}" +
 "ascending\u{1e}" +
 "descending\u{1e}" +
+"Switch account\u{1e}" +
 "Never includes your chats.\u{1e}" +
 "Send usage and error reports\u{1e}" +
 "Waiting for the station to confirm\u{1e}" +
@@ -11372,6 +11402,7 @@ let en_packed : String =
 "Maximize\u{1e}" +
 "Restore\u{1e}" +
 "There's already one with that name\u{1e}" +
+"This S3/R2 target still has pending cleanup ({deletes} deletes, {legacy} legacy items, {compaction} bundles to compact). Run Clean up now first, or force-remove it if the bucket is unreachable (old objects may remain in the bucket)\u{1e}" +
 "Couldn't {what}: {error}\u{1e}" +
 "Working\u{1e}" +
 "last progress {time}\u{1e}" +
@@ -11492,8 +11523,10 @@ let en_packed : String =
 "Dismiss migration failure\u{1e}" +
 "Failed to move to “{station}”\u{1e}" +
 "Failed to move to “{station}”: {error}\u{1e}" +
+"Requesting a move\u{1e}" +
 "Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
+"Read-only while moving\u{1e}" +
 "Moving to {station}\u{1e}" +
 "Mute\u{1e}" +
 "Muted\u{1e}" +
@@ -11579,6 +11612,7 @@ let en_packed : String =
 "Pasted text\u{1e}" +
 "Message\u{1e}" +
 "Archived · Send to restore\u{1e}" +
+"Read-only until the move is done\u{1e}" +
 "Offline · Sends when back\u{1e}" +
 "Updating · Sends when back\u{1e}" +
 "Press {key} to type\u{1e}" +
@@ -12919,6 +12953,11 @@ let en_packed : String =
 "Configured on {count} of {n} online stations\u{1e}" +
 "Configured on {names} only ({count} of {n} online)\u{1e}" +
 "Only workspace owners and admins can change this station's backup settings.\u{1e}" +
+"Cloud backup cleanup scheduled\u{1e}" +
+"Clean up now\u{1e}" +
+"Remove deleted content from this workspace’s cloud backups early.\u{1e}" +
+"Cloud backup cleanup\u{1e}" +
+"schedule cloud backup cleanup\u{1e}" +
 "Backup history\u{1e}" +
 "{n} batches\u{1e}" +
 "{n} chats\u{1e}" +
@@ -14054,6 +14093,17 @@ let en_packed : String =
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
+"Accounts provided by Monoid do not support Claude Code Artifacts\u{1e}" +
+"Monoid caps context at {cap}. Changes apply only on this station.\u{1e}" +
+"Enable this account on this station\u{1e}" +
+"Follow Monoid\u{1e}" +
+"Follow Monoid ({cap})\u{1e}" +
+"Provided by Monoid\u{1e}" +
+"Enter an integer from 1 to {cap}. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Monoid caps concurrent sessions at {cap}. Leave blank to follow Monoid.\u{1e}" +
+"Enter a positive integer. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Cannot exceed the Monoid cap ({cap})\u{1e}" +
+"Cannot connect to the account pool right now\u{1e}" +
 "Protected · cannot receive shares from unprotected host\u{1e}" +
 "Unprotected · cannot receive shares\u{1e}" +
 "Outdated & unprotected · update first\u{1e}" +
@@ -14704,6 +14754,7 @@ let en_packed : String =
 "Restore backup\u{1e}" +
 "restore the chats\u{1e}" +
 "Add\u{1e}" +
+"Check read, write, and delete permissions. Confirm the bucket supports conditional writes and strong ETags.\u{1e}" +
 "Remove\u{1e}" +
 "Stops syncing backups here. Encrypted files already in the bucket stay.\u{1e}" +
 "Remove backup target\u{1e}" +
@@ -14722,12 +14773,16 @@ let en_packed : String =
 "Region\u{1e}" +
 "Leave blank to keep current secret\u{1e}" +
 "Secret Access Key\u{1e}" +
+"Force remove\u{1e}" +
+"Pending cleanup\u{1e}" +
 "Add R2 / S3 storage\u{1e}" +
 "Edit {name}\u{1e}" +
 "R2 / S3 storage\u{1e}" +
 "Key {fp}\u{1e}" +
 "Test connection\u{1e}" +
+"Write test failed. {help} A test file may remain under .stillfail-test/.\u{1e}" +
 "Connection failed: {error}\u{1e}" +
+"After listing the bucket, newer stations write a temporary file and try to delete it. Older stations may only list the bucket.\u{1e}" +
 "Connection succeeded\u{1e}" +
 "save backup settings\u{1e}" +
 "Backup settings saved\u{1e}" +
@@ -16186,6 +16241,7 @@ let ja_packed : String =
 "検索\u{1e}" +
 "昇順\u{1e}" +
 "降順\u{1e}" +
+"アカウント切替\u{1e}" +
 "チャットの内容は一切含まれません\u{1e}" +
 "使用状況とエラーレポートを送信\u{1e}" +
 "station の受信確認を待っています\u{1e}" +
@@ -16303,6 +16359,7 @@ let ja_packed : String =
 "最大化\u{1e}" +
 "元に戻す\u{1e}" +
 "同じ名前の項目がすでに存在します\u{1e}" +
+"この S3/R2 ターゲットには未完了のクラウドクリーンアップがあります（削除待ち {deletes} 件、旧形式 {legacy} 件、圧縮待ちパック {compaction} 件）。先に「今すぐ整理」を実行するか、バケットに到達できない場合は強制削除してください（古いオブジェクトが残る場合があります）\u{1e}" +
 "{what}に失敗しました：{error}\u{1e}" +
 "処理中\u{1e}" +
 "最後の進捗 {time}\u{1e}" +
@@ -16423,8 +16480,10 @@ let ja_packed : String =
 "移行失敗の通知を閉じる\u{1e}" +
 "「{station}」へ移行できませんでした\u{1e}" +
 "「{station}」へ移行できませんでした：{error}\u{1e}" +
+"移行をリクエストしています\u{1e}" +
 "再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
+"移行中は閲覧のみ\u{1e}" +
 "{station} へ移行中\u{1e}" +
 "ミュート\u{1e}" +
 "ミュート中\u{1e}" +
@@ -16510,6 +16569,7 @@ let ja_packed : String =
 "貼り付けたテキスト\u{1e}" +
 "メッセージを入力\u{1e}" +
 "アーカイブ済み · 送信すると復元します\u{1e}" +
+"移行が完了するまで閲覧のみ\u{1e}" +
 "オフライン · 再接続後に送信されます\u{1e}" +
 "アップデート中 · 復帰後に送信されます\u{1e}" +
 "{key} を押して入力\u{1e}" +
@@ -17850,6 +17910,11 @@ let ja_packed : String =
 "オンライン {n} 台のうち {count} 台に設定済み\u{1e}" +
 "{names} のみ設定済み（オンライン {count}/{n} 台）\u{1e}" +
 "この Station のバックアップ設定を変更できるのはワークスペースのオーナーと管理者のみです。\u{1e}" +
+"クラウドバックアップの整理を予約しました\u{1e}" +
+"今すぐ整理\u{1e}" +
+"現在のワークスペースのクラウドバックアップから、削除済みの内容を早めに消去します。\u{1e}" +
+"クラウドバックアップの整理\u{1e}" +
+"クラウドバックアップの整理を予約\u{1e}" +
 "バックアップ履歴\u{1e}" +
 "{n} バッチ\u{1e}" +
 "{n} 件のチャット\u{1e}" +
@@ -18985,6 +19050,17 @@ let ja_packed : String =
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
 "古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
+"Monoid が提供するアカウントは Claude Code Artifacts に対応していません\u{1e}" +
+"Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます\u{1e}" +
+"この station でこのアカウントを有効にする\u{1e}" +
+"Monoid に従う\u{1e}" +
+"Monoid に従う（{cap}）\u{1e}" +
+"Monoid が提供\u{1e}" +
+"1〜{cap} の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限は {cap} です。空欄にすると Monoid の設定に従います\u{1e}" +
+"正の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限（{cap}）を超えることはできません\u{1e}" +
+"現在、アカウントプールに接続できません\u{1e}" +
 "保護済み・未保護 station からの共有は不可\u{1e}" +
 "未保護のため共有を受信できません\u{1e}" +
 "バージョンが古く未保護・先に更新が必要\u{1e}" +
@@ -19635,6 +19711,7 @@ let ja_packed : String =
 "バックアップを復元\u{1e}" +
 "チャットの復元\u{1e}" +
 "追加\u{1e}" +
+"読み取り、書き込み、削除の権限を確認してください。バケットが条件付き書き込みと強い ETag に対応しているか確認してください。\u{1e}" +
 "削除\u{1e}" +
 "この保存先へのバックアップ同期を停止します。バケット内の暗号化済みファイルはそのまま残ります。\u{1e}" +
 "バックアップ先を削除\u{1e}" +
@@ -19653,12 +19730,16 @@ let ja_packed : String =
 "Region\u{1e}" +
 "空欄のままにすると現在のシークレットを維持します\u{1e}" +
 "Secret Access Key\u{1e}" +
+"強制削除\u{1e}" +
+"未完了のクリーンアップ\u{1e}" +
 "R2 / S3 ストレージを追加\u{1e}" +
 "{name} を編集\u{1e}" +
 "R2 / S3 ストレージ\u{1e}" +
 "キーのフィンガープリント {fp}\u{1e}" +
 "接続テスト\u{1e}" +
+"書き込みテストに失敗しました。{help}テストファイルが .stillfail-test/ に残っている場合があります。\u{1e}" +
 "接続に失敗しました：{error}\u{1e}" +
+"新しい Station はバケット内のオブジェクト一覧を取得した後、一時ファイルを書き込み、削除を試みます。古い Station は一覧の取得だけを確認する場合があります。\u{1e}" +
 "接続テストに成功しました\u{1e}" +
 "バックアップ設定の保存\u{1e}" +
 "バックアップ設定を保存しました\u{1e}" +
@@ -21117,6 +21198,7 @@ let ko_packed : String =
 "검색\u{1e}" +
 "오름차순\u{1e}" +
 "내림차순\u{1e}" +
+"계정 전환\u{1e}" +
 "대화 내용은 절대 포함되지 않습니다.\u{1e}" +
 "사용 통계 및 오류 보고서 전송\u{1e}" +
 "station 수신 확인 대기 중\u{1e}" +
@@ -21234,6 +21316,7 @@ let ko_packed : String =
 "최대화\u{1e}" +
 "복원\u{1e}" +
 "같은 이름의 항목이 이미 있습니다\u{1e}" +
+"이 S3/R2 대상에 아직 완료되지 않은 클라우드 정리가 남아 있습니다(삭제 대기 {deletes}건, 구형 항목 {legacy}건, 압축 대기 묶음 {compaction}개). 먼저 '지금 정리'를 실행하거나 버킷에 연결할 수 없는 경우 강제 제거하세요(이전 객체가 버킷에 남을 수 있습니다)\u{1e}" +
 "{what} 실패: {error}\u{1e}" +
 "작업 중\u{1e}" +
 "마지막 진행 {time}\u{1e}" +
@@ -21354,8 +21437,10 @@ let ko_packed : String =
 "이전 실패 알림 닫기\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다: {error}\u{1e}" +
+"이전 요청 중\u{1e}" +
 "다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
+"이전 중 읽기 전용\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
 "음소거\u{1e}" +
 "알림 꺼짐\u{1e}" +
@@ -21441,6 +21526,7 @@ let ko_packed : String =
 "붙여넣은 텍스트\u{1e}" +
 "메시지 입력\u{1e}" +
 "보관됨 · 메시지를 보내면 복원됩니다\u{1e}" +
+"이전이 끝날 때까지 읽기만 가능\u{1e}" +
 "오프라인 · 연결되면 전송됩니다\u{1e}" +
 "업데이트 중 · 복구되면 전송됩니다\u{1e}" +
 "{key} 키를 눌러 입력\u{1e}" +
@@ -22781,6 +22867,11 @@ let ko_packed : String =
 "온라인 Station {n}대 중 {count}대에 설정됨\u{1e}" +
 "{names}에만 설정됨(온라인 {count}/{n}대)\u{1e}" +
 "워크스페이스 소유자와 관리자만 이 Station의 백업 설정을 변경할 수 있습니다.\u{1e}" +
+"클라우드 백업 정리를 예약했습니다\u{1e}" +
+"지금 정리\u{1e}" +
+"현재 워크스페이스의 클라우드 백업에서 삭제된 콘텐츠를 미리 정리합니다.\u{1e}" +
+"클라우드 백업 정리\u{1e}" +
+"클라우드 백업 정리 예약\u{1e}" +
 "백업 기록\u{1e}" +
 "{n}배치\u{1e}" +
 "대화 {n}개\u{1e}" +
@@ -23916,6 +24007,17 @@ let ko_packed : String =
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
 "이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
+"Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다\u{1e}" +
+"이 station에서 이 계정 활성화\u{1e}" +
+"Monoid 따르기\u{1e}" +
+"Monoid 따르기 ({cap})\u{1e}" +
+"Monoid에서 제공\u{1e}" +
+"1–{cap} 사이의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 비워 두면 Monoid 설정을 따릅니다\u{1e}" +
+"양의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한({cap})을 초과할 수 없습니다\u{1e}" +
+"지금은 계정 풀에 연결할 수 없습니다\u{1e}" +
 "보호됨 · 미보호 station의 공유를 받을 수 없음\u{1e}" +
 "미보호 상태 · 공유를 받을 수 없음\u{1e}" +
 "구버전 미보호 · 먼저 업데이트 필요\u{1e}" +
@@ -24566,6 +24668,7 @@ let ko_packed : String =
 "백업 복원\u{1e}" +
 "대화 복원\u{1e}" +
 "추가\u{1e}" +
+"읽기, 쓰기, 삭제 권한을 확인하세요. 버킷이 조건부 쓰기와 강한 ETag를 지원하는지 확인하세요.\u{1e}" +
 "삭제\u{1e}" +
 "이 대상으로의 백업 동기화를 중지합니다. 버킷에 이미 업로드된 암호화 파일은 유지됩니다.\u{1e}" +
 "백업 대상 삭제\u{1e}" +
@@ -24584,12 +24687,16 @@ let ko_packed : String =
 "Region\u{1e}" +
 "비워 두면 현재 시크릿 유지\u{1e}" +
 "Secret Access Key\u{1e}" +
+"강제 제거\u{1e}" +
+"완료되지 않은 클라우드 정리\u{1e}" +
 "R2 / S3 오브젝트 스토리지 추가\u{1e}" +
 "{name} 편집\u{1e}" +
 "R2 / S3 오브젝트 스토리지\u{1e}" +
 "키 지문 {fp}\u{1e}" +
 "연결 테스트\u{1e}" +
+"쓰기 테스트에 실패했습니다. {help} .stillfail-test/ 아래에 테스트 파일이 남아 있을 수 있습니다.\u{1e}" +
 "연결 실패: {error}\u{1e}" +
+"새 버전의 Station은 버킷의 객체 목록을 가져온 뒤 임시 파일을 쓰고 삭제를 시도합니다. 이전 버전은 목록 조회만 확인하는 경우도 있습니다.\u{1e}" +
 "연결 성공\u{1e}" +
 "백업 설정 저장\u{1e}" +
 "백업 설정 저장됨\u{1e}" +
@@ -26048,6 +26155,7 @@ let zh_packed : String =
 "搜索\u{1e}" +
 "升序\u{1e}" +
 "降序\u{1e}" +
+"换账号\u{1e}" +
 "不会包含你的聊天内容\u{1e}" +
 "发送使用统计和错误报告\u{1e}" +
 "等待 station 确认收到\u{1e}" +
@@ -26165,6 +26273,7 @@ let zh_packed : String =
 "最大化\u{1e}" +
 "还原\u{1e}" +
 "已存在同名项\u{1e}" +
+"这个 S3/R2 目标仍有未完成的云端清理（{deletes} 条待删、{legacy} 项旧档、{compaction} 个待压实包）；请先点击「立即清理」，若桶已不可达可强制移除（桶内可能残留旧对象）\u{1e}" +
 "无法{what}：{error}\u{1e}" +
 "处理中\u{1e}" +
 "最后进展 {time}\u{1e}" +
@@ -26285,8 +26394,10 @@ let zh_packed : String =
 "关闭迁移失败提示\u{1e}" +
 "未能迁移到「{station}」\u{1e}" +
 "未能迁移到「{station}」：{error}\u{1e}" +
+"正在请求迁移\u{1e}" +
 "重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
+"迁移期间只读\u{1e}" +
 "迁移到 {station}\u{1e}" +
 "静音\u{1e}" +
 "已静音\u{1e}" +
@@ -26372,6 +26483,7 @@ let zh_packed : String =
 "粘贴的文字\u{1e}" +
 "发消息\u{1e}" +
 "已归档，发消息自动还原\u{1e}" +
+"迁移完成前只能浏览\u{1e}" +
 "离线，消息连上后送达\u{1e}" +
 "更新中，恢复后送达\u{1e}" +
 "按{key}输入\u{1e}" +
@@ -27712,6 +27824,11 @@ let zh_packed : String =
 "仅 {count}/{n} 台在线 Station 已配置\u{1e}" +
 "仅 {names} 已配置（{count}/{n} 台在线）\u{1e}" +
 "仅工作区管理员可修改这台 Station 的备份设置。\u{1e}" +
+"已安排云端备份清理\u{1e}" +
+"立即清理\u{1e}" +
+"从云端备份中提前清除当前工作区已删除的内容。\u{1e}" +
+"云端备份清理\u{1e}" +
+"安排云端备份清理\u{1e}" +
 "备份记录\u{1e}" +
 "{n} 批\u{1e}" +
 "{n} 个聊天\u{1e}" +
@@ -28847,6 +28964,17 @@ let zh_packed : String =
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
 "请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下发的账号不支持 Claude Code Artifacts\u{1e}" +
+"Monoid 上限为 {cap}。此设置仅对本机生效\u{1e}" +
+"在此 station 启用此账号\u{1e}" +
+"跟随 Monoid\u{1e}" +
+"跟随 Monoid（{cap}）\u{1e}" +
+"Monoid 下发\u{1e}" +
+"填写 1–{cap} 的整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"Monoid 上限为 {cap}。留空可跟随 Monoid\u{1e}" +
+"填写正整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"不能超过 Monoid 上限（{cap}）\u{1e}" +
+"暂时无法连接号池\u{1e}" +
 "已受保护，无法接收未受保护 station 分享\u{1e}" +
 "未受保护，暂无法接收分享\u{1e}" +
 "版本过旧未受保护，需先更新\u{1e}" +
@@ -29497,6 +29625,7 @@ let zh_packed : String =
 "恢复备份\u{1e}" +
 "恢复聊天\u{1e}" +
 "添加\u{1e}" +
+"请检查读、写和删除权限，并确认存储桶支持条件写入和强 ETag。\u{1e}" +
 "删除\u{1e}" +
 "不再向此目标同步备份；桶里已上传的加密文件保留。\u{1e}" +
 "删除备份目标\u{1e}" +
@@ -29515,12 +29644,16 @@ let zh_packed : String =
 "Region\u{1e}" +
 "留空表示保持当前密钥不变\u{1e}" +
 "Secret Access Key\u{1e}" +
+"仍然移除\u{1e}" +
+"云端清理未完成\u{1e}" +
 "添加 R2 / S3 对象存储\u{1e}" +
 "编辑 {name}\u{1e}" +
 "R2 / S3 对象存储\u{1e}" +
 "密钥指纹 {fp}\u{1e}" +
 "测试连接\u{1e}" +
+"写入测试失败。{help}测试文件可能残留在 .stillfail-test/ 下。\u{1e}" +
 "连接失败：{error}\u{1e}" +
+"新版 Station 会在列出桶内对象后写入临时文件，再尝试删除。旧版可能只检查能否列出对象。\u{1e}" +
 "连接测试通过\u{1e}" +
 "保存备份设置\u{1e}" +
 "备份设置已保存\u{1e}" +
@@ -30979,6 +31112,7 @@ let zh_tw_packed : String =
 "搜尋\u{1e}" +
 "遞增\u{1e}" +
 "遞減\u{1e}" +
+"換帳號\u{1e}" +
 "不會包含你的聊天內容\u{1e}" +
 "傳送使用統計與錯誤報告\u{1e}" +
 "等待 station 確認收到\u{1e}" +
@@ -31096,6 +31230,7 @@ let zh_tw_packed : String =
 "最大化\u{1e}" +
 "還原\u{1e}" +
 "已存在同名項目\u{1e}" +
+"這個 S3/R2 目標仍有未完成的雲端清理（{deletes} 條待刪、{legacy} 項舊檔、{compaction} 個待壓實包）；請先點擊「立即清理」，若桶已無法存取可強制移除（桶內可能殘留舊物件）\u{1e}" +
 "無法{what}：{error}\u{1e}" +
 "處理中\u{1e}" +
 "最後進展 {time}\u{1e}" +
@@ -31216,8 +31351,10 @@ let zh_tw_packed : String =
 "關閉遷移失敗提示\u{1e}" +
 "未能遷移到「{station}」\u{1e}" +
 "未能遷移到「{station}」：{error}\u{1e}" +
+"正在請求遷移\u{1e}" +
 "重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
+"遷移期間唯讀\u{1e}" +
 "遷移到 {station}\u{1e}" +
 "靜音\u{1e}" +
 "已靜音\u{1e}" +
@@ -31303,6 +31440,7 @@ let zh_tw_packed : String =
 "貼上的文字\u{1e}" +
 "傳送訊息\u{1e}" +
 "已封存，傳送訊息自動還原\u{1e}" +
+"遷移完成前只能瀏覽\u{1e}" +
 "離線，訊息連上後送達\u{1e}" +
 "更新中，恢復後送達\u{1e}" +
 "按{key}輸入\u{1e}" +
@@ -32643,6 +32781,11 @@ let zh_tw_packed : String =
 "僅 {count}/{n} 台線上 Station 已設定\u{1e}" +
 "僅 {names} 已設定（{count}/{n} 台線上）\u{1e}" +
 "僅工作區管理員可修改這台 Station 的備份設定。\u{1e}" +
+"已安排雲端備份清理\u{1e}" +
+"立即清理\u{1e}" +
+"從雲端備份中提前清除目前工作區已刪除的內容。\u{1e}" +
+"雲端備份清理\u{1e}" +
+"安排雲端備份清理\u{1e}" +
 "備份紀錄\u{1e}" +
 "{n} 批\u{1e}" +
 "{n} 個聊天\u{1e}" +
@@ -33778,6 +33921,17 @@ let zh_tw_packed : String =
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
 "請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下發的帳號不支援 Claude Code Artifacts\u{1e}" +
+"Monoid 上限為 {cap}。此設定僅在本機生效\u{1e}" +
+"在此 station 啟用此帳號\u{1e}" +
+"跟隨 Monoid\u{1e}" +
+"跟隨 Monoid（{cap}）\u{1e}" +
+"Monoid 下發\u{1e}" +
+"填寫 1–{cap} 的整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"Monoid 上限為 {cap}。留空可跟隨 Monoid\u{1e}" +
+"填寫正整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"不能超過 Monoid 上限（{cap}）\u{1e}" +
+"暫時無法連線至號池\u{1e}" +
 "已受保護，無法接收未受保護 station 分享\u{1e}" +
 "未受保護，暫無法接收分享\u{1e}" +
 "版本過舊未受保護，需先更新\u{1e}" +
@@ -34428,6 +34582,7 @@ let zh_tw_packed : String =
 "還原備份\u{1e}" +
 "還原聊天\u{1e}" +
 "新增\u{1e}" +
+"請檢查讀取、寫入和刪除權限，並確認儲存貯體支援條件式寫入和強 ETag。\u{1e}" +
 "刪除\u{1e}" +
 "不再向此目標同步備份；儲存貯體裡已上傳的加密檔案保留。\u{1e}" +
 "刪除備份目標\u{1e}" +
@@ -34446,12 +34601,16 @@ let zh_tw_packed : String =
 "Region\u{1e}" +
 "留空表示保持目前金鑰不變\u{1e}" +
 "Secret Access Key\u{1e}" +
+"仍然移除\u{1e}" +
+"雲端清理未完成\u{1e}" +
 "新增 R2 / S3 物件儲存\u{1e}" +
 "編輯 {name}\u{1e}" +
 "R2 / S3 物件儲存\u{1e}" +
 "金鑰指紋 {fp}\u{1e}" +
 "測試連線\u{1e}" +
+"寫入測試失敗。{help}測試檔可能留在 .stillfail-test/ 下。\u{1e}" +
 "連線失敗：{error}\u{1e}" +
+"新版 Station 會先列出儲存貯體內的物件，再寫入暫存檔並嘗試刪除。舊版可能只檢查能否列出物件。\u{1e}" +
 "連線測試通過\u{1e}" +
 "儲存備份設定\u{1e}" +
 "備份設定已儲存\u{1e}" +
@@ -35696,6 +35855,14 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
+
+// A request and its watch belong to the account that picked the destination.
+let init_chat_moves : Unit = {
+  on_account_revoked(fn(owner) { chat_moves_revoke(fn(account, _) { account == owner }) })
+  on_workspace_owner_change(fn(ws, old, _) {
+    chat_moves_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
+  })
+}
 
 // origin: viewer_tab.mbt:250:1:9:42
 let init_viewer_tab : Unit = {

@@ -415,6 +415,22 @@ export class SessionsThreadsStore {
     return row;
   }
 
+  /// The newest listed thread containing this session when its chat row is not held yet.
+  /// Drive the join from the session's own index entries, even on a station with a long history.
+  listedThreadForSession(station: string, session: string): number | null {
+    const rows = this.#env.sql.all(
+      "SELECT t.id, t.sort_at, t.created_at FROM thread_member AS m CROSS JOIN thread AS t " +
+      "WHERE m.station = ? AND m.session = ? AND t.station = m.station AND t.id = m.thread AND t.listed = 1",
+      [station, session],
+    );
+    let best = rows[0];
+    for (const row of rows) {
+      if (!best || Number(row[1]) > Number(best[1]) || (row[1] === best[1] &&
+        (Number(row[2]) > Number(best[2]) || (row[2] === best[2] && Number(row[0]) > Number(best[0]))))) best = row;
+    }
+    return best ? (best[0] as number) : null;
+  }
+
   /// The station's chat bound to an agent: the still.fail thread it started.
   threadOf(station: string, session: string): number | null {
     const r = this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ? AND surface IN (${OWN_IN}) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT 1`, [station, session])[0];
@@ -457,6 +473,11 @@ export class SessionsThreadsStore {
       return this.#rankedThreads(`SELECT t.id, t.sort_at, t.created_at FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (${FIRST_FOUND_IDS})`, station, first);
     }
     return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${older ? "NOT " : ""}${FIRST} ORDER BY sort_at DESC, created_at DESC, id DESC`, [station, station, first]).map((r) => r[0] as number);
+  }
+
+  threadsBehindBatch(station: string, ids: readonly number[]): number[] {
+    if (!ids.length) return [];
+    return this.#env.sql.all("SELECT t.id FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value WHERE t.listed = 1 AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0)", [JSON.stringify(ids), station]).map(row => Number(row[0]));
   }
 
   /// Of those, the ones whose summary goes further than the entries held of them (none held, or fewer at the end): what

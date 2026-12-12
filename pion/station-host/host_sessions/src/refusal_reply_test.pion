@@ -92,6 +92,13 @@ test "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDis
     }
     None => panic("expected S14 ja refusal")
   }
+  match session_open_profile_refusal_with_cfg(cfg_s14, dir, en_fn, "claude", [], None, None) {
+    Some(r) => {
+      if r.status != 400 { panic("all profiles disabled status " + r.status.to_string()) }
+      rr_same(r.body, "{\"error\":\"All accounts that can run Claude Code are disabled. Enable one and try again.\",\"errorCode\":{\"key\":\"station.session.allProfilesDisabled\",\"args\":{\"runtime\":\"Claude Code\"}}}")
+    }
+    None => panic("expected all profiles disabled refusal")
+  }
 
   // S15: plain uncoded error on POST /sessions carries {"error":...} with NO errorCode of any kind
   let cfg_plain = parse("{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"models\":[\"opus\"]}]}")
@@ -122,7 +129,7 @@ test "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDis
     ("[" + lent + "]", "station.session.noProfileLent", true),
     ("[" + lent + "," + off + "]", "station.session.noProfileLent", true),
     ("[" + own + "," + lent + "]", "station.session.noProfileHere", false),
-    ("[" + off + "]", "station.session.noProfileHere", false),
+    ("[" + off + "]", "station.session.allProfilesDisabled", false),
   ]
   for combo in combos {
     let cfg = parse("{\"profiles\":" + combo.0 + "}")
@@ -142,6 +149,10 @@ test "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDis
   let empty_cfg = parse("{\"profiles\":[]}")
   if workspace_profile_refusal_code(empty_cfg, dir, "claude", [], Some("W2"), Some("W1")).is_some() {
     panic("empty profiles should defer to S13 noneForRuntime")
+  }
+  let available_cfg = parse("{\"profiles\":[" + own + "," + off + "]}")
+  if session_open_profile_refusal_with_cfg(available_cfg, dir, en_fn, "claude", [], Some("W1"), Some("W1")).is_some() {
+    panic("an enabled, allowed profile is available")
   }
 }
 

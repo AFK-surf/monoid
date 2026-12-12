@@ -185,10 +185,7 @@ pub fn ClientCore::answer_chats_topic(
   for brief in reachable {
     let part = parts.get(brief.address).unwrap_or(base_codec::Json::Null)
     row_parts.push((brief.address, part))
-    match base_codec::json_get(part, "move") {
-      Some(moving) if !(moving is base_codec::Json::Null) => moves.push((brief.address, moving))
-      _ => ()
-    }
+    self.add_chat_move_key(moves, brief.address, part)
     let running = match present::cj_num(part, "running") { Some(n) => n.to_int(); None => brief.running }
     briefs.push(views::StationBrief::{ ..brief, running })
   }
@@ -285,6 +282,7 @@ pub fn ClientCore::answer_chat_topic(
   for_sub : Bool = true,
   attend_session : Option[String] = None,
   page_read : Bool = false,
+  read_parent : Option[ChatOpenReadParent] = None,
 ) -> Option[protocol::CoreEvent] {
   let deps = self.chat_page_reads.deps
   let outer = deps.reading
@@ -292,7 +290,7 @@ pub fn ClientCore::answer_chat_topic(
   // (the workspace's record read once while the page is made and shaped, `workspace_doc`)
   let answer_from = self.spent_begin()
   let out = self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
-    self.answer_chat_topic_made(id, topic, host, for_sub, attend_session)
+    self.answer_chat_topic_made(id, topic, host, for_sub, attend_session, read_parent)
   })
   deps.reading = outer
   self.spent_end("chat.answer", answer_from)
@@ -306,6 +304,7 @@ fn ClientCore::answer_chat_topic_made(
   host : TopicHost,
   for_sub : Bool,
   attend_session : Option[String],
+  read_parent : Option[ChatOpenReadParent],
 ) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`; then as it goes
   // out, `output.ts` `shape`: its agents' jobs left out of a compact one, `compactChat`, what `present.ts` puts in it)
@@ -313,7 +312,7 @@ fn ClientCore::answer_chat_topic_made(
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
   let projection = ChatProjection::{ for_sub, page: None }
-  let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session)
+  let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent)
   self.spent_end("chat.make", make_from)
   let asked = self.attention_asked
   self.attention_asked = Map::new()
@@ -345,6 +344,7 @@ fn ClientCore::answer_chat_view(
   host : TopicHost,
   projection : ChatProjection = ChatProjection::{ for_sub: true, page: None },
   attend_session : Option[String] = None,
+  read_parent : Option[ChatOpenReadParent] = None,
 ) -> Option[protocol::CoreEvent] {
   // (what it asks before its page is read: its station, thread and session, its gates, a move, its window)
   let gate_from = self.spent_begin()
@@ -412,7 +412,7 @@ fn ClientCore::answer_chat_view(
   self.spent_end("chat.gate", gate_from)
   let sync_from = self.spent_begin()
   let waits = match eff_th {
-    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, projection.for_sub)
+    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, projection.for_sub, read_parent=read_parent)
     None => None
   }
   self.spent_end("chat.sync", sync_from)
@@ -1247,10 +1247,16 @@ fn ClientCore::chat_whole_row_shown(
       shown = with_row_origin_links(shown, raw, part)
       if from_record {
         let mv = present::cj_get(part, "move").unwrap_or(base_codec::Json::Null)
-        if present::cj_arr(mv, "failed").length() > 0 {
+        if present::cj_arr(mv, "failed").length() > 0 || present::cj_arr(mv, "chats").length() > 0 || self.any_move_asked(final_st) {
           let dismissed = self.move_failed_dismissed(final_st)
           let named = fn(id : String) -> String { self.chat_station_name(dest_ws + "/" + id) }
-          shown = views::move_failed_row(shown, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) })
+          let confirming = self.move_unconfirmed(final_st)
+          shown = views::move_failed_row(shown, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) }, lang=self.lang, offline=confirming == "offline", checking=confirming == "checking", asked=Some(fn(session : String) -> Option[base_codec::Json] {
+            match self.move_asked_of(final_st, [session]) {
+              Some(a) => self.moving_asked_shown(final_st, mv, [session], a, confirming, self.lang)
+              None => None
+            }
+          }))
         }
       }
       // (its times in words, as `output.ts` says each: its record's `lastActiveAt` the whole row keeps, `#wholeOf`;

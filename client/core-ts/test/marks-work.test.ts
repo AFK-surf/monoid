@@ -3,8 +3,12 @@
 // own alone and its workspace's mark, and the other workspace's mark stays the same object. Counted, never timed.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holdLanguage } from "../src/i18n.ts";
+import { holdLanguage, setCurrent } from "../src/i18n.ts";
 import { parseTopic, topicKey, type Topic } from "../src/protocol.ts";
+import { signal } from "../src/reactive.ts";
+import { EVICT_AFTER_MS } from "../src/store.ts";
+import { deepFreeze } from "../src/util.ts";
+import { workspaceMetaOf } from "../src/views/marks.ts";
 import { work, workSince } from "../src/work.ts";
 import { link, prefs, rows, setup, ui } from "./views-rig.ts";
 
@@ -45,11 +49,11 @@ function unread(id: string, thread: number, at: number, authorKind: string): J {
 
 /// Two workspaces of one station each: `ws` (whose viewer is me@x.com) with cards waiting, a failure and unread, `wb`
 /// with failures and unread; both asked for by the topic of the one shown.
-async function twoWorkspaces() {
+async function twoWorkspaces(topic = marksOf("ws")) {
   const t = setup();
   const now = t.host.nowMs();
   const [a, b] = [ui(), ui()];
-  t.subscribe(1, marksOf("ws"));
+  t.subscribe(1, topic);
   await t.readAll([[a, 1]]);
   t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws", name: "Home" }, { id: "wb", name: "Labs", emoji: "🧪" }] }]);
   t.set({ topic: "workspace", workspace: "ws" }, { id: "ws", stations: [{ id: "st", name: "studio", last_seen: null, version: null }] });
@@ -241,4 +245,204 @@ test("the shell and the open panel read a changed station's marked rows once tog
   assert.equal(sum.value.workspaces.ws.itemCount, 4);
   assert.deepEqual(sum.value.workspaces.ws.items, []);
   t.store.runner.shutdown();
+});
+
+const summary = parseTopic({ topic: "workspaceMarks", summary: true })!;
+
+test("the shell and the panel read frozen asks and options without copying them", async (ctx) => {
+  const { t, a: shell } = await twoWorkspaces(summary);
+  ctx.after(() => t.store.runner.shutdown());
+  const creator = { email: "me@x.com" };
+  const { decision, ...chat } = waiting("card", 1, 5, 30);
+  const legacy = { seq: 6, options: [{ label: "A" }], message: { text: "Choose" } };
+  const home = [
+    { ...chat, card: decision },
+    { ...row("old", 2, 20), creator, decision: legacy },
+    { ...row("need", 3, 10), creator, need: { seq: 7, message: { text: "Help" } } },
+  ];
+  deepFreeze(home);
+  // Committing the write derives database keys with asked(). Measure the projections from their one read.
+  const clones = ctx.mock.method(globalThis, "structuredClone");
+  const markedOf = t.views.markedOf.bind(t.views);
+  const reads = ctx.mock.method(t.views, "markedOf", (station: string) => {
+    const loaded = markedOf(station);
+    clones.mock.resetCalls();
+    return loaded;
+  });
+  t.set(rows("ws/st"), home);
+  await t.read(shell, 1);
+  assert.equal(shell.value.workspaces.ws.wait, 3);
+  assert.deepEqual(reads.mock.calls.map((call) => call.arguments[0]), ["ws/st"]);
+  const loaded = reads.mock.calls[0]!.result!;
+  assert.deepEqual(loaded.map((r) => r.id).sort(), ["card", "need", "old"]);
+  const inputs = new Set(loaded.flatMap((r) => {
+    const a = r.card ?? r.decision ?? r.need;
+    return [r, a, a.message, a.card, a.options, a.card?.options].filter(Boolean);
+  }));
+  for (const input of inputs) assert.ok(Object.isFrozen(input));
+  const copies = () => clones.mock.calls.filter((call) => inputs.has(call.arguments[0])).length;
+  const first = copies();
+  const panel = ui();
+  t.subscribe(2, marksOf("ws"));
+  await t.read(panel, 2);
+  assert.deepEqual(panel.value.workspaces.ws.items.map((i: J) => [i.seq, i.options]), [[5, ["合"]], [6, ["A"]], [7, undefined]]);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual({ shell: first, panel: copies() - first }, { shell: 0, panel: 0 });
+});
+
+function detailsSince(before: typeof work) {
+  const { markTexts, markOptions, markItems } = workSince(before);
+  return { markTexts, markOptions, markItems };
+}
+
+test("the shell counts without making details and the panel opens and reopens from those same rows", async (ctx) => {
+  const before = { ...work };
+  const { t, a, home } = await twoWorkspaces(summary);
+  ctx.after(() => t.store.runner.shutdown());
+  const none = { markTexts: 0, markOptions: 0, markItems: 0 };
+  assert.deepEqual(detailsSince(before), none);
+  assert.equal(workSince(before).marked, 9);
+  const reads = ctx.mock.method(t.views, "markedOf");
+  const panel = ui();
+  t.subscribe(2, marksOf("ws"));
+  await t.read(panel, 2);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.deepEqual(detailsSince(before), { markTexts: 9, markOptions: 2, markItems: 9 });
+  function checkFields() {
+    for (const id of ["ws", "wb"]) {
+      const { items, ...fields } = panel.value.workspaces[id];
+      assert.deepEqual(a.value.workspaces[id], { ...fields, items: [], itemCount: items.length, itemTone: "alert" });
+    }
+  }
+  checkFields();
+  const kept = (t.store.value(marksOf("ws")) as J).ok.workspaces.ws.items[1];
+  t.store.unsubscribe(1, 2);
+  // During eviction grace the panel still owns its reactive observer.
+  await t.host.time.pass(EVICT_AFTER_MS + EVICT_AFTER_MS / 4);
+  const live = t.store.liveTopics().map(topicKey);
+  assert.ok(!live.includes(topicKey(marksOf("ws"))));
+  assert.ok(live.includes(topicKey(summary)));
+  const closed = { ...work };
+  t.set(rows("ws/st"), [...home, waiting("new", 6, 7, 1)]);
+  await t.read(a, 1);
+  assert.equal(a.value.workspaces.ws.itemCount, 6);
+  assert.deepEqual(detailsSince(closed), none);
+  t.subscribe(3, marksOf("ws"));
+  await t.read(panel, 3);
+  checkFields();
+  assert.deepEqual(reads.mock.calls.map((call) => call.arguments[0]), ["ws/st"]);
+  assert.deepEqual(detailsSince(closed), { markTexts: 1, markOptions: 1, markItems: 1 });
+  assert.equal((t.store.value(marksOf("ws")) as J).ok.workspaces.ws.items[1], kept);
+  assert.deepEqual(panel.value.workspaces.ws.items.find((i: J) => i.session === "new").options, ["合"]);
+});
+
+test("login words and expiry follow the open panel, and language and viewer changes reach both projections", async (ctx) => {
+  const viewer = signal("me@x.com");
+  const login = signal({ name: "gh", ends: 12345 });
+  const t = setup({
+    env: () => ({
+      emailOf: () => viewer.get(),
+      loginOf: (station, id) => (station === "ws/st" && id === "l1" ? login.get() : null),
+    }),
+  });
+  ctx.after(() => {
+    setCurrent("zh");
+    t.store.runner.shutdown();
+  });
+  const [shell, panel] = [ui(), ui()];
+  t.subscribe(1, summary);
+  await t.read(shell, 1);
+  t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws" }] }]);
+  t.set({ topic: "workspace", workspace: "ws" }, { id: "ws", stations: [{ id: "st", name: "studio" }] });
+  t.set(prefs(), {});
+  t.set(link("ws/st"), { state: "online" });
+  const card = { type: "login", login: "l1" };
+  const ask = { ...row("login", 1, 1), creator: { email: "me@x.com" }, card: { seq: 2, card, message: { seq: 2, text: "登录" }, before: [] } };
+  const reads = ctx.mock.method(t.views, "markedOf");
+  const before = { ...work };
+  t.set(rows("ws/st"), [ask, ...Array.from({ length: 9 }, (_, i) => waiting("k" + i, 2 + i, 3, 10 + i))]);
+  await t.read(shell, 1);
+  const compact = () => shell.value.workspaces.ws;
+  const items = () => panel.value.workspaces.ws.items;
+  assert.deepEqual([compact().itemCount, compact().itemTone], [10, "wait"]);
+  assert.deepEqual(detailsSince(before), { markTexts: 0, markOptions: 0, markItems: 0 });
+  assert.equal(login.hasSubscribers(), false);
+  assert.equal(reads.mock.callCount(), 1);
+  t.subscribe(2, marksOf("ws"));
+  await t.read(panel, 2);
+  assert.deepEqual([items()[0].login, items()[0].what, items()[0].loginEnds], ["l1", "需要你登录 gh", 12345]);
+  assert.deepEqual(items().filter((i: J) => i.options).map((i: J) => i.session), ["k8", "k7", "k6", "k5", "k4", "k3", "k2", "k1"]);
+  const messages = shell.messages;
+  const refresh = { ...work };
+  login.set({ name: "npm", ends: 67890 });
+  await t.readAll([[shell, 1], [panel, 2]]);
+  assert.deepEqual([items()[0].what, items()[0].loginEnds], ["需要你登录 npm", 67890]);
+  assert.equal(shell.messages, messages);
+  assert.deepEqual(detailsSince(refresh), { markTexts: 1, markOptions: 0, markItems: 1 });
+  assert.equal(reads.mock.callCount(), 1);
+  setCurrent("en");
+  t.set(prefs(), { lang: "en" });
+  await t.readAll([[shell, 1], [panel, 2]]);
+  assert.equal(items()[0].what, "Needs you to log in to npm");
+  assert.equal(compact().label, panel.value.workspaces.ws.label);
+  viewer.set("other@example.com");
+  await t.readAll([[shell, 1], [panel, 2]]);
+  assert.deepEqual([compact().itemCount, compact().itemTone, items()], [0, undefined, []]);
+  assert.equal(login.hasSubscribers(), false);
+});
+
+test("an unsent message overrides a marked row once and a tied outbox-only chat follows it", async (ctx) => {
+  const { t, a, now } = await twoWorkspaces(summary);
+  ctx.after(() => t.store.runner.shutdown());
+  const before = { ...work };
+  t.set(rows("ws/st"), [waiting("card", 1, 5, now), row("tail", 2, now)]);
+  for (const thread of [2, 1, 1]) {
+    const id = t.views.outboxAdd("ws/st", thread, { text: "msg" + thread, attachments: [], quotes: [] });
+    t.views.local.outboxState("ws/st", thread, id, "offline");
+  }
+  await t.read(a, 1);
+  const ws = a.value.workspaces.ws;
+  assert.deepEqual([ws.alert, ws.wait, ws.itemCount, ws.itemTone], [2, undefined, 2, "alert"]);
+  assert.deepEqual(detailsSince(before), { markTexts: 0, markOptions: 0, markItems: 0 });
+  const reads = ctx.mock.method(t.views, "markedOf");
+  const panel = ui();
+  t.subscribe(2, marksOf("ws"));
+  await t.read(panel, 2);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.deepEqual(panel.value.workspaces.ws.items.map((i: J) => [i.session, i.kind, i.seq, i.what, i.options]), [
+    ["card", "alert", 5, "msg1", undefined],
+    ["tail", "alert", undefined, "msg2", undefined],
+  ]);
+});
+
+test("workspace metadata scans each shared list once and takes all fields from the last occurrence", () => {
+  let reads = 0;
+  const accounts = [
+    { workspaces: [{ get id() { reads++; return "ws"; }, name: "old", emoji: "old" }] },
+    { workspaces: [{ id: "wb", name: "Labs" }, { id: "ws", name: "", icon: "new" }] },
+  ];
+  const home = workspaceMetaOf("ws");
+  assert.deepEqual(home({ ok: accounts }), { name: "ws", emoji: null, icon: "new" });
+  assert.deepEqual(workspaceMetaOf("wb")({ ok: accounts }), { name: "Labs", emoji: null, icon: null });
+  assert.deepEqual(workspaceMetaOf("wc")({ ok: accounts }), { name: "wc", emoji: null, icon: null });
+  assert.equal(reads, 1);
+  assert.deepEqual(home({ ok: accounts.slice(0, 1) }), { name: "old", emoji: "old", icon: null });
+  assert.deepEqual(home(undefined), { name: "ws", emoji: null, icon: null });
+});
+
+test("others sums each distinct workspace once, leaving out only the workspace itself", async (ctx) => {
+  const { t, a } = await twoWorkspaces(summary);
+  ctx.after(() => t.store.runner.shutdown());
+  t.set({ topic: "workspace", workspace: "wc" }, { id: "wc", stations: [] });
+  t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws" }, { id: "wb" }] }, { workspaces: [{ id: "wb" }, { id: "wc" }] }]);
+  await t.read(a, 1);
+  const { ws, wb, wc } = a.value.workspaces;
+  assert.equal(a.value.badge, 9);
+  assert.equal(ws.othersLabel, "其他 workspace：2 个出错 · 2 个有新消息");
+  assert.equal(wb.othersLabel, "其他 workspace：1 个出错 · 2 个待你处理 · 2 个有新消息");
+  assert.equal(wc.othersLabel, "其他 workspace：3 个出错 · 2 个待你处理 · 4 个有新消息");
+  t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws" }] }]);
+  await t.read(a, 1);
+  assert.equal(a.value.workspaces.ws.others, undefined);
+  assert.equal(a.value.workspaces.ws.othersLabel, undefined);
 });

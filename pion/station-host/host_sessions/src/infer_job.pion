@@ -17,18 +17,31 @@ let TITLE_INSTRUCTIONS : String = "Write a short, specific title for the convers
 fn InferJob::run(self : InferJob, w : World) -> Unit {
   let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) {
     Ok(d) => d
-    Err(e) => { self.ask.answer(500,"application/json",said_body(e.message)); return }
+    Err(e) => {
+      match self.kind { Title(_,id) => release_title_ask(self.thread,id); _ => () }
+      self.ask.answer(500,"application/json",said_body(e.message))
+      return
+    }
   }
   match self.kind {
     Title(revision,id) => {
       match self.title(w,db) {
         Ok(title) => {
           let reply : Channel[host_http::Reply] = Channel::new(1)
-          let done = TitleDone::{thread:self.thread,title:title,revision:revision,id:id,lang:self.lang,viewer:self.ask.viewer,reply:reply}
-          if !self.box.send(Request::Titled(done)) { self.ask.answer(503,"application/json",said_body("station is stopping")); db.close(); return }
+          let expired = AtomicInt::new(0)
+          let done = TitleDone::{expired:expired,thread:self.thread,title:title,revision:revision,id:id,lang:self.lang,viewer:self.ask.viewer,reply:reply}
+          if !self.box.send(Request::Titled(done)) { release_title_ask(self.thread, id); self.ask.answer(503,"application/json",said_body("station is stopping")); db.close(); return }
           wake()
           // (the actor answers at once; a station stopping meanwhile drops what it was told)
-          match reply.recv_timeout(60000L) { Ok(Some(r)) => self.ask.answer(r.status,"application/json",r.body); _ => self.ask.answer(503,"application/json",said_body("station is stopping")) }
+          match reply.recv_timeout(60000L) {
+            Ok(Some(r)) => self.ask.answer(r.status,"application/json",r.body)
+            _ => {
+              // Invalidate a queued title before releasing the write. An actor
+              // already applying it finishes before it can grant a hold.
+              done.expire()
+              self.ask.answer(503,"application/json",said_body("station is stopping"))
+            }
+          }
         }
         Err(problem) => {
           release_title_ask(self.thread, id)

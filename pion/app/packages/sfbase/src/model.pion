@@ -107,6 +107,8 @@ pub struct ChatItem {
   pub may_share : Bool
   pub may_publish : Bool
   pub may_move : Bool
+  /// Going to another station now (ChatView's `moving`, the row's own): its row read only, saying so small.
+  pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub slack_url : String
   pub slack_app : String
@@ -420,7 +422,8 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     people_text: settings::text(s, "peopleText"),
     pending: settings::flag(s, "pending"),
     settled: settings::flag(s, "settled"),
-    swipe_archive: settings::flag(s, "swipeArchive"),
+    // (not while it goes to another station: read only till it is there)
+    swipe_archive: settings::flag(s, "swipeArchive") && chat_moving_of(settings::field(s, "moving")) is Option::None,
     watch_ask: settings::opt_text(settings::field(s, "watch"), "ask"),
     swipe_ask: settings::opt_text(s, "swipeAsk"),
     ago: settings::text(time, "ago"),
@@ -449,6 +452,7 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     may_share: settings::flag(s, "mayShare"),
     may_publish: settings::flag(s, "mayPublish"),
     may_move: settings::flag(s, "mayMove"),
+    moving: chat_moving_of(settings::field(s, "moving")),
     move_failed: match settings::field(s, "moveFailed") {
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))
       _ => Option::None

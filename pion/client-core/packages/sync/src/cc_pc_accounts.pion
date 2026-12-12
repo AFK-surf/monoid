@@ -278,6 +278,8 @@ fn ClientCore::pc_roster(self : ClientCore, ws : String) -> Option[PcRoster] {
   let by_address : Map[String, Int] = Map::new()
   let by_id : Map[String, Int] = Map::new()
   let sig = StringBuilder::new()
+  // Version domain header: bumps once when kept-account grouping or row-seed inputs change so old pc_view seeds rebuild.
+  sig.write_string("pc-v2\u{1}")
   for s in infos {
     if !self.can_read_station(s.address) {
       continue

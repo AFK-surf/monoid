@@ -93,7 +93,7 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
     }
   })
   chat_bar_handed_node(v, src, r)
-  chat_drop_node(v, src, r.station + ":" + r.session, fn() { r.station }, fn() { held.v }, shows)
+  chat_drop_node(v, src, r.station + ":" + r.session, fn() { r.station }, fn() { held.v }, fn() { shows() && !sfbase::chat_moving(src, r) })
 }
 
 ///|
@@ -108,7 +108,7 @@ pub fn chat_drop_node(v : view::View, src : sfbase::Source, draft : String, stat
   v.box(fn(h) {
     h.over(.Is(true), loc="src/sfdesk/chat_talk.pion@stillfail").presses(.Is(false)) |> ignore
     h.show(fn() {
-      dragged() is Some(_) &&
+      dragged() is Some(_) && shows() &&
       // (where the row would land were it let go now, followed as the pointer moves and as what is under it is
       // placed: the page's anywhere over it, its messages' ground beside and between them too, what takes no press
       // as what does; not where something drawn over the page is, nor on the composer's own points; nothing looked

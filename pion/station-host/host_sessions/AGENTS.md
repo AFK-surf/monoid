@@ -14,6 +14,9 @@
   synced or enforced, so what places chats and picks accounts with none in force stays as it was.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
+- Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
+  account. For a chat with context, including a local import, wait on its account when only concurrency blocks it.
+  Only an explicit choice may switch it, since this starts a new model session even though chat history stays available.
 - An account's circuit (`circuit_breaker.pion`) is one with its `spent` mark: whatever takes an account out of use for a
   while opens it, and nothing keeps a second count of the same failures. It changes only as it is asked or told, at the
   actor's clock, never by a timer of its own, and fails open: a probe that is not under way, or is for too long, holds
