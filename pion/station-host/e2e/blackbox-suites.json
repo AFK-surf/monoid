@@ -2544,6 +2544,19 @@
           ]
         },
         {
+          "assertion": "a Telegram update is acked only when it is durably handled: a new chat refused for good (the policy, an ACP connect with no account) moves the offset on and is told in its thread, a store error keeps the offset, and a photo whose file cannot be recorded is not kept without it",
+          "why": "Node's hub and the in-process surface against a fake Bot API; the Pion station decides the same by `inbound_refused_for_good` and the one transaction of `handle_connect_inbound_in_db`",
+          "node_tests": [
+            "keeps a photo's file when its update comes again after the files could not be written"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked and told; a store error is not acked",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::inbound_refused_for_good: what only this chat's account can put right, and not a store's error",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: an update refused for good moves the offset on, the next chat's update is taken, and a restart asks after both"
+          ]
+        },
+        {
           "assertion": "a person with no username named to the agent by their numeric id",
           "why": "the agent's prompt is made by Node's formatInbound; the binary's prompt for a person with a username is the black-box case's",
           "node_tests": [

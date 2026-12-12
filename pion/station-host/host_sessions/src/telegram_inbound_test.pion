@@ -74,3 +74,16 @@ test "inbound_refused_for_good: what only this chat's account can put right, and
   sched_must(inbound_refused_for_good(ACP_REFUSED), "an ACP connect with no account")
   sched_must(!inbound_refused_for_good("disk I/O error") && !inbound_refused_for_good("could not create connect workspace") && !inbound_refused_for_good(""), "a store, a directory: transient")
 }
+
+test "a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it" {
+  let (db, owner) = tgi_station("files", tgi_connect("tg-a", "claude"), CAS_WEST_FIRST)
+  sched_must(db.exec("CREATE TRIGGER tgi_nofiles BEFORE INSERT ON deferred_files BEGIN SELECT RAISE(ABORT, 'database is busy'); END") is Ok(_), "files that cannot be written")
+  let ev = tgi_event("tg-a", "claude", "tg_555", Channel::new(1))
+  let ack = Channel::new(1)
+  let with_file = host_connects::ConnectInboundEvent::{ ..ev, ack: Some(ack), files_json: "[{\"id\":\"f1\",\"name\":\"photo-10.jpg\",\"size\":100,\"url\":null}]" }
+  let entries = fn() -> Int64 { match db.first("SELECT count(*) AS n FROM entries", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L } }
+  sched_must(!handle_connect_inbound(None, db, owner, with_file), "no chat begun")
+  sched_must(tgi_acked(ack) == "false", "not acked: the update comes again")
+  sched_must(entries() == 0L, "its message is not kept without its file")
+  db.close()
+}

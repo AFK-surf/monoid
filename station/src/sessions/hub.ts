@@ -2167,10 +2167,16 @@ export class Hub {
       said = { text: [said.text, ...missing].filter((t) => t !== "").join("\n\n"), attachments: said.attachments };
     }
     const fromBot = message.fromBot === true || chat.knownPerson?.(message.user)?.bot === true;
-    const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) });
+    // The files are recorded in the message's own transaction: a message kept without them could never get them, its
+    // redelivery being the same message (a Telegram update whose files failed to write is delivered again).
+    const deferred = [...quotedFiles, ...deferredMessageFiles];
+    const [n, fresh] = this.store.insertMessage(
+      { thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) },
+      undefined,
+      (made) => { if (deferred.length > 0) this.store.recordDeferredFiles(thread.id, made, deferred); },
+    );
     if (fresh) {
-      const deferred = [...quotedFiles, ...deferredMessageFiles];
-      if (deferred.length > 0) this.store.recordDeferredFiles(thread.id, n, deferred);
+      // (recorded above)
     } else if (late) {
       this.store.completeMessage(thread.id, n, said.text, said.attachments);
       if (quotedFiles.length > 0) this.store.recordDeferredFiles(thread.id, n, quotedFiles);
@@ -2232,8 +2238,11 @@ export class Hub {
     // Asked before the thread exists, so a connect seeing the same message meanwhile cannot record it ahead of these.
     const thread = this.store.openThread(surface, message.channel, message.threadTs, null, createdBy);
     for (const m of earlier) {
-      const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) });
-      if (fresh && m.files && m.files.length > 0) this.store.recordDeferredFiles(thread.id, n, m.files);
+      this.store.insertMessage(
+        { thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) },
+        undefined,
+        (made) => { if (m.files && m.files.length > 0) this.store.recordDeferredFiles(thread.id, made, m.files); },
+      );
     }
     return thread;
   }
