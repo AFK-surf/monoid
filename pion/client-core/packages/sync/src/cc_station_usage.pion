@@ -978,9 +978,8 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
       return
     }
     slot.retry_attempt = 0
-    if slot.from_state == 0L {
-      slot.from_state = -1L
-    }
+    // The old request may have consumed an earlier day than the events that followed it.
+    slot.from_state = -1L
   }
   let changed = slot.from_state
   let force_whole = slot.force_whole
@@ -1000,8 +999,8 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   let may_send = fn() -> Bool {
     slot.inflight_req_id == req_id && self.account_epoch == epoch && self.station_gen(st) == gen && self.station_link_id(st) == Some(link_id)
   }
+  // Register a replacement before settling the old read, so a kept workload still waits behind it.
   let on_drop_cb = fn() -> Unit {
-    self.usage_http_settled(st, req_id)
     match self.station_usage.slots.get(st) {
       Some(s) =>
       if s.inflight_req_id == req_id {
@@ -1015,6 +1014,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
       }
       None => ()
     }
+    self.usage_http_settled(st, req_id)
   }
 
   let maybe_followup = fn(cur_slot : StationUsageSyncSlot) -> Unit {
@@ -1082,8 +1082,9 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
           }
           self.mark_usage_http_inflight(st, req_id)
           let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
+            let claimed = self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id)
             self.usage_http_settled(st, req_id)
-            let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id) {
+            let cur_slot = match claimed {
               Some(s) => s
               None => return
             }
@@ -1183,8 +1184,9 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetche
   let resp_etag : Array[Option[String]] = [None]
   self.mark_usage_http_inflight(st, req_id)
   let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
+    let claimed = self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id)
     self.usage_http_settled(st, req_id)
-    let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen, link_id) {
+    let cur_slot = match claimed {
       Some(s) => s
       None => return
     }

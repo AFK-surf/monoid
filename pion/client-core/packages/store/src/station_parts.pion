@@ -465,7 +465,36 @@ pub fn station_usage_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
   }
 }
 
-let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin"]
+let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin", "station_enforcing"]
+
+// A new chat needs only this bit from stations it will not run on. Keep just the addresses
+// that said true, alongside the brief rows, without making it part of the public station row.
+let ENFORCING_COLUMN : String = "json_type(s.json,'$.schedulingEnforced')='true'"
+
+pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
+  if !db.is_read_only() && db.verified_tables.contains("station_part") {
+    let gen = db.table_generation("station")
+    match db.row_caches.get("station_enforcing") {
+      Some((cached_gen, map)) if cached_gen == gen => return map.contains(address)
+      _ => ()
+    }
+    let stmt = "SELECT s.address FROM station s WHERE s.kind='overview' AND json_valid(s.json) AND " + ENFORCING_COLUMN
+    match db.all(stmt) {
+      sql::SqlResult::Ok(rs) => {
+        let rows : Map[String, (Option[Int64], String)] = Map::new()
+        for r in rs { rows.set(sql::col_text(r, 0), (None, "")) }
+        db.row_caches.set("station_enforcing", (gen, rows))
+        return rows.contains(address)
+      }
+      _ => ()
+    }
+  }
+  // An older or read-only database, or a failed scan, cannot establish a complete cache.
+  match get_station_doc(db, address) {
+    sql::SqlResult::Ok(Some(row)) => base_codec::json_get(station_part_parsed(row.json), "schedulingEnforced") is Some(base_codec::Json::Bool(true))
+    _ => false
+  }
+}
 
 // Only the missing or unfinished projection of an older writer needs the overview.
 fn origin_column() -> String {
@@ -686,6 +715,12 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
       Some((cached_gen, map)) if cached_gen == before_gen => {
         if key == "station_origin" {
           keep_origin(map, address, mesh_origin(value))
+        } else if key == "station_enforcing" {
+          if base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true)) {
+            map.set(address, (None, ""))
+          } else {
+            map.remove(address)
+          }
         } else {
           let confirmed = match map.get(address) {
             Some((c, _)) => c
@@ -727,9 +762,9 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
   let query_ws = if cache != "" { "" } else { workspace }
-  // A lock view reads briefs first. Collect the origins in that same pass.
-  let origins = cache == "station_brief" && db.verified_tables.contains("station_part")
-  let extra = if origins { "," + origin_column() } else { "" }
+  // Collect mesh origins and scheduling policy in the same pass as the briefs.
+  let extras = cache == "station_brief" && db.verified_tables.contains("station_part")
+  let extra = if extras { "," + origin_column() + "," + ENFORCING_COLUMN } else { "" }
   let stmt = "SELECT s.address,s.confirmed,json_object(" + cols + ")" + extra + " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND json_valid(s.json) AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
   match db.all(stmt,params=[base_codec::json_str(query_ws)]) {
     sql::SqlResult::Err(_) => list_stations(db, kind="overview")
@@ -737,12 +772,20 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
       if cache != "" {
         let map : Map[String, (Option[Int64], String)] = Map::new()
         let clouds : Map[String, (Option[Int64], String)] = Map::new()
+        let enforcing : Map[String, (Option[Int64], String)] = Map::new()
         for r in rs {
           let address = sql::col_text(r, 0)
           map.set(address, (sql::col_opt_int64(r, 1), sql::col_text(r, 2)))
-          if origins { keep_origin(clouds, address, sql::col_opt_text(r, 3)) }
+          if extras {
+            keep_origin(clouds, address, sql::col_opt_text(r, 3))
+            if sql::col_int(r, 4) == 1 { enforcing.set(address, (None, "")) }
+          }
         }
-        if origins { db.row_caches.set("station_origin", (db.table_generation("station"), clouds)) }
+        if extras {
+          let gen = db.table_generation("station")
+          db.row_caches.set("station_origin", (gen, clouds))
+          db.row_caches.set("station_enforcing", (gen, enforcing))
+        }
         db.row_caches.set(cache, (db.table_generation("station"), map))
         return sql::SqlResult::Ok(station_brief_rows_for(map, workspace))
       }

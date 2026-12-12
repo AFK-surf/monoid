@@ -1406,16 +1406,15 @@ test("a_cached_chat_opens_while_an_older_station_schedules_history", async () =>
   const data = s.core.inner.data;
   data.putItems("entry", ST, "1", entries(1, 3).map((e) => [e.n, { ...e, thread: 1 }]));
   await s.host.settle();
-  const channels = s.core.inner.stations.channels;
-  const bring = channels.bring.bind(channels);
   const scheduled = new Set<string>();
-  channels.bring = (channel, ...args) => {
-    const result = bring(channel, ...args);
-    if (channel.kind.name !== "entry" || channel.station !== ST || channel.id === "1") return result;
-    scheduled.add(channel.id);
-    if (scheduled.size === 1) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
-    return result;
-  };
+  stationLater(s.host, (req) => {
+    const id = req.method === "GET" && /\/threads\/(\d+)\/entries\?/.exec(req.url)?.[1];
+    if (id && id !== "1" && !scheduled.has(id)) {
+      scheduled.add(id);
+      if (scheduled.size === 1) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
+    }
+    return undefined;
+  });
   const emit = s.host.emit.bind(s.host);
   let scheduledAtDisplay: number | null = null;
   s.host.emit = (client, message) => {

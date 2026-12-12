@@ -59,6 +59,26 @@ fn ClientCore::station_names(self : ClientCore, ws : String) -> Array[(String, S
   out
 }
 
+/// The session, turns and jobs that a card and a model control read after the station's read gate.
+/// A refusal or a missing entry in a known list takes precedence over the chat row.
+fn ClientCore::agent_source(self : ClientCore, st : String, key : String) -> Option[(base_codec::Json, Array[base_codec::Json], Array[base_codec::Json])] {
+  match self.session_value(st, key) {
+    Some(Ok(detail)) => Some((present::hw_at(detail, "session"), present::hw_arr(detail, "turns"), present::hw_arr(detail, "jobs")))
+    Some(Err(_)) => None
+    None => {
+      let session = if self.transcripts.sessions_listed.get(st) == Some(true) {
+        store::session_listed_summary(self.db, st, key)
+      } else {
+        self.row_agent(st, key)
+      }
+      match session {
+        Some(s) => Some((s, [], []))
+        None => None
+      }
+    }
+  }
+}
+
 /// The `agentCard` topic (`views.ts` `agentCard` over `agent()`): the agent by its session's detail where held (its
 /// turns and jobs, its summary as its list has it), else by its station's listed summary once its sessions were
 /// listed, else as its chat's row lists it (`#rowAgent`); its live transcript (`live`) for what it does now, its tasks
@@ -74,21 +94,9 @@ fn ClientCore::evaluate_agent_card_topic(self : ClientCore, id : Int64, topic : 
   if !self.can_read_station_key(st, "chats:" + st) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let (raw, turns, jobs) = match self.session_value(st, key) {
-    Some(Ok(detail)) => (present::hw_at(detail, "session"), present::hw_arr(detail, "turns"), present::hw_arr(detail, "jobs"))
-    Some(Err(_)) => return Some(protocol::CoreEvent::Waiting(id))
-    None =>
-    if self.transcripts.sessions_listed.get(st) == Some(true) {
-      match store::session_listed_summary(self.db, st, key) {
-        Some(s) => (s, [], [])
-        None => return Some(protocol::CoreEvent::Waiting(id))
-      }
-    } else {
-      match self.row_agent(st, key) {
-        Some(a) => (a, [], [])
-        None => return Some(protocol::CoreEvent::Waiting(id))
-      }
-    }
+  let (raw, turns, jobs) = match self.agent_source(st, key) {
+    Some(source) => source
+    None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let c = self.station_clock()
   self.overview_cache.agent_card_runs += 1

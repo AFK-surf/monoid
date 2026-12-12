@@ -63,6 +63,8 @@ export type SqlRow = SqlValue[];
 /// One SQLite database, used synchronously by the core's thread (db/account.ts): the host prepares each statement once and
 /// keeps it. What fails throws a SqlError.
 export interface Sql {
+  /// Monotonic for writes that can change entry outside the log store, including raw SQL.
+  readonly entryGeneration?: number;
   /// Statements without parameters, one after another.
   exec(sql: string): void;
   /// One statement; how many rows it changed.

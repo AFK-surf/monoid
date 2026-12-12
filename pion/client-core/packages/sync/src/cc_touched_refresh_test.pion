@@ -77,9 +77,10 @@ test "chat tally: a thread's entries told read its chat, its pages, the chats' l
   }
   tch_must(whole_list, "a thread no chat of the list holds: the list read whole")
   tch_must(core.dirty_page_names().contains("chatOutline"), "the outline queued by id")
-  for name in ["chatSubchats", "workspaceMarks", "agentCard", "pick"] {
+  for name in ["chatSubchats", "workspaceMarks", "agentCard"] {
     tch_must(names.contains(name), "read again: " + name)
   }
+  tch_must(!names.contains("pick"), "an entry alone does not change a model control")
   // (a new chat's page reads no chat: a chat made under its key is told it by `choose_used`)
   tch_must(!names.contains("newChat"), "a chat's thread told does not read the new chat's page again")
   let read = ChatTally::new()

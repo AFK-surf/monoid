@@ -1302,6 +1302,9 @@ export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): str
   return deferred;
 }
 
+/// Only possible media, links and edits. Keep the partial predicate identical to LogsStore.logThings.
+export const ENTRY_THINGS = "CREATE INDEX IF NOT EXISTS entry_things ON entry (station, thread, n) WHERE json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit'";
+
 /// The threads of a station with something unread, by an index of their own (`sessions-threads.ts` `FIRST_FOUND`):
 /// those few found without every listed thread of the station walked. Made on open where `thread` is empty, else
 /// after the first views (`index:thread_unread`, `ensureLogNumberIndex`), FIRST read till then. Its statement is
@@ -1330,7 +1333,9 @@ export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): vo
     sql.exec(entry[1]);
     return;
   }
-  if (name === "entry_edit") {
+  if (name === "entry_things") {
+    sql.exec(ENTRY_THINGS);
+  } else if (name === "entry_edit") {
     sql.exec(ENTRY_EDIT_INDEX);
   } else if (name === "entry_person") {
     if (!inStep) return ensureEntryPersonIndex(sql);
@@ -2076,6 +2081,10 @@ export function migrate(sql: Sql): boolean {
   }
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
     sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
+  // A full (kind, address) index also changes the plan for stationsWithUsage. Only memory windows need it.
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'station_memory_kind_address'").length === 0) {
+    sql.exec("CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz'");
   }
   return true;
 }

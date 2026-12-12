@@ -48,20 +48,56 @@ pub fn transcript_span(db : sql::Sql, st : String, key : String) -> Option[(Int,
   }
 }
 
-/// The lowest and highest numbers held (`logSpan`'s `min` and `max`), each a step down the table's key from either end,
-/// as many steps however long the transcript is; none where nothing is held.
-pub fn transcript_ends(db : sql::Sql, st : String, key : String) -> Option[(Int, Int)] {
+/// Fallible `transcript_ends` returning `SqlResult::Err` on transient SQL errors so callers caching `unbroken_low`
+/// do not poison the cache with a false `None`.
+pub fn transcript_ends_try(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Option[(Int, Int)]] {
   match db.all("SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)", params=tr_params(st, key)) {
     sql::SqlResult::Ok(rows) =>
     if rows.length() > 0 {
       match (sql::col_opt_int64(rows[0], 0), sql::col_opt_int64(rows[0], 1)) {
-        (Some(lo), Some(hi)) => Some((lo.to_int(), hi.to_int()))
-        _ => None
+        (Some(lo), Some(hi)) => sql::SqlResult::Ok(Some((lo.to_int(), hi.to_int())))
+        _ => sql::SqlResult::Ok(None)
       }
     } else {
-      None
+      sql::SqlResult::Ok(None)
     }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// The lowest and highest numbers held (`logSpan`'s `min` and `max`), each a step down the table's key from either end,
+/// as many steps however long the transcript is; none where nothing is held.
+pub fn transcript_ends(db : sql::Sql, st : String, key : String) -> Option[(Int, Int)] {
+  match transcript_ends_try(db, st, key) {
+    sql::SqlResult::Ok(ends) => ends
     sql::SqlResult::Err(_) => None
+  }
+}
+
+/// Bounded descending window of held transcript item numbers in `[from ..= to]` (`ORDER BY i DESC`), used by
+/// `transcript_unbroken_low_step` to locate the highest hole in O(1) per turn without `SELECT count(*)`.
+pub fn transcript_numbers_between_desc(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  from : Int,
+  to : Int,
+) -> sql::SqlResult[Array[Int]] {
+  if to < from {
+    return sql::SqlResult::Ok([])
+  }
+  let params = tr_params(st, key)
+  params.push(base_codec::json_int(from))
+  params.push(base_codec::json_int(to))
+  match db.all("SELECT i FROM transcript WHERE station = ? AND session = ? AND i BETWEEN ? AND ? ORDER BY i DESC", params=params) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[Int] = []
+      for r in rows {
+        out.push(sql::col_int(r, 0))
+      }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
