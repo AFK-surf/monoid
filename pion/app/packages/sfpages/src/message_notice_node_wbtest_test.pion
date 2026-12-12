@@ -1044,3 +1044,146 @@ test "queued notice stacks and wraps long actions when the pair alone cannot fit
   if calls.length() != 1 || calls[0].0 != "session.reassign" { panic("wrapped action must remain clickable") }
   sf::set_language(Option::None)
 }
+
+///|
+test "consecutive non-opened-chat notices fold into NoticeGroup while openedChat and actionable notices stay standalone" {
+  let n1 = sfbase::Message::{ ..nt_msg(words="额度已用完，恢复后自动继续", failed=true), seq: 1.0, ts: "t1" }
+  let n2 = sfbase::Message::{ ..nt_msg(words="Claude Code · Opus 5.5 → Antigravity CLI · Gemini 4 Hydrogen", failed=false), seq: 2.0, ts: "t2" }
+  let opened = sfbase::Message::{ ..nt_msg(words="已创建对话：[子任务](https://app.still.fail/o/w/s/c)", failed=false), seq: 3.0, ts: "t3", notice_opened_chat: true }
+  let n3 = sfbase::Message::{ ..nt_msg(words="已压缩上下文", failed=false), seq: 4.0, ts: "t4" }
+  let act = sfbase::Message::{ ..nt_msg(words="「Gemini-Pro」认证失败", failed=true, profile="p1", profile_action="重新登录"), seq: 5.0, ts: "t5" }
+  let n4 = sfbase::Message::{ ..nt_msg(words="额度已用完，恢复后自动继续", failed=true), seq: 6.0, ts: "t6" }
+  let n5 = sfbase::Message::{ ..nt_msg(words="已停止当前任务", failed=false), seq: 7.0, ts: "t7" }
+  let view = sfbase::ChatView::{ ..nt_view(), messages: [n1, n2, opened, n3, act, n4, n5] }
+  let entries = sfbase::entries_of(view)
+  let kinds : Array[String] = []
+  for e in entries {
+    match e {
+      sfbase::Entry::NoticeGroup(g) => kinds.push("G:\{g.count}")
+      sfbase::Entry::Said(m) => kinds.push("S:\{m.ts}")
+      _ => ()
+    }
+  }
+  if !(kinds == ["G:2", "S:t3", "S:t4", "S:t5", "G:2"]) { panic("unexpected notice grouping: " + kinds.join(", ")) }
+  // Unread line between two foldable notices splits them so the divider stays visible.
+  let split_view = sfbase::ChatView::{ ..nt_view(), messages: [n1, n2], unread_line: Some(2.0) }
+  let split_entries = sfbase::entries_of(split_view)
+  let mut saw_group = false
+  let mut saw_line = false
+  for e in split_entries {
+    if e is sfbase::Entry::NoticeGroup(_) { saw_group = true }
+    if e is sfbase::Entry::Line { saw_line = true }
+  }
+  if saw_group || !saw_line { panic("unread line must split consecutive notices") }
+}
+
+///|
+test "notice_group_said_node collapses consecutive notices by default and expands/collapses on click with clean audit" {
+  let n1 = sfbase::Message::{ ..nt_msg(words="额度已用完，恢复后自动继续", failed=true), seq: 1.0, ts: "ng1" }
+  let n2 = sfbase::Message::{ ..nt_msg(words="Claude Code · Opus 5.5 → Antigravity CLI · Gemini 4 Hydrogen", short="换成 Antigravity CLI · Gemini 4 Hydrogen", lines=["之前：Claude Code · Opus 5.5", "现在：Antigravity CLI · Gemini 4 Hydrogen"], failed=false, sides=Some(codec::Json::Object(collections::ordered_map_from_array([("was", codec::Json::String("Claude Code · Opus 5.5")), ("now", codec::Json::String("Antigravity CLI · Gemini 4 Hydrogen")), ("to", codec::Json::String("换成")), ("wasMaker", codec::Json::String("anthropic")), ("wasRuntime", codec::Json::String("claude")), ("nowMaker", codec::Json::String("google")), ("nowRuntime", codec::Json::String("agy"))])))), seq: 2.0, ts: "ng2" }
+  let group = sfbase::NoticeGroupInfo::{ first_ts: n1.ts, first_seq: n1.seq, last_seq: n2.seq, last_notice_seq: n2.notice_last_seq, total: 2, count: 2, failed: n2.notice_failed, last_said: n2.said, items: [n1, n2] }
+  for width in [320.0, 390.0, 760.0] {
+    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+    let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
+    let src = nt_src(Option::None, [])
+    let view = nt_view()
+    sf::set_words(sfbase::fill)
+    sf::set_language(Option::None)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      let here : MessageNodeHere = MessageNodeHere::{
+        station: "ws1/st1",
+        session: "s1",
+        view: fn() { view },
+        width: fn() { width },
+        tips: tips,
+        stint: fn() { 0 },
+        jump: Option::None,
+        picture: Option::None,
+      }
+      root.box(fn(f) {
+        sf::style_node(f, fn() { head_frame }, loc="src/sfpages/message_notice_node_wbtest.mbt:1080:7-1080:45@stillfail")
+        notice_group_said_node(f, src, here, fn() { "m:ng1" }, fn() { row_side(width) }, fn() { 0.0 }, fn() { group }, fn() { Option::None }, opened, copied) |> ignore
+      }, loc="src/sfpages/message_notice_node_wbtest.mbt:1079:5-1082:7@stillfail")
+      |> ignore
+      sf::presented_nodes(root, loc="src/sfpages/message_notice_node_wbtest.mbt:1083:5-1083:30@stillfail")
+    }, w=width, h=420.0, platform=if width <= 390.0 { 2 } else { 0 }, loc="src/sfpages/message_notice_node_wbtest.mbt:1070:3-1084:4@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("2 条系统提醒") is Some(_)) { panic("collapsed pill must show count at width \{dmath::format_double_shortest(width)}") }
+    if !(t.find("额度已用完，恢复后自动继续") is Option::None) { panic("individual notices must be hidden when collapsed") }
+    if !(t.audit() == []) { panic("collapsed notice group audit failed at width " + dmath::format_double_shortest(width) + ": " + t.audit().join("; ")) }
+    t.click(.Button, label="2 条系统提醒")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("额度已用完，恢复后自动继续") is Some(_)) { panic("expanded group must show first notice") }
+    if !(t.find("Antigravity CLI · Gemini 4 Hydrogen") is Some(_)) { panic("expanded group must show second notice") }
+    if !(t.audit() == []) { panic("expanded notice group audit failed at width " + dmath::format_double_shortest(width) + ": " + t.audit().join("; ")) }
+    t.click(.Button, label="2 条系统提醒")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("额度已用完，恢复后自动继续") is Option::None) { panic("clicking again must collapse notices") }
+    if !(t.audit() == []) { panic("re-collapsed notice group audit failed") }
+  }
+}
+
+///|
+test "long consecutive notice group (60 notices) collapses in O(1) and caps expanded render to 20 per step" {
+  let many : Array[sfbase::Message] = []
+  for i in 1..=60 {
+    many.push(sfbase::Message::{ ..nt_msg(words="系统切换提醒 #" + i.to_string(), failed=false), seq: i.to_double(), ts: "long" + i.to_string() })
+  }
+  let view = sfbase::ChatView::{ ..nt_view(), messages: many }
+  let entries = sfbase::entries_of(view)
+  let mut group = sfbase::NoticeGroupInfo::{ first_ts: "", first_seq: -1.0, last_seq: -1.0, last_notice_seq: -1.0, total: 0, count: 0, failed: false, last_said: false, items: [] }
+  for e in entries {
+    match e {
+      sfbase::Entry::NoticeGroup(g) => group = g
+      _ => ()
+    }
+  }
+  if group.count != 60 { panic("expected 60 notices in one group") }
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
+  let src = nt_src(Option::None, [])
+  sf::set_words(sfbase::fill)
+  sf::set_language(Option::None)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let here : MessageNodeHere = MessageNodeHere::{
+      station: "ws1/st1",
+      session: "s1",
+      view: fn() { view },
+      width: fn() { 390.0 },
+      tips: tips,
+      stint: fn() { 0 },
+      jump: Option::None,
+      picture: Option::None,
+    }
+    root.box(fn(f) {
+      sf::style_node(f, fn() { head_frame }, loc="src/sfpages/message_notice_node_wbtest_test.pion:1165@stillfail")
+      notice_group_said_node(f, src, here, fn() { "m:long1" }, fn() { row_side(390.0) }, fn() { 0.0 }, fn() { group }, fn() { Option::None }, opened, copied) |> ignore
+    }, loc="src/sfpages/message_notice_node_wbtest_test.pion:1164@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_notice_node_wbtest_test.pion:1168@stillfail")
+  }, w=390.0, h=2000.0, platform=2, loc="src/sfpages/message_notice_node_wbtest_test.pion:1158@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("60 条系统提醒") is Some(_)) { panic("collapsed 60-notice group must show count") }
+  if !(t.find("系统切换提醒 #60") is Option::None) { panic("items must stay hidden while collapsed") }
+  if !(t.audit() == []) { panic("collapsed 60-notice group audit failed: " + t.audit().join("; ")) }
+  t.click(.Button, label="60 条系统提醒")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("显示更早的 40 条") is Some(_)) { panic("initial expand of 60 notices must cap to 20 and offer older 40") }
+  if !(t.find("系统切换提醒 #60") is Some(_)) { panic("latest notice must be visible on initial expand") }
+  if !(t.find("系统切换提醒 #1") is Option::None) { panic("oldest notice must not be built on initial expand") }
+  if !(t.audit() == []) { panic("expanded 60-notice group audit failed: " + t.audit().join("; ")) }
+  t.click(.Button, label="显示更早的 40 条")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("显示更早的 20 条") is Some(_)) { panic("second step must leave 20 older notices") }
+  if !(t.audit() == []) { panic("stepped 60-notice group audit failed: " + t.audit().join("; ")) }
+}

@@ -2621,6 +2621,8 @@ export interface NoticeShown {
 	 * `session.reassign`, `chat.report`) and read up to.
 	 */
 	lastSeq?: number;
+	/** still.fail's notice that an agent opened another chat (`station.session.opened` / `station.session.openedForPerson`): kept standalone when consecutive notices fold. Absent otherwise. */
+	openedChat?: boolean;
 }
 
 /** Who said a message, as its line shows them: an agent by its label and mark, a person by name and picture. */

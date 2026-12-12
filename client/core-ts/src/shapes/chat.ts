@@ -591,6 +591,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["sides", opt("RunSides"), { doc: "A chat's run changed to another runtime or model: the two sides of `words` apart, each drawn after its\nmark. Absent otherwise." }],
     ["count", opt("u32"), { doc: "Failures said in the same words one after another, folded into this one (views.ts foldNotices): how many\n(2 or more), drawn after `words` as ×n. Absent for one." }],
     ["lastSeq", opt("i64"), { client: opt("I54"), doc: "With `count`: the last folded notice's `seq`, what is acted on (`session.retry`, `session.cancelRetry`,\n`session.reassign`, `chat.report`) and read up to." }],
+    ["openedChat", opt("bool"), { doc: "still.fail's notice that an agent opened another chat (`station.session.opened` / `station.session.openedForPerson`): kept standalone when consecutive notices fold. Absent otherwise." }],
   ], { doc: "still.fail's notice as a chat shows it (core views.ts noticeOf)." }),
   NoticeSoftware: struct([
     ["runtime", "String", { doc: "The runtime the notice is about (`codex`, etc.: `software.update`'s `id`)." }],

@@ -361,6 +361,8 @@ fn message_reset() -> Unit {
   named_open_serial.v += 1
   reveals.clear()
   notices_open.clear(loc="src/sfpages/message_files.pion@stillfail")
+  notice_group_windows.clear(loc="src/sfpages/message_files.pion@stillfail")
+  notice_group_sought.clear(loc="src/sfpages/message_files.pion@stillfail")
 }
 
 ///|

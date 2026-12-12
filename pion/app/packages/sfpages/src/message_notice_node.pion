@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
@@ -34,10 +35,146 @@ fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
 }
 
 ///|
-/// A notice's pill and its time under it (system_notice's notice_across) in `v`: notice_said_node's.
-fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double) -> Unit {
-  let open = fn() { opened.get(m().ts).unwrap_or(false) }
+/// Consecutive collapsible system notices (`Entry::NoticeGroup`) in their row's room: collapsed by default into one
+/// compact summary pill (`{n} 条系统提醒` with a chevron); pressed, expands to show the visible page of notices in
+/// the group using `notice_body_node` so each keeps its own styling, marks, detail and time.
+fn notice_group_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> MessageRowNode {
+  message_row_frame_node(v, key, side, top, fn(r) {
+    notice_group_body_node(r, src, here, g, loader, opened, copied, fn() { (here.width)() - 2.0 * side() })
+  })
+}
+
+///|
+/// Maximum notices rendered in one expansion step of a large consecutive-notice group so expanding a long storm stays
+/// bounded per frame.
+let notice_group_page : Int = 20
+
+///|
+/// A consecutive-notice group's summary pill and its expandable list of individual notices.
+fn notice_group_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double) -> Unit {
+  let group_key = fn() { "ng:" + g().first_ts }
+  let open = fn() { opened.get(group_key()).unwrap_or(false) }
+  let window = fn() -> (Int, Int, Bool) {
+    let n = g().count
+    match notice_group_windows.get(group_key()) {
+      Some((lo, hi)) if lo >= 0 => {
+        let s = if lo > n { n } else { lo }
+        if hi < 0 || hi >= n {
+          (s, n, true)
+        } else {
+          let e = if hi < s { s } else { hi }
+          (s, e, false)
+        }
+      }
+      _ => {
+        let s = if n > notice_group_page { n - notice_group_page } else { 0 }
+        (s, n, true)
+      }
+    }
+  }
+  let failed = fn() { g().failed }
+  let ink = fn() -> ui::Color { if failed() { .Danger } else { .Fg } }
+  let label = fn() { sf::t("common.notices.folded", args=[("n", g().total.to_string())]) }
   v.box(fn(across) {
+    sf::style_node(across, fn() { notice_across() }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    across.box(fn(beside) {
+      sf::style_node(beside, fn() { notice_with_action() }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      beside.fits(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+      sf::notice_pill_node(beside, label, open, failed, fn() { 1 }, fn() {
+        let gk = signals::untracked(group_key)
+        let next = !opened.get(gk).unwrap_or(false)
+        if !next {
+          notice_group_windows.put(gk, (-1, -1))
+          notice_group_sought.put(gk, "")
+        }
+        view::transition(fn() {
+          across.resizes(loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+          opened.put(gk, next)
+        })
+      }, fn(room) {
+        sf::style_node(room, fn() { notice_group_head() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
+        sf::words_node(room, label, fn() { notice_words.then(ui::text_style(color=ink())) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+        let turned = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
+        room.reacts(at_start=false, open, fn(o) { turned.go_ms(room, if o { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/message_notice_node.pion@stillfail") })
+        sf::icon_node(room, "chevron-down", notice_group_chevron, .By(fn() { if failed() { sf::theme().p.red } else { sf::theme().p.muted } }), loc="src/sfpages/message_notice_node.pion@stillfail")
+        .turn(.By(fn() { turned.shown(room) * 3.141592653589793 }), loc="src/sfpages/message_notice_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    |> ignore
+    across.pick(open, leave=msg_part_leave_ms, fn(list, on) {
+      if on {
+        sf::style_node(list, fn() { notice_group_list() }, loc="src/sfpages/message_notice_node.pion@stillfail")
+        let hidden = fn() { window().0 }
+        list.show(fn() { hidden() > 0 }, fn(more) {
+          let more_label = fn() { sf::t("common.notices.older", args=[("n", hidden().to_string())]) }
+          sf::notice_pill_node(more, more_label, fn() { false }, fn() { false }, fn() { 1 }, fn() {
+            let gk = signals::untracked(group_key)
+            let (lo, hi, at_tail) = signals::untracked(window)
+            let next_lo = if lo > notice_group_page { lo - notice_group_page } else { 0 }
+            notice_group_windows.put(gk, (next_lo, if at_tail { -1 } else { hi }))
+          }, fn(room) {
+            sf::words_node(room, more_label, fn() { notice_words.then(ui::text_style(color=.Muted)) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/message_notice_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_notice_node.pion@stillfail")
+        let visible = fn() {
+          let info = g()
+          let (lo, hi, _) = window()
+          if info.items.length() > 0 {
+            if lo > 0 || hi < info.items.length() {
+              collections::array_slice_clamp(info.items, lo, hi)
+            } else {
+              info.items
+            }
+          } else {
+            match loader() {
+              Some(l) => (l.load_range)(lo, hi)
+              Option::None => []
+            }
+          }
+        }
+        list.each(visible, fn(item) { item.ts }, fn(slot, item) {
+          let is_sought = fn() {
+            let s = notice_group_sought.get(group_key()).unwrap_or("")
+            s != "" && s == item.get().ts
+          }
+          notice_body_node(slot, src, here, fn() { item.get() }, opened, copied, width, sought=is_sought)
+        }, loc="src/sfpages/message_notice_node.pion@stillfail")
+        let newer_hidden = fn() {
+          let (_, hi, at_tail) = window()
+          if at_tail {
+            0
+          } else {
+            let n = g().count
+            if n > hi { n - hi } else { 0 }
+          }
+        }
+        list.show(fn() { newer_hidden() > 0 }, fn(more) {
+          let more_label = fn() { sf::t("common.notices.newer", args=[("n", newer_hidden().to_string())]) }
+          sf::notice_pill_node(more, more_label, fn() { false }, fn() { false }, fn() { 1 }, fn() {
+            let gk = signals::untracked(group_key)
+            let (lo, hi, _) = signals::untracked(window)
+            let n = signals::untracked(fn() { g().count })
+            let next_hi = if hi + notice_group_page < n { hi + notice_group_page } else { -1 }
+            notice_group_windows.put(gk, (lo, next_hi))
+          }, fn(room) {
+            sf::words_node(room, more_label, fn() { notice_words.then(ui::text_style(color=.Muted)) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/message_notice_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      }
+    }, loc="src/sfpages/message_notice_node.pion@stillfail")
+  }, loc="src/sfpages/message_notice_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A notice's pill and its time under it (system_notice's notice_across) in `v`: notice_said_node's.
+fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double, sought? : () -> Bool) -> Unit {
+  let open = fn() { opened.get(m().ts).unwrap_or(false) }
+  let box = v.box(fn(across) {
     sf::style_node(across, fn() { notice_across() }, loc="src/sfpages/message_notice_node.pion@stillfail")
     across.box(fn(beside) {
       sf::style_node(beside, fn() { notice_with_action() }, loc="src/sfpages/message_notice_node.pion@stillfail")
@@ -51,7 +188,11 @@ fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     // it is, its place closing after (msg_part_leave_ms; the coordinator of the migration, 2026-11-14))
     across.pick(open, leave=msg_part_leave_ms, fn(t, on) { if on { message_time_node(t, here.tips, fn() { m().time }) } }, loc="src/sfpages/message_notice_node.pion@stillfail")
   }, loc="src/sfpages/message_notice_node.pion@stillfail")
-  |> ignore
+  match sought {
+    Some(is_sought) =>
+    box.sought(fn() { if is_sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
+    Option::None => ()
+  }
 }
 
 ///|
