@@ -543,6 +543,7 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
     ]))
   }
   let empty = signals::ref_new(false)
+  let hold_text = signals::ref_new(false)
   let topic2 = signals::signal(Some(make_v2(1, 1, "a.txt")))
   let src2 = sfbase::Source::{
     ..raw2,
@@ -560,6 +561,7 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
         done(Ok(codec::Json::Object(collections::ordered_map_from_array([
           ("chats", codec::Json::Array(if empty.v { [] } else { [outside_chat("s-p1", "季度路线图", true)] })),
         ]))))
+        "composer.text" if hold_text.v => () // the fixture normally answers with only version
         "chat.outsideShare" => () // release before or after the updated topic below
         _ => (raw2.call)(name, params, done)
       }
@@ -652,18 +654,35 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
   w2.field.pick(end, end)
   t2.compose("明天")
   if !w2.field.composing() { panic("expected marked text before recheck") }
+  hold_text.v = true
   confirm()
+  let committed = ser + " 约明天"
+  let writes = named(calls2, "composer.text")
+  if writes.length() != 1 || settings::text(Some(writes[0].params), "text") != committed ||
+  w2.field.composing() || w2.text.get() != committed || named(calls2, "chat.outsideRefs").length() != 1 {
+    panic("recheck must write the composition and wait for its reply")
+  }
+  (writes[0].done)(Ok(mention_obj([
+    ("version", codec::Json::Number(5.0, Option::None)),
+    ("draftId", codec::Json::String("d-rep")),
+    ("contentRev", codec::Json::Number(6.0, Option::None)),
+  ])))
   let checks = named(calls2, "chat.outsideRefs")
-  if checks.length() != 2 || settings::text(Some(checks[1].params), "text") != ser + " 约明天" || w2.field.composing() || sent2[0] != 0 {
-    panic("recheck did not include the committed composition")
+  if checks.length() != 2 || settings::text(Some(checks[1].params), "text") != committed ||
+  !named(calls2, "chat.outsideShare").is_empty() || sent2[0] != 0 {
+    panic("recheck must ask about the committed text without sharing or sending")
   }
-  match sfbase::outside_asking(key2) {
-    Some(current) => {
-      sfbase::outside_no(current)
-      sfbase::outside_gone(current)
-    }
-    None => panic("expected a confirmation for the committed composition")
+  guard sfbase::outside_asking(key2) is Some(current) else { panic("missing confirmation after composition") }
+  if current.draft_id != "d-rep" || current.content_rev != 6.0 { panic("confirmation kept the pre-IME revision") }
+  confirm()
+  let shares = named(calls2, "chat.outsideShare")
+  if shares.length() != 1 || settings::text(Some(shares[0].params), "text") != committed ||
+  settings::number(Some(shares[0].params), "contentRev") != 6.0 {
+    panic("share must use the acknowledged text and revision")
   }
+  (shares[0].done)(Ok(mention_obj([])))
+  if sent2[0] != 1 { panic("expected one send after explicit confirmation") }
+  sfbase::outside_gone(current)
 }
 
 ///|
