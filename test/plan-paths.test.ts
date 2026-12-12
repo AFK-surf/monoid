@@ -5,9 +5,35 @@ import { test } from "node:test";
 
 const plan = (file: string, env: Record<string, string> = {}): Record<string, string> =>
   Object.fromEntries(
-    execFileSync("bash", ["scripts/plan.sh"], { input: `${file}\n`, encoding: "utf8", env: { ...process.env, GITHUB_REF: "refs/heads/branch", ...env } })
+    execFileSync("bash", ["scripts/plan.sh"], { input: `${file}\n`, encoding: "utf8", env: { ...process.env, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "push", ...env } })
       .trim().split("\n").map((l) => l.split("=", 2) as [string, string]),
   );
+
+test("the queue reruns Linux checks and adds platform checks without changing the station release", () => {
+  const files = [
+    ".github/workflows/pipeline.yml", "client/shell/src/lib.rs", "station/native/helper/main.swift",
+    "station/test/runner-windows.test.ts", "cloud/test/install-windows.test.ts", "client/core-ts/src/core.ts",
+  ].join("\n");
+  const pr = plan(files, { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" });
+  const queue = plan(files, { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" });
+  for (const flag of ["check_mac", "station_host_macos", "mac_build_macos", "release_smoke", "windows_natives", "launcher_windows", "station_windows_test", "win_installer_test"]) {
+    assert.equal(pr[flag], "false", flag);
+    assert.equal(queue[flag], "true", flag);
+  }
+  for (const flag of ["station_host_sessions", "check_rust", "station_tests", "core_tests", "pion_scale", "cold_start", "side_core"]) {
+    assert.equal(pr[flag], "true", flag);
+    assert.equal(queue[flag], "true", flag);
+  }
+  assert.equal(queue.check_rust_matrix, pr.check_rust_matrix);
+  assert.ok(JSON.parse(queue.check_rust_matrix!).include.length > 0);
+  const main = plan(files, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+  const manual = plan(files, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch" });
+  for (const flag of ["station_host_sessions", "station_host_macos"]) {
+    assert.equal(main[flag], "false", flag);
+    assert.equal(manual[flag], "true", flag);
+  }
+  for (const p of [pr, queue, main, manual]) assert.equal(p.station, "true");
+});
 
 test("the APK's packer and the tools it is built with release Android's beta", () => {
   for (const f of ["pion/tools/apptools/packages/apk/src/build.pion", "pion/tools/apptools/packages/apk/src/sys.pion", "pion/tools/apptools/pion.toml", "pion/tools/apptools/pion.lock"]) {
