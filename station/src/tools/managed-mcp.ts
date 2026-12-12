@@ -28,6 +28,7 @@ import {
   maskServerView,
   mountDisplayName,
   mountOf,
+  normalizeToolSchema,
   parseMount,
   truncateContent,
 } from "./managed-mcp-config.ts";
@@ -140,10 +141,7 @@ function parseUpstreamTools(raw: unknown): { tools: UpstreamTool[]; truncated: b
       break;
     }
     const description = typeof item.description === "string" ? item.description : "";
-    const schema = isRecord(item.inputSchema)
-      ? { type: "object", ...item.inputSchema }
-      : { type: "object", properties: {} };
-    out.push({ name, description, inputSchema: schema });
+    out.push({ name, description, inputSchema: normalizeToolSchema(item.inputSchema) });
   }
   return { tools: out, truncated };
 }
