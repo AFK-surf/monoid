@@ -573,6 +573,16 @@ pub struct AccountDbHandle {
   pub slack : SlackTables
 }
 
+// sqlite_master omits IF NOT EXISTS and the trailing semicolon.
+fn chat_counts_match(rows : Array[Array[base_codec::Json]]) -> Bool {
+  let seen : Map[String, String] = Map::new()
+  for row in rows { seen.set(sql::col_text(row, 0), spaced(sql::col_text(row, 1))) }
+  seen.get("chat_counts") == Some(spaced(CHAT_COUNTS_TABLE.replace(" IF NOT EXISTS", "").replace(";", ""))) &&
+  seen.get("chat_counts_put") == Some(spaced(CHAT_COUNTS_PUT)) &&
+  seen.get("chat_counts_set") == Some(spaced(CHAT_COUNTS_SET)) &&
+  seen.get("chat_counts_drop") == Some(spaced(CHAT_COUNTS_DROP))
+}
+
 /// Open an account database (`databases/<name>.db`), running forward migrations when needed.
 /// If the database was written by a newer core (`user_version > VERSION`), opens read-only
 /// and executes zero write statements, the handle held read-only (`Sql::set_read_only`) so no caller writes through
@@ -610,6 +620,15 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_counts', 'chat_counts_put', 'chat_counts_set', 'chat_counts_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
+      sql::SqlResult::Ok(rows) => if chat_counts_match(rows) {
+        match db.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1") {
+          sql::SqlResult::Ok(unmade) if unmade.length() == 0 => db.verified_tables.set("chat_counts", true)
+          _ => ()
+        }
+      }
+      _ => ()
+    }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'") {
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
       _ => ()
