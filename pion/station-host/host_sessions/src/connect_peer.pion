@@ -89,12 +89,6 @@ fn handle_connect_bots(
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
-/// Whether what another station posts in a thread is its agent's answer: a station notice (`NOTICE_MARK`: a queue on its
-/// account's cap, a failure, a switch) is not, so that turn's Feishu card is taken back, never said done (FB-149).
-fn posts_an_answer(text : String) -> Bool {
-  !text.trim().ends_with(NOTICE_MARK)
-}
-
 /// Checks whether a message carrying `NOTICE_MARK` was posted by a bot reported via `connect.bots`
 /// (Node `sessions/hub.ts:2906-2911`).
 fn is_told_bot_notice(told_bots : Mutex[Map[String, Array[String]]], user : String, text : String) -> Bool {
@@ -407,7 +401,6 @@ fn execute_connect_call(
       }
       cleanup_connect_upload_dirs(dirs)
       let ts = res?
-      if entry.kind == "feishu" && posts_an_answer(text) { feishu_mark_spoke(stands, local, channel, thread_ts) }
       Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str(ts))]), None))
     }
     "begin" => {

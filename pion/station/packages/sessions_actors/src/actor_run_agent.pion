@@ -740,13 +740,10 @@ pub fn ActorsGen::ensure_agent_k(
             effect::Exit::Succeeded(_) => {
               match a.agent {
                 Some(g) => {
-                  let was_queued = a.cap_wait_notified
                   a.force_session_cap = false
                   a.paused_cap = false
                   a.cap_wait_notified = false
-                  if was_queued {
-                    self.say_now(a)
-                  }
+                  self.say_now(a)
                   result = Some(g)
                   sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
                   return
@@ -836,7 +833,6 @@ pub fn ActorsGen::ensure_agent_k(
                           ("slowMs", sessions_core::jnum(-1.0)),
                         ]),
                       )
-                      let was_queued = a.cap_wait_notified
                       a.force_session_cap = false
                       a.paused_cap = false
                       a.cap_wait_notified = false
@@ -869,10 +865,8 @@ pub fn ActorsGen::ensure_agent_k(
                       }
                       let g = Agent::{ generation: generation, handle: handle }
                       self.set_agent(a, Some(g))
-                      // (what it held back while it waited on its account's cap is said now it has its process)
-                      if was_queued {
-                        self.say_now(a)
-                      }
+                      // (what it held back until it had its process is said now: `say`)
+                      self.say_now(a)
                       a.running_identity = sessions_core::field_of(opened, "identity")
                       a.profile = sessions_core::field_of(opened, "profile")
                       if a.change_seq == seq {

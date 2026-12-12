@@ -405,7 +405,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   }
   let initial_project = match resolve_initial_project(db, home_ws, ws, asked, opts.preset_id, creator_sub) {
     Ok(p) => p
-    Err(e) => return said(400, e)
+    Err(e) => return project_said(400, e)
   }
   let cfg = match open_local_config(w, owner.data) {
     Ok(c) => c
@@ -441,6 +441,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
           Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
           None => if want_uf {
             return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
+          } else if e == "no profile has any model enabled; enable a model on a profile first" {
+            return coded(400, e, "station.refused.profile.noModelEnabled", args=[("runtime", base_codec::json_str(runtime_title_of(mode)))])
           } else {
             return said(400,e)
           }

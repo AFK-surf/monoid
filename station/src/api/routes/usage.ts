@@ -462,7 +462,7 @@ export const resourceRoutes = ({ read }: Tools, watch: ResourceWatch | null): Ro
         log.info("resources", "a chat's process ended from its station's page", { pid, name: ended.name, session, by: r.viewer.email });
         return json(200, JSON.stringify({ pid, ...ended }));
       } catch (e) {
-        if (e instanceof NotEndable) return error(409, e.message);
+        if (e instanceof NotEndable) return error(409, e.message, e.errorCode);
         throw e;
       }
     },

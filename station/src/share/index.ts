@@ -58,7 +58,7 @@ import { authFile as cursorAuthFile } from "../accounts/cursor.ts";
 import { KIMI_FILE, KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
 import { devinAccountFile, grokAuthFile } from "../accounts/profiles.ts";
 import { accountEmailSoon } from "../accounts/index.ts";
-import { DEFAULT_SERVICES, defaultServiceShareRefusal, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
+import { DEFAULT_SERVICES, defaultServiceShareRefusal, defaultServiceShareRefusalCode, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
 import { claudeTokenLoginIn, LEND_BOUND_MS } from "../accounts/oauth.ts";
 import { platform } from "../platform/index.ts";
@@ -80,7 +80,7 @@ import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
-import { CodedRefusal, code } from "../ops/notice-code.ts";
+import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
 import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
 import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
@@ -490,28 +490,37 @@ async function keptCodexExpiry(file: string): Promise<number> {
 /// share on, and what a move asks before sharing a login as it moves it (move/accounts.ts), so the two never differ. A
 /// copy of another station's is not this station's to share.
 export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVICES): string | null {
-  if (p?.runtime === "acp" || p?.acp !== undefined) return tr(stationLang(), "station.share.acpLocalOnly");
-  if (isObject(p?.share) && p.share.borrowed === true) return "this profile is another station's";
+  return whyNotShared(p, services)?.text ?? null;
+}
+
+/// `shareRefusal` with the code of its words, when a key names them (`code`: none for the acp, borrowed and an adapter's own
+/// words, which no key says).
+export function whyNotShared(p: Json, services: ServiceRegistry = DEFAULT_SERVICES): { text: string; code?: NoticeCode } | null {
+  const named = (name: string, text: string) => ({ text, code: code("station.refused.share.notYet", { name }) });
+  if (p?.runtime === "acp" || p?.acp !== undefined) return { text: tr(stationLang(), "station.share.acpLocalOnly") };
+  if (isObject(p?.share) && p.share.borrowed === true) return { text: "this profile is another station's" };
   if (p?.access?.kind === "service") {
     const s = serviceOf(p);
     const adapter = s !== undefined ? services.get(s) : undefined;
-    return adapter?.shareRefusal ? adapter.shareRefusal() : defaultServiceShareRefusal(s);
+    const text = adapter?.shareRefusal ? adapter.shareRefusal() : defaultServiceShareRefusal(s);
+    if (text === null) return null;
+    return text === defaultServiceShareRefusal(s) ? { text, code: defaultServiceShareRefusalCode(s, adapter?.name) } : { text };
   }
   // A Google AI Ultra plan sign-in is not lent yet (whichever harness's: accounts/ultra.ts).
-  if (ultraOf(p?.runtime, p?.access) !== undefined) return "a Google AI Ultra sign-in cannot be shared with other stations yet";
+  if (ultraOf(p?.runtime, p?.access) !== undefined) return named("Google AI Ultra", "a Google AI Ultra sign-in cannot be shared with other stations yet");
   // Grok Build's sign-in is not lent yet (only Claude Code's, Codex's and the Antigravity CLI's are: lendClaude,
   // lendCodex, lendAgy).
-  if (p?.access?.kind === "subscription" && p.runtime === "grok") return "a SuperGrok subscription cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "grok") return named("SuperGrok", "a SuperGrok subscription cannot be shared with other stations yet");
   // Nor Cursor's (its key stays where it was minted).
-  if (p?.access?.kind === "subscription" && p.runtime === "cursor") return "a Cursor account cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "cursor") return named("Cursor", "a Cursor account cannot be shared with other stations yet");
   // Nor Devin's.
-  if (p?.access?.kind === "subscription" && p.runtime === "devin") return "a Devin account cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "devin") return named("Devin", "a Devin account cannot be shared with other stations yet");
   // Nor Kiro's.
-  if (p?.access?.kind === "subscription" && p.runtime === "kiro") return "a Kiro account cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "kiro") return named("Kiro", "a Kiro account cannot be shared with other stations yet");
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
-  if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return "a Kimi Code sign-in cannot be shared with other stations yet";
+  if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return named("Kimi Code", "a Kimi Code sign-in cannot be shared with other stations yet");
   // Nor a model server this station starts itself (agents/model-servers.ts): it runs on this machine, for its sessions.
-  if (p?.access?.kind === "api-provider" && typeof p.access.provider === "string" && findSource(p.access.provider)?.served === true) return "a model server this station runs serves this station's sessions alone";
+  if (p?.access?.kind === "api-provider" && typeof p.access.provider === "string" && findSource(p.access.provider)?.served === true) return { text: "a model server this station runs serves this station's sessions alone", code: code("station.refused.share.servedStays") };
   return null;
 }
 
@@ -3303,8 +3312,8 @@ export class Sharing {
     if (!p) throw new Error(`unknown profile ${profileId}`);
     if (isObject(p.share) && p.share.borrowed === true) throw new Error("this profile is another station's");
     if (on && (p.runtime === "acp" || p.acp !== undefined)) throw new Said(code("station.share.acpLocalOnly"));
-    const refused = on ? shareRefusal(p, this.services) : null;
-    if (refused !== null) throw new Error(refused);
+    const refused = on ? whyNotShared(p, this.services) : null;
+    if (refused !== null) throw refused.code !== undefined ? new CodedRefusal(refused.text, { errorCode: refused.code }) : new Error(refused.text);
     // (one an account pool lends keeps the share it is lent as: its targets' copies stay the same share)
     const had = isObject(p.share) && typeof p.share.id === "string" ? (p.share.id as string) : this.shareIdOf(p);
     // (the stations it reaches are said by the cloud: a station just started waits for them, as a login wanted does)

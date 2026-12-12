@@ -161,11 +161,12 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
       "        DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;\n" +
       "      END",
     ),
+    ("chat_counts_put", CHAT_COUNTS_PUT),
+    ("chat_counts_set", CHAT_COUNTS_SET),
+    ("chat_counts_drop", CHAT_COUNTS_DROP),
     (
       "chat_made_set",
-      "CREATE TRIGGER chat_made_set AFTER UPDATE OF json ON chat\n" +
-      "      WHEN old.made IS new.made\n" +
-      "      BEGIN\n" +
+      CHAT_COUNTS_MADE + "\n" +
       "        UPDATE chat SET made = NULL, " + chat_columns_set("new.json") + " WHERE rowid = new.rowid;\n" +
       "        DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;\n" +
       "        " + chat_tags_derived("new") + "\n" +
@@ -177,6 +178,7 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 /// `chat_agent`, `chat_tag`, their indexes, `chat_project`, `chat_unread`, `chat_listed` and the covering `chat_session`,
 /// `chat_named_id` and `chat_thread` (schema.ts `ensureChatColumns`: the chat list's counts read `chat_listed` alone).
 pub fn sql_chat_tag_ddl() -> String {
+  CHAT_COUNTS_TABLE + "\n" +
   "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE " + sql_chat_unmade() + ";\n" +
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
@@ -215,6 +217,7 @@ pub fn sql_chat_tag_ddl() -> String {
 /// `chat_agent` and `chat_tag` made where missing, and what `sql_chat_tag_ddl` drops (schema.ts `ensureChatColumns`'
 /// `CHAT_TABLES`): what an open makes at once where `chat` holds rows, its indexes made apart (`chat_indexes`).
 pub fn sql_chat_tag_tables() -> String {
+  CHAT_COUNTS_TABLE + "\n" +
   "DROP INDEX IF EXISTS chat_running;\n" +
   "DROP INDEX IF EXISTS chat_desk;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
@@ -452,7 +455,7 @@ fn sql_chat_schema_had() -> String {
     names.push(n)
   }
   "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat') OR (type = 'index' AND name IN ('" +
-  names.join("','") + "'))"
+  names.join("','") + "')) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
 }
 
 /// Whether a `chat_listed` index's statement is the one the list's counts read (schema.ts `ensureChatColumns`): `led`,
@@ -580,6 +583,15 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   let session_old = had.get("chat_session").is_some() && !chat_index_covers(had.get("chat_session"), CHAT_SESSION_COVERS)
   let thread_old = had.get("chat_thread").is_some() && !chat_index_covers(had.get("chat_thread"), CHAT_THREAD_COVERS)
   let tag_archive_old = had.get("chat_tag_archive").is_some() && !chat_index_covers(had.get("chat_tag_archive"), ["archived_mark"])
+  let mut counts_changed = !had.contains("chat_counts")
+  let mut tags_changed = false
+  for item in remake {
+    let (name, stmt) = item
+    if name.starts_with("chat_counts_") || name == "chat_made_set" { counts_changed = true }
+    if !name.starts_with("chat_counts_") && (name != "chat_made_set" || spaced(had.get(name).unwrap_or("")) != spaced(stmt.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD))) {
+      tags_changed = true
+    }
+  }
   let mut idx_ok = !listed_old && !group_old && !unmade_old && !session_old && !thread_old && !tag_archive_old
   for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
@@ -594,10 +606,12 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
     }
   }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
-  if missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && read_chat_made() == Some("5") {
+  let mut pending = had.contains(CHAT_COUNTS_REMAKE)
+  if !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && read_chat_made() == Some("5") {
     match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() == 0 {
+        if !pending { db.verified_tables.set("chat_counts", true) }
         return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
       }
     }
@@ -611,7 +625,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
     }
   }
   let burst = sql::Burst::new(db)
-  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatTagMade] {
+  let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatTagMade] {
     for i in 0..<missing.length() {
       match b.exec("ALTER TABLE chat ADD COLUMN " + missing[i]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -747,7 +761,21 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
         0
       }
     }
-    let refill = tag_altered || tag_cols.length() == 0 || remake.length() > 0 || derive
+    // A legacy REPLACE can skip the DELETE trigger. Reuse the derive probe and refill after chat.derive.
+    if !chat_empty && (counts_changed || derived > 0 || db.indexes_later.contains("chat_unmade")) {
+      if waits {
+        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => pending = true
+        }
+      } else {
+        match rebuild_chat_counts(db) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => pending = false
+        }
+      }
+    }
+    let refill = tag_altered || tag_cols.length() == 0 || tags_changed || derive
     // (made again after the first views, marked in this transaction so that an app stopped first makes them at its
     // next open: schema.ts `CHAT_REMAKE`)
     if waits && refill {
@@ -758,7 +786,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       return sql::SqlResult::Ok(ChatTagMade::{ added: missing.length(), derived: derived, triggers: remake.length(), refilled: false })
     }
     // (`chat_agent` made again whole where a trigger was made again, as schema.ts does)
-    if remake.length() > 0 {
+    if tags_changed {
       match b.exec("DELETE FROM chat_agent") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
@@ -780,6 +808,11 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
     }
     sql::SqlResult::Ok(ChatTagMade::{ added: missing.length(), derived: derived, triggers: remake.length(), refilled: refill })
   })
+  match result {
+    sql::SqlResult::Ok(_) => if !pending { db.verified_tables.set("chat_counts", true) }
+    _ => ()
+  }
+  result
 }
 
 fn parse_chat_cursor(raw : String) -> Option[(String, Int, String)] {

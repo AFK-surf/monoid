@@ -5,7 +5,7 @@ import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
 
 import type { SandboxPlace } from "../agents/sandbox.ts";
 import { LEGACY_SAID_LATEST } from "./legacy-said-build.ts";
-import type { NoticeCode } from "../ops/notice-code.ts";
+import { CodedRefusal, code, type NoticeCode } from "../ops/notice-code.ts";
 
 export type Json = any;
 
@@ -140,8 +140,8 @@ const FORBIDDEN_LABEL_CHAR = /[\x00-\x1f\x7f,]/;
 /// Normalizes a project name: trims whitespace, preserves "" (explicitly unclassified), rejects control chars, commas, and overlong values.
 export function normalizeProject(raw: string): string {
   const s = raw.trim();
-  if (s.length > MAX_PROJECT_NAME) throw new Error(`project name must be at most ${MAX_PROJECT_NAME} characters`);
-  if (FORBIDDEN_LABEL_CHAR.test(s)) throw new Error("project name must not contain control characters or commas");
+  if (s.length > MAX_PROJECT_NAME) throw new CodedRefusal(`project name must be at most ${MAX_PROJECT_NAME} characters`, { errorCode: code("station.refused.project.nameTooLong", { limit: MAX_PROJECT_NAME }) });
+  if (FORBIDDEN_LABEL_CHAR.test(s)) throw new CodedRefusal("project name must not contain control characters or commas", { errorCode: code("station.refused.project.nameChars") });
   return s;
 }
 
@@ -158,16 +158,16 @@ export function normalizeTags(raw: readonly unknown[], strict = false): string[]
     const t = item.trim();
     if (t === "") continue;
     if (t.length > MAX_TAG_LENGTH) {
-      if (strict) throw new Error(`tag must be at most ${MAX_TAG_LENGTH} characters: ${t}`);
+      if (strict) throw new CodedRefusal(`tag must be at most ${MAX_TAG_LENGTH} characters: ${t}`, { errorCode: code("station.refused.project.tagTooLong", { limit: MAX_TAG_LENGTH }) });
       continue;
     }
     if (FORBIDDEN_LABEL_CHAR.test(t)) {
-      if (strict) throw new Error(`tag must not contain control characters or commas: ${t}`);
+      if (strict) throw new CodedRefusal(`tag must not contain control characters or commas: ${t}`, { errorCode: code("station.refused.project.tagChars") });
       continue;
     }
     if (seen.has(t)) continue;
     if (out.length >= MAX_THREAD_TAGS) {
-      if (strict) throw new Error(`at most ${MAX_THREAD_TAGS} tags are allowed`);
+      if (strict) throw new CodedRefusal(`at most ${MAX_THREAD_TAGS} tags are allowed`, { errorCode: code("station.refused.project.tooManyTags", { limit: MAX_THREAD_TAGS }) });
       break;
     }
     seen.add(t);

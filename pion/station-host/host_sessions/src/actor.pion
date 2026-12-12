@@ -836,7 +836,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
-              Some(CardPostsPrepared(req_id, res)) => finish_card_posts_prep(req_id, res)
+              Some(MessagePrepared(req_id, res)) => finish_message_prep(req_id, res)
               Some(SubagentsCarried(done)) => handle_subagents_carried(Some(w), Some(s), engine, db, owner, done)
               Some(ClaudeHanded(profile, generation, got)) => claude_handed_arrived(
                 owner,
@@ -1306,7 +1306,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { host_shim::wait(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
       for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
       box.stop()
-      while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
+      while true { match box.receive() { Some(req) => refuse_stopping(req, data=owner.data); None => break } }
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
       finish_remaining_active_stopping(w,engine,db,owner,left_turns)
       let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)

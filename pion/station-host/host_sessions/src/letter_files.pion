@@ -196,8 +196,13 @@ fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled) -> Unit {
   }
 }
 
-fn let_copies_go(made : String) -> Unit {
-  match base_codec::json_parse(made) { Ok(Arr(fs)) => { for f in fs { let _ = station_sys::unlink(field(f,"path")) } }; _ => () }
+fn let_copies_go(made : String, data : String = "") -> Unit {
+  let files = match base_codec::json_parse(made) { Ok(Arr(fs)) => fs; _ => return }
+  for f in files {
+    let path = field(f, "path")
+    if data != "" && wanted_poster(path) { discard_posters(path, data + "/thumbs") }
+    let _ = station_sys::unlink(path)
+  }
 }
 
 // Local `chat_create` with `files`, copied off the sessions actor on `WaitPool` and outside any SQLite write tx.

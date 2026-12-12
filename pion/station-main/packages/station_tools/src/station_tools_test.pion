@@ -623,7 +623,9 @@ test "managed_mcp: validation, masking, exported names, truncation, and confirma
 
   // Member or wrong workspace cannot approve; owner in matching workspace can
   assert_true(asks.may_decide("member", Some("ws1"), ask_id, 7, "ts-1").is_some(), "member refused")
-  assert_true(asks.may_decide("owner", Some("ws2"), ask_id, 7, "ts-1").is_some(), "wrong ws refused")
+  assert_true(asks.may_decide("member", Some("ws1"), ask_id, 7, "ts-1") == Some(("Only workspace owners or admins can approve MCP server changes.", "station.refused.mcp.approveManagersOnly")), "member: words and key")
+  assert_true(asks.may_decide("owner", Some("ws2"), ask_id, 7, "ts-1") == Some(("Only workspace owners or admins can approve MCP server changes.", "station.refused.mcp.approveManagersOnly")), "wrong ws: words and key")
+  assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "wrong-ts") == Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone")), "not this card: words and key")
   assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "ts-1").is_none(), "owner allowed")
 
   // Approve applies patch
@@ -635,7 +637,7 @@ test "managed_mcp: validation, masking, exported names, truncation, and confirma
     _ => panic("expected ApprovedPatch")
   }
   // Card is no longer pending after decision
-  assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "ts-1").is_some(), "decided card no longer pending")
+  assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "ts-1") == Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone")), "decided card no longer pending")
 }
 
 test "dispatch: domain routing, upfront validation, and local door peer helpers" {

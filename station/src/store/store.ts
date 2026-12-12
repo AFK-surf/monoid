@@ -19,7 +19,7 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlit
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
-import { asNotice, type NoticeCode, validCode } from "../ops/notice-code.ts";
+import { asNotice, CodedRefusal, code, type NoticeCode, validCode } from "../ops/notice-code.ts";
 import { readArchive, threadFile } from "./archive.ts";
 import { matchCloseCardOption } from "./card-choice.ts";
 import {
@@ -7242,7 +7242,7 @@ export class Store {
           // Accepting a proposal creates/registers the project without forcibly reassigning or locking the current thread.
         } else if (input.action === "reassign") {
           const target = normalizeProject(input.target ?? input.name ?? "");
-          if (target === "") throw new Error("target project name is required to reassign");
+          if (target === "") throw new CodedRefusal("target project name is required to reassign", { errorCode: code("station.refused.project.nameNeeded") });
           status = "reassigned";
           resolvedProject = target;
           if (input.note !== undefined) {
@@ -7825,7 +7825,7 @@ function normalizeAcceptProposalFields(
   outRefs: string[] | null | undefined;
 } {
   const finalName = normalizeProject(input.name ?? cur.name);
-  if (finalName === "") throw new Error("project name is required to accept a proposal");
+  if (finalName === "") throw new CodedRefusal("project name is required to accept a proposal", { errorCode: code("station.refused.project.nameNeeded") });
   let dbNote: string | null = null;
   let outNote: string | null | undefined = undefined;
   if (input.note === undefined) {

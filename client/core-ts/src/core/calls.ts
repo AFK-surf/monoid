@@ -118,7 +118,7 @@ export type Call =
   /// `quiet`: the core's own (fill.ts), in the background: not waited on, and nothing a viewer let go; `noHedge`: brought
   /// after all else, never asked twice at once (requests.ts NO_HEDGE).
   | { kind: "stationFilePart"; station: string; key: string; name: string; offset: number; length: number; progress: boolean; stream: boolean; keep: number | null; quiet?: boolean; noHedge?: boolean; lane?: number; from?: unknown }
-  | { kind: "stationPoster"; station: string; key: string; name: string }
+  | { kind: "stationPoster"; station: string; key: string; name: string; refresh: boolean }
   /// A link's card's picture, or a file's peek's, its bytes beside: out of what the topic's read brought (peek-pictures.ts).
   | { kind: "linkPicture"; station: string; url: string; which: LinkPicture }
   | { kind: "peekPicture"; station: string; key: string; path: string; line: number | null }
@@ -1554,8 +1554,9 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["station", S, "req"],
         ["key", S, "req"],
         ["name", S, "req"],
+        ["refresh", "bool", "default"],
       ]);
-      return { kind: "stationPoster", station: p.station as string, key: p.key as string, name: p.name as string };
+      return { kind: "stationPoster", station: p.station as string, key: p.key as string, name: p.name as string, refresh: p.refresh as boolean };
     }
     case "cache.usage": {
       const p = read(params, [["first", "u32", "opt"]]);

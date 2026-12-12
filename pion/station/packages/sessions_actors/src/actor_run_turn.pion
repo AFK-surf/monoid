@@ -1887,6 +1887,7 @@ fn ActorsGen::pump_steer_k(
                                                   return
                                                 }
                                                 self.work_for(a, d.pending)
+                                                self.say(a, sessions_core::jstr("thinking"))
                                                 self.store_k(
                                                   a,
                                                   "markWidgetModelsTold",

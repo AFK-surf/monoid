@@ -37,6 +37,7 @@ import { threadsToldOf } from "./afresh.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
+import { keepPosters } from "../drive/posters.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
 import { resolveSessionUploadsDir, sessionUploadsDir } from "./uploads-dir.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
@@ -483,7 +484,9 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     if (link === undefined) throw new Error("files cannot be shown from Slack until this station is in a still.fail workspace; mention their paths in the text instead");
     return link;
   };
-  const files = await keep(paths.length === 0 ? [] : await attach(hub, key, paths), thumbsDir(hub.config().dataDir));
+  const thumbs = thumbsDir(hub.config().dataDir);
+  const kept = await keep(paths.length === 0 ? [] : await attach(hub, key, paths), thumbs);
+  const files = surface === STILLFAIL_SURFACE ? await keepPosters(kept, thumbs) : kept;
   checkQuestionTurn();
   let posted: string;
   // A chat's first post where it was relayed goes into the station's first message there (relay.ts).

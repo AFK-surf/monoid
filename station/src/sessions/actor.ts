@@ -5,7 +5,8 @@
 // each (mb-actor.ts) that answers it with these.
 import { presetCopyOf, presetInstructions } from "./presets.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
-import { markNotice } from "./chat.ts";
+import { markNotice, sessionKey, type ChatSurface } from "./chat.ts";
+import { capChoiceNotice } from "./accounts.ts";
 import { sessionSkills } from "./agent-home.ts";
 import { extractSlashInvocations, formatSkillInvocations, type ResolvedSkill } from "./skills.ts";
 import { writeFile } from "node:fs/promises";
@@ -146,7 +147,7 @@ export type SessionStore = {
 };
 
 /// A chat surface, as far as a session uses one (chat/mod.rs `ChatSurface`).
-export type Surface = {
+export type Surface = Pick<ChatSurface, "platform" | "sessionLink"> & {
   post(thread: { channel: string; threadTs: string }, text: string, files: unknown[]): Promise<string>;
   userName?(user: string): Promise<string | null>;
   working?(thread: { channel: string; threadTs: string }, messageTs: string | null, status: string, page?: string | null): void;
@@ -394,7 +395,22 @@ export async function postNotice(deps: SessionDeps, key: string, text: string, p
     return false;
   }
   try {
-    const ts = await chat.post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
+    const { channel, threadTs } = latest.thread;
+    let outgoing = text;
+    if (capChoiceNotice(notice?.key) && latest.connect !== INTERNAL_CONNECT && latest.thread.surface !== STILLFAIL_SURFACE) {
+      // Only this thread's own session may share its page. A single-session connect or a handoff can lead elsewhere.
+      const label = tr(stationLang(), "station.slack.viewSession");
+      const page = key === sessionKey(latest.connect, channel, threadTs) ? deps.pageOf?.(key) : undefined;
+      let hint = label;
+      if (page) {
+        // A queued turn has no Feishu status card to carry its link.
+        const via = chat.platform?.();
+        if (via === "feishu" || via === "lark") hint = `${label} ${page}`;
+        else hint = chat.sessionLink ? chat.sessionLink(page, label) ?? label : `<${page}|${label}>`;
+      }
+      outgoing += `\n${hint}`;
+    }
+    const ts = await chat.post({ channel, threadTs }, markNotice(outgoing), []);
     const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}), ...(notice ? { notice } : {}) });
     recorded?.([latest.thread.id, n, ts]);
     return true;

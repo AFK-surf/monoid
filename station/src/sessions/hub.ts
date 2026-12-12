@@ -58,7 +58,7 @@ import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
-import { isNotice, markNotice } from "./chat.ts";
+import { isNotice, markNotice, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
@@ -113,8 +113,7 @@ import { ProcessJobsBuilder } from "../jobs/process-jobs-builder.ts";
 
 type Json = any;
 
-/// A multi-session connect's session for one thread.
-export const sessionKey = (connect: string, channel: string, threadTs: string) => `${connect}:${channel}:${threadTs}`;
+export { sessionKey } from "./chat.ts";
 
 /// A new session for a single-session connect.
 export const newSingleSessionKey = (connect: string) => `${connect}:s-${randomBytes(4).toString("hex")}`;

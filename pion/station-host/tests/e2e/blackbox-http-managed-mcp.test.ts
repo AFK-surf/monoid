@@ -100,8 +100,12 @@ test("blackbox HTTP: /mcp-servers validates names/transports, preserves masked s
 
     // 1. RBAC: member and viewer refused 403 on PUT /mcp-servers; viewer allowed GET /mcp-servers.
     assert.equal((await ask(viewer, "GET", "/mcp-servers")).status, 200);
-    assert.equal((await ask(viewer, "PUT", "/mcp-servers", { servers: {} })).status, 403);
-    assert.equal((await ask(member, "PUT", "/mcp-servers", { servers: {} })).status, 403);
+    for (const who of [viewer, member]) {
+      const refused = await ask(who, "PUT", "/mcp-servers", { servers: {} });
+      assert.equal(refused.status, 403);
+      // (a read-only member is refused first, as every write)
+      assert.deepEqual(refused.json.errorCode, { key: who === viewer ? "station.refused.readOnly" : "station.refused.mcp.managersOnly" });
+    }
 
     // 2. Validation: reserved names, malformed names, conflicting command+url, bad url scheme, env on http.
     for (const bad of ["stillfail", "STILLFAIL", "stillfail-extra", "stillfail_2", "chat_post", "slack_api", "station_tool", "foo__bar", "-bad", ""]) {
@@ -540,8 +544,10 @@ test("blackbox HTTP: managed MCP across stations: shared tools over the mesh, li
     const view = await servers();
     assert.deepEqual([view.find((x) => x.name === "pub")?.shared, view.find((x) => x.name === "priv")?.shared], [true, false]);
     assert.ok(!JSON.stringify(view).includes("only-on-station-A"));
-    assert.equal((await ask(memberA, "PUT", "/mcp-servers", { servers: { x: { command: "echo" } } })).status, 403);
-    assert.equal((await ask(memberA, "POST", "/mcp-servers/reload", {})).status, 403);
+    for (const refused of [await ask(memberA, "PUT", "/mcp-servers", { servers: { x: { command: "echo" } } }), await ask(memberA, "POST", "/mcp-servers/reload", {})]) {
+      assert.equal(refused.status, 403);
+      assert.deepEqual(refused.json.errorCode, { key: "station.refused.mcp.managersOnly" });
+    }
 
     // 2. B's chat finds A's shared server's tool alone, said as A's, and calls it over the mesh; a peer asking A to call
     //    its unshared one is refused there.
@@ -622,7 +628,9 @@ test("blackbox HTTP: managed MCP across stations: shared tools over the mesh, li
     const options = JSON.parse(c1.card).options as { id: string; label: string }[];
     assert.deepEqual(options.map((o) => o.id), ["confirm", "decline"]);
     const decide = (c: Connection, card: { thread: number; n: number }, option: string, id?: string) => ask(c, "PUT", `/threads/${card.thread}/closed-card`, { n: card.n, option, ...(id ? { optionId: id } : {}) });
-    assert.equal((await decide(memberA, c1, options[0]!.label)).status, 403, "a member cannot approve");
+    const notApproved = await decide(memberA, c1, options[0]!.label);
+    assert.equal(notApproved.status, 403, "a member cannot approve");
+    assert.deepEqual(notApproved.json.errorCode, { key: "station.refused.mcp.approveManagersOnly" });
     assert.equal((await decide(ownerA, c1, options[0]!.label)).status, 200);
     await given("approved: written", () => readJson(join(a.data, "config.json"))?.mcpServers?.docs ?? null, detail);
     const docs = readJson(join(a.data, "config.json")).mcpServers.docs;

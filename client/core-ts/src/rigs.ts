@@ -13,6 +13,7 @@ import { CoreError } from "./error.ts";
 import type { Host } from "./host.ts";
 import { current, t } from "./i18n.ts";
 import { shortCode } from "./lock.ts";
+import { keptCode } from "./notice-code.ts";
 import type { PersonalLock } from "./personal-lock.ts";
 import { type AddBody, type Device, type DeviceBody, type FullBody, type GrantBody, type JoinBody, type RevokeBody, type SettingsBody, type Signed, type Timeout, TIMEOUT_DEFAULT, latest, signedBytes, timeoutRefusal } from "./rig-form.ts";
 import { StationAddr } from "./station/addr.ts";
@@ -352,9 +353,11 @@ export class Rigs {
       const answers = yield* this.#env.first(stations.map(ask), stations.map(String));
       const ok = answers.find((r) => r._tag === "Success");
       if (ok !== undefined && ok._tag === "Success") return ok.success;
-      // Refused where it was heard: its words; reached by none: said so.
+      // Refused where it was heard: its words (4xx, else a coded refusal such as 504 rig.noAnswer); reached by none: said so.
       const refused = answers.find((r) => r._tag === "Failure" && r.failure.status !== undefined && r.failure.status >= 400 && r.failure.status < 500);
       if (refused !== undefined && refused._tag === "Failure") return yield* Effect.fail(refused.failure);
+      const coded = answers.find((r) => r._tag === "Failure" && r.failure.status !== undefined && r.failure.status >= 500 && r.failure.status < 600 && keptCode(r.failure) !== undefined);
+      if (coded !== undefined && coded._tag === "Failure") return yield* Effect.fail(coded.failure);
       return yield* Effect.fail(new CoreError("rig_no_station", t("core-misc.rig.noStation")));
     });
   }

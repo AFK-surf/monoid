@@ -5,6 +5,7 @@
     { "name": "jobs.prune", "tier": "steps", "force": "never", "kind": "recurring", "after": [], "n": 512, "min": 8 },
     { "name": "index", "tier": "whole", "force": "afterFirstValues", "kind": "once", "after": [], "n": 1, "min": 1 },
     { "name": "chat.derive", "tier": "steps", "force": "never", "kind": "once", "after": ["index"], "n": 256, "min": 8 },
+    { "name": "chat.counts", "tier": "steps", "force": "afterFirstValues", "kind": "once", "after": ["index", "chat.derive"], "n": 1, "min": 1 },
     { "name": "chat.remake", "tier": "steps", "force": "never", "kind": "once", "after": ["index", "chat.derive"], "n": 256, "min": 8 },
     { "name": "said.fill", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 256, "min": 8 },
     { "name": "slack.fill", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 64, "min": 4 },

@@ -221,6 +221,8 @@ function shortRoom(quota: Json | null | undefined, now: number): number {
 
 /// `strict` (a chat started by hand): a profile must run the model. Otherwise (a connect's binding, set up
 /// before models were enabled) profiles with it enabled are preferred, and without any the bound ones still serve.
+export const NO_MODEL_ENABLED = "no profile has any model enabled; enable a model on a profile first";
+
 export function pickProfile(candidates: Profile[], model: string | null | undefined, signals: PoolSignals, strict: boolean): Profile {
   if (candidates.length === 0) throw new Error("no profile to run on");
   const rank = candidates.map((p) => [p, signals.health(p.id)] as const);
@@ -229,7 +231,7 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
     const missing = () =>
       model !== null && model !== undefined && model !== ""
         ? `no profile has ${model} enabled; enable it on a profile first`
-        : "no profile has any model enabled; enable a model on a profile first";
+        : NO_MODEL_ENABLED;
     if (strict) throw new Error(missing());
     serving = rank.map((_, i) => i).filter((i) => rank[i]![0].modelPolicy !== "allowlist" && !refusesModel(rank[i]![0], model));
     if (serving.length === 0) throw new Error(missing());

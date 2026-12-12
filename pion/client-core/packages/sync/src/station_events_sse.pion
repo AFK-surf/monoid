@@ -260,6 +260,11 @@ fn StationEvents::apply_sse_session_removed(
   if key.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
+  // (whether its sessions were listed kept before its row goes: an older database may say it by this row alone)
+  match store::sessions_list_known_in_burst(b, self.station) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
   match b.run("DELETE FROM session WHERE station = ? AND key = ?", params=[
     base_codec::json_str(self.station),
     base_codec::json_str(key),

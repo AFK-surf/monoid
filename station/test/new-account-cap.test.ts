@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Accounts as AccountManager, checkConfig, DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS } from "../src/accounts/index.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
+import { code, render } from "../src/ops/notice-code.ts";
+import { postNotice } from "../src/sessions/actor.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -221,7 +224,7 @@ test("overflow routes to legacy account when available; when only capped account
   }
 });
 
-test("a session the account's cap queued says no status while woken into a full account, and says it once its turn runs (FB-149)", async () => {
+test("a session the account's cap queued says no status, neither as it first meets the cap nor woken into a full account, and says it once its turn runs (FB-149, FB-145)", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   try {
@@ -233,13 +236,15 @@ test("a session the account's cap queued says no status while woken into a full 
     await settle();
     const a1 = r.claude.sessions[0]!;
     const statusOf = (thread: string) => r.chat.statuses.filter(([t, , status]) => t === `C1/${thread}` && status !== "").length;
-    // A person's message in another thread: said at once, as any; the account is full, so it is queued and told so.
+    // A person's message in another thread: the account is full, so it is queued and told so, and nothing of working is
+    // said before it has a process: a Feishu card opened for that try would be left saying the turn was done.
     await r.accept(message({ ts: "2.0", threadTs: "2000.1", text: "task 2" }));
     await settle();
     assert.equal(r.claude.sessions.length, 1, "queued, not started");
     assert.equal(r.chat.posts.filter(([t]) => t.threadTs === "2000.1").length, 1, "told it is queued");
     const first = statusOf("2000.1");
-    // Woken again and again (turns ending elsewhere) while the account stays full: nothing said, nothing taken back.
+    assert.equal(first, 0, "the try that met the cap says no status");
+    // Woken again and again (turns ending elsewhere) while the account stays full: nothing said.
     for (let i = 0; i < 5; i++) {
       r.hub.drainCapQueue();
       await settle();
@@ -1068,9 +1073,9 @@ const subscription = (id: string, cap = 1) => ({
   access: { kind: "subscription" }, maxConcurrentSessions: cap,
 });
 
-function capRig() {
+function capRig(link = false) {
   const time = testClock();
-  const r = new Rig({ clock: time.clock });
+  const r = new Rig({ clock: time.clock, link });
   r.edit((raw) => { raw.profiles = [subscription("a")]; });
   const counts = new Map<string, number>();
   const slots = new Set<string>();
@@ -1105,6 +1110,8 @@ function capRig() {
     assert.ok(about);
     const entry = r.store.getEntry(about.thread, about.seq)!;
     assert.equal(entry.noticeCode?.key, `station.notice.${notice}`);
+    assert.equal(entry.text, render(entry.noticeCode!));
+    assert.equal(entry.ts, about.ts);
     assert.equal(last.profile, r.session(key).profile);
     assert.equal(r.store.hasPending(key), true);
     return about;
@@ -1143,18 +1150,29 @@ test("new chats leave 7/8 for returning chats only for a healthy alternative, in
 });
 
 test("a choice keeps replies and context on the original account, even across repeated wakes and stale presses", async () => {
-  const { r, counts, start, input, queue } = capRig();
+  const { r, counts, start, input, queue } = capRig(true);
   try {
     const { agent, key } = await start("6400.1");
+    const first = r.chat.statuses.length;
+    const working = () => r.chat.statuses.slice(first).filter(([, , status]) => status !== "").length;
     counts.set("a", 1);
     r.edit((raw) => { raw.profiles.push(subscription("b")); });
     const { thread, seq } = await queue("6400.1", key);
+    assert.equal(working(), 0, "a warm process meeting the cap says no status");
+    const entry = r.store.getEntry(thread, seq)!;
+    const label = tr(stationLang(), "station.slack.viewSession");
+    assert.equal(r.chat.lastText(), `${entry.text}\n<${r.hub.link(key)}|${label}>`);
+    assert.equal(r.chat.marked.at(-1), r.chat.posts.length - 1);
+    r.hub.drainCapQueue();
+    await settle();
+    assert.equal(working(), 0, "the original input still waits");
     const before = r.store.latestTurn(key);
     await r.hub.reassign(key, thread, seq + 1);
     await r.hub.reassign(key, thread + 1, seq);
     await input("6400.1", "follow up");
     r.hub.drainCapQueue();
     await settle();
+    assert.equal(working(), 0, "the reply and another wake still wait");
     assert.equal(r.store.capAdmitted(key), null);
     assert.deepEqual(r.store.latestTurn(key), before);
     assert.equal(agent.prompts.length, 1);
@@ -1165,18 +1183,22 @@ test("a choice keeps replies and context on the original account, even across re
     await r.hub.reassign(key, thread, seq);
     assert.equal(r.session(key).profile, "a");
     assert.equal(agent.prompts.length, 2);
+    assert.equal(working(), 1, "the reused process announces the admitted turn once");
     assert.match(agent.prompts[1]!, /pending input[\s\S]*follow up/);
     assert.equal(r.store.hasPending(key), false);
   } finally { await r.close(); }
 });
 
 test("a cap choice claims the new account once, preserves pending input, and never spends or admits either account", async () => {
-  const { r, counts, start, queue } = capRig();
+  const { r, counts, start, queue } = capRig(true);
   try {
+    Object.assign(r.chat, { platform: () => "feishu", sessionLink: () => null });
     const { agent, key } = await start("6410.1");
     counts.set("a", 1);
     r.edit((raw) => { raw.profiles[0].newAccountProtection = true; raw.profiles.push(subscription("b")); });
     const { thread, seq } = await queue("6410.1", key, "accountCapProtectionChoice");
+    const entry = r.store.getEntry(thread, seq)!;
+    assert.equal(r.chat.lastText(), `${entry.text}\n${tr(stationLang(), "station.slack.viewSession")} ${r.hub.link(key)}`);
     await Promise.all([r.hub.reassign(key, thread, seq), r.hub.reassign(key, thread, seq)]);
     await settle();
     assert.equal(r.session(key).profile, "b");
@@ -1192,6 +1214,37 @@ test("a cap choice claims the new account once, preserves pending input, and nev
   } finally { await r.close(); }
 });
 
+test("only the external copy of a choice links the session, and only on its own thread", async () => {
+  const r = new Rig({ link: true });
+  try {
+    const notice = code("station.notice.accountCapChoice", { profile: "a", active: 1, cap: 1 });
+    const text = render(notice);
+    const label = tr(stationLang(), "station.slack.viewSession");
+    const post = (key: string) => postNotice(r.hub.deps, key, text, null, null, undefined, undefined, notice);
+    await r.accept(message());
+    await settle();
+    const key = r.claude.last().options.route;
+    const page = r.hub.link(key)!;
+    Object.assign(r.chat, { platform: () => "weixin", sessionLink: (url: string, name: string) => `${name}: ${url}` });
+    assert.ok(await post(key));
+    assert.equal(r.chat.lastText(), `${text}\n${label}: ${page}`);
+    Object.assign(r.chat, { platform: () => "group", sessionLink: () => null });
+    assert.ok(await post(key));
+    assert.equal(r.chat.lastText(), `${text}\n${label}`);
+    await r.accept(message({ channel: "C2", text: "<@UTEAM> hello" }), "team");
+    await settle();
+    const bound = r.store.binding("team")!;
+    assert.ok(r.hub.link(bound));
+    assert.ok(await post(bound));
+    assert.equal(r.teamChat.lastText(), `${text}\n${label}`);
+    const [internal, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "lin@example.com" });
+    assert.ok(await post(internal));
+    const entry = r.store.entriesAfter(thread.id, 0).at(-1)!;
+    assert.equal(entry.text, text);
+    assert.deepEqual(entry.noticeCode, notice);
+  } finally { await r.close(); }
+});
+
 test("choice is still bound after restart, a vanished target leaves it queued, and stop invalidates the button", async () => {
   const { r, coord, counts, start, queue } = capRig();
   try {
@@ -1199,6 +1252,7 @@ test("choice is still bound after restart, a vanished target leaves it queued, a
     counts.set("a", 1);
     r.edit((raw) => { raw.profiles.push(subscription("b")); });
     const { thread, seq } = await queue("6420.1", key);
+    assert.equal(r.chat.lastText(), `${r.store.getEntry(thread, seq)!.text}\n${tr(stationLang(), "station.slack.viewSession")}`);
     const before = r.store.latestTurn(key);
     await r.hub.shutdown();
     r.hub = r.newHub({ chats: (id) => id === "cl" ? r.chat : undefined });
@@ -1305,7 +1359,8 @@ test("a full borrowed snapshot needs a real grant on the original owner, never a
       slots.add(session);
       return claims.length === 1 ? { ok: true, fallback: true } : { ok: true };
     };
-    await queue("6450.1", key, "accountCapPaused");
+    const { thread, seq } = await queue("6450.1", key, "accountCapPaused");
+    assert.equal(r.chat.lastText(), r.store.getEntry(thread, seq)!.text);
     assert.deepEqual(claims, ["a"]);
     assert.equal(slots.size, 0);
     assert.equal(agent.prompts.length, 1);

@@ -582,7 +582,44 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     }
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  sql::SqlResult::Ok(())
+  // (its sessions now known, an empty list too, as `db/account.ts` `markListed` keeps it: what a later summary told is
+  // listed by, `station_events_burst.pion`, and what says it known after a restart, `sessions_is_listed`)
+  match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// `data.listed(station, "sessions")`: whether a station's sessions were ever listed, as its `list` row keeps it (one
+/// written before that row was kept says it by a session it listed); a read that fails is an error, never a no.
+pub fn sessions_is_listed(db : sql::Sql, st : String) -> sql::SqlResult[Bool] {
+  let p = [base_codec::json_str(st)]
+  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=p) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match db.all("SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", params=p) {
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// `sessions_is_listed` as a write reads it, in its transaction: a database from before the `list` row was kept that
+/// says it by a session it listed has the row written then, so what reads and what writes never part on it.
+pub fn sessions_list_known_in_burst(b : sql::Burst, st : String) -> sql::SqlResult[Bool] {
+  let p = [base_codec::json_str(st)]
+  match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=p) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match b.all("SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", params=p) {
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { return sql::SqlResult::Ok(false) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=p) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 /// Whether a session's row is kept (one its station took away is not).

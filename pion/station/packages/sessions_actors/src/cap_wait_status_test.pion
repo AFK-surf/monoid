@@ -1,7 +1,7 @@
-// FB-149: a session its account's concurrency cap queued says nothing of working while it waits. A Feishu topic's
-// session at `cap 8/8` was woken by every turn ending elsewhere: each wake said "thinking" (a status card posted in
-// the topic) before its start met the cap again, and took the card back as the try gave up: 28 cards posted and taken
-// back in 44 seconds. Once it has its process its status is said again, so the card follows the turn that runs.
+// FB-149, FB-145: a session says nothing of working until it has its process. A Feishu topic's session at `cap 8/8`
+// said "thinking" (a status card posted in the topic) before its start met the cap, and the card, no longer taken
+// back as the try gave up, would say the turn was done; every turn ending elsewhere woke it to try again. Once it has
+// its process its status is said, so the card follows the turn that runs.
 
 import "base_codec"
 import "sessions_core"
@@ -18,7 +18,7 @@ fn cw_status_said(s : NodeScript) -> Int {
   n
 }
 
-test "FB-149: a cap-queued session's wakes that meet the cap again say no status; the start that gets its process does" {
+test "FB-149: a start that meets the cap, and each wake meeting it again, says no status; the start that gets its process does" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let gen = sessions_core::HubGen::new(host, 0)
@@ -96,14 +96,14 @@ test "FB-149: a cap-queued session's wakes that meet the cap again say no status
     Some(Ok(base_codec::json_null()))
   }
 
-  // The first try is a person's message as any other: said at once, before it is known the account is full.
+  // The first try meets the full account before it has a process: nothing said, so no card to leave saying done.
   actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
   s.drive(responder)
   let a = get_actor(actors, "s1")
   assert_run(a.paused_cap && a.cap_wait_notified, "queued by the cap, its people told")
   assert_run(opens == 1, "one try")
   let said_first = cw_status_said(s)
-  assert_run(said_first == 1, "the first try says it works once, got " + said_first.to_string())
+  assert_run(said_first == 0, "the try that met the cap says no status, got " + said_first.to_string())
 
   // Turns ending elsewhere wake it again and again while the account stays full: none of those says anything.
   for i in 0..<5 {
