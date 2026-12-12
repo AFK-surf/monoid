@@ -915,6 +915,20 @@ fn StationEvents::write_overview(
       _ => ""
     }
   } else { "" }
+  // The trigger also protects other writers. Only undo a mark created by this patch.
+  let clear_mark = match edited {
+    Some(ed) if b.db.verified_tables.contains("pc_dirty") && !edits_touch_any(ed, store::PC_OVERVIEW_FIELDS) => {
+      match b.begin() {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match b.all("SELECT 1 FROM pc_dirty WHERE address = ? LIMIT 1", params=[base_codec::json_str(self.station)]) {
+        sql::SqlResult::Ok(rows) => rows.length() == 0
+        _ => false
+      }
+    }
+    _ => false
+  }
   let st_gen_before = b.db.table_generation("station")
   let rows_before = rows_tables_of(b.db)
   match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(self.station), base_codec::json_str(base_codec::json_stringify(value))]) {
@@ -930,6 +944,12 @@ fn StationEvents::write_overview(
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
         store::station_overview_row_preserved(b.db, st_gen_before)
         return sql::SqlResult::Ok(0)
+      }
+      if clear_mark {
+        match store::pc_clear_dirty(b, self.station) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
       store::station_overview_row_written(b.db, self.station, st_gen_before)
@@ -1046,7 +1066,11 @@ fn StationEvents::write_overview(
         self.last_connects_overview = Some(next_connects)
         chg
       }
+      let (updates_changed, settings_page_changed) = self.page_changes(value, edited)
       let delta = OverviewDelta::{
+        pc_changed: !clear_mark,
+        updates_changed,
+        settings_page_changed,
         model_changed,
         agent_changed,
         fit_changed: if fit_known { fit_changed } else { true },
@@ -1148,6 +1172,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   }
   if self.last_model_overview.is_none() {
     let prev_obj = base_codec::json_obj(fields)
+    self.last_page_fields = Some(page_fields(prev_obj))
     self.last_model_overview = Some(project_model_overview(prev_obj))
     self.last_agent_overview = Some(project_agent_overview(prev_obj))
     self.last_profiled_overview = Some(project_overview_profiled(prev_obj))

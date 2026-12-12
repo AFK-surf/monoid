@@ -32,7 +32,8 @@ pub fn Burst::committed(self : Burst) -> Int {
   self.committed_count
 }
 
-fn Burst::begin(self : Burst) -> SqlResult[Unit] {
+/// Take the write lock before a read whose result determines a later write.
+pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
   if self.open {
     return SqlResult::Ok(())
   }

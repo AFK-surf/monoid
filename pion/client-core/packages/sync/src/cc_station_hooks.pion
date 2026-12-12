@@ -476,7 +476,12 @@ fn ClientCore::wire_station_hooks(
     self.forget_drawn_stations(ws)
     self.choose_overview_came(st, changed=Some(changed), delta=delta)
     self.forms_station_changed(st)
-    self.pc_station_written(ws)
+    match delta {
+      Some(d) if !d.pc_changed => ()
+      _ => self.pc_station_written(ws)
+    }
+    let refresh_updates = overview_changes_updates(changed, delta)
+    let refresh_settings = overview_changes_settings_page(changed, delta)
     self.puts_known(st)
     if changed.contains("origin") {
       self.station_origin_noted(st)
@@ -484,7 +489,7 @@ fn ClientCore::wire_station_hooks(
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }
-    if changed.contains("software") || overview_changes_model(changed, delta=delta) {
+    if refresh_updates {
       self.arm_station_updates_stale_wake()
     }
     if overview_changes_chats(changed) { self.refresh_chats_after_overview(ws) }
@@ -509,6 +514,8 @@ fn ClientCore::wire_station_hooks(
         let eff = if sc.length() > 0 { sc } else { self.workspace }
         (ws.length() == 0 || eff == ws) && (changed.contains("profiles") || overview_changes_profiled(changed, delta=delta))
       } else if t.name == "stationUpdates" || t.name == "fleet" || t.name == "settings" {
+        if t.name == "stationUpdates" && !refresh_updates { return false }
+        if t.name == "settings" && !refresh_settings { return false }
         // (the workspace's settings count the stations whose overviews say their automatic decisions and archiving,
         // `views.ts` `settings`)
         let sc = topic_text(t, "scope")

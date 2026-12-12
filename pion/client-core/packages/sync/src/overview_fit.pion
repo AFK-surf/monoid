@@ -1002,6 +1002,29 @@ fn overview_for_fit_check(
   }
 }
 
+// Page inputs outside the software and settings part revisions, including older nested documents.
+fn page_fields(value : base_codec::Json) -> (base_codec::Json, base_codec::Json) {
+  let nested = base_codec::json_get(value, "overview").unwrap_or(base_codec::Json::Null)
+  let common = project_overview_fields(value, ["name", "online"])
+  let updates = ["software", "dismissedUpdate"]
+  (base_codec::json_arr([common, project_overview_fields(value, updates), project_overview_fields(nested, updates)]),
+    base_codec::json_arr([common, project_overview_fields(nested, ["automaticDecisions", "archiving"])]))
+}
+
+fn StationEvents::page_changes(self : StationEvents, value : base_codec::Json, edits : Option[Map[String, Option[base_codec::Json]]]) -> (Bool, Bool) {
+  match edits {
+    Some(ed) if !edits_touch_any(ed, ["name", "online", "software", "dismissedUpdate", "overview"]) => return (false, false)
+    _ => ()
+  }
+  let prev = self.last_page_fields
+  let next = page_fields(value)
+  self.last_page_fields = Some(next)
+  match prev {
+    Some(p) => (!present::cj_eq(p.0, next.0), !present::cj_eq(p.1, next.1))
+    None => (true, true)
+  }
+}
+
 fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array[String]) -> Bool {
   for f in fields {
     if edits.contains(f) {
@@ -1025,6 +1048,9 @@ fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec
 /// Per-write projection change flags computed alongside `StationEvents::write_overview`
 /// without altering `CoreEvent::OverviewChanged`'s SQL column contract.
 pub struct OverviewDelta {
+  pub pc_changed : Bool
+  pub updates_changed : Bool
+  pub settings_page_changed : Bool
   pub model_changed : Bool
   pub agent_changed : Bool
   pub fit_changed : Bool
@@ -1037,6 +1063,9 @@ pub struct OverviewDelta {
 
 pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> OverviewDelta {
   OverviewDelta::{
+    pc_changed: self.pc_changed || other.pc_changed,
+    updates_changed: self.updates_changed || other.updates_changed,
+    settings_page_changed: self.settings_page_changed || other.settings_page_changed,
     model_changed: self.model_changed || other.model_changed,
     agent_changed: self.agent_changed || other.agent_changed,
     fit_changed: self.fit_changed || other.fit_changed,
@@ -1078,6 +1107,15 @@ pub fn ClientCore::take_station_overview_delta(self : ClientCore, station : Stri
   let d = ev.pending_overview_delta
   ev.pending_overview_delta = None
   d
+}
+
+// The immediate subscription hook and the frame drain must agree about these pages.
+fn overview_changes_updates(cols : Array[String], delta : Option[OverviewDelta]) -> Bool {
+  cols.contains("software") || match delta { Some(d) => d.updates_changed; None => true }
+}
+
+fn overview_changes_settings_page(cols : Array[String], delta : Option[OverviewDelta]) -> Bool {
+  cols.contains("settings") || match delta { Some(d) => d.settings_page_changed || d.settings_changed; None => true }
 }
 
 /// Whether `OverviewChanged` indicates a change in `station_fit` readability.
