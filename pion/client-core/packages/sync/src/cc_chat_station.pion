@@ -775,6 +775,8 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     }
   }
   let role = self.ws_view_role(ws, true)
+  // (safe mode's stations, to say those it does not name with the others' trouble)
+  let safe_guard = self.choose_guard(ws)
   let mut projects = false
   let mut writable = false
   let interrupted : Array[base_codec::Json] = []
@@ -788,7 +790,11 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     // An attached stream with no result is still opening its first list.
     let opening = told.is_none() && !read && self.station_events(b.address).is_some() && !self.station_down(b.address)
     let link = told.unwrap_or(base_codec::json_obj([("state", base_codec::json_str(if b.online { "online" } else { "connecting" }))]))
-    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening, link, read }
+    let unprotected = match safe_guard {
+      Some((named, _, _)) => !rigs.contains(b.id) && !present::ch_has(named, b.id)
+      None => false
+    }
+    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening, link, read, unprotected }
     ins.push(shown)
     let state = shown.list_state()
     if opening && i < states.length() {

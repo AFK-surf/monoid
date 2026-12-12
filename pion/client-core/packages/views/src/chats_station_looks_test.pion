@@ -12,7 +12,7 @@ fn cst_j(s : String) -> base_codec::Json {
 }
 
 fn cst_in(address : String, name : String, online : Bool, link : String, read : Bool) -> StationTroubleIn {
-  StationTroubleIn::{ address, name, online, link: cst_j(link), read }
+  StationTroubleIn::{ address, name, online, link: cst_j(link), read, unprotected: false }
 }
 
 fn cst_text(j : Option[base_codec::Json]) -> String {
@@ -64,6 +64,12 @@ test "chats looks: the list's trouble, one alone with its station, several the w
   clt_must(cst_text(net) == "{\"text\":\"本机网络不可用\",\"state\":\"offline\",\"retry\":false}", "the network once: " + cst_text(net))
   let lock = chats_trouble([cst_in("w/a", "A", false, "{\"state\":\"offline\",\"cause\":\"lock\"}", true)], "en")
   clt_must(cst_text(lock).contains("\"state\":\"offline\"") && cst_text(lock).contains("\"station\":\"w/a\"") && cst_text(lock).contains("A"), "a lock's refusal: " + cst_text(lock))
+  let up = cst_in("w/a", "A", true, "{\"state\":\"online\"}", true)
+  let bare = chats_trouble([StationTroubleIn::{ ..up, unprotected: true }], "zh")
+  clt_must(cst_text(bare) == "{\"text\":\"A 未加入安全模式\",\"state\":\"unprotected\",\"retry\":false,\"station\":\"w/a\"}", "safe mode not naming it: " + cst_text(bare))
+  let down = cst_in("w/b", "B", false, "{\"state\":\"offline\"}", true)
+  let both = chats_trouble([StationTroubleIn::{ ..up, unprotected: true }, StationTroubleIn::{ ..down, unprotected: true }], "zh")
+  clt_must(cst_text(both) == "{\"text\":\"2 台 station 异常\",\"state\":\"offline\",\"retry\":false}", "down said before unprotected: " + cst_text(both))
 }
 
 test "chats looks: identical old client refusals share their app or page wording" {

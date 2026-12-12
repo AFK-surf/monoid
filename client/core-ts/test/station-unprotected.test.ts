@@ -15,7 +15,7 @@ import { borrowable, lends } from "../src/views/models.ts";
 import { workspaceProfiles } from "../src/views/profiles.ts";
 import type { ViewsEnv } from "../src/views/views.ts";
 import { ME, genesis, grant, rig } from "./lock-rig.ts";
-import { setup, ui } from "./views-rig.ts";
+import { rows, setup, ui } from "./views-rig.ts";
 
 const WS = "ws";
 const S_PROTECTED = "st1";
@@ -746,4 +746,29 @@ test("stations row reads canUpdate from overviewSoftware without subscribing to 
   assert.ok(tooOldCalls > callsBefore, "stations row should react to software.updatable change");
   const updatedRow = list.value.find((s: { id: string }) => s.id === S_UNPROTECTED);
   assert.deepEqual(updatedRow.safeModeBlock, { reason: "tooOld", canManage: true });
+});
+
+test("an online station safe mode does not name is the chats list's trouble, leading to it", async () => {
+  const r = makeRig({ canProtect: true });
+  r.set({ topic: "workspace", workspace: WS }, {
+    id: WS,
+    name: "Team",
+    role: "owner",
+    stations: [
+      { id: S_PROTECTED, name: "Willow", online: true, last_seen: 1000, version: "0.1.11874" },
+      { id: S_UNPROTECTED, name: "NewBox", online: true, last_seen: 1000, version: "0.1.11874" },
+    ],
+  });
+  const chats = ui();
+  r.subscribe(1, { topic: "chats", scope: WS });
+  r.set({ topic: "link", station: `${WS}/${S_PROTECTED}` }, { state: "online" });
+  r.set({ topic: "link", station: `${WS}/${S_UNPROTECTED}` }, { state: "online" });
+  r.set(rows(`${WS}/${S_PROTECTED}`), []);
+  r.set(rows(`${WS}/${S_UNPROTECTED}`), []);
+  await r.read(chats, 1);
+  assert.deepEqual(chats.value.trouble, { text: t("core-views.station.unprotected", { name: "NewBox" }), state: "unprotected", retry: false, station: `${WS}/${S_UNPROTECTED}` });
+  // Down as well: said as down, as before.
+  r.set({ topic: "link", station: `${WS}/${S_UNPROTECTED}` }, { state: "offline", cause: "lock", message: t("core-logic.mesh.lock_station.waiting") });
+  await r.read(chats, 1);
+  assert.equal(chats.value.trouble.state, "offline");
 });
