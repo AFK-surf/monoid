@@ -134,7 +134,7 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
     self.in_flight_threads.remove(lane)
   }
   if refused {
-    self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
+    self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::RestoreFailed)
     msg.state = "failed"
     msg.unreached = false
     msg.error = Some(reason)
@@ -145,7 +145,7 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
     self.tell_send_rollback(msg, code, reason)
   } else {
     msg.raw_json = j_without_keys(msg.raw_json, ["restoreFailed"])
-    self.mark_message_transient_failed(msg, code, reason)
+    self.mark_message_transient_failed(msg, code, reason, SendFailure::RestoreFailed)
   }
   self.pump_thread(rt, msg.station, msg.thread)
 }
