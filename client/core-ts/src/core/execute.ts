@@ -34,7 +34,7 @@ export const hooks: {
   enrolled?: (inner: Inner, sub: string, workspace: string, made: unknown) => Effect.Effect<unknown, CoreError>;
   /// A station refused this device for the workspace lock (what to say of it); why a station is not asked now
   /// (views/lock.ts).
-  lockRefused?: (inner: Inner, workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }) => CoreError | null;
+  lockRefused?: (inner: Inner, workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown; coded?: CoreError["coded"]; cause?: string }) => CoreError | null;
   lockWaiting?: (inner: Inner, workspace: string, station: string) => CoreError | null;
   /// The cloud said the asks to be let into a workspace's lock changed (its `requests` event): an owner's or admin's
   /// device reads them (views/lock.ts `newcomersRead`).

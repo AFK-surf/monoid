@@ -278,6 +278,34 @@ pub fn link_failure_words(e : effect::EffectError, lang : String, origin : Strin
   text
 }
 
+/// If `e` carries a member-door handshake refusal (`lock_unconfirmed:` or `lock_station:`), return a
+/// `protocol::CoreError` whose `code` is the wire code and whose `message` is localized via `link_failure_words`.
+fn handshake_refusal_core_error(e : effect::EffectError, lang : String, origin : String) -> Option[protocol::CoreError] {
+  match station_mesh_refusal_json(e) {
+    Some(said) => {
+      let code = j_str(said, "code")
+      let kind = if code.length() > 0 {
+        code
+      } else if effect_error_text(e).starts_with("lock_station:") {
+        "lock_station"
+      } else {
+        "lock_unconfirmed"
+      }
+      Some(protocol::CoreError::{ code: kind, message: link_failure_words(e, lang, origin=origin) })
+    }
+    None => None
+  }
+}
+
+/// Format a station transport failure for user-facing RPCs: decode member-door handshake refusals first,
+/// otherwise fall back to `host_failure`.
+fn station_transport_failure(e : effect::EffectError, lang : String, origin : String) -> protocol::CoreError {
+  match handshake_refusal_core_error(e, lang, origin) {
+    Some(ce) => ce
+    None => host_failure(lang, effect_error_text(e))
+  }
+}
+
 /// Which side is too old (`link.ts` `TooOld`: `"app"` or `"station"`), when the stream's open was answered 426.
 pub fn StreamLink::too_old(self : StreamLink) -> Option[String] {
   if self.state != "error" {

@@ -5,7 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CoreError } from "../src/error.ts";
+import { hooks } from "../src/core/execute.ts";
+import type { Inner } from "../src/core.ts";
 import { LockStation, LockUnconfirmed, refusedForLock } from "../src/station/mesh-wire.ts";
+import { Workspaces } from "../src/workspace.ts";
+import { install as installLock } from "../src/views/lock.ts";
 import { holdLanguage, setCurrent, t, tr, type Lang } from "../src/i18n.ts";
 import { codeWords, errorSaid, keptCode, noRoute, validCode } from "../src/notice-code.ts";
 import { httpError } from "../src/station/requests.ts";
@@ -373,6 +377,64 @@ test("mesh handshake refusals: refusedForLock reads errorCode when present and f
     assert.ok(noRouteStation instanceof LockStation);
     assert.equal(noRouteStation.coded, undefined);
     assert.equal(noRouteStation.message, t("core-logic.mesh.lock_station.waiting"));
+  }
+  setCurrent("zh");
+});
+
+test("normal workspace lockRefused + lockWaiting preserves broken/needsPersonLock/atOdds errorCode and keeps generic prompt without code", () => {
+  const x = setup();
+  const ws = "ws";
+  const st = "st1";
+  x.set(workspace(), { id: ws, name: "Team", stations: [{ id: st, name: "studio", last_seen: null, version: null }] });
+  const workspaces = new Workspaces(x.host, null as any);
+  const inner = { provider: { kind: "stillfail" }, data: x.data, store: x.store, router: x.router, workspaces, host: x.host, runner: { fork: () => {} }, cloudSync: { workspaceName: () => "Team" }, stations: { also: [] } } as unknown as Inner;
+  installLock(inner);
+  const passThrough = (answer: Record<string, unknown>, reason: string): CoreError => {
+    const e = refusedForLock(answer, reason)!;
+    assert.ok(e !== null);
+    const replaced =
+      e.code === "lock_unconfirmed"
+        ? (hooks.lockRefused?.(inner, ws, st, e instanceof LockUnconfirmed ? e.lock : null, e instanceof LockUnconfirmed ? { person: e.person, entries: e.entries, out: e.out, left: e.left, coded: e.coded, cause: typeof e.cause === "string" ? e.cause : undefined } : undefined) ?? e)
+        : e instanceof LockStation
+          ? (hooks.lockRefused?.(inner, ws, st, null, { why: e.why }) ?? e)
+          : e;
+    return replaced;
+  };
+  for (const [reason, key] of [
+    ["this station's workspace lock is broken; run `stillfail lock reset` on it", "station.refused.lock.broken"],
+    ["this device goes by its person's own lock in this workspace, and it brought none", "station.refused.lock.needsPersonLock"],
+    ["this device brought a lock at odds with the one its person has here", "station.refused.lock.atOdds"],
+  ] as const) {
+    setCurrent("zh");
+    const got = passThrough({ error: reason, errorCode: { key }, code: "lock_unconfirmed", lock: null }, reason);
+    assert.equal(got.code, "lock_unconfirmed");
+    assert.deepEqual(got.coded, { key });
+    assert.equal(got.message, t("core-logic.mesh.lock_unconfirmed", { reason: tr("zh", key) }));
+    // Subsequent lockWaiting preserves the coded refusal in the active language.
+    setCurrent("en");
+    const waited = hooks.lockWaiting?.(inner, ws, st);
+    assert.ok(waited !== null && waited !== undefined);
+    assert.deepEqual(waited.coded, { key });
+    assert.equal(waited.message, t("core-logic.mesh.lock_unconfirmed", { reason: tr("en", key) }));
+  }
+  // Plain lock_unconfirmed without errorCode still shows the generic approval prompt.
+  setCurrent("en");
+  const plain = passThrough({ error: "this device is not in the lock", code: "lock_unconfirmed", lock: null }, "this device is not in the lock");
+  assert.equal(plain.code, "lock_unconfirmed");
+  assert.equal(plain.coded, undefined);
+  assert.equal(plain.message, t("core-misc.lock.unconfirmedNoCode", { name: "Team" }));
+  // lock_station with errorCode passes through lockRefused unchanged.
+  for (const [why, key] of [
+    ["waiting", "station.refused.lock.notGiven"],
+    ["update", "station.refused.lock.updateApp"],
+    ["pending", "station.refused.lock.leftOutPending"],
+    ["unpinned", "station.refused.lock.leftOutUnpinned"],
+    ["home", "station.refused.lock.leftOutHome"],
+  ] as const) {
+    const ls = passThrough({ error: "raw", errorCode: { key }, code: "lock_station", why }, "raw");
+    assert.equal(ls.code, "lock_station");
+    assert.deepEqual(ls.coded, { key });
+    assert.equal(ls.message, tr("en", key));
   }
   setCurrent("zh");
 });

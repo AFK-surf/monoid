@@ -295,3 +295,60 @@ test "mesh handshake refusals: link_failure_words renders errorCode in viewer la
   let branded = link_failure_words(broken_err, "en", origin="https://app.monoid.build")
   lw_must(branded.contains("`monoid lock reset`") && !branded.contains("`stillfail lock reset`"), "monoid brand replaces CLI command: " + branded)
 }
+
+test "mesh handshake refusals: transport/RPC/genesis_said decode errorCode instead of surfacing raw lock_station or generic prompt" {
+  // 1) handshake_refusal_core_error & station_transport_failure decode lock_station and lock_unconfirmed errorCodes.
+  for row in [
+    ("waiting", "station.refused.lock.notGiven"),
+    ("update", "station.refused.lock.updateApp"),
+    ("pending", "station.refused.lock.leftOutPending"),
+    ("unpinned", "station.refused.lock.leftOutUnpinned"),
+    ("home", "station.refused.lock.leftOutHome"),
+  ] {
+    let (why, key) = row
+    let raw = base_codec::json_obj([
+      ("error", base_codec::json_str("raw")),
+      ("errorCode", base_codec::json_obj([("key", base_codec::json_str(key))])),
+      ("code", base_codec::json_str("lock_station")),
+      ("why", base_codec::json_str(why)),
+    ])
+    let err = match station_mesh_refusal(raw, "raw") {
+      Some(e) => e
+      None => panic("expected lock_station refusal")
+    }
+    let ce = station_transport_failure(err, "zh", "")
+    let want = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str(key))]), "zh", "")
+    lw_must(ce.code == "lock_station" && ce.message == want, "transport failure " + why + ": " + ce.message)
+    // genesis_said also renders the localized refusal message instead of raw `lock_station:<why>`.
+    match genesis_said(StationSaid::NoAnswer("lock_station:" + why), "0000000000000000000000000000000000000000000000000000000000000000", "zh", "", failed=Some(err)) {
+      GenesisSaid::Refused(msg) => lw_must(msg == want, "genesis_said " + why + ": " + msg)
+      _ => panic("expected GenesisSaid::Refused for lock_station")
+    }
+  }
+  // 2) Normal workspace events_dial_k preserves coded lock_unconfirmed (broken/needsPersonLock/atOdds) while
+  //    still replacing plain uncoded lock_unconfirmed with generic LINK_UNCONFIRMED prompt.
+  for pair in [
+    ("this station's workspace lock is broken; run `stillfail lock reset` on it", "station.refused.lock.broken"),
+    ("this device goes by its person's own lock in this workspace, and it brought none", "station.refused.lock.needsPersonLock"),
+    ("this device brought a lock at odds with the one its person has here", "station.refused.lock.atOdds"),
+  ] {
+    let (reason, key) = pair
+    let raw = base_codec::json_obj([
+      ("error", base_codec::json_str(reason)),
+      ("errorCode", base_codec::json_obj([("key", base_codec::json_str(key))])),
+      ("code", base_codec::json_str("lock_unconfirmed")),
+    ])
+    let err = match station_mesh_refusal(raw, reason) {
+      Some(e) => e
+      None => panic("expected coded lock_unconfirmed")
+    }
+    let ce = station_transport_failure(err, "zh", "")
+    let want_reason = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str(key))]), "zh", "")
+    let want = i18n::tr("zh", "core-logic.mesh.lock_unconfirmed", [("reason", want_reason)])
+    lw_must(ce.code == "lock_unconfirmed" && ce.message == want, "coded unconfirmed transport: " + ce.message)
+    match genesis_said(StationSaid::NoAnswer("lock_unconfirmed:" + reason), "0000000000000000000000000000000000000000000000000000000000000000", "zh", "", failed=Some(err)) {
+      GenesisSaid::Uncertain(v) => lw_must(j_str(v, "error") == want, "genesis_said unconfirmed: " + j_str(v, "error"))
+      _ => panic("expected GenesisSaid::Uncertain for lock_unconfirmed")
+    }
+  }
+}

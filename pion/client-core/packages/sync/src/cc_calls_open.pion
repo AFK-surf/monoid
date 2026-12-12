@@ -380,7 +380,7 @@ fn ClientCore::station_socket_k(
         }
         effect::Exit::Failed(e) => {
           fk(effect::Exit::Succeeded(()))
-          end(DuplexOpen::Failed(host_failure(self.lang, effect_error_text(e))))
+          end(DuplexOpen::Failed(station_transport_failure(e, self.lang, self.cloud_origin)))
         }
         effect::Exit::Interrupted => fk(effect::Exit::Succeeded(()))
       }

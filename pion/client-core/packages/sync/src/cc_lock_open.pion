@@ -410,7 +410,7 @@ enum GenesisSaid {
   Uncertain(base_codec::Json)
 }
 
-fn genesis_said(said : StationSaid, gh : String, lang : String, origin : String) -> GenesisSaid {
+fn genesis_said(said : StationSaid, gh : String, lang : String, origin : String, failed : Option[effect::EffectError] = None) -> GenesisSaid {
   match said {
     StationSaid::Answered(status, data) =>
     if status >= 200 && status < 300 {
@@ -429,10 +429,21 @@ fn genesis_said(said : StationSaid, gh : String, lang : String, origin : String)
       if definite { GenesisSaid::Refused(e.message) } else { GenesisSaid::Uncertain(base_codec::json_obj([("error", base_codec::json_str(e.message))])) }
     }
     StationSaid::NoAnswer(why) =>
-    if why.starts_with("lock_station") {
-      GenesisSaid::Refused(why)
-    } else {
-      GenesisSaid::Uncertain(base_codec::json_obj([("error", base_codec::json_str(why))]))
+    match failed {
+      Some(err) => match handshake_refusal_core_error(err, lang, origin) {
+        Some(ce) if ce.code == "lock_station" => GenesisSaid::Refused(ce.message)
+        Some(ce) => GenesisSaid::Uncertain(base_codec::json_obj([("error", base_codec::json_str(ce.message))]))
+        None => if why.starts_with("lock_station") {
+          GenesisSaid::Refused(why)
+        } else {
+          GenesisSaid::Uncertain(base_codec::json_obj([("error", base_codec::json_str(why))]))
+        }
+      }
+      None => if why.starts_with("lock_station") {
+        GenesisSaid::Refused(why)
+      } else {
+        GenesisSaid::Uncertain(base_codec::json_obj([("error", base_codec::json_str(why))]))
+      }
     }
   }
 }
@@ -656,35 +667,43 @@ fn ClientCore::bring_genesis_k(
   let left = [stations.length()]
   for i in 0..<stations.length() {
     let id = stations[i].0
-    self.lock_station_ask_k(ws, id, "POST", "/lock", payload, fn(said : StationSaid) -> Unit {
-      let o = genesis_said(said, gh, self.lang, self.cloud_origin)
-      match o {
-        GenesisSaid::Pinned(h) => pinned.set(id, h)
-        GenesisSaid::Refused(e) => pinned.set(id, base_codec::json_obj([("error", base_codec::json_str(e))]))
-        GenesisSaid::Uncertain(v) => pinned.set(id, v)
-      }
-      outcomes.set(id, o)
-      left[0] -= 1
-      if left[0] > 0 {
-        return
-      }
-      let mut any = false
-      let mut all_known = true
-      for x in 0..<stations.length() {
-        match outcomes.get(stations[x].0) {
-          Some(GenesisSaid::Pinned(_)) => any = true
-          Some(GenesisSaid::Uncertain(_)) => all_known = false
-          _ => ()
+    let failed_err : Array[Option[effect::EffectError]] = [None]
+    self.lock_station_ask_k(
+      ws,
+      id,
+      "POST",
+      "/lock",
+      payload,
+      failed=Some(fn(e : effect::EffectError) -> Unit { failed_err[0] = Some(e) }),
+      fn(said : StationSaid) -> Unit {
+        let o = genesis_said(said, gh, self.lang, self.cloud_origin, failed=failed_err[0])
+        match o {
+          GenesisSaid::Pinned(h) => pinned.set(id, h)
+          GenesisSaid::Refused(e) => pinned.set(id, base_codec::json_obj([("error", base_codec::json_str(e))]))
+          GenesisSaid::Uncertain(v) => pinned.set(id, v)
         }
-      }
-      if any {
-        if !was_uncertain && all_known {
-          self.clear_uncertain_open(ws, gh)
+        outcomes.set(id, o)
+        left[0] -= 1
+        if left[0] > 0 {
+          return
         }
-        taken(false)
-      } else {
-        probe_all()
-      }
+        let mut any = false
+        let mut all_known = true
+        for x in 0..<stations.length() {
+          match outcomes.get(stations[x].0) {
+            Some(GenesisSaid::Pinned(_)) => any = true
+            Some(GenesisSaid::Uncertain(_)) => all_known = false
+            _ => ()
+          }
+        }
+        if any {
+          if !was_uncertain && all_known {
+            self.clear_uncertain_open(ws, gh)
+          }
+          taken(false)
+        } else {
+          probe_all()
+        }
     })
   }
 }
