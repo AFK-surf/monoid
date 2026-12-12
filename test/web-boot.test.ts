@@ -151,6 +151,45 @@ test("web/src/mbui/navigate.ts accepts only same-window same-origin stillfailNav
   assert.ok(CORE_TS.includes('if (name === "stillfail.page.beta") return BETA ? "1" : "";'), "core.ts must expose stillfail.page.beta");
 });
 
+test("web boot keeps the ground until the host presents its first frame", async (t) => {
+  const { bootGoesWithFirstFrame } = await import("../web/src/mbui/boot.ts");
+  const calls: string[] = [];
+  const frames: (() => void)[] = [];
+  const notify: (() => void)[] = [];
+  const globals = globalThis as Record<string, unknown>;
+  for (const name of ["document", "requestAnimationFrame"]) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globals[name];
+    });
+  }
+  globals.document = {
+    getElementById: () => ({ remove: () => calls.push("removed") }),
+    documentElement: { hasAttribute: () => true },
+  };
+  globals.requestAnimationFrame = (fn: () => void) => { calls.push("scheduled"); return frames.push(fn); };
+  const host = {
+    present() { return false; },
+    setOnFirstPresented(fn: () => void) { notify.push(fn); },
+  };
+  const presented = () => calls.push("presented");
+  bootGoesWithFirstFrame(host, presented);
+  assert.equal(host.present(), false);
+  assert.equal(host.present(), false);
+  assert.deepEqual(calls, []);
+  assert.equal(notify.length, 1);
+  notify[0]!();
+  notify[0]!();
+  assert.deepEqual(calls, ["presented", "scheduled"]);
+  frames[0]!();
+  assert.deepEqual(calls, ["presented", "scheduled", "removed"]);
+
+  calls.length = 0;
+  bootGoesWithFirstFrame(undefined, presented);
+  assert.deepEqual(calls, ["removed"]);
+});
+
 test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity on terminal bootFailed()", async () => {
   const { bootWaits, bootFailed, bootMarkOut, bootGoesWithFirstFrame } = await import("../web/src/mbui/boot.ts");
   const classes = new Set<string>();
@@ -174,7 +213,11 @@ test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity o
       createElement: () => ({}),
       documentElement: { hasAttribute: () => true },
     };
-    (globalThis as Record<string, unknown>).window = { setTimeout: (f: () => void) => { deadline = f; return 1; } };
+    (globalThis as Record<string, unknown>).window = { setTimeout: (f: () => void, ms: number) => {
+      assert.equal(ms, 15_000);
+      deadline = f;
+      return 1;
+    } };
     (globalThis as Record<string, unknown>).getComputedStyle = () => ({ opacity: "1" });
     (globalThis as Record<string, unknown>).location = { hostname: "app.still.fail" };
     Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
