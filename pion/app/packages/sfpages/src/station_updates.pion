@@ -283,6 +283,7 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
       // stands, across the row whole, never narrowed by the buttons)
       col.box(fn(line) {
         sf::style_node(line, fn() { su_first_line() }, loc="src/sfpages/station_updates.pion@stillfail")
+        line.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
         // (as tall as a button, whichever end it has, so every station's lines under it stand alike)
         line.min_height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
         line.box(fn(n) {
@@ -291,6 +292,7 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
         }, loc="src/sfpages/station_updates.pion@stillfail")
         |> ignore
         line.show(has_end, fn(end) {
+          sf::style_node(end, fn() { ui::css("max_w=Full") }, in_row=true, loc="src/sfpages/station_updates.pion@stillfail")
           end.pick(fn() { settings::text(it(), "state") }, fn(act, state) {
             match state {
               "updating" =>
@@ -418,8 +420,8 @@ fn su_end_button_box(act : view::View) -> Unit {
 ///|
 /// A row's buttons at the end of its first line (station_update_row_node's): a row of them, their own height.
 fn su_end_in_line(act : view::View) -> Unit {
-  sf::style_node(act, fn() { sw_rest() }, loc="src/sfpages/station_updates.pion@stillfail")
-  act.shrink(.Is(0.0), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+  sf::style_node(act, fn() { sw_rest().then(ui::css("max_w=Full")) }, loc="src/sfpages/station_updates.pion@stillfail")
+  act.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
 }
 
 ///|

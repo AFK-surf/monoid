@@ -1,0 +1,11 @@
+import "collections"
+
+///|
+test "phone station update actions leave room for the station names" {
+  let t = screen_in("station-updates-app", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+  let names = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("「Willow」") || f.contains("「Cedar」") })
+  if !names.is_empty() { panic(names.join("\n")) }
+  if t.find("Willow") is Option::None || t.find("Cedar") is Option::None {
+    panic("The update dialog must draw both station names")
+  }
+}
