@@ -17,7 +17,7 @@ import { after } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import type { Store } from "../../../../station/src/store/store.ts";
 
 export const binary = mbStationBinary();
 export const runner = process.env.STILLFAIL_RUNNER ?? "";
@@ -392,6 +392,8 @@ export const handedTo = (data: string, key: string) => rows<{ station: string }>
 /// beside it), as a person's data directory on another disk is.
 /// `grantKeys`: the keys members' credentials are signed with (member-door.ts), where the test asks over the member door.
 export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}], named: [boolean, boolean] = [false, false], grantKeys: unknown = null) {
+  // Only tests that start a pair need to load Store and its dependencies.
+  const { Store } = await import("../../../../station/src/store/store.ts");
   const [a, b] = [stationDir(configs[0]), stationDir(configs[1])];
   const linked = (data: string, i: 0 | 1) => {
     if (!named[i]) return data;

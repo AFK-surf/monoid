@@ -3684,6 +3684,10 @@ jobs:
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
             END { if (members != 1) exit 1 }
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
+          # (a copy of that workspace for the budget suite's cold runtime, which adds a test entry to its core_runtime:
+          # built from the same places as parity_cli, it takes the same `--release` objects from the CAS)
+          mkdir "$test_root/cold-runtime-fixture"
+          cp -a "$test_root/pion" "$test_root/cold-runtime-fixture/"
           (
             set -euo pipefail
             lane_begin native
@@ -3733,7 +3737,7 @@ jobs:
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
-              PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
+              PION_COLD_RUNTIME_WORKSPACE="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
               --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \

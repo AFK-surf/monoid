@@ -744,6 +744,8 @@ jobs:
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and move chats between two stations
         env:
+          # Each suite runs in its own process. Let later suites reuse the modules earlier ones compiled.
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/station-host-e2e-node
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           FILES: ${{ matrix.files }}
@@ -976,7 +978,7 @@ jobs:
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/members-copies-move-drive.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts pion/station-host/tests/e2e/ops-members.test.ts pion/station-host/tests/e2e/machine-sessions.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
           at "workspaces ended"
-          grep -Fx '# pass 35' "$RUNNER_TEMP/workspaces.tap"
+          grep -Fx '# pass 36' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/workspaces.tap"
           wait "$p_core" || { cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
@@ -1076,8 +1078,12 @@ jobs:
             rm -f "$hc_bin"
             bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
             rc_hc=0
-            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --core-only 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
-            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /' ) & p_hc2=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
+            (
+              set -euo pipefail
+              bash scripts/with-timeout.sh "$deadline" "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
+              bash scripts/with-timeout.sh "$deadline" "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
+            ) & p_hc2=$!
             ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
             ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
             wait "$p_hc1" || rc_hc=1
@@ -1244,8 +1250,8 @@ jobs:
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
           engines() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
           engines --test-name-pattern='Node → Pion|a mesh bind' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/hops.tap" 2>&1 & p_hops=$!
-          engines --test-skip-pattern='Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/retired.tap" 2>&1 & p_ret=$!
-          engines --test-name-pattern='a turn under way|a wait handed over|when Node crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/turns.tap" 2>&1 & p_turn=$!
+          engines --test-skip-pattern='Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed|when this host crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/retired.tap" 2>&1 & p_ret=$!
+          engines --test-name-pattern='a turn under way|a wait handed over|when Node crashed|when this host crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/turns.tap" 2>&1 & p_turn=$!
           engines pion/station-host/tests/e2e/cross-engine-move.test.ts > "$RUNNER_TEMP/moves.tap" 2>&1 & p_mov=$!
           engines pion/station-host/tests/e2e/cross-engine-move-items.test.ts > "$RUNNER_TEMP/items.tap" 2>&1 & p_items=$!
           engines pion/station-host/tests/e2e/whole-move-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_ws=$!
@@ -1278,7 +1284,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
           grep -Fx '# pass 2' "$RUNNER_TEMP/retired.tap"
-          grep -Fx '# pass 3' "$RUNNER_TEMP/turns.tap"
+          grep -Fx '# pass 4' "$RUNNER_TEMP/turns.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/moves.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/items.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
