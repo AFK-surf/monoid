@@ -89,7 +89,9 @@ pub struct TranscriptState {
   waiting_again : Map[String, Bool]
   // each session's detail read (and the turns its summary said as it was), a read of it running
   detail_turns : Map[String, Int]
-  detail_reading : Map[String, Bool]
+  // A deletion or an authorization change can invalidate a read before its answer comes.
+  detail_reading : Map[String, (Int, Int64)]
+  mut detail_seq : Int64
   // each session's detail its station would not give (`link.errors` of its `session` topic)
   detail_refused : Map[String, protocol::CoreError]
   // the stations whose sessions were listed this run (`data.listed(station, "sessions")`)
@@ -139,6 +141,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     waiting_again: Map::new(),
     detail_turns: Map::new(),
     detail_reading: Map::new(),
+    detail_seq: 0L,
     detail_refused: Map::new(),
     sessions_listed: Map::new(),
     sessions_reading: Map::new(),
@@ -303,7 +306,13 @@ pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, ke
   self.transcripts.room.evicted.remove(k)
   self.transcripts.detail_refused.set(k, terr("http_404", i18n::tr(self.lang, "station.core.sessionDeleted")))
   self.transcripts.stations_touched = true
+  self.session_touch(st, key)
+}
+
+/// A session detail or summary changed. Transcript entries alone do not change a model control.
+fn ClientCore::session_touch(self : ClientCore, st : String, key : String) -> Unit {
   self.transcript_touch(st, key)
+  self.pick_session_changed(st, Some(key))
 }
 
 /// What changed of a session: its `live`, `history`, `session` and card are said again.
@@ -1015,7 +1024,7 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
     self.session_detail_read(st, key)
   }
   self.transcripts.stations_touched = true
-  self.transcript_touch(st, key)
+  self.session_touch(st, key)
 }
 
 // ── shown ──
@@ -1040,6 +1049,7 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
       done(effect::Exit::Succeeded(()))
     })
   }
+  if topic.name == "pick" { self.pick_session_shown(st, topic) }
   if topic.name == "session" || topic.name == "history" || topic.name == "agentCard" {
     if store::session_detail(self.db, st, key).is_none() {
       self.session_detail_read(st, key)
@@ -1156,6 +1166,7 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
       self.transcript_bring(st, key, false)
     }
     // (a detail or a list whose first read may have failed while it was away)
+    if t.name == "pick" { self.pick_session_shown(st, t) }
     if (t.name == "session" || t.name == "history" || t.name == "agentCard") && store::session_detail(self.db, st, key).is_none() {
       self.session_detail_read(st, key)
     }
@@ -1306,6 +1317,7 @@ pub fn ClientCore::transcript_detail_k(self : ClientCore, st : String, key : Str
 /// Whether a page shown reads a session's detail (its `session` topic: its own, a history's, a card's).
 fn ClientCore::session_detail_shown(self : ClientCore, st : String, key : String) -> Bool {
   for t in self.all_active_topics() {
+    if pick_session_key(t) == Some(key) && topic_text(t, "station") == st && self.pick_needs_detail(st, key) { return true }
     if (t.name == "session" || t.name == "history" || t.name == "agentCard") && topic_text(t, "station") == st && topic_text(t, "key") == key {
       return true
     }
@@ -1318,13 +1330,19 @@ fn ClientCore::session_detail_shown(self : ClientCore, st : String, key : String
 /// while none is held its error (`#took`).
 pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : String) -> Unit {
   let tkey = tk(st, key)
-  if self.transcripts.detail_reading.get(tkey) == Some(true) {
-    return
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
+  match self.transcripts.detail_reading.get(tkey) {
+    Some((g, _)) if g == gen => return
+    _ => ()
   }
+  self.transcripts.detail_seq += 1L
+  let read = (gen, self.transcripts.detail_seq)
   let fence = self.tr_fence(st)
+  let current = fn() -> Bool { self.tr_stands(st, fence) && self.transcripts.detail_reading.get(tkey) == Some(read) }
   let path = "/sessions/" + encode_uri_component(key) + "?turns=0&jobs=now"
   let sent = self.station_get_k(st, path, "session", fn(got : StationGot) -> Unit {
-    if !self.tr_stands(st, fence) {
+    if !current() {
       return
     }
     self.transcripts.detail_reading.remove(tkey)
@@ -1332,13 +1350,13 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
       StationGot::Answered(status, body) => self.session_detail_took(st, key, status, body)
       StationGot::NotAnswered(_) => ()
     }
-  }, on_drop=fn() -> Unit {
-    if self.tr_stands(st, fence) {
+  }, may=fn() -> Bool { current() && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) }, on_drop=fn() -> Unit {
+    if current() {
       self.transcripts.detail_reading.remove(tkey)
     }
   })
   if sent {
-    self.transcripts.detail_reading.set(tkey, true)
+    self.transcripts.detail_reading.set(tkey, read)
   }
 }
 
@@ -1382,7 +1400,7 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
     if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
       self.session_detail_read(st, anchor)
     }
-    self.transcript_touch(st, key)
+    self.session_touch(st, key)
     if changed { self.session_jobs_told(st, key) }
     if changed || threads_changed {
       self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -1392,7 +1410,7 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
   } else if status == 404 || (status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none()) {
     let error = self.station_refusal(status, body)
     self.transcripts.detail_refused.set(tkey, if status == 404 { protocol::CoreError::{ code: "http_404", message: error.message } } else { error })
-    self.transcript_touch(st, key)
+    self.session_touch(st, key)
   }
 }
 
@@ -1441,6 +1459,7 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
           return
         }
         self.transcripts.sessions_listed.set(st, true)
+        self.pick_session_changed(st, None)
         self.transcripts.stations_touched = true
         said(true)
       } else {
