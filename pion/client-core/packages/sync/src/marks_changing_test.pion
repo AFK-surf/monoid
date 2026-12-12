@@ -92,11 +92,8 @@ fn marks_commit_row(core : ClientCore, th : Int, asking : Bool = false) -> Unit 
     base_codec::JsonParseResult::Ok(j) => j
     _ => panic("bad row")
   }
-  (core.events.on_rows_changed)(addr, [RowTold::{ id, before: None, after: Some(row) }], false)
-  match core.events.woke.on_chats_changed {
-    Some(committed) => committed(addr, [id])
-    None => panic("missing commit hook")
-  }
+  core.events.tell_row(id, None, Some(row))
+  core.events.publish_changed_rows([id], false)
 }
 
 test "workspaceMarks: unrelated station rows read no pending dismiss or close, a failed read keeps the card settled (20 vs 200)" {
