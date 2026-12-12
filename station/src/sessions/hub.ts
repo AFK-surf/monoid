@@ -480,6 +480,9 @@ export class Retiring extends Error {
 /// Deterministic configuration error while opening a session (retrying will not succeed until config changes).
 class PermanentSessionError extends Error {}
 
+/// How many threads whose refusal was told are kept (the Pion station's `AWAY_TOLD_MAX`).
+const REFUSED_TOLD_MOST = 4096;
+
 /// What a station retired from `ws` says its chats there are of once the station they went to took them: no workspace
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
 export const retiredWs = (ws: string) => `retired:${ws}`;
@@ -2112,13 +2115,25 @@ export class Hub {
         if ((connect.kind === "weixin" || connect.kind === "telegram") && !(error instanceof PermanentSessionError)) {
           throw error;
         }
-        // (a notice that fails keeps the update, as a durable-cursor transport must; one its platform can never take is passed)
+        // (said once to a thread, and again to a message that mentions the bot)
+        const told = `${connect.id}\0${here.channel}\0${here.threadTs}`;
+        if (this.refusedTold.has(told) && !message.addressed) return;
+        this.refusedTold.delete(told);
+        this.refusedTold.add(told);
+        if (this.refusedTold.size > REFUSED_TOLD_MOST) this.refusedTold.delete(this.refusedTold.values().next().value as string);
+        // (a notice that fails keeps the update, as a durable-cursor transport must, and its thread is not marked as told;
+        // one its platform can never take is passed)
         await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []).catch((e) => {
-          if (chat.undeliverable?.(e) !== true) throw e;
+          if (chat.undeliverable?.(e) !== true) {
+            this.refusedTold.delete(told);
+            throw e;
+          }
           log.warn("hub", "notice of a refused chat cannot be delivered; its update is passed", { session: key, error: (e as Error).message });
         });
         return;
       }
+      // (taken, so a later refusal of this thread is told anew)
+      this.refusedTold.delete(`${connect.id}\0${here.channel}\0${here.threadTs}`);
       // As the broker did: a new session says first where it can be followed. Once, as it starts; not waited for. In
       // Slack's own link form: what the station posts is sent as written.
       const link = single ? undefined : this.link(key);
@@ -2209,6 +2224,9 @@ export class Hub {
   /// The messages recorded without a quoted message (no agent active when first seen), as `thread:n` (the newest;
   /// a restart forgets them). Brought in should another connect of theirs bring an agent it mentions (`acceptInTurn`).
   private readonly unfetched = new Set<string>();
+  /// The threads whose refused new chat was told, which the Pion station keeps alike (`AWAY_TOLD_MAX`): a thread is told
+  /// once, and again to a message that mentions the bot, until its messages are taken again or the notice did not go.
+  private readonly refusedTold = new Set<string>();
 
   /// The quoted messages already brought in, as `thread:message` (the newest; a restart forgets them, and one is brought once more).
   private readonly quotedIn = new Set<string>();

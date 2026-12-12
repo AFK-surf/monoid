@@ -386,6 +386,54 @@ describe("telegram polling", () => {
     });
   });
 
+  it("tells a refused chat's thread once, again only to a message that mentions the bot or after a notice that did not go", async () => {
+    // (a single-session connect that takes every message of a group and binds no profile: each is refused for good)
+    const dir = makeTemp();
+    const time = testClock();
+    const store = Store.open(":memory:", null, time.clock);
+    const cfg = hubConfig({ profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h") }], connects: [{ id: "mybot", kind: "telegram", mode: "single-session", requireMention: false, bind: { runtime: "acp" } }] }, dir);
+    const fake = makeFake();
+    const state = new TelegramState(join(dir, "telegram-state.json"));
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+    const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "mybot" ? surface : undefined), drivers: [new FakeDriver("claude")], mcpUrl: "http://127.0.0.1:1/mcp", internal: null });
+    hub.actor = (() => ({ kick() {}, stop() {}, compact() {} })) as unknown as typeof hub.actor;
+    try {
+      await surface.start((ev) => hub.receive("mybot", ev));
+      const say = async (id: number, text: string) => {
+        const over = text.startsWith("@my_bot") ? { entities: [{ type: "mention", offset: 0, length: 7 }] } : {};
+        fake.push([update(id, message(id, text, over, GROUP))]);
+        await time.adjust(1000);
+        await settle();
+      };
+      await say(1, "one");
+      assert.equal(fake.of("sendMessage").length, 1, "the first refusal is told");
+      await say(2, "two");
+      await say(3, "three");
+      assert.equal(fake.of("sendMessage").length, 1, "a thread already told is not told again by a message that does not mention the bot");
+      await say(4, "@my_bot four");
+      assert.equal(fake.of("sendMessage").length, 2, "a message that mentions the bot is told again");
+      assert.equal(state.offset("k"), 5, "every update was passed");
+      // a notice Telegram refuses for now leaves the thread untold: the update comes again and is told
+      const other = { ...GROUP, id: -1009999999999 };
+      fake.handlers.sendMessage = () => fake.fail(500, "Internal Server Error") as unknown as Json;
+      fake.push([update(5, message(5, "five", {}, other))]);
+      await time.adjust(1000);
+      await settle();
+      assert.equal(state.offset("k"), 5, "not acked: the update comes again");
+      fake.handlers.sendMessage = undefined as never;
+      const before = fake.of("sendMessage").length;
+      fake.push([update(5, message(5, "five", {}, other))]);
+      await time.adjust(1000);
+      await settle();
+      assert.equal(fake.of("sendMessage").length, before + 1, "told on the delivery after, as the mark of the failed one was undone");
+      assert.equal(state.offset("k"), 6);
+    } finally {
+      await surface.stop();
+      await hub.shutdown();
+      store.close();
+    }
+  });
+
   it("keeps a photo's file when its update comes again after the files could not be written", async () => {
     const dir = makeTemp();
     const time = testClock();
