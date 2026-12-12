@@ -1132,9 +1132,9 @@ export function modeChanges(c: J, running: number): J[] {
   const mode = str(get(c, "mode")) ?? "multi-session";
   const mention = get(c, "requireMention") !== false;
   const threads = mode === "multi-session" && get(get(c, "feishu"), "threads") === true;
-  // a Feishu connect's groups in place of Slack's threads and channels
+  // a Feishu connect's groups, a Telegram connect's private chats, groups and topics, in place of Slack's threads and channels
   const say = (key: string, o?: Record<string, unknown>) =>
-    t(kind === "feishu" && ["toSingle", "toMulti", "threadsRestart", "mentionOnly", "noMention"].some((k) => key.endsWith(`.${k}`)) ? `${key}.feishu` : key, o);
+    t((kind === "feishu" || kind === "telegram") && ["toSingle", "toMulti", "threadsRestart", "mentionOnly", "noMention"].some((k) => key.endsWith(`.${k}`)) ? `${key}.${kind}` : key, o);
   const effects = (next: string, nextMention: boolean, nextThreads: boolean): string[] => {
     const out: string[] = [];
     if (mode === "multi-session" && next === "multi-session") {
