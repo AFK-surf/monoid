@@ -469,6 +469,7 @@ fn ClientCore::station_stream_opened(
   }
   self.memberships_station_back(st)
   self.usage_stream_opened(st, resumed)
+  self.workloads_stream_opened(st, resumed)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)

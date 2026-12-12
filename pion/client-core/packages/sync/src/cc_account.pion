@@ -294,9 +294,11 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.lock_pending.items.clear()
   self.station_workloads.clear()
   self.station_workload_keys.clear()
+  self.station_workloads_live.clear()
+  self.station_workloads_disk_loaded.clear()
+  self.station_workloads_deferred.clear()
+  self.station_usage_http_inflight.clear()
   self.station_workloads_inflight.clear()
-  self.station_workloads_pending.clear()
-  self.station_workloads_seq.clear()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.usage_memo.clear()

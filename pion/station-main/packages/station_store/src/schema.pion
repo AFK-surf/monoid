@@ -1063,6 +1063,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_remote_runs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_workload_ended(db) { Ok(_) => (), Err(e) => return Err(e) }
+  match install_turn_workload_ended(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_ends(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_session_up_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_workspace_up_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }

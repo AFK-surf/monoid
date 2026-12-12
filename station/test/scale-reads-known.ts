@@ -80,8 +80,8 @@ export const KNOWN_RUN: Record<string, number> = {
   "usage | station | ipc-ask-bytes | steps": 7974,
   "usageCalls | station | ipc-ask-bytes | steps": 8005,
   "usageTurns | station | ipc-ask-bytes | steps": 7758,
-  "usageWorkload | station | 15344d5b153d15f1 | steps": 7615,
-  "usageWorkload | station | 15344d5b153d15f1 | stepsMax": 7615,
+  "usageWorkload | station | 01de48eaed2349b3 | steps": 4813,
+  "usageWorkload | station | 01de48eaed2349b3 | stepsMax": 4813,
   "usageWorkload | station | ipc-ask-bytes | steps": 7989,
 };
 
@@ -187,9 +187,8 @@ export const KNOWN_TEN: Record<string, number> = {
   "usage | station | ipc-ask-bytes | steps": 26524,
   "usageCalls | station | ipc-ask-bytes | steps": 26555,
   "usageTurns | station | ipc-ask-bytes | steps": 26308,
-  "usageWorkload | station | * | pages": 57,
-  "usageWorkload | station | 15344d5b153d15f1 | steps": 25399,
-  "usageWorkload | station | 15344d5b153d15f1 | stepsMax": 25399,
+  "usageWorkload | station | 01de48eaed2349b3 | steps": 16045,
+  "usageWorkload | station | 01de48eaed2349b3 | stepsMax": 16045,
   "usageWorkload | station | ipc-ask-bytes | steps": 26539,
 };
 
@@ -226,15 +225,15 @@ export const FULLSCAN: Record<string, number> = {
 /// What each statement the tables name is (its fingerprint; `*` a whole read's), and who mends it.
 export const WHY: Record<string, string> = {
   "*":
-    "The read's statements or steps for each item it answers grow with the station. Ten times: usageWorkload's pages read cold (19 → 57) are its 24 hours' turns, ten times as many in a day at ten times the station (turns by turns_ended, joined to sessions by key: every turn of the window read for its 96 buckets), under the threshold at three times (15344d5b153d15f1's steps in KNOWN_RUN); buckets kept as turns end would bound it. Mender: the database performance line.",
+    "The read's statements or steps for each item it answers grow with the station. Mender: the database performance line.",
   "00976c5ed791b4d0":
     "Its steps a run grow with the station (thread_sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "01de48eaed2349b3":
+    "Its steps a run grow with the station (turn_workload_ended, sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
   "040e5703f35418a2":
     "Reads thread_state, merged whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "0e9e6305c6872319":
     "Runs once a chat more as the station grows: an N+1 (entries). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "15344d5b153d15f1":
-    "Its steps a run grow with the station (turns, sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
   "1bece64ab1029aa2":
     "Its steps a run grow with the station (chat_shares, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "2aac72e57224e212":

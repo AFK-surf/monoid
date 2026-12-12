@@ -446,6 +446,78 @@ pub fn install_job_workload_ended(db : sql_db::Db) -> Result[Unit, sql_db::SqlEr
   })
 }
 
+fn turn_workload_ended_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_meta = db.has_schema("table", "turn_workload_meta")?
+  if !has_meta {
+    return Ok(false)
+  }
+  match db.first("SELECT version, complete FROM turn_workload_meta WHERE id = 1", []) {
+    Ok(Some(r)) => {
+      let ver = row_i64(r, "version", -1L).to_int()
+      let comp = row_i64(r, "complete", -1L).to_int()
+      if ver != 1 || (comp != 0 && comp != 1) {
+        Err(sql_db::sql_error(1, "the turns' workload lookup has an unsupported version"))
+      } else {
+        Ok(true)
+      }
+    }
+    Ok(None) => Err(sql_db::sql_error(1, "the turns' workload lookup has an unsupported version"))
+    Err(e) => Err(e)
+  }
+}
+
+/// Install covering `turn_workload_ended` / `turn_workload_by_id` WITHOUT ROWID lookup tables and O(log N) triggers (`turn-workload-ended.ts`).
+pub fn install_turn_workload_ended(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let made = turn_workload_ended_installed(db)?
+  if made {
+    return Ok(())
+  }
+  let pred = "id IS NOT NULL AND ended_at IS NOT NULL AND started_at IS NOT NULL AND COALESCE(kind, '') != 'title' AND ended_at > started_at"
+  let insert_covering_for_new =
+  "INSERT OR REPLACE INTO turn_workload_ended(ended_at, id, session_key, started_at) " +
+  "SELECT ended_at, id, session_key, started_at FROM turns " +
+  "WHERE id = NEW.id AND ended_at = NEW.ended_at AND started_at IS NOT NULL AND COALESCE(kind, '') != 'title' AND ended_at > started_at;"
+  with_write_tx(db, "st_install_turn_workload_ended", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let already = turn_workload_ended_installed(t)?
+    if already {
+      return Ok(())
+    }
+    match t.exec(
+      "CREATE TABLE turn_workload_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER) WITHOUT ROWID;" +
+      "CREATE TABLE turn_workload_by_id(id TEXT PRIMARY KEY, ended_at INTEGER NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE turn_workload_ended(ended_at INTEGER NOT NULL, id TEXT NOT NULL, session_key TEXT NOT NULL, started_at INTEGER NOT NULL, PRIMARY KEY (ended_at, id)) WITHOUT ROWID;" +
+      "CREATE TRIGGER turn_workload_id_add AFTER INSERT ON turn_workload_by_id BEGIN " +
+      insert_covering_for_new +
+      " END;CREATE TRIGGER turn_workload_id_drop AFTER DELETE ON turn_workload_by_id BEGIN DELETE FROM turn_workload_ended WHERE ended_at = OLD.ended_at AND id = OLD.id; END;" +
+      "CREATE TRIGGER turn_workload_id_change AFTER UPDATE ON turn_workload_by_id BEGIN DELETE FROM turn_workload_ended WHERE ended_at = OLD.ended_at AND id = OLD.id; " +
+      insert_covering_for_new +
+      " END;CREATE TRIGGER turn_workload_add AFTER INSERT ON turns WHEN NEW.id IS NOT NULL BEGIN DELETE FROM turn_workload_by_id WHERE id = NEW.id; INSERT INTO turn_workload_by_id(id, ended_at) SELECT id, ended_at FROM turns WHERE id = NEW.id AND " +
+      pred +
+      "; END;CREATE TRIGGER turn_workload_change AFTER UPDATE OF id, session_key, kind, started_at, ended_at ON turns WHEN (OLD.id IS NOT NEW.id OR OLD.session_key IS NOT NEW.session_key OR OLD.kind IS NOT NEW.kind OR OLD.started_at IS NOT NEW.started_at OR OLD.ended_at IS NOT NEW.ended_at) AND (OLD.ended_at IS NOT NULL OR NEW.ended_at IS NOT NULL OR OLD.id IS NOT NEW.id) BEGIN DELETE FROM turn_workload_by_id WHERE id IN (OLD.id, NEW.id); INSERT INTO turn_workload_by_id(id, ended_at) SELECT id, ended_at FROM turns WHERE id IN (OLD.id, NEW.id) AND " +
+      pred +
+      "; END;CREATE TRIGGER turn_workload_drop AFTER DELETE ON turns WHEN OLD.id IS NOT NULL AND OLD.ended_at IS NOT NULL BEGIN DELETE FROM turn_workload_by_id WHERE id = OLD.id; END;",
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let small = match t.first("SELECT 1 FROM turns LIMIT 1 OFFSET 64", []) {
+      Ok(None) => true
+      Ok(Some(_)) => false
+      Err(e) => return Err(e)
+    }
+    if small {
+      t.exec(
+        "INSERT INTO turn_workload_by_id(id, ended_at) SELECT id, ended_at FROM turns WHERE " +
+        pred +
+        " ON CONFLICT(id) DO UPDATE SET ended_at = excluded.ended_at;" +
+        "INSERT INTO turn_workload_meta VALUES (1, 1, 1, NULL, NULL);",
+      )
+    } else {
+      t.exec("INSERT INTO turn_workload_meta VALUES (1, 1, 0, NULL, (SELECT MAX(rowid) FROM turns));")
+    }
+  })
+}
+
 // ── Jobs CRUD & Queries ──
 
 fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {

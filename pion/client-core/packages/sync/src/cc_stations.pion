@@ -203,6 +203,7 @@ pub fn ClientCore::attach_station_transport(
       self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
       self.extra_events.set(station, ev)
       self.extra_sync.set(station, sy)
+      self.bump_station_sync_gen(station)
       ev.wants_host = self.host_wanted(station)
       ev.wants_open = self.station_live_wants(station)
       ev.wants_logins = self.machine_login_screens_shown(station)
@@ -775,6 +776,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
       None => ()
     }
   }
+  self.revoke_station_workloads_on_detach(station)
   self.push_station_rates(station)
 }
 

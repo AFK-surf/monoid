@@ -411,9 +411,14 @@ pub struct ClientCore {
   chat_row_dest_ws : Map[Int64, String]
   station_workloads : Map[String, base_codec::Json]
   station_workload_keys : Array[String]
-  station_workloads_inflight : Map[String, Int]
-  station_workloads_pending : Map[String, Bool]
-  station_workloads_seq : Map[String, Int]
+  station_workloads_live : Map[String, Bool]
+  station_workloads_disk_loaded : Map[String, Bool]
+  station_workloads_deferred : Map[String, (String, Int64, Int64, Int)]
+  station_usage_http_inflight : Map[String, (Int64, (Int64, Int64))]
+  station_workloads_inflight : Map[String, WorkloadInflight]
+  mut workload_req_next : Int64
+  mut station_sync_gen_next : Int64
+  station_sync_gen : Map[String, Int64]
   station_usage : StationUsageState
   usage_memo : UsageMemoState
   mut on_prefs_saved : Option[(base_codec::Json, Bool) -> Result[Unit, String]]
@@ -771,9 +776,14 @@ pub fn ClientCore::new(
     chat_row_dest_ws: Map::new(),
     station_workloads: Map::new(),
     station_workload_keys: [],
+    station_workloads_live: Map::new(),
+    station_workloads_disk_loaded: Map::new(),
+    station_workloads_deferred: Map::new(),
+    station_usage_http_inflight: Map::new(),
     station_workloads_inflight: Map::new(),
-    station_workloads_pending: Map::new(),
-    station_workloads_seq: Map::new(),
+    workload_req_next: 0L,
+    station_sync_gen_next: 0L,
+    station_sync_gen: Map::new(),
     station_usage: StationUsageState::new(),
     usage_memo: UsageMemoState::new(),
     on_prefs_saved: None,
