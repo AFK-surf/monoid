@@ -378,8 +378,8 @@ fn install_sidebar_said(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     "  DELETE FROM sidebar_said WHERE thread = NEW.thread AND (\n" +
     "    EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.n=NEW.n)\n" +
     "    OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.ts=NEW.ts)));\n" +
-    "  DELETE FROM sidebar_said WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid);\n" +
-    "END;\n" +
+    "  DELETE FROM sidebar_said WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid);" +
+    "\nEND;\n" +
     "CREATE TRIGGER sidebar_said_append AFTER INSERT ON entries WHEN NEW.kind='message' AND NEW.letter IS NULL BEGIN\n" +
     "  DELETE FROM sidebar_said WHERE thread=NEW.thread AND (head_n>=NEW.n OR token IS NOT NULL);\n" +
     "  UPDATE sidebar_said SET head_n=NEW.n, (n,other_n)=(\n" +
@@ -390,19 +390,19 @@ fn install_sidebar_said(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     "          AND p.author_kind='person' AND p.author=NEW.author) THEN sidebar_said.other_n\n" +
     "        ELSE sidebar_said.n END\n" +
     "    FROM (SELECT " + builders_requested::SAID_INFORMATIONAL_SQL + " AS routine FROM entries WHERE thread=NEW.thread AND n=NEW.n)\n" +
-    "  ) WHERE thread=NEW.thread;\n" +
-    "END;\n" +
+    "  ) WHERE thread=NEW.thread;" +
+    "\nEND;\n" +
     "CREATE TRIGGER sidebar_said_delete BEFORE DELETE ON entries BEGIN\n" +
-    "  DELETE FROM sidebar_said WHERE thread=OLD.thread;\n" +
-    "END;\n" +
+    "  DELETE FROM sidebar_said WHERE thread=OLD.thread;" +
+    "\nEND;\n" +
     "CREATE TRIGGER sidebar_said_update BEFORE UPDATE OF thread,n,rowid,_rowid_,oid,kind,author_kind,author,letter,ts,text,change,notice ON entries\n" +
     "  WHEN OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.rowid IS NOT NEW.rowid OR OLD.kind IS NOT NEW.kind\n" +
     "    OR OLD.author_kind IS NOT NEW.author_kind OR OLD.author IS NOT NEW.author OR OLD.letter IS NOT NEW.letter OR OLD.ts IS NOT NEW.ts\n" +
     "    OR (OLD.author_kind IN ('station','ember','stillfail') AND\n" +
     "      (OLD.text IS NOT NEW.text OR OLD.change IS NOT NEW.change OR OLD.notice IS NOT NEW.notice)) BEGIN\n" +
     "  DELETE FROM sidebar_said WHERE thread IN (OLD.thread,NEW.thread);\n" +
-    "  DELETE FROM sidebar_said WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid AND OLD.rowid IS NOT NEW.rowid);\n" +
-    "END;\n",
+    "  DELETE FROM sidebar_said WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid AND OLD.rowid IS NOT NEW.rowid);" +
+    "\nEND;\n",
   )
 }
 
