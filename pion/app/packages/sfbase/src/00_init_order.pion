@@ -5801,7 +5801,6 @@ let words_keys : String =
 "android-misc.act.failed\u{1e}" +
 "android-misc.act.unconfirmed\u{1e}" +
 "android-misc.adb.ask.first\u{1e}" +
-"android-misc.adb.ask.how\u{1e}" +
 "android-misc.adb.ask.more\u{1e}" +
 "android-misc.adb.ask.share\u{1e}" +
 "android-misc.adb.ask.sharing\u{1e}" +
@@ -10737,7 +10736,6 @@ let en_packed : String =
 "Couldn't {what}: {error}\u{1e}" +
 "{what}: {error}\u{1e}" +
 "{step} first\u{1e}" +
-"See how\u{1e}" +
 "Details\u{1e}" +
 "Share\u{1e}" +
 "Debugging shared with {name}\u{1e}" +
@@ -15661,7 +15659,6 @@ let ja_packed : String =
 "{what}できませんでした：{error}\u{1e}" +
 "{what}：{error}\u{1e}" +
 "先に{step}必要があります\u{1e}" +
-"手順を見る\u{1e}" +
 "詳細\u{1e}" +
 "共有\u{1e}" +
 "{name} にデバッグを共有中\u{1e}" +
@@ -20585,7 +20582,6 @@ let ko_packed : String =
 "{what} 실패: {error}\u{1e}" +
 "{what}: {error}\u{1e}" +
 "먼저 {step}\u{1e}" +
-"방법 보기\u{1e}" +
 "상세 정보\u{1e}" +
 "공유\u{1e}" +
 "{name}에 디버깅 공유 중\u{1e}" +
@@ -25509,7 +25505,6 @@ let zh_packed : String =
 "无法{what}：{error}\u{1e}" +
 "{what}：{error}\u{1e}" +
 "需要先{step}\u{1e}" +
-"查看步骤\u{1e}" +
 "详情\u{1e}" +
 "共享\u{1e}" +
 "正在共享调试给 {name}\u{1e}" +
@@ -30433,7 +30428,6 @@ let zh_tw_packed : String =
 "無法{what}：{error}\u{1e}" +
 "{what}：{error}\u{1e}" +
 "需要先{step}\u{1e}" +
-"查看步驟\u{1e}" +
 "詳情\u{1e}" +
 "共享\u{1e}" +
 "正在共享偵錯給 {name}\u{1e}" +
@@ -35287,6 +35281,9 @@ pub let bars_from : Double = 0.9
 // origin: review.pion (待处理 gone through one after another, each window's own)
 pub let review : ShellSignal[Option[Review]] = ShellSignal::new(signals::signal_ref(Option::None))
 
+// A request to return to belongs to the window in which it was opened.
+pub let security_return : ShellSignal[Option[SecurityReturn]] = ShellSignal::new(signals::signal_ref(Option::None))
+
 // origin: viewer.mbt:827:5:45:52
 pub let viewer : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
 
@@ -35659,6 +35656,8 @@ let init_viewer_tab : Unit = {
   })
   // (an account's pages of the open web let go of as it leaves: web_page.pion)
   on_account_revoked(web_sessions_owner_left)
+  on_account_revoked(fn(sub) { forget_security_return(sub, "") })
+  on_workspace_owner_change(fn(ws, old, _) { forget_security_return(old, ws) })
   on_workspace_owner_change(fn(ws, old_owner, _new_owner) {
     tab_viewers_revoke_matching(fn(t) { t.ws == ws && t.owner == old_owner })
     if old_owner == "\u{3}revoked" {
@@ -37921,6 +37920,7 @@ let init_window_shell : Unit = {
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
   // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
+  shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })

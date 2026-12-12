@@ -21,6 +21,7 @@ import "utf16"
 
 ///|
 pub struct Fixture {
+  pub mut device_approved : Bool
   pub mode : String
   pub mut workspace : String
   pub mut appearance : String
@@ -1624,6 +1625,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // this device off the person's own lock, its request to be approved first (chat-phone-outside), or no lock of
     // theirs yet, the request as the core says it then: nothing first (chat-phone-none). Granted on the phone (-linked-,
     // -step-): lent to the chat's station as the card says it holds the phone (fixture_phone_lend)
+    "lock" | "adbShare" | "rigs" | "vaults" if approval_chat(f.mode) => approval_topic(f, name)
     "adbShare" if f.mode.starts_with("chat-phone") =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("sharing", codec::Json::False), ("phase", codec::Json::String("off")), ("tunnels", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("on", (if (f.mode != "chat-phone-off" && f.mode != "chat-phone-step-off") { codec::Json::True } else { codec::Json::False })), ("lends", fixture_phone_lend(f.mode)), ("pairPort", if f.mode == "chat-phone-step-code" { codec::Json::Number(37115.0, Option::None) } else { codec::Json::Null }), ("personal", if f.mode == "chat-phone-multi" {
       // (two accounts signed in here: another's lock has this device on it; the workspace's account, u1, is to be
@@ -1635,12 +1637,10 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       })]))])
     } else {
       codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s")), ("email", codec::Json::String("lin@example.com")), ("standing", match f.mode {
-        "chat-phone-outside" => codec::Json::String("outside")
         "chat-phone-none" => codec::Json::String("none")
         _ => codec::Json::String("member")
       }), ("devices", codec::Json::Array([]))]))])
     }), ("grants", match f.mode {
-      "chat-phone-outside" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("s")), ("join", codec::Json::True)]))])
       "chat-phone-multi" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("u1")), ("join", codec::Json::True)]))])
       "chat-phone-none" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("s"))]))])
       _ => codec::Json::Array([])
@@ -1651,7 +1651,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
     "workspace" | "plugins" if plugin_mode(f.mode) && (name == "plugins" || fixture_plugin_ask_topic(f.mode, name) is Some(_)) => fixture_plugin_ask_topic(f.mode, name)
     "rigs" if f.mode.starts_with("chat-rig") =>
-    Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", if f.mode == "chat-rig-outside" { codec::Json::String("outside") } else { codec::Json::String("member") }), ("rigs", codec::Json::Array([]))])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", codec::Json::String("member")), ("rigs", codec::Json::Array([]))])))
     // the workspace's own plugins on its station (plugins_fixture.pion)
     "plugins" => fixture_plugins_topic(f.mode, params)
     "plugin" => fixture_plugin_topic(f.mode, params)
@@ -2495,6 +2495,7 @@ fn f_language(f : Fixture) -> String {
 /// A made-up core of `mode` as it begins (fixture: what it serves).
 fn made_fixture(mode : String) -> Fixture {
   Fixture::{
+    device_approved: false,
     mode: if mode == "" { "home" } else { mode },
     workspace: "ws1",
     appearance: if mode.ends_with("-dark") || ui::env("MBUI_DARK") == "1" {

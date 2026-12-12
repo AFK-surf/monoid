@@ -430,6 +430,7 @@ export type PersonalEnv = {
   signBase?: (bytes: Uint8Array) => Effect.Effect<string, CoreError>;
   label: () => string;
   changed: () => void;
+  readChanged?: (sub: string) => void;
   /// The key this device signs workspaces' locks with (its signer), none while it has none: its entry on the chain
   /// says it, so any device of the person's that signs in a workspace can put the others in there (`signKeys`).
   signKey?: () => string | null;
@@ -1438,9 +1439,12 @@ export class PersonalLock {
     };
     const read = makeRead(fresh);
     if (this.#readNo.get(sub) === no) {
-      const was = this.#lastRead.get(sub)?.elsewhere ?? [];
-      this.#lastRead.set(sub, storeFresh === fresh ? read : makeRead(storeFresh));
-      if (was.map(headOf).join("|") !== elsewhere.map(headOf).join("|")) this.#env.changed();
+      const was = this.#lastRead.get(sub);
+      const next = storeFresh === fresh ? read : makeRead(storeFresh);
+      this.#lastRead.set(sub, next);
+      const noneChanged = (was?.keptNone ?? false) !== next.keptNone || (was?.heardNone ?? false) !== next.heardNone;
+      if ((was?.elsewhere ?? []).map(headOf).join("|") !== elsewhere.map(headOf).join("|")) this.#env.changed();
+      else if (noneChanged && this.standing(sub) === "none") this.#env.readChanged?.(sub);
     }
     return read;
   }

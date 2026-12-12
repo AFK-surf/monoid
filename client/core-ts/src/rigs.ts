@@ -177,8 +177,9 @@ export class Rigs {
   }
 
   /// The person's own lock moved on (this device let in on it, or taken off): what each workspace's topic says of it too.
-  touched(): void {
-    for (const workspace of new Set([...this.#said.values()].map((s) => s.workspace))) this.#env.store.invalidate({ topic: "rigs", workspace });
+  touched(workspace: string): void {
+    // The account count can change even before a station has sent its first list.
+    this.#env.store.invalidate({ topic: "rigs", workspace });
   }
 
   // ── the topic ──
@@ -226,6 +227,7 @@ export class Rigs {
       // Whether this device signs as its person: an app's (a web page keeps no key of their own lock), on that lock.
       app: env.host.appKeys === true,
       personal: standing,
+      ...(sub !== null && standing === "member" ? { ownDeviceCount: env.personal().chain(sub)?.devices.size } : {}),
       rigs,
     };
   }

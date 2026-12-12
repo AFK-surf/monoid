@@ -980,6 +980,24 @@ fn ClientCore::pair_adopt_said(self : ClientCore, ws : String, p : base_codec::J
   }
 }
 
+fn ClientCore::own_lock_view(self : ClientCore, inp : views::SafeModeInput, metadata : Option[Array[base_codec::Json]]) -> Option[base_codec::Json] {
+  let sub = self.membership.effective_sub()
+  if sub == "" || sub != inp.viewer_sub { return None }
+  let standing = self.personal_standing()
+  let devices = if standing == "member" {
+    match self.personal_pin_view().devices { Some(ds) => ds.values(); None => [] }
+  } else { [] }
+  let st = self.lock_writes.personal
+  let checking = standing == "none" && (st.page_reading || !st.page_checked) && self.needs_personal_read()
+  Some(views::lock_own(inp, standing, self.personal_key(), devices, self.pair_now_secs(), self.lang, self.cloud_origin, metadata, checking))
+}
+
+fn ClientCore::own_device_count(self : ClientCore) -> Option[Int] {
+  if self.membership.effective_sub() != "" && self.personal_standing() == "member" {
+    match self.personal_pin_view().devices { Some(ds) => Some(ds.length()); None => None }
+  } else { None }
+}
+
 /// The `lock` topic's value with this device's try in its `me` (`lockView`'s `pair`), where it waits there (not in the
 /// lock, or an app in it that does not sign with this device's key).
 fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
