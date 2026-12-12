@@ -488,7 +488,10 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     let r = b
     // (none to pick: said so)
     r.show(fn() { !offers() }, fn(n) { sf::words_node(n, fn() { sf::t("web-main.model.none") }, fn() { muted_look }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
-    r.show(fn() { offers() && instead() != "" }, fn(n) { sf::words_node(n, instead, fn() { muted_look }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
+    r.show(fn() { offers() && instead() != "" }, fn(n) {
+      n.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      sf::words_node(n, instead, fn() { triple_muted_lines }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    }, loc="src/sfpages/model_triple.pion@stillfail")
     r.show(full, fn(m) {
       m.pick(fn() { (settings::text(settings::field(vo(), "maker"), "id"), runtime()) }, fn(k, x) { sf::maker_mark_node(k, x.0, x.1, 14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     }, loc="src/sfpages/model_triple.pion@stillfail")
