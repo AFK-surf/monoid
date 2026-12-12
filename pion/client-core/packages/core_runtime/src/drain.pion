@@ -18,7 +18,7 @@ fn app_waits() -> Bool {
 /// A topic a frame says again (`emit_topic_refresh`'s arguments), waiting its turn.
 struct FrameRefresh {
   name : String
-  only : (protocol::Topic) -> Bool
+  only : Option[(protocol::Topic) -> Bool]
   changed_keys : Option[Array[(String, String)]]
   header_only : Bool
   touched_threads : Option[Map[String, Bool]]
@@ -67,7 +67,7 @@ let FRAME_REFRESHES_MOST : Int = 64
 fn refresh_later(
   sess : RuntimeSession,
   name : String,
-  only : (protocol::Topic) -> Bool = fn(_topic) { true },
+  only : Option[(protocol::Topic) -> Bool] = None,
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
   touched_threads : Option[Map[String, Bool]] = None,
@@ -106,20 +106,43 @@ fn refresh_later(
 fn refresh_later_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit {
   for told in sync::refresh_scoped(cause) {
     let (name, only) = told
-    refresh_later(sess, name, only=only)
+    refresh_later(sess, name, only=Some(only))
+  }
+}
+
+/// Only a completed refresh with no filter can stand in for the call's own refresh of that topic.
+fn run_frame_refresh(sess : RuntimeSession, r : FrameRefresh, whole : Option[Array[String]]) -> Unit {
+  let from = pion_core_mono_us()
+  emit_topic_refresh(
+    sess,
+    r.name,
+    changed_keys=r.changed_keys,
+    header_only=r.header_only,
+    touched_threads=r.touched_threads,
+    focus_targets=r.focus_targets,
+    unresolved_chat_ids=r.unresolved_chat_ids,
+    only=r.only.unwrap_or(fn(_topic) { true }),
+    deferred_only=r.deferred_only,
+    dirty_pages=r.dirty_pages,
+  )
+  sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
+  if whole is Some(names) && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
+  r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
+  r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages {
+    names.push(r.name)
   }
 }
 
 /// The topics waiting made, the first at once, then each while the app sends nothing (or while more than
 /// `FRAME_REFRESHES_MOST` wait); whether any is left for a later turn.
-fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
+fn run_frame_refreshes(sess : RuntimeSession, whole : Option[Array[String]] = None) -> Bool {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch || sess.stopped || !frame_refreshes_may(sess) {
     q.let_go()
     return false
   }
   if q.own_from >= 0 {
-    return run_own_refreshes(sess)
+    return run_own_refreshes(sess, whole)
   }
   let mut first = true
   while q.head < q.waiting.length() {
@@ -129,20 +152,7 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
     first = false
     let r = q.waiting[q.head]
     q.head += 1
-    let from = pion_core_mono_us()
-    emit_topic_refresh(
-      sess,
-      r.name,
-      changed_keys=r.changed_keys,
-      header_only=r.header_only,
-      touched_threads=r.touched_threads,
-      focus_targets=r.focus_targets,
-      unresolved_chat_ids=r.unresolved_chat_ids,
-      only=r.only,
-      deferred_only=r.deferred_only,
-      dirty_pages=r.dirty_pages,
-    )
-    sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
+    run_frame_refresh(sess, r, whole)
     // (its account moved on while it was made: what waits is of the one before)
     if q.epoch != sess.core.account_epoch {
       q.let_go()
@@ -172,7 +182,7 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
 /// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing, as a
 /// wake makes them), what waited before it left in its place for the wake the host runs after the message; whether any
 /// is left.
-fn run_own_refreshes(sess : RuntimeSession) -> Bool {
+fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]]) -> Bool {
   let q = sess.refreshes
   let start = if q.own_from > q.head { q.own_from } else { q.head }
   let mut at = start
@@ -182,20 +192,7 @@ fn run_own_refreshes(sess : RuntimeSession) -> Bool {
     }
     let r = q.waiting[at]
     at += 1
-    let from = pion_core_mono_us()
-    emit_topic_refresh(
-      sess,
-      r.name,
-      changed_keys=r.changed_keys,
-      header_only=r.header_only,
-      touched_threads=r.touched_threads,
-      focus_targets=r.focus_targets,
-      unresolved_chat_ids=r.unresolved_chat_ids,
-      only=r.only,
-      deferred_only=r.deferred_only,
-      dirty_pages=r.dirty_pages,
-    )
-    sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
+    run_frame_refresh(sess, r, whole)
     if q.epoch != sess.core.account_epoch {
       q.let_go()
       return false
@@ -235,22 +232,22 @@ fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
   false
 }
 
-fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
+fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None) -> Option[Int64] {
   let steps = sess.telemetry.steps
   if steps.own_mark < 0L {
-    return drain_turn(sess)
+    return drain_turn(sess, whole)
   }
   // (inside an app's message: its drain a step of its own too, `drain_in:<the message's step>`, so a message that
   // held the thread says whether its own work or its drain did)
   let from = pion_core_mono_us()
-  let due = drain_turn(sess)
+  let due = drain_turn(sess, whole)
   steps.note_part("drain_in", steps.taking, from, pion_core_mono_us())
   // (a route its own tasks told is the message's, no step of a wake's)
   let _ = answering_of(slot_dev(sess))
   due
 }
 
-fn drain_turn(sess : RuntimeSession) -> Option[Int64] {
+fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
   let slots = all_slots(dev)
@@ -272,7 +269,7 @@ fn drain_turn(sess : RuntimeSession) -> Option[Int64] {
   let mut drained = false
   let frame_from = pion_core_mono_us()
   for i in 0..<slots.length() {
-    if !slots[i].stopped && drain_slot_frame(slots[i], epochs[i]) {
+    if !slots[i].stopped && drain_slot_frame(slots[i], epochs[i], if physical_equal(slots[i], sess) { whole } else { None }) {
       drained = true
     }
   }
@@ -405,7 +402,7 @@ fn earlier_due(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
 
 /// One slot's frame after the shell's turn: its core's events forwarded and the topics they touch told again. False
 /// where its account moved on (or is signed out) since `captured_epoch`: its frame let go of unsent.
-fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
+fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64, whole : Option[Array[String]]) -> Bool {
   // (the pages the app left behind as it was hidden, shown again by a message other than `client.focus`, which says
   // them itself as it ends: each in its turn, or at once where no frame says anything, `refresh_unseen_later`)
   if sess.refreshes.own_from < 0 {
@@ -483,7 +480,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
     }
     for told in sess.core.station_tally_refresh(st, t, chat_subs) {
       match told {
-        sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=only)
+        sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=Some(only))
         sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
         sync::ChatRefresh::Chats(keys) => refresh_later(sess, "chats", changed_keys=keys)
         sync::ChatRefresh::ChatsHead => refresh_later(sess, "chats", changed_keys=Some([]), header_only=true)
@@ -510,7 +507,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   }
   for told in sess.core.choose_touched_refresh(preset_overview=preset_overview) {
     let (name, only) = told
-    refresh_later(sess, name, only=only)
+    refresh_later(sess, name, only=Some(only))
   }
   // the faces' files, the files' tabs, where a drive's files were left, a shared thing's sheet and the composer it
   // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
@@ -523,7 +520,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   for st in sess.core.take_links_recaused() {
     for told in sess.core.link_surface_refresh(st) {
       let (name, only) = told
-      refresh_later(sess, name, only=only)
+      refresh_later(sess, name, only=Some(only))
     }
   }
   let focus_targets = sess.core.take_focus_chats_touched()
@@ -533,7 +530,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
   for told in sess.core.changelog_touched_refresh() {
     let (name, only) = told
-    refresh_later(sess, name, only=only)
+    refresh_later(sess, name, only=Some(only))
   }
   // a workspace's ways kept here moved, or its shared settings did (`workspaceWays`)
   // the password manager's state, a station's requests of it, or how a chat's password card is answered
@@ -575,7 +572,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   // the bug reports' replies, a job's log and a station's cards, its jobs: `sync`'s `cc_touched_refresh.pion`)
   for told in sess.core.touched_refresh() {
     let (name, only) = told
-    refresh_later(sess, name, only=only)
+    refresh_later(sess, name, only=Some(only))
   }
   for name in sess.core.dirty_page_names() { refresh_later(sess, name, dirty_pages=true) }
   // a workspace renamed from here, shown at once or let go of (`cc_ws_renames.pion`): its page, and every account's list
@@ -602,6 +599,6 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
     refresh_later(sess, "lock")
   }
   if sess.db.take_full_changed() { refresh_later(sess, "status") }
-  let _ = run_frame_refreshes(sess)
+  let _ = run_frame_refreshes(sess, whole=whole)
   true
 }

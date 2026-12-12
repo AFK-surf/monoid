@@ -830,7 +830,7 @@ test("the first settings subscriptions answer before cache.usage on a device hol
     const target = { station, thread: 100 };
     const changes = [
       { id: 31, subscribe: { topic: "chat", ...target } },
-      { id: 32, call: "prefs.set", params: { workspace: "w2", offlineFiles: true } },
+      { id: 32, call: "prefs.set", params: { workspace: "w2", appearance: "dark" } },
       { id: 33, call: "client.focus", params: { visible: true, focused: true, workspace } },
       { id: 34, subscribe: { topic: "chatJobs", station, session: "s100", summary: true, compact: true } },
       { id: 35, call: "chat.place", params: target },
@@ -839,6 +839,9 @@ test("the first settings subscriptions answer before cache.usage on a device hol
       "wake",
     ];
     const switched = await coldRuntime(dir, accounts, files, changes);
+    const saved = switched.frames.find((f) => f.id === 32);
+    assert.ok(saved && !("error" in saved), JSON.stringify(saved));
+    assert.equal(saved.ok, null);
     const chatFrames = switched.frames.filter((f) => f.id === 31);
     assert.equal(chatFrames[0].value.messages.length, 10);
     const recordReads = (a, b) =>

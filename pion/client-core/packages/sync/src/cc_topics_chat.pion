@@ -210,7 +210,7 @@ pub fn ClientCore::answer_chats_topic(
     utc_offset_at=self.utc_offset_at,
     changed_keys=changed_keys,
     header_only=header_only,
-    archive_hint=store::device_archive_hint(self.db),
+    archive_hint=self.current_archive_hint(),
     lang=host.lang,
     syncing=self.history_syncing(brief_addresses(briefs)),
     filter=filter,
@@ -1231,11 +1231,11 @@ fn ClientCore::chat_whole_row_shown(
   let made = match raw {
     Some(r) => {
       let said_unread = Some(if present::cj_bool(r, "unread") == Some(true) { 1 } else { 0 })
-      views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true)
+      views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true, archive_hint=Some(self.current_archive_hint()))
     }
     None => views::project_chat_row_with_source(
       self.db, st, sess, briefs, marks, self.rt.now(), self.lang,
-      Some(fn(s : String) -> Bool { self.can_read_station(s) }), true, resolved~,
+      Some(fn(s : String) -> Bool { self.can_read_station(s) }), true, resolved~, archive_hint=Some(self.current_archive_hint()),
     )
   }
   match made {
