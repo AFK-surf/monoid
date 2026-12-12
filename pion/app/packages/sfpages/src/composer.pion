@@ -365,10 +365,11 @@ fn remove_label(v : Option[codec::Json], name : String) -> String {
 }
 
 ///|
-/// How much of a waiting file the station has (its `sent` of its size), once it says.
+/// The fraction of the file the client has sent. The station confirms receipt separately.
 fn gone_up(v : Option[codec::Json]) -> Option[Double] {
+  let size = settings::number(v, "size")
   match settings::field(v, "sent") {
-    Some(codec::Json::Number(sent, _)) => Some(sent / sf::dmax(settings::number(v, "size"), 1.0))
+    Some(codec::Json::Number(sent, _)) if size > 0.0 => Some(sent / size)
     _ => Option::None
   }
 }
