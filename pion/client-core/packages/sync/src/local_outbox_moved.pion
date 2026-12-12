@@ -238,6 +238,16 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
     sql::SqlResult::Ok(first) => first
   }
   self.retarget_send(send, dest)
+  // (each message moved with it takes its own send along, found where the message was before it moved: one queued
+  // behind the one out carries a send of its own, which no `send` names and no event moved; the one `send` named is
+  // moved once, above)
+  for item in messages {
+    let m = item.1
+    match self.send_trace_id(m.station, Some(m.thread), None, m.client_key) {
+      Some(id) if Some(id) != send => self.retarget_send(Some(id), dest)
+      _ => ()
+    }
+  }
   for item in overlays {
     item.1.on_done = None
     self.unindex_overlay(item.0)
@@ -279,7 +289,7 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   if let Some((from, next)) = first_move {
     self.in_flight_pending.remove(first_sends_key(station, session))
     let target = store::ChatLocation::{ ..dest, thread: next.thread }
-    for m in from.queue { self.retarget_send(self.send_trace_id(station, j_str(m, "id")), target) }
+    for m in from.queue { self.retarget_send(self.send_trace_id(station, None, Some(from.session), j_str(m, "id")), target) }
     // Both ends are committed. Publish both before a callback can append or clear either queue.
     let key = first_sends_key(next.station, next.session)
     self.set_first(first_sends_key(station, session), None)

@@ -74,7 +74,7 @@ fn LocalOutbox::keep_delivering(self : LocalOutbox, msg : OutboxMessage) -> Bool
     sql::SqlResult::Ok(_) => true
     sql::SqlResult::Err(e) => {
       msg.raw_json = was
-      self.send_failed(msg.station, msg.client_key)
+      self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
       msg.state = "failed"
       msg.unreached = false
       msg.error = Some(OUTBOX_STORAGE + e.message)
