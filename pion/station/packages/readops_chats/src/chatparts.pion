@@ -52,11 +52,10 @@ fn said_of_body(
   let r_n = readops_core::field(r, "n")
   let r_ak = readops_core::field(r, "author_kind")
   let r_author = readops_core::field(r, "author")
-  if !legacy && base_codec::json_eq(r_ak, base_codec::json_str("station")) {
-    match said_past_station(db, thread, r_n) {
-      Ok(Some(v)) => return Ok(v)
-      Ok(None) => ()
-      Err(e) => return Err(e)
+  if base_codec::json_eq(readops_core::author_kind(r_ak), base_codec::json_str("station")) {
+    return match station_choice(db, thread, r_n, r_author) {
+      Ok(message) => said_past_station(db, thread, message, legacy=legacy)
+      Err(e) => Err(e)
     }
   }
   let person = base_codec::json_eq(r_ak, base_codec::json_str("person"))
@@ -145,81 +144,63 @@ fn said_of_body(
   )
 }
 
-/// A chat whose latest message is the station's own notice that asks nothing of anyone (`已切换账号：…`, a context
-/// compacted: `SAID_INFORMATIONAL_SQL`) is not unread for it: what counts is the latest before it that is not such a
-/// notice (`said`), within the 64 messages before it, with the latest before that its author did not write (`other`,
-/// none past those 64). Only the unread count goes by this: a row's `last` (thread_state `said_n`,
-/// LISTED_LAST_SAID_*) still shows the notice; a failure's notice (`⚠️`), one relaying a person's words and any other
-/// of the station's count as ever. None: the latest is no such notice, or 64 of them in a row (read as before); JSON
-/// null: nothing but such notices, nothing unread (station/test/reference/store.ts `saidOf`).
+/// Find the same message for the preview and unread boundary. Old stores without notice or
+/// change cannot identify routine messages, so keep the original station head there.
+fn station_choice(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  n : base_codec::Json,
+  author : base_codec::Json,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  match db.first(readops_core::LISTED_MESSAGE_N_SQL, [thread, n]) {
+    Ok(Some(r)) => Ok(base_codec::json_obj([
+      ("n", readops_core::field(r, "n")),
+      ("authorKind", readops_core::author_kind(readops_core::field(r, "author_kind"))),
+      ("author", readops_core::field(r, "author")),
+      ("createdAt", readops_core::field(r, "at")),
+    ]))
+    Ok(None) => Ok(base_codec::json_null())
+    Err(e) if e.message.contains("no such column: notice") || e.message.contains("no such column: change") => {
+      Ok(base_codec::json_obj([("n", n), ("authorKind", base_codec::json_str("station")), ("author", author)]))
+    }
+    Err(e) => Err(readops_core::map_sql_err(e))
+  }
+}
+
+/// Only look behind a person. The notice tail does not consume any of the 64 earlier messages.
 fn said_past_station(
   db : sql_db::Db,
   thread : base_codec::Json,
-  r_n : base_codec::Json,
-) -> Result[Option[base_codec::Json], readops_core::ReadError] {
-  if !said_informational(db, thread, r_n) {
-    return Ok(None)
+  message : base_codec::Json,
+  legacy : Bool = false,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  if message is base_codec::Json::Null {
+    return Ok(message)
   }
-  let nearby = match db.all(readops_core::SAID_SCAN_SQL, [thread, r_n, base_codec::json_num(64.0)]) {
-    Ok(rs) => rs
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  let station = base_codec::json_str("station")
-  let passed = fn(row : Map[String, base_codec::Json]) -> Bool {
-    base_codec::json_eq(readops_core::field(row, "author_kind"), station) &&
-    said_informational(db, thread, readops_core::field(row, "n"))
-  }
-  let mut at = -1
-  for i in 0..<nearby.length() {
-    if !passed(nearby[i]) {
-      at = i
-      break
-    }
-  }
-  if at < 0 {
-    if nearby.length() == 64 {
-      return Ok(None)
-    }
-    return Ok(Some(base_codec::json_null()))
-  }
-  let p = nearby[at]
-  let p_n = readops_core::field(p, "n")
-  let p_ak = readops_core::field(p, "author_kind")
-  let p_author = readops_core::field(p, "author")
-  let mut other = p_n
-  if base_codec::json_eq(p_ak, base_codec::json_str("person")) {
+  let n = readops_core::json_val_or_null(message, "n")
+  let kind = readops_core::json_val_or_null(message, "authorKind")
+  let author = readops_core::json_val_or_null(message, "author")
+  let mut other = n
+  if base_codec::json_eq(kind, base_codec::json_str("person")) {
     other = base_codec::json_null()
-    for j in (at + 1)..<nearby.length() {
-      let q = nearby[j]
-      if passed(q) {
+    let sql = if legacy { readops_core::LEGACY_LISTED_OTHER_SQL } else { readops_core::LISTED_OTHER_SQL }
+    let nearby = match db.all(sql, [thread, n]) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<nearby.length() {
+      let row = nearby[i]
+      if readops_core::num(readops_core::field(row, "routine")) == 1.0 {
         continue
       }
-      if !base_codec::json_eq(readops_core::field(q, "author_kind"), base_codec::json_str("person")) ||
-      !base_codec::json_eq(readops_core::field(q, "author"), p_author) {
-        other = readops_core::field(q, "n")
+      if !base_codec::json_eq(readops_core::field(row, "author_kind"), kind) ||
+      !base_codec::json_eq(readops_core::field(row, "author"), author) {
+        other = readops_core::field(row, "n")
         break
       }
     }
   }
-  Ok(
-    Some(
-      base_codec::json_obj([
-        ("n", p_n),
-        ("authorKind", p_ak),
-        ("author", p_author),
-        ("other", other),
-      ]),
-    ),
-  )
-}
-
-/// Whether the message at `n` is the station's notice that asks nothing (a store whose entries keep no `change` or
-/// `notice`, one from before: none is).
-fn said_informational(db : sql_db::Db, thread : base_codec::Json, n : base_codec::Json) -> Bool {
-  match readops_core::one(db, readops_core::SAID_INFORMATIONAL_SQL, [thread, n]) {
-    Ok(Some(_)) => true
-    _ => false
-  }
+  Ok(base_codec::json_obj([("n", n), ("authorKind", kind), ("author", author), ("other", other)]))
 }
 
 /// `store.ts` `saidOf`: a chat's latest message that counts as unread and the latest before it its author did not write.
@@ -266,15 +247,16 @@ pub fn said_of_batch(
     let thread = readops_core::field(r, "thread")
     let r_ak = readops_core::field(r, "author_kind")
     let r_author = readops_core::field(r, "author")
-    if base_codec::json_eq(r_ak, base_codec::json_str("station")) {
-      match said_past_station(db, thread, r_n) {
-        Ok(Some(v)) => {
-          out.set(sql_db::stringify_json(thread), v)
-          continue
-        }
-        Ok(None) => ()
+    if base_codec::json_eq(readops_core::author_kind(r_ak), base_codec::json_str("station")) {
+      let message = match station_choice(db, thread, r_n, r_author) {
+        Ok(v) => v
         Err(e) => return Err(e)
       }
+      match said_past_station(db, thread, message) {
+        Ok(v) => out.set(sql_db::stringify_json(thread), v)
+        Err(e) => return Err(e)
+      }
+      continue
     }
     let person = base_codec::json_eq(r_ak, base_codec::json_str("person"))
     let (bknown, bother) = if !person {

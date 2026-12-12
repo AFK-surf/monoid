@@ -163,6 +163,40 @@ test("changes while the first shared list is read are included in its baseline",
   await stream.close();
 });
 
+test("handover updates only changed shared rows from an older row version", async () => {
+  const time = testClock();
+  const file = join(mkdtempSync(join(tmpdir(), "events-")), "run", "events.json");
+  const before = setup(time.clock, { file, previous: previous() });
+  const stable = { id: "2", ws: "w", lastActiveAt: 20 };
+  before.rows["a@x"] = [{ id: "1", ws: "w", lastActiveAt: 30 }, stable];
+  const lost = await opened(before.events);
+  before.change({ type: "session", key: "1" });
+  await settle();
+  const heard = lost.got.findLast((e) => e.id)!.id!;
+  await before.events.handOver();
+  await lost.close();
+  const handed = JSON.parse(readFileSync(file, "utf8"));
+  const corrected = { id: "1", ws: "w", lastActiveAt: 10 };
+  before.rows["a@x"] = [stable, corrected];
+  for (const rowVersion of [undefined, 2]) {
+    handed.shared.rowVersion = rowVersion;
+    writeFileSync(file, JSON.stringify(handed));
+    const after = setup(time.clock, { file, previous: previous() }, before);
+    // The previous process is gone. Hand over again while its file is still being read.
+    await Promise.resolve();
+    await after.events.handOver();
+    assert.deepEqual(after.reads.filter((op) => op === "sharedOf"), ["sharedOf"]);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 1);
+    const next = setup(time.clock, { file, previous: previous() }, after);
+    const back = await opened(next.events, heard);
+    await settle();
+    assert.equal(back.resumed, true);
+    assert.deepEqual(back.got.filter((e) => e.event === "chat-shared").map((e) => e.data), [corrected]);
+    assert.ok(!next.reads.includes("sharedOf"), "same version reuses the baseline");
+    await back.close();
+  }
+});
+
 test("an old handover without a shared baseline cannot resume a shared stream", async () => {
   const time = testClock();
   const file = join(mkdtempSync(join(tmpdir(), "events-")), "run", "events.json");

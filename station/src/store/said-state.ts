@@ -10,11 +10,13 @@ export const SAID_STATE = `SELECT s.said_n, s.said_other_n, s.said_other_known,
 export const SAID_SCAN = `SELECT n, author_kind, author FROM entries INDEXED BY entries_said
   WHERE thread = ?1 AND kind = 'message' AND letter IS NULL AND n < ?2 ORDER BY n DESC LIMIT ?3`;
 export const SAID_BATCH_SIZE = 64;
-/// Whether the message at ?2 of thread ?1 is the station's own notice that asks nothing of anyone: a run change (an
-/// account, model or effort switched: `change`) or one of these codes, not a failure's (`⚠️`, `failed`). Such a notice
-/// at a chat's end leaves it read (reference/store.ts `saidOf`, stillfail-pion `said_past_station`); every other
-/// station message counts (a failure, a person's words it relays: `station.cc.said`, `station.relay.opening`).
-export const SAID_INFORMATIONAL = "SELECT 1 AS x FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' AND author_kind = 'station' AND COALESCE(text, '') NOT LIKE '⚠️%' AND (change IS NOT NULL OR (json_valid(notice) AND COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND json_extract(notice, '$.key') IN ('station.notice.runAccountChanged', 'station.notice.runChanged', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshCold', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.session.opened')))";
+/// Only an uncoded change counts as routine on its own. Keep failures, warnings, relayed words and
+/// unknown or damaged notices. The sidebar preview and unread boundary share this rule.
+const SAID_INFORMATIONAL = "CASE WHEN author_kind IN ('station','ember','stillfail') AND COALESCE(text, '') NOT LIKE '⚠️%' THEN (notice IS NULL AND change IS NOT NULL) OR CASE WHEN json_valid(notice) THEN COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND COALESCE(json_extract(notice, '$.key') IN ('station.notice.runAccountChanged', 'station.notice.runChanged', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshCold', 'station.notice.afreshRefused', 'station.notice.codexUpdating', 'station.notice.overageBudget', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.session.opened', 'station.session.adoptedByAgent'), 0) ELSE 0 END ELSE 0 END";
+export const LISTED_MESSAGE = `SELECT n, author_kind, author, at FROM entries WHERE thread = ?1 AND n <= ?2 AND kind = 'message' AND letter IS NULL AND NOT (${SAID_INFORMATIONAL}) ORDER BY n DESC LIMIT 1`;
+export const LISTED_OTHER = `SELECT n, author_kind, author, ${SAID_INFORMATIONAL} AS routine FROM entries WHERE thread = ?1 AND n < ?2 AND kind = 'message' AND letter IS NULL ORDER BY n DESC LIMIT 64`;
+
+export const LEGACY_LISTED_OTHER = `SELECT n, author_kind, author, CASE WHEN kind = 'message' AND letter IS NULL THEN ${SAID_INFORMATIONAL} ELSE 1 END AS routine FROM entries WHERE thread = ?1 AND n < ?2 ORDER BY n DESC LIMIT 64`;
 
 export type Latest = { n: number; author_kind: string; author: string };
 export type State = { said_n: number | null; said_other_n: number | null; said_other_known: number | null;

@@ -139,8 +139,14 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
     Ok(log) => {
       ev.log = log
       match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" { ev.handed.set(k,v) } } }; _ => () }
-      ev.shared.told = load_handed_shared(handed, now)
       load_handed_names(handed, ev.shared.names)
+      match load_handed_shared(handed, now) {
+        Some((rows, current)) => {
+          ev.shared.told = Some(rows)
+          if !current { ev.queue_shared_dirty([], [], true) }
+        }
+        None => ()
+      }
       ev.listened = at
       ev.local_listened = match base_codec::json_get(handed,"local_listened") { Some(Bool(b)) => b; _ => true }
     }
@@ -704,7 +710,8 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   let file = self.data + "/run/events.json"
   // (a session's summary being read or waiting to be: its `session` not in the log yet, so none is written)
   let shared_reading = self.shared.reading
-  let shared_pending = self.shared_has_work()
+  // A second handover may precede the reader pool. Never stamp unchecked rows with the current version.
+  let shared_pending = self.shared.told.is_some() && self.shared_has_pending()
   let sessions_reading = self.shared.sessions.reading
   let sessions_pending = self.shared.sessions.pending.length()
   let dirty_shared = shared_reading || shared_pending || sessions_reading || sessions_pending > 0

@@ -26,7 +26,8 @@ function parseSharedSqlConst(name: string): string {
   const header = `pub let ${name.toUpperCase()} : String = `;
   const line = src.split(/\r?\n/).find((l) => l.startsWith(header));
   assert.ok(line !== undefined, `could not find ${name.toUpperCase()} in shared_sql.pion`);
-  const sql = JSON.parse(line.slice(header.length)) as string;
+  const sql = line.slice(header.length).split(/\s+\+\s+/)
+    .map((part) => part.startsWith('"') ? JSON.parse(part) : parseSharedSqlConst(part)).join("");
   assert.ok(sql.length > 0, `empty SQL body for ${name}`);
   return sql;
 }
@@ -297,16 +298,22 @@ test("D68 bulk readops matches TS reference 0-diff across all edge cases", { ski
   }
 });
 
-test("the sidebar seeks the latest queued letter and its timestamp by primary key", () => {
-  const data = mkdtempSync(join(tmpdir(), "mb-reader-letter-plan-"));
+test("the sidebar seeks backward from the latest message with or without entries_said", () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-sidebar-plan-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   try {
-    const sql = parseSharedSqlConst("latest_letter_task_at_sql");
-    const plan = store.db.prepare(`EXPLAIN QUERY PLAN SELECT ${sql} FROM threads t WHERE id = 1`).all()
-      .map((row) => row.detail).join("\n");
-    assert.match(plan, /SEARCH d USING COVERING INDEX sqlite_autoindex_letter_deliveries_1 \(thread=\?\)/);
-    assert.match(plan, /SEARCH l USING INDEX sqlite_autoindex_letters_1 \(thread=\? AND n=\?\)/);
-    assert.doesNotMatch(plan, /TEMP B-TREE/);
+    const check = (name: string) => {
+      const sql = parseSharedSqlConst(name);
+      const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(1, 100)
+        .map((row) => row.detail).join("\n");
+      assert.match(plan, /SEARCH entries USING INDEX (entries_said|sqlite_autoindex_entries_1) \(thread=\? AND n<\?\)/);
+      assert.doesNotMatch(plan, /SCAN entries|TEMP B-TREE/);
+    };
+    check("listed_message_n_sql");
+    check("listed_other_sql");
+    store.db.exec("DROP INDEX entries_said");
+    check("listed_message_n_sql");
+    check("legacy_listed_other_sql");
   } finally {
     store.close();
     rmSync(data, { recursive: true, force: true });
@@ -318,6 +325,7 @@ test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on st
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
   const queries: [string, string, unknown[]][] = [
+    ["listed_last_said_at_sql", parseSharedSqlConst("listed_last_said_at_sql"), [1, 2]],
     ["listed_last_said_all_sql", parseSharedSqlConst("listed_last_said_all_sql"), []],
     ["listed_last_said_of_sql", parseSharedSqlConst("listed_last_said_of_sql"), ["[1,2]"]],
     ["listed_first_text_all_sql", parseSharedSqlConst("listed_first_text_all_sql"), []],

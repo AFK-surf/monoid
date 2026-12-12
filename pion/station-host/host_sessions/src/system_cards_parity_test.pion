@@ -170,6 +170,20 @@ test "parity(said-past-station): informational station notices do not count as u
   dh_check(base_codec::json_stringify(prop(s6, "n")) == "2", "uncoded station notice counts: " + base_codec::json_stringify(s6))
   let s7 = match readops_chats::said_of(db, false, base_codec::json_int(7)) { Ok(v) => v; Err(_) => panic("said_of 7 failed") }
   dh_check(base_codec::json_stringify(prop(s7, "n")) == "2", "failure under switch still counts: " + base_codec::json_stringify(s7))
+  dh_check(db.exec(
+    "WITH RECURSIVE tail(n) AS (VALUES(5) UNION ALL SELECT n+1 FROM tail WHERE n<74) " +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,notice,at) " +
+    "SELECT t.id,n,'tail-'||t.id||'-'||n,'message',CASE t.id WHEN 2 THEN 'ember' ELSE 'stillfail' END,'station','update','{\"key\":\"station.notice.codexUpdating\"}',200+n FROM threads t,tail WHERE t.id IN (2,3);" +
+    "UPDATE entries SET change='{}',notice='{\"key\":\"station.notice.runChanged\",\"failed\":true}',text='failed' WHERE thread=4 AND n=2;" +
+    "UPDATE entries SET change='{}' WHERE thread=5 AND n=2;",
+  ).is_ok(), "seed old station authors, long notice tails and coded changes")
+  let batch = match readops_chats::said_of_batch(db, [base_codec::json_int(2), base_codec::json_int(3), base_codec::json_int(4), base_codec::json_int(5)]) {
+    Ok((rows, _)) => rows
+    Err(_) => panic("said_of_batch failed")
+  }
+  dh_check(base_codec::json_eq(batch["2"], s2), "the notice tail leaves the person and other author intact")
+  dh_check(batch["3"] is Null, "only notices still yields null")
+  dh_check(base_codec::json_eq(batch["4"], s4) && base_codec::json_eq(batch["5"], s5), "change cannot hide failure or relay")
   db.close()
 }
 

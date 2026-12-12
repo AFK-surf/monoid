@@ -1,8 +1,5 @@
-// The station's own notice that asks nothing (`已切换账号：…`, a context compacted) at a chat's end does not make it unread:
-// its row's `said` (what a device counts unread by, core chat-row.ts `unread`) is the latest message before it that is
-// no such notice, while its `last` (what the row shows and sorts by) is still the notice. A failure's notice (`⚠️`), a
-// person's words the station relays (`station.cc.said`) and a notice with no code still count. By the reader
-// (stillfail-pion readops_chats `said_past_station`) as by its reference, for the whole list and for one chat.
+// The sidebar skips routine station notices for both the preview and the activity time.
+// Only the search before a person is bounded to 64 messages. The preview also works without unread counts.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,10 +10,12 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { installLegacySaid, legacySaidStep } from "./reference/backfill/legacy-said-build.ts";
+import { installSaidState } from "./reference/backfill/said-state.ts";
 
 const binary = pionBinary();
 
-test("a station notice at a chat's end is not unread, and still its last", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the sidebar skips routine station notices and keeps the unread boundary", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "said-past-station-"));
   writeFileSync(join(data, "config.json"), "{}");
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -31,6 +30,7 @@ test("a station notice at a chat's end is not unread, and still its last", { ski
     store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 1000, ws: "w", createdBy: "p@x" } as Parameters<Store["insertSession"]>[0]);
     const id = store.openThread("ember", "CHAT", key, key, null).id;
     store.joinThread(id, key, "ember");
+    db.prepare("UPDATE threads SET created_at = 1 WHERE id = ?").run(id);
     return id;
   };
   // The agent answered, then the station said its account changed.
@@ -38,7 +38,8 @@ test("a station notice at a chat's end is not unread, and still its last", { ski
   say(switched, "person", "p@x", "go on");
   const answer = say(switched, "agent", "switched", "done");
   const switchedTo = (was: string, now: string) => ({ notice: { key: "station.notice.runAccountChanged", args: { was, now } } });
-  const notice = say(switched, "station", "station", "已切换账号：home → work", switchedTo("home", "work"));
+  store.editMessage("ember", "CHAT", "switched", String(ts), "done, edited");
+  say(switched, "station", "station", "已切换账号：home → work", switchedTo("home", "work"));
   // The person wrote last before the notice: the latest another wrote before it is the agent's.
   const mine = chat("mine");
   const before = say(mine, "agent", "mine", "ready");
@@ -63,28 +64,137 @@ test("a station notice at a chat's end is not unread, and still its last", { ski
   say(under, "agent", "under", "on it");
   const failedUnder = say(under, "station", "station", "⚠️ 本轮失败，回复以重试", { notice: { key: "station.notice.failed", failed: true } });
   say(under, "station", "station", "已切换账号：home → work", switchedTo("home", "work"));
+  const burst = chat("burst");
+  const earlier = say(burst, "agent", "burst", "ready");
+  say(burst, "station", "station", "compacted", { notice: { key: "station.notice.compacted" } });
+  const start = say(burst, "person", "p@x", "before the burst");
+  const rival = chat("rival");
+  say(rival, "agent", "rival", "later");
+  const created = now - 100_000 + ts * 10 + 1;
+  db.prepare("UPDATE threads SET created_at = ? WHERE id = ?").run(created, only);
+  for (let i = 0; i < 70; i++) {
+    for (const t of [burst, only]) say(t, "station", "station", "compacted", { notice: { key: "station.notice.compacted" } });
+  }
+  const routine = [
+    { key: "station.notice.overageBudget", args: { profile: "home" } },
+    { key: "station.notice.afreshRefused" },
+    { key: "station.notice.codexUpdating" },
+    { key: "station.session.adoptedByAgent", args: { from: "Assistant" } },
+  ];
+  const stored = db.prepare("SELECT json_extract(notice, '$.key') AS key FROM entries WHERE thread = ? AND n = ?");
+  for (const notice of routine) {
+    const n = say(only, "station", "station", notice.key, { notice });
+    assert.equal(stored.get(only, n)!.key, notice.key);
+  }
+  const oldAuthors = ["ember", "stillfail"].map((kind) => {
+    const id = chat("old-" + kind);
+    say(id, "station", "station", "switched", switchedTo("a", "b"));
+    db.prepare("UPDATE entries SET author_kind = ? WHERE thread = ?").run(kind, id);
+    return id;
+  });
+  const plain = chat("plain");
+  say(plain, "station", "station", "changed");
+  db.prepare("UPDATE entries SET change = '{}' WHERE thread = ?").run(plain);
+  const kept = ["station.session.handedToPerson", "station.session.openedForPerson", "station.notice.limitShownAccount", "station.cc.said", "station.notice.runChanged"].map((key) => {
+    const id = chat(key);
+    const n = say(id, "station", "station", key === "station.notice.runChanged" ? "⚠️ warning" : "needs attention");
+    db.prepare("UPDATE entries SET change = '{}', notice = ? WHERE thread = ?").run(JSON.stringify({ key }), id);
+    return [id, n] as const;
+  });
+  const change = chat("change");
+  const changed = say(change, "station", "station", "failed");
+  // A legacy notice can mark a failure without the warning prefix that the current writer adds.
+  db.prepare("UPDATE entries SET change = '{}', notice = ? WHERE thread = ? AND n = ?")
+    .run(JSON.stringify({ key: "station.notice.runChanged", failed: true }), change, changed);
+  const unknown = chat("unknown");
+  const future = say(unknown, "station", "station", "new notice");
+  db.prepare("UPDATE entries SET change = '{}', notice = ? WHERE thread = ? AND n = ?")
+    .run(JSON.stringify({ key: "station.notice.future" }), unknown, future);
+  const malformed = chat("malformed");
+  const bad = say(malformed, "station", "station", "unknown");
+  db.prepare("UPDATE entries SET change = '{}', notice = '{' WHERE thread = ? AND n = ?").run(malformed, bad);
   const worker = readersOf(data, null);
   const program = readersOf(data, binary);
   const shared = (r: Readers, threads: number[] | null) =>
     r.read("sharedChats", { viewer: { email: "p@x", workspace: "w", home: true }, sessions: threads === null ? null : [], threads }, "en").then((t) => JSON.parse(t));
   const rowsOf = (v: any) => new Map<number, any>((Array.isArray(v) ? v : v.rows).map((row: any) => [row.thread, row]));
   try {
-    for (const threads of [null, [switched], [mine, only], [failing, relayed, bare, under]]) {
+    const at = (t: number, n: number) => db.prepare("SELECT at FROM entries WHERE thread = ? AND n = ?").get(t, n)!.at;
+    const groups = [[switched], [mine, plain, ...oldAuthors], [failing, relayed, bare, under],
+      [burst, rival, only], [change, malformed, unknown, ...kept.map(([id]) => id)]];
+    for (const threads of [null, ...groups]) {
       const read = await shared(program, threads);
       assert.deepEqual(read, await shared(worker, threads));
       const rows = rowsOf(read);
-      for (const t of threads ?? [switched, mine, only, failing, relayed, bare, under]) assert.ok(rows.has(t), `chat ${t} is read`);
+      for (const t of threads ?? groups.flat()) assert.ok(rows.has(t), `chat ${t} is read`);
       if (rows.has(switched)) {
         assert.deepEqual(rows.get(switched).said, { n: answer, authorKind: "agent", author: "switched", other: answer });
-        assert.equal(rows.get(switched).last.seq, notice, "the row still shows the notice");
+        assert.equal(rows.get(switched).last.seq, answer);
+        assert.equal(rows.get(switched).last.text, "done, edited");
+        assert.equal(rows.get(switched).lastActiveAt, at(switched, answer));
       }
       if (rows.has(mine)) assert.deepEqual(rows.get(mine).said, { n: asked, authorKind: "person", author: "p@x", other: before });
-      if (rows.has(only)) assert.equal(rows.get(only).said ?? null, null);
-      for (const [t, n] of [[failing, failed], [relayed, cc], [bare, uncoded]] as const) {
-        if (rows.has(t)) assert.deepEqual(rows.get(t).said, { n, authorKind: "station", author: "station", other: n }, `${n} counts`);
+      for (const id of [only, plain, ...oldAuthors]) {
+        if (!rows.has(id)) continue;
+        assert.equal(rows.get(id).said ?? null, null);
+        assert.equal(rows.get(id).last, null);
+        assert.equal(rows.get(id).lastActiveAt, id === only ? created : 1);
       }
-      if (rows.has(under)) assert.equal(rows.get(under).said.n, failedUnder, "the failure under a switch counts");
+      if (rows.has(burst)) {
+        assert.deepEqual(rows.get(burst).said, { n: start, authorKind: "person", author: "p@x", other: earlier });
+        assert.equal(rows.get(burst).last.seq, start);
+        assert.equal(rows.get(burst).lastActiveAt, at(burst, start));
+        assert.deepEqual([...rows.keys()].filter((t) => t === only || t === burst || t === rival), [only, rival, burst]);
+      }
+      for (const [t, n] of [[under, failedUnder], [failing, failed], [relayed, cc], [bare, uncoded], [change, changed], [malformed, bad], [unknown, future], ...kept]) {
+        if (!rows.has(t)) continue;
+        assert.equal(rows.get(t).last.seq, n);
+        assert.equal(rows.get(t).lastActiveAt, at(t, n));
+        assert.deepEqual(rows.get(t).said, { n, authorKind: "station", author: "station", other: n }, `${n} counts`);
+      }
+      if (rows.has(mine)) {
+        assert.equal(rows.get(mine).last.seq, asked);
+        assert.equal(rows.get(mine).lastActiveAt, at(mine, asked));
+      }
     }
+    const reply = say(burst, "agent", "burst", "now first");
+    for (const threads of [null, [burst, rival]]) {
+      const result = await shared(program, threads);
+      assert.deepEqual(result, await shared(worker, threads));
+      const rows = rowsOf(result);
+      assert.deepEqual(rows.get(burst).said, { n: reply, authorKind: "agent", author: "burst", other: reply });
+      assert.equal(rows.get(burst).last.seq, reply);
+      assert.equal(rows.get(burst).lastActiveAt, at(burst, reply));
+      assert.deepEqual([...rows.keys()].filter((t) => t === burst || t === rival), [burst, rival]);
+    }
+    // Reopen on a prepared old store without entries_said. Active rows still need the unread boundary.
+    installLegacySaid(db);
+    db.exec("DROP INDEX entries_said");
+    installSaidState(db);
+    while (!legacySaidStep(db, 64).ready) { /* prepare */ }
+    const oldWorker = readersOf(data, null);
+    const oldProgram = readersOf(data, binary);
+    try {
+      for (const threads of [null, [switched, mine, only]]) {
+        const result = await shared(oldProgram, threads);
+        assert.deepEqual(result, await shared(oldWorker, threads));
+        const rows = rowsOf(result);
+        assert.deepEqual(rows.get(mine).said, { n: asked, authorKind: "person", author: "p@x", other: before });
+        assert.equal(rows.get(mine).last.seq, asked);
+        assert.equal(rows.get(switched).last.text, "done, edited");
+        assert.equal(rows.get(switched).said.n, answer);
+        assert.equal(rows.get(only).last, null);
+        assert.equal(rows.get(only).said ?? null, null);
+      }
+    } finally { oldWorker.close(); oldProgram.close(); }
+    // Archived deltas omit the unread lookup. Old stores may also lack both indexes.
+    db.prepare("UPDATE threads SET hidden_at = 100 WHERE id = ?").run(switched);
+    db.exec("DROP INDEX IF EXISTS entries_edits");
+    const args = { viewer: { email: "p@x", workspace: "w", home: true }, sessions: [], threads: [switched], archived: true };
+    const archive = JSON.parse(await program.read("chatRows", args, "en"));
+    assert.deepEqual(archive, JSON.parse(await worker.read("chatRows", args, "en")));
+    assert.equal(rowsOf(archive).get(switched).last.text, "done, edited");
+    assert.equal(rowsOf(archive).get(switched).lastActiveAt, at(switched, answer));
   } finally {
     worker.close(); program.close();
     store.close();

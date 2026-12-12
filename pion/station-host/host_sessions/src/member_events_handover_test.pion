@@ -67,3 +67,46 @@ test "member_events handover: failed or refused SessionsOfJob resets shared stat
   debug_assert(station_sys::read_file_strict(dir + "/run/events.json").is_err(), "run/events.json must not be written after failed SessionsOfJob")
   db.close()
 }
+
+test "member_events handover updates only changed shared rows from an older row version" {
+  let dir = scratch("events-row-version")
+  let db = events_db(dir)
+  debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
+  let before = open_member_events(dir, db, None)
+  let now = events_now()
+  let old = "{\"id\":\"1\",\"ws\":\"w1\",\"lastActiveAt\":30}"
+  let stable = "{\"id\":\"2\",\"ws\":\"w1\",\"lastActiveAt\":20}"
+  let shared = to([("rows", base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str("1"), base_codec::json_str(old)]),
+    base_codec::json_arr([base_codec::json_str("2"), base_codec::json_str(stable)]),
+  ]))])
+  let handed = to([("pid", base_codec::json_int(7777)), ("at", base_codec::json_int64(now)), ("log", before.log.kept_json()), ("shared", shared)])
+  debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "write old rows")
+  let early = open_member_events(dir, db, Some(7777L))
+  debug_assert(early.shared.pool.is_none() && early.shared.told.is_some() && early.shared.pending_whole, "old rows await a pool")
+  early.drain_shared_for_handover()
+  early.hand_over()
+  debug_assert(station_sys::read_file_strict(dir + "/run/events.json").is_err(), "do not hand on unchecked rows as current")
+
+  debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "write old rows again")
+  let ev = open_member_events(dir, db, Some(7777L))
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  debug_assert(ev.shared.pending_whole && ev.shared.told.is_some(), "compare against the old baseline")
+  let heard = ev.log.at()
+  ev.flush_shared()
+  let job = pop_shared_job(ev)
+  debug_assert(job.whole && !job.is_baseline, "compare the whole list")
+  let corrected = "{\"id\":\"1\",\"ws\":\"w1\",\"lastActiveAt\":10}"
+  let body = "{\"rows\":[" + stable + "," + corrected + "],\"scope\":null}"
+  ev.shared_read_done(SharedOfDone::{ seq: job.seq, is_baseline: false, ok: true, body }, fn(_) { None }, fn(_) { () })
+  let delta = ev.log.after(heard)
+  debug_assert(delta.length() == 1 && delta[0].text.contains(corrected), "only the corrected row replays")
+  ev.hand_over()
+  let next = open_member_events(dir, db, Some(host_shim::pid().to_int64()))
+  debug_assert(next.shared.told.is_some() && !next.shared_has_pending(), "same version reuses the baseline")
+  next.drain_shared_for_handover()
+  next.hand_over()
+  debug_assert(station_sys::read_file_strict(dir + "/run/events.json").is_ok(), "current rows can pass on without a pool")
+  db.close()
+}
