@@ -488,6 +488,10 @@ pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String
     self.rows_accounted_now()
   } else {
     self.overview_cache.drop_station(station, bump_row=bump_row)
+    // (what it says of the moves asked here of its chats: cc_moving_gate.pion `moves_asked_heard`)
+    if self.any_move_asked(station) {
+      self.moves_asked_heard(station, self.moving_part(station))
+    }
     self.forget_profile_rows_workspace(choose_scope_of(station))
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     if ws.length() > 0 {

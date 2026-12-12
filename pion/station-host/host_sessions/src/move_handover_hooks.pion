@@ -206,6 +206,7 @@ fn MoveHandle::hold_all_for_move_with(
           return Err(move_words(lang, "station.move.why.stopping", []))
         }
         self.set_moving_waits(Some("turn"))
+        self.shown.turn_waited()
         // timer: bounded deadline waiting for an active chat turn to finish before returning turnLate
         let waited = wch.recv_timeout(rem)
         let m2 = self.turn_wait_ch.lock()

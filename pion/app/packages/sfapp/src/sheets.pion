@@ -139,7 +139,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   // archived or offline it is only read: no name to change
   let open = fn() {
     match view() {
-      Some(cv) => !cv.archived && !cv.offline
+      Some(cv) => !cv.archived && !cv.offline && cv.moving is None && !sfbase::chat_move_asked(r.station, r.session)
       Option::None => false
     }
   }
@@ -933,7 +933,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
           }
         }, label_w, fn() {
           close()
-          sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"))
+          sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
         })
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
@@ -949,7 +949,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         }
       }, label_w, tag=plan, under=fn(w) { allowance_node(w, fn() { settings::field(account(), "quota") }) }, said=fn() { settings::join([plan(), sfbase::quota_chips_said(settings::field(account(), "quota"))], " ") }, fn() {
         close()
-        sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), accounts=true)
+        sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), accounts=true, chat=r)
       })
       |> ignore
       agent_row_node(list, sfbase::tr("android-chat.agent.history"), fn() {
@@ -1076,8 +1076,8 @@ fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef,
           sf::over(t.p.bg, sf::alpha(t.p.card, 0.8))
         }, plain=true)
         row.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-        row.show(at_once=true, fn() { settings::text(a(), "status") == "running" || settings::text(a(), "status") == "queued" }, fn(at) {
-          stop_button_node(at, src, r.station, key)
+        row.show(at_once=true, fn() { !sfbase::chat_moving(src, r) && (settings::text(a(), "status") == "running" || settings::text(a(), "status") == "queued") }, fn(at) {
+          stop_button_node(at, src, r, key)
         }, loc="src/sfapp/sheets.pion@stillfail")
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
@@ -1157,12 +1157,13 @@ fn swap_part_node(parent : view::View, second : () -> Bool, first : (view::View)
 ///|
 /// Stopping its turn, while it works (stop_button's, as a node) in `v`: compact red pill on its tint, a spinner while
 /// it is asked.
-fn stop_button_node(v : view::View, src : sfbase::Source, station : String, key : String) -> Unit {
+fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
+  let station = r.station
   let skey = "stop/" + station + "/" + key
   v.box(fn(b) {
     sf::style_node(b, fn() { agent_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, agent_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
     sf::rippled_node(b, fn() {
-      if !sfbase::doing(skey) {
+      if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
         sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
       }
     }, ({ let x : Double = agent_stop_h; x }) / 2.0, fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
@@ -2478,14 +2479,13 @@ fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
 fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json]) -> Unit {
   let skey = "job-stop/" + r.station + "/" + id
   let busy = fn() { sfbase::doing(skey) }
-  v.box(fn(b) {
+  sf::action_box_node(v, fn() { sfbase::tr("android-misc.jobs.stop") }, fn(_) {
+    if !signals::untracked(busy) && !sfbase::chat_moving_refused(src, r) {
+      ui::haptic(.Confirm)
+      sfbase::act(src, sfbase::fill("android-misc.jobs.stopWhat", [("name", settings::text(signals::untracked(j), "name"))]), skey, "job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("id", codec::Json::String(id))])))
+    }
+  }, disabled=fn() { sfbase::chat_moving(src, r) }, fn(b) {
     sf::style_node(b, fn() { job_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, job_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
-    sf::rippled_node(b, fn() {
-      if !signals::untracked(busy) {
-        ui::haptic(.Confirm)
-        sfbase::act(src, sfbase::fill("android-misc.jobs.stopWhat", [("name", settings::text(signals::untracked(j), "name"))]), skey, "job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("id", codec::Json::String(id))])))
-      }
-    }, ({ let x : Double = job_stop_h; x }) / 2.0, fn() { sfbase::tr("android-misc.jobs.stop") }, loc="src/sfapp/sheets.pion@stillfail")
     b.show(busy, fn(s) { sf::spinner_node(s, size=job_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
     b.show(fn() { !busy() }, fn(s) { sf::icon_node(s, "stop", job_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
     job_words_node(b, fn() { sfbase::tr("android-misc.jobs.stop") }, fn() { job_words(sf::theme().t.ui, weight=500, wrap=false) }, fn() {

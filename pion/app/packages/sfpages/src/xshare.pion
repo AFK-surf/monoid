@@ -77,6 +77,7 @@ pub fn xshare_key(station : String, session : String) -> String {
 /// Opens what changes where chat `r` (its thread) is shared, ticked as it is shared now, from `from`. What it holds and
 /// its button are nodes of the window's tree, made once as it opens (@sf.panel_nodes), bound to the chat's `xshare`.
 pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double], from~ : sf::Anchor) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   xsharing_reset()
   let share = fn() { settings::field(src.topic("chat", sfbase::chat_params(r)).get().value, "xshare") }
   sf::panel_nodes(sf::t("web-pages.chat.xshare"), fn(v, _) { xshare_body(v, share) }, from=from, description=sf::t("web-pages.chat.xshare.lead"), foot=fn(v, close) {
@@ -84,7 +85,7 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
     sf::button_node(v, fn() { sf::t("common.done") }, fn() {
       xshare_done(src, r, thread)
       close()
-    }, tone=.Primary, disabled=fn() { !xsharing.read.get() }, loc="src/sfpages/xshare.pion@stillfail")
+    }, tone=.Primary, disabled=fn() { !xsharing.read.get() || sfbase::chat_moving(src, r) }, loc="src/sfpages/xshare.pion@stillfail")
     |> ignore
   })
 }
@@ -93,6 +94,7 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
 /// 完成: the station told, in the order the panel lists them; shared with any, the chat's link copied in the same
 /// press (a browser lets the clipboard be written only so), said by its toast.
 fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double]) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   let share = settings::field(src.topic("chat", sfbase::chat_params(r)).get().value, "xshare")
   let ticked = xsharing.ticked.untracked()
   let to = collections::arr_filter(collections::arr_map(settings::items(share, "places"), fn(p) { settings::text(Some(p), "workspace") }), fn(ws) { ticked.contains(ws) })

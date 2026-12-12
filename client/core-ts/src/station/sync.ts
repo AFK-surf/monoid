@@ -2027,6 +2027,7 @@ export class StationsSync {
       const me = this.#me(address) ?? "";
       const wantScope = isOverview ? overviewScope(me) : "";
       const heldTag = !forceWhole && isOverview && this.#core.data.hasOverviewDoc(address) ? this.#core.data.syncTag(address, "overview") : null;
+      const moves = isOverview ? this.#core.views?.local.moveSequence() : undefined;
       const startOverviewDirty = link.overviewDirtyGen;
       const useTag = heldTag !== null && heldTag.scope === wantScope ? heldTag : null;
       let responseTag: string | null = null;
@@ -2046,6 +2047,7 @@ export class StationsSync {
               )
             : this.#whole(link, topic, path, ctx, noHedge),
       );
+      if (isOverview && (this.#links.get(address) !== link || (moves !== undefined && moves < link.moveReadAfter))) return;
       const key = topicKey(topic);
       if (answer._tag === "Success") {
         if (this.#core.store.readGen(topic).authGen !== gen.authGen) return;
@@ -2062,6 +2064,7 @@ export class StationsSync {
             link.errors.delete(key);
             this.#core.confirmWorkspaceAuth?.(ofAddress(address), topic, gen.authGen);
             this.#retell(address, read);
+            if (moves !== undefined) this.#core.views.local.confirmAsked(address, moves);
             this.#paid(address, link, topic.topic, epoch);
             return;
           }
@@ -2070,6 +2073,7 @@ export class StationsSync {
           this.#core.data.putOverviewWithTag(address, answer.success.value, true, saveTag);
           this.#core.confirmWorkspaceAuth?.(ofAddress(address), topic, gen.authGen);
           this.#retell(address, read);
+          if (moves !== undefined) this.#core.views.local.confirmAsked(address, moves);
           this.#paid(address, link, topic.topic, epoch);
           return;
         }
@@ -3449,7 +3453,9 @@ export class StationsSync {
     }
     if (RETOLD.has(name)) {
       this.#retold.told(address, name, data, effectiveReadGen);
-      this.#held(address, name, data, true, effectiveReadGen);
+      // The station sends replay-end before recomputing the overview for this device (events.ts).
+      // Neither a replay nor reapplying an event over an HTTP response establishes current progress.
+      this.#held(address, name, data, true, effectiveReadGen, !again);
       // A session at work: what a message sent to it waited for (send-trace.ts), as its live events said it before the
       // stream told those of the sessions shown alone (`spare`).
       if (!again && name === "session" && (get(data, "running") === true || get(data, "process") === "running")) {
@@ -3627,7 +3633,7 @@ export class StationsSync {
 
   /// What a stream told of what reads bring too (RETOLD) into what is held: as it is told, and again on top of what a
   /// read asked before it brought (`#retell`).
-  #held(address: string, name: string, data: unknown, details = true, streamReadGen?: number): void {
+  #held(address: string, name: string, data: unknown, details = true, streamReadGen?: number, live = false): void {
     const core = this.#core;
     if (streamReadGen !== undefined && core.store.authGen.workspaceAuthGen(ofAddress(address)) !== streamReadGen) return;
     switch (name) {
@@ -3831,6 +3837,7 @@ export class StationsSync {
         const ovLink = this.#links.get(address);
         if (ovLink) ovLink.overviewDirtyGen++;
         core.data.set(t, data);
+        if (live && isObject(data)) core.views?.local.movesCurrent(address);
         core.confirmWorkspaceAuth?.(ws, t, streamReadGen);
         return;
       }
@@ -3847,6 +3854,7 @@ export class StationsSync {
         const profilesPatch = isObject(rawPP) && Array.isArray(rawPP.set) ? { set: rawPP.set as unknown[] } : null;
         const prev = core.data.syncTag(address, "overview");
         if (!malformedPP && core.data.patchOverview(address, set, del, profilesPatch)) {
+          if (live && overviewPatchTouches(data, "move")) core.views?.local.movesCurrent(address);
           // If patchOverview modified the doc it already cleared sync_tag; bump overviewDirtyGen whenever sync_tag went away.
           if (prev !== null && core.data.syncTag(address, "overview") === null) {
             const ovLink = this.#links.get(address);
@@ -5099,6 +5107,11 @@ export class StationsSync {
         }
       }
     }
+  }
+
+  /// Read once after the station accepts a move. Retries follow the same path as every other overview read.
+  overviewNow(address: string): Effect.Effect<void, CoreError> {
+    return this.#read(address, { topic: "overview", station: address }, "/overview");
   }
 
   /// Brings what a successful write changed up to date before it answers.

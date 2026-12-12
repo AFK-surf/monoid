@@ -346,7 +346,7 @@ fn sh_field_at(fields : Array[SchField], key : String, guess : Int) -> Int {
 /// A struct's fields out of object `fs`. serde reads the fields as the object has them, its keys sorted: a field there
 /// that does not fit, or holds a word not known, is said before one missing, and of several the one whose key sorts
 /// first. A key again reads as its first (`json_get`); a key the struct does not have is left out. Each field's value
-/// is found in one pass over the object and walked once (a shape's field names are unique: `gen-pion-shapes.mjs`).
+/// is walked once (a shape's field names are unique: `gen-pion-shapes.mjs`).
 fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
   sh_walk_struct_of(base_codec::Json::Obj(fs), fs, fields, all_default, tolerant)
 }
@@ -354,29 +354,31 @@ fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchFiel
 /// `sh_walk_struct` of `v`, the object `fs` is: `v` itself where the walk would make it again (its keys the struct's,
 /// once each, in its order, each value walked to itself, none left out or put in), nothing made of it.
 fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
-  match sh_walk_struct_ordered(v, fs, fields, all_default, tolerant) {
-    Some(w) => return w
-    None => ()
+  // A key below the next free slot is out of order, repeated or unknown (-1). Keep looking
+  // for the highest field present so missing trailing fields need no space in the general walk.
+  let mut limit = 0
+  let mut ordered = true
+  for i in 0..<fs.length() {
+    let j = sh_field_at(fields, fs[i].0, limit)
+    if j < limit {
+      ordered = false
+    } else {
+      limit = j + 1
+    }
+  }
+  if ordered {
+    return sh_walk_struct_ordered(v, fs, fields, all_default, tolerant)
   }
   let nf = fields.length()
-  let mut same = true
-  let mut last = -1
-  let found : Array[Option[base_codec::Json]] = Array::with_capacity(nf)
-  for _ in 0..<nf {
+  let found : Array[Option[base_codec::Json]] = Array::with_capacity(limit)
+  for _ in 0..<limit {
     found.push(None)
   }
   let mut guess = 0
   for i in 0..<fs.length() {
     let (k, x) = fs[i]
     let j = sh_field_at(fields, k, guess)
-    if j < 0 {
-      same = false
-      continue
-    }
-    if j <= last {
-      same = false
-    }
-    last = j
+    if j < 0 { continue }
     guess = j + 1
     if found[j].is_none() {
       found[j] = Some(x)
@@ -385,14 +387,13 @@ fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)
   // (every field there walked, in place; of those that do not fit, the one whose name sorts first is what the struct
   // says)
   let mut failed : Option[(String, Walked)] = None
-  for j in 0..<nf {
+  for j in 0..<limit {
     match found[j] {
       None => ()
       Some(x) =>
       match sh_walk(x, fields[j].ty, tolerant) {
         Walked::Fits(y) => {
           if !physical_equal(y, x) {
-            same = false
             found[j] = Some(y)
           }
         }
@@ -411,28 +412,21 @@ fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)
     Some((_, other)) => return other
     None => ()
   }
+  // Even past the last input field, a default, a null or a required field can change the result.
   let mut out_cap = 0
   for j in 0..<nf {
-    match found[j] {
-      Some(base_codec::Json::Null) => if !fields[j].skip_none { out_cap += 1 } else { same = false }
-      Some(_) => out_cap += 1
-      None => {
-        if !fields[j].skip_none {
-          out_cap += 1
-        }
-        // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
-        if fields[j].dflt || all_default || !fields[j].skip_none || !(fields[j].ty is SchTy::Opt(_)) {
-          same = false
-        }
+    if !fields[j].skip_none {
+      out_cap += 1
+    } else if j < limit {
+      match found[j] {
+        Some(base_codec::Json::Null) | None => ()
+        Some(_) => out_cap += 1
       }
     }
   }
-  if same {
-    return Walked::Fits(v)
-  }
   let out : Array[(String, base_codec::Json)] = Array::with_capacity(out_cap)
   for j in 0..<nf {
-    match found[j] {
+    match if j < limit { found[j] } else { None } {
       Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
       Some(y) => out.push((fields[j].name, y))
       None => {
@@ -463,19 +457,8 @@ fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)
 
 /// `sh_walk_struct_of` where the object's keys are each a field of the struct, in the struct's order, once (what the
 /// core sends, as each shape lays it out): the same answer, of one pass over the fields beside the object's, nothing
-/// kept of each field found (the general walk's `found`) and nothing made while each walks to itself. None where the
-/// keys are otherwise (out of order, again, one no field has): the general walk's.
-fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Option[Walked] {
-  let mut last = -1
-  let mut guess = 0
-  for i in 0..<fs.length() {
-    let j = sh_field_at(fields, fs[i].0, guess)
-    if j <= last {
-      return None
-    }
-    last = j
-    guess = j + 1
-  }
+/// kept of each field found (the general walk's `found`) and nothing made while each walks to itself.
+fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
   let nf = fields.length()
   // (what is made once one field does not walk to itself, the fields before it as they were; `p` the next of the
   // object's keys)
@@ -532,15 +515,15 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
     }
   }
   match failed {
-    Some((_, other)) => return Some(other)
+    Some((_, other)) => return other
     None => ()
   }
   if missing {
-    return Some(Walked::Wrong)
+    return Walked::Wrong
   }
   match out {
-    Some(o) => Some(Walked::Fits(base_codec::json_obj(o)))
-    None => Some(Walked::Fits(v))
+    Some(o) => Walked::Fits(base_codec::json_obj(o))
+    None => Walked::Fits(v)
   }
 }
 

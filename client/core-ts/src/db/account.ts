@@ -1420,6 +1420,7 @@ export class AccountDb {
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] { return this.#sessions.sessionsToRead(station, keys); }
   thread(station: string, id: number): J { return this.#sessions.thread(station, id); }
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
+  listedThreadForSession(station: string, session: string): number | null { return this.#sessions.listedThreadForSession(station, session); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
   entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
@@ -1441,6 +1442,7 @@ export class AccountDb {
 
   // ── jobs ──
 
+  jobForMove(station: string, id: string): J { return this.#jobs.jobForMove(station, id); }
   job(station: string, id: string): J { return this.#jobs.job(station, id); }
   setJobs(station: string, list: J[], confirmed: number | null): void { this.#jobs.setJobs(station, list, confirmed); }
   putJob(station: string, job: J, open: boolean, keepClosed = true): boolean { return this.#jobs.putJob(station, job, open, keepClosed); }

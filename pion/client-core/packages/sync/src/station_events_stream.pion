@@ -365,6 +365,9 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let batch_updates : Array[base_codec::Json] = []
   let overview_told : Array[(String, base_codec::Json)] = []
   let missed_flag : Array[Bool] = [false]
+  // The station recomputes a device's overview after replay-end. Only a committed, live move update
+  // can confirm it, even where its value is identical to what the last stream told.
+  let moves_told = if self.move_read_after.is_some() { Some([false]) } else { None }
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
   self.partial_reads.clear()
@@ -488,7 +491,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       if searched_event(ev_name) {
         (self.on_searched)()
       }
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves=if ev_again { None } else { moves_told }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
@@ -679,6 +682,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.burst_overview_delta = None
       }
       self.readings_batch_ended(true)
+      match moves_told {
+        Some(seen) if seen[0] => (self.on_memory_event)("moves-current", base_codec::json_null())
+        _ => ()
+      }
       self.tell_readings(overview_written)
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])
@@ -1024,6 +1031,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.stream_numbered()
         self.live_rates.clear()
         self.live_rates_supported = rates_supported[0]
+        let was_online = self.link.state == "online"
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
@@ -1035,7 +1043,6 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         } else {
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
-          let was_online = self.link.state == "online"
           if !was_online {
             match self.woke.reports { Some(r) => r.fresh.opening.set(self.station, true); None => () }
           }
@@ -1045,6 +1052,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
           match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
+        if was_online { self.resume_move_read() }
         // (its first round done: what it was wanted for meanwhile asked now, `reconcile_wants`)
         self.handoff.first_done = true
         self.reconcile_wants(rt)

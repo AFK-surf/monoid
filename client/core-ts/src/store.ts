@@ -1223,6 +1223,36 @@ export class Store {
     this.runner.fork((first ? Effect.yieldNow : Effect.sleep(COALESCE_MS)).pipe(Effect.andThen(this.#flushPending())));
   }
 
+  /// Send the updates a client needs before its call returns. Take both snapshots before sending anything:
+  /// a send can subscribe, drop a topic, or queue more work. The normal pump keeps all that work.
+  flushSubscribed(client: ClientId, matches: (topic: Topic) => boolean): void {
+    const pending = [this.#firstPending, this.#updatesPending].map((queue) => ({ queue, entries: [...queue] }));
+    for (const { queue, entries } of pending) {
+      for (const [key, entry] of entries) {
+        if (!entry.subscribers.some(([who]) => who === client) || !matches(entry.topic)) continue;
+        this.#sendPending(queue, key, entry);
+      }
+    }
+    this.#answered();
+  }
+
+  #sendPending(queue: Map<string, Entry>, key: string, entry: Entry): boolean {
+    if (queue.get(key) !== entry) return false;
+    queue.delete(key);
+    if (this.#topics.get(key) !== entry || !entry.emitScheduled) return false;
+    const topic = entry.topic;
+    turnBegin();
+    const t0 = this.host.monotonicMs();
+    const spentFrom = this.#tracer !== null ? { ...spent } : null;
+    try {
+      this.#flush(topic);
+      this.#heldFor(topic, t0, spentFrom);
+    } finally {
+      turnEnd();
+    }
+    return true;
+  }
+
   #flushPending(): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       if (this.#pumping) return;
@@ -1246,20 +1276,9 @@ export class Store {
           const update = opening === undefined ? this.#nextUpdate(this.#firstPending.size === 0) : undefined;
           const first: boolean = opening !== undefined || (this.#firstPending.size > 0 && (update === undefined || !wasFirst));
           const [key, entry] = opening ?? (first ? this.#firstPending.entries().next().value! : update!);
-          (first ? this.#firstPending : this.#updatesPending).delete(key);
-          if (this.#topics.get(key) !== entry || !entry.emitScheduled) continue;
+          if (!this.#sendPending(first ? this.#firstPending : this.#updatesPending, key, entry)) continue;
           wasFirst = first;
           openingsInRow = opening !== undefined ? openingsInRow + 1 : 0;
-          const topic = entry.topic;
-          turnBegin();
-          const t0 = this.host.monotonicMs();
-          const spentFrom = this.#tracer !== null ? { ...spent } : null;
-          try {
-            this.#flush(topic);
-            this.#heldFor(topic, t0, spentFrom);
-          } finally {
-            turnEnd();
-          }
           if (this.#firstPending.size > 0 || this.#updatesPending.size > 0) {
             // What comes in meanwhile is taken between topics (a subscribe arriving now answered in this run, in its
             // order; a run that goes on and on keeps no message out); the core's background work is not: it waits
