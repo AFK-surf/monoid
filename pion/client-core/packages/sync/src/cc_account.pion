@@ -186,7 +186,6 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.minute_clock.let_go()
   self.search_stamps.clear()
   self.workspace_marks.clear()
-  self.pending_chats_changed_scopes.clear()
   self.pending_drawn_pages_by_station.clear()
   self.subchats_deps.clear()
   self.profile_pace_reads.clear()

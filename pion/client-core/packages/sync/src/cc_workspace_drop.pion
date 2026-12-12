@@ -83,16 +83,6 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forget_drawn_workspace(ws)
   self.opened_kept_forget_workspace(ws, stations)
   self.forget_chat_pages(ws + "/")
-  let kept_scopes : Array[(String, ChatsChangedScope)] = []
-  for pair in self.pending_chats_changed_scopes {
-    if pair.1.st_ws != ws && !of_ws(pair.1.canon_st) {
-      kept_scopes.push(pair)
-    }
-  }
-  self.pending_chats_changed_scopes.clear()
-  for pair in kept_scopes {
-    self.pending_chats_changed_scopes.push(pair)
-  }
   for k in self.pending_drawn_pages_by_station.keys() {
     if of_ws(k) {
       self.pending_drawn_pages_by_station.remove(k)

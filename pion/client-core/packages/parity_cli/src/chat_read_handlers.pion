@@ -61,7 +61,7 @@ fn declared_chat_changes(world : World, args : base_codec::Json) -> String {
   let sent : Array[base_codec::Json] = []
   for ev in frames.take() {
     match ev {
-      sync::CoreEvent::ChatsChanged(_, _) => {
+      sync::CoreEvent::ChatsChanged(_, _) | sync::CoreEvent::RowsCommitted(_, _, _) => {
         for item in router.refresh_chat_reads([]) {
           let (topic, _) = item
           sent.push(base_codec::json_str(topic.name))

@@ -9,7 +9,15 @@ import "words"
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
 pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
   match req {
-    protocol::CoreRequest::Call(id, call_name, params, bytes) => self.trace_call(req, id, call_name, params, bytes)
+    protocol::CoreRequest::Call(id, call_name, params, bytes) => {
+      // A synchronously dispatched call (e.g. find) can read another chat.
+      let deps = self.chat_page_reads.deps
+      let outer = deps.reading
+      deps.reading = None
+      let answer = self.trace_call(req, id, call_name, params, bytes)
+      deps.reading = outer
+      answer
+    }
     protocol::CoreRequest::Subscribe(id, topic, keyed, _from, _have, gen) => {
       // Rule 4: subscribing NEVER starts a network request; only reads local SQLite.
       // If subscribing to a specific chat thread, only raises priority without opening a new fetch.

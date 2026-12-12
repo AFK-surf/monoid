@@ -753,7 +753,7 @@ fn StationEvents::schedule_reconnect_k(
   if self.is_recording() {
     let reason = self.reconnect_wait_reason(tried_at)
     let misses = self.attempts
-    let why = match self.link.message(self.shared_lang) { Some(m) => m; None => "" }
+    let why = match self.link.message(self.shared_lang, origin=self.shared_origin) { Some(m) => m; None => "" }
     self.record_line("link wait", fn() -> String {
       record_station_tag(self.heard_address()) + " " + ((delay + 500) / 1000).to_string() + "s (" + reason + ") misses=" + misses.to_string() + " why=" + record_said(why)
     })

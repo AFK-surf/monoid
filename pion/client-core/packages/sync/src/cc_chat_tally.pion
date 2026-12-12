@@ -29,7 +29,7 @@ pub struct ChatTally {
   pub mut commit : Bool
   pub mut chats : Bool
   pub mut marks : Bool
-  /// A chat's row topics read again of the rows changed (`chatRow`, `chatWatch`, `chatPeek`, `chatJobs`, `imageNear`).
+  /// A chat's row topics read again of the rows changed (`chatRow`, `chatWatch`, `chatPeek`, `chatJobs`).
   pub mut rows_meta : Bool
   /// The chats changed, by `(station, id)`, each once.
   pub keys : Array[(String, String)]
@@ -85,9 +85,10 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
       }
       let tk = chat_thread_key(st, th)
       // (its pages said by this tally, not again by what was told since: `touched_refresh`)
-      self.frame_touched.threads.remove(tk)
+      self.frame_touched.threads.remove(chat_thread_key(self.page_station(st), th))
       if t.seen_entry_threads.get(tk).is_none() {
         t.seen_entry_threads.set(tk, true)
+        self.page_thread_changed(st, th)
         // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
         self.history_caught_up(st, th, false)
         t.chat = true
@@ -103,10 +104,10 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
       }
       true
     }
-    CoreEvent::ChatsChanged(st, ids) => {
+    CoreEvent::ChatsChanged(st, ids) | CoreEvent::RowsCommitted(st, ids, _) => {
       t.search_stations.set(st, true)
       t.commit = true
-      let sc = self.take_chats_changed_scope(st, ids)
+      let sc = self.event_chat_scope(ev, st, ids)
       self.workspace_marks_changed(st, ids)
       // (what was classified from here and is done: shown as the station says it from now on;
       // `local_outbox.settle_rows_changed` advances exclusively in `StationEvents`'s authoritative row-commit hook)
@@ -170,21 +171,6 @@ pub enum ChatRefresh {
   Made(Array[(protocol::Topic, protocol::CoreEvent)])
 }
 
-/// Whether a chat's page `topic` is of a thread touched (`threads`), as its chat is now: one not resolved to a thread
-/// yet is (fail-open).
-pub fn ClientCore::chat_topic_touched(self : ClientCore, topic : protocol::Topic, threads : Map[String, Bool]) -> Bool {
-  let st = topic_text(topic, "station")
-  let th = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
-  let sess = topic_text(topic, "session")
-  match self.resolve_consistent_chat_target(st, th, if sess.length() > 0 { Some(sess) } else { None }) {
-    Ok((resolved, Some(rth), _)) => threads.get(chat_thread_key(resolved, rth)).is_some()
-    _ => true
-  }
-}
-
 /// What tally `t` reads again, in order (each of the chats' searches told first). `chat_subs`: the chat pages
 /// subscribed now, by id; `pending_made` a chat asked for here was made (its row topics read whole instead);
 /// `jobs` a station's jobs moved (the fleet among a commit's chat reads).
@@ -233,14 +219,6 @@ pub fn ClientCore::chat_tally_refresh(
     }
     let threads : Option[Map[String, Bool]] = if t.chat_all { None } else { Some(t.threads) }
     out.push(ChatRefresh::Chat(threads, unresolved))
-    for name in chat_page_topic_names() {
-      out.push(ChatRefresh::Topic(name, fn(topic : protocol::Topic) -> Bool {
-        match threads {
-          None => true
-          Some(tmap) => self.chat_topic_touched(topic, tmap)
-        }
-      }))
-    }
   }
   if t.chats {
     out.push(ChatRefresh::Chats(if t.all_dirty || t.keys.length() == 0 { None } else { Some(t.keys) }))
@@ -268,13 +246,13 @@ pub fn ClientCore::chat_tally_refresh(
   if t.commit {
     let covered = [
       "chats", "chat", "chatSubchats", "shareIn", "projects", "project", "tags", "agentCard", "pick", "workspaceMarks",
-      "chatOutline", "chatLetters", "chatThings", "imageNear",
     ]
+    for name in chat_page_topic_names() { covered.push(name) }
     if jobs {
       covered.push("fleet")
     }
     if pending_made || t.rows_meta {
-      for name in ["chatRow", "chatWatch", "chatPeek", "chatJobs", "imageNear"] {
+      for name in ["chatRow", "chatWatch", "chatPeek", "chatJobs"] {
         covered.push(name)
       }
     }

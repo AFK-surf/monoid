@@ -103,7 +103,11 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       return core;
     };
     const first = await start();
-    await untilFile(keysPath, text => JSON.parse(text).box === box, first);
+    // At startup, the core writes the box and signer separately, in either order.
+    await untilFile(keysPath, text => {
+      const keys = JSON.parse(text);
+      return keys.box === box && keys.signer === null;
+    }, first);
     first.proc.stdin.end();
     await first.exited;
     assert.deepEqual(JSON.parse(fs.readFileSync(keysPath, "utf8")), { extraField: true, box, signer: null });

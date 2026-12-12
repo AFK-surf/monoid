@@ -5,6 +5,7 @@ import "sql"
 import "store"
 
 pub struct ActiveSub {
+  mut position : Int
   pub id : Int64
   pub topic : Topic
   pub topic_key : String
@@ -229,19 +230,6 @@ pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Top
       }
       None => ()
     }
-  }
-}
-
-fn Slice1Router::remove_sub_id(self : Slice1Router, id : Int64) -> Unit {
-  let next : Array[Int64] = []
-  for i in 0..<self.sub_ids.length() {
-    if self.sub_ids[i] != id {
-      next.push(self.sub_ids[i])
-    }
-  }
-  self.sub_ids.clear()
-  for i in 0..<next.length() {
-    self.sub_ids.push(next[i])
   }
 }
 
@@ -1334,11 +1322,13 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
       let fresh = match self.subs.get(id) {
         // (the same id asked again: what it held let go of as it is replaced)
         Some(was) => { self.lazy.forget(id, was.topic_key); false }
-        None => { self.sub_ids.push(id); true }
+        None => true
       }
+      let position = self.sub_position(id)
       if evaluate_topic_policy(topic).lazy_when_idle { self.lazy.note(id, tk, self.sub_ids, fresh) }
       let (ag, vg) = self.gens(topic)
       let sub = ActiveSub::{
+        position,
         reads_chats,
         projected_at: self.db.write_generation(),
         id: id,
@@ -1386,7 +1376,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
     CoreRequest::Unsubscribe(id, _unsub, keep) => {
       let prev = self.subs.get(id)
       self.subs.remove(id)
-      self.remove_sub_id(id)
+      match prev { Some(sub) => self.remove_sub_position(sub.position); None => () }
       match prev {
         Some(sub) => { self.lazy.forget(id, sub.topic_key); self.retain_sub(sub) }
         None => ()

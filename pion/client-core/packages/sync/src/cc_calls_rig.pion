@@ -392,7 +392,10 @@ fn ClientCore::rig_call_k(
             }
             _ => end(self.rig_answer_of(reply))
           }
-          effect::Exit::Failed(e) => end(Err((protocol::CoreError::{ code: "offline", message: effect_error_text(e) }, 0)))
+          effect::Exit::Failed(e) => match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+            Some(ce) => end(Err((ce, 0)))
+            None => end(Err((protocol::CoreError::{ code: "offline", message: effect_error_text(e) }, 0)))
+          }
           effect::Exit::Interrupted => end(Err((protocol::CoreError::{ code: "offline", message: "interrupted" }, 0)))
         }
       }

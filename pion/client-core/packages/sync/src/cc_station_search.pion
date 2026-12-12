@@ -362,7 +362,7 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
           h.refused = Some((r.status, station_http_error(self.lang, r.status, r.body, origin=self.cloud_origin)))
         }
       }
-      effect::Exit::Failed(e) => h.refused = Some((0, host_failure(self.lang, effect_error_text(e))))
+      effect::Exit::Failed(e) => h.refused = Some((0, station_transport_failure(e, self.lang, self.cloud_origin)))
       effect::Exit::Interrupted => h.refused = Some((0, host_failure(self.lang, "interrupted")))
     }
     let station = h.station
