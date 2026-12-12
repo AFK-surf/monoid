@@ -495,37 +495,41 @@ pub fn history_raise_last_in_burst(b : sql::Burst, st : String, thread : Int, n 
 /// The latest listed thread of one of still.fail's own chats a session is the first member of
 /// (`client/core-ts/src/db/sessions-threads.ts` `threadOf`, `OWN_IN`); none where there is none.
 pub fn thread_of_session(db : sql::Sql, st : String, session : String) -> Option[Int] {
-  let q = "SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ? AND surface IN ('chat', 'ember', 'stillfail') ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT 1"
-  let ids = hr_ints(db, q, [base_codec::json_str(st), base_codec::json_str(session)])
-  if ids.length() > 0 {
-    Some(ids[0])
-  } else {
-    None
-  }
+  // Unary + keeps the listed-order index from displacing the lookup by first member.
+  let statement = "SELECT id, sort_at, created_at FROM thread WHERE station = ? AND first_member = ? AND +listed = 1 AND surface IN ('chat', 'ember', 'stillfail')"
+  hr_latest_thread(db, st, session, statement)
 }
 
 // client/core-ts/src/views/views.ts: connectSessions finds the newest listed thread containing a session.
 pub fn listed_thread_for_session(db : sql::Sql, st : String, session : String) -> Option[Int] {
   let statement = "SELECT t.id, t.sort_at, t.created_at FROM thread_member AS m CROSS JOIN thread AS t " +
   "WHERE m.station = ? AND m.session = ? AND t.station = m.station AND t.id = m.thread AND t.listed = 1"
+  hr_latest_thread(db, st, session, statement)
+}
+
+/// Match SQLite DESC order on (sort_at, created_at, id). A null timestamp follows every integer.
+fn hr_thread_newer(row : Array[base_codec::Json], best : Array[base_codec::Json]) -> Bool {
+  for col in 1..=2 {
+    match (sql::col_opt_int64(row, col), sql::col_opt_int64(best, col)) {
+      (Some(a), Some(b)) if a != b => return a > b
+      (Some(_), None) => return true
+      (None, Some(_)) => return false
+      _ => ()
+    }
+  }
+  sql::col_int(row, 0) > sql::col_int(best, 0)
+}
+
+/// Rank only this session's matches so neither index lookup needs a temporary sort.
+fn hr_latest_thread(db : sql::Sql, st : String, session : String, statement : String) -> Option[Int] {
   let rows = match db.all(statement, params=[base_codec::json_str(st), base_codec::json_str(session)]) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => return None
   }
   if rows.length() == 0 { return None }
-  // Rank only this session's matches. SQLite uses its thread_member key and needs no temporary sort.
   let mut best = rows[0]
   for i in 1..<rows.length() {
-    let row = rows[i]
-    let sort_at = sql::col_int64(row, 1)
-    let best_sort_at = sql::col_int64(best, 1)
-    let created = sql::col_int64(row, 2)
-    let best_created = sql::col_int64(best, 2)
-    if sort_at > best_sort_at ||
-    (sort_at == best_sort_at && (created > best_created ||
-      (created == best_created && sql::col_int(row, 0) > sql::col_int(best, 0)))) {
-      best = row
-    }
+    if hr_thread_newer(rows[i], best) { best = rows[i] }
   }
   Some(sql::col_int(best, 0))
 }

@@ -469,7 +469,7 @@ pub fn thread_after_letters(held : base_codec::Json, letters : Array[base_codec:
 /// workspace `members` and `slack_who` bots when only `page_is_viewer` is needed.
 fn ClientCore::page_viewer(self : ClientCore, st : String) -> (base_codec::Json, Array[String]) {
   let me = self.viewer_marks.me
-  let overview = self.choose_overview_or_null(st)
+  let overview = self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null)
   self.page_overview_read(st, overview, ["slackUsers"])
   let slack_users : Array[String] = []
   for u in present::cj_arr(overview, "slackUsers") {
@@ -488,7 +488,7 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
   self.chat_page_reads.deps.read("names:" + canon)
   self.chat_page_reads.deps.read("workspace:" + ws_of)
   let me = self.viewer_marks.me
-  let overview = self.choose_overview_or_null(st)
+  let overview = self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null)
   self.page_overview_read(st, overview, ["slackUsers", "connects"])
   let slack_users : Array[String] = []
   for u in present::cj_arr(overview, "slackUsers") {
