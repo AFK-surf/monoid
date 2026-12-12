@@ -569,3 +569,64 @@ test "a message queued behind one a 409 moved takes its own send along, its POST
   ch_must(j_str(span_attrs(post), "stillfail.station") == "st2" && j_str(post, "parentSpanId") == queued_span, "its POST span is under its own send, at st2")
   core.stop()
 }
+
+test "one key in two threads, thread 7's chat moved by an event with its POST out: each answer acknowledges its own send, and both chats go on" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = sp_core(rt, station)
+  let target = ChStation::new()
+  let st = ch_st("st1")
+  let to = ch_st("st2")
+  core.attach_station_transport(to, target.transport())
+  let seven_began = rt.now()
+  sp_send_keyed(core, st, 1, 7, "session-a", "dup")
+  let seven_id = core.client_reports.send_seq
+  let (seven, _) = sp_latest_send(core)
+  rt.advance(5)
+  let eight_began = rt.now()
+  sp_send_keyed(core, st, 2, 8, "session-b", "dup")
+  let eight_id = core.client_reports.send_seq
+  let (eight, _) = sp_latest_send(core)
+  ch_must(sp_trace_of(sp_parent(station, "POST", "/threads/7/messages")) == seven && sp_trace_of(sp_parent(station, "POST", "/threads/8/messages")) == eight, "each POST out, its own send's")
+  // (thread 7's chat goes to st2 by an event while its POST is out; thread 8's stays)
+  b6b_event(core, "chat-moved", b6b_moved_row("session-a", "st2", 7, 42))
+  match core.client_reports.sends.get(seven_id) {
+    Some(t) => ch_must(!t.span.ended && t.station == to && t.thread == Some(42) && t.ack.is_none(), "thread 7's send went with its chat")
+    None => ch_must(false, "thread 7's send ended")
+  }
+  match core.client_reports.sends.get(eight_id) {
+    Some(t) => ch_must(!t.span.ended && t.station == st && t.thread == Some(8) && t.ack.is_none(), "thread 8's send stays")
+    None => ch_must(false, "thread 8's send ended")
+  }
+  // (thread 8's answered first, thread 7's at its source late)
+  rt.advance(10)
+  station.answer("POST", "/threads/8/messages", 200, "{\"n\":3}")
+  let _ = rt.run_ready()
+  ch_must(sp_out(core, eight_id, "thread 8's") == Some(rt.now() - eight_began), "thread 8's own ack")
+  ch_must(sp_out(core, seven_id, "thread 7's").is_none(), "thread 8's answer acknowledges nothing of thread 7's")
+  let eight_ack = rt.now() - eight_began
+  rt.advance(10)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  let _ = rt.run_ready()
+  ch_must(sp_out(core, seven_id, "thread 7's, late") == Some(rt.now() - seven_began), "thread 7's own ack, from its late answer at its source")
+  ch_must(sp_out(core, eight_id, "thread 8's, after") == Some(eight_ack), "thread 8's ack as it was")
+  send_trace_live(core, to, "session-a")
+  send_trace_live(core, st, "session-b")
+  let spans = core.take_client_spans()
+  sp_private(spans)
+  for pair in [(seven, "st2"), (eight, "st1")] {
+    let attrs = span_attrs(sp_sends_by_trace(spans, pair.0))
+    ch_must(j_str(attrs, "stillfail.outcome") == "live" && j_str(attrs, "stillfail.station") == pair.1 && present::hw_num(attrs, "stillfail.ack_ms").is_some(), "each ends live, acknowledged, where its chat is")
+  }
+  ch_must(sp_named(spans, "chat.send.e2e").length() == 2, "two sends said, once each")
+  // (both chats go on: a next message to each is sent, each its own send's)
+  sp_send_keyed(core, st, 3, 8, "session-b", "next-8")
+  let (next8, _) = sp_latest_send(core)
+  sp_send_keyed(core, to, 4, 42, "session-a", "next-42")
+  let (next42, _) = sp_latest_send(core)
+  ch_must(station.count("POST", "/threads/8/messages") == 2 && sp_trace_of(sp_parent(station, "POST", "/threads/8/messages", nth=1)) == next8, "thread 8 goes on")
+  ch_must(target.count("POST", "/threads/42/messages") == 1 && sp_trace_of(sp_parent(target, "POST", "/threads/42/messages")) == next42, "the moved chat goes on where it went, not sending the answered one again")
+  station.answer("POST", "/threads/8/messages", 200, "{\"n\":5}")
+  target.answer("POST", "/threads/42/messages", 200, "{\"n\":6}")
+  core.stop()
+}
