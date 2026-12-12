@@ -22,6 +22,7 @@ import { run } from "./run.ts";
 import { base, chatsOf, entry, overview, session, started, stationHost, stationLater, stationReplies, status, threadView, type Answers } from "./station-fixture.ts";
 import { apply as applyOps } from "../src/delta.ts";
 import { conform } from "../src/conform.ts";
+import { qr } from "../src/qr.ts";
 import { CoreError } from "../src/error.ts";
 import { ConnectFlows, pickOf, tokensOf } from "../src/forms.ts";
 import * as present from "../src/present.ts";
@@ -4048,6 +4049,7 @@ test("connect_wizard_checks_a_telegram_token_makes_the_connect_and_shows_its_pai
   view = flow.value(topic);
   assert.deepEqual([view.step, view.back, view.telegram.connect, view.telegram.token, view.telegram.pairing.code, view.telegram.error], ["telegramPair", "close", "mybot", "", "K7Q2M9XA", null]);
   assert.equal(view.telegram.identity.username, "my_bot");
+  assert.deepEqual(view.telegram.qr, qr(pairing.link), "the code's link is drawn as a QR code");
   // The pairing step follows the station: a newer code, and who has paired as they do.
   withOverview({ telegramPairings: [{ ...pairing, code: "SECOND22" }], connects: [{ id: "mybot", kind: "telegram", telegram: { botId: "123456789", username: "my_bot", hasToken: true, link: "https://t.me/my_bot", users: [{ id: "987", name: "@alice", by: "me@example.com" }] } }] });
   await host.settle();
@@ -4059,6 +4061,7 @@ test("connect_wizard_checks_a_telegram_token_makes_the_connect_and_shows_its_pai
   await host.settle();
   view = flow.value(topic);
   assert.equal(view.telegram.pairing, undefined, "no used code is shown again");
+  assert.equal(view.telegram.qr, undefined, "nor its QR code");
   // A code just asked for is shown before any overview has it
   await ask(host, core, ui, 14, "connect.flow.pair", form);
   assert.equal(stationPosted(host, "/telegram/connects/mybot/pairings").length, 1);
@@ -4070,6 +4073,18 @@ test("connect_wizard_checks_a_telegram_token_makes_the_connect_and_shows_its_pai
   withOverview({ telegramPairings: [] });
   await host.settle();
   assert.equal(flow.value(topic).telegram.pairing, undefined, "a code the station let go is gone");
+  core.close();
+});
+
+test("telegram_pair_answers_the_code_with_its_link_as_a_qr_code_and_leaves_the_station_answer_alone", async () => {
+  const { host, core } = await choosing();
+  const answer = { connect: "mybot", code: "K7Q2M9XA", link: "https://t.me/my_bot?start=K7Q2M9XA", expiresAt: 1_790_000_600_000 };
+  const sent = structuredClone(answer);
+  stationReplies(host, (req) => (req.method === "POST" && req.url.endsWith("/telegram/connects/mybot/pairings") ? answer : undefined));
+  const ui = core.connect();
+  const out = await ask(host, core, ui, 1, "telegram.pair", { station: "ws/st", id: "mybot" });
+  assert.deepEqual(out, { ...sent, qr: qr(sent.link) });
+  assert.deepEqual(answer, sent, "the station's own answer is not written into");
   core.close();
 });
 

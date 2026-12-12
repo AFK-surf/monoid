@@ -226,6 +226,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["error", opt("String"), { said: true, doc: "Why adding it failed." }],
     ["connect", opt("String"), { doc: "The connect added: the pairing step follows." }],
     ["pairing", opt("TelegramPairing"), { doc: "The pairing code under way (as the overview has it, else as the station gave it)." }],
+    ["qr", opt("QrCode"), { doc: "The pairing code's link as a QR code, while there is a code." }],
     ["users", vec("TelegramUser"), { doc: "The Telegram accounts paired with the connect added, as they pair." }],
   ], { doc: "The Telegram path of the connect wizard." }),
   ConnectGroupFlow: struct([

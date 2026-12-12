@@ -755,7 +755,7 @@ pub fn fm_flow_view(
   set("pick", picked)
   set("feishu", fm_feishu_view(v("feishu"), overview, pending, qr, lang))
   set("weixin", fm_weixin_view(if cj_none(v("weixin")) { fm_weixin_blank(None) } else { v("weixin") }, overview, pending, qr, lang))
-  set("telegram", fm_telegram_view(if cj_none(v("telegram")) { fm_telegram_blank() } else { v("telegram") }, overview, pending, lang))
+  set("telegram", fm_telegram_view(if cj_none(v("telegram")) { fm_telegram_blank() } else { v("telegram") }, overview, pending, qr, lang))
   let comma_v = v("comma")
   let line = fm_str(comma_v, "line")
   set("comma", base_codec::json_obj([

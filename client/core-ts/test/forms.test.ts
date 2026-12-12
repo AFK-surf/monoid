@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import * as format from "../src/format.ts";
-import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, stationRuntimes, Tokens, ultraEntries } from "../src/forms.ts";
+import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, stationRuntimes, telegramPairingQr, Tokens, ultraEntries } from "../src/forms.ts";
+import { qr } from "../src/qr.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { profile as shownProfile, signInOf } from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -738,6 +739,14 @@ test("telegram_is_offered_only_where_its_station_says_so_and_its_ops_name_the_st
   assert.deepEqual([at("telegram.cancelPairing", { id: "mybot" })?.method, at("telegram.cancelPairing", { id: "mybot" })?.path], ["DELETE", "/telegram/connects/mybot/pairings"]);
   assert.deepEqual([at("telegram.unbind", { id: "mybot", user: "987" })?.method, at("telegram.unbind", { id: "mybot", user: "987" })?.path], ["DELETE", "/telegram/connects/mybot/users/987"]);
   assert.deepEqual([at("telegram.setToken", { id: "mybot", botToken: token })?.method, at("telegram.setToken", { id: "mybot", botToken: token })?.path, at("telegram.setToken", { id: "mybot", botToken: token })?.body], ["PUT", "/telegram/connects/mybot/token", { botToken: token }]);
+});
+
+test("a_telegram_pairing_code_has_a_qr_code_of_its_link_only_while_it_has_a_link", () => {
+  const link = "https://t.me/my_bot?start=K7Q2M9XA";
+  assert.deepEqual(telegramPairingQr({ connect: "mybot", code: "K7Q2M9XA", link }), qr(link));
+  assert.equal(telegramPairingQr({ connect: "mybot", code: "K7Q2M9XA", link: "" }), null);
+  assert.equal(telegramPairingQr({ connect: "mybot", code: "K7Q2M9XA" }), null);
+  assert.equal(telegramPairingQr(null), null);
 });
 
 test("LM Studio, llama.cpp and this machine's Ollama are offered where the station lists them, each with nothing to fill in", () => {

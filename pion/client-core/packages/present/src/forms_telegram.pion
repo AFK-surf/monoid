@@ -1,5 +1,5 @@
 // The Telegram path of the connection wizard, 1:1 with `client/core-ts/src/forms.ts` (`telegramBlank`, `TELEGRAM_TOKEN`,
-// `telegramPairingOf`, `telegramPairingIn`, `telegramView`): its blank, the token's shape, the pairing code as the station says it and the
+// `telegramPairingOf`, `telegramPairingIn`, `telegramPairingQr`, `telegramView`): its blank, the token's shape, the pairing code as the station says it and the
 // path as drawn. The wizard (`forms_connect.pion`) calls them; nothing here moves it between steps.
 
 import "base_codec"
@@ -67,8 +67,16 @@ pub fn fm_telegram_pairing_in(overview : base_codec::Json, tg : base_codec::Json
   base_codec::Json::Null
 }
 
-/// `telegramView`: the Telegram path as drawn.
-fn fm_telegram_view(w : base_codec::Json, overview : base_codec::Json, pending : Bool, lang : String) -> base_codec::Json {
+/// `telegramPairingQr`: a pairing code's link as a QR code (`qr`, `qr_code` or its memo), none where it has no link.
+pub fn telegram_pairing_qr(pairing : base_codec::Json, qr : (String) -> Option[base_codec::Json]) -> Option[base_codec::Json] {
+  match cj_string(pairing, "link") {
+    Some(link) => if link.length() > 0 { qr(link) } else { None }
+    None => None
+  }
+}
+
+/// `telegramView`: the Telegram path as drawn (`qr`: the pairing code's link as a QR code).
+fn fm_telegram_view(w : base_codec::Json, overview : base_codec::Json, pending : Bool, qr : (String) -> Option[base_codec::Json], lang : String) -> base_codec::Json {
   let token = fm_str(w, "token")
   let trimmed = fm_trim(token)
   let shaped = fm_telegram_token_ok(trimmed)
@@ -104,6 +112,10 @@ fn fm_telegram_view(w : base_codec::Json, overview : base_codec::Json, pending :
   let pairing = fm_telegram_pairing_of(overview, w)
   if !cj_none(pairing) {
     out.push(("pairing", pairing))
+  }
+  match telegram_pairing_qr(pairing, qr) {
+    Some(code) => out.push(("qr", code))
+    None => ()
   }
   base_codec::json_obj(out)
 }

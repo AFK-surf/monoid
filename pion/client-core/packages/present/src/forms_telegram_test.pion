@@ -38,3 +38,32 @@ test "telegram wizard: a code the overview let go of is not shown again, one jus
     panic("a blank wizard has seen none")
   }
 }
+
+test "telegram wizard: a pairing code's link is a QR code, none where it has no link" {
+  let link = "https://t.me/my_bot?start=K7Q2M9XA"
+  let want = qr_code(link)
+  if want.is_none() {
+    panic("a link has a QR code")
+  }
+  let got = telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\"}"), qr_code)
+  match (got, want) {
+    (Some(a), Some(b)) => if !base_codec::json_eq(a, b) {
+      panic("the code's QR code is the link's")
+    }
+    _ => panic("a pairing with a link has a QR code")
+  }
+  if telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\",\"link\":\"\"}"), qr_code).is_some() {
+    panic("an empty link has none")
+  }
+  if telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\"}"), qr_code).is_some() || telegram_pairing_qr(base_codec::Json::Null, qr_code).is_some() {
+    panic("no link, no QR code")
+  }
+  let view = fm_telegram_view(ft_parse("{\"connect\":\"mybot\",\"token\":\"\"}"), ft_parse("{\"telegramPairings\":[{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\"}]}"), false, qr_code, "en")
+  if cj_none(cj_at(view, "qr")) {
+    panic("the wizard's view carries the QR code")
+  }
+  let bare = fm_telegram_view(ft_parse("{\"connect\":\"mybot\",\"token\":\"\"}"), ft_parse("{\"telegramPairings\":[]}"), false, qr_code, "en")
+  if base_codec::json_get(bare, "qr").is_some() {
+    panic("no code, no QR code")
+  }
+}

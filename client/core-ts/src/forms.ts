@@ -1110,6 +1110,12 @@ function pairingOf(r: unknown): J {
 
 /// The Telegram path as drawn: the token as typed and whether it was checked as it is, whose bot it is and the webhook it
 /// has, the connect being added and why that failed, then the pairing code under way and who is paired.
+/// A pairing code's link as a QR code, where it has a link (the station sends one with every code).
+export function telegramPairingQr(pairing: J): ReturnType<typeof qr> | null {
+  const link = get(pairing, "link");
+  return typeof link === "string" && link !== "" ? qrOf(link) : null;
+}
+
 function telegramView(w: J, overview: J, pending: boolean): J {
   const token = str(w.token);
   const shaped = TELEGRAM_TOKEN.test(token.trim());
@@ -1133,6 +1139,8 @@ function telegramView(w: J, overview: J, pending: boolean): J {
   if ((checked || made) && w.identity !== null) out.identity = w.identity;
   const pairing = telegramPairingOf(overview, w);
   if (pairing !== null) out.pairing = pairing;
+  const code = telegramPairingQr(pairing);
+  if (code !== null) out.qr = code;
   return out;
 }
 
