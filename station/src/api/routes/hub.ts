@@ -68,7 +68,6 @@ const DISK_SPARE = 1024 * 1024 * 1024;
 /// A part file's name in the uploads: never a file a message can send.
 const PART_PREFIX = ".part-";
 const STAGED_FOR_MS = 24 * 3600 * 1000;
-const MAX_ATTACHMENTS = 20;
 const MAX_QUOTES = 20;
 
 
@@ -376,7 +375,6 @@ export const routes = (tools: Tools): Route[] => {
         })),
     );
     const stagedDir = clean(staged(a));
-    if (Array.isArray(given) && given.length > MAX_ATTACHMENTS) throw saidRefusal(r.lang, 400, "station.files.tooManyAttachments");
     const out: Attachment[] = [];
     for (const item of Array.isArray(given) ? given : []) {
       const o = item !== null && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
