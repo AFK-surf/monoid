@@ -469,6 +469,9 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   }
   expect(s_agy.program == "agy" && s_agy.args[0] == "acp", "agy acp")
   expect(opt_str_eq(env_get(s_agy.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some("1")), "agy file tokens")
+  // (agy takes only the word "true": "1" left its updater on, FB-152; every other start of agy says the same constants)
+  expect(opt_str_eq(env_get(s_agy.env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true")), "agy updates off")
+  expect(AGY_NO_UPDATES_VAR == "AGY_CLI_DISABLE_AUTO_UPDATE" && AGY_NO_UPDATES_VALUE == "true", "agy updates off everywhere")
   expect(opt_str_eq(agy_variant("gemini-4-neon", Some("medium"), ["gemini-4-neon-low", "gemini-4-neon-medium"]), Some("gemini-4-neon-medium")), "agy variant")
 
   // 4) Cursor

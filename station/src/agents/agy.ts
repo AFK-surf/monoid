@@ -21,6 +21,7 @@ import { writePrivateSoon } from "../ops/files.ts";
 import { link as linkPath } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
 import { samePath, within } from "../ops/paths.ts";
+import { endCommand, startCommand } from "../ops/processes.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
@@ -557,6 +558,10 @@ export async function agyNotedEmail(home: string): Promise<string | null> {
 /// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is checked before the SSH session and keeps the file alone. `SSH_CLIENT` stays
 /// for versions before it.
 export const AGY_FILE_TOKENS = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", SSH_CLIENT: "127.0.0.1 0 0" };
+/// Updates off for every `agy` the station starts. `agy` (1.5.30 `auto_updater.go`) takes only the exact word "true":
+/// "1" left its updater on, whose `--bg-updater` and `agy --version` children flashed a console window on Windows
+/// with every quota probe (FB-152).
+export const AGY_NO_UPDATES = { AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
 
 // agy 1.5.30 changed the default menu. Keep the Google OAuth and Google Cloud choices the station answers.
 export const AGY_LOGIN_ENV = { ...AGY_FILE_TOKENS, AGY_UNIFIED_LOGIN: "0" };
@@ -943,7 +948,7 @@ export async function agyRenew(home: string, command = "agy"): Promise<void> {
     const marked = agyTokenIn(gemini);
     await writePrivateSoon(marked, JSON.stringify({ ...parsed, token: { ...parsed.token, expiry: "1970-01-01T00:00:00Z" } }));
     // (Windows: `agy models` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
-    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, AGY_CLI_DISABLE_AUTO_UPDATE: "1", ...AGY_FILE_TOKENS };
+    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, ...AGY_NO_UPDATES, ...AGY_FILE_TOKENS };
     const ran = await new Promise<Error | null>((resolve) => {
       execFile(command, ["models"], { env, cwd: dir, timeout: 30_000 }, (error) => resolve(error));
     });
@@ -1121,8 +1126,7 @@ export function agyEnv(options: OpenOptions, stateDir?: string): Record<string, 
   const env: Record<string, string> = keepLocal({ ...cleanEnv(SCRUBBED), ...expandRoute(profileEnv(options.profile, "agy"), options.route) });
   if (options.context !== undefined) env.AGY_CLI_AUTO_COMPACT_OVERRIDE = String(options.context);
   env.ANTIGRAVITY_GEMINI_DIR = geminiDir(options.profile.home);
-  Object.assign(env, AGY_FILE_TOKENS);
-  env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+  Object.assign(env, AGY_FILE_TOKENS, AGY_NO_UPDATES);
   env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
   if (options.instructions === "" || options.textOnly) env.STILLFAIL_REPO_RULES = "0";
   if (stateDir !== undefined && stateDir !== "") env.STILLFAIL_AGY_STATE_DIR = stateDir;
@@ -1599,19 +1603,16 @@ async function probeAgyNoCatalog(command: string, options: OpenOptions, signal?:
     USERPROFILE: agyHome(options.profile.home),
     ANTIGRAVITY_GEMINI_DIR: geminiDir(options.profile.home),
     ...AGY_FILE_TOKENS,
-    AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+    ...AGY_NO_UPDATES,
   };
   const runEnv = await withShellCommand(command, baseEnv, lookupEnv);
   if (signal?.aborted) return null;
-  const r = await platform.runnableSoon(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], runEnv as NodeJS.ProcessEnv);
-  if (signal?.aborted) return null;
   return await new Promise<string | null>((resolve) => {
-    const child = spawn(r.file, r.args, {
+    // A group of its own, ended whole (agy-quota.ts `runAgyUsage`).
+    const child = startCommand(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], {
       cwd: options.profile.home,
       env: runEnv as NodeJS.ProcessEnv,
       stdio: ["ignore", "pipe", "pipe"],
-      windowsVerbatimArguments: r.windowsVerbatimArguments,
-      windowsHide: true,
     });
     let stdout = "";
     let stderr = "";
@@ -1623,9 +1624,7 @@ async function probeAgyNoCatalog(command: string, options: OpenOptions, signal?:
       settled = true;
       timeout.removeEventListener("abort", onAbort);
       signal?.removeEventListener("abort", onAbort);
-      try {
-        child.kill("SIGKILL");
-      } catch {}
+      endCommand(child, "SIGKILL");
       resolve(value);
     };
     const onAbort = () => done(null);

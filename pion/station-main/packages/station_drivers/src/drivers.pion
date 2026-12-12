@@ -614,6 +614,11 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
 // 3. Antigravity CLI (`agy`)
 // ---------------------------------------------------------------------------
 
+// Updates off for every `agy` the station starts (agy.ts `AGY_NO_UPDATES`): `agy` (1.5.30 `auto_updater.go`) takes
+// only the exact word "true"; "1" left its updater on, whose `--bg-updater` and `agy --version` children flashed a
+// console window on Windows with every quota probe (FB-152).
+pub let AGY_NO_UPDATES_VAR : String = "AGY_CLI_DISABLE_AUTO_UPDATE"
+pub let AGY_NO_UPDATES_VALUE : String = "true"
 pub let AGY_SKILL_BUDGET : Int = 20000
 pub let AGY_TOOL_BUDGET : Int = 22000
 pub let AGY_TOOL_CEILING : Int = 31000
@@ -945,7 +950,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   env = env_set(env, "ANTIGRAVITY_GEMINI_DIR", gdir)
   env = env_set(env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
   env = env_set(env, "SSH_CLIENT", "127.0.0.1 0 0")
-  env = env_set(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+  env = env_set(env, AGY_NO_UPDATES_VAR, AGY_NO_UPDATES_VALUE)
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
   env = apply_git_identity_env(env, opts.git_identity)
   if opts.instructions == "" || opts.text_only {
