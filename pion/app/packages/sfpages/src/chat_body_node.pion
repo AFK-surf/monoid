@@ -550,12 +550,17 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
         guard card.kind == "options" && m.attachments.is_empty() && here.picture is None else { return Option::None }
         // Only choice buttons. Do not keep an editor or a sign-in flow off screen.
         guard card.phone is None && card.signin is None && card.rig is None && card.password is None && card.plugin is None else { return Option::None }
-        if card.ask is Some(ask) && ask.typed { return Option::None }
+        // A legacy vault request may have no ask. The ask itself can select an editor even without a vault ID.
+        if card.vault != "" || card.ask is Some(_) {
+          guard card.ask is Some(ask) && !ask.typed else { return Option::None }
+        }
         return Some(chat_approval_shape)
       }
       guard m.options is None && !m.asked else { return Option::None }
       if !m.attachments.is_empty() {
         guard m.placed.is_empty() && m.quotes.is_empty() && here.picture is None else { return Option::None }
+        // Dispose the native video decoder as soon as its row leaves the window.
+        if collections::arr_iter(m.attachments).any(fn(a) { file_kind(a.name) == "video" }) { return Option::None }
         return Some(chat_files_shape)
       }
     } else if !m.attachments.is_empty() {

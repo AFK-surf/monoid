@@ -329,7 +329,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         let ink = fn() { t().p.subtle }
         match which {
           "failure" => chat_mark_node(s, fn() { "alert" })
-          "updating" => sf::updating_mark_node(s, kind_glyph, ink)
+          "updating" => sf::updating_mark_node(s, kind_glyph, ink, loc="src/sfpages/chat_row_node.pion@stillfail")
           "offline" => sf::icon_node(s, "unplug", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "muted" => sf::icon_node(s, "bell-off", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "comma" => sf::drawable_node(s, "comma", kind_mark, tint=fn() { Some(t().p.text) }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
