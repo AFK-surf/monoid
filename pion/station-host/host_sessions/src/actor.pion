@@ -974,6 +974,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 remoting.events.invalidate_all_session_ws()
                 let _ = reply_ch.send(res)
               }
+              Some(PoolBrowserAccess(id,left,opening,answer)) => {
+                let _ = answer.send(profile_logins.pool_browser_access(owner.borrow.share_events,id,left,opening))
+              }
               Some(Http(command,done)) => {
                 owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
                 let r = match command {

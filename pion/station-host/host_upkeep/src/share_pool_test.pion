@@ -260,6 +260,8 @@ test "a pool config not written is not said taken, what it takes away stands, an
   let sharing = sp_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"},{\"workspace\":\"cust-ws\",\"station\":\"" + SP_D + "\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(!jtrue(put, "consumer_supported") && jtrue(put, "supported"), "a pool, borrowing from none")
+  let idle = sharing.pool_state(None)
+  debug_assert(jget(idle, "login") is Null && jtrue(idle, "browser_supported"), "the pool advertises browser support before a login")
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
   // pool.json cannot be written (a directory in its place).
   let _ = remove_tree_under_root("/tmp", root + "/share/pool.json")

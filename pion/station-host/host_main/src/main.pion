@@ -748,9 +748,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 2 {
               host_upkeep::register_pool_routes(routes,share)
               host_sessions::register_pool_logins(routes,sessions,share)
+              host_sessions::register_pool_browser(routes,sessions,share,move door_connects)
               register_bootstrap_routes(routes,admin_pool,bootstrap_state,bootstrap_gate,share,updates)
-            }
-            if i == 1 || (i == 0 && local_admin) {
+            } else if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))
             }
             let door_tok = if i == 0 { agents_token } else { token }

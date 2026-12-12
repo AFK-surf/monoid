@@ -446,6 +446,17 @@ pub fn ShareEventQueue::say_pool_login(self : ShareEventQueue, text : String, en
   self.inner.unlock()
 }
 
+// Browser capability fields are live. A kept terminal snapshot never includes an open browser.
+pub fn pool_with_browser(j : base_codec::Json, available : Bool, open : Bool) -> base_codec::Json {
+  let f : Array[(String,base_codec::Json)] = []
+  match j { Obj(xs) => { for kv in xs { f.push(kv) } }; _ => return j }
+  let state = match base_codec::json_get(j,"state") { Some(Str(s)) => s; _ => "" }
+  let terminal = state == "done" || state == "failed" || state == "cancelled"
+  base_codec::json_obj_set(f,"browser_available",base_codec::json_bool(available))
+  base_codec::json_obj_set(f,"browser_open",base_codec::json_bool(open && !terminal))
+  base_codec::json_obj(f)
+}
+
 // `GET /v1/pool/state`'s `login`: what the sessions actor said, forgotten POOL_LOGIN_KEPT_MS after it ended.
 pub fn ShareEventQueue::pool_login_said(self : ShareEventQueue, now : Int64) -> base_codec::Json {
   let st = self.inner.lock()

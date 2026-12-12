@@ -668,6 +668,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
     // (the console's sign-in on this pool station, as the sessions actor said it: never a credential)
     ("login", if reserve { base_codec::json_str(pool_room_mark()) } else { self.pool_login_now() }),
   ])
+  if role == "pool" { base_codec::json_obj_set(obj_fields(out), "browser_supported", base_codec::json_bool(true)) }
   pool_state_budgeted(out, accounts, said_of)
   if reserve { base_codec::json_obj_set(obj_fields(out), "login", base_codec::json_null()) }
   out

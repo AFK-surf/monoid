@@ -4467,13 +4467,7 @@ export class Sharing {
     try {
       await this.poolSerial(async () => {
         const stale = given.revision < this.pool.revision;
-        const was = this.pool.role;
-        try {
-          await this.putPoolConfigNow(given);
-        } finally {
-          // (counted as the role is taken, whatever came of the rest: what is kept is what stands)
-          if (was === "pool" && this.pool.role !== "pool") this.poolLeftGen++;
-        }
+        await this.putPoolConfigNow(given);
         if (!stale) login = given.login;
         gen = this.poolLeftGen;
         pool = this.pool.role === "pool";
@@ -4580,6 +4574,10 @@ export class Sharing {
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
     this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    if (before.role === "pool" && this.pool.role !== "pool") {
+      this.poolLeftGen++;
+      this.poolLogins?.roleLost();
+    }
     if (kept) this.poolHostsChanged(recorded);
     // (no longer paused, no longer a pool, or a config written after one that was not: its workspace's pools asked at
     // once, whatever changed of their records)
@@ -4714,6 +4712,7 @@ export class Sharing {
       consumer_supported: true,
       // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
       workspace_targets_supported: true,
+      ...(this.pool.role === "pool" ? { browser_supported: true } : {}),
       revision: this.pool.revision,
       role: this.pool.role,
       station: typeof c?.station === "string" ? c.station : null,
