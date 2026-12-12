@@ -532,7 +532,7 @@ test "a chat's menu: 迁移到另一台 station to the workspace's owners and ad
   let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
   t.right_click(x, y)
   t.run_for(ui::move_most_ms)
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at station_move_wbtest.mbt:522: " + move_all_words(t)) }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at station_move_wbtest.mbt:522: " + move_all_words(t)) }
   if !(!move_said(t, "迁移到另一台 station")) { panic("assertion failed at station_move_wbtest.mbt:523: " + move_all_words(t)) }
   // an owner
   let calls : Array[Made] = []

@@ -6561,6 +6561,7 @@ let words_keys : String =
 "web-main.chat.offline.named\u{1e}" +
 "web-main.chat.olderFailed\u{1e}" +
 "web-main.chat.openOpener\u{1e}" +
+"web-main.chat.organize\u{1e}" +
 "web-main.chat.pin\u{1e}" +
 "web-main.chat.pinFailed\u{1e}" +
 "web-main.chat.quote\u{1e}" +
@@ -6590,6 +6591,7 @@ let words_keys : String =
 "web-main.chat.shareExcerpt.title\u{1e}" +
 "web-main.chat.shareExcerpt.truncated\u{1e}" +
 "web-main.chat.sideAsk\u{1e}" +
+"web-main.chat.title\u{1e}" +
 "web-main.chat.toLatest\u{1e}" +
 "web-main.chat.transcriptCopied\u{1e}" +
 "web-main.chat.unhiddenNotice\u{1e}" +
@@ -11488,7 +11490,7 @@ let en_packed : String =
 "Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
 "Moving to {station}\u{1e}" +
-"Mute notifications\u{1e}" +
+"Mute\u{1e}" +
 "Muted\u{1e}" +
 "Muted: no notifications, and its unread and failures stay off the badge and to-dos. Requests that name you still show\u{1e}" +
 "{n} new messages\u{1f}1 new message\u{1e}" +
@@ -11497,6 +11499,7 @@ let en_packed : String =
 "Can't reach “{name}”. Messages are delivered once it's back.\u{1e}" +
 "Couldn't load earlier messages: {why}. Trying again shortly\u{1e}" +
 "Open “{title}”\u{1e}" +
+"Organize\u{1e}" +
 "Pin\u{1e}" +
 "Couldn't pin: {error}\u{1e}" +
 "Quote\u{1e}" +
@@ -11526,6 +11529,7 @@ let en_packed : String =
 "Share image\u{1e}" +
 "Excerpted to fit one card ({shown} / {total} chars)\u{1e}" +
 "Ask aside\u{1e}" +
+"Title\u{1e}" +
 "Jump to latest\u{1e}" +
 "Session file path copied\u{1e}" +
 "Chat unhidden\u{1e}" +
@@ -11533,7 +11537,7 @@ let en_packed : String =
 "Stop keeping\u{1e}" +
 "No longer kept: suggested for archiving again once done\u{1e}" +
 "stop keeping this chat\u{1e}" +
-"Unmute notifications\u{1e}" +
+"Unmute\u{1e}" +
 "Notifications unmuted\u{1e}" +
 "Unpin\u{1e}" +
 "Couldn't unpin: {error}\u{1e}" +
@@ -16412,7 +16416,7 @@ let ja_packed : String =
 "再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
 "{station} へ移行中\u{1e}" +
-"通知をミュート\u{1e}" +
+"ミュート\u{1e}" +
 "ミュート中\u{1e}" +
 "ミュートしました：通知せず、未読と失敗はバッジと要対応に数えません。あなた宛ての依頼は引き続き表示されます\u{1e}" +
 "{n} 件の新着メッセージ\u{1e}" +
@@ -16421,6 +16425,7 @@ let ja_packed : String =
 "「{name}」に接続できません。接続が回復次第メッセージが送信されます。\u{1e}" +
 "過去のメッセージを読み込めませんでした：{why}。まもなく再試行します\u{1e}" +
 "「{title}」を開く\u{1e}" +
+"分類\u{1e}" +
 "ピン留め\u{1e}" +
 "ピン留めできませんでした：{error}\u{1e}" +
 "引用\u{1e}" +
@@ -16450,6 +16455,7 @@ let ja_packed : String =
 "共有画像\u{1e}" +
 "1枚の上限に合わせて抜粋（{shown} / {total} 文字）\u{1e}" +
 "横で質問\u{1e}" +
+"タイトル\u{1e}" +
 "最新へ移動\u{1e}" +
 "セッションファイルのパスをコピーしました\u{1e}" +
 "非表示を解除しました\u{1e}" +
@@ -16457,7 +16463,7 @@ let ja_packed : String =
 "保持を解除\u{1e}" +
 "保持を解除しました：完了後に再度アーカイブが提案されます\u{1e}" +
 "保持の解除\u{1e}" +
-"通知のミュートを解除\u{1e}" +
+"ミュート解除\u{1e}" +
 "このチャットの通知をオンにしました\u{1e}" +
 "ピン留めを解除\u{1e}" +
 "ピン留めを解除できませんでした：{error}\u{1e}" +
@@ -21336,7 +21342,7 @@ let ko_packed : String =
 "다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
-"알림 끄기\u{1e}" +
+"음소거\u{1e}" +
 "알림 꺼짐\u{1e}" +
 "알림을 껐습니다. 읽지 않음과 실패는 배지와 할 일에 포함되지 않으며, 나를 지정한 요청은 계속 표시됩니다\u{1e}" +
 "새 메시지 {n}개\u{1e}" +
@@ -21345,6 +21351,7 @@ let ko_packed : String =
 "“{name}”에 연결할 수 없습니다. 연결되면 메시지가 전달됩니다.\u{1e}" +
 "이전 메시지를 불러오지 못했습니다: {why}. 잠시 후 다시 시도합니다\u{1e}" +
 "“{title}” 열기\u{1e}" +
+"분류\u{1e}" +
 "고정\u{1e}" +
 "고정할 수 없습니다: {error}\u{1e}" +
 "인용\u{1e}" +
@@ -21374,6 +21381,7 @@ let ko_packed : String =
 "공유 이미지\u{1e}" +
 "카드 한 장 분량으로 발췌됨 ({shown} / {total}자)\u{1e}" +
 "옆에서 묻기\u{1e}" +
+"제목\u{1e}" +
 "최신 메시지로 이동\u{1e}" +
 "세션 파일 경로 복사됨\u{1e}" +
 "대화 숨기기가 해제되었습니다\u{1e}" +
@@ -21381,7 +21389,7 @@ let ko_packed : String =
 "유지 해제\u{1e}" +
 "유지 해제됨: 완료 후 다시 보관을 제안합니다\u{1e}" +
 "유지 해제\u{1e}" +
-"알림 켜기\u{1e}" +
+"음소거 해제\u{1e}" +
 "이 대화의 알림을 켰습니다\u{1e}" +
 "고정 해제\u{1e}" +
 "고정을 해제할 수 없습니다: {error}\u{1e}" +
@@ -26260,7 +26268,7 @@ let zh_packed : String =
 "重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
 "迁移到 {station}\u{1e}" +
-"关闭提醒\u{1e}" +
+"静音\u{1e}" +
 "已静音\u{1e}" +
 "已静音：不再通知，未读与失败不计入角标和待处理；点名要你处理的仍会显示\u{1e}" +
 "{n} 条新消息\u{1e}" +
@@ -26269,6 +26277,7 @@ let zh_packed : String =
 "无法连接「{name}」，消息将在连接后送达\u{1e}" +
 "读取更早的消息失败：{why}，稍后重试\u{1e}" +
 "打开「{title}」\u{1e}" +
+"分类\u{1e}" +
 "固定\u{1e}" +
 "无法固定：{error}\u{1e}" +
 "引用\u{1e}" +
@@ -26298,6 +26307,7 @@ let zh_packed : String =
 "分享图\u{1e}" +
 "已按单图上限节选（{shown} / {total} 字）\u{1e}" +
 "侧边问\u{1e}" +
+"标题\u{1e}" +
 "跳到最新\u{1e}" +
 "已复制 session 文件路径\u{1e}" +
 "已取消隐藏\u{1e}" +
@@ -26305,7 +26315,7 @@ let zh_packed : String =
 "取消保留\u{1e}" +
 "已取消保留，做完后会再提示归档\u{1e}" +
 "取消保留\u{1e}" +
-"开启提醒\u{1e}" +
+"取消静音\u{1e}" +
 "已开启此对话的通知\u{1e}" +
 "取消固定\u{1e}" +
 "无法取消固定：{error}\u{1e}" +
@@ -31184,7 +31194,7 @@ let zh_tw_packed : String =
 "重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
 "遷移到 {station}\u{1e}" +
-"關閉提醒\u{1e}" +
+"靜音\u{1e}" +
 "已靜音\u{1e}" +
 "已靜音：不再通知，未讀與失敗不計入角標和待處理；指名要你處理的仍會顯示\u{1e}" +
 "{n} 則新訊息\u{1e}" +
@@ -31193,6 +31203,7 @@ let zh_tw_packed : String =
 "無法連線至「{name}」，訊息將在連線後送達\u{1e}" +
 "讀取較早的訊息失敗：{why}，稍後重試\u{1e}" +
 "開啟「{title}」\u{1e}" +
+"分類\u{1e}" +
 "釘選\u{1e}" +
 "無法釘選：{error}\u{1e}" +
 "引用\u{1e}" +
@@ -31222,6 +31233,7 @@ let zh_tw_packed : String =
 "分享圖\u{1e}" +
 "已按單圖上限節選（{shown} / {total} 字）\u{1e}" +
 "側邊問\u{1e}" +
+"標題\u{1e}" +
 "跳到最新\u{1e}" +
 "已複製 session 檔案路徑\u{1e}" +
 "已取消隱藏\u{1e}" +
@@ -31229,7 +31241,7 @@ let zh_tw_packed : String =
 "取消保留\u{1e}" +
 "已取消保留，做完後會再提示封存\u{1e}" +
 "取消保留\u{1e}" +
-"開啟提醒\u{1e}" +
+"取消靜音\u{1e}" +
 "已開啟此對話的通知\u{1e}" +
 "取消釘選\u{1e}" +
 "無法取消釘選：{error}\u{1e}" +

@@ -618,7 +618,7 @@ test "小屏弹层边界：390x844 顶栏筛选/工作区/更多保持就近 pop
   let more_btn = collections::opt_unwrap(collections::arr_iter(tc.semantics()).find_first(fn(s) { s.role == .Button && s.label == sfbase::tr("common.more") && s.rect.1 < 60.0 }))
   tc.tap(more_btn.rect.0 + more_btn.rect.2 / 2.0, more_btn.rect.1 + more_btn.rect.3 / 2.0)
   tc.run_for(ui::move_most_ms)
-  let (_, more_y) = collections::opt_unwrap(tc.find("重命名"))
+  let (_, more_y, _, _) = collections::opt_unwrap(board_words_at(tc, "标题"))
   if !(more_y < 422.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:572: chat more opens as popover in upper half: y=\{dmath::format_double_shortest(more_y)}") }
   if !(scrim_drawn(tc).length() == 0) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:573: chat more popover has no scrim") }
   if !(tc.audit() == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:574: chat more audit") }
@@ -1196,4 +1196,22 @@ fn title_band_alpha(a : Array[Double], y : Double) -> Double {
   if y < a[1] || y > a[1] + a[3] || a[55] == 0.0 { return 0.0 }
   let u = (a[54] - y) / a[55].abs()
   a[11] * (if a[55] < 0.0 { bar_smoothstep(0.0, 1.0, u) } else { sf::dclamp(u, 0.0, 1.0) })
+}
+
+///|
+test "chat_bar: Find below the three actions in the chat's own menu" {
+  let t = screen_in("projects-chat-more", ("phone", 390.0, 844.0, 2, ""), "zh", loc="src/sfapp/chat_bar_node_wbtest.pion:1149@stillfail")
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("固定"))
+  let (mx, my) = collections::opt_unwrap(t.find("静音"))
+  let (ax, ay) = collections::opt_unwrap(t.find("归档"))
+  let (_, fy) = collections::opt_unwrap(t.find("在对话中查找"))
+  let (_, ky) = collections::opt_unwrap(t.find("保留"))
+  let (_, hy, _, _) = collections::opt_unwrap(board_words_at(t, "隐藏"))
+  let (_, ty, _, _) = collections::opt_unwrap(board_words_at(t, "标题"))
+  if !(x < mx && mx < ax && y == my && my == ay && ay < fy && fy < ky && ky < hy && hy < ty) {
+    panic("expected Find, Keep and Hide below Pin, Mute and Archive and above Title")
+  }
+  board_tap_words(t, "分类")
+  if !(t.find("设置项目") is Some(_) && t.find("设置标签") is Some(_)) { panic("missing organization choices: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
 }
