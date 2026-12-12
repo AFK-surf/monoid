@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_sys"
 
 fn tg_jp(s : String) -> base_codec::Json {
   match base_codec::json_parse(s) {
@@ -111,4 +112,17 @@ test "a connect that is moving is refused with its words, wherever the check is 
     Ok(_) => panic("a moving connect is refused")
   }
   debug_assert(tg_moving(false, "my-bot") is Ok(_), "not moving")
+}
+
+test "a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right" {
+  let dir = sched_scratch("telegram-pairing-unkept")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}".to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{garbage".to_bytes(), 384), "a state file that cannot be read")
+  let asker = asker_as("member", "wsA", "wsHome")
+  match telegram_pairing_keep(dir, "mybot", asker, 1000L) {
+    Err(r) => sched_must(r.status == 503 && r.words == asker.tr("station.telegram.pairingNotKept", []) && r.words.contains("New code"), "refused 503 with the words: " + r.words)
+    Ok(_) => panic("a code is not made where it cannot be kept")
+  }
+  sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{\"v\":1,\"bots\":{},\"pairings\":[]}".to_bytes(), 384), "put right")
+  sched_must(telegram_pairing_keep(dir, "mybot", asker, 1000L) is Ok(_), "the next code is made")
 }

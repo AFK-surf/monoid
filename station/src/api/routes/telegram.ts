@@ -11,6 +11,7 @@ import { log } from "../../ops/log.ts";
 import { tr } from "../../ops/i18n.ts";
 import { TOKEN_RE, TelegramApiError } from "../../telegram/client.ts";
 import { type TelegramParts, telegramConnects } from "../../telegram/index.ts";
+import { PairingNotKept } from "../../telegram/state.ts";
 import { MAX_USERS } from "../../telegram/surface.ts";
 import type { EntryEdit } from "../../connects/connections.ts";
 import { type ConnectEditDeps, Refused, connectEdits, connectSlug, field, idOf, input, isObject, nameOf, ok, str, type Input } from "./connects.ts";
@@ -79,6 +80,16 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
     if (c === undefined || !ofViewer(r, c)) throw new Refused(404, `unknown connect ${id}`);
     return c;
   };
+  /// A pairing code for the member asking. Where the station cannot keep one (its state file cannot be read) none is made,
+  /// and the person is told to ask again from the connect's page: a connect just made stays, with no code.
+  const start = (r: Request, id: string) => {
+    try {
+      return telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
+    } catch (e) {
+      if (e instanceof PairingNotKept) throw new Refused(503, tr(r.lang, "station.telegram.pairingNotKept"));
+      throw e;
+    }
+  };
   const busy = (id: string) => {
     if (deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
   };
@@ -112,7 +123,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         const token = (str(given.botToken) ?? "").trim();
         const { client, me, webhook } = await looked(r, token);
         const botId = String(me.id);
-        const pair = (id: string) => telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
+        const pair = (id: string) => start(r, id);
         // A bot already connected here: that connect (a second request, or one whose answer was lost), with a new code.
         const had = connectsRaw(raw()).find((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && ofViewer(r, c));
         if (had !== undefined) {
@@ -154,7 +165,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         busy(id);
         const c = telegramConnects({ connects: [existing(r, id)] })[0]!;
         if (c.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
-        const pairing = telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
+        const pairing = start(r, id);
         return ok({ ...pairing, overview: await deps.overview(r.viewer, r.lang) });
       }),
     },

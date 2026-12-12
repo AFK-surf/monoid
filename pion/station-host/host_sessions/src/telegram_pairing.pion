@@ -44,13 +44,18 @@ fn tg_config_of(data : String, id : String) -> Option[host_connects::LiveConnect
   None
 }
 
-/// A new code of `by` for connect `id` (the one it had goes), as the routes answer it.
-fn telegram_pairing_start(w : World, data : String, id : String, workspace : String, by : String, by_name : String) -> Result[base_codec::Json, Refusal] {
+/// A new code of `by` for connect `id` (the one it had goes), as the routes answer it: a new code for the member asking (`asker`). Where the station cannot keep one (its state file cannot be read) none is made,
+/// and the person is told to ask again from the connect's page: a connect just made stays, with no code.
+fn telegram_pairing_start(w : World, data : String, id : String, asker : Asker) -> Result[base_codec::Json, Refusal] {
+  telegram_pairing_keep(data, id, asker, clock_now_ms(w))
+}
+
+fn telegram_pairing_keep(data : String, id : String, asker : Asker, now : Int64) -> Result[base_codec::Json, Refusal] {
+  let (workspace, by, by_name) = (asker.viewer.workspace, asker.id(), asker.name())
   let c = match tg_config_of(data, id) { Some(c) => c; None => return Err(refusal(404, "unknown connect " + id)) }
   let code = match tg_new_code() { Ok(c) => c; Err(e) => return Err(refusal(500, e)) }
-  let now = clock_now_ms(w)
   let p = host_connects::TgPairing::{ connect: id, workspace: optional(workspace), code: code, by: by, by_name: by_name, expires_at: now + TG_PAIRING_MS }
-  if !host_connects::telegram_add_pairing(data, p, now) { return Err(refusal(500, "the pairing code could not be kept")) }
+  if !host_connects::telegram_add_pairing(data, p, now) { return Err(refusal(503, asker.tr("station.telegram.pairingNotKept", []))) }
   Ok(tg_pairing_shown(c.telegram_username, p))
 }
 

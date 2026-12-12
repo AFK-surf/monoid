@@ -119,7 +119,7 @@ fn telegram_create(w : World, job : MemberConnects, asker : Asker, call : Connec
   let l = telegram_looked(asker, token)?
   let bot_id = tg_scalar(l.me, "id")
   let ws = if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
-  let pair = fn(id : String) -> Result[base_codec::Json, Refusal] { telegram_pairing_start(w, data, id, asker.viewer.workspace, asker.id(), asker.name()) }
+  let pair = fn(id : String) -> Result[base_codec::Json, Refusal] { telegram_pairing_start(w, data, id, asker) }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   // A bot already connected here: that connect (a second request, or one whose answer was lost), with a new code.
   for c in connects_of(cfg) {
@@ -170,7 +170,7 @@ fn telegram_pair(w : World, job : MemberConnects, asker : Asker, call : Connects
   tg_busy(w, job.data, id)?
   let c = tg_existing(asker, cfg, id)?
   if tg_connect_full(c) { return Err(refusal(400, asker.tr("station.telegram.tooManyUsers", []))) }
-  Ok(tg_pair_answer(telegram_pairing_start(w, job.data, id, asker.viewer.workspace, asker.id(), asker.name())?))
+  Ok(tg_pair_answer(telegram_pairing_start(w, job.data, id, asker)?))
 }
 
 // DELETE /telegram/connects/:id/pairings
