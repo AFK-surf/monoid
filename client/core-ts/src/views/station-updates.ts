@@ -12,10 +12,7 @@ type J = any;
 const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
-/// Shortcuts can install a release. Only Settings can confirm replacing a local build.
-export function canUpdateStation(software: unknown): boolean {
-  return get(software, "updatable") === true && get(software, "overridden") !== true;
-}
+export { canUpdateStation } from "../looks.ts";
 
 /// A station of the workspace as this view reads it: its address and name, whether it is up (and reached), and its own
 /// software as its overview lists it (db/schema.ts overviewSoftwareOf; undefined while none is read), and the version

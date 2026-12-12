@@ -1,7 +1,6 @@
 // What the clients show of the stations and their links: the stations' glyph and its line, what a list
 // with no rows says instead, how a chat's link is when it is not as it should be, a station's face, a station update.
 import { t } from "./i18n.ts";
-import { canUpdateStation } from "./views/station-updates.ts";
 import { bytes as size, relativeTime } from "./format.ts";
 import { arr as arrU, get as getU, utf8 } from "./util.ts";
 
@@ -398,6 +397,11 @@ export function moveFailedOf(failed: J, keys: string[], named: (id: string) => s
   for (const k of best.sessions) cutoff = Math.max(cutoff, dismissedAt(k));
   if (best.at <= cutoff) return null;
   return { to: best.to, toName: best.toName, error: best.error, at: best.at };
+}
+
+/// Shortcuts can install a release. Only Settings can confirm replacing a local build.
+export function canUpdateStation(software: unknown): boolean {
+  return get(software, "updatable") === true && get(software, "overridden") !== true;
 }
 
 /// Kept overview progress survives a handover's disconnected interval. No update is inferred from a disconnect.
