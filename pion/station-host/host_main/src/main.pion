@@ -524,7 +524,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let mesh_dir = host_mesh::MeshDirHandle::start(w,owners,data,host_mesh::seed_hex(key.seed),plane)
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
-    host_upkeep::refresh_delete_routes(w, data, origin=station_id)
+    host_upkeep::refresh_delete_routes(w, data, origin=station_id, startup=true)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
     // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
     let restarts = copies.restarts

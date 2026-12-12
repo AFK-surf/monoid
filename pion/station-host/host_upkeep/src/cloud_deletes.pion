@@ -1,5 +1,6 @@
-// Session deletion must not wait for an upload. Two workers drain the same durable queue
-// on startup, on a deletion, after settings change, and on a retry deadline.
+// Session deletion must not wait for an upload. On startup the archive worker
+// wakes both deletion workers if it finds pending work. They also drain the
+// durable queue on deletion, a settings change, or a retry deadline.
 import "base_codec"
 import "host_runtime"
 import "sql_db"
@@ -65,7 +66,7 @@ pub fn delete_routes(owner : String, home : String, formerly : Array[String],
 }
 
 // The sessions actor takes only this snapshot. No file access or config lock on that thread.
-pub fn refresh_delete_routes(w : World, data : String, origin : String = "") -> Unit {
+pub fn refresh_delete_routes(w : World, data : String, origin : String = "", startup : Bool = false) -> Unit {
   upkeep_config_lock()
   let previous = cloud_delete_routes()
   let owner = if origin != "" { origin } else { match previous { Some(r) => r.owner; None => "" } }
@@ -78,7 +79,9 @@ pub fn refresh_delete_routes(w : World, data : String, origin : String = "") -> 
     }
   }
   upkeep_config_unlock()
-  wake_cloud_deletes()
+  // The archive worker checks the queue on startup. Still wake for a route change
+  // between the initial read and the installation of the config watch.
+  if !startup || (previous.is_some() && !delete_routes_current(previous)) { wake_cloud_deletes() }
 }
 
 pub fn publish_delete_routes(routes : Option[station_store::DeleteRoutes]) -> Unit {
@@ -123,12 +126,8 @@ fn drain_cloud_deletes(data : String, archive : CloudArchive, delay : Int64) -> 
 pub fn run_cloud_deletes(w : World, data : String, origin : String, stop : host_runtime::CancelToken) -> Unit {
   let archive = worker_archive(w, data, origin, stop, fn(_ : String) -> Unit {}, false)
   let mut delay = 1000L
+  let mut wait = -1L
   while !host_runtime::cancelled(stop) {
-    let wait = match drain_cloud_deletes(data, archive, delay) {
-      Ok(v) => v
-      Err(e) => { io_eprintln(w, "WARN: cloud deletion failed: " + e); delay }
-    }
-    delay = if wait <= 0L { 1000L } else if delay < 15000L { delay * 2L } else { 30000L }
     let due = clock_now_ms(w) + wait
     while !host_runtime::cancelled(stop) && (wait < 0L || clock_now_ms(w) < due) {
       // timer: check for cancellation between notifications or retry deadlines
@@ -138,6 +137,12 @@ pub fn run_cloud_deletes(w : World, data : String, origin : String, stop : host_
         Err(_) => ()
       }
     }
+    if host_runtime::cancelled(stop) { break }
+    wait = match drain_cloud_deletes(data, archive, delay) {
+      Ok(v) => v
+      Err(e) => { io_eprintln(w, "WARN: cloud deletion failed: " + e); delay }
+    }
+    delay = if wait <= 0L { 1000L } else if delay < 15000L { delay * 2L } else { 30000L }
   }
   archive.stop()
 }
@@ -231,17 +236,28 @@ fn take_manual_wake() -> Bool {
   ready
 }
 
-fn run_manual_compaction(w : World, data : String, archive : CloudArchive) -> Bool {
+fn run_manual_compaction(w : World, data : String, archive : CloudArchive, startup : Bool) -> Bool {
   if !take_manual_wake() { return false }
   match sql_db::Db::attach(data + "/stillfail.db", 5000) {
     Ok(db) => {
+      // Reuse this connection for the startup check. On error the workers retry.
+      if startup {
+        match station_store::cloud_delete_queue_list(db, limit=1, ready_only=true) {
+          Ok(rows) if rows.length() == 0 => ()
+          Ok(_) => { wake_cloud_deletes(); wake_cloud_deletes() }
+          Err(_) => wake_cloud_deletes()
+        }
+      }
       match manual_compactions(db, archive) {
         Err(e) => io_eprintln(w, "WARN: backup cleanup failed: " + e)
         Ok(_) => ()
       }
       db.close()
     }
-    Err(e) => io_eprintln(w, "WARN: cannot open the backup store: " + e.message)
+    Err(e) => {
+      if startup { wake_cloud_deletes() }
+      io_eprintln(w, "WARN: cannot open the backup store: " + e.message)
+    }
   }
   true
 }

@@ -364,10 +364,12 @@ pub fn run_cloud_back(
   wakes.push(wake)
   CLOUD_BACK_WAKE.unlock()
   let archive = worker_archive(w, data, origin, stop, on_evicted, true)
+  // This first compaction pass also checks for deletions left across a restart.
   wake_manual_compaction()
+  let mut startup = true
   while !host_runtime::cancelled(stop) {
     if drain_cloud_asks(w, stop, data, origin, archive) { continue }
-    if run_manual_compaction(w, data, archive) { continue }
+    if run_manual_compaction(w, data, archive, startup) { startup = false; continue }
     let kicks = CLOUD_ARCHIVE_KICKS.lock()
     let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
     kicks.clear()

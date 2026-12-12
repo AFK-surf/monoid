@@ -65,6 +65,8 @@ fn copies_cancel_deletes(w : World, root : String) -> Unit {
   let done : Channel[Bool] = Channel::new(2)
   let held : Array[Int] = []
   scope(w, fn(s : Scope) -> Unit {
+    // Only the archive worker can discover the deletion left before startup.
+    spawn(s, fn() -> Unit { host_upkeep::run_cloud_back(w, data, CL_ORIGIN, stop) })
     for _ in 0..<2 {
       spawn(s, fn() -> Unit {
         host_upkeep::run_cloud_deletes(w, data, CL_ORIGIN, stop)
