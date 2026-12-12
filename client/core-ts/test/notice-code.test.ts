@@ -279,3 +279,13 @@ test("an empty args is no code's, as the stations have it: a key with no values 
   assert.equal(validCode({ key: "station.notice.stopped" }), true);
   assert.equal(validCode({ key: "station.notice.stopped", args: {} }), false);
 });
+
+test("opened-chat notices are marked openedChat in both coded and legacy paths", () => {
+  assert.equal(noticeFromCode({ key: "station.session.opened", args: { chat: "[t](https://app.still.fail/o/w/s/c)" } }, "x", false, null, "zh")!.openedChat, true);
+  assert.equal(noticeFromCode({ key: "station.session.openedForPerson", args: { chat: "[t](https://app.still.fail/o/w/s/c)" } }, "x", false, null, "en")!.openedChat, true);
+  assert.equal(noticeFromCode({ key: "station.notice.rateLimit", failed: true }, "⚠️ x", false, null, "zh")!.openedChat, undefined);
+  assert.equal(noticeOf("已创建对话：[子任务](https://app.still.fail/o/w/s/c)", false).openedChat, true);
+  assert.equal(noticeOf("Opened a chat for you: [sub](https://app.still.fail/o/w/s/c)", false).openedChat, true);
+  assert.equal(noticeOf("⚠️ 已创建对话：[子任务](https://app.still.fail/o/w/s/c)", false).openedChat, undefined);
+  assert.equal(noticeOf("已压缩上下文", false).openedChat, undefined);
+});

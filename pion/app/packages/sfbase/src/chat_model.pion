@@ -528,6 +528,7 @@ pub struct Message {
   pub notice_detail : String
   pub notice_count : Int
   pub notice_last_seq : Double
+  pub notice_opened_chat : Bool
   pub notice_short : String
   pub notice_lines : Array[String]
   pub notice_sides : Option[RunSides]
@@ -822,6 +823,7 @@ pub fn message_of(m : codec::Json) -> Message {
       Some(n) => n
       Option::None => settings::number(s, "seq")
     },
+    notice_opened_chat: settings::flag(settings::field(s, "notice"), "openedChat"),
     notice_short: settings::text(settings::field(s, "notice"), "short"),
     notice_lines: collections::arr_filter_map(settings::items(settings::field(s, "notice"), "lines"), fn(l) {
       match l {

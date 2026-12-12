@@ -4782,6 +4782,9 @@ pub let image_copy_px : Int = 4096
 // origin: message.mbt:112:1:48:48
 let notices_open : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
+let notice_group_windows : sf::LiveMap[String, (Int, Int)] = sf::LiveMap::new()
+let notice_group_sought : sf::LiveMap[String, String] = sf::LiveMap::new()
+
 // origin: message.mbt:128:1:51:51
 let no_notice_software : sfbase::NoticeSoftware = sfbase::NoticeSoftware::{ runtime: "", kind: "", action: "" }
 
@@ -4926,6 +4929,16 @@ fn place_corner_mark() -> ui::Style {
 fn notice_across() -> ui::Style {
   css_kept("w=Full gap=S1 align=ACenter")
 }
+
+fn notice_group_head() -> ui::Style {
+  css_kept("row align=ACenter gap=S1")
+}
+
+fn notice_group_list() -> ui::Style {
+  css_kept("w=Full gap=S1_5 align=ACenter")
+}
+
+let notice_group_chevron : Double = 12.0
 
 // origin: message.mbt:346:1:38:38
 fn notice_with_action() -> ui::Style {

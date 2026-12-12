@@ -168,6 +168,15 @@ fn chat_reader_at(s : view::Sight[String], rs : ChatBodyNow, place : view::ListP
   while j < rs.keys.length() {
     let k = rs.keys[j]
     match collections::opt_map(rs.get(k), fn(row) { row.entry }) {
+      Some(.NoticeGroup(g)) if !first || s.tall - s.into > top - cover + 0.5 || (k == s.last && slice >= s.last_slice) => {
+        let top = at
+        return Some(ChatReaderAt::{
+          seq: g.first_seq,
+          off: sfbase::kept_place_of(top, cover),
+          piece: -1,
+          piece_off: sfbase::kept_place_of(top, cover),
+        })
+      }
       Some(.Said(m)) if !first || s.tall - s.into > top - cover + 0.5 || (k == s.last && slice >= s.last_slice) => {
         let top = at
         // (a slice of a long message: that slice's top as well, and the whole message's by how far down it the slice
@@ -186,6 +195,14 @@ fn chat_reader_at(s : view::Sight[String], rs : ChatBodyNow, place : view::ListP
                 Some(sp) => {
                   let at = sfbase::kept_place_of(sp - s.into, cover)
                   return Some(ChatReaderAt::{ seq: next.seq, off: at, piece: if rs.slices(qk) > 1 { 0 } else { -1 }, piece_off: at })
+                }
+                Option::None => break
+              }
+              Some(.NoticeGroup(g)) =>
+              match place.span_between(s.first, qk, from_slice=s.slice, measured=true) {
+                Some(sp) => {
+                  let at = sfbase::kept_place_of(sp - s.into, cover)
+                  return Some(ChatReaderAt::{ seq: g.first_seq, off: at, piece: -1, piece_off: at })
                 }
                 Option::None => break
               }
@@ -240,6 +257,7 @@ fn chat_bottom_in_sight(s : view::Sight[String], rs : ChatBodyNow) -> Double {
   while i >= 0 {
     match collections::opt_map(rs.get(rs.keys[i]), fn(row) { row.entry }) {
       Some(.Said(m)) => return m.seq
+      Some(.NoticeGroup(g)) => return g.last_notice_seq
       _ => ()
     }
     if rs.keys[i] == s.first {
@@ -347,9 +365,10 @@ fn chat_jump_target(rs : ChatBodyNow, target : Double) -> (Option[Double], Optio
     if first is None {
       first = Some(seq)
     }
+    let hi = if end > seq { end } else { seq }
     match last {
-      Some(l) if seq <= l => ()
-      _ => last = Some(seq)
+      Some(l) if hi <= l => ()
+      _ => last = Some(hi)
     }
     if seq == target && at is None {
       at = Some(k)
@@ -584,11 +603,55 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     }
     let (first, last, found) = chat_jump_target(rs, target)
     let at = collections::opt_bind(found, fn(k) {
-      guard rs.get(k) is Some(row) && row.entry is .Said(m) else { return None }
-      Some((k, m, row))
+      match rs.get(k) {
+        Some(row) => match row.entry {
+          .Said(m) => Some((k, m, row, Option::None))
+          .NoticeGroup(g) => {
+            let picked : Option[(Int, sfbase::Message)] = if g.items.length() > 0 {
+              let mut hit = (0, g.items[0])
+              for idx, item in g.items {
+                if item.seq == target || (item.seq <= target && target <= item.notice_last_seq) {
+                  hit = (idx, item)
+                  break
+                }
+              }
+              Some(hit)
+            } else {
+              match row.group_loader {
+                Some(l) => (l.find_target)(target)
+                Option::None => Option::None
+              }
+            }
+            match picked {
+              Some((idx, m)) => Some((k, m, row, Some((g.first_ts, g.count, idx))))
+              Option::None => None
+            }
+          }
+          _ => None
+        }
+        None => None
+      }
     })
     match at {
-      Some((k, m, row)) => {
+      Some((k, m, row, group_hit)) => {
+        // Jumping to a notice inside a collapsed NoticeGroup automatically expands it to a bounded <=20 window holding target and marks target sought.
+        match group_hit {
+          Some((first_ts, count, idx)) => {
+            let gk = "ng:" + first_ts
+            let win_start = if idx + notice_group_page <= count {
+              idx - idx % notice_group_page
+            } else if count > notice_group_page {
+              count - notice_group_page
+            } else {
+              0
+            }
+            let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
+            notice_group_windows.put(gk, (win_start, win_end))
+            notice_group_sought.put(gk, m.ts)
+            notices_open.put(gk, true)
+          }
+          Option::None => ()
+        }
         // When jumping to an external `elsewhere` row whose `"s:<key>"` isn't in this window yet (e.g. many agent
         // replies separate the anchor person message from the external message), step forward one window via
         // `chat.around` before falling back to the anchor row.
@@ -693,7 +756,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           }
         }
         jump.put.set(1)
-        chat_stand(jump, place, k, stand_at, c, slice=pk, glide=back is Option::None && in_sight, sought=back is Option::None)
+        chat_stand(jump, place, k, stand_at, c, slice=pk, glide=back is Option::None && in_sight && group_hit is Option::None, sought=back is Option::None)
       }
       Option::None if first is Some(f) && last is Some(l) && target >= f && target <= l => give_up(true)
       // (past all the device holds of the chat, none said to come after it: not on the device yet (a notification
@@ -739,7 +802,27 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
       }
     }
   }
-  v.reacts(fn() { ((rows.keys)(), sfbase::go_tos_said.get()) }, fn(_) { goes() })
+  v.reacts(fn() {
+    let ks = (rows.keys)()
+    let said = sfbase::go_tos_said.get()
+    let (gv, tail_hi) = if collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
+      let mut hi = -1.0
+      let mut i = ks.length() - 1
+      while i >= 0 {
+        match (rows.said_seqs)(ks[i]) {
+          Some((_, end)) => {
+            hi = end
+            break
+          }
+          None => i -= 1
+        }
+      }
+      ((rows.groups_ver)(), hi)
+    } else {
+      (0, -1.0)
+    }
+    (ks, gv, tail_hi, said)
+  }, fn(_) { goes() })
   // (a message waited for past the chat's end, the reader's hand on the list meanwhile: let go of, unsaid)
   v.reacts(fn() { scroll.in_hand() }, fn(held) {
     if held && jump.beyond >= 0.0 && collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(jump.beyond) {
