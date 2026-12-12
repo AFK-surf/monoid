@@ -235,7 +235,7 @@ fn emit_topic_refresh(
     let mark = turn_mark(sess)
     // (a chat's page made again for what changed in it: how long, by part, `report_chat_update`)
     let parts_from = if topic_name == "chat" && sub.opening.is_none() { Some(sess.core.chat_update_parts_now()) } else { None }
-    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work)
+    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work, opening=sub.opening)
     match parts_from {
       Some(from) => sess.core.report_chat_update(sess.sh.rt.now() - began, from)
       None => ()
@@ -371,12 +371,13 @@ fn evaluate_runtime_topic(
   header_only : Bool = false,
   shown : Bool = false,
   chat_work : Option[sync::ChatListWork] = None,
+  opening : Option[ChatOpeningTrace] = None,
 ) -> Option[protocol::CoreEvent] {
   // (a value put together now: the minute the views are made for moves to its own, `cc_minute_clock.pion`)
   sess.core.minute_clock_made(topic.name)
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work)
-    "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess))
+    "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess), read_parent=match opening { Some(t) => t.read_parent; None => None })
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))
     _ => handle_runtime_subscribe(sess, id, topic)

@@ -296,6 +296,7 @@ fn client_startup_step(sess : RuntimeSession, key : String, spent : Int64) -> Un
 }
 
 struct ChatOpeningTrace {
+  read_parent : Option[sync::ChatOpenReadParent]
   holders : protocol::SubOrder
   span : mesh::Span
   generation : Int64
@@ -362,6 +363,7 @@ fn chat_open_trace_spent(t : ChatOpeningTrace) -> Unit {
 fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cancelled : Bool = false) -> Unit {
   match trace {
     Some(t) => {
+      match t.read_parent { Some(p) => p.retire(); None => () }
       (t.span.own_fn)("computes", mesh::SpanValue::Int(t.computes))
       (t.span.own_fn)("work_ms", mesh::SpanValue::Int(t.work_ms))
       if t.cpu_known && t.computes > 0L { (t.span.own_fn)("cpu_ms", mesh::SpanValue::Int((t.cpu_us + 500L) / 1000L)) }
