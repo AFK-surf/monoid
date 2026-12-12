@@ -31,3 +31,65 @@ test "share batches: the second asked while the first goes waits its turn, then 
   (calls[2].2)(Err(settings::obj([("message", settings::str("no"))])))
   if !(finished == [1, 2] && !signals::untracked(fn() { sharing.get() }) && waiting.length() == 0) { panic("all answered: progress ends") }
 }
+
+test "批量管理 rate limit per station, serialize refreshes and keep failures per row" {
+  let sent : Array[String] = []
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, call: fn(name, params, done) {
+    sent.push(settings::text(Some(params), "id") + name)
+    replies.push(done)
+  } }
+  let requests : Array[(String, String, codec::Json)] = []
+  for id in ["a", "b", "c", "d", "e"] {
+    let params = settings::obj([("station", settings::str(if id == "e" { "other" } else { "home" })), ("id", settings::str(id))])
+    requests.push((id, "check", params))
+    if id == "a" { requests.push((id, "quota", params)) }
+  }
+  let results : Array[Array[(String, String)]] = []
+  batch_each(core, requests, fn(failures) { results.push(failures) })
+  if sent != ["acheck", "bcheck", "ccheck", "echeck"] { panic("per-station bound or serialization failed") }
+  let err = settings::obj([("message", settings::str("failed"))])
+  (replies[0])(Err(err))
+  if sent[4] != "aquota" { panic("the quota check follows the account check") }
+  (replies[4])(Err(err))
+  if sent[5] != "dcheck" { panic("queued request not sent") }
+  for i in [3, 5, 2, 1] { (replies[i])(Ok(settings::obj([]))) }
+  if results.length() != 1 || results[0].length() != 1 || results[0][0].0 != "a" { panic("both errors belong to a single account") }
+}
+
+test "批量管理 a delayed reply cannot send the next write to a moved profile or past Stop" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
+  let make = fn(id : String, host : String) {
+    settings::obj([("key", settings::str(id)), ("station", settings::str(host)), ("profile", settings::obj([("id", settings::str(id))]))])
+  }
+  for stop in [false, true] {
+    let calls : Array[(String, String, codec::Json)] = []
+    let rows : Array[codec::Json] = []
+    for id in ["a", "b", "c", "d"] {
+      rows.push(make(id, "ws1/host"))
+      calls.push((id, "profile.put", settings::obj([("station", settings::str("ws1/host")), ("id", settings::str(id))])))
+    }
+    let sent : Array[String] = []
+    let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let core = settings::Core::{ ..base, call: fn(_, params, reply) {
+      sent.push(settings::text(Some(params), "id"))
+      replies.push(reply)
+    } }
+    let moved = signals::ref_new(false)
+    let edit = ProfileEdit::{ core, here, rows, batch: ProfilesBatch::new(), valid: fn() { true }, stations: fn() { [] }, done: fn(_) {}, current: fn(id) {
+      Some(make(id, if id == "d" && moved.v { "ws1/other" } else { "ws1/host" }))
+    } }
+    let failed : Array[String] = []
+    batch_each(core, calls, watch=pb_watch(edit), fn(errors) { for pair in errors { failed.push(pair.0) } })
+    guard signals::untracked(fn() { pb_reports.get("ws1") }) is Some(log) else { panic("no progress") }
+    if stop { log.stop.set(true) } else { moved.v = true }
+    for i in [0, 2, 1, 0] { (replies[i])(Ok(settings::obj([]))) }
+    if sent != ["a", "b", "c"] || failed != ["d"] || signals::untracked(fn() { log.remaining.get() }) != 0 { panic("only the three in flight should finish") }
+    if signals::untracked(fn() { log.rows[3].status.get() }) != sf::t("web-pages.profiles.bulk.stopped") { panic("unsent write reported as saved") }
+  }
+  sfbase::reset()
+}

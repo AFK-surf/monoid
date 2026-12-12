@@ -1376,7 +1376,7 @@ test "explicit allow naming every current station opens in Picked and stays Pick
 }
 
 ///|
-test "批量管理 shares several accounts, sets stations at once, stops sharing via more menu, edits single row without ticking, and clears hidden picks on filter switch" {
+test "批量管理 shares several accounts, sets stations at once, stops sharing via more menu, edits single row without ticking, and keeps hidden picks on filter switch" {
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
@@ -1414,29 +1414,29 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     t.run_for(ui::move_most_ms)
     if !(t.find("已选 2 项") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1916: " + at) }
     if t.get(.Button, label="共享").disabled { panic("assertion failed at accounts_wbtest.mbt:1917: " + at) }
-    if !(t.query(.Button, label="迁移") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1918: " + at) }
-    if !(t.query(.Button, label="刷新") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1919: " + at) }
-    if !(t.query(.Button, label="删除") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1920: " + at) }
+    if t.query(.Button, label="批量设置") is None || t.query(.Button, label="删除") is Some(_) { panic("keep destructive actions in More") }
+    if t.query(.Button, label="Claude 主账号 · 所有 station") is Some(_) { panic("single share is read only in selection mode") }
+
     if !(t.query(.Button, label="更多操作") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1921: " + at) }
     if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:1922: \{at}: " + t.audit().join("; ")) }
-    // 3. Switching sharing filter to 未分享 prunes hidden shared selection (Claude 主账号) while keeping visible unshared (备用 key).
+    // Filter changes keep both picks, but exclude the hidden row from writes.
     t.click(.Button, label="全部共享")
     presented_in(t)
     t.click(.MenuItemCheckbox, label="未分享")
     t.run_for(ui::move_most_ms)
-    if !(t.find("已选 1 项") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1928: \{at}: switching filter clears hidden selections") }
+    if t.find("已选 2 项") is None || t.find("筛选外 1 项") is None { panic("the dock must account for hidden selections") }
     t.click(.Button, label="未分享")
     presented_in(t)
     t.click(.MenuItemCheckbox, label="手动")
     t.run_for(ui::move_most_ms)
     if !(t.find("Claude 主账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1933: \{at}: 手动 filter includes all-stations shared row") }
-    if !(t.find("已选 ") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:1934: \{at}: switching to 手动 prunes 备用 key") }
+    if t.find("已选 2 项") is None { panic("a second filter must keep hidden selections") }
     t.click(.Button, label="手动")
     presented_in(t)
     t.click(.MenuItemCheckbox, label="全部共享")
     t.run_for(ui::move_most_ms)
-    t.click(.Checkbox, label="Claude 主账号")
-    t.click(.Checkbox, label="备用 key")
+    // Previously selected rows reappear checked.
+    if t.get(.Checkbox, label="备用 key").check != Some(view::Check::On) { panic("missing selection") }
     t.run_for(ui::move_most_ms)
     if !(t.find("已选 2 项") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1942: " + at) }
     // 4. Batch apply mixed policies opens neutral undecided state (H2): Primary disabled until user explicitly chooses.
@@ -1485,7 +1485,11 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     t.click(.Checkbox, label="Claude 主账号")
     t.click(.Checkbox, label="备用 key")
     t.run_for(ui::move_most_ms)
-    t.click(.Button, label="刷新")
+    if t.query(.Button, label="刷新") is Some(_) { t.click(.Button, label="刷新") } else {
+      t.click(.Button, label="更多操作")
+      presented_in(t)
+      t.click(if t.query(.MenuItem, label="刷新") is Some(_) { .MenuItem } else { .Button }, label="刷新")
+    }
     t.run_for(motion::presence_out_ms)
     if !(collections::arr_iter(asked).any(fn(a) { a.0 == "profile.check" && settings::text(Some(a.1), "id") == "cc" })) { panic("assertion failed at accounts_wbtest.mbt:1991: " + at) }
     if !(collections::arr_iter(asked).any(fn(a) { a.0 == "profile.quota" && settings::text(Some(a.1), "id") == "cc" })) { panic("assertion failed at accounts_wbtest.mbt:1992: " + at) }
@@ -1494,7 +1498,9 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     // 7. Direct batch delete button shows danger confirmation with account & host names and calls profile.delete.
     t.click(.Checkbox, label="备用 key")
     t.run_for(ui::move_most_ms)
-    t.click(.Button, label="删除")
+    t.click(.Button, label="更多操作")
+    presented_in(t)
+    t.click(if t.query(.MenuItem, label="删除") is Some(_) { .MenuItem } else { .Button }, label="删除")
     presented_in(t)
     if !(t.find("删除账号") is Some(_) && t.find("1") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2000: " + at) }
     if !(t.find("备用 key (Willow)") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2001: " + at) }
@@ -1584,7 +1590,9 @@ test "批量管理 station filter, batch move with machine skip and partial fail
   t.click(.Checkbox, label="Claude 主账号")
   t.click(.Checkbox, label="备用 key")
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="迁移")
+  t.click(.Button, label="更多操作")
+  presented_in(t)
+  t.click(if t.query(.MenuItem, label="迁移") is Some(_) { .MenuItem } else { .Button }, label="迁移")
   presented_in(t)
   if !(t.find("无法迁移") is Some(_) && t.find("自动跳过") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2094: machine login skip note shown") }
   if !(t.find("当前所在") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2095: Willow marked as current station") }
@@ -1741,7 +1749,7 @@ test "批量管理 R2 regressions: SWR version -2 skipped, single-station empty 
   if !(t3.find("已选 1 项") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2260: H3: online unsupported row is selectable") }
   st1_online.set(false)
   t3.run_for(ui::move_most_ms)
-  if !(t3.find("已选 ") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:2263: H3: going offline clears selection on unsupported row") }
+  if t3.find("已选 1 项") is None || !t3.get(.Button, label="批量设置").disabled { panic("an offline selection must remain visible but not writable") }
   if !(t3.get(.Checkbox, label="Claude 主账号").disabled) { panic("assertion failed at accounts_wbtest.mbt:2264: H3: offline unsupported row checkbox is disabled") }
 
   // 4. Batch delete skips machine login and disables delete when only machine login is selected.
@@ -1788,10 +1796,16 @@ test "批量管理 R2 regressions: SWR version -2 skipped, single-station empty 
   t4.run_for(ui::move_most_ms)
   t4.click(.Checkbox, label="备用 key")
   t4.run_for(ui::move_most_ms)
-  if !(t4.get(.Button, label="删除").disabled) { panic("assertion failed at accounts_wbtest.mbt:2314: M1+M6: delete disabled when only machine login selected") }
+  t4.click(.Button, label="更多操作")
+  presented_in(t4)
+  if !(t4.get(.MenuItem, label="删除").disabled) { panic("assertion failed at accounts_wbtest.mbt:2314: M1+M6: delete disabled when only machine login selected") }
+  sf::close_presented()
+  t4.run_for(ui::move_most_ms)
   t4.click(.Checkbox, label="Claude 主账号")
   t4.run_for(ui::move_most_ms)
-  t4.click(.Button, label="删除")
+  t4.click(.Button, label="更多操作")
+  presented_in(t4)
+  t4.click(.MenuItem, label="删除")
   presented_in(t4)
   if !(t4.find("删除账号") is Some(_) && t4.find("1") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2319: M1+M6: confirm title counts only deletable rows") }
   if !(t4.find("跳过 1 个本机登录") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2320: M1+M6: confirm body states skipped machine login") }
@@ -1978,7 +1992,7 @@ test "profiles_batch_foot_node (page=true): liquid glass card with outside shado
       t.run_for(ui::move_most_ms)
       if !(t.find("已选 1 项") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2533: " + at) }
       let share_btn = t.get(.Button, label="共享")
-      let move_btn = t.get(.Button, label="迁移")
+      let move_btn = t.get(.Button, label="批量设置")
       // Card sits below the table (wide flow-child) or at the bottom of the viewport (narrow floating dock)
       let min_bottom = if w <= 390.0 { 450.0 } else { 200.0 }
       let bar_glass = collections::arr_filter(t.drawn_glass(), fn(g) { g.1 + g.3 > min_bottom && g.2 > 200.0 })
@@ -2061,7 +2075,10 @@ test "批量管理键盘焦点可分别激活左侧勾选框与右侧策略按�
   t.run_for(ui::move_most_ms)
   if !(t.get(.Checkbox, label="Claude 主账号").check == Some(view::Check::On)) { panic("assert_eq failed at accounts_wbtest.mbt:2615: Space toggles checkbox") }
   if !(t.find("已选 1 项") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2616: keyboard selection updates batch bar") }
-  // Focus sibling policy button (with account name in a11y label) and activate with Enter
+  if t.query(.Button, label="Claude 主账号 · 所有 station") is Some(_) { panic("multi-select exposes a second write path") }
+  t.click(.Button, label="清空")
+  t.run_for(ui::move_most_ms)
+  // Focus the policy button after selection ends.
   t.act(.Button, .Focus, label="Claude 主账号 · 所有 station")
   t.frame()
   t.key(ui::key_code_enter)
@@ -2135,7 +2152,9 @@ test "批量管理 R3 fixes: workspace None blocks confirm RPC, unchecked subscr
   // Astra High: open Delete confirm dialog, then active workspace becomes None -> clicking confirm sends zero RPC.
   t.click(.Checkbox, label="Claude 主账号")
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="删除")
+  t.click(.Button, label="更多操作")
+  presented_in(t)
+  t.click(if t.query(.MenuItem, label="删除") is Some(_) { .MenuItem } else { .Button }, label="删除")
   presented_in(t)
   ws_gone.set(true)
   t.run_for(ui::move_most_ms)
@@ -2211,7 +2230,7 @@ test "profiles_manage table: master checkbox, filter-empty, conditional whitelis
   if !(t.query(.Checkbox, label="取消全选") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2781: master checkbox label flips to 取消全选 when all selectable rows picked") }
   if !(t.query(.Button, label="共享") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2782: floating batch dock appears with 共享 after select-all") }
   if !(t.query(.Button, label="刷新") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2783: floating batch dock shows direct 刷新 button") }
-  if !(t.query(.Button, label="删除") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2784: floating batch dock shows direct 删除 button") }
+  if t.query(.Button, label="删除") is Some(_) { panic("delete must stay in More") }
   t.click(.Checkbox, label="取消全选")
   t.run_for(ui::move_most_ms)
   if !(t.query(.Checkbox, label="全选") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2787: master checkbox resets to 全选 after toggling off") }
@@ -2421,7 +2440,7 @@ test "批量管理 status column (pm_status_of), health/type filters, and group 
 }
 
 ///|
-test "批量管理 set_max_sessions_many validation, skip, partial failure, still_here, and reactive wide-narrow dock resize" {
+test "批量管理 limit validates, protects new accounts, retains failures and checks the active workspace" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
   // 1. Direct parser checks matching ask_max_sessions.
@@ -2433,8 +2452,8 @@ test "批量管理 set_max_sessions_many validation, skip, partial failure, stil
   if !(parse_max_sessions("00") == Option::None) { panic("assert_eq failed at accounts_wbtest.mbt:3043") }
   if !(parse_max_sessions("1234567890") == Option::None) { panic("assert_eq failed at accounts_wbtest.mbt:3044") }
 
-  // 2. Batch set_max_sessions_many via ⋯ menu: invalid input sends 0 RPCs; valid input skips unsupported API key row;
-  //    blank sends null; partial failure keeps failed selection; still_here=false suppresses toast.
+  // Only an explicit unlimited choice clears a cap.
+
   let asked : Array[(String, codec::Json)] = []
   let fail_id : signals::Ref[String] = signals::ref_new("")
   let hold_cb : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
@@ -2473,7 +2492,7 @@ test "批量管理 set_max_sessions_many validation, skip, partial failure, stil
   t.run_for(ui::move_most_ms)
   let clear_n = t.get(.Button, label="清空").rect
   let share_n = t.get(.Button, label="共享").rect
-  if !(share_n.1 > clear_n.1 + 12.0) { panic("assertion failed at accounts_wbtest.mbt:3089: narrow dock reactively flips to two rows on resize") }
+  if (share_n.1 - clear_n.1).abs() > 8.0 { panic("390pt should fit one row") }
   if !(t.corner_faults() == []) { panic("assert_eq failed at accounts_wbtest.mbt:3090: narrow dock after wide->narrow resize has 0 corner faults") }
   win_w.set(1100.0)
   t.resize(1100.0, 800.0)
@@ -2483,61 +2502,55 @@ test "批量管理 set_max_sessions_many validation, skip, partial failure, stil
   if !((clear_w2.1 - share_w2.1).abs() < 8.0) { panic("assertion failed at accounts_wbtest.mbt:3096: dock reactively flips back to one row on narrow->wide resize") }
   if !(t.corner_faults() == []) { panic("assert_eq failed at accounts_wbtest.mbt:3097: wide dock after narrow->wide resize has 0 corner faults") }
 
-  // 2b. Invalid input "abc" shows invalid toast and sends 0 profile.put calls.
-  t.click(.Button, label="更多操作")
-  presented_in(t)
-  t.click(.MenuItem, label="并发上限")
-  presented_in(t)
-  if !(t.find("跳过 1 个不支持并发上限的账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3104: dialog hint explains skipped unsupported row") }
+  let open_limit = fn() {
+    t.click(.Button, label="批量设置")
+    presented_in(t)
+    t.click(.Link, label="并发上限")
+    presented_in(t)
+    if !t.get(.Button, label="应用到 0 个账号").disabled { panic("blank must not clear a cap") }
+    t.click(.TextField, label="每个账号的并发会话数")
+  }
+  open_limit()
   t.type_text("abc")
-  t.click(.Button, label="保存")
-  t.run_for(motion::presence_out_ms)
-  if !(asked.length() == 0) { panic("assert_eq failed at accounts_wbtest.mbt:3108: invalid cap must send 0 RPCs") }
-  if !(sfbase::toast_words() == sf::t("web-pages.profiles.maxConcurrentSessionsInvalid")) { panic("assert_eq failed at accounts_wbtest.mbt:3109: invalid cap emits invalid toast") }
-
-  // 2c. Valid input "5" updates only eligible subscription row and reports skipped count.
-  t.click(.Button, label="更多操作")
-  presented_in(t)
-  t.click(.MenuItem, label="并发上限")
-  presented_in(t)
-  t.type_text("5")
-  t.click(.Button, label="保存")
-  t.run_for(motion::presence_out_ms)
-  if !(asked.length() == 1) { panic("assert_eq failed at accounts_wbtest.mbt:3119: only eligible profile receives profile.put") }
-  if !(settings::text(Some(asked[0].1), "id") == "cc") { panic("assert_eq failed at accounts_wbtest.mbt:3120") }
-  if !(settings::field(settings::field(Some(asked[0].1), "input"), "maxConcurrentSessions") == Some(codec::Json::Number(5.0, Option::None))) { panic("assert_eq failed at accounts_wbtest.mbt:3121") }
-  if !(sfbase::toast_words().contains("跳过 1 个不支持的账号")) { panic("assertion failed at accounts_wbtest.mbt:3122: " + ("completion toast mentions skipped count: " + sfbase::toast_words())) }
-  // Wide batch dock is a flow child (`ComeGroup` collapse animation); wait for collapse before checking DOM removal.
   t.run_for(ui::move_most_ms)
-  if !(t.find("已选 ") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3125: selection clears after full success") }
-
-  // 2d. Input "0" clears to null, and partial failure keeps only the failed row ticked.
+  if !asked.is_empty() || !t.get(.Button, label="应用到 0 个账号").disabled { panic("invalid cap must not write") }
+  sf::close_presented()
+  t.run_for(ui::move_most_ms)
+  open_limit()
+  t.type_text("5")
+  t.run_for(ui::move_most_ms)
+  if t.find("不支持设置") is None || t.find("新号保护中") is None { panic("preview must explain skipped accounts") }
+  if !t.get(.Button, label="应用到 0 个账号").disabled { panic("protection needs opt-in") }
+  t.click(.Switch, label="包含 1 个保护期内的新号")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="应用到 1 个账号")
+  t.run_for(ui::move_most_ms)
+  if asked.length() != 1 || settings::text(Some(asked[0].1), "id") != "cc" || settings::field(settings::field(Some(asked[0].1), "input"), "maxConcurrentSessions") != Some(codec::Json::Number(5.0, None)) { panic("only the protected subscription should receive the limit") }
+  if t.find("已选 ") is Some(_) { panic("completed request left a selection") }
   asked.clear()
   fail_id.v = "cx"
   t.click(.Checkbox, label="Claude 主账号")
   t.click(.Checkbox, label="ChatGPT 团队")
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="更多操作")
-  presented_in(t)
-  t.click(.MenuItem, label="并发上限")
-  presented_in(t)
-  t.type_text("0")
-  t.click(.Button, label="保存")
-  t.run_for(motion::presence_out_ms)
-  if !(asked.length() == 2) { panic("assert_eq failed at accounts_wbtest.mbt:3140: both subscription rows receive profile.put") }
-  if !(settings::field(settings::field(Some(asked[0].1), "input"), "maxConcurrentSessions") == Some(codec::Json::Null)) { panic("assert_eq failed at accounts_wbtest.mbt:3141") }
-  if !(t.find("已选 1 项") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3142: partial failure retains failed selection") }
-  if !(t.get(.Checkbox, label="ChatGPT 团队").check == Some(view::Check::On)) { panic("assert_eq failed at accounts_wbtest.mbt:3143: failed row remains checked") }
-  if !(t.get(.Checkbox, label="Claude 主账号").check == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:3144: succeeded row is unchecked") }
-
-  // 2e. still_here turning false while in-flight suppresses completion toast.
-  fail_id.v = "HOLD"
-  t.click(.Button, label="更多操作")
-  presented_in(t)
-  t.click(.MenuItem, label="并发上限")
-  presented_in(t)
+  open_limit()
   t.type_text("3")
-  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="包含 1 个保护期内的新号")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="应用到 2 个账号")
+  t.run_for(ui::move_most_ms)
+  if asked.length() != 2 || t.get(.Checkbox, label="ChatGPT 团队").check != Some(.On) || t.get(.Checkbox, label="Claude 主账号").check != Some(.Off) { panic("retain only failed accounts") }
+  t.click(.Button, label="批量结果")
+  presented_in(t)
+  if t.find("boom") is None || t.find("已完成") is None { panic("keep the reason and the successes in the report") }
+  t.click(.Button, label="仅选失败项")
+  t.run_for(ui::move_most_ms)
+  if t.get(.Checkbox, label="ChatGPT 团队").check != Some(.On) || t.get(.Checkbox, label="Claude 主账号").check != Some(.Off) || asked.length() != 2 { panic("review before resending failures") }
+  fail_id.v = "HOLD"
+  open_limit()
+  t.type_text("3")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="应用到 1 个账号")
   t.run_for(motion::presence_out_ms)
   t.click(view::Role::Link, label="设置")
   t.run_for(ui::move_most_ms)
@@ -4859,4 +4872,61 @@ test "available models panel switches policy independently of bulk selection" {
     if t.rect_of("0 / 334") is None { panic("the empty selection stays selected-only") }
     if t.rect_of(sf::t("web-pages.profiles.modelPolicySelectedHint")) is None { panic("bulk edits do not switch modes") }
   }
+}
+
+test "批量管理 fixed station lists only change explicitly named peers" {
+  let r = settings::obj([("station", settings::str("ws1/home")), ("profile", settings::obj([("id", settings::str("one"))])), ("canBatchShare", codec::Json::True), ("shareStationCount", codec::Json::Number(2.0, None))])
+  let detail = fn(peer : String, auto : Bool) {
+    let share = settings::obj([("allow", codec::Json::Array([settings::str(peer), settings::str("other-workspace")])), ("allowAuto", if auto { codec::Json::True } else { codec::Json::False })])
+    Some(settings::obj([("profile", settings::obj([("share", share)]))]))
+  }
+  for peer in ["first", "second"] {
+    let d = detail(peer, false)
+    guard pb_share_delta(r, d, ["home", peer, "third"], true) is ProfileChange::Put(p) else { panic("expected addition") }
+    if settings::strings(Some(p), "among") != ["third"] || settings::strings(Some(p), "allow") != ["home", "third"] { panic("addition must leave other workspaces and peers intact") }
+    guard pb_share_delta(r, d, ["home", peer, "third"], false) is ProfileChange::Put(q) else { panic("expected removal") }
+    if settings::strings(Some(q), "among") != [peer] || settings::strings(Some(q), "allow") != ["home"] { panic("a removal cannot change the host") }
+    if pb_share_delta(r, d, [peer], true) != .Same || pb_share_delta(r, detail(peer, true), [peer], false) != .Unsupported { panic("do not rewrite matching or automatic lists") }
+  }
+}
+
+test "批量管理 no-op limits preserve protection and only explicit unlimited sends null" {
+  let p = Some(settings::obj([("access", settings::obj([("kind", settings::str("subscription"))])), ("maxConcurrentSessions", codec::Json::Number(4.0, None)), ("newAccountProtection", codec::Json::True)]))
+  if pb_cap(p, codec::Json::Number(4.0, None), true) != .Same { panic("an equal cap can never end protection") }
+  if pb_cap(p, codec::Json::Null, false) != .Protected { panic("must not clear a protected limit") }
+  if pb_cap(p, codec::Json::Null, true) != .Put(settings::obj([("maxConcurrentSessions", codec::Json::Null)])) { panic("explicit clear") }
+}
+
+test "批量管理 newest models come from each complete catalog and guard the policy" {
+  let head = Some(settings::obj([("profileModelDelta", codec::Json::True), ("profileModelPolicy", codec::Json::True), ("modelPolicy", settings::str("allowlist"))]))
+  let row = fn(off : Bool) { settings::obj([("disabled", if off { codec::Json::True } else { codec::Json::False })]) }
+  let newer = "claude-opus-5-6"
+  let old = "claude-opus-5-5"
+  let a = ProfileModelPages::{ head, rows: settings::obj([(newer, row(true)), (old, row(false))]), named: [], series: [("Opus", [newer, old])], complete: true }
+  let b = ProfileModelPages::{ ..a, rows: settings::obj([(old, row(false))]), series: [("Opus", [old])] }
+  guard pb_model_change(a, "latest", "") is ProfileChange::Put(delta) else { panic("missing delta") }
+  if settings::strings(Some(delta), "enableModels") != [newer] || settings::strings(Some(delta), "disableModels") != [old] || settings::text(Some(delta), "expectedPolicy") != "allowlist" { panic("bad delta or stale policy") }
+  if pb_model_change(b, "latest", "") != .Same || pb_model_change(b, "on", newer) != .Unsupported { panic("one account must not dictate another catalog") }
+  if pb_model_change(ProfileModelPages::{ ..a, complete: false }, "off", "") != .Unconfirmed { panic("a partial page cannot determine the diff") }
+  if pb_model_change(a, "allowlist", "") != .Same { panic("must not rewrite the policy") }
+}
+
+test "批量管理 enabling a globally disabled profile enables only this workspace" {
+  sfbase::reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  settings::fixture_page("settings-profile-workspaces") |> ignore
+  let core = sfbase::settings_core(sffixture::fixture("settings-profile-workspaces"), rig_workspace)
+  let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
+  let r = settings::obj([("station", settings::str("ws1/st1"))])
+  let edit = ProfileEdit::{ core, here, rows: [r], current: fn(_) { Some(r) }, stations: fn() { [] }, valid: fn() { true }, batch: ProfilesBatch::new(), done: fn(_) {} }
+  let overview = settings::obj([("profileWithheld", codec::Json::True)])
+  let detail = fn(cut : Array[codec::Json]) {
+    Some(settings::obj([("station", settings::obj([("overview", overview)])), ("profile", settings::obj([("enabled", codec::Json::False)])), ("cut", codec::Json::Array(cut))]))
+  }
+  guard signals::untracked(fn() { pb_workspace(edit, r, detail([]), true) }) is ProfileChange::Put(input) else { panic("expected to restore this workspace") }
+  if !settings::flag(Some(input), "enabled") || settings::strings(Some(input), "withheld") != ["ws2"] { panic("do not restore peer workspaces") }
+  if signals::untracked(fn() { pb_workspace(edit, r, detail([settings::str("withheld")]), true) }) != .Unconfirmed { panic("do not rewrite partial state") }
+  sfbase::reset()
+  settings::reset()
 }

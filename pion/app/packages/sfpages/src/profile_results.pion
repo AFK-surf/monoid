@@ -1,0 +1,193 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "view"
+import "ui"
+
+// Keep only the display name and exact identity, never the requests, topic data or page closures.
+struct ProfileOutcome {
+  key : String
+  station : String
+  id : String
+  name : String
+  status : signals::Signal[String]
+  error : signals::Signal[String]
+  refresh : signals::Signal[String]
+}
+
+struct ProfileReport {
+  rows : Array[ProfileOutcome]
+  stop : signals::Signal[Bool]
+  remaining : signals::Signal[Int]
+}
+
+struct ProfileWatch {
+  edit : ProfileEdit
+  skipped : collections::OrderedMap[String, String]
+  verify : (codec::Json) -> Bool
+}
+
+fn pb_watch(edit : ProfileEdit) -> ProfileWatch {
+  ProfileWatch::{ edit, skipped: collections::ordered_map_new(), verify: fn(_) { true } }
+}
+
+fn pb_begin(watch : ProfileWatch, counts : collections::OrderedMap[String, Int]) -> ProfileReport {
+  let rows = collections::arr_map(watch.edit.rows, fn(r) {
+    let k = pb_key(r)
+    let status = if counts.get(k) is Some(_) { sf::t("web-pages.profiles.bulk.waiting") } else { watch.skipped.get(k).unwrap_or(sf::t("web-pages.profiles.bulk.skipped")) }
+    ProfileOutcome::{ key: k, station: pb_station(r), id: pb_id(r), name: profiles_batch_name(Some(r)), status: signals::signal(status), error: signals::signal(""), refresh: signals::signal("") }
+  })
+  let report = ProfileReport::{ rows, stop: signals::signal(false), remaining: signals::signal(counts.keys().length()) }
+  if signals::untracked(watch.edit.valid) { pb_reports.set(watch.edit.here.workspace, report) }
+  report
+}
+
+fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array[codec::Json], stations : () -> Array[codec::Json], batch : ProfilesBatch, valid : () -> Bool, batch_message : (String) -> Unit) -> Unit {
+  let latest = fn() { pb_reports.get(here().workspace) }
+  v.show(at_once=true, fn() { latest() is Some(_) }, fn(container) {
+    let title = sf::t("web-pages.profiles.bulk.report")
+    sf::button_node(container, fn() {
+      match latest() {
+        Some(log) if log.remaining.get() > 0 => sf::t("web-pages.profiles.bulk.progress", args=[("n", (log.rows.length() - log.remaining.get()).to_string()), ("total", log.rows.length().to_string())])
+        _ => title
+      }
+    }, fn() {
+      guard latest() is Some(log) else { return }
+      let ws = here().workspace
+      let again = fn(failed : Bool) {
+        if !valid() || here().workspace != ws || batch.busy.get() || batch.sharing.get() { return }
+        let by_key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        for r in current() { by_key.set(pb_key(r), r) }
+        let chosen : Array[codec::Json] = []
+        for x in log.rows {
+          if failed && x.error.get() == "" { continue }
+          match by_key.get(x.key) {
+            Some(r) if pb_id(r) == x.id && pb_station(r) == x.station && can_select_row(r, stations=stations()) => chosen.push(r)
+            _ => ()
+          }
+        }
+        if chosen.is_empty() { (batch_message)(sf::t("web-pages.profiles.bulk.recheck")); return }
+        batch.clear()
+        for r in chosen { batch.choose(r, true) }
+      }
+      sf::panel_nodes(title, from=.Unanchored, fn(body, _) {
+        let sts = stations()
+        sf::group_node(body, fn(group) {
+          for x in log.rows {
+            sf::link_row_node(group, fn() { x.name }, fn() {}, acts=false, goes=false, value=fn() { x.status.get() }, value_bad=fn() { x.error.get() != "" }, note=fn() {
+              pm_station_name(sts, x.station) + x.refresh.get()
+            }, trouble=fn() { x.error.get() })
+          }
+        })
+      }, foot=fn(foot, close) {
+        foot.show(at_once=true, fn() { log.remaining.get() > 0 }, fn(row) {
+          sf::button_node(row, fn() { sf::t("web-pages.profiles.bulk.stop") }, fn() { log.stop.set(true) }, disabled=fn() { log.stop.get() }) |> ignore
+        })
+        foot.show(at_once=true, fn() { log.remaining.get() == 0 }, fn(row) {
+          row.row(.Is(true)).gap(.Is(8.0)) |> ignore
+          sf::button_node(row, fn() { sf::t("web-pages.profiles.bulk.reselect") }, fn() { again(false); close() }) |> ignore
+          if collections::arr_iter(log.rows).any(fn(x) { x.error.get() != "" }) {
+            sf::button_node(row, fn() { sf::t("web-pages.profiles.bulk.retry") }, fn() { again(true); close() }, tone=.Primary) |> ignore
+          }
+        })
+      })
+    }, tone=.Plain) |> ignore
+  })
+}
+
+// Each lane sends one call at a time. Synchronous replies advance the loop
+// without recursing, asynchronous replies resume at the next unsent request.
+fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], first : Int, check : (String, String, codec::Json) -> Option[String], record : (String, String, String, Bool) -> Unit) -> Unit {
+  for i in first..<lane.length() {
+    let (key, op, params) = lane[i]
+    match signals::untracked(fn() { check(key, op, params) }) {
+      Some(reason) => { record(key, op, reason, false); continue }
+      None => ()
+    }
+    let replied = signals::ref_new(false)
+    let returned = signals::ref_new(false)
+    (core.call)(op, params, fn(answer) {
+      if replied.v { return }
+      replied.v = true
+      record(key, op, match answer { Ok(_) => ""; Err(e) => settings::error_text(e) }, true)
+      if returned.v { pb_send(core, lane, i + 1, check, record) }
+    })
+    returned.v = true
+    if !replied.v { return }
+  }
+}
+
+fn batch_each(core : settings::Core, calls : Array[(String, String, codec::Json)], done : (Array[(String, String)]) -> Unit, watch? : ProfileWatch) -> Unit {
+  if calls.is_empty() { done([]); return }
+  let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let lanes : collections::OrderedMap[String, Array[(String, String, codec::Json)]] = collections::ordered_map_new()
+  let assigned : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let next : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for c in calls {
+    let k = c.0
+    let station = settings::text(Some(c.2), "station")
+    let index = next.get(station).unwrap_or(0)
+    if assigned.get(k) is None {
+      assigned.set(k, station + "/" + index.to_string())
+      next.set(station, (index + 1) % 3)
+    }
+    let slot = assigned.get(k).unwrap_or("")
+    let lane = lanes.get(slot).unwrap_or([])
+    lane.push(c)
+    lanes.set(slot, lane)
+    counts.set(k, counts.get(k).unwrap_or(0) + 1)
+  }
+  let report = match watch { Some(w) => Some(pb_begin(w, counts)); None => None }
+  let items : collections::OrderedMap[String, ProfileOutcome] = collections::ordered_map_new()
+  if report is Some(log) { for x in log.rows { items.set(x.key, x) } }
+  let failed : Array[(String, String)] = []
+  let errors : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let left = signals::ref_new(calls.length())
+  let check = fn(key : String, op : String, params : codec::Json) -> Option[String] {
+    if watch is Some(w) {
+      if !(w.edit.valid)() || (match report { Some(log) => log.stop.get(); None => false }) { return Some(sf::t("web-pages.profiles.bulk.stopped")) }
+      let matching = match (w.edit.current)(key) {
+        Some(r) => pb_station(r) == settings::text(Some(params), "station") && pb_id(r) == settings::text(Some(params), "id") &&
+        (op != "profile.share" || can_share_row(r)) && (op != "profile.delete" || !settings::flag(Some(r), "machine")) &&
+        (op != "profile.move" || (can_move_row(r) && collections::arr_iter((w.edit.stations)()).any(fn(st) {
+          settings::flag(Some(st), "online") && settings::text(Some(st), "id") == settings::text(Some(params), "to")
+        }))) && (w.verify)(r)
+        None => false
+      }
+      if !matching { return Some(sf::t("web-pages.profiles.bulk.recheck")) }
+      if items.get(key) is Some(x) { x.status.set(sf::t("web-pages.profiles.bulk.running")) }
+    }
+    None
+  }
+  let record = fn(key : String, op : String, reason : String, sent : Bool) {
+    if op == "profile.check" || op == "profile.quota" {
+      if items.get(key) is Some(x) {
+        let label = if op == "profile.check" { sf::t("web-pages.profiles.recheck") } else { sf::t("web-pages.profiles.quota") }
+        let status = if !sent { sf::t("web-pages.profiles.bulk.stopped") } else if reason == "" { sf::t("web-pages.profiles.bulk.success") } else { sf::t("web-pages.profiles.bulk.failed") }
+        x.refresh.set(x.refresh.get() + "  " + label + " " + status)
+      }
+    }
+    if reason != "" && errors.get(key) is None {
+      errors.set(key, reason)
+      failed.push((key, reason))
+    }
+    let rest = counts.get(key).unwrap_or(1) - 1
+    counts.set(key, rest)
+    if rest == 0 {
+      if items.get(key) is Some(x) {
+        if errors.get(key) is Some(why) {
+          x.status.set(if sent { sf::t("web-pages.profiles.bulk.failed") } else { sf::t("web-pages.profiles.bulk.stopped") })
+          if why != x.status.get() { x.error.set(why) }
+        } else {
+          x.status.set(sf::t("web-pages.profiles.bulk.success"))
+        }
+      }
+      if report is Some(log) { log.remaining.set(log.remaining.get() - 1) }
+    }
+    left.v -= 1
+    if left.v == 0 { done(failed) }
+  }
+  for slot in lanes.keys() { pb_send(core, lanes.get(slot).unwrap_or([]), 0, check, record) }
+}
