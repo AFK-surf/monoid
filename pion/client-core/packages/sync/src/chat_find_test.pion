@@ -61,13 +61,14 @@ fn cf_doc(n : Int, id : String, title_n : Int) -> String {
   "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + n.to_string() + title + ",\"agents\":" + agents + tags + project + origin + last + flags + ",\"lastActiveAt\":" + (1000 + n * 7 % 101).to_string() + "}"
 }
 
-fn cf_put(core : ClientCore, station : String, n : Int, title_n : Int) -> Unit {
+fn cf_put(core : ClientCore, station : String, n : Int, title_n : Int, doc : Option[String] = None) -> Unit {
   let id = "c-" + n.to_string()
+  let json = match doc { Some(value) => value; None => cf_doc(n, id, title_n) }
   match core.db.run(sql_chat_upsert(), params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
     base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + n * 7 % 101),
     base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
-    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(cf_doc(n, id, title_n)),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
     base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
   ]) {
     sql::SqlResult::Err(e) => panic("chat_find_test: put: " + e.message)
