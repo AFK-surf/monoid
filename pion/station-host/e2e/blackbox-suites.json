@@ -2560,7 +2560,8 @@
           "why": "Node's hub and the in-process surface against a fake Bot API; the Pion station decides the same by `inbound_refused_for_good` and the one transaction of `handle_connect_inbound_in_db`",
           "node_tests": [
             "keeps a photo's file when its update comes again after the files could not be written",
-            "a refused chat's notice that Telegram refuses for now keeps the offset; one it can never take is passed"
+            "a refused chat's notice that Telegram refuses for now keeps the offset; one it can never take is passed",
+            "tells a refused chat's thread once, again only to a message that mentions the bot or after a notice that did not go"
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked",
