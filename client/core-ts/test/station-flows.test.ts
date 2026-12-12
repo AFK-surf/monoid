@@ -5122,7 +5122,7 @@ test("live_steps_and_phase", async () => {
   await read();
   const push = (m: J) => s.push("live", { key: "k1", ...m });
   const now = host.nowMs();
-  push({ type: "steps", steps: [{ id: "s0", step: "text", input: "", startedAt: 1 }], phase: { phase: "thinking", elapsedMs: 5000 } });
+  push({ type: "steps", steps: [{ id: "s0", step: "text", subagent: true, input: "", startedAt: 1 }], phase: { phase: "thinking", elapsedMs: 5000 } });
   await read();
   let x = liveOf(core);
   assert.equal(x.steps[0].id, "s0");
@@ -5158,6 +5158,36 @@ test("live_steps_and_phase", async () => {
   await read();
   x = liveOf(core);
   assert.deepEqual([x.steps, x.phase, x.timeline], [[], null, ["x"]]);
+  core.close();
+});
+
+test("unfinished_thinking_is_replaced_even_without_an_end_or_transcript_progress", async () => {
+  const s = await ui(base(), (st) => (st.gate.follows = true));
+  const { core, read } = s;
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
+  await read();
+  await read();
+  const push = (m: J) => s.push("live", { key: "k1", ...m });
+  const step = (event: J) => push({ type: "step", event });
+  const ids = () => liveOf(core).steps.map((st: J) => st.id);
+  const steps = Array.from({ length: 8 }, (_, i) => ({ id: "rs_" + i, step: "thinking" }));
+  push({ type: "steps", steps, phase: { phase: "requesting", elapsedMs: 0 } });
+  await read();
+  assert.deepEqual(page(s.values).live, [{ text: t("core-logic.history.live.thinking") }]);
+  for (const advance of [{ kind: "phase", phase: "requesting" }, { kind: "phase", phase: "working" }, { kind: "start", id: "cmd", step: "tool" }]) {
+    push({ type: "steps", steps, phase: { phase: "requesting", elapsedMs: 0 } });
+    step(advance);
+    await read();
+    assert.deepEqual(ids(), advance.kind === "start" ? ["cmd"] : []);
+  }
+  for (const item of steps) step({ kind: "start", ...item });
+  step({ kind: "phase", phase: "responding" });
+  step({ kind: "start", id: "child", step: "thinking", subagent: true });
+  await read();
+  assert.deepEqual(ids(), ["cmd", "rs_7", "child"]);
+  step({ kind: "start", id: "reply", step: "text" });
+  await read();
+  assert.deepEqual(ids(), ["cmd", "child", "reply"]);
   core.close();
 });
 
