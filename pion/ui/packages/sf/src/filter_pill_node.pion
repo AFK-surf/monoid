@@ -277,7 +277,7 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
     .lines_up(.Is(Some(.Middle)), loc="src/controls/filter_pill_node.pion@ui")
     .max_width(.Is(Some(max_w)), loc="src/controls/filter_pill_node.pion@ui")
     .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
-    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/filter_pill_node.pion@ui")
+    .min_height(.By(fn() { Some(if comma_look() && !theme().touch { 28.0 } else { theme().items.least }) }), loc="src/controls/filter_pill_node.pion@ui")
     .focus_ring_theme(loc="src/controls/filter_pill_node.pion@ui")
     |> ignore
     chip.box(made_for=loc, fn(pill) {
@@ -288,20 +288,24 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
       .lines_up(.Is(Some(.Middle)), loc="src/controls/filter_pill_node.pion@ui")
       .max_width(.Is(Some(max_w)), loc="src/controls/filter_pill_node.pion@ui")
       .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
-      .min_height(.Is(Some(30.0)), loc="src/controls/filter_pill_node.pion@ui")
-      .padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="src/controls/filter_pill_node.pion@ui")
+      .min_height(.By(fn() { Some(if comma_look() { 26.0 } else { 30.0 }) }), loc="src/controls/filter_pill_node.pion@ui")
+      .padding(.By(fn() { if comma_look() { (9.0, 3.0, 9.0, 3.0) } else { (10.0, 4.0, 10.0, 4.0) } }), loc="src/controls/filter_pill_node.pion@ui")
       .radius(.By(fn() { if comma_look() { comma_menu_row_corner } else { ui::tree_theme().corner(.Full) } }), loc="src/controls/filter_pill_node.pion@ui")
       .edge(.By(fn() {
-        let t = theme()
-        let on_e = if comma_look() { t.p.line_strong } else { alpha(t.p.accent, 0.35) }
-        let p = on_w.shown(pill)
-        let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
-        (control_edge_w, c)
+        if comma_look() {
+          (0.0, 0L)
+        } else {
+          let t = theme()
+          let on_e = alpha(t.p.accent, 0.35)
+          let p = on_w.shown(pill)
+          let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
+          (control_edge_w, c)
+        }
       }), loc="src/controls/filter_pill_node.pion@ui")
       .ground(.By(fn() {
         let t = theme()
-        let on_bg = if comma_look() { t.p.selected } else { alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
-        let off_bg = if comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
+        let on_bg = if comma_look() { t.p.accent_bg } else { alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
+        let off_bg = if comma_look() { if t.dark { t.p.chip } else { t.p.card } } else { ui::tree_theme().color(.Tint) }
         let p = on_w.shown(pill)
         if p <= 0.0 {
           off_bg
@@ -314,11 +318,11 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
       |> ignore
       hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
       motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.pion@ui")
+      words_node(pill, label, fn() { if on() || comma_look() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.pion@ui")
       .ink(.By(fn() {
         let p = theme().p
         if comma_look() {
-          if on() || b.hovered() { p.text } else { p.muted }
+          if on() { p.accent_text } else if b.hovered() { p.text } else { p.muted }
         } else {
           let k = on_w.shown(pill)
           if k <= 0.0 {

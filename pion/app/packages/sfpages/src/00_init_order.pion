@@ -16653,6 +16653,8 @@ let filter_menu_serial : signals::Ref[Int] = signals::ref_new(-1)
 // origin: sidebar.mbt:276:1:28:28
 let cvp_panel_w : Double = 312.0
 
+let cvp_comma_panel_w : Double = 276.0
+
 // origin: sidebar.mbt:283:1:28:28
 let cvp_cap_pad : Double = 6.0
 
@@ -16685,6 +16687,12 @@ let radio_chip_grid_words_on : ui::TextStyle = ui::text_style(size=.Ui, leading=
 
 // origin: sidebar.mbt:327:1:37:37
 let cvp_nav_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
+
+let cvp_comma_head_look : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Subtle, wrap=false)
+
+let cvp_comma_row_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
+
+let cvp_comma_row_words_on : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
 // origin: sidebar.mbt:1302:1:49:49
 let filter_menu_opened : signals::Signal[Int] = signals::signal(0)

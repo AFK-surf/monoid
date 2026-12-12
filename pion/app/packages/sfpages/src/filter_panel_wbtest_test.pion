@@ -791,3 +791,96 @@ test "board_display on narrow phone sheet keeps symmetric sheet inset, aligned r
   sfbase::projects_reset()
   sidebar_reset()
 }
+
+///|
+test "chats_view_panel in Comma look uses 276pt width, single text rail, vertical borderless scope rows, borderless chips, and zero shift" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sidebar_reset()
+  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
+  let tags : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
+  let src = fp_source_with_leases(projs, tags, subs)
+  let all_collapsed = signals::signal(false)
+  let hook_tok = sfbase::register_grouped_collapse_hook("ws1", fn() { all_collapsed.get() }, fn(v) {
+    all_collapsed.set(v)
+  })
+  let fails : Array[String] = []
+  let must = fn(ok : Bool, msg : String) {
+    if !ok {
+      fails.push(msg)
+    }
+  }
+  sf::set_comma_look(true)
+  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::set_comma_look(true)
+    sf::action_box_node(root, fn() { "open-comma-filter" }, fn(btn) {
+      filter_menu(.Node(btn), sfbase::filter_of(src, "ws1"), fn(k) {
+        if k != "archive" {
+          sfbase::set_filter_of(src, "ws1", k)
+        }
+      }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest_test.pion@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest_test.pion@stillfail") |> ignore
+    }, loc="src/sfpages/filter_panel_wbtest_test.pion@stillfail")
+    |> ignore
+  }), w=800.0, h=700.0, loc="src/sfpages/filter_panel_wbtest_test.pion:800@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="open-comma-filter")
+  t.run_for(ui::move_most_ms)
+  must(t.audit() == [], "Comma 1.0x audit: " + t.audit().join("; "))
+  let (dx, _, dw, _) = collections::opt_unwrap(t.query(.Dialog, label=sf::t("web-main.filter.chats"))).rect
+  must((dw - cvp_comma_panel_w).abs() < 1.0, "Comma panel width expected 276, got \{dmath::format_double_shortest(dw)}")
+  must(t.rect_of(sf::t("web-main.projects.filter_section")) is Option::None, "Comma look omits redundant outer filter heading")
+  let exact_word_xy = fn(wanted : String) -> (Double, Double) {
+    for b in t.boxes_held() {
+      if b.text == wanted {
+        return (b.x, b.y)
+      }
+    }
+    (-1.0, -1.0)
+  }
+  let (gx0, gy0) = exact_word_xy(sf::t("web-main.board.group_by"))
+  let (tx0, ty0, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.projects.group_by_time"))).rect
+  let (sx0, sy0) = exact_word_xy(sf::t("web-main.projects.scope"))
+  let (ux0, uy0) = exact_word_xy(sf::t("web-main.projects.filter_unread"))
+  let (px0, py0) = exact_word_xy(sf::t("web-main.projects.filter_project"))
+  must(tx0 - dx >= 11.5, "segmented too close to left edge: \{dmath::format_double_shortest(tx0 - dx)}")
+  must(gx0 - dx >= 13.5, "group_by label too close to left edge: \{dmath::format_double_shortest(gx0 - dx)}")
+  must((gx0 - sx0).abs() <= 0.5 && (gx0 - ux0).abs() <= 0.5 && (gx0 - px0).abs() <= 0.5, "Comma headings/rows should align on one left rail: \{dmath::format_double_shortest(gx0)}, \{dmath::format_double_shortest(sx0)}, \{dmath::format_double_shortest(ux0)}, \{dmath::format_double_shortest(px0)}")
+  // Scope items form a single vertical menu column (not a 2x2 grid)
+  let r_all = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.filter.chats.all"))).rect
+  let r_mine = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.filter.chats.mine"))).rect
+  let r_watch = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.filter.watching"))).rect
+  let r_hidden = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.filter.hidden"))).rect
+  must((r_all.0 - r_mine.0).abs() <= 0.5 && (r_mine.0 - r_watch.0).abs() <= 0.5 && (r_watch.0 - r_hidden.0).abs() <= 0.5, "Comma scope rows must share one X column")
+  must(r_all.1 < r_mine.1 && r_mine.1 < r_watch.1 && r_watch.1 < r_hidden.1, "Comma scope rows must stack vertically")
+  // Grouping toggle keeps Y positions steady
+  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
+  t.run_for(ui::move_most_ms)
+  must(t.query(.Button, label=sf::t("web-main.projects.collapse_all")) is Some(_), "collapse_all visible when grouped")
+  let (_, gy1) = exact_word_xy(sf::t("web-main.board.group_by"))
+  let (_, ty1, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.projects.group_by_time"))).rect
+  let (_, sy1) = exact_word_xy(sf::t("web-main.projects.scope"))
+  must(gy1 == gy0 && ty1 == ty0 && sy1 == sy0, "Comma grouping toggle must not shift vertical positions")
+  // Unread + chip toggle reveals Clear button below without shifting unread/project rows
+  t.click(.Switch, label=sf::t("web-main.projects.filter_unread"))
+  t.click(.Button, label="#ui")
+  t.run_for(ui::move_most_ms)
+  must(t.query(.Button, label=sf::t("web-main.projects.filter_clear")) is Some(_), "filter_clear appears when filter active")
+  let (_, uy1) = exact_word_xy(sf::t("web-main.projects.filter_unread"))
+  let (_, py1) = exact_word_xy(sf::t("web-main.projects.filter_project"))
+  must(uy1 == uy0 && py1 == py0, "Comma filter toggle must not shift unread/project rows")
+  must(t.audit() == [], "Comma active-filter audit: " + t.audit().join("; "))
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  must(t.audit() == [], "Comma 1.3x audit: " + t.audit().join("; "))
+  t.set_font_scale(1.0)
+  sf::set_comma_look(false)
+  sfbase::unregister_grouped_collapse_hook("ws1", hook_tok)
+  sfbase::projects_reset()
+  sidebar_reset()
+  if !fails.is_empty() {
+    panic("Comma chats_view_panel: " + fails.join("; "))
+  }
+}
