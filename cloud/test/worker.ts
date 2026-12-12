@@ -1,11 +1,11 @@
 // Only the test bundler imports this entry. Production exports no fixture routes.
-import { DirectoryDb, rowsRead } from "../src/directory/db";
+import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
 import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
 import { seedScale, type ScaleSpec } from "./admin-scale-seed.ts";
-import { codesByMade, pendingByMade, usersByMade, usersBySeen, workspacesByMade, type Query } from "../src/directory/admin-pages";
+import { codesByMade, pendingByMade, usersByMade, usersBySeen, workspacesByActive, workspacesByMade, workspacesUnseenByMade, RUN_BY_MACHINE, RUN_VERSIONS, type Query } from "../src/directory/admin-pages";
 import { GAP, relayLoadView } from "../src/relay-load-view";
 import type { Load } from "../src/relay-metrics";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
@@ -265,6 +265,10 @@ export class Directory extends ProductionDirectory {
     this.ctx.storage.sql.exec(query, ...bindings);
     return null;
   }
+  /** A query of a test's own on this object's tables, its rows. */
+  sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
+  }
   /** The rows `call` (one of this object's own, by name) took of SQLite. */
   rowsOf(call: string, ...args: unknown[]): number | string {
     const before = rowsRead.n;
@@ -274,6 +278,11 @@ export class Directory extends ProductionDirectory {
       return String(error);
     }
     return rowsRead.n - before;
+  }
+  /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
+  stationViewsPlan(workspaces: string[]): string[] {
+    const [sql, args] = stationViewsQuery(workspaces);
+    return this.queryPlan(sql, ...args);
   }
   /** SQLite's plan of `query` (EXPLAIN QUERY PLAN), its lines. */
   queryPlan(query: string, ...bindings: SqlStorageValue[]): string[] {
@@ -296,9 +305,20 @@ export class Directory extends ProductionDirectory {
     plan("pending by made, on", pendingByMade(all, [1, 1, 3], 51));
     plan("pending by made, on past accounts", pendingByMade(all, [1, 0, "x"], 51));
     plan("workspaces by made, on", workspacesByMade(all, [1, "x"], 51));
+    plan("workspaces by active", workspacesByActive(all, 0, null, null, 51));
+    plan("workspaces by active, on", workspacesByActive(all, 0, null, [1, 1, "x"], 51));
+    plan("workspaces stale by active", workspacesByActive(all, 0, nowSeconds() - 7 * 86_400, null, 51));
+    plan("workspaces stale by active, on", workspacesByActive(all, 0, nowSeconds() - 7 * 86_400, [1, 1, "x"], 51));
+    plan("workspaces stale by active, on past its bound", workspacesByActive(all, 0, nowSeconds() - 7 * 86_400, [nowSeconds(), 1, "x"], 51));
+    plan("workspaces never seen by made", workspacesUnseenByMade(all, null, 51));
+    plan("workspaces never seen by made, on", workspacesUnseenByMade(all, [1, "x"], 51));
     plan("codes by made, on", codesByMade(all, [1, "x"], 51));
     plan("codes by made, on (its code gone)", codesByMade(all, [1], 51));
     return plans;
+  }
+  /** The plans of the reads of the versions machines run (admin-pages.ts #versions). */
+  versionPlans(): Record<string, string[]> {
+    return { versions: this.queryPlan(RUN_VERSIONS), "a version run by a machine": this.queryPlan(RUN_BY_MACHINE, "0.1.9911") };
   }
   /** The console's made-up cloud in use (console-seed.ts), its admin the account given. */
   seedConsole(admin: { sub: string; email: string }) {

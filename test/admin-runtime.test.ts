@@ -908,6 +908,152 @@ test("pages read on to the end yet fewer than counted are read again from the fi
   stopFirst();
 });
 
+test("the first page and a list shown are read again once as what they count by the clock changes (the cloud's next_expiry), never before it nor without one", async () => {
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  store.knownOperator("op", "yes");
+  const S = NOW_S();
+  const DAY = 86_400;
+  // A code expiring in 90 s on the first page; an account seen a week ago less two minutes on the active users' page.
+  let past = false;
+  const counts = () => ({ now: past ? S + 91 : S, users: { total: 2, active7d: past ? 1 : 2, new7d: 0, stuck: 0 }, workspaces: { total: 0, active7d: 0, bare: 0 }, stations: { total: 0, active24h: 0, stale7d: 0, outdated: 0, newest_version: null }, invite_codes: { expiring3d: past ? 0 : 1 }, feedback: { fresh: 0, replied: 0 }, weeks: Array.from({ length: 12 }, (_, i) => ({ start: S - (12 - i) * 7 * DAY, end: S - (11 - i) * 7 * DAY, count: 0 })), next_expiry: past ? null : S + 90 });
+  const user = (sub: string, seen: number) => ({ sub, email: `${sub}@x.io`, name: sub, picture: "", created_at: S - 30 * DAY, last_seen: seen, admission: "code", workspaces: [], beta: false, may_create: false });
+  const active = () => {
+    const rows = past ? [user("a", S - 60)] : [user("a", S - 60), user("b", S - 7 * DAY + 120)];
+    return { users: rows, pending: [], now: past ? S + 121 : S, all: 2, total: rows.length, counts: { all: 2, active: rows.length }, filter: "active", sort: "seen", next_cursor: null, has_more: false, next_expiry: past ? null : S + 120 };
+  };
+  let said = true;
+  const without = (v: Record<string, unknown>) => { const { next_expiry: _, ...rest } = v; return rest; };
+  answer = (c) => {
+    const path = new URL(c.url).pathname;
+    if (path === "/v1/admin/overview") return json(said ? counts() : without(counts()));
+    if (path === "/v1/admin/users") return json(said ? active() : without(active()));
+    return json({}, 404);
+  };
+  const now = Date.now;
+  const T = now();
+  try {
+    Date.now = () => T;
+    const stopOverview = store.show("op", "overview");
+    const [activeKey] = store.listsOf({ topic: "adminList", account: "op", list: "users", query: "", filter: "active" });
+    const stopActive = store.show("op", activeKey!);
+    await store.settledForTests();
+    const overviewNow = () => store.viewOf<Record<string, unknown>>({ topic: "adminOverview", account: "op" }).value;
+    const activeNow = () => store.viewOf<{ rows: { id: string }[] }>({ topic: "adminList", account: "op", list: "users", query: "", filter: "active" }).value!.rows.map((r) => r.id);
+    const before = JSON.stringify(overviewNow());
+    assert.deepEqual(activeNow(), ["a", "b"]);
+    // Before either: nothing asked as the minute turns.
+    calls = [];
+    Date.now = () => T + 89_000;
+    store.minute();
+    await store.settledForTests();
+    assert.equal(calls.length, 0);
+    // Past the code: the first page once, the users' page not yet.
+    past = true;
+    Date.now = () => T + 91_000;
+    store.minute();
+    await store.settledForTests();
+    assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ["/v1/admin/overview"]);
+    assert.notEqual(JSON.stringify(overviewNow()), before, "the first page shows what it counts now");
+    // Past the account's week: its page once; then, none said, nothing more.
+    calls = [];
+    Date.now = () => T + 121_000;
+    store.minute();
+    await store.settledForTests();
+    assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ["/v1/admin/users"]);
+    assert.deepEqual(activeNow(), ["a"]);
+    calls = [];
+    Date.now = () => T + 3_600_000;
+    store.minute();
+    await store.settledForTests();
+    assert.equal(calls.length, 0);
+    stopOverview();
+    stopActive();
+    // A cloud from before says nothing of when: its first page and users' page are never read again as the minute turns.
+    said = false;
+    past = false;
+    const { store: s2 } = await signedIn(idb, [account()]);
+    s2.knownOperator("op", "yes");
+    Date.now = () => T;
+    const stop1 = s2.show("op", "overview");
+    const stop2 = s2.show("op", activeKey!);
+    await s2.settledForTests();
+    calls = [];
+    Date.now = () => T + 200_000;
+    s2.minute();
+    await s2.settledForTests();
+    assert.equal(calls.length, 0);
+    stop1();
+    stop2();
+  } finally {
+    Date.now = now;
+  }
+});
+
+test("a read again as the cloud's next_expiry passes is made once: failing, it waits as a failure does (a 400 not again, a 429 its Retry-After), and a failure's wait under way is never cut short by it", async (t) => {
+  // (the minute's turns this tab's clock makes, from a minute's start)
+  const T = Math.ceil(Date.now() / 60_000) * 60_000;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: T });
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  store.knownOperator("op", "yes");
+  const S = T / 1000;
+  const DAY = 86_400;
+  const counts = (next: number | null) => ({ now: Math.floor(Date.now() / 1000), users: { total: 1, active7d: 1, new7d: 0, stuck: 0 }, workspaces: { total: 0, active7d: 0, bare: 0 }, stations: { total: 0, active24h: 0, stale7d: 0, outdated: 0, newest_version: null }, invite_codes: { expiring3d: 1 }, feedback: { fresh: 0, replied: 0 }, weeks: Array.from({ length: 12 }, (_, i) => ({ start: S - (12 - i) * 7 * DAY, end: S - (11 - i) * 7 * DAY, count: 0 })), next_expiry: next });
+  const limited = () => new Response(JSON.stringify({ error: "rate_limited" }), { status: 429, headers: { "content-type": "application/json", "retry-after": "180" } });
+  let answering: () => Response = () => json(counts(S + 60));
+  answer = (c) => (new URL(c.url).pathname === "/v1/admin/overview" ? answering() : json({}, 404));
+  // Whether the first page was asked for in the next `ms`, the minute turning at its end (the console's tick: useView).
+  const asked = async (ms: number) => {
+    calls = [];
+    t.mock.timers.tick(ms);
+    await store.settledForTests();
+    store.minute();
+    await store.settledForTests();
+    return calls.filter(to("/v1/admin/overview")).length;
+  };
+  for (const [failure, label] of [[() => json({ error: "invalid_request" }, 400), "400"], [limited, "429"]] as const) {
+    answering = () => json(counts(Math.floor(Date.now() / 1000) + 60));
+    const stop = store.show("op", "overview");
+    await store.settledForTests();
+    // Past what it said: read once, refused.
+    answering = failure;
+    assert.equal(await asked(60_100), 1, `${label}: read as it passed`);
+    assert.equal(await asked(60_000), 0, `${label}: not at the next minute`);
+    assert.equal(await asked(60_000), 0, `${label}: nor the one after`);
+    if (label === "429") {
+      // (asked at 60.1 s, it said 180 s: again at 240.1 s, and only then)
+      answering = () => json(counts(null));
+      assert.equal(await asked(59_899), 0, "429: not before its Retry-After");
+      assert.equal(await asked(200), 1, "429: at its Retry-After");
+    } else assert.equal(await asked(60_000), 0, "400: not again");
+    stop();
+    t.mock.timers.tick(60_000 - (Date.now() % 60_000));
+  }
+  // A 429's wait under way (a change told, refused) as the time it said passes: the wait is kept, nothing asked sooner;
+  // the read at its end stands for the time passed too (answered, or refused with a 400: nothing more).
+  for (const [end, label] of [[() => json(counts(null)), "answered"], [() => json({ error: "invalid_request" }, 400), "refused"]] as const) {
+    t.mock.timers.tick(60_000 - (Date.now() % 60_000));
+    const U = Date.now();
+    answering = () => json(counts(Math.floor(U / 1000) + 90));
+    const stop = store.show("op", "overview");
+    await store.settledForTests();
+    answering = limited;
+    calls = [];
+    t.mock.timers.tick(30_000);
+    await store.told("op", "users").catch(() => undefined);
+    await store.settledForTests();
+    assert.equal(calls.filter(to("/v1/admin/overview")).length, 1, `${label}: the change told: read, refused`);
+    answering = end;
+    // (the time said passes at U + 90 s, the minute turning at U + 209 s past it: its wait ends at U + 210 s)
+    assert.equal(await asked(179_000), 0, `${label}: never sooner than its Retry-After`);
+    assert.equal(await asked(1_100), 1, `${label}: at its Retry-After, once`);
+    assert.equal(await asked(60_000), 0, `${label}: not at the next minute`);
+    assert.equal(await asked(60_000), 0, `${label}: nor the one after`);
+    stop();
+  }
+});
+
 test("more asked while pages are read is read by that read, none after a list is let go of, and as many as are shown exactly; codes expiring as their pages come are read again; a cloud that comes to serve pages is read so", async () => {
   const { idb } = browser();
   const { store } = await signedIn(idb, [account()]);

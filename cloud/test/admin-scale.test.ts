@@ -199,7 +199,7 @@ test("one user's or workspace's own read is what the core makes of the whole lis
 test("a page asked wrong is refused, never a 500; a cursor whose row is gone goes on where it was; no page holds more than 200", async () => {
   const { h, get, admin } = await seeded();
   try {
-    for (const bad of ["limit=0", "limit=201", "limit=abc", "limit=-1", "limit=1.5", "limit=50&cursor=nope", "limit=50&cursor=12.%21%21", `limit=50&cursor=${"9".repeat(10)}.QQ`, `limit=50&q=${"x".repeat(201)}`, `limit=50&cursor=1.${"A".repeat(900)}`, `limit=50&sort=${"s".repeat(65)}`]) {
+    for (const bad of ["limit=0", "limit=201", "limit=abc", "limit=-1", "limit=1.5", "limit=50&cursor=nope", "limit=50&cursor=12.%21%21", `limit=50&cursor=${"9".repeat(10)}.QQ`, `limit=50&q=${"x".repeat(321)}`, `limit=50&cursor=1.${"A".repeat(900)}`, `limit=50&sort=${"s".repeat(65)}`]) {
       for (const name of ["users", "workspaces", "invite-codes"]) {
         const answer = await admin("GET", `/v1/admin/${name}?${bad}`);
         assert.equal(answer.status, 400, `${name}?${bad}`);
@@ -303,6 +303,12 @@ test("a cursor goes on after its last row's key: rows that moved, or both rows a
     const item = await get(`/v1/admin/users/${encodeURIComponent(`email:${email}`)}`);
     assert.equal(item.pending.email, email);
     assert.equal((await admin("GET", `/v1/admin/users/${encodeURIComponent(`email:${"x".repeat(300)}@x.io`)}`)).status, 400);
+    // An account's whole email of 64@190 (255 characters) looked for: found, it alone.
+    const whole = `${"a".repeat(64)}@${"b".repeat(186)}.com`;
+    assert.equal(whole.length, 255);
+    await directory.sqlRun("INSERT INTO users (sub, email, name, picture, created_at, last_seen) VALUES ('longest', ?, 'Longest', '', ?, NULL)", whole, h.now() - 60);
+    const found255 = (await get(`/v1/admin/users?limit=50&q=${encodeURIComponent(whole)}`)) as J;
+    assert.deepEqual([found255.total, (found255.users as J[]).map((u) => u.sub)], [1, ["longest"]]);
   } finally {
     await h.close();
   }
@@ -446,9 +452,6 @@ test("the pages and items read by their indexes: a page's rows read whole by the
       ["SELECT sub, email, name, COALESCE(own_picture, picture) AS picture, created_at, last_seen, admitted, beta, blocked FROM users WHERE sub IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC", [ids], /SEARCH users USING INDEX sqlite_autoindex_users_1 \(sub=\?\)/],
       ["SELECT m.sub, w.id, w.name, m.role FROM members m JOIN workspaces w ON w.id = m.workspace WHERE m.sub IN (SELECT value FROM json_each(?)) ORDER BY w.created_at", [ids], /SEARCH m USING (COVERING )?INDEX (members_by_user|sqlite_autoindex_members_1) \((sub|workspace)=\?/],
       ["SELECT m.workspace, m.sub, COALESCE(u.email, '') AS email, m.role, m.added_at, u.last_seen FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace IN (SELECT value FROM json_each(?)) ORDER BY m.added_at", [ids], /SEARCH m USING INDEX sqlite_autoindex_members_1 \(workspace=\?\)/],
-      [`SELECT m.workspace, m.station AS id, m.name, s.last_seen, s.version,
-        EXISTS (SELECT 1 FROM station_members o WHERE o.station = m.station AND o.rig IS NULL AND (o.enrolled_at < m.enrolled_at OR (o.enrolled_at = m.enrolled_at AND o.rowid < m.rowid))) AS joined
-        FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.rig IS NULL AND m.workspace IN (SELECT value FROM json_each(?)) ORDER BY m.enrolled_at, m.rowid`, [ids], /SEARCH m USING INDEX sqlite_autoindex_station_members_1 \(workspace=\?\)/],
       ["SELECT i.workspace, i.id FROM invitations i LEFT JOIN users u ON u.sub = i.created_by WHERE i.expires_at > ? AND i.workspace IN (SELECT value FROM json_each(?)) ORDER BY i.expires_at", [0, ids], /SEARCH i USING INDEX invitations_by_workspace \(workspace=\? AND expires_at>\?\)/],
       ["SELECT workspace, email, role, added_by, added_at FROM added WHERE workspace IN (SELECT value FROM json_each(?)) ORDER BY added_at", [ids], /SEARCH added USING INDEX sqlite_autoindex_added_1 \(workspace=\?\)/],
       ["SELECT w.id, w.name FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id IN (SELECT value FROM json_each(?)) ORDER BY w.created_at DESC", [ids], /SEARCH w USING INDEX sqlite_autoindex_workspaces_1 \(id=\?\)/],
@@ -461,19 +464,191 @@ test("the pages and items read by their indexes: a page's rows read whole by the
     // A page along its sort's index: never sorted in a temporary b-tree, no table scanned whole.
     for (const [name, plan] of Object.entries(plain(await directory.seekPlans()) as Record<string, string[]>)) {
       assert.ok(!plan.some((line) => /TEMP B-TREE/.test(line)), `${name}\n${plan.join("\n")}`);
-      assert.ok(plan.some((line) => /^(SEARCH|SCAN) (u|pe|w|c) USING (COVERING )?INDEX (users_by_seen|users_by_created|users_unseen_by_created|pending_by_added|workspaces_by_created|invite_codes_by_created)/.test(line)), `${name}\n${plan.join("\n")}`);
+      assert.ok(plan.some((line) => /^(SEARCH|SCAN) (u|pe|w|c) USING (COVERING )?INDEX (users_by_seen|users_by_created|users_unseen_by_created|pending_by_added|workspaces_by_created|workspaces_by_active|workspaces_unseen_by_created|invite_codes_by_created)/.test(line)), `${name}\n${plan.join("\n")}`);
       // (from a cursor, each range sought in the index: none of it read past)
       if (name.includes(", on")) assert.ok(plan.every((line) => !/^SCAN /.test(line) || /^SCAN json_each/.test(line)) && plan.some((line) => /^SEARCH (u|pe|w|c) USING/.test(line)), `${name}\n${plan.join("\n")}`);
       console.log(`EQP ${name}: ${plan.join(" | ")}`);
       // (the bounds sought to: both of a dormant's range, nothing of a new's read past a week ago)
       if (name.startsWith("users dormant")) assert.ok(plan.some((line) => /users_by_seen \((last_seen>\? AND last_seen<\?|last_seen=\?)/.test(line)), `${name}\n${plan.join("\n")}`);
       if (name === "users new by made") assert.ok(plan.some((line) => /users_by_created \(created_at>\?\)/.test(line)), `${name}\n${plan.join("\n")}`);
+      // (a stale one's bound sought to: none seen within the week read past)
+      if (name.startsWith("workspaces stale")) assert.ok(plan.some((line) => /workspaces_by_active \((latest_seen>\? AND latest_seen<\?|latest_seen=\?)/.test(line)), `${name}\n${plan.join("\n")}`);
+    }
+    // The stations of a page's workspaces, read as db.ts stationViews reads them: by each workspace, sorted by nothing whole.
+    const stations = plain(await directory.stationViewsPlan(["a", "b"])) as string[];
+    assert.ok(stations.some((line) => /SEARCH m USING INDEX sqlite_autoindex_station_members_1 \(workspace=\?\)/.test(line)), stations.join("\n"));
+    assert.ok(stations.some((line) => /SEARCH o USING (COVERING )?INDEX station_members_whole_by_station \(station=\?\)/.test(line)), stations.join("\n"));
+    // The versions machines run: each sought once along stations_by_version, then a station of it in a workspace by
+    // its own index; nothing scanned whole or sorted.
+    for (const [name, plan] of Object.entries(plain(await directory.versionPlans()) as Record<string, string[]>)) {
+      assert.ok(!plan.some((line) => /TEMP B-TREE|SCAN station_members|SCAN m\b|SCAN stations|SCAN s\b/.test(line)), `${name}\n${plan.join("\n")}`);
+      assert.ok(plan.some((line) => /SEARCH (stations|s) USING (COVERING )?INDEX stations_by_version \(version[>=]\?\)/.test(line)), `${name}\n${plan.join("\n")}`);
+      console.log(`EQP ${name}: ${plan.join(" | ")}`);
     }
     for (const [query, args, want, sorted] of plans) {
       const plan = (await directory.queryPlan(query, ...args)) as string[];
       assert.ok(plan.some((line) => want.test(line)), `${query}\n${plan.join("\n")}`);
       if (sorted) assert.ok(!plan.some((line) => /TEMP B-TREE/.test(line)), `${query}\n${plan.join("\n")}`);
     }
+  } finally {
+    await h.close();
+  }
+});
+
+/** Each workspace whose `latest_seen` is known and not what its machines say (schema.ts): none, ever. */
+const drift = async (directory: J): Promise<J[]> => plain(await directory.sqlRows(`SELECT id, latest_seen, (SELECT COALESCE(MAX(CASE WHEN s.last_seen > 0 THEN s.last_seen END), 0)
+  FROM station_members sm JOIN stations s ON s.id = sm.station WHERE sm.workspace = workspaces.id AND (sm.rig IS NULL OR sm.rig = 1)) AS machines
+  FROM workspaces WHERE latest_seen IS NOT NULL AND latest_seen IS NOT machines`));
+
+/** The workspaces' pages by activity (`filter`), `limit` at a time, are the core's list of the whole. */
+async function activeAsCore(h: J, directory: J, filter: string, limit: number, label: string) {
+  const now = h.now();
+  const whole = { workspaces: plain(await directory.adminWorkspaces()) };
+  const expected = list("workspaces", whole, "", filter === "all" ? null : filter, null, 1_000_000, now);
+  const read = await pages(directory, "workspaces", { filter }, limit);
+  const made = pagedView(list("workspaces", pagesValue("workspaces", read), "", null, expected.sort, 1_000_000, now), read.at(-1)!);
+  assert.equal(expected.sort, "active", label);
+  assert.deepEqual(made.rows, expected.rows, `${label} ${filter} limit=${limit}`);
+  assert.deepEqual({ ...made, rows: [] }, { ...expected, rows: [], more: false }, `${label} ${filter} limit=${limit}`);
+}
+
+test("a workspace's last seen follows its machines as they are seen, go, move or change kind, as code from before writes them, and through a move: never other than they say", async () => {
+  const { h } = await seeded({ ...SPEC, users: 40, workspaces: 30, codes: 0, pending: 0, feedback: 0 });
+  try {
+    const directory = await h.object("DIRECTORY", "primary");
+    const now = h.now();
+    const known = async (label: string) => {
+      assert.deepEqual(await drift(directory), [], label);
+      plain(await directory.adminOverview());
+      assert.deepEqual(plain(await directory.sqlRows("SELECT id FROM workspaces WHERE latest_seen IS NULL")), [], `${label}: all known once read`);
+      assert.deepEqual(await drift(directory), [], `${label}: once read`);
+      for (const filter of ["all", "stale", "bare"]) await activeAsCore(h, directory, filter, 7, label);
+    };
+    await known("seeded");
+    const [machine] = plain(await directory.sqlRows(`SELECT sm.workspace, sm.station FROM station_members sm JOIN stations s ON s.id = sm.station
+      WHERE (sm.rig IS NULL OR sm.rig = 1) AND s.last_seen > 0 ORDER BY sm.workspace LIMIT 1`)) as { workspace: string; station: string }[];
+    const latest = async (ws: string) => {
+      const [row] = plain(await directory.sqlRows("SELECT latest_seen FROM workspaces WHERE id = ?", ws)) as { latest_seen: number | null }[];
+      return row === undefined ? "gone" : row.latest_seen;
+    };
+    // Seen (as a station's socket says it is: stations.ts, sockets.ts): its workspaces raised in place, nothing to work out.
+    await directory.sqlRun("UPDATE stations SET last_seen = ?, version = COALESCE(?, version) WHERE id = ?", now, "0.1.9911", machine!.station);
+    assert.equal(await latest(machine!.workspace), now);
+    await known("seen");
+    // Seen earlier than before (a clock put back, a row of code from before): not known until worked out again.
+    await directory.sqlRun("UPDATE stations SET last_seen = ? WHERE id = ?", now - 10 * 86_400, machine!.station);
+    assert.equal(await latest(machine!.workspace), null);
+    await known("seen earlier");
+    await directory.sqlRun("UPDATE stations SET last_seen = NULL WHERE id = ?", machine!.station);
+    await known("never seen");
+    await directory.sqlRun("UPDATE stations SET last_seen = ? WHERE id = ?", now - 60, machine!.station);
+    await known("seen again");
+    // Its kind changed, back and forth; moved to another workspace; let go of; enrolled again; the machine gone.
+    await directory.sqlRun("UPDATE station_members SET rig = CASE WHEN rig IS NULL THEN 1 ELSE NULL END WHERE workspace = ? AND station = ?", machine!.workspace, machine!.station);
+    await known("its kind changed");
+    const [other] = plain(await directory.sqlRows("SELECT id FROM workspaces WHERE id <> ? AND id NOT IN (SELECT workspace FROM station_members WHERE station = ?) ORDER BY id LIMIT 1", machine!.workspace, machine!.station)) as { id: string }[];
+    await directory.sqlRun("UPDATE station_members SET workspace = ? WHERE workspace = ? AND station = ?", other!.id, machine!.workspace, machine!.station);
+    await known("moved");
+    await directory.sqlRun("DELETE FROM station_members WHERE workspace = ? AND station = ?", other!.id, machine!.station);
+    await known("let go of");
+    await directory.sqlRun("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, ?, 'back', ?, 'x', NULL)", machine!.workspace, machine!.station, now);
+    await known("enrolled again");
+    await directory.sqlRun("DELETE FROM stations WHERE id = ?", machine!.station);
+    assert.equal(await latest(machine!.workspace), null);
+    await known("gone");
+    // A new machine seen as it is first enrolled (stations.ts: the station's row, then its membership).
+    await directory.sqlRun("INSERT INTO stations (id, last_seen, version) VALUES ('newcomer', ?, '2.1.9') ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, version = excluded.version", now - 5);
+    await directory.sqlRun("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, 'newcomer', 'n', ?, 'x', 1)", other!.id, now - 5);
+    await known("a newcomer");
+    // Moved to another cloud: what it says has no such column (as one from before); taken in from one that said it
+    // (code from before this, writing what it kept as it was), what it said is not believed.
+    const snapshot = plain(await directory.moveExport());
+    assert.ok(snapshot.workspaces.length > 0 && snapshot.workspaces.every((w: J) => !("latest_seen" in w)));
+    await directory.moveImport({ ...snapshot, workspaces: snapshot.workspaces.map((w: J) => ({ ...w, latest_seen: 1 })) });
+    await known("moved in from code from before");
+    await directory.moveImport(snapshot);
+    await known("moved in");
+  } finally {
+    await h.close();
+  }
+});
+
+test("workspaces by when last seen page by their index from any cursor, on the same second and made the same second too, every filter", async () => {
+  const { h } = await seeded({ ...SPEC, users: 30, workspaces: 12, codes: 0, pending: 0, feedback: 0 });
+  try {
+    const directory = await h.object("DIRECTORY", "primary");
+    const now = h.now();
+    // Workspaces made the same second whose machines were seen the same second: of the week, of before it, never.
+    for (const [i, seen] of [now - 30, now - 30, now - 30, now - 9 * 86_400, now - 9 * 86_400, null, null, now - 7 * 86_400].entries()) {
+      const id = `WSSAME${i}`;
+      await directory.sqlRun("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, ?, 'x', ?)", id, `same ${i}`, now - 3600);
+      await directory.sqlRun("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, '0.1.9911')", `same-st${i}`, seen);
+      await directory.sqlRun("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, ?, 's', ?, 'x', ?)", id, `same-st${i}`, now - 3600, i % 2 ? 1 : null);
+    }
+    for (const id of ["WSSAMEBARE1", "WSSAMEBARE2"]) await directory.sqlRun("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'bare', 'x', ?)", id, now - 3600);
+    for (const filter of FILTERS.workspaces!) for (const limit of [1, 2, 5]) await activeAsCore(h, directory, filter, limit, "same second");
+  } finally {
+    await h.close();
+  }
+});
+
+test("the first page, the users' and the workspaces' pages say when what they count by the clock next changes: nothing before, something then", async () => {
+  const { h } = await seeded({ ...SPEC, users: 80, workspaces: 40, codes: 60, pending: 5, feedback: 5 });
+  try {
+    const directory = await h.object("DIRECTORY", "primary");
+    let now = h.now();
+    const later = async (seconds: number) => {
+      const told = (await (await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) })).json()) as J;
+      now = told.now;
+    };
+    const ask = { limit: 10, cursor: null, q: "", filter: null, sort: null };
+    const reads: [string, () => Promise<{ counts: J; next: number | null }>][] = [
+      ["overview", async () => {
+        const { now: _, weeks, next_expiry, ...counts } = plain(await directory.adminOverview());
+        return { counts: { ...counts, weeks: weeks.map((w: J) => w.count) }, next: next_expiry };
+      }],
+      ["users", async () => {
+        const p = plain(await directory.adminUsersPage(ask));
+        return { counts: p.counts, next: p.next_expiry };
+      }],
+      ["workspaces", async () => {
+        const p = plain(await directory.adminWorkspacesPage(ask));
+        return { counts: p.counts, next: p.next_expiry };
+      }],
+    ];
+    for (const [name, read] of reads) {
+      // (three turns of each, one after another)
+      for (let turn = 0; turn < 3; turn++) {
+        const first = await read();
+        assert.ok(first.next !== null && first.next > now, `${name} ${turn}: ${first.next} after ${now}`);
+        await later(first.next! - 1 - now);
+        assert.deepEqual((await read()).counts, first.counts, `${name} ${turn}: nothing changed a second before`);
+        await later(1);
+        assert.notDeepEqual((await read()).counts, first.counts, `${name} ${turn}: changed as it said`);
+      }
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("an account made into the week before as the first page's weeks turn is when it says it next changes, and its weeks move then", async () => {
+  const h = await harness();
+  try {
+    const directory = await h.object("DIRECTORY", "primary");
+    const T = h.now();
+    // (nobody else, nothing else turning: never seen, made two weeks less 30 s ago)
+    await directory.sqlRun("INSERT INTO users (sub, email, name, picture, created_at, last_seen) VALUES ('weeks', 'weeks@example.test', 'W', '', ?, NULL)", T - 14 * 86_400 + 30);
+    const first = plain(await directory.adminOverview());
+    assert.equal(first.next_expiry, T + 30);
+    const counts = (o: J) => o.weeks.map((w: J) => w.count);
+    assert.deepEqual(counts(first).slice(9, 11), [0, 1]);
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 29 }) });
+    assert.deepEqual(counts(plain(await directory.adminOverview())), counts(first), "a second before: the same weeks");
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 1 }) });
+    const then = plain(await directory.adminOverview());
+    assert.deepEqual(counts(then).slice(9, 11), [1, 0], "then: into the week before");
+    assert.equal(then.next_expiry, T + 30 + 7 * 86_400);
   } finally {
     await h.close();
   }

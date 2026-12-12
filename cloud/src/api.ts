@@ -898,7 +898,8 @@ function adminPage(request: Request): PageAsk | Response | null {
   const cursor = p.get("cursor") || null;
   const filter = p.get("filter") || null;
   const sort = p.get("sort") || null;
-  if (q.length > 200) return reply({ error: "invalid_query" }, 400);
+  // (a whole email may be looked for: 64@190, and some space about it)
+  if (q.length > 320) return reply({ error: "invalid_query" }, 400);
   if (cursor !== null && cursor.length > CURSOR_MOST) return reply({ error: "invalid_cursor" }, 400);
   if ((filter?.length ?? 0) > 64 || (sort?.length ?? 0) > 64) return reply({ error: "invalid_request" }, 400);
   return { limit: Number(limit), cursor, q, filter, sort };

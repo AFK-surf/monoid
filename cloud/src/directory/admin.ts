@@ -101,7 +101,12 @@ export class DirectoryAdmin {
     return Object.fromEntries(tables.filter((t) => !MOVE_SKIPPED.has(t)).map((t) => {
       const rows = this.#db.rows(`SELECT * FROM "${t}"`);
       // New directories have no such column. Old directories leave it unused.
-      if (t === "workspaces") for (const row of rows) delete row.lock_strict;
+      // (and when a workspace's machine was last seen, worked out again where it is taken in: schema.ts
+      // workspaceLatestSeen; a cloud from before has no such column)
+      if (t === "workspaces") for (const row of rows) {
+        delete row.lock_strict;
+        delete row.latest_seen;
+      }
       // (made again of the email where it is taken in: schema.ts emailLowers; a cloud from before has no such column)
       if (t === "users") for (const row of rows) delete row.email_lower;
       return [t, rows];
@@ -123,7 +128,7 @@ export class DirectoryAdmin {
         const columns = new Set(this.#db.rows(`PRAGMA table_info("${table}")`).map((r) => r.name as string));
         this.#db.run(`DELETE FROM "${table}"`);
         for (const row of rows) {
-          const names = Object.keys(row).filter((name) => table !== "workspaces" || name !== "lock_strict");
+          const names = Object.keys(row).filter((name) => table !== "workspaces" || (name !== "lock_strict" && name !== "latest_seen"));
           if (names.some((n) => !columns.has(n))) throw new Error(`move: ${table} has no column of ${names.join(",")}`);
           this.#db.run(`INSERT INTO "${table}" (${names.map((n) => `"${n}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...names.map((n) => row[n] as SqlStorageValue));
         }

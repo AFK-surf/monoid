@@ -14,7 +14,7 @@ import type { AdminPending, AdminUser, AdminWorkspace, InviteCodeView } from "..
 import type { DirectoryAdmin } from "./admin";
 import type { DirectoryDb } from "./db";
 import { COUNTED } from "./referrals";
-import { emailLowers } from "./schema";
+import { emailLowers, workspaceLatestSeen } from "./schema";
 import { FEEDBACK_LISTED, PLANS, fail, type Row } from "./types";
 
 const DAY = 86_400;
@@ -41,6 +41,11 @@ export type AdminOverview = {
   feedback: { fresh: number; replied: number };
   /** The last twelve weeks, oldest first: accounts made in (start, end]. */
   weeks: { start: number; end: number; count: number }[];
+  /** The first time after `now` a count by the clock above holds otherwise (a code expiring or coming within three
+   * days of it, someone or a workspace's machines a week since seen or made, a station a day or a week since seen, an
+   * account made into the week before):
+   * the page read again then. null: none will. */
+  next_expiry: number | null;
 };
 
 // ── as views/admin.ts compares versions ─────────────────────────────────
@@ -249,6 +254,10 @@ function codeRows(now: number): string {
 export type Query = [string, SqlStorageValue[]];
 
 const DAYS = (n: number) => n * DAY;
+/** A time `by` after `at`, if there is one. */
+const plus = (at: number | null, by: number) => (at === null ? null : at + by);
+/** The first of `times` after `now` (null: none): when what a page counts by the clock next holds otherwise (`next_expiry`). */
+const earliest = (times: (number | null)[], now: number) => times.reduce<number | null>((min, t) => (t !== null && t > now && (min === null || t < min) ? t : min), null);
 /** An account in a workspace (views/admin.ts: its `workspaces`). */
 const MEMBER = "SELECT 1 FROM members m JOIN workspaces mw ON mw.id = m.workspace WHERE m.sub = u.sub";
 
@@ -310,9 +319,11 @@ export function pendingByMade(where: Query, at: [number, number, number | string
   return [at[1] === 0 ? read(" AND pe.added_at = ?", [at[0]]) : read(" AND pe.added_at = ? AND pe.rowid > ?", [at[0], at[2]]), read(" AND pe.added_at < ?", [at[0]])];
 }
 
+/** A machine of a workspace (`w`): a whole station or a rig of it. */
+const MACHINE = "SELECT 1 FROM station_members sm LEFT JOIN stations s ON s.id = sm.station WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)";
+
 /** The workspaces' filters said of one workspace (`w`, its creator `u`). */
 function workspaceWhere(filter: string, now: number, admins: string, older: string): Query {
-  const machine = "SELECT 1 FROM station_members sm LEFT JOIN stations s ON s.id = sm.station WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)";
   const [free, standard] = [PLANS.free.members, PLANS.standard.members];
   const steps = `CASE WHEN u.referral_revoked IS NULL THEN (SELECT COUNT(*) FROM referrals r WHERE r.activated_at IS NOT NULL AND r.inviter_sub = u.sub)
     + (SELECT COUNT(*) FROM referrals r WHERE r.activated_at IS NOT NULL AND r.invitee_sub = u.sub) ELSE 0 END`;
@@ -324,9 +335,9 @@ function workspaceWhere(filter: string, now: number, admins: string, older: stri
     ELSE MIN(${standard}, ${free} + ${steps}) END)`;
   const where: Record<string, Query> = {
     all: ["1", []],
-    bare: [`NOT EXISTS (${machine})`, []],
-    stale: [`EXISTS (${machine}) AND NOT EXISTS (${machine} AND s.last_seen > 0 AND s.last_seen >= ${now - DAYS(7)})`, []],
-    outdated: [`EXISTS (${machine} AND s.version IN (SELECT value FROM json_each(?)))`, [older]],
+    bare: [`NOT EXISTS (${MACHINE})`, []],
+    stale: [`EXISTS (${MACHINE}) AND NOT EXISTS (${MACHINE} AND s.last_seen > 0 AND s.last_seen >= ${now - DAYS(7)})`, []],
+    outdated: [`EXISTS (${MACHINE} AND s.version IN (SELECT value FROM json_each(?)))`, [older]],
     invited: [`EXISTS (SELECT 1 FROM invitations i WHERE i.workspace = w.id AND i.expires_at > ${now})`, []],
     full: [`${seats} >= 0 AND (SELECT COUNT(*) FROM members mm WHERE mm.workspace = w.id) >= ${seats}`, [admins, admins]],
     hub: ["COALESCE(w.hub_enabled, 0) <> 0", []],
@@ -338,6 +349,34 @@ function workspaceWhere(filter: string, now: number, admins: string, older: stri
 export function workspacesByMade(where: Query, at: [number, string] | null, limit: number): Query[] {
   const read = (seek: string, args: SqlStorageValue[]): Query => [`SELECT w.id AS t, w.created_at AS created FROM workspaces w INDEXED BY workspaces_by_created LEFT JOIN users u ON u.sub = w.created_by
     WHERE (${where[0]})${seek} ORDER BY w.created_at DESC, w.id LIMIT ?`, [...where[1], ...args, limit]];
+  if (at === null) return [read("", [])];
+  return [read(" AND w.created_at = ? AND w.id > ?", [at[0], at[1]]), read(" AND w.created_at < ?", [at[0]])];
+}
+
+/**
+ * Workspaces whose machines were seen (`latest_seen` > 0, schema.ts), by when last, from the cursor's (`at`: when seen,
+ * made, its id): those of the same second made then after its id, then those of the same second made before, then
+ * those seen before, each a range of the index read in its order (as usersBySeen; `since` its lower bound, `before` its
+ * upper: a week ago, for those stale). The index holds those seen alone, so `> 0` is said too, after the bound it
+ * seeks to: SQLite seeks to the first of two.
+ */
+export function workspacesByActive(where: Query, since: number, before: number | null, at: [number, number, string] | null, limit: number): Query[] {
+  const read = (seek: string, args: SqlStorageValue[]): Query => [`SELECT w.id AS t, w.created_at AS created, w.latest_seen AS latest FROM workspaces w INDEXED BY workspaces_by_active LEFT JOIN users u ON u.sub = w.created_by
+    WHERE w.latest_seen > ? AND w.latest_seen > 0 AND (${where[0]})${seek} ORDER BY w.latest_seen DESC, w.created_at DESC, w.id LIMIT ?`, [Math.max(0, since), ...where[1], ...args, limit]];
+  if (at === null) return [before === null ? read("", []) : read(" AND w.latest_seen < ?", [before])];
+  if (before !== null && at[0] >= before) return [read(" AND w.latest_seen < ?", [before])];
+  return [
+    read(" AND w.latest_seen = ? AND w.created_at = ? AND w.id > ?", [at[0], at[1], at[2]]),
+    read(" AND w.latest_seen = ? AND w.created_at < ?", [at[0], at[1]]),
+    read(" AND w.latest_seen < ?", [at[0]]),
+  ];
+}
+
+/** Workspaces none of whose machines was seen (`latest_seen` 0: none, or none seen), by when made, from the cursor's
+ * (`at`: when made, its id). */
+export function workspacesUnseenByMade(where: Query, at: [number, string] | null, limit: number): Query[] {
+  const read = (seek: string, args: SqlStorageValue[]): Query => [`SELECT w.id AS t, w.created_at AS created, NULL AS latest FROM workspaces w INDEXED BY workspaces_unseen_by_created LEFT JOIN users u ON u.sub = w.created_by
+    WHERE w.latest_seen = 0 AND (${where[0]})${seek} ORDER BY w.created_at DESC, w.id LIMIT ?`, [...where[1], ...args, limit]];
   if (at === null) return [read("", [])];
   return [read(" AND w.created_at = ? AND w.id > ?", [at[0], at[1]]), read(" AND w.created_at < ?", [at[0]])];
 }
@@ -360,6 +399,15 @@ export function codesByMade(where: Query, at: [number, string] | [number] | null
   if (at === null) return [read("", [])];
   return [at.length === 2 ? read(" AND c.created_at = ? AND c.code > ?", [at[0], at[1]]) : read(" AND c.created_at = ?", [at[0]]), read(" AND c.created_at < ?", [at[0]])];
 }
+
+/** Every version a station runs, the next after each read along stations_by_version (as many reads as versions). */
+export const RUN_VERSIONS = `WITH RECURSIVE v(ver) AS (
+    SELECT (SELECT MIN(version) FROM stations INDEXED BY stations_by_version WHERE version IS NOT NULL)
+    UNION ALL SELECT (SELECT MIN(version) FROM stations INDEXED BY stations_by_version WHERE version > v.ver) FROM v WHERE v.ver IS NOT NULL
+  ) SELECT ver FROM v WHERE ver IS NOT NULL`;
+/** Whether a machine of a workspace runs a version (the parameter): its stations sought by it. */
+export const RUN_BY_MACHINE = `SELECT EXISTS (SELECT 1 FROM stations s INDEXED BY stations_by_version JOIN station_members m ON m.station = s.id JOIN workspaces w ON w.id = m.workspace
+    WHERE s.version = ? AND (m.rig IS NULL OR m.rig = 1)) AS x`;
 
 /** The haystack views/admin.ts searches a row in: its own words, then its workspaces', members', stations', rigs'. */
 const searched = (text: string) => text.toLowerCase();
@@ -395,10 +443,27 @@ export class DirectoryAdminPages {
     return JSON.stringify(found.filter((r) => isAdmin(env, r.email as string, r.sub as string)).map((r) => r.sub as string));
   }
 
+  /** Every version a station runs, each sought once along its index (however many stations run it). */
+  #runVersions(): string[] {
+    return this.#db.rows(RUN_VERSIONS).map((r) => r.ver).filter((v): v is string => typeof v === "string");
+  }
+
+  /** Whether a machine of a workspace (a whole station or a rig) runs `version`. */
+  #runByMachine(version: string): boolean {
+    return this.#db.one(RUN_BY_MACHINE, version)?.x === 1;
+  }
+
+  /** The newest version any machine of any workspace runs (views/admin.ts `newestVersion`), its versions newest first
+   * until one a machine runs. */
+  #newestVersion(): string | null {
+    // (of two the same as compared, the later in SQLite's order, as #versions takes)
+    const versions = this.#runVersions().sort((a, b) => compareVersions(versionKey(b), versionKey(a)) || (a < b ? 1 : a > b ? -1 : 0));
+    return versions.find((v) => this.#runByMachine(v)) ?? null;
+  }
+
   /** The newest version any machine of any workspace runs (views/admin.ts `newestVersion`), and every version older. */
   #versions(): { newest: string | null; older: string } {
-    const versions = this.#db.rows(`SELECT DISTINCT s.version FROM station_members m JOIN workspaces w ON w.id = m.workspace JOIN stations s ON s.id = m.station
-      WHERE (m.rig IS NULL OR m.rig = 1) AND s.version IS NOT NULL`).map((r) => r.version).filter((v): v is string => typeof v === "string");
+    const versions = this.#runVersions().filter((v) => this.#runByMachine(v));
     let newest: string | null = null;
     for (const v of versions) if (newest === null || compareVersions(versionKey(v), versionKey(newest)) >= 0) newest = v;
     const older = newest === null ? [] : versions.filter((v) => compareVersions(versionKey(v), versionKey(newest!)) < 0);
@@ -481,10 +546,53 @@ export class DirectoryAdminPages {
     return [...out, ...rest].slice(0, limit);
   }
 
+  /**
+   * A page of the workspaces' list by when a machine of theirs was last seen (`latest_seen`, schema.ts), along its
+   * indexes: those seen, then those none of whose machines was (the cursor's key: minus when seen or 0, minus when made,
+   * its id). Bare ones have no machine seen; stale ones were seen before a week ago, said as the range's upper bound.
+   */
+  #workspacesActive(filter: string, from: Key | null, limit: number, now: number, admins: string, older: string): { row: Row; key: Key }[] {
+    const out: { row: Row; key: Key }[] = [];
+    const seen = from === null || (from[0] as number) < 0;
+    const stale = filter === "stale";
+    if (seen && filter !== "bare") {
+      const at: [number, number, string] | null = from === null ? null : [-(from[0] as number), -(from[1] as number), from[2] as string];
+      const where: Query = stale ? ["1", []] : workspaceWhere(filter, now, admins, older);
+      for (const row of this.#query(workspacesByActive(where, 0, stale ? now - DAYS(7) : null, at, limit))) out.push({ row, key: [-(row.latest as number), -(row.created as number), row.t as string] });
+      if (out.length >= limit) return out;
+    }
+    const at: [number, string] | null = seen ? null : [-(from![1] as number), from![2] as string];
+    // (none seen: stale where it has a machine at all)
+    const where: Query = stale ? [`EXISTS (${MACHINE})`, []] : workspaceWhere(filter, now, admins, older);
+    for (const row of this.#query(workspacesUnseenByMade(where, at, limit - out.length))) out.push({ row, key: [0, -(row.created as number), row.t as string] });
+    return out;
+  }
+
+  /** The first time after `now` a user's filter by time (active, new: a week; dormant: a month) holds otherwise of one. */
+  #usersTurn(now: number): number | null {
+    const first = (sql: string, ...args: SqlStorageValue[]) => (this.#db.one(sql, ...args)?.x as number | null | undefined) ?? null;
+    return earliest([
+      // (active and new while within a week: no longer so at a week after; dormant once past a month, a second after)
+      plus(first("SELECT MIN(last_seen) AS x FROM users INDEXED BY users_by_seen WHERE last_seen > ?", Math.max(0, now - DAYS(7))), DAYS(7)),
+      plus(first("SELECT MIN(created_at) AS x FROM users INDEXED BY users_by_created WHERE created_at > ?", Math.max(0, now - DAYS(7))), DAYS(7)),
+      plus(first("SELECT MIN(last_seen) AS x FROM users INDEXED BY users_by_seen WHERE last_seen >= ?", Math.max(1, now - DAYS(30))), DAYS(30) + 1),
+    ], now);
+  }
+
+  /** The first time after `now` a workspace's filter by time holds otherwise of one: stale a week and a second after its
+   * machines were last seen, invited no longer as its first invitation ends. */
+  #workspacesTurn(now: number): number | null {
+    const first = (sql: string, ...args: SqlStorageValue[]) => (this.#db.one(sql, ...args)?.x as number | null | undefined) ?? null;
+    return earliest([
+      plus(first("SELECT MIN(latest_seen) AS x FROM workspaces INDEXED BY workspaces_by_active WHERE latest_seen >= ? AND latest_seen > 0", now - DAYS(7)), DAYS(7) + 1),
+      first("SELECT MIN(expires_at) AS x FROM invitations INDEXED BY invitations_by_expires WHERE expires_at > ?", now),
+    ], now);
+  }
+
   // ── a list's page ─────────────────────────────────────────────────────
 
   /** A page of the users' list (`users`, and `pending` the emails given rights on it), in views/admin.ts `list`'s order. */
-  adminUsersPage(ask: PageAsk): PageOf<"users", AdminUser> & { pending: AdminPending[] } {
+  adminUsersPage(ask: PageAsk): PageOf<"users", AdminUser> & { pending: AdminPending[]; next_expiry: number | null } {
     const now = nowSeconds();
     const words = splitWhitespace(ask.q).length > 0;
     const admins = this.#admins();
@@ -498,13 +606,15 @@ export class DirectoryAdminPages {
     return {
       users: subs.map((s) => whole.get(s)).filter((u): u is AdminUser => u !== undefined),
       pending: page.rows.filter((r) => r.p === 1).map((r) => ({ email: r.email as string, beta: Boolean(r.beta), may_create: Boolean(r.pmc), added_at: r.created as number })),
+      next_expiry: this.#usersTurn(now),
       now, all: page.all, total: page.total, counts: page.counts, filter: page.filter, sort: page.sort, next_cursor: page.next, has_more: page.next !== null,
     };
   }
 
   /** A page of the workspaces' list, in views/admin.ts `list`'s order, with the newest version its machines run. */
-  adminWorkspacesPage(ask: PageAsk): PageOf<"workspaces", AdminWorkspace> & { newest_version: string | null } {
+  adminWorkspacesPage(ask: PageAsk): PageOf<"workspaces", AdminWorkspace> & { newest_version: string | null; next_expiry: number | null } {
     const now = nowSeconds();
+    workspaceLatestSeen(this.#db);
     const { newest, older } = this.#versions();
     const admins = this.#admins();
     const page = this.#page(WORKSPACES, workspaceRows(now, splitWhitespace(ask.q).length > 0), [admins, older], ask,
@@ -512,6 +622,7 @@ export class DirectoryAdminPages {
       (r) => (r.name as string).toLowerCase(),
       (r) => [-((r.created as number) > 0 ? (r.created as number) : 0), r.t as string],
       (filter, sort, from, limit) => {
+        if (sort === "active") return this.#workspacesActive(filter, from, limit, now, admins, older);
         if (sort !== "created") return null;
         const rows = this.#query(workspacesByMade(workspaceWhere(filter, now, admins, older), from === null ? null : [-(from[0] as number), from[1] as string], limit));
         return rows.map((row) => ({ row, key: [-(row.created as number), row.t as string] }));
@@ -521,6 +632,7 @@ export class DirectoryAdminPages {
     return {
       workspaces: ids.map((id) => whole.get(id)).filter((w): w is AdminWorkspace => w !== undefined),
       newest_version: newest,
+      next_expiry: this.#workspacesTurn(now),
       now, all: page.all, total: page.total, counts: page.counts, filter: page.filter, sort: page.sort, next_cursor: page.next, has_more: page.next !== null,
     };
   }
@@ -604,7 +716,7 @@ export class DirectoryAdminPages {
     const workspace = this.#admin.adminWorkspaces([id])[0] ?? fail(404, "workspace_not_found");
     const subs = [...workspace.members.map((m) => m.sub), ...(workspace.created_by ? [workspace.created_by.sub] : [])];
     const users = this.#db.rows("SELECT sub, last_seen FROM users WHERE sub IN (SELECT value FROM json_each(?))", JSON.stringify(subs)).map((r) => ({ sub: r.sub as string, last_seen: (r.last_seen as number | null) ?? null }));
-    return { workspace, users, newest_version: this.#versions().newest };
+    return { workspace, users, newest_version: this.#newestVersion() };
   }
 
   // ── the first page ────────────────────────────────────────────────────
@@ -614,18 +726,27 @@ export class DirectoryAdminPages {
     const now = nowSeconds();
     const ends: number[] = [];
     for (let ago = 11; ago >= 0; ago--) ends.push(now - ago * 7 * DAY);
+    workspaceLatestSeen(this.#db);
     const u = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(f_active), 0) AS active, COALESCE(SUM(f_new), 0) AS made, COALESCE(SUM(f_stuck), 0) AS stuck,
+      MIN(CASE WHEN f_active THEN seen END) AS active_from, MIN(CASE WHEN f_new THEN created END) AS new_from,
+      MIN(CASE WHEN created > ${now - 12 * 7 * DAY} AND created <= ${now} THEN created + ((${now} - created) / ${7 * DAY} + 1) * ${7 * DAY} END) AS weeks_turn,
       ${ends.map((end, i) => `COALESCE(SUM(created > 0 AND created > ${end - 7 * DAY} AND created <= ${end}), 0) AS w${i}`).join(", ")}
       FROM (${userRows(now, false)}) WHERE p = 0`, this.#admins())!;
     const { newest, older } = this.#versions();
-    const w = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(latest IS NOT NULL AND ${now} - latest < ${7 * DAY}), 0) AS active, COALESCE(SUM(f_bare), 0) AS bare
-      FROM (${workspaceRows(now, false)})`, "[]", older)!;
+    // (active: a machine seen within the week, along workspaces_by_active; bare: none at all, each looked up by its own)
+    const w = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(NOT EXISTS (${MACHINE})), 0) AS bare,
+      (SELECT COUNT(*) FROM workspaces INDEXED BY workspaces_by_active WHERE latest_seen > ? AND latest_seen > 0) AS active,
+      (SELECT MIN(latest_seen) FROM workspaces INDEXED BY workspaces_by_active WHERE latest_seen > ? AND latest_seen > 0) AS active_from
+      FROM workspaces w`, Math.max(0, now - DAYS(7)), Math.max(0, now - DAYS(7)))!;
     // (a machine in several workspaces is one: views/admin.ts `machinesOnce`)
     const s = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(s.last_seen > 0 AND ${now} - s.last_seen < ${DAY}), 0) AS today,
       COALESCE(SUM(s.last_seen IS NULL OR s.last_seen <= 0 OR ${now} - s.last_seen > ${7 * DAY}), 0) AS stale,
+      MIN(CASE WHEN s.last_seen > 0 AND ${now} - s.last_seen < ${DAY} THEN s.last_seen END) AS today_from,
+      MIN(CASE WHEN s.last_seen > 0 AND ${now} - s.last_seen <= ${7 * DAY} THEN s.last_seen END) AS fresh_from,
       COALESCE(SUM(s.version IN (SELECT value FROM json_each(?))), 0) AS old
       FROM (SELECT DISTINCT m.station AS id FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE m.rig IS NULL OR m.rig = 1) d LEFT JOIN stations s ON s.id = d.id`, older)!;
-    const c = this.#db.one(`SELECT COALESCE(SUM(f_open AND exp > 0 AND exp - ${now} < ${3 * DAY}), 0) AS n FROM (${codeRows(now)})`)!;
+    const c = this.#db.one(`SELECT COALESCE(SUM(f_open AND exp > 0 AND exp - ${now} < ${3 * DAY}), 0) AS n,
+      MIN(CASE WHEN f_open AND exp > ${now} THEN exp END) AS ends, MIN(CASE WHEN f_open AND exp - ${now} >= ${3 * DAY} THEN exp END) AS nears FROM (${codeRows(now)})`)!;
     const f = this.#db.one(`SELECT COALESCE(SUM(f.status = 'new' OR f.status IS NULL), 0) AS fresh,
       COALESCE(SUM((SELECT r.author FROM feedback_replies r WHERE r.feedback = f.id ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) IS NOT 'team'
         AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id)), 0) AS replied
@@ -638,6 +759,15 @@ export class DirectoryAdminPages {
       invite_codes: { expiring3d: c.n as number },
       feedback: { fresh: f.fresh as number, replied: f.replied as number },
       weeks: ends.map((end, i) => ({ start: end - 7 * DAY, end, count: u[`w${i}`] as number })),
+      // (each the second it changes: within a week (a day) no longer at a week (a day) after; stale a second past a
+      // week; a code within three days a second past three days before it ends, expired as it ends; an account made
+      // in the twelve weeks into the week before as its week's (end - 7 days, end] passes it)
+      next_expiry: earliest([
+        u.weeks_turn as number | null,
+        plus(u.active_from as number | null, DAYS(7)), plus(u.new_from as number | null, DAYS(7)), plus(w.active_from as number | null, DAYS(7)),
+        plus(s.today_from as number | null, DAY), plus(s.fresh_from as number | null, DAYS(7) + 1),
+        c.ends as number | null, plus(c.nears as number | null, -DAYS(3) + 1),
+      ], now),
     };
   }
 }

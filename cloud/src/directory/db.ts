@@ -14,7 +14,19 @@ function stationScope(workspace: string | readonly string[] | null) {
   return { sql: " AND m.workspace IN (SELECT value FROM json_each(?))", args: [JSON.stringify(workspace)] };
 }
 
-/** Rows SQLite gave this isolate's Directory so far (the console's reads are held to O(page) by it: test/admin-scale.test.ts). */
+/** The read of DirectoryDb `stationViews` (its plan held by test/admin-scale.test.ts). */
+export function stationViewsQuery(workspace: string | readonly string[] | null): [string, SqlStorageValue[]] {
+  const scope = stationScope(workspace);
+  // With many equal enrollment times, SQLite can otherwise scan and sort the whole index for each row.
+  return [`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
+      m.rowid <> (SELECT o.rowid FROM station_members o INDEXED BY station_members_whole_by_station
+        WHERE o.station = m.station AND o.rig IS NULL ORDER BY o.enrolled_at, o.rowid LIMIT 1) AS joined
+    FROM station_members m LEFT JOIN stations s ON s.id = m.station
+    WHERE m.rig IS NULL${scope.sql} ORDER BY m.enrolled_at, m.rowid`, scope.args];
+}
+
+/** Rows SQLite returned to this isolate's Directory so far, into JavaScript (test/admin-scale.test.ts holds the
+ * console's reads to a page's worth by it: no table brought back whole; what SQLite reads within a query is not counted). */
 export const rowsRead = { n: 0 };
 
 /** Shared SQLite access and read-only queries used across directory domain modules. */
@@ -156,13 +168,8 @@ export class DirectoryDb {
    * there, `joined` where it is not the station's home (a station in one workspace says nothing of it).
    */
   stationViews(workspace: string | readonly string[] | null): (StationView & { workspace: string })[] {
-    const scope = stationScope(workspace);
-    // With many equal enrollment times, SQLite can otherwise scan and sort the whole index for each row.
-    return this.rows(`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
-        m.rowid <> (SELECT o.rowid FROM station_members o INDEXED BY station_members_whole_by_station
-          WHERE o.station = m.station AND o.rig IS NULL ORDER BY o.enrolled_at, o.rowid LIMIT 1) AS joined
-      FROM station_members m LEFT JOIN stations s ON s.id = m.station
-      WHERE m.rig IS NULL${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args)
+    const [sql, args] = stationViewsQuery(workspace);
+    return this.rows(sql, ...args)
       .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];
   }
 

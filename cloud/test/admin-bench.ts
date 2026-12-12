@@ -89,6 +89,8 @@ test("the console's reads at scale", { timeout: 1_800_000 }, async () => {
     out["relays"] = await timed(["/v1/admin/relays"]);
     out["workspaces (whole)"] = await timed(["/v1/admin/workspaces"]);
     out["workspaces?limit=50"] = await timed(["/v1/admin/workspaces?limit=50"]);
+    out["workspaces?sort=active&limit=50"] = await timed(["/v1/admin/workspaces?sort=active&limit=50"]);
+    out["workspaces?sort=active&filter=stale&limit=50"] = await timed(["/v1/admin/workspaces?sort=active&filter=stale&limit=50"]);
     out["workspaces?limit=50&q=acme"] = await timed(["/v1/admin/workspaces?limit=50&q=acme"]);
     out["users (whole)"] = await timed(["/v1/admin/users"]);
     out["users?limit=50"] = await timed(["/v1/admin/users?limit=50"]);

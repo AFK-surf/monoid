@@ -25,7 +25,7 @@ import { admin as adminView, sources, type Topic as CoreTopic, type Value } from
 import { accessToken, accounts, onAccounts } from "./auth.ts";
 import { ApiError, call, passing } from "./api.ts";
 import { decorateTimes } from "./time.ts";
-import { isOverviewCounts, isPage, overviewOf, PAGED, pagedView, pagesValue, userLists, workspaceLists, type Page } from "./pages.ts";
+import { isOverviewCounts, isPage, overviewOf, PAGED, pagedView, pagesValue, userLists, workspaceLists, type OverviewCounts, type Page } from "./pages.ts";
 
 /** A page's topic: one of the core's admin views (`adminList`, `adminItem`, …) or a list as it is (`admin`). */
 export type Topic = { topic: string; account: string; [k: string]: unknown };
@@ -255,6 +255,8 @@ export function read(sub: string, list: string): Promise<void> {
   // told is read from the first, as far as is shown, and only that answers what waits on it)
   const extend = e.extend && e.value !== undefined && e.list.startsWith("page:") && !e.stale && e.wanted === e.fullEpoch;
   e.extend = false;
+  // (a time the cloud said, passed, is this read's: what it answers says the next; failing, it is not read again for it)
+  if (!extend && e.expires !== null && Date.now() >= e.expires) e.expires = null;
   e.stale = false;
   const epoch = extend ? e.fullEpoch : e.wanted;
   e.readingEpoch = epoch;
@@ -265,6 +267,7 @@ export function read(sub: string, list: string): Promise<void> {
   const before = list.startsWith("page:") ? rowsIn(pageList(list), (e.value as Pages | undefined)?.pages ?? []) : 0;
   const reading = (async () => {
     try {
+      const asked = Date.now();
       const value = list.startsWith("page:") ? await readPages(sub, e, extend) : await call(sub, "GET", `/v1/admin/${list}`);
       // (an answer for a sign-in that is no longer this one's: dropped)
       if (!current(e)) return;
@@ -277,7 +280,9 @@ export function read(sub: string, list: string): Promise<void> {
       e.error = null;
       e.readAt = Date.now();
       if (!extend) e.fullEpoch = epoch;
-      if (list.startsWith("page:invite-codes?")) e.expires = expiresOf(value as Pages);
+      // (read again as what it counts by the clock next changes: a cloud from before says when only of codes)
+      if (list.startsWith("page:")) e.expires = expiresOf(value as Pages, list.startsWith("page:invite-codes?"));
+      else if (list === "overview") e.expires = expiryAt(value as OverviewCounts, asked);
       ok = true;
       e.wait = RETRY_MS;
       e.asked = false;
@@ -413,10 +418,10 @@ export function show(sub: string, list: string): () => void {
  * page's counts a minute after (what they count of the times goes on), a code's page past a code shown open expiring. */
 const due = (e: Entry) => (e.list === "overview" && Date.now() - e.readAt > 60_000) || (e.expires !== null && Date.now() >= e.expires);
 
-/** When the first code open now is no longer (ms): its list read again then, as the minute turns. As the cloud says
- * of all of them (`next_expiry`, of its own clock: a page with none shown, or one expiring as it came, too), else of
- * those read. */
-function expiresOf({ pages, expiresAt }: Pages): number | null {
+/** When what a list counts or shows by the clock next holds otherwise (ms: a code open now no longer, someone a week
+ * since seen): the list read again then, as the minute turns. As the cloud says (`next_expiry`, of its own clock: of a
+ * row not shown too), else, of a cloud from before, of the codes read (`codes`), of other lists never. */
+function expiresOf({ pages, expiresAt }: Pages, codes: boolean): number | null {
   // (the first of each page's own: one expiring after the first page came is not forgotten by a later page saying none)
   let at: number | null = null;
   let said = false;
@@ -425,8 +430,13 @@ function expiresOf({ pages, expiresAt }: Pages): number | null {
     said = true;
     if (when !== null && (at === null || when < at)) at = when;
   }
-  return said ? at : expiresNext(pages);
+  return said ? at : codes ? expiresNext(pages) : null;
 }
+
+/** When the first page's counts by the clock next change (ms, of this clock as it was asked at `asked`); never, as a
+ * cloud from before says nothing of it (read again a minute after as it is shown again: `due`). */
+const expiryAt = (o: OverviewCounts, asked: number): number | null =>
+  typeof o.next_expiry === "number" ? asked + Math.max(0, (o.next_expiry - o.now) * 1000) : null;
 
 function expiresNext(pages: Page[]): number | null {
   let next: number | null = null;
@@ -726,9 +736,15 @@ function tick(): void {
   ticking = setTimeout(() => { minute(); tick(); }, 60_000 - (Date.now() % 60_000) + 50); // timer: the minute turns (times said in words), this tab's clock alone
 }
 
-/** The minute turned: every view made again, and a code's page read again where one it shows open no longer is. */
+/** The minute turned: every view made again, and a page read again where what it counts by the clock changed: once
+ * for each time the cloud said (what that read answers says the next), never over a failure's wait (its backoff, a
+ * 429's Retry-After: that read stands for it). */
 export function minute(): void {
-  for (const e of entries.values()) if (e.shown > 0 && !e.reading && e.expires !== null && Date.now() >= e.expires) void read(e.sub, e.list);
+  for (const e of entries.values()) {
+    if (e.shown === 0 || e.reading || e.retry || e.expires === null || Date.now() < e.expires) continue;
+    e.expires = null;
+    void read(e.sub, e.list);
+  }
   changed();
 }
 

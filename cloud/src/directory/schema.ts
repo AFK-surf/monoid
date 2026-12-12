@@ -190,8 +190,56 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     CREATE TRIGGER IF NOT EXISTS users_email_lower_stale AFTER UPDATE OF email ON users
       WHEN NEW.email IS NOT OLD.email AND OLD.email_lower IS NOT NULL AND NEW.email_lower IS OLD.email_lower
       BEGIN UPDATE users SET email_lower = NULL WHERE sub = NEW.sub; END;
+    -- (the versions machines run, each sought once: admin-pages.ts #versions; and the invitations by when they end)
+    CREATE INDEX IF NOT EXISTS stations_by_version ON stations (version, id) WHERE version IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS invitations_by_expires ON invitations (expires_at);
+  `);
+  // When a workspace's machine (a whole station or a rig) was last seen, kept on the workspace so its list by activity
+  // is read along an index (admin-pages.ts workspacesByActive): NULL not known (worked out as next read:
+  // workspaceLatestSeen), 0 none seen, else the latest. A machine seen later raises it in place; anything that may lower
+  // it (a machine gone, seen earlier than before, moved between workspaces or kinds) makes it not known.
+  if (!db.rows("PRAGMA table_info(workspaces)").some((r) => r.name === "latest_seen")) db.run("ALTER TABLE workspaces ADD COLUMN latest_seen INTEGER");
+  const machinesOf = (station: string) => `SELECT workspace FROM station_members WHERE station = ${station} AND (rig IS NULL OR rig = 1)`;
+  const raise = `UPDATE workspaces SET latest_seen = NEW.last_seen WHERE latest_seen IS NOT NULL AND latest_seen < NEW.last_seen AND id IN (${machinesOf("NEW.id")});`;
+  const unknown = `UPDATE workspaces SET latest_seen = NULL WHERE latest_seen = OLD.last_seen AND id IN (${machinesOf("OLD.id")});`;
+  db.ctx.storage.sql.exec(`
+    CREATE INDEX IF NOT EXISTS workspaces_by_active ON workspaces (latest_seen DESC, created_at DESC, id) WHERE latest_seen > 0;
+    CREATE INDEX IF NOT EXISTS workspaces_unseen_by_created ON workspaces (created_at DESC, id) WHERE latest_seen = 0;
+    CREATE INDEX IF NOT EXISTS workspaces_latest_seen_null ON workspaces (id) WHERE latest_seen IS NULL;
+    -- (made again at each start, so a trigger's condition is always this code's)
+    DROP TRIGGER IF EXISTS stations_seen_insert;
+    DROP TRIGGER IF EXISTS stations_seen_later;
+    DROP TRIGGER IF EXISTS stations_seen_earlier;
+    DROP TRIGGER IF EXISTS stations_seen_delete;
+    DROP TRIGGER IF EXISTS station_members_seen_insert;
+    DROP TRIGGER IF EXISTS station_members_seen_update;
+    DROP TRIGGER IF EXISTS station_members_seen_delete;
+    CREATE TRIGGER stations_seen_insert AFTER INSERT ON stations WHEN NEW.last_seen > 0 BEGIN ${raise} END;
+    CREATE TRIGGER stations_seen_later AFTER UPDATE OF last_seen ON stations
+      WHEN NEW.last_seen > 0 AND (OLD.last_seen IS NULL OR NEW.last_seen >= OLD.last_seen) BEGIN ${raise} END;
+    CREATE TRIGGER stations_seen_earlier AFTER UPDATE OF last_seen ON stations
+      WHEN OLD.last_seen > 0 AND (NEW.last_seen IS NULL OR NEW.last_seen < OLD.last_seen) BEGIN ${unknown} END;
+    CREATE TRIGGER stations_seen_delete AFTER DELETE ON stations WHEN OLD.last_seen > 0 BEGIN ${unknown} END;
+    CREATE TRIGGER station_members_seen_insert AFTER INSERT ON station_members
+      BEGIN UPDATE workspaces SET latest_seen = NULL WHERE id = NEW.workspace; END;
+    CREATE TRIGGER station_members_seen_update AFTER UPDATE OF workspace, station, rig ON station_members
+      BEGIN UPDATE workspaces SET latest_seen = NULL WHERE id IN (OLD.workspace, NEW.workspace); END;
+    CREATE TRIGGER station_members_seen_delete AFTER DELETE ON station_members
+      BEGIN UPDATE workspaces SET latest_seen = NULL WHERE id = OLD.workspace; END;
   `);
   emailLowers(db);
+  workspaceLatestSeen(db);
+}
+
+/**
+ * Each workspace's `latest_seen` worked out where it is not known (schema above): new workspaces, those whose machines
+ * changed, all of them as the column is added. Read of those alone (their own index), nothing once done: run as the
+ * Directory starts, and before the console reads its workspaces by it.
+ */
+export function workspaceLatestSeen(db: DirectoryDb): void {
+  db.run(`UPDATE workspaces INDEXED BY workspaces_latest_seen_null SET latest_seen = COALESCE((SELECT MAX(CASE WHEN s.last_seen > 0 THEN s.last_seen END)
+    FROM station_members sm JOIN stations s ON s.id = sm.station WHERE sm.workspace = workspaces.id AND (sm.rig IS NULL OR sm.rig = 1)), 0)
+    WHERE latest_seen IS NULL`);
 }
 
 /**

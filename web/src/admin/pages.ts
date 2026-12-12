@@ -23,6 +23,8 @@ export type OverviewCounts = {
   invite_codes: { expiring3d: number };
   feedback: { fresh: number; replied: number };
   weeks: { start: number; end: number; count: number }[];
+  /** When a count by the clock next holds otherwise (of the cloud's clock); a cloud from before says nothing. */
+  next_expiry?: number | null;
 };
 
 /** Whether an answer is the cloud's first page (a cloud from before has none: its 404). */
