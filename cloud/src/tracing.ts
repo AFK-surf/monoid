@@ -7,7 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { adminRouteTemplate } from "./admin";
 import { clock, nowSeconds, readText, reply } from "./auth";
-import { extractClientMetrics } from "./client-metrics";
+import { extractClientMetrics, isErrorStatus } from "./client-metrics";
 import { header, publicOrigins, signedMessages } from "./compat";
 import { sockets } from "./directory";
 import type { Env } from "./env";
@@ -168,7 +168,24 @@ async function consumeTelemetryLimit(env: Env, key: string): Promise<boolean> {
   }
 }
 
-type Resources = { resource?: { attributes?: unknown[] } }[];
+type Resources = { resource?: { attributes?: unknown[] }; scopeSpans?: { spans?: unknown[] }[] }[];
+
+/** Cloud Trace v1 exposes span labels but omits the OTLP status. Keep the sender's error type when it has one. */
+function addErrorType(value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const span = value as Record<string, unknown>;
+  if (!isErrorStatus(span)) return;
+  const attributes = span.attributes ??= [];
+  if (!Array.isArray(attributes)) return;
+  let index = attributes.length;
+  for (const [i, attr] of attributes.entries()) {
+    if (attr?.key !== "error.type") continue;
+    const type = attr.value?.stringValue;
+    if (typeof type === "string" && type.length > 0) return;
+    index = i;
+  }
+  attributes[index] = otlpAttribute("error.type", "_OTHER");
+}
 
 /**
  * A batch (OTLP JSON: `resourceSpans` or `resourceLogs`) sent to Google Cloud as GCP_TELEMETRY's service account, each
@@ -182,6 +199,11 @@ async function toGoogle(env: Env, kind: "traces" | "logs", value: { resourceSpan
     resource.resource ??= {};
     const kept = (Array.isArray(resource.resource.attributes) ? resource.resource.attributes : []).filter((a) => (a as { key?: string })?.key !== "gcp.project_id");
     resource.resource.attributes = [...kept, { key: "gcp.project_id", value: { stringValue: account.project_id } }];
+    if (kind === "traces") {
+      for (const scope of resource.scopeSpans ?? []) {
+        for (const span of scope.spans ?? []) addErrorType(span);
+      }
+    }
   }
   try {
     const token = await accessToken(account, SCOPE);
@@ -240,7 +262,7 @@ export async function receiveTraces(request: Request, env: Env, account: string 
   if (!sender) return reply({ error: "invalid_session" }, 401);
   if (!(await consumeTelemetryLimit(env, sender))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
   let spans = 0;
-  let value: { resourceSpans?: { resource?: { attributes?: unknown[] }; scopeSpans?: { spans?: unknown[] }[] }[] };
+  let value: { resourceSpans?: Resources };
   try {
     value = JSON.parse(body);
     if (!Array.isArray(value.resourceSpans)) throw new Error("shape");
