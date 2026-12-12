@@ -9,7 +9,7 @@ import { readersOf } from "./reference.ts";
 import { installLegacySaid, legacySaidStep } from "./reference/backfill/legacy-said-build.ts";
 import { installSaidState } from "./reference/backfill/said-state.ts";
 import { makeStore, saidOf, SaidUnavailable } from "./reference/store.ts";
-import { sharedChatRows } from "./reference/views.ts";
+import { chatRows, sharedChatRows } from "./reference/views.ts";
 
 const viewer = { sub: "me", email: "me", name: "Me", role: "owner", workspace: "w", device: "d" } as const;
 
@@ -57,12 +57,15 @@ for (const legacy of [false, true]) test(`a ${legacy ? "legacy" : "current"} sid
     const reader = readersOf(data, binary);
     try {
       const put = db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,notice,at) VALUES (?,?,'message',?,?,?,?,?)");
-      const seed = (size: number) => {
-        const key = `chat-${size}`;
+      const chat = (key: string) => {
         store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 1, ws: "w" });
         const id = store.openThread("ember", "CHAT", key, null, null).id;
         store.joinThread(id, key, "ember");
         db.prepare("UPDATE threads SET created_at = 1 WHERE id = ?").run(id);
+        return id;
+      };
+      const seed = (size: number) => {
+        const id = chat(`chat-${size}`);
         db.exec("BEGIN IMMEDIATE");
         put.run(id, 1, "person", "peer", "hello", null, 2);
         put.run(id, 2, "person", "me", "my reply", null, 3);
@@ -71,21 +74,79 @@ for (const legacy of [false, true]) test(`a ${legacy ? "legacy" : "current"} sid
         return id;
       };
       const small = seed(80), large = seed(5_000);
+      // Give even a one-notice tail enough history to expose an oversized first read.
+      const nearby = (notices: number, kind: "agent" | "failed" | "mine" = "agent") => {
+        const key = `near-${notices}-${kind}`;
+        const failed = kind === "failed";
+        const thread = chat(key);
+        db.exec("BEGIN IMMEDIATE");
+        for (let n = 1; n <= 70; n++) {
+          if (kind === "mine" && n >= 69) put.run(thread, n, "person", n === 69 ? "peer" : "me", `reply ${n}`, null, n + 1);
+          else put.run(thread, n, "agent", key, `reply ${n}`, null, n + 1);
+        }
+        const text = failed ? "⚠️ Failed" : "compacted";
+        const notice = JSON.stringify({ key: "station.notice.compacted", failed: failed || undefined });
+        for (let n = 71; n <= 70 + notices; n++) put.run(thread, n, "station", "station", text, notice, n + 1);
+        db.exec("COMMIT");
+        const n = failed ? 71 : 70;
+        const said = kind === "mine"
+          ? { n, authorKind: "person", author: "me", other: 69 }
+          : { n, authorKind: failed ? "station" : "agent", author: failed ? "station" : key, other: n };
+        return { thread, said, preview: failed ? text : "reply 70", notices };
+      };
+      // The fourth candidate is my reply. Only the next slice can settle its unread boundary.
+      const mine = nearby(3, "mine");
+      const cases = [nearby(1), nearby(1, "failed"), nearby(5), mine];
       if (legacy) {
         installLegacySaid(db);
         db.exec("DROP INDEX entries_said");
         installSaidState(db);
         while (!legacySaidStep(db, 64).ready) { /* prepare */ }
       }
-      let visited = 0;
-      db.function("visit_notice", (_n) => { visited++; return 1; });
+      let visited = 0, first = 0;
+      const candidates = new Set<number>();
+      db.function("visit_notice", (n, initial) => {
+        candidates.add(Number(n));
+        visited++;
+        if (initial) first++;
+        return 1;
+      });
       const read = makeStore(new Proxy(db, { get(target, property) {
         if (property === "prepare") return (sql: string) => target.prepare(sql
-          .replace("AND n<=?2 ORDER BY", "AND n<=?2 AND visit_notice(n) ORDER BY")
-          .replace("e.n=s.n WHERE s.thread", "e.n=s.n AND visit_notice(e.n) WHERE s.thread"));
+          .replace(/AND n(<=?)\?2 ORDER BY n DESC LIMIT \?3$/, (_, op) =>
+            `AND n${op}?2 AND visit_notice(n,${op === "<=" ? 1 : 0}) ORDER BY n DESC LIMIT ?3`)
+          .replace("e.n=s.n WHERE s.thread", "e.n=s.n AND visit_notice(e.n,0) WHERE s.thread"));
         const value = Reflect.get(target, property, target);
         return typeof value === "function" ? value.bind(target) : value;
       } }), data);
+      for (const { thread, said, preview, notices } of cases) {
+        candidates.clear();
+        visited = first = 0;
+        const reference = sharedChatRows(read, viewer, [], [thread]).rows.find((item: any) => item.thread === thread);
+        assert.ok(first > 0 && first <= 4, `initial lookup visited ${first} candidates`);
+        if (notices === 1) assert.equal(visited, first, "a nearby answer needs no continuation");
+        else {
+          const needed = thread === mine.thread ? 5 : 6;
+          assert.ok(visited >= needed && visited <= 64, `visited ${visited} candidates across both slices`);
+        }
+        assert.equal(candidates.size, visited, "the next slice starts below the previous one");
+        const result = JSON.parse(await reader.read("sharedChats", { viewer, sessions: [], threads: [thread] }, "en"));
+        const row = result.rows.find((item: any) => item.thread === thread);
+        for (const item of [row, reference]) {
+          assert.equal(item.last.seq, said.n);
+          assert.equal(item.last.text, preview);
+          assert.equal(item.lastActiveAt, said.n + 1);
+          assert.deepEqual(item.said, said);
+        }
+      }
+      for (const n of [68, 69]) {
+        db.prepare("INSERT OR REPLACE INTO reads (viewer,thread,n,at) VALUES (?,?,?,1)").run(viewer.email, mine.thread, n);
+        const args = { viewer, sessions: [], threads: [mine.thread], archived: false };
+        const result = JSON.parse(await reader.read("chatRows", args, "en"));
+        for (const rows of [result.rows, chatRows(read, viewer, [], [mine.thread]).rows]) {
+          assert.equal(rows.find((item: any) => item.thread === mine.thread).unread, n === 68);
+        }
+      }
       const measure = async (thread: number) => {
         const args = { viewer, sessions: [], threads: [thread] };
         visited = 0;

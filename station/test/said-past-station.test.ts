@@ -286,6 +286,7 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
       const batches: number[][] = [];
       const prepare = reader.prepareSaid.bind(reader);
       reader.prepareSaid = (ids, signal) => {
+        assert.equal(batches.length, 0, "a cold read must finish in one preparation");
         batches.push([...ids].sort((a, b) => a - b));
         return prepare(ids, signal);
       };
@@ -299,6 +300,31 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
     await t.test("one cold request collects station heads and people whose raw other is a station", async () => {
       const ids = [current[0], current[1], ...current.slice(-2)].map((c) => c.id);
       assert.deepEqual(await coldRows(program, ids, false), await coldRows(worker, ids, false));
+    });
+    await t.test("one preparation rebuilds the raw boundary and then the sidebar boundary", async () => {
+      const { id, n, other } = current[1];
+      assert.ok(n !== null && other !== null);
+      const lastNotice = db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread=? AND author_kind='station' AND text='compacted'").get(id)!.n;
+      assert.equal(lastNotice, n - 70);
+      const rebuild = async (reader: Readers) => {
+        db.prepare("UPDATE thread_state SET said_other_n=NULL, said_other_known=0 WHERE thread=?").run(id);
+        db.prepare("DELETE FROM said_state_guard WHERE thread=?").run(id);
+        const result = await coldRows(reader, [id], false);
+        const row = rowsOf(result).get(id);
+        assert.equal(row.last.seq, n);
+        assert.equal(row.last.authorKind, "person");
+        assert.equal(row.last.author, viewer.email);
+        assert.equal(row.last.text, "my reply");
+        assert.equal(row.lastActiveAt, at(id, n));
+        assert.equal(row.unread, true);
+        assert.deepEqual({ ...db.prepare("SELECT said_n,said_other_n,said_other_known FROM thread_state WHERE thread=?").get(id) },
+          { said_n: n, said_other_n: lastNotice, said_other_known: 1 });
+        assert.deepEqual({ ...db.prepare("SELECT head_n,n,other_n,token FROM sidebar_said WHERE thread=?").get(id) },
+          { head_n: n, n, other_n: other, token: null });
+        assert.equal(db.prepare("SELECT 1 FROM said_state_guard WHERE thread=?").get(id), undefined);
+        return result;
+      };
+      assert.deepEqual(await rebuild(program), await rebuild(worker));
     });
     await checkTails(program, worker, current, "current");
     const oldTails = tails("legacy-");

@@ -79,7 +79,12 @@ pub fn sidebar_lookup(
     Some(r) => if sql_db::is_json_null(sql_db::row_val(r, "n")) { Ok((true, None)) } else { Ok((true, Some(r))) }
     None => {
       let page = sidebar_scan(head)
-      page.advance(db, t, legacy, SAID_BATCH)?
+      // db.all decodes every row in the slice, even for a reply just below the notice.
+      let first = 4
+      page.advance(db, t, legacy, first)?
+      if !page.done {
+        page.advance(db, t, legacy, SAID_BATCH - first)?
+      }
       Ok((page.done, page.selected))
     }
   }

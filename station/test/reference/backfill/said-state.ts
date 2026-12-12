@@ -43,7 +43,10 @@ export function sidebarRead(db: DatabaseSync, thread: number, head: Latest, othe
     const ready = db.prepare(SIDEBAR_READY).get(thread, head.n) as Listed | undefined;
     if (ready) return ready.n === null ? null : ready;
     const w: Window = { head: head.n, before: head.n };
-    advance(db, thread, hasLegacySaid(db), w, SAID_BATCH_SIZE);
+    const legacy = hasLegacySaid(db);
+    const first = 4;
+    advance(db, thread, legacy, w, first);
+    if (!w.done) advance(db, thread, legacy, w, SAID_BATCH_SIZE - first);
     return w.done ? w.selected ?? null : undefined;
   } catch (error) {
     if (!(error instanceof Error) || !/no such (table: sidebar_said|column: (notice|change|e.at))/.test(error.message)) throw error;
