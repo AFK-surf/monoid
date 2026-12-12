@@ -741,6 +741,44 @@ test("telegram_is_offered_only_where_its_station_says_so_and_its_ops_name_the_st
   assert.deepEqual([at("telegram.setToken", { id: "mybot", botToken: token })?.method, at("telegram.setToken", { id: "mybot", botToken: token })?.path, at("telegram.setToken", { id: "mybot", botToken: token })?.body], ["PUT", "/telegram/connects/mybot/token", { botToken: token }]);
 });
 
+test("an_overview_that_names_the_new_code_before_its_call_answers_then_drops_it_does_not_bring_the_code_back", () => {
+  const s = store();
+  const picked = { value: { runtime: "claude", model: "m", effort: "" }, valueOption: { id: "m" } };
+  const flows = new ConnectFlows(s, () => ({ ok: picked }), () => {});
+  const topic: Topic = { topic: "connectFlow", station: "ws/st", form: "tg-late" };
+  const pairing = (code: string) => ({ connect: "mybot", code, link: `https://t.me/my_bot?start=${code}`, expiresAt: 1_790_000_600_000 });
+  const setOv = (pairings: J[]) => s.set(overview, { ok: { telegram: true, telegramPairings: pairings, profiles: [{ id: "p1", name: "Work", runtimes: ["claude"], models: ["claude-opus-5-5"], access: { kind: "subscription" }, check: { state: "ok" } }] } });
+  setOv([]);
+  flows.open(topic, 1, {});
+  flows.go(topic, 1, "telegramBind");
+  flows.go(topic, 1, "telegramToken");
+  const token = "123456789:xAH_0123456789abcdefghijklmnopqrstuv";
+  flows.edit(topic, 1, { telegram: { token } });
+  const [verify] = flows.begin(topic, 1, "verify", {}, false);
+  flows.finish(topic, verify, "verify", { ok: { identity: { botId: "123456789", username: "my_bot" }, errors: [] } });
+  const [create] = flows.begin(topic, 1, "create", {}, false);
+  // (the station's overview has the code it gave while the call was out: the flow, busy, heard of none)
+  setOv([pairing("FIRST111")]);
+  assert.equal(flows.ready(topic), false);
+  flows.finish(topic, create, "create", { ok: { id: "mybot", pairing: pairing("FIRST111") } });
+  // the code is used, or let go, before the flow heard of another overview
+  setOv([]);
+  assert.equal(flows.value(topic).telegram.pairing, undefined, "a code the station had and let go is not shown again: create");
+  // the same for a code asked for again
+  const [pair] = flows.begin(topic, 1, "pair", {}, false);
+  setOv([pairing("SECOND22")]);
+  flows.finish(topic, pair, "pair", { ok: pairing("SECOND22") });
+  setOv([]);
+  assert.equal(flows.value(topic).telegram.pairing, undefined, "a code the station had and let go is not shown again: pair");
+  // a code no overview has (an older station's answer) is shown till one has it, as it was
+  const [again] = flows.begin(topic, 1, "pair", {}, false);
+  flows.finish(topic, again, "pair", { ok: pairing("THIRD333") });
+  assert.equal(flows.value(topic).telegram.pairing.code, "THIRD333");
+  // (an overview with another code does not make it seen: that code is shown, and this one is let go with it)
+  setOv([pairing("OTHER444")]);
+  assert.equal(flows.value(topic).telegram.pairing.code, "OTHER444");
+});
+
 test("a_telegram_pairing_code_has_a_qr_code_of_its_link_only_while_it_has_a_link", () => {
   const link = "https://t.me/my_bot?start=K7Q2M9XA";
   assert.deepEqual(telegramPairingQr({ connect: "mybot", code: "K7Q2M9XA", link }), qr(link));

@@ -370,8 +370,15 @@ test "forms: the Telegram wizard offers itself where the station says so, checks
   let _ = ch_call(core, 18, "connect.flow.create", fm_form_params("tg", "{}"))
   let _ = rt.run_ready()
   ch_must(st1.body_of("POST", "/telegram/connects").contains("\"takeOverWebhook\":true"), "create asks to take the webhook over: " + st1.body_of("POST", "/telegram/connects"))
+  // (the station's overview has the code it gives while the call is out: the flow, busy, hears of none)
+  ch_overview(core, "st1", ov("\"telegramPairings\":[{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"https://t.me/my_bot?start=K7Q2M9XA\",\"expiresAt\":1790000600000}],"))
   st1.answer("POST", "/telegram/connects", 200, "{\"id\":\"mybot\",\"pairing\":{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"https://t.me/my_bot?start=K7Q2M9XA\",\"expiresAt\":1790000600000}}")
   let _ = rt.run_ready()
+  // the code is let go of before the flow heard of another overview: it is not shown again
+  ch_overview(core, "st1", ov("\"telegramPairings\":[],"))
+  let gone = fm_form_topic(core, 190, "connectFlow", "tg")
+  ch_must(ch_s(gone, "step") == "telegramPair" && present::cj_none(present::cj_at(present::cj_at(gone, "telegram"), "pairing")), "a code the station had and let go is not shown again: " + ch_text(gone, ["telegram"]))
+  ch_overview(core, "st1", ov("\"telegramPairings\":[{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"https://t.me/my_bot?start=K7Q2M9XA\",\"expiresAt\":1790000600000}],"))
   let pairing = fm_form_topic(core, 19, "connectFlow", "tg")
   ch_must(ch_s(pairing, "step") == "telegramPair" && ch_text(pairing, ["telegram", "pairing", "code"]) == "K7Q2M9XA" && ch_text(pairing, ["telegram", "token"]) == "", "pairing step, token let go: " + ch_text(pairing, ["telegram"]))
   // who has paired and a newer code come from the station

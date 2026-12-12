@@ -924,6 +924,17 @@ export class ConnectFlows {
     return true;
   }
 
+  /// Whether the overview held now already has the code the station just gave (it came while the call was out, when `ready`
+  /// heard of none): then the code is the station's from the start, and one it lets go of is not shown again.
+  #heldBy(topic: Topic, connect: J, given: J): boolean {
+    try {
+      const held = telegramPairingIn(overviewOf(this.#store, topic.station as string), { connect });
+      return typeof get(given, "code") === "string" && get(held, "code") === given.code;
+    } catch {
+      return false;
+    }
+  }
+
   finish(topic: Topic, generation: number, action: string, result: { ok: J } | { err: CoreError }): boolean {
     const d = this.#drafts.get(topicKey(topic));
     if (!d || d.generation !== generation) return false;
@@ -960,11 +971,14 @@ export class ConnectFlows {
       else if (action === "create" && d.value.platform === "telegram" && d.value.step === "telegramToken") {
         // (the token is let go as soon as it is kept: the station has it)
         const w = (d.value.telegram ??= telegramBlank());
-        Object.assign(w, { connect: get(r, "id") ?? null, pairing: pairingOf(get(r, "pairing")), pairingSeen: false, token: "", takeOver: false, error: null });
+        const given = pairingOf(get(r, "pairing"));
+        Object.assign(w, { connect: get(r, "id") ?? null, pairing: given, pairingSeen: this.#heldBy(topic, get(r, "id"), given), token: "", takeOver: false, error: null });
         d.value.step = "telegramPair";
       }
       else if (action === "pair" && d.value.platform === "telegram" && d.value.step === "telegramPair") {
-        Object.assign((d.value.telegram ??= telegramBlank()), { pairing: pairingOf(r), pairingSeen: false });
+        const w = (d.value.telegram ??= telegramBlank());
+        const given = pairingOf(r);
+        Object.assign(w, { pairing: given, pairingSeen: this.#heldBy(topic, w.connect, given) });
       }
       else if (action === "verify" && d.value.platform === "weixin" && d.value.step === "weixinScan") {
         const w = (d.value.weixin ??= weixinBlank());

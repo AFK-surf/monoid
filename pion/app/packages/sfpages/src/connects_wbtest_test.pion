@@ -724,6 +724,44 @@ test "A connect page's pairing dialog has New code beside Done, which takes the 
   if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("the new code is not expired") }
 }
 
+test "A new code after one expired counts down from its own time and expires again" {
+  let asked : Array[String] = []
+  // (the time of day is the Tester's clock, as a code's time is counted on it)
+  let clock : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-telegram", over=fn(s) {
+    sfbase::Source::{ ..s, now: fn() { collections::opt_map(clock.v, fn(c) { c.time() }).unwrap_or(0.0) }, call: fn(name, params, done) {
+      if name == "telegram.pair" {
+        // (the first code's time is gone already; each later one lasts ten minutes from when it is given)
+        let code = "CODE" + asked.length().to_string()
+        asked.push(code)
+        let ends = if asked.length() == 1 { -1.0 } else { collections::opt_map(clock.v, fn(c) { c.time() }).unwrap_or(0.0) + 600000.0 }
+        done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(code)), ("link", settings::str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(ends, Option::None)), ("qr", tg_made_qr())])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  clock.v = Some(t)
+  t.tap_text(sf::t("web-pages.connect.telegram.pair"))
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("the first code is dead") }
+  for round in [1, 2] {
+    let (bx, by, bw, bh) = match t.query(.Button, label=sf::t("web-pages.connect.telegram.newCode")) {
+      Some(b) => b.rect
+      Option::None => panic("New code is a button")
+    }
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("a code just given is not expired: round " + round.to_string()) }
+    if t.find(sf::t("web-pages.connect.telegram.waiting")).is_none() { panic("a code just given is waited for: round " + round.to_string()) }
+    // (its own ten minutes go: it expires, though the countdown of the code before it had ended long since)
+    t.run_for(601000.0)
+    if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("a code whose own time went expires: round " + round.to_string()) }
+    if t.find(sf::t("web-pages.connect.telegram.waiting")).is_some() { panic("an expired code is not waited for: round " + round.to_string()) }
+  }
+}
+
 test "Behind the Telegram pairing step the list has the Telegram connect, which that step is of" {
   for mode in ["settings-new-connect-telegram-pair", "settings-new-connect-telegram-pair-expired", "settings-new-connect-telegram-pair-paired"] {
     let t = tg_pair_tester(mode, 1280.0)

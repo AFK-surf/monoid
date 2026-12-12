@@ -1200,9 +1200,20 @@ fn fm_flow_request(v : base_codec::Json, action : String, token_input : base_cod
   None
 }
 
+/// `ConnectFlows.#heldBy`: whether the overview held now already has the code the station just gave for the connect (it
+/// came while the call was out, when the flow heard of none): then the code is the station's from the start, and one it
+/// lets go of is not shown again.
+fn fm_pairing_held(overview : base_codec::Json, connect : base_codec::Json, given : base_codec::Json) -> Bool {
+  let held = fm_telegram_pairing_in(overview, base_codec::json_obj([("connect", connect)]))
+  match (cj_string(given, "code"), cj_string(held, "code")) {
+    (Some(a), Some(b)) => a == b
+    _ => false
+  }
+}
+
 /// `ConnectFlows.finish`: a step's answer moves the wizard on (or says why not); taken only for the generation it was
 /// asked of. Whether it was.
-pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : Result[base_codec::Json, protocol::CoreError]) -> Bool {
+pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : Result[base_codec::Json, protocol::CoreError], overview~ : base_codec::Json = base_codec::Json::Null) -> Bool {
   if d.generation != generation {
     return false
   }
@@ -1316,7 +1327,7 @@ pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : 
         }
         set_in("telegram", "connect", of_r("id"))
         set_in("telegram", "pairing", fm_pairing_of(of_r("pairing")))
-        set_in("telegram", "pairingSeen", base_codec::json_bool(false))
+        set_in("telegram", "pairingSeen", base_codec::json_bool(fm_pairing_held(overview, of_r("id"), fm_pairing_of(of_r("pairing")))))
         set_in("telegram", "token", base_codec::json_str(""))
         set_in("telegram", "takeOver", base_codec::json_bool(false))
         set_in("telegram", "error", base_codec::Json::Null)
@@ -1326,7 +1337,7 @@ pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : 
           set("telegram", fm_telegram_blank())
         }
         set_in("telegram", "pairing", fm_pairing_of(r))
-        set_in("telegram", "pairingSeen", base_codec::json_bool(false))
+        set_in("telegram", "pairingSeen", base_codec::json_bool(fm_pairing_held(overview, cj_at(cj_at(d.value, "telegram"), "connect"), fm_pairing_of(r))))
       } else if action == "create" && platform == Some("feishu") && ch_has(FM_FEISHU_STEPS, step) {
         set_in("feishu", "connect", of_r("id"))
         set("step", base_codec::json_str("done"))
