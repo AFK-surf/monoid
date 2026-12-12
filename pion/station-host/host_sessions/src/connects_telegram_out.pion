@@ -55,6 +55,15 @@ fn telegram_peer_post(w : World, data : String, connect_id : String, stop : host
   host_connects::telegram_post(w, stop, host_upkeep::config_lang(w, data), cfg.telegram_bot_token, channel, thread_ts, if reply_to != "" { Some(reply_to) } else { None }, text, card, out)
 }
 
+/// A peer's `working` of a Telegram connect: "typing" once (`host_connects::telegram_working`, best effort). A connect with
+/// no token here, or a chat with no address, says nothing.
+fn telegram_peer_working(data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+  match telegram_config_of(data, connect_id) {
+    Some(cfg) => host_connects::telegram_working(cfg.telegram_bot_token, channel, thread_ts, status)
+    None => ()
+  }
+}
+
 /// A peer's `cardEnded` of a Telegram connect: a question that stopped waiting other than by its buttons, changed to say
 /// why (a button's own answer is said by the live loop, never here). `by` is the person whose message ended it.
 fn telegram_peer_card_ended(w : World, data : String, connect_id : String, channel : String, thread_ts : String, ts : String, text : String, card : base_codec::Json, why : String, by : String, by_ts : String) -> Result[Unit, String] {
