@@ -141,7 +141,7 @@ fn personal_lock_sources_from(
         }
         Err(_) => ()
       }
-      match d.all("SELECT body FROM vault_boxes WHERE ws = ?", [text(ws)]) {
+      match d.all("SELECT body FROM vault_box_signers WHERE ws = ? ORDER BY device, signer", [text(ws)]) {
         Ok(rows) => {
           for r in rows {
             match base_codec::json_parse(row_text(r, "body")) {

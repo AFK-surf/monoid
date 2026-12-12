@@ -112,7 +112,7 @@ export const MovesLive = Layer.effectDiscard(
       vault: {
         owners: (ws) => [...new Set([
           ...(store.db.prepare("SELECT DISTINCT owner FROM vault_plain WHERE ws = ? LIMIT 500").all(ws) as { owner: string }[]).map((r) => r.owner),
-          ...vaultStore(store.db).vaults(ws).map((x) => x.owner),
+          ...vaultStore(store.db, previous.pid === null).vaults(ws).map((x) => x.owner),
         ])],
         // (each session's owners, of the grants it holds: one read for a page of chats)
         grantOwners: (keys) => {
@@ -130,7 +130,7 @@ export const MovesLive = Layer.effectDiscard(
           return out;
         },
         plain: plainStore(store.db),
-        vaults: vaultStore(store.db) as Json,
+        vaults: vaultStore(store.db, previous.pid === null) as Json,
       },
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => moves.close()));
