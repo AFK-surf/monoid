@@ -37696,9 +37696,9 @@ let ws_row_icon : Double = 20.0
 
 let ws_action_icon_mouse : Double = 15.0
 
-let ws_row_mouse : ui::Style = ui::css("min_h=S10")
+let ws_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5, gap=.S1_5)
 
-let ws_action_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5)
+let ws_row_mouse_comma : ui::Style = ui::style(min_h=.S8, py=.S1, gap=.S1_5)
 
 // origin: workspace_row_node.mbt:254:1:29:29
 let ws_row_check : Double = 14.0
