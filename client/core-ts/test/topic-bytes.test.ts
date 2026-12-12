@@ -221,7 +221,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   // (asked for its last line alone, a job's row: no lines, jobs.ts log)
   "jobLog line": { lines: ASKED_SO },
   // (a single-session connect's session, and the one weighed is many sessions')
-  "connect": { allowlist: "the fixture weighs a Station connector, which has no Hub routing allowlist", targets: "the page weighed is a connect of a station up: only a down station's connect says where it may be taken over to", "connect.group.relays": "the page weighed is a Slack connect's (c-slack-1), which has no group server", "connect.bind.profiles": STATE, "sessions[].profiles": STATE, "bound.profiles": STATE, "bound.efforts": STATE, "bound.time": STATE, "bound.watch.names": STATE },
+  "connect": { allowlist: "the fixture weighs a Station connector, which has no Hub routing allowlist", targets: "the page weighed is a connect of a station up: only a down station's connect says where it may be taken over to", "connect.group.relays": "the page weighed is a Slack connect's (c-slack-1), which has no group server", "connect.telegram.users": "the page weighed is a Slack connect's (c-slack-1), which has no Telegram bot", "connect.bind.profiles": STATE, "sessions[].profiles": STATE, "bound.profiles": STATE, "bound.efforts": STATE, "bound.time": STATE, "bound.watch.names": STATE },
   "newChat": { "pick.value.profiles": STATE },
   // (a new chat's pick names no account's allowance, choose.ts `#now` quiet; the model it takes with nothing chosen,
   // Fable, runs on one runtime and takes no Devin sidekick; borrow: a model only another station has, picked)

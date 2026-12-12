@@ -1,4 +1,4 @@
-// Slack, Feishu, WeChat, Group, and Comma connects, tokens, flows, and candidates.
+// Slack, Feishu, WeChat, Telegram, Group, and Comma connects, tokens, flows, and candidates.
 import { map, opt, struct, vec, type Shape } from "./dsl.ts";
 
 export const CONNECT_SHAPES: Record<string, Shape> = {
@@ -47,6 +47,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["slack", "SlackTokens", { doc: "A Slack connect's tokens, masked (empty for another kind: a station sends them for clients from before)." }],
     ["feishu", opt("FeishuApp"), { doc: "A Feishu (Lark) connect's app; absent for another kind." }],
     ["weixin", opt("WeixinConnect"), { doc: "A personal WeChat (ClawBot / iLink) connect; absent for another kind." }],
+    ["telegram", opt("TelegramConnect"), { doc: "A Telegram bot connect; absent for another kind." }],
     ["group", opt("GroupConnect"), { doc: "A group connect's server and who it is there; absent for another kind." }],
     ["connection", "ConnectState"],
     ["createdBy", opt("Owner")],
@@ -125,6 +126,32 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["connectId", opt("String")],
     ["rebindConnectId", opt("String")],
   ], { doc: "A WeChat (ClawBot / iLink) bot being bound by scanning, as its station follows it: only its starter sees it." }),
+  TelegramConnect: struct([
+    ["botId", "String", { doc: "The bot's Telegram id." }],
+    ["username", "String", { doc: "The bot's @username, without the @." }],
+    ["botName", opt("String"), { said: true, doc: "The bot's display name." }],
+    ["hasToken", "bool", { default: true, doc: "Whether a bot token is saved (never exposed to clients)." }],
+    ["link", "String", { doc: "https://t.me/<username>: opens the bot in Telegram." }],
+    ["users", vec("TelegramUser"), { doc: "The Telegram accounts paired with the bot: the only ones it answers." }],
+  ], { doc: "A Telegram bot connect (a bot made in @BotFather)." }),
+  TelegramUser: struct([
+    ["id", "String", { doc: "The Telegram user id." }],
+    ["name", "String", { said: true }],
+    ["by", opt("String"), { doc: "The member who paired them, as the station names them." }],
+  ], { doc: "A Telegram account paired with a bot connect." }),
+  TelegramIdentity: struct([
+    ["botId", "String"],
+    ["username", "String"],
+    ["botName", "String", { said: true }],
+    ["canJoinGroups", "bool"],
+    ["readsAllGroupMessages", "bool", { doc: "Group Privacy is off: the bot reads every message in a group, not only those that mention or reply to it." }],
+  ], { doc: "Who a Telegram bot token belongs to, as Telegram says." }),
+  TelegramPairing: struct([
+    ["connect", "String"],
+    ["code", "String", { doc: "The one-time code to send the bot in a private chat." }],
+    ["link", "String", { doc: "https://t.me/<username>?start=<code>: opens the bot with the code." }],
+    ["expiresAt", "i64", { client: "I54" }],
+  ], { doc: "A pairing code made for a member to bind a Telegram account: only its starter sees it." }),
   GroupConnect: struct([
     ["server", "String", { doc: "The IM server's endpoint id (64 hex)." }],
     ["relays", vec("String"), { doc: "The relays the server is on." }],
@@ -186,6 +213,21 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["error", opt("String"), { said: true, doc: "Why binding or adding it failed." }],
     ["connect", opt("String"), { doc: "The connect added or rebound: its page is opened." }],
   ], { doc: "The WeChat path of the connect wizard." }),
+  ConnectTelegramFlow: struct([
+    ["token", "String", { doc: "The bot token as typed." }],
+    ["canVerify", "bool", { doc: "The token reads as a bot token and nothing is under way." }],
+    ["tokenError", opt("String"), { said: true, doc: "Why what is typed is not a bot token (shown once checking is pressed, not while typing)." }],
+    ["verified", "bool", { doc: "The token as typed was checked and is a bot's, with nothing wrong." }],
+    ["identity", opt("TelegramIdentity"), { doc: "Whose bot it is, once checked." }],
+    ["webhook", opt("String"), { doc: "The webhook the bot has set, when it has one: the station reads the bot only once it is removed (`takeOver`)." }],
+    ["takeOver", "bool", { doc: "The webhook may be removed and the bot read by the station." }],
+    ["errors", vec("String"), { said: true, doc: "What Telegram or the station found wrong with the token." }],
+    ["creating", "bool", { doc: "The connect is being added." }],
+    ["error", opt("String"), { said: true, doc: "Why adding it failed." }],
+    ["connect", opt("String"), { doc: "The connect added: the pairing step follows." }],
+    ["pairing", opt("TelegramPairing"), { doc: "The pairing code under way (as the overview has it, else as the station gave it)." }],
+    ["users", vec("TelegramUser"), { doc: "The Telegram accounts paired with the connect added, as they pair." }],
+  ], { doc: "The Telegram path of the connect wizard." }),
   ConnectGroupFlow: struct([
     ["server", "String", { doc: "The server's endpoint id, as typed." }],
     ["relays", "String", { doc: "Its relays as typed, one a line." }],
@@ -346,10 +388,11 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["chosen", opt("SlackTeam")],
     ["made", opt("MadeSlackApp")],
     ["pick", opt("PickView")],
-    ["platform", opt("String"), { doc: "slack | feishu | weixin | comma | group, once chosen." }],
-    ["platforms", vec("String"), { doc: "What the station connects to (feishu, weixin, comma, group only where it has their connect)." }],
+    ["platform", opt("String"), { doc: "slack | feishu | weixin | telegram | comma | group, once chosen." }],
+    ["platforms", vec("String"), { doc: "What the station connects to (feishu, weixin, telegram, comma, group only where it has their connect)." }],
     ["feishu", opt("ConnectFeishuFlow")],
     ["weixin", opt("ConnectWeixinFlow")],
+    ["telegram", opt("ConnectTelegramFlow")],
     ["comma", opt("ConnectCommaFlow")],
     ["group", opt("ConnectGroupFlow")],
     ["modeWords", "ModeWords", { doc: "How the ways its conversations become sessions are said, as its platform says them." }],

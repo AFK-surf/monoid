@@ -65,16 +65,20 @@ export const isFeishuChat = (channel: string) => /^oc_[A-Za-z0-9_-]+$/.test(chan
 export const isWeixinChat = (channel: string) =>
   /^[A-Za-z0-9._-]+@im\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(channel) || /^wxid_[A-Za-z0-9_-]+$/.test(channel);
 
+/// A Telegram chat's id (`tg_<chat id>`, negative for a group).
+export const isTelegramChat = (channel: string) => /^tg_-?[0-9]{1,20}$/.test(channel);
+
 /// The name a chat has been given: by people, else by its agent; null when neither did.
 export function givenTitle(t: Titled | null | undefined): string | null {
   return text(t, "title") || text(t, "autoTitle") || null;
 }
 
-/// Where a Slack, Feishu, WeChat, Comma or group thread is, in words: #channel, 私信, the Feishu group, WeChat chat, Comma (a Task is in no
+/// Where a Slack, Feishu, WeChat, Telegram, Comma or group thread is, in words: #channel, 私信, the Feishu group, WeChat chat, Telegram chat, Comma (a Task is in no
 /// channel), the group conversation (a group's name, a private chat's other member); null for a still.fail chat.
-export function placeName(surface: string, channel: string, channelName: string, words: { directMessage: string; feishu: string; weixin?: string }): string | null {
+export function placeName(surface: string, channel: string, channelName: string, words: { directMessage: string; feishu: string; weixin?: string; telegram?: string }): string | null {
   if (surface.startsWith("feishu:") || isFeishuChat(channel)) return channelName || words.feishu;
   if (surface.startsWith("weixin:") || isWeixinChat(channel)) return channelName || words.weixin || null;
+  if (surface.startsWith("telegram:") || isTelegramChat(channel)) return channelName || words.telegram || null;
   if (surface.startsWith("comma:")) return "Comma";
   if (surface.startsWith("group:")) return channelName || null;
   if (isOwnSurface(surface) || surface === "") return null;
@@ -93,7 +97,7 @@ export function chatTitle(t: Titled | null | undefined, firstText: string | null
     .find((l) => l !== "");
   if (first !== undefined) return first;
   const name = trim(channelName ?? "");
-  if (name !== "") return typeof t?.surface === "string" && (t.surface.startsWith("feishu:") || t.surface.startsWith("weixin:") || t.surface.startsWith("group:")) ? name : `#${name}`;
+  if (name !== "") return typeof t?.surface === "string" && (t.surface.startsWith("feishu:") || t.surface.startsWith("weixin:") || t.surface.startsWith("telegram:") || t.surface.startsWith("group:")) ? name : `#${name}`;
   if (text(t, "channel").startsWith("D")) return words.directMessage;
   return words.untitled;
 }

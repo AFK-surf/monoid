@@ -13,6 +13,10 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Fatal auth errors (`invalid_auth`, `token_revoked`, `account_inactive`,
   `not_authed`, Feishu auth codes) stop reconnect immediately (`StoppedAuth`)
   and fire the stop-reconnect callback rather than looping.
+- Telegram's bot token is in the URL path of every call, so no log line, error or status text carries a URL or the token
+  (`telegram_api.pion` scrubs it). Calls go only to `api.telegram.org` (`STILLFAIL_TELEGRAM_API_URL` moves it for tests).
+  A 409 (another reader, or a webhook) or a 401 is a fatal auth stop with no retry (`AuthFailed`), and an offset is kept
+  only after its update was durably taken, in the file Node's station writes byte for byte (`telegram_state.pion`). A card a button answered and one that ended another way share one answered set (`telegram_answered.pion`), so neither changes or accepts the other's.
 - Slack download requests only attach the bot Bearer token to verified HTTPS
   Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact
   configured base origin.

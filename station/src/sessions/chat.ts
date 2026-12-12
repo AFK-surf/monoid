@@ -157,6 +157,8 @@ export interface ChatSurface {
   answerFiles?(answer: Json): InboundFile[];
   /// A person's display name, or null if unknown.
   userName?(user: string): Promise<string | null>;
+  /// How a person is told apart in their name's parentheses instead of their id (Telegram's `@username`), or null.
+  userHandle?(user: string): Promise<string | null>;
   /// Says in the thread what the agent working for it is doing ("" when it is done), best effort, never waited on.
   /// `messageTs`: the message that started the work; `page`: the session's page in still.fail, where there is one.
   working?(thread: ThreadRef, messageTs: string | null, status: string, page?: string | null): void;

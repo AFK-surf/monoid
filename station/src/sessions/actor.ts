@@ -149,6 +149,7 @@ export type SessionStore = {
 export type Surface = {
   post(thread: { channel: string; threadTs: string }, text: string, files: unknown[]): Promise<string>;
   userName?(user: string): Promise<string | null>;
+  userHandle?(user: string): Promise<string | null>;
   working?(thread: { channel: string; threadTs: string }, messageTs: string | null, status: string, page?: string | null): void;
   standsAt?(thread: { channel: string; threadTs: string }, stands: { kind: "done" | "need" | "left"; words: string | null } | null): void;
   mention?(user: string): string;
@@ -666,6 +667,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
   const heard = new Set(store.heardThreads(key, threads));
   const newThreads = new Set<number>(threads.filter((t) => !heard.has(t)));
   const names = new Map<string, string>();
+  const handles = new Map<string, string>();
   for (const m of said) {
     if (names.has(m.message.author)) continue;
     if (m.message.authorKind === "agent") {
@@ -677,6 +679,8 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
     if (m.message.authorKind !== "person") continue;
     const name = await deps.chat(m.connect)?.userName?.(m.message.author).catch(() => null);
     if (name) names.set(m.message.author, name);
+    const handle = await deps.chat(m.connect)?.userHandle?.(m.message.author).catch(() => null);
+    if (handle) handles.set(m.message.author, handle);
   }
   // What the agent is called in each connect these came through: the bot's name there and its mention.
   const selves = new Map<string, string>();
@@ -741,7 +745,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
         return next;
       })
     : said;
-  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred);
+  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred, handles);
   if (deps.sessionSkills) {
     const humanTexts = said
       .filter((m) => m.message?.authorKind === "person" && typeof m.message?.text === "string")

@@ -52,6 +52,9 @@ export const groupSurface = (connect: string): string => `group:${connect}`;
 /// Where a personal WeChat (ClawBot / iLink) connect's threads live: the connect's own.
 export const weixinSurface = (connect: string): string => `weixin:${connect}`;
 
+/// Where a Telegram bot connect's threads live: the connect's own.
+export const telegramSurface = (connect: string): string => `telegram:${connect}`;
+
 export type SessionScope = "thread" | "all";
 
 /// Who looks, as far as the station's workspaces go: their workspace, and whether it is the

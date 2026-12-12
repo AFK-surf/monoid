@@ -28,6 +28,7 @@ export const FEATURES = {
   rateOverlay: { stage: "experimental" },
   commaLook: { stage: "experimental" },
   winTextPolish: { stage: "experimental" },
+  telegram: { stage: "experimental" },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },
 } as const satisfies Record<string, FeatureSpec>;

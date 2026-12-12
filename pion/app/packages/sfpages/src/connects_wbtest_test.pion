@@ -559,3 +559,64 @@ test "Hub pending handoff shows recovery offline for admins and a note for membe
     }
   }
 }
+
+///|
+/// The wizard's platform step with 实验性功能's Telegram `on` (as `prefs` says it), Telegram offered by the station.
+fn tg_platform_tester(on : Bool) -> ui::Tester {
+  let t = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-platform-telegram", over=fn(s) {
+    (s.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", codec::Json::Object(collections::ordered_map_from_array([("telegram", if on { codec::Json::True } else { codec::Json::False })])))])), fn(_) { () })
+    s
+  })
+  t.tap_text(sf::t("web-pages.connects.add"))
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "Connect wizard offers Telegram only while its experimental switch is on" {
+  for on in [false, true] {
+    let t = tg_platform_tester(on)
+    if t.find("Slack").is_none() { panic("expected the platform step") }
+    if t.find(sf::t("web-pages.connect.telegram.name")).is_some() != on { panic("Telegram offered must follow the switch: " + on.to_string()) }
+  }
+}
+
+test "A Telegram connect is listed and its page shows its block with the switch off" {
+  let list = setting_tester(.Connects(""), 1280.0, mode="settings-connect-telegram")
+  if list.find("Token Muncher").is_none() { panic("a Telegram connect is listed whatever the switch says") }
+  for width in [390.0, 1280.0] {
+    let t = setting_tester(.Connect("ws1/st1", "k1"), width, platform=if width < 500.0 { 2 } else { 0 }, mode="settings-connect-telegram")
+    for key in ["web-pages.connect.telegram.section", "web-pages.connect.telegram.users", "web-pages.connect.telegram.pair", "web-pages.connect.telegram.changeToken"] {
+      if t.find(sf::t(key)).is_none() { panic("the Telegram page lacks " + key + " at " + width.to_string()) }
+    }
+    if t.find("@token_muncher_bot · Token Muncher").is_none() || t.find("林").is_none() { panic("the bot and its paired account are shown") }
+    if t.find(sf::t("web-pages.connect.startsOn")).is_some() { panic("a Telegram connect is not moved to another station") }
+  }
+}
+
+test "A pairing code whose time is gone says so and where to ask for a new one" {
+  let live = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-telegram-pair")
+  live.tap_text(sf::t("web-pages.connects.add"))
+  live.run_for(ui::move_most_ms)
+  if live.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("a code with time left does not say it expired") }
+  let gone = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-telegram-pair-expired")
+  gone.tap_text(sf::t("web-pages.connects.add"))
+  gone.run_for(ui::move_most_ms)
+  if gone.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("an expired code says it, and where to ask for a new one") }
+}
+
+test "Telegram's wizard steps show the token check and the pairing code" {
+  let token = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-telegram")
+  token.tap_text(sf::t("web-pages.connects.add"))
+  token.run_for(ui::move_most_ms)
+  if token.find(sf::t("web-pages.connect.telegram.token")).is_none() || token.find("@token_muncher_bot · Token Muncher").is_none() { panic("the token step shows the bot once checked") }
+  if token.find(sf::t("web-pages.connect.addConnect")).is_none() { panic("a checked token can be added") }
+  let pair = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-telegram-pair")
+  pair.tap_text(sf::t("web-pages.connects.add"))
+  pair.run_for(ui::move_most_ms)
+  if pair.find("K7M2").is_none() || pair.find(sf::t("web-pages.connect.telegram.open")).is_none() || pair.find(sf::t("common.done")).is_none() { panic("the pairing step shows the code, the link and Done") }
+  // the code pressed is copied, as a login's device code is
+  let (cx, cy) = collections::opt_unwrap(pair.find("K7M2"))
+  pair.tap(cx, cy)
+  pair.frame()
+  if pair.clipboard() != "K7M2QX9P" { panic("the pairing code pressed is copied whole: " + pair.clipboard()) }
+}

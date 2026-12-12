@@ -568,6 +568,8 @@ fn fm_mode_way(own : Option[String], m : String, lang : String) -> base_codec::J
     (Some("feishu"), _) => ("web-main.mode.feishu.single.label", "web-main.mode.feishu.single.description")
     (Some("weixin"), "multi") => ("web-main.mode.weixin.multi.label", "web-main.mode.weixin.multi.description")
     (Some("weixin"), _) => ("web-main.mode.weixin.single.label", "web-main.mode.weixin.single.description")
+    (Some("telegram"), "multi") => ("web-main.mode.telegram.multi.label", "web-main.mode.telegram.multi.description")
+    (Some("telegram"), _) => ("web-main.mode.telegram.single.label", "web-main.mode.telegram.single.description")
     (Some(_), "multi") => ("web-main.mode.group.multi.label", "web-main.mode.group.multi.description")
     (Some(_), _) => ("web-main.mode.group.single.label", "web-main.mode.group.single.description")
     (None, "multi") => ("web-main.mode.multi.label", "web-main.mode.multi.description")
@@ -579,10 +581,11 @@ fn fm_mode_way(own : Option[String], m : String, lang : String) -> base_codec::J
 /// `modeWords`: how a connect of `kind` says how its conversations become sessions.
 fn fm_mode_words(kind : Option[String], lang : String) -> base_codec::Json {
   let feishu = kind == Some("feishu")
-  let own = if feishu || kind == Some("weixin") || kind == Some("group") { kind } else { None }
+  let own = if feishu || kind == Some("weixin") || kind == Some("telegram") || kind == Some("group") { kind } else { None }
   let (on, off) = match own {
     Some("feishu") => ("web-pages.connect.mentionOn.feishu", "web-pages.connect.mentionOff.feishu")
     Some("weixin") => ("web-pages.connect.mentionOn.weixin", "web-pages.connect.mentionOff.weixin")
+    Some("telegram") => ("web-pages.connect.mentionOn.telegram", "web-pages.connect.mentionOff.telegram")
     Some(_) => ("web-pages.connect.mentionOn.group", "web-pages.connect.mentionOff.group")
     None => ("web-pages.connect.mentionOn", "web-pages.connect.mentionOff")
   }

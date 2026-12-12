@@ -56,8 +56,9 @@ fn cw_places(platform : String, targets : Array[codec::Json], offers : (String) 
 
 ///|
 /// The platforms the dialog offers, in the order a station's wizard lists them: Slack's and Feishu's always (Feishu's
-/// to be updated where no place offers it), Comma's, the group's and WeChat's where a place does.
-fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String], hub : Bool) -> Array[(String, String, String)] {
+/// to be updated where no place offers it), Comma's, the group's and WeChat's where a place does, Telegram's too while
+/// 实验性功能's Telegram is on (`telegram`).
+fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String], hub : Bool, telegram : Bool = false) -> Array[(String, String, String)] {
   let has = fn(p : String) { cw_places(p, targets, offers, hub).length() > 0 }
   let out = [
     ("slack", "Slack", sf::t("web-pages.connect.feishu.slackNote")),
@@ -72,6 +73,9 @@ fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String]
   if has("weixin") {
     out.push(("weixin", sf::t("web-pages.connect.weixin.name"), sf::t("web-pages.connect.weixin.note")))
   }
+  if telegram && has("telegram") {
+    out.push(("telegram", sf::t("web-pages.connect.telegram.name"), sf::t("web-pages.connect.telegram.note")))
+  }
   out
 }
 
@@ -80,7 +84,7 @@ fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String]
 /// stations online (`targets`) and whether the Hub may be added to (`hub`) as they were as it was pressed.
 fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, targets : Array[codec::Json], hub : Bool) -> Unit {
   let offers = cw_platforms_of(core, here)
-  let platforms = cw_platforms(targets, offers, hub)
+  let platforms = cw_platforms(targets, offers, hub, telegram=settings::experimental_on(core, "telegram"))
   let platform : signals::Signal[String] = signals::signal("slack")
   // (the station's wizard open now, let go of as it is left or the dialog closes)
   let flow : signals::Ref[Option[NcFlow]] = signals::ref_new(None)

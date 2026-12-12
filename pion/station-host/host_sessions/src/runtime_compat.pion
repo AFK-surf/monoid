@@ -490,7 +490,7 @@ fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = Non
 fn is_account_compat_path(path : String) -> Bool {
   let prefixes = [
     "/profiles", "/logins", "/automatic-decisions", "/archiving", "/auto-chats",
-    "/connects", "/slack", "/feishu", "/group", "/weixin", "/me/slack",
+    "/connects", "/slack", "/feishu", "/group", "/weixin", "/telegram", "/me/slack",
   ]
   for p in prefixes {
     if path == p || path.starts_with(p + "/") { return true }

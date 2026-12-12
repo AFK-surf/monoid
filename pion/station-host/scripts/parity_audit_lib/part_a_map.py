@@ -506,6 +506,20 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
         ],
         "reason": "Personal Weixin iLink protocol, AES-128-ECB media crypto, QR registration, and live connector implemented in station_connects, host_connects, and host_sessions.",
     },
+    "telegram": {
+        "counterparts": [
+            "pion/station-main/packages/station_connects/src/telegram.pion",
+            "pion/station-host/host_connects/src/telegram_api.pion",
+            "pion/station-host/host_connects/src/telegram_live.pion",
+            "pion/station-host/host_connects/src/telegram_send.pion",
+            "pion/station-host/host_connects/src/telegram_state.pion",
+            "pion/station-host/host_connects/src/telegram_names.pion",
+            "pion/station-host/host_sessions/src/connects_telegram.pion",
+            "pion/station-host/host_sessions/src/connects_telegram_out.pion",
+            "pion/station-host/host_sessions/src/telegram_pairing.pion",
+        ],
+        "reason": "Telegram bot connects: Bot API long poll and send, offset and pairing state, names book, pairing codes and routes implemented in station_connects, host_connects, and host_sessions.",
+    },
     "xshare": {
         "counterparts": [
             "pion/station-host/host_sessions/src/xshare.pion",

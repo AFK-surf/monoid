@@ -5,10 +5,12 @@
 import "base_codec"
 import "host_connects"
 import "host_runtime"
+import "host_shim"
 import "readops_core"
 import "sql_db"
 import "station_drivers"
 import "station_store"
+import "station_sys"
 
 test "inbound: a message with every attribute, each escaped as Node's escapeAttr (& and \" only)" {
   let m = InboundMessage::{
@@ -62,6 +64,9 @@ test "inbound: what the agent is called in each platform (selves: bot name and i
   bots.set("cm", ("Cue", "u9"))
   bots.set("wx", ("wx", "w1"))
   bots.set("none", ("ember", ""))
+  bots.set("tg", ("@mybot", "123"))
+  debug_assert(inbound_via("telegram:tg") == "telegram", "telegram via")
+  debug_assert(connect_self(bots, "tg", "telegram:tg") == "@mybot ([123](tg://user?id=123))", "telegram")
   debug_assert(connect_self(bots, "sl", "T1") == "ember (<@UBOT>)", "slack")
   debug_assert(connect_self(bots, "fs", "feishu:fs") == "bot (<at id=ou_1></at>)", "feishu")
   debug_assert(connect_self(bots, "cm", "comma:cm") == "Cue (@Cue)", "comma")
@@ -246,4 +251,12 @@ test "inbound: a person on a connect goes by the name its connect learned of the
   b.add_delivery(db, inb_row("T1", "sl", 1, "1800000000.000100", "1800000000.000100"), people=Some(people))
   debug_assert(b.messages[0].contains(" from=\"Ada (U1)\" "), b.messages[0])
   db.close()
+}
+
+test "inbound: the Telegram names book is read for a Telegram connect alone" {
+  let data = station_sys::tmpdir() + "/host-sessions-inb-tgnames-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(data), "mkdir")
+  host_connects::telegram_note_person(data, "c1", "555", "Alice", true, 1000L)
+  debug_assert(person_name_in("c1", "555", data, None).is_none(), "another kind's connect never reads the names file")
+  debug_assert(person_name_in("c1", "555", data, None, telegram=true) == Some("Alice"), "a Telegram connect's person by the book")
 }

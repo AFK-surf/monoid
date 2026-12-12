@@ -203,6 +203,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let pausing : Map[String,Channel[Bool]] = Map::new()
     let slack_answered = SlackAnswered::new()
     let slack_shown = SlackCardsShown::new()
+    let telegram_shown = TelegramCardsShown::new()
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
     scope(w,fn(s : Scope) -> Unit {
@@ -481,6 +482,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if serving { fire_due_waiting(w,s,engine,db,owner,owner.mono_ms()) }
         // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
         slack_shown.look(w, db, data, connect_pool, slack_answered)
+        // (Telegram's likewise, and the "typing" of a turn under way goes by `group_notify_live`)
+        telegram_shown.look(db, data, connect_pool, waits)
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
         lengths.tick(db, now_mono, w=Some(w))

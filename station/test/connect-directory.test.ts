@@ -875,3 +875,33 @@ test("connect directory allowlist accepts up to 512 unique stations and truncate
   assert.equal(ce513.allowlist.length, 512);
   assert.equal(ce513.allowlist[511], "st-511");
 });
+
+test("telegram connect directory claim matches Pion fingerprint vector (its bot's id, not its token), strips secrets, and refuses takeover", async () => {
+  const own = { botToken: "123456:tg-secret-token", botId: "123456", username: "my_bot", botName: "My Bot", users: [{ id: "987654321", name: "Alice" }] };
+  const fp = fingerprint("telegram", own);
+  assert.equal(fp, "71342c8508b7873efd157dfd355d133552f60a364226c24e2eda5a382c3741f7");
+  // a new token for the same bot is the same connect
+  assert.equal(fingerprint("telegram", { ...own, botToken: "123456:another" }), fp);
+  assert.equal(fingerprint("telegram", { botToken: "123456:tg-secret-token" }), null);
+  const entry = { id: "tg1", kind: "telegram", mode: "multi-session", telegram: own, bind: { runtime: "claude" } };
+  const claim = claimOfEntry(entry, { id: "tg1", origin: H }, "ws", H, 1, fp);
+  assert.equal(claim.kind, "telegram");
+  assert.equal(claim.name, "My Bot");
+  assert.equal(claim.fingerprint, fp);
+  const rawClaim = JSON.stringify(claim);
+  for (const secret of ["tg-secret-token", "987654321", "Alice"]) assert.equal(rawClaim.includes(secret), false, `claim must not contain ${secret}`);
+  const shown = shownClaim(claim, H);
+  assert.equal("fingerprint" in shown, false);
+  assert.equal(JSON.stringify(shown).includes(fp!), false);
+
+  const { h, s, t, close } = workspace();
+  h.rig.raw.connects.push(entry);
+  await fenced(h, s, t);
+  await quiet();
+  h.up = false;
+  await assert.rejects(
+    s.connects.takeover("ws", { id: "tg1", origin: H, kind: "telegram", credentials: own }, null),
+    (e: Json) => e.status === 400 && /not taken over yet/.test(e.message),
+  );
+  await close();
+});

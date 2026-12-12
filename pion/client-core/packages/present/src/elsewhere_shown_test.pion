@@ -142,6 +142,36 @@ test "weixin_thread_addresses: split_thread and is_weixin_chat match Node and TS
   esh_must(split_thread("wx_legacy_bad/wx_legacy_bad") == None, "reject invalid channel")
 }
 
+test "telegram_thread_addresses: split_thread, is_telegram_chat and the place kind match the TS core" {
+  esh_must(is_telegram_chat("tg_987654321") && is_telegram_chat("tg_-1001234567890"), "private and group chat ids")
+  esh_must(!is_telegram_chat("tg_abc") && !is_telegram_chat("tg_") && !is_telegram_chat("tg_12.t3"), "reject non-ids")
+  esh_must(split_thread("tg_987654321/tg_987654321") == Some(("tg_987654321", "tg_987654321")), "self-addressed thread")
+  esh_must(split_thread("tg_-1001234567890/tg_-1001234567890.t42") == Some(("tg_-1001234567890", "tg_-1001234567890.t42")), "forum topic thread")
+  esh_must(split_thread("tg_1/tg_2") == None, "reject another chat's ts")
+  esh_must(split_thread("tg_1/tg_1.tx") == None && split_thread("tg_1/tg_1.t") == None, "reject a topic that is no number")
+  esh_must(split_thread("tg_1/1727.0001") == None, "reject a Slack ts")
+  esh_must(es_place_kind("telegram:mybot", "") == "telegram" && es_place_kind("", "tg_-1001234567890") == "telegram", "the mark by surface or chat id")
+  esh_must(es_place_kind("slack", "C0OPS") == "slack", "Slack's stays")
+}
+
+test "telegram_said: a Telegram person's message is said with their name when given, the agent's chat_post to its chat is said out" {
+  let heard = esh_json("{\"kind\":\"user\",\"at\":\"2026-12-08T08:39:41.306Z\",\"text\":\"<message via=\\\"telegram\\\" connect=\\\"mybot\\\" thread=\\\"tg_987654321/tg_987654321\\\" from=\\\"Alice（猫）｜🕊️ (987654321)\\\" ts=\\\"3\\\">\\nhello\\n</message>\"}")
+  match read_item(0, heard) {
+    ElsewhereRead::SaidThere(said) => {
+      esh_must(said.length() == 1 && !said[0].out, "one message heard")
+      esh_must(said[0].user == Some("987654321") && said[0].who == Some("Alice（猫）｜🕊️"), "named as the station named them")
+      esh_must(said[0].to == "tg_987654321/tg_987654321" && said[0].text == "hello", "its thread and words")
+      esh_must(Some(said[0].at) == epoch_ms("2026-12-08T08:39:41.306Z"), "its ts is its id in the chat, no time: said when given")
+    }
+    _ => esh_must(false, "a Telegram message is said there")
+  }
+  let post = esh_json("{\"kind\":\"tool_call\",\"at\":\"2026-12-08T08:39:55.649Z\",\"tool\":\"mcp__stillfail__chat_post\",\"callId\":\"c1\",\"text\":\"{\\\"to\\\":\\\"tg_987654321/tg_987654321\\\",\\\"text\\\":\\\"hi\\\",\\\"kind\\\":\\\"all_done\\\"}\"}")
+  match read_item(1, post) {
+    ElsewhereRead::SaidThere(said) => esh_must(said.length() == 1 && said[0].out && said[0].to == "tg_987654321/tg_987654321" && said[0].text == "hi", "the post said out")
+    _ => esh_must(false, "a chat_post to a Telegram chat is said there")
+  }
+}
+
 test "sent_elsewhere: preserves per-message agent_identity across model and runtime switches" {
   let session = esh_json("{\"key\":\"k\",\"agentText\":\"Gemini 4 Neon\",\"maker\":{\"id\":\"gemini\",\"name\":\"Google\"},\"workspace\":\"/ws/k\",\"runtime\":\"agy\"}")
   let threads = [esh_json("{\"channel\":\"oc_demo1\",\"threadTs\":\"om_root1\",\"surface\":\"feishu:f1\",\"channelName\":\"Demo\"}")]

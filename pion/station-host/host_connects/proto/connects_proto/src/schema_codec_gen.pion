@@ -52,6 +52,7 @@ pub fn ConnectKind::to_json_value(self : ConnectKind) -> base_codec::Json {
     ConnectKind::Group => base_codec::json_str("group")
     ConnectKind::Comma => base_codec::json_str("comma")
     ConnectKind::Weixin => base_codec::json_str("weixin")
+    ConnectKind::Telegram => base_codec::json_str("telegram")
   }
 }
 
@@ -74,6 +75,8 @@ fn ConnectKind::_from_json_at(v : base_codec::Json, path : String) -> Result[Con
     Ok(ConnectKind::Comma)
   } else if s == "weixin" {
     Ok(ConnectKind::Weixin)
+  } else if s == "telegram" {
+    Ok(ConnectKind::Telegram)
   } else {
     Err(path + ": unknown ConnectKind variant: " + s)
   }

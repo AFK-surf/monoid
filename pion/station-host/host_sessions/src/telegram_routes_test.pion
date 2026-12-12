@@ -1,0 +1,89 @@
+import "base_codec"
+
+fn tg_jp(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    Ok(v) => v
+    Err(e) => panic("bad json: " + e)
+  }
+}
+
+test "telegram tokens are checked by shape before Telegram is asked" {
+  debug_assert(tg_token_shape("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0"), "a real shape")
+  debug_assert(!tg_token_shape("1234:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0"), "id too short")
+  debug_assert(!tg_token_shape("123456789:short"), "secret too short")
+  debug_assert(!tg_token_shape("123456789AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0"), "no colon")
+  debug_assert(!tg_token_shape("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0 x"), "a space")
+  debug_assert(!tg_token_shape(""), "empty")
+}
+
+test "telegram pairing codes are eight characters of the alphabet" {
+  for _ in 0..<20 {
+    let code = match tg_new_code() { Ok(c) => c; Err(e) => panic(e) }
+    debug_assert(code.length() == 8, "length: " + code)
+    for i in 0..<8 {
+      debug_assert(TG_CODE_ALPHABET.contains(code.slice(i, i + 1)), "alphabet: " + code)
+    }
+  }
+}
+
+test "telegram_entry keeps bot, token and users read-only on edit, and takes none new through it" {
+  let had = tg_jp("{\"botToken\":\"1:tok\",\"botId\":\"42\",\"username\":\"mybot\",\"botName\":\"My\",\"users\":[{\"id\":\"7\",\"name\":\"Al\",\"by\":\"a@b\",\"at\":1}]}")
+  debug_assert(telegram_entry(tg_jp("{\"botToken\":\"other\"}"), had).is_err(), "token cannot be edited")
+  debug_assert(telegram_entry(tg_jp("{\"botId\":\"43\"}"), had).is_err(), "botId cannot be edited")
+  debug_assert(telegram_entry(tg_jp("{\"username\":\"x\"}"), had).is_err(), "username cannot be edited")
+  debug_assert(telegram_entry(tg_jp("{\"users\":[]}"), had).is_err(), "users cannot be edited")
+  debug_assert(telegram_entry(tg_jp("{\"users\":[{\"id\":\"7\"}],\"botId\":\"42\",\"username\":\"mybot\"}"), had).is_ok(), "the same ones are no change")
+  match telegram_entry(tg_jp("{}"), had) {
+    Ok(Some(v)) => debug_assert(field(v, "botId") == "42" && field(v, "botName") == "My", "what it had stays")
+    _ => panic("expected its own part back")
+  }
+  let cfg = tg_jp("{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\"}]}")
+  debug_assert(telegram_put_new_refused(cfg, "fresh", tg_jp("{\"kind\":\"telegram\",\"telegram\":{\"botToken\":\"x\"}}")).is_err(), "no new Telegram connect by a plain edit")
+  debug_assert(telegram_put_new_refused(cfg, "mybot", tg_jp("{\"kind\":\"telegram\",\"telegram\":{}}")).is_ok(), "an edit of one that is there")
+  debug_assert(telegram_put_new_refused(cfg, "fresh", tg_jp("{\"kind\":\"slack\"}")).is_ok(), "other kinds are not its business")
+}
+
+test "telegram pairing: a text is no code unless it has a code's shape, and what a stranger sends cannot get past it" {
+  debug_assert(tg_code_shape("K7Q2M9XA"), "a code")
+  debug_assert(!tg_code_shape("\u{C9}BCDEFGH"), "a letter outside ASCII, eight characters long")
+  debug_assert(!tg_code_shape("k7q2m9xa"), "lower case is not in the alphabet (the worker upper-cases it)")
+  debug_assert(!tg_code_shape("K7Q2M9X"), "seven")
+  debug_assert(!tg_code_shape("K7Q2M9XAB"), "nine")
+  debug_assert(!tg_code_shape("K7Q2M9X0"), "a character the alphabet leaves out")
+  debug_assert(!tg_code_shape(""), "empty")
+}
+
+test "telegram pairing: nothing is written once the connect is gone, full, or the person is in it" {
+  let cfg = match tg_jp("{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"telegram\":{\"users\":[{\"id\":\"7\",\"name\":\"Al\"}]}},{\"id\":\"o\",\"kind\":\"slack\"}]}") {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("object")
+  }
+  debug_assert(tg_with_user(cfg, "gone", "8", "Bo", "a@b", 5L).is_none(), "the connect is gone")
+  debug_assert(tg_with_user(cfg, "o", "8", "Bo", "a@b", 5L).is_none(), "not a Telegram connect")
+  debug_assert(tg_with_user(cfg, "mybot", "7", "Al", "a@b", 5L).is_none(), "already paired")
+  match tg_with_user(cfg, "mybot", "8", "Bo", "a@b", 5L) {
+    Some(list) => {
+      let text = base_codec::json_stringify(list)
+      debug_assert(text.contains("{\"id\":\"8\",\"name\":\"Bo\",\"by\":\"a@b\",\"at\":5}") && text.contains("\"id\":\"o\""), "added, the others as they were: " + text)
+    }
+    None => panic("a new person is added")
+  }
+  let many : Array[String] = []
+  for i in 0..<20 { many.push("{\"id\":\"" + i.to_string() + "\",\"name\":\"u\"}") }
+  let full = match tg_jp("{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"telegram\":{\"users\":[" + many.join(",") + "]}}]}") {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("object")
+  }
+  debug_assert(tg_with_user(full, "mybot", "99", "Zed", "a@b", 5L).is_none(), "a 21st user")
+}
+
+test "telegram connect: one with as many people as it takes is full, so no code is made for it again either" {
+  let people = fn(n : Int) -> base_codec::Json {
+    let xs : Array[base_codec::Json] = []
+    for i in 0..<n { xs.push(base_codec::json_obj([("id", base_codec::json_str("u" + i.to_string()))])) }
+    base_codec::json_obj([("telegram", base_codec::json_obj([("users", base_codec::json_arr(xs))]))])
+  }
+  debug_assert(!tg_connect_full(people(TG_MAX_USERS - 1)), "one place left")
+  debug_assert(tg_connect_full(people(TG_MAX_USERS)), "all places taken")
+  debug_assert(!tg_connect_full(tg_jp("{}")), "no users kept")
+}

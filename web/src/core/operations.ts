@@ -101,6 +101,12 @@ export interface OperationParams {
   "weixin.verify": { id: string; code: string };
   "weixin.cancelRegistration": { id: string };
   "weixin.createConnect": { weixin: unknown; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined; owner?: unknown };
+  "telegram.verify": { botToken: string };
+  "telegram.createConnect": { telegram: unknown; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined; owner?: unknown };
+  "telegram.pair": { id: string };
+  "telegram.cancelPairing": { id: string };
+  "telegram.unbind": { id: string; user: string };
+  "telegram.setToken": { id: string; botToken: string };
   "comma.createConnect": { line: string; bind?: unknown };
   "group.createConnect": { group: unknown; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined; owner?: unknown };
   "slack.verify": { connect?: string | null | undefined; install?: string | null | undefined; appToken?: string | null | undefined; botToken?: string | null | undefined };
@@ -358,6 +364,12 @@ export function bindStationOperations(call: Call) {
     weixinVerify: <T = unknown>(params: OperationParams["weixin.verify"]) => call("weixin.verify", params) as Promise<T>,
     weixinCancelRegistration: <T = unknown>(params: OperationParams["weixin.cancelRegistration"]) => call("weixin.cancelRegistration", params) as Promise<T>,
     weixinCreateConnect: <T = unknown>(params: OperationParams["weixin.createConnect"]) => call("weixin.createConnect", params) as Promise<T>,
+    telegramVerify: <T = unknown>(params: OperationParams["telegram.verify"]) => call("telegram.verify", params) as Promise<T>,
+    telegramCreateConnect: <T = unknown>(params: OperationParams["telegram.createConnect"]) => call("telegram.createConnect", params) as Promise<T>,
+    telegramPair: <T = unknown>(params: OperationParams["telegram.pair"]) => call("telegram.pair", params) as Promise<T>,
+    telegramCancelPairing: <T = unknown>(params: OperationParams["telegram.cancelPairing"]) => call("telegram.cancelPairing", params) as Promise<T>,
+    telegramUnbind: <T = unknown>(params: OperationParams["telegram.unbind"]) => call("telegram.unbind", params) as Promise<T>,
+    telegramSetToken: <T = unknown>(params: OperationParams["telegram.setToken"]) => call("telegram.setToken", params) as Promise<T>,
     commaCreateConnect: <T = unknown>(params: OperationParams["comma.createConnect"]) => call("comma.createConnect", params) as Promise<T>,
     groupCreateConnect: <T = unknown>(params: OperationParams["group.createConnect"]) => call("group.createConnect", params) as Promise<T>,
     slackVerify: <T = unknown>(params: OperationParams["slack.verify"] = {}) => call("slack.verify", params) as Promise<T>,

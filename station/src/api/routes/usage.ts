@@ -158,6 +158,7 @@ const USAGE_AUX_FILES = [
   ["comma-names.json"],
   ["group-names.json"],
   ["weixin-names.json"],
+  ["telegram-names.json"],
 ] as const;
 
 async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<string, string> | undefined, isReading: boolean): Promise<string | null> {

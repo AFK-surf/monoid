@@ -2699,6 +2699,10 @@ let words_keys : String =
 "web-main.mode.feishu.single.label\u{1e}" +
 "web-main.mode.feishu.threads.description\u{1e}" +
 "web-main.mode.feishu.threads.label\u{1e}" +
+"web-main.mode.telegram.multi.description\u{1e}" +
+"web-main.mode.telegram.multi.label\u{1e}" +
+"web-main.mode.telegram.single.description\u{1e}" +
+"web-main.mode.telegram.single.label\u{1e}" +
 "web-main.owner.none\u{1e}" +
 "web-main.owner.you\u{1e}" +
 "web-main.rail.remote\u{1e}" +
@@ -2973,7 +2977,9 @@ let words_keys : String =
 "web-pages.connect.effects.toSingle.feishu\u{1e}" +
 "web-pages.connect.feishu.name\u{1e}" +
 "web-pages.connect.mentionOff.feishu\u{1e}" +
+"web-pages.connect.mentionOff.telegram\u{1e}" +
 "web-pages.connect.mentionOn.feishu\u{1e}" +
+"web-pages.connect.mentionOn.telegram\u{1e}" +
 "web-pages.connects.about\u{1e}" +
 "web-pages.connects.add\u{1e}" +
 "web-pages.connects.addFirst\u{1e}" +
@@ -3121,6 +3127,8 @@ let words_keys : String =
 "web-pages.experimental.plugins.title\u{1e}" +
 "web-pages.experimental.rateOverlay.description\u{1e}" +
 "web-pages.experimental.rateOverlay.title\u{1e}" +
+"web-pages.experimental.telegram.description\u{1e}" +
+"web-pages.experimental.telegram.title\u{1e}" +
 "web-pages.experimental.title\u{1e}" +
 "web-pages.experimental.winTextPolish.description\u{1e}" +
 "web-pages.experimental.winTextPolish.title\u{1e}" +
@@ -5209,6 +5217,10 @@ let en_packed : String =
 "One shared session\u{1e}" +
 "@-mention it in a group to start a thread; its replies stay in the thread. Each thread has its own session, and later messages there need no @\u{1e}" +
 "Session per thread\u{1e}" +
+"Message the bot directly or @-mention it in a group to start; each chat (or topic) keeps its own session.\u{1e}" +
+"Session per chat\u{1e}" +
+"Every Telegram message goes to one shared session. Suited to an always-on assistant.\u{1e}" +
+"One shared session\u{1e}" +
 "No owner set\u{1e}" +
 "{name} (you)\u{1e}" +
 "Remote\u{1e}" +
@@ -5483,7 +5495,9 @@ let en_packed : String =
 "From now on every message it gets goes to one session; the groups' current sessions get no new messages. Their history is kept.\u{1e}" +
 "Feishu\u{1e}" +
 "Every message in the groups it is in goes to the session.\u{1e}" +
+"Every message the bot receives in Telegram goes into the session.\u{1e}" +
 "Once mentioned, later messages in the same group need no @.\u{1e}" +
+"Every direct message in Telegram goes into the session. In groups, only messages that @-mention the bot or reply to it do.\u{1e}" +
 "A connect is how people reach {name}, such as a Slack app. Each lives on a station and is bound to a model.\u{1e}" +
 "Add connect\u{1e}" +
 "Add your first connect\u{1e}" +
@@ -5631,6 +5645,8 @@ let en_packed : String =
 "Workspace plugins\u{1e}" +
 "Show a floating overlay with running agent count and live token throughput on desktop and wide windows; switch freely between Mini, Compact with sparkline, and Expanded list\u{1e}" +
 "Live rate overlay\u{1e}" +
+"Connect to Telegram in Connects › Add, with a bot you create in @BotFather\u{1e}" +
+"Telegram connect\u{1e}" +
 "Experimental features\u{1e}" +
 "Draw text on Windows with 4x unhinted grayscale and polarity-aware gamma (including glass overlays), and default the UI CJK font to Noto Sans SC Variable when unset. Turn off to restore the default immediately\u{1e}" +
 "Enhanced Windows text rendering\u{1e}" +
@@ -7707,6 +7723,10 @@ let ja_packed : String =
 "全グループで 1 つのセッション\u{1e}" +
 "グループで @メンションするとスレッドが作成され、返信はスレッド内に残ります。スレッドごとにセッションが分かれ、スレッド内の以降のメッセージに @メンションは不要です。\u{1e}" +
 "スレッドごとにセッション\u{1e}" +
+"ボットに直接メッセージを送るか、グループで @ メンションすると開始します。チャット（またはトピック）ごとにセッションが分かれます\u{1e}" +
+"チャットごとにセッション\u{1e}" +
+"すべての Telegram メッセージが 1 つのセッションに入ります。常駐アシスタントに適しています\u{1e}" +
+"1 つの共有セッション\u{1e}" +
 "オーナー未設定\u{1e}" +
 "{name}（あなた）\u{1e}" +
 "リモート\u{1e}" +
@@ -7981,7 +8001,9 @@ let ja_packed : String =
 "今後受信するメッセージはすべて同じセッションに入ります。各グループの既存セッションは新しいメッセージを受信しなくなります。履歴は保持されます。\u{1e}" +
 "Feishu\u{1e}" +
 "参加しているグループ内のすべてのメッセージがセッションに入ります。\u{1e}" +
+"ボットが Telegram で受け取るすべてのメッセージがセッションに入ります。\u{1e}" +
 "一度 @メンションすると、同じグループ内の以降のメッセージには @メンション不要です。\u{1e}" +
+"Telegram のダイレクトメッセージはすべてセッションに入ります。グループでは、ボットへの @ メンションまたは返信のみが入ります。\u{1e}" +
 "接続は Slack アプリなど、ユーザーが {name} にアクセスするための入り口です。各接続はいずれかの station 上で動作し、1 つのモデルに紐づきます。\u{1e}" +
 "接続を追加\u{1e}" +
 "最初の接続を追加\u{1e}" +
@@ -8129,6 +8151,8 @@ let ja_packed : String =
 "ワークスペースのプラグイン\u{1e}" +
 "デスクトップと広い画面のウィンドウ隅に、実行中のエージェント数とリアルタイムのトークン出力速度を表示します。Mini・スパークライン付き・一覧展開を自由に切り替えられます\u{1e}" +
 "リアルタイム速度オーバーレイ\u{1e}" +
+"「コネクト › 追加」で、@BotFather で作成したボットを使って Telegram に接続します\u{1e}" +
+"Telegram コネクト\u{1e}" +
 "実験的機能\u{1e}" +
 "Windows で 4 倍のグレースケール アンチエイリアスと極性に応じたガンマ補正で文字を描画し（ガラスのパネルを含む）、画面の中国語フォントを選んでいない場合は Noto Sans SC 可変フォントを自動で使います。オフにするとすぐにシステムの既定に戻ります\u{1e}" +
 "Windows の文字描画を強化\u{1e}" +
@@ -10205,6 +10229,10 @@ let ko_packed : String =
 "모든 그룹이 하나의 세션 공유\u{1e}" +
 "그룹에서 @멘션하면 스레드가 열리고 답글이 스레드에 남습니다. 스레드마다 세션이 분리되며 스레드 내 후속 메시지는 @멘션할 필요가 없습니다\u{1e}" +
 "스레드당 하나의 세션\u{1e}" +
+"봇에게 직접 메시지를 보내거나 그룹에서 @멘션하여 시작합니다. 채팅(또는 토픽)마다 별도 세션이 유지됩니다\u{1e}" +
+"대화마다 별도 세션\u{1e}" +
+"모든 Telegram 메시지가 하나의 세션으로 들어갑니다. 상시 대기 어시스턴트에 적합합니다\u{1e}" +
+"하나의 공유 세션\u{1e}" +
 "소유자 미지정\u{1e}" +
 "{name} (나)\u{1e}" +
 "원격\u{1e}" +
@@ -10479,7 +10507,9 @@ let ko_packed : String =
 "앞으로 받는 모든 메시지가 하나의 세션으로 전달되며, 각 그룹의 기존 세션은 더 이상 새 메시지를 받지 않습니다. 기록은 유지됩니다.\u{1e}" +
 "Feishu\u{1e}" +
 "참여 중인 그룹의 모든 메시지가 세션으로 전달됩니다.\u{1e}" +
+"봇이 Telegram에서 받는 모든 메시지가 세션으로 들어갑니다.\u{1e}" +
 "한 번 @멘션되면 같은 그룹의 후속 메시지에는 다시 @멘션할 필요가 없습니다.\u{1e}" +
+"Telegram의 모든 개인 메시지가 세션으로 들어갑니다. 그룹에서는 봇을 @멘션하거나 봇에 답장한 메시지만 들어갑니다.\u{1e}" +
 "연결은 Slack 앱처럼 사용자가 {name}에 접근하는 통로입니다. 각 연결은 하나의 station에 위치하며 모델에 연결됩니다.\u{1e}" +
 "연결 추가\u{1e}" +
 "첫 연결 추가\u{1e}" +
@@ -10627,6 +10657,8 @@ let ko_packed : String =
 "워크스페이스 플러그인\u{1e}" +
 "데스크톱과 넓은 화면의 창 모서리에 실행 중인 에이전트 수와 실시간 토큰 출력 속도를 표시하며, 미니(Mini)·그래프 포함·목록 확장 모드를 자유롭게 전환할 수 있습니다\u{1e}" +
 "실시간 속도 오버레이\u{1e}" +
+"「연결 › 추가」에서 @BotFather로 만든 봇으로 Telegram에 연결합니다\u{1e}" +
+"Telegram 연결\u{1e}" +
 "실험적 기능\u{1e}" +
 "Windows에서 4배 그레이스케일 안티앨리어싱과 극성별 감마 보정으로 글자를 그리고(유리 패널 포함), 화면 중국어 글꼴을 직접 고르지 않았으면 Noto Sans SC 가변 글꼴을 자동으로 씁니다. 끄면 바로 시스템 기본값으로 돌아갑니다\u{1e}" +
 "Windows 글자 렌더링 향상\u{1e}" +
@@ -12703,6 +12735,10 @@ let zh_packed : String =
 "所有群共用一个会话\u{1e}" +
 "在群里 @ 它就开一个 thread，回复都留在 thread 里；每个 thread 一个会话，thread 里的后续消息无需再 @\u{1e}" +
 "每个 thread 一个会话\u{1e}" +
+"私聊机器人或在群里 @ 它即开始，每个对话（或话题）独立会话\u{1e}" +
+"每个对话一个会话\u{1e}" +
+"所有 Telegram 消息都进入同一个会话，适合长期值守的个人助手\u{1e}" +
+"共用一个会话\u{1e}" +
 "未设置所属用户\u{1e}" +
 "{name}（你）\u{1e}" +
 "远程\u{1e}" +
@@ -12977,7 +13013,9 @@ let zh_packed : String =
 "此后它收到的消息都将进入同一个会话；各群现有的会话不再接收新消息。记录会保留。\u{1e}" +
 "飞书\u{1e}" +
 "它所在的群里的每条消息都会进入会话。\u{1e}" +
+"机器人在 Telegram 里收到的每条消息都会进入会话。\u{1e}" +
 "被 @ 后，同一个群里的后续消息无需再 @。\u{1e}" +
+"Telegram 私聊里的每条消息都会进入会话；群里只有 @ 机器人或回复机器人的消息才会进入。\u{1e}" +
 "连接是用户访问 {name} 的入口，例如 Slack app。每个连接位于一台 station 上，并绑定一个模型。\u{1e}" +
 "添加连接\u{1e}" +
 "添加第一个连接\u{1e}" +
@@ -13125,6 +13163,8 @@ let zh_packed : String =
 "工作区插件\u{1e}" +
 "在桌面端和宽屏窗口角落显示当前运行中的 agent 数量与实时 token 输出速度，支持极简（Mini）、带曲线与展开列表三档自由切换\u{1e}" +
 "实时速率悬浮窗\u{1e}" +
+"在「连接 › 添加」里用你在 @BotFather 创建的机器人连到 Telegram\u{1e}" +
+"Telegram 连接\u{1e}" +
 "实验性功能\u{1e}" +
 "在 Windows 上以 4 倍灰度抗锯齿与极性 Gamma 校准绘制文字（含玻璃浮层），并在未手选界面中文字体时自动启用思源黑体可变字体；关闭后立即恢复系统默认\u{1e}" +
 "Windows 文字渲染增强\u{1e}" +
@@ -15201,6 +15241,10 @@ let zh_tw_packed : String =
 "所有群組共用一個會話\u{1e}" +
 "在群組裡 @ 它就開一個 thread，回覆都留在 thread 裡；每個 thread 一個會話，thread 裡的後續訊息無需再 @\u{1e}" +
 "每個 thread 一個會話\u{1e}" +
+"私訊機器人或在群組中 @ 它即開始，每個對話（或話題）獨立會話\u{1e}" +
+"每個對話一個會話\u{1e}" +
+"所有 Telegram 訊息都進入同一個會話，適合長期值守的個人助手\u{1e}" +
+"共用一個會話\u{1e}" +
 "未設定所屬使用者\u{1e}" +
 "{name}（你）\u{1e}" +
 "遠端\u{1e}" +
@@ -15475,7 +15519,9 @@ let zh_tw_packed : String =
 "此後它收到的訊息都將進入同一個會話；各群組現有的會話不再接收新訊息。紀錄會保留。\u{1e}" +
 "飛書\u{1e}" +
 "它所在的群組裡的每則訊息都會進入會話。\u{1e}" +
+"機器人在 Telegram 裡收到的每則訊息都會進入會話。\u{1e}" +
 "被 @ 後，同一個群組裡的後續訊息無需再 @。\u{1e}" +
+"Telegram 私訊裡的每則訊息都會進入會話；群組中只有 @ 機器人或回覆機器人的訊息才會進入。\u{1e}" +
 "連線是使用者存取 {name} 的入口，例如 Slack app。每個連線位於一台 station 上，並綁定一個模型。\u{1e}" +
 "新增連線\u{1e}" +
 "新增第一個連線\u{1e}" +
@@ -15623,6 +15669,8 @@ let zh_tw_packed : String =
 "工作區外掛\u{1e}" +
 "在桌面端和寬螢幕視窗角落顯示目前執行中的 agent 數量與即時 token 輸出速度，支援極簡（Mini）、帶曲線與展開列表三檔自由切換\u{1e}" +
 "即時速率懸浮窗\u{1e}" +
+"在「連線 › 新增」中用你在 @BotFather 建立的機器人連到 Telegram\u{1e}" +
+"Telegram 連線\u{1e}" +
 "實驗性功能\u{1e}" +
 "在 Windows 上以 4 倍灰階抗鋸齒與極性 Gamma 校準繪製文字（含玻璃浮層），並在未手選介面中文字體時自動啟用思源黑體可變字體；關閉後立即恢復系統預設\u{1e}" +
 "Windows 文字渲染增強\u{1e}" +

@@ -408,6 +408,15 @@ const weixinBlank = (rebind: string | null = null): J => ({
   rebind, code: "", registration: null, registered: null, tried: null, creating: false, error: null, connect: null,
 });
 
+/// The Telegram path's own: model + mode, the bot's token (checked with Telegram before the connect is made), then the
+/// pairing code that binds the maker's Telegram account.
+const TELEGRAM_STEPS = ["telegramBind", "telegramToken", "telegramPair"];
+const telegramBlank = (): J => ({
+  token: "", checked: null, identity: null, webhook: null, takeOver: false, errors: [], creating: false, error: null, connect: null, pairing: null,
+});
+/// What BotFather hands out: the bot's id, a colon and a secret.
+const TELEGRAM_TOKEN = /^[0-9]{5,20}:[A-Za-z0-9_-]{30,64}$/;
+
 /// The Comma path's own: its agents' model, then the line Comma's still.fail plugin shows (`comma <server> <token>`).
 const COMMA_STEPS = ["commaBind", "commaLine"];
 
@@ -435,7 +444,7 @@ const commaLineReady = (line: string) => /^comma\s+(https?|wss?):\/\/\S+\s+[A-Za
 
 /// Each platform's first step of its own (the step after the platform's): where a wizard opened with its platform
 /// chosen already (`input.platform`, the app's choice of it before a station) begins.
-const PLATFORM_FIRST: Record<string, string> = { slack: "team", feishu: "feishuBind", weixin: "weixinBind", comma: "commaBind", group: "groupBind" };
+const PLATFORM_FIRST: Record<string, string> = { slack: "team", feishu: "feishuBind", weixin: "weixinBind", telegram: "telegramBind", comma: "commaBind", group: "groupBind" };
 
 function initial(input: J): J {
   const name = brand.name();
@@ -451,6 +460,7 @@ function initial(input: J): J {
     platform: rebindWeixin !== null ? "weixin" : resume ? "slack" : preset,
     feishu: feishuBlank(),
     weixin: weixinBlank(rebindWeixin),
+    telegram: telegramBlank(),
     comma: { line: "", error: null },
     group: groupBlank(),
     resume: get(input, "resume") ?? null,
@@ -492,6 +502,12 @@ function registrationOf(overview: J, f: J): J {
 function weixinRegistrationOf(overview: J, w: J): J {
   if (typeof get(w, "registration") !== "string") return null;
   return arr(get(overview, "weixinRegistrations")).find((r) => get(r, "id") === w.registration) ?? w.registered ?? null;
+}
+
+/// A Telegram connect's pairing code as the station says it (the overview), else as it was last given.
+function telegramPairingOf(overview: J, tg: J): J {
+  if (typeof get(tg, "connect") !== "string") return null;
+  return arr(get(overview, "telegramPairings")).find((p) => get(p, "connect") === tg.connect) ?? tg.pairing ?? null;
 }
 
 /// What the wizard reads besides its own: the model control of the connect being added (choose.ts).
@@ -575,7 +591,7 @@ export class ConnectFlows {
     for (const field of ["adding", "requireMention", "threads"]) if (get(patch, field) !== undefined && typeof patch[field] !== "boolean") throw CoreError.invalid(t("core-misc.params.not_bool"));
     if (get(patch, "mode") !== undefined && patch.mode !== "single-session" && patch.mode !== "multi-session") throw CoreError.invalid(t("core-misc.connect.no_such_mode"));
     const platform = get(patch, "platform");
-    if (platform !== undefined && platform !== "slack" && platform !== "feishu" && platform !== "weixin" && platform !== "comma" && platform !== "group") throw CoreError.invalid(t("core-misc.connect.not_ready"));
+    if (platform !== undefined && platform !== "slack" && platform !== "feishu" && platform !== "weixin" && platform !== "telegram" && platform !== "comma" && platform !== "group") throw CoreError.invalid(t("core-misc.connect.not_ready"));
     const comma = get(patch, "comma");
     if (comma !== undefined) {
       if (!isObject(comma) || (get(comma, "line") !== undefined && typeof comma.line !== "string")) throw CoreError.invalid(t("core-misc.params.not_text"));
@@ -603,6 +619,16 @@ export class ConnectFlows {
       d.value.weixin ??= weixinBlank();
       if (typeof weixin.code === "string") Object.assign(d.value.weixin, { code: weixin.code, error: null });
     }
+    const telegram = get(patch, "telegram");
+    if (telegram !== undefined) {
+      if (!isObject(telegram)) throw CoreError.invalid(t("core-misc.params.not_text"));
+      if (get(telegram, "token") !== undefined && typeof telegram.token !== "string") throw CoreError.invalid(t("core-misc.params.not_text"));
+      if (get(telegram, "takeOver") !== undefined && typeof telegram.takeOver !== "boolean") throw CoreError.invalid(t("core-misc.params.not_bool"));
+      const w = (d.value.telegram ??= telegramBlank());
+      // (another token is another bot: what was found of the last one goes)
+      if (typeof telegram.token === "string" && telegram.token !== w.token) Object.assign(w, { token: telegram.token, identity: null, errors: [], webhook: null, takeOver: false, checked: null, error: null });
+      if (typeof telegram.takeOver === "boolean") w.takeOver = telegram.takeOver;
+    }
     // (a platform picked on the platform's step shown for one chosen before it opened that the station does not offer,
     // as value says: the platform's step it is, so the platform picked never lands on the one asked for's first step)
     if (platform !== undefined && d.value.presetPlatform === true) {
@@ -624,13 +650,15 @@ export class ConnectFlows {
     const step = str(view.step, "team");
     const allowed =
       to === "back" ||
-      (step === "platform" && (target === "team" || (target === "feishuBind" && view.platforms.includes("feishu")) || (target === "weixinBind" && view.platforms.includes("weixin")) || (target === "commaBind" && view.platforms.includes("comma")) || (target === "groupBind" && view.platforms.includes("group")))) ||
+      (step === "platform" && (target === "team" || (target === "feishuBind" && view.platforms.includes("feishu")) || (target === "weixinBind" && view.platforms.includes("weixin")) || (target === "telegramBind" && view.platforms.includes("telegram")) || (target === "commaBind" && view.platforms.includes("comma")) || (target === "groupBind" && view.platforms.includes("group")))) ||
       (step === "groupBind" && target === "groupForm" && view.canCreate === true) ||
       (step === "commaBind" && target === "commaLine" && view.canCreate === true) ||
       (step === "feishuBind" && target === "feishuWay" && view.canCreate === true) ||
       (step === "feishuWay" && target === "feishuApp") ||
       ((step === "feishuScan" || step === "feishuApp") && target === "feishuWay") ||
       (step === "weixinScan" && target === "weixinBind" && get(view.weixin, "rebind") === null) ||
+      (step === "telegramBind" && target === "telegramToken" && view.canCreate === true) ||
+      (step === "telegramToken" && target === "telegramBind") ||
       (step === "team" && (target === "token" || target === "manual")) ||
       (step === "team" && target === "app" && view.chosen !== null) ||
       ((step === "app" || step === "manual") && target === "team") ||
@@ -643,7 +671,7 @@ export class ConnectFlows {
       d.value.presetPlatform = false;
       d.value.platform = null;
     }
-    if (step === "platform") d.value.platform = target === "team" ? "slack" : target === "weixinBind" ? "weixin" : target === "commaBind" ? "comma" : target === "groupBind" ? "group" : "feishu";
+    if (step === "platform") d.value.platform = target === "team" ? "slack" : target === "weixinBind" ? "weixin" : target === "telegramBind" ? "telegram" : target === "commaBind" ? "comma" : target === "groupBind" ? "group" : "feishu";
     d.value.step = target;
     this.#store.invalidate(topic);
     return {};
@@ -679,12 +707,14 @@ export class ConnectFlows {
     const feishu = v.platform === "feishu" && (FEISHU_STEPS.includes(step) || step === "done");
     const weixin = v.platform === "weixin" && (WEIXIN_STEPS.includes(step) || step === "done");
     const weixinRebind = weixin && typeof get(v.weixin, "rebind") === "string";
+    const telegram = v.platform === "telegram" && (TELEGRAM_STEPS.includes(step) || step === "done");
     const comma = v.platform === "comma" && (COMMA_STEPS.includes(step) || step === "done");
     const group = v.platform === "group" && (GROUP_STEPS.includes(step) || step === "done");
     const mobile = v.mobile === true;
     const title = step === "platform" ? "core-misc.connect.title.platform"
-      : step === "feishuBind" || step === "weixinBind" || step === "commaBind" || step === "groupBind" ? "core-misc.connect.title.bind"
+      : step === "feishuBind" || step === "weixinBind" || step === "telegramBind" || step === "commaBind" || step === "groupBind" ? "core-misc.connect.title.bind"
       : step === "weixinScan" ? "core-misc.connect.title.weixinScan"
+      : step === "telegramToken" || step === "telegramPair" ? `core-misc.connect.title.${step}`
       : step === "commaLine" ? "core-misc.connect.title.commaLine"
       : step === "groupForm" ? "core-misc.connect.title.groupForm"
       : FEISHU_STEPS.includes(step) ? `core-misc.connect.title.${step}`
@@ -709,13 +739,17 @@ export class ConnectFlows {
       ? ["weixinScan"]
       : weixin
       ? [...head, ...WEIXIN_STEPS]
+      : telegram
+      ? [...head, ...TELEGRAM_STEPS]
       : feishu
       ? [...head, "feishuBind", "feishuWay", step === "feishuApp" ? "feishuApp" : "feishuScan"]
       : multiPlatform && typeof v.resume !== "string" && !preset ? ["platform", ...slackOrder] : slackOrder;
     const back =
       step === "platform" ? "close"
-        : step === "feishuBind" || step === "weixinBind" || step === "commaBind" || step === "groupBind" ? (preset ? "close" : "platform")
+        : step === "feishuBind" || step === "weixinBind" || step === "telegramBind" || step === "commaBind" || step === "groupBind" ? (preset ? "close" : "platform")
         : step === "weixinScan" ? (weixinRebind ? "close" : "weixinBind")
+        : step === "telegramToken" ? "telegramBind"
+        : step === "telegramPair" ? "close"
         : step === "commaLine" ? "commaBind"
         : step === "groupForm" ? "groupBind"
         : step === "feishuWay" ? "feishuBind"
@@ -747,9 +781,10 @@ export class ConnectFlows {
     v.pick = picked;
     v.feishu = feishuView(v.feishu, overview, d.pending);
     v.weixin = weixinView(v.weixin ?? weixinBlank(), overview, d.pending);
+    v.telegram = telegramView(v.telegram ?? telegramBlank(), overview, d.pending);
     v.comma = { line: str(v.comma?.line), ready: commaLineReady(str(v.comma?.line)), error: v.comma?.error ?? null };
     v.group = groupView(v.group ?? groupBlank());
-    v.modeWords = present.modeWords(feishu ? "feishu" : weixin ? "weixin" : group ? "group" : null);
+    v.modeWords = present.modeWords(feishu ? "feishu" : weixin ? "weixin" : telegram ? "telegram" : group ? "group" : null);
     v.sections = present.slackSections();
     return v;
   }
@@ -770,6 +805,11 @@ export class ConnectFlows {
       else [name, p] = ["weixin.register", { bind: bindOf(v.pick), mode: v.mode, requireMention: v.requireMention }];
     }
     else if (action === "verify" && step === "weixinScan" && v.weixin.canVerify === true && typeof get(v.weixin.registration, "id") === "string") [name, p] = ["weixin.verify", { id: get(v.weixin.registration, "id"), code: v.weixin.code.trim() }];
+    else if (action === "verify" && step === "telegramToken" && v.telegram.canVerify === true) [name, p] = ["telegram.verify", { botToken: v.telegram.token.trim() }];
+    else if (action === "create" && step === "telegramToken" && v.canCreate === true && v.telegram.verified === true && (v.telegram.webhook === null || v.telegram.webhook === undefined || v.telegram.takeOver === true)) {
+      [name, p] = ["telegram.createConnect", { telegram: { botToken: v.telegram.token.trim(), takeOverWebhook: v.telegram.takeOver === true }, bind: bindOf(v.pick), mode: v.mode, requireMention: v.requireMention }];
+    }
+    else if (action === "pair" && step === "telegramPair" && typeof v.telegram.connect === "string") [name, p] = ["telegram.pair", { id: v.telegram.connect }];
     else if (action === "verify" && step === "feishuApp" && v.feishu.canVerify === true) [name, p] = ["feishu.verify", feishuApp(v.feishu)];
     else if (action === "create" && v.canCreate === true && ((step === "feishuApp" && v.feishu.verified === true) || (step === "feishuScan" && get(v.feishu.registration, "state") === "done"))) {
       const app = step === "feishuApp" ? feishuApp(v.feishu) : { registration: get(v.feishu.registration, "id") };
@@ -800,6 +840,8 @@ export class ConnectFlows {
     if (name === "feishu.createConnect") Object.assign(d.value.feishu, { creating: true, error: null });
     if (name === "feishu.register") d.value.feishu.error = null;
     if (name === "weixin.createConnect") Object.assign((d.value.weixin ??= weixinBlank()), { creating: true, error: null });
+    if (name === "telegram.createConnect") Object.assign((d.value.telegram ??= telegramBlank()), { creating: true, error: null });
+    if (name === "telegram.verify" || name === "telegram.pair") (d.value.telegram ??= telegramBlank()).error = null;
     if (name === "weixin.register" || name === "weixin.verify") (d.value.weixin ??= weixinBlank()).error = null;
     this.#store.invalidate(topic);
     return [d.generation, name, p];
@@ -874,9 +916,11 @@ export class ConnectFlows {
     if (action === "create") {
       d.value.feishu.creating = false;
       if (d.value.weixin) d.value.weixin.creating = false;
+      if (d.value.telegram) d.value.telegram.creating = false;
     }
     if ("err" in result && d.value.platform === "feishu" && (action === "create" || action === "register")) d.value.feishu.error = result.err.message;
     if ("err" in result && d.value.platform === "weixin" && (action === "create" || action === "register" || action === "verify")) (d.value.weixin ??= weixinBlank()).error = result.err.message;
+    if ("err" in result && d.value.platform === "telegram" && (action === "create" || action === "verify" || action === "pair")) (d.value.telegram ??= telegramBlank()).error = result.err.message;
     if ("err" in result && d.value.platform === "comma" && action === "create") d.value.comma.error = result.err.message;
     if ("err" in result && d.value.platform === "group" && action === "create") (d.value.group ??= groupBlank()).error = result.err.message;
     if ("ok" in result) {
@@ -893,6 +937,19 @@ export class ConnectFlows {
         const registered = { id: get(r, "id"), url: get(r, "url"), expiresAt: get(r, "expiresAt"), state: "waiting" };
         Object.assign(d.value.feishu, { registration: get(r, "id") ?? null, registered, tried: null, error: null, connect: null });
         d.value.step = "feishuScan";
+      }
+      else if (action === "verify" && d.value.platform === "telegram" && d.value.step === "telegramToken") {
+        const w = (d.value.telegram ??= telegramBlank());
+        Object.assign(w, { identity: get(r, "identity") ?? null, webhook: str(get(r, "webhook")) !== "" ? get(r, "webhook") : null, errors: arr(get(r, "errors")).filter((e) => typeof e === "string"), checked: w.token.trim(), error: null });
+      }
+      else if (action === "create" && d.value.platform === "telegram" && d.value.step === "telegramToken") {
+        // (the token is let go as soon as it is kept: the station has it)
+        const w = (d.value.telegram ??= telegramBlank());
+        Object.assign(w, { connect: get(r, "id") ?? null, pairing: pairingOf(get(r, "pairing")), token: "", takeOver: false, error: null });
+        d.value.step = "telegramPair";
+      }
+      else if (action === "pair" && d.value.platform === "telegram" && d.value.step === "telegramPair") {
+        (d.value.telegram ??= telegramBlank()).pairing = pairingOf(r);
       }
       else if (action === "verify" && d.value.platform === "weixin" && d.value.step === "weixinScan") {
         const w = (d.value.weixin ??= weixinBlank());
@@ -1027,6 +1084,40 @@ function weixinView(w: J, overview: J, pending: boolean): J {
     const qrCode = qrOf(url);
     if (qrCode !== null) out.qr = qrCode;
   }
+  return out;
+}
+
+/// A pairing code as kept: what the station said of it, and nothing else (an answer carries the overview too).
+function pairingOf(r: unknown): J {
+  if (!isObject(r) || typeof r.code !== "string" || typeof r.connect !== "string") return null;
+  return { connect: r.connect, code: r.code, link: str(r.link), expiresAt: typeof r.expiresAt === "number" ? r.expiresAt : 0 };
+}
+
+/// The Telegram path as drawn: the token as typed and whether it was checked as it is, whose bot it is and the webhook it
+/// has, the connect being added and why that failed, then the pairing code under way and who is paired.
+function telegramView(w: J, overview: J, pending: boolean): J {
+  const token = str(w.token);
+  const shaped = TELEGRAM_TOKEN.test(token.trim());
+  const checked = w.checked === token.trim() && shaped;
+  const made = typeof w.connect === "string";
+  const errors: string[] = checked ? w.errors : [];
+  const connect = made ? arr(get(overview, "connects")).find((c) => get(c, "id") === w.connect) : undefined;
+  const out: J = {
+    token,
+    canVerify: !pending && shaped,
+    tokenError: token.trim() !== "" && !shaped ? t("core-misc.connect.telegram.badToken") : null,
+    verified: checked && w.identity !== null && errors.length === 0,
+    webhook: checked ? (w.webhook ?? null) : null,
+    takeOver: w.takeOver === true,
+    errors,
+    creating: w.creating === true,
+    error: w.error ?? null,
+    connect: w.connect ?? null,
+    users: arr(get(get(connect, "telegram"), "users")),
+  };
+  if ((checked || made) && w.identity !== null) out.identity = w.identity;
+  const pairing = telegramPairingOf(overview, w);
+  if (pairing !== null) out.pairing = pairing;
   return out;
 }
 

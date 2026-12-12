@@ -200,7 +200,7 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         // splitting non-window credits/detail onto Line 3 drops empty inline pick boxes (-5 laid, +1 made for sub-foot anchor: 508→509 made, 358→353 laid))
         // a row's own state as a tag after its station's name: 509→515 made, 353 laid)
         // (the place come in made in a node of its own that puts it by as another comes to rest over it, sfapp covered_parked: +2 made, +1 laid)
-        if !(home_again_peak.v == (if place == "profiles" { (517, 0, 354) } else { (477, 0, 330) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}") }
+        if !(home_again_peak.v == (if place == "profiles" { (517, 0, 354) } else { (479, 0, 331) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}") }
         t.run_for(sfapptest::kept_switch_over_ms)
         home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
         halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
@@ -365,7 +365,8 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       } else if place == "connects" {
         // (-2 made/-1 laid: a page's room under its last block its list's end_room, no block of it;
         // compact grouped Connects rows with inline session counts & metadata slots: 440→648 +47.3% made, 308→448 +45.5% laid)
-        (650, 0, 449)
+        // (the real-size fixture gained a Telegram connect on its second station: 650→652 made, 449→450 laid; phone 477→479, 330→331)
+        (652, 0, 450)
       } else {
         // (用量's controls that are a button only while they filter, its rank rows and its legend, each over
         // action_box_while_node's pick; 3 seg_fill_nodes -> made unchanged, +9 initial laid; -1 structure-box in usage_node;

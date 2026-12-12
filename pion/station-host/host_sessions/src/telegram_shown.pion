@@ -1,0 +1,112 @@
+import "base_codec"
+import "host_connects"
+import "host_upkeep"
+import "sql_db"
+
+// What a Telegram connect's chats are shown beyond what the agents post (station/src/telegram/surface.ts `working`,
+// `cardEnded`; card-ends.ts `showEnded`): "typing" once as an agent starts working, and the buttons of a question that
+// stopped waiting other than by its buttons taken away, with why said under its words. Both are best effort, and run on
+// `connect_pool` (never the sessions actor, which never calls the Bot API).
+
+struct TelegramShowJob {
+  data : String
+  connect_id : String
+  channel : String
+  thread_ts : String
+  // The status words of a "typing" ("" for a card's end).
+  status : String
+  // A card that stopped waiting: its message's id, words and card, why it ended (card-ends.ts `CardEnd.why`), and who
+  // wrote the message that ended it.
+  ts : String
+  text : String
+  card : String
+  ended : String
+  by : String
+}
+
+fn TelegramShowJob::run(self : TelegramShowJob, w : World) -> Unit {
+  let cfg = match telegram_config_of(self.data, self.connect_id) { Some(c) => c; None => return }
+  if self.ended == "" {
+    host_connects::telegram_working(cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
+    return
+  }
+  let card = match base_codec::json_parse(self.card) { Ok(c) => c; Err(_) => return }
+  let words = host_upkeep::config_lang(w, self.data)
+  let name = if self.ended == "message" && self.by != "" {
+    match host_connects::telegram_known_person(self.data, self.connect_id, self.by) { Some(n) => n; None => "" }
+  } else { "" }
+  let ended = slack_ended_words(sfield(card, "type"), self.ended, name, words)
+  host_connects::telegram_card_ended(words, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
+}
+
+/// "typing" in a Telegram thread (best effort, nothing repeated), off the sessions actor.
+fn telegram_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+  let job = TelegramShowJob::{ data: data, connect_id: connect_id, channel: channel, thread_ts: thread_ts, status: status, ts: "", text: "", card: "", ended: "", by: "" }
+  let _ = submit_routed_forward(pool, waits, Job::TelegramShow(job))
+}
+
+// The Telegram cards that stopped waiting since the sessions actor last looked (card-ends.ts `showEnded`), followed as
+// `SlackCardsShown` follows Slack's: each card posted in a Telegram thread from the entry that holds it, those waiting as
+// the station starts too, so one replaced before a look is still found.
+struct TelegramCardsShown {
+  mut after : Int64
+  mut looked : Bool
+  open : Map[Int64, (Int64, Int64)]
+}
+
+fn TelegramCardsShown::new() -> TelegramCardsShown { TelegramCardsShown::{ after: 0L, looked: false, open: Map::new() } }
+
+fn TelegramCardsShown::look(self : TelegramCardsShown, db : sql_db::Db, data : String, pool : WaitPool, waits : WaitPool) -> Unit {
+  if !self.looked {
+    self.looked = true
+    self.after = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) { Ok(Some(r)) => slack_int(r, "m"); _ => 0L }
+    match db.all("SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p JOIN threads t ON t.id=p.thread JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'telegram:%'", []) {
+      Ok(rows) => { for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) } }
+      Err(_) => ()
+    }
+    return
+  }
+  match db.all("SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'telegram:%' ORDER BY e.rowid LIMIT 500", [sql_db::int64_to_json(self.after)]) {
+    Ok(rows) => {
+      for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) }
+      if rows.length() > 0 { self.after = slack_int(rows[rows.length() - 1], "id") }
+    }
+    Err(_) => return
+  }
+  let gone : Array[Int64] = []
+  for id in self.open.keys() {
+    let (thread, n) = self.open[id]
+    let waits_still = match db.first("SELECT 1 FROM pending_cards WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; Ok(None) => false; Err(_) => true }
+    if !waits_still {
+      gone.push(id)
+      match build_telegram_card_ended_job(db, data, thread, n) {
+        Some(job) => { let _ = submit_routed_forward(pool, waits, Job::TelegramShow(job)) }
+        None => ()
+      }
+    }
+  }
+  for id in gone { let _ = self.open.remove(id) }
+}
+
+/// The job that changes a card that stopped waiting, or none when it is not to be (its post is not a card of options or
+/// text, it was ended by a button pressed, which changed it already, or no connect holds its thread).
+fn build_telegram_card_ended_job(db : sql_db::Db, data : String, thread : Int64, n : Int64) -> Option[TelegramShowJob] {
+  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id WHERE e.thread=?1 AND e.n=?2 AND th.surface LIKE 'telegram:%' ORDER BY m.joined_at DESC LIMIT 1", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) { Ok(Some(r)) => r; _ => return None }
+  let card_text = text_column(row, "card")
+  let card = match base_codec::json_parse(card_text) { Ok(c) => c; Err(_) => return None }
+  let kind = sfield(card, "type")
+  let ts = text_column(row, "ts")
+  if (kind != "options" && kind != "text") || ts == "" { return None }
+  let (why, by) = match resolve_slack_card_ended_reason(db, thread, n, text_column(row, "author")) {
+    Some(pair) => pair
+    None => ("message", "")
+  }
+  if why == "message" {
+    // (a button pressed is a message of its own, `cb-<id>`: the live loop changed the card as it was pressed)
+    match db.first("SELECT ts FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='person' ORDER BY n LIMIT 1", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
+      Ok(Some(r)) if text_column(r, "ts").starts_with("cb-") => return None
+      _ => ()
+    }
+  }
+  Some(TelegramShowJob::{ data: data, connect_id: text_column(row, "connect"), channel: text_column(row, "channel"), thread_ts: text_column(row, "thread_ts"), status: "", ts: ts, text: text_column(row, "text"), card: card_text, ended: why, by: by })
+}

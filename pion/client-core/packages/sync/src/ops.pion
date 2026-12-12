@@ -925,7 +925,7 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
   op.starts_with("machineSessions.") || op.starts_with("profile.") || op.starts_with("skill.") || op.starts_with("login.") {
     return ops_preset_profile_request(op, params)
   }
-  if op.starts_with("connect.") || op.starts_with("feishu.") || op.starts_with("weixin.") || op.starts_with("comma.") || op.starts_with("group.") || op.starts_with("slack.") {
+  if op.starts_with("connect.") || op.starts_with("feishu.") || op.starts_with("weixin.") || op.starts_with("telegram.") || op.starts_with("comma.") || op.starts_with("group.") || op.starts_with("slack.") {
     return ops_connect_request(op, params)
   }
   if op.starts_with("software.") || op.starts_with("drive.") || op.starts_with("machineLogin.") ||

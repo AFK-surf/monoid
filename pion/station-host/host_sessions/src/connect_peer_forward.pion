@@ -694,6 +694,15 @@ fn dispatch_connect_inbound(
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
 ) -> Bool {
+  // (a person not paired sends a Telegram connect's pairing code: no chat, so never a message of any thread)
+  if ev.kind == "telegram-pair" {
+    let ok = telegram_redeem(w, owner.data, ev)
+    match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+    if ok && owner.box.send(Request::PublishOverview) { wake() }
+    return false
+  }
+  // (a Telegram message changed is an edit as a Slack one is)
+  let ev = if ev.kind == "telegram-edit" { host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit" } } else { ev }
   // (a message of someone else's is the thread's newest now: where it stands goes under none of the bot's before it)
   if ev.kind == "slack" { slack_heard_other(Some(remoting.connect_stands), ev.connect_id, ev.channel, ev.thread_ts) }
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")

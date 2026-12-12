@@ -95,6 +95,7 @@ fn cc_place_of_surface(surface : String) -> String {
   else if surface.starts_with("comma:") { "Comma" }
   else if surface.starts_with("group:") { "group" }
   else if surface.starts_with("weixin:") { "WeChat" }
+  else if surface.starts_with("telegram:") { "Telegram" }
   else { "Slack" }
 }
 

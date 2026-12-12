@@ -1695,6 +1695,30 @@ let drawables : collections::OrderedMap[String, pixels::Vector] = collections::o
     tx: 0.0,
     ty: 0.0,
   }],
+}), ("telegram", pixels::Vector::{
+  w: 48.0,
+  h: 48.0,
+  layers: [pixels::VectorPath::{
+    d: "M24 4C35.05 4 44 12.95 44 24C44 35.05 35.05 44 24 44C12.95 44 4 35.05 4 24C4 12.95 12.95 4 24 4Z",
+    fill: 0x229ED9FFL,
+    stroke: 0x00000000L,
+    width: 0.0,
+    even_odd: false,
+    sx: 1.0,
+    sy: 1.0,
+    tx: 0.0,
+    ty: 0.0,
+  }, pixels::VectorPath::{
+    d: "M36 14L9.5 24.3C8.2 24.8 8.3 25.7 9.4 26L16.2 28.2L32 18.4C32.7 18 33.3 18.2 32.8 18.7L20 30.3L19.5 37.2C20.2 37.2 20.5 36.9 20.9 36.5L24.2 33.3L31 38.3C32.2 39 33.1 38.6 33.4 37.2L38 15.6C38.5 13.8 37.5 13.1 36 14Z",
+    fill: 0xFFFFFFFFL,
+    stroke: 0x00000000L,
+    width: 0.0,
+    even_odd: false,
+    sx: 1.0,
+    sy: 1.0,
+    tx: 0.0,
+    ty: 0.0,
+  }],
 }), ("stillfail_mark", pixels::Vector::{
   w: 32.0,
   h: 32.0,
@@ -8115,6 +8139,7 @@ let words_keys : String =
 "web-pages.connect.added\u{1e}" +
 "web-pages.connect.added.comma\u{1e}" +
 "web-pages.connect.added.group\u{1e}" +
+"web-pages.connect.added.telegram\u{1e}" +
 "web-pages.connect.added.weixin\u{1e}" +
 "web-pages.connect.afterChange\u{1e}" +
 "web-pages.connect.auto\u{1e}" +
@@ -8151,11 +8176,13 @@ let words_keys : String =
 "web-pages.connect.deleteBody.comma\u{1e}" +
 "web-pages.connect.deleteBody.feishu\u{1e}" +
 "web-pages.connect.deleteBody.group\u{1e}" +
+"web-pages.connect.deleteBody.telegram\u{1e}" +
 "web-pages.connect.deleteBody.weixin\u{1e}" +
 "web-pages.connect.deleteBodySessions\u{1e}" +
 "web-pages.connect.deleteBodySessions.comma\u{1e}" +
 "web-pages.connect.deleteBodySessions.feishu\u{1e}" +
 "web-pages.connect.deleteBodySessions.group\u{1e}" +
+"web-pages.connect.deleteBodySessions.telegram\u{1e}" +
 "web-pages.connect.deleteBodySessions.weixin\u{1e}" +
 "web-pages.connect.deleteConfirm\u{1e}" +
 "web-pages.connect.deleted\u{1e}" +
@@ -8163,6 +8190,7 @@ let words_keys : String =
 "web-pages.connect.disabled.comma\u{1e}" +
 "web-pages.connect.disabled.feishu\u{1e}" +
 "web-pages.connect.disabled.group\u{1e}" +
+"web-pages.connect.disabled.telegram\u{1e}" +
 "web-pages.connect.disabled.weixin\u{1e}" +
 "web-pages.connect.disabling\u{1e}" +
 "web-pages.connect.enable\u{1e}" +
@@ -8309,6 +8337,7 @@ let words_keys : String =
 "web-pages.connect.recentNone.comma\u{1e}" +
 "web-pages.connect.recentNone.feishu\u{1e}" +
 "web-pages.connect.recentNone.group\u{1e}" +
+"web-pages.connect.recentNone.telegram\u{1e}" +
 "web-pages.connect.recentNone.weixin\u{1e}" +
 "web-pages.connect.reconnect\u{1e}" +
 "web-pages.connect.reconnectFailedShort\u{1e}" +
@@ -8358,6 +8387,30 @@ let words_keys : String =
 "web-pages.connect.takeover.title\u{1e}" +
 "web-pages.connect.takeover.to\u{1e}" +
 "web-pages.connect.teamLead\u{1e}" +
+"web-pages.connect.telegram.bot\u{1e}" +
+"web-pages.connect.telegram.changeToken\u{1e}" +
+"web-pages.connect.telegram.changeTokenHint\u{1e}" +
+"web-pages.connect.telegram.codeCopied\u{1e}" +
+"web-pages.connect.telegram.copyCode\u{1e}" +
+"web-pages.connect.telegram.expired\u{1e}" +
+"web-pages.connect.telegram.expires\u{1e}" +
+"web-pages.connect.telegram.groupsHint\u{1e}" +
+"web-pages.connect.telegram.name\u{1e}" +
+"web-pages.connect.telegram.newCode\u{1e}" +
+"web-pages.connect.telegram.noUsers\u{1e}" +
+"web-pages.connect.telegram.note\u{1e}" +
+"web-pages.connect.telegram.open\u{1e}" +
+"web-pages.connect.telegram.pair\u{1e}" +
+"web-pages.connect.telegram.pairLead\u{1e}" +
+"web-pages.connect.telegram.section\u{1e}" +
+"web-pages.connect.telegram.takeOver\u{1e}" +
+"web-pages.connect.telegram.token\u{1e}" +
+"web-pages.connect.telegram.tokenHint\u{1e}" +
+"web-pages.connect.telegram.unbind\u{1e}" +
+"web-pages.connect.telegram.unbindBody\u{1e}" +
+"web-pages.connect.telegram.users\u{1e}" +
+"web-pages.connect.telegram.verify\u{1e}" +
+"web-pages.connect.telegram.webhook\u{1e}" +
 "web-pages.connect.tokenSavedConnecting\u{1e}" +
 "web-pages.connect.tokenSavedReconnecting\u{1e}" +
 "web-pages.connect.tokenWhy\u{1e}" +
@@ -13052,6 +13105,7 @@ let en_packed : String =
 "Connect added, connecting\u{1e}" +
 "Connect added, connecting to Comma\u{1e}" +
 "Connect added, joining the Group server\u{1e}" +
+"Connect added, connecting to Telegram\u{1e}" +
 "Connect added, connecting to WeChat\u{1e}" +
 "What changes\u{1e}" +
 "Choose model by complexity\u{1e}" +
@@ -13088,11 +13142,13 @@ let en_packed : String =
 "Disconnects from Comma. Remove this device on Comma's still.fail page if needed.\u{1e}" +
 "It disconnects. You need to delete the app in the developer console yourself.\u{1e}" +
 "Disconnects from Group. Server admin must remove the member and device if needed.\u{1e}" +
+"Disconnects from Telegram and stops reading the bot's messages.\u{1e}" +
 "Disconnects from WeChat and stops polling iLink.\u{1e}" +
 "Disconnects from Slack; {n} chats keep history without new messages. Delete the Slack app yourself.\u{1f}Disconnects from Slack; 1 chat keeps history without new messages. Delete the Slack app yourself.\u{1e}" +
 "Disconnects from Comma; {n} chats keep history without new messages. Remove the device in Comma if needed.\u{1f}Disconnects from Comma; 1 chat keeps history without new messages. Remove the device in Comma if needed.\u{1e}" +
 "Disconnects; {n} chats keep history without new messages. Delete the app in the console yourself.\u{1f}Disconnects; 1 chat keeps history without new messages. Delete the app in the console yourself.\u{1e}" +
 "Disconnects from Group; {n} chats keep history without new messages. Server admin removes the member if needed.\u{1f}Disconnects from Group; 1 chat keeps history without new messages. Server admin removes the member if needed.\u{1e}" +
+"Disconnects from Telegram; {n} chats keep history without new messages.\u{1f}Disconnects from Telegram; 1 chat keeps history without new messages.\u{1e}" +
 "Disconnects from WeChat; {n} chats keep history without new messages.\u{1f}Disconnects from WeChat; 1 chat keeps history without new messages.\u{1e}" +
 "Delete connection\u{1e}" +
 "Connect deleted\u{1e}" +
@@ -13100,6 +13156,7 @@ let en_packed : String =
 "Disabled, Comma disconnected\u{1e}" +
 "Disabled and disconnected\u{1e}" +
 "Disabled, Group disconnected\u{1e}" +
+"Disabled, Telegram disconnected\u{1e}" +
 "Disabled, WeChat disconnected\u{1e}" +
 "Disabling\u{1e}" +
 "Enable\u{1e}" +
@@ -13246,6 +13303,7 @@ let en_packed : String =
 "No sessions yet. Each Task Comma gives it starts a session of its own.\u{1e}" +
 "No sessions yet. @-mention {name} in a group or message it directly to start\u{1e}" +
 "No sessions yet. @{name} in a group or message it to start\u{1e}" +
+"No sessions yet. Message {name} in Telegram to start\u{1e}" +
 "No sessions yet. Message {name} in WeChat to start\u{1e}" +
 "Reconnect\u{1e}" +
 "Couldn't reconnect\u{1e}" +
@@ -13295,6 +13353,30 @@ let en_packed : String =
 "Take over connect\u{1e}" +
 "Take over to\u{1e}" +
 "Choose the Slack workspace whose configuration token will create the app.\u{1e}" +
+"Bot\u{1e}" +
+"Change token\u{1e}" +
+"Paste a new token for the same bot (@BotFather /token). A token of another bot is refused.\u{1e}" +
+"Pairing code copied\u{1e}" +
+"Copy the pairing code\u{1e}" +
+"This code has expired. Ask for a new one on the connect's page.\u{1e}" +
+"Expires in {minutes} min\u{1e}" +
+"In groups, @-mention the bot or reply to it. To let it read every group message, turn off Group Privacy in @BotFather (/setprivacy).\u{1e}" +
+"Telegram\u{1e}" +
+"New code\u{1e}" +
+"No account is paired yet\u{1e}" +
+"Use a bot you create in @BotFather to chat in Telegram\u{1e}" +
+"Open in Telegram\u{1e}" +
+"Pair an account\u{1e}" +
+"Send this code to the bot in a private chat, or open the link, to pair your Telegram account.\u{1e}" +
+"Telegram bot\u{1e}" +
+"Remove the webhook and let this Station read the bot\u{1e}" +
+"Bot token\u{1e}" +
+"In Telegram open @BotFather, send /newbot, follow the prompts to name it, then paste the token it gives you here\u{1e}" +
+"Remove\u{1e}" +
+"{name} will no longer be able to talk to this bot.\u{1e}" +
+"Paired accounts\u{1e}" +
+"Check\u{1e}" +
+"This bot has a webhook set ({url}).\u{1e}" +
 "Tokens saved, connecting\u{1e}" +
 "Tokens saved, reconnecting\u{1e}" +
 "With it, {name} creates the Slack app for you: set its name, avatar and permissions here instead of in Slack's admin. Only you can use it; others on this station can't see it.\u{1e}" +
@@ -17977,6 +18059,7 @@ let ja_packed : String =
 "接続を追加しました。Slack に接続中\u{1e}" +
 "接続を追加しました。Comma に接続中\u{1e}" +
 "接続を追加しました。Group サーバーに参加しています\u{1e}" +
+"コネクトを追加しました。Telegram に接続中\u{1e}" +
 "コネクトを追加しました。WeChat に接続中\u{1e}" +
 "変更後の動作\u{1e}" +
 "複雑さでモデルを自動選択\u{1e}" +
@@ -18013,11 +18096,13 @@ let ja_packed : String =
 "Comma との接続を切断します。デバイスを削除する場合は Comma の still.fail ページで操作してください。\u{1e}" +
 "接続を切断します。開発者コンソール上のアプリは手動で削除する必要があります。\u{1e}" +
 "Group との接続を切断します。サーバー上のメンバーとデバイスは管理者が削除する必要があります。\u{1e}" +
+"Telegram との接続を切断し、ボットのメッセージの取得を停止します。\u{1e}" +
 "WeChat との接続を切断し、メッセージ取得を停止します。\u{1e}" +
 "Slack との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。Slack アプリは手動で削除してください。\u{1e}" +
 "Comma との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。デバイスを削除する場合は Comma 側で操作してください。\u{1e}" +
 "接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。開発者コンソール上のアプリは手動で削除してください。\u{1e}" +
 "Group との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。サーバー上のメンバーは管理者が削除する必要があります。\u{1e}" +
+"Telegram との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "WeChat との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "接続を削除\u{1e}" +
 "接続を削除しました\u{1e}" +
@@ -18025,6 +18110,7 @@ let ja_packed : String =
 "無効化し、Comma との接続を切断しました\u{1e}" +
 "無効化し、接続を切断しました\u{1e}" +
 "無効化され、Group との接続が切断されました\u{1e}" +
+"無効化し、Telegram との接続を切断しました\u{1e}" +
 "無効化しました。WeChat との接続を切断しました\u{1e}" +
 "無効化中\u{1e}" +
 "有効化\u{1e}" +
@@ -18171,6 +18257,7 @@ let ja_packed : String =
 "セッションはまだありません。Comma から割り当てられる Task ごとに個別のセッションが開始されます。\u{1e}" +
 "セッションはまだありません。グループで @{name} にメンションするか、直接メッセージを送ると開始できます\u{1e}" +
 "セッションはまだありません。グループ内で @{name} とメンションするか、ダイレクトメッセージを送ると開始できます\u{1e}" +
+"まだセッションがありません。Telegram で {name} にメッセージを送って開始してください\u{1e}" +
 "まだセッションがありません。WeChat で {name} にメッセージを送って開始してください\u{1e}" +
 "再接続\u{1e}" +
 "再接続できませんでした\u{1e}" +
@@ -18220,6 +18307,30 @@ let ja_packed : String =
 "接続を引き継ぐ\u{1e}" +
 "引き継ぎ先\u{1e}" +
 "アプリの作成に使用する Slack ワークスペースの設定トークンを選択します。\u{1e}" +
+"ボット\u{1e}" +
+"トークンを変更\u{1e}" +
+"同じボットの新しいトークンを貼り付けます（@BotFather の /token）。別のボットのトークンは受け付けません。\u{1e}" +
+"ペアリングコードをコピーしました\u{1e}" +
+"ペアリングコードをコピー\u{1e}" +
+"このコードは期限切れです。接続のページで新しいコードを発行してください。\u{1e}" +
+"{minutes} 分後に期限切れ\u{1e}" +
+"グループではボットを @ メンションするか返信してください。グループ内のすべてのメッセージを読ませるには、@BotFather で Group Privacy をオフにします（/setprivacy）。\u{1e}" +
+"Telegram\u{1e}" +
+"新しいコード\u{1e}" +
+"連携済みのアカウントはまだありません\u{1e}" +
+"@BotFather で作成したボットで Telegram 上で会話\u{1e}" +
+"Telegram で開く\u{1e}" +
+"アカウントを連携\u{1e}" +
+"このコードをボットへのプライベートチャットで送信するか、リンクを開くと、あなたの Telegram アカウントを連携できます。\u{1e}" +
+"Telegram ボット\u{1e}" +
+"webhook を削除し、この Station でボットのメッセージを読み取る\u{1e}" +
+"ボットのトークン\u{1e}" +
+"Telegram で @BotFather を開き、/newbot を送信して名前を付け、発行されたトークンをここに貼り付けます\u{1e}" +
+"削除\u{1e}" +
+"{name} はこのボットと会話できなくなります。\u{1e}" +
+"連携済みアカウント\u{1e}" +
+"確認\u{1e}" +
+"このボットには webhook が設定されています（{url}）。\u{1e}" +
 "トークンを保存しました。接続中\u{1e}" +
 "トークンを保存しました。再接続中\u{1e}" +
 "{name} がこのトークンを使って Slack アプリを自動作成します。名前、アイコン、権限をすべてここで設定でき、Slack 管理画面で個別に設定する必要はありません。あなた専用で、この station 上の他のメンバーには表示されません。\u{1e}" +
@@ -22902,6 +23013,7 @@ let ko_packed : String =
 "연결 추가됨, Slack에 연결하는 중\u{1e}" +
 "연결 추가됨, Comma에 연결하는 중\u{1e}" +
 "연결이 추가됨, Group 서버에 합류하는 중\u{1e}" +
+"커넥트가 추가되었습니다. Telegram에 연결 중\u{1e}" +
 "커넥트가 추가되었습니다. WeChat에 연결 중\u{1e}" +
 "변경 후 영향\u{1e}" +
 "복잡도에 따라 모델 자동 선택\u{1e}" +
@@ -22938,11 +23050,13 @@ let ko_packed : String =
 "Comma 연결이 해제됩니다. 기기를 제거하려면 Comma의 still.fail 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제됩니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. 서버의 멤버와 기기는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"Telegram 연결을 해제하고 봇 메시지 읽기를 중단합니다.\u{1e}" +
 "WeChat 연결을 해제하고 메시지 폴링을 중단합니다.\u{1e}" +
 "Slack 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. Slack 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Comma 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 기기를 제거하려면 Comma 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않으며, 서버의 멤버는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"Telegram 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "WeChat 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "연결 삭제\u{1e}" +
 "연결 삭제됨\u{1e}" +
@@ -22950,6 +23064,7 @@ let ko_packed : String =
 "비활성화됨, Comma 연결 해제됨\u{1e}" +
 "비활성화됨, 연결 해제됨\u{1e}" +
 "비활성화됨, Group 연결이 해제되었습니다\u{1e}" +
+"비활성화되었고 Telegram 연결이 끊어졌습니다\u{1e}" +
 "비활성화됨, WeChat 연결 해제됨\u{1e}" +
 "비활성화하는 중\u{1e}" +
 "활성화\u{1e}" +
@@ -23096,6 +23211,7 @@ let ko_packed : String =
 "아직 세션이 없습니다. Comma가 전달하는 각 Task마다 개별 세션이 시작됩니다.\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 1:1 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 개인 메시지를 보내 시작하세요\u{1e}" +
+"아직 세션이 없습니다. Telegram에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. WeChat에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "다시 연결\u{1e}" +
 "다시 연결 실패\u{1e}" +
@@ -23145,6 +23261,30 @@ let ko_packed : String =
 "연결 인계\u{1e}" +
 "인계할 Station\u{1e}" +
 "앱 생성에 사용할 Slack 워크스페이스 구성 토큰을 선택하세요.\u{1e}" +
+"봇\u{1e}" +
+"토큰 변경\u{1e}" +
+"같은 봇의 새 토큰을 붙여넣으세요(@BotFather의 /token). 다른 봇의 토큰은 거부됩니다.\u{1e}" +
+"페어링 코드 복사됨\u{1e}" +
+"페어링 코드 복사\u{1e}" +
+"이 코드는 만료되었습니다. 연결 페이지에서 새 코드를 받으세요.\u{1e}" +
+"{minutes}분 후 만료\u{1e}" +
+"그룹에서는 봇을 @멘션하거나 답장하세요. 그룹의 모든 메시지를 읽게 하려면 @BotFather에서 Group Privacy를 끄세요(/setprivacy).\u{1e}" +
+"Telegram\u{1e}" +
+"새 코드\u{1e}" +
+"아직 연결된 계정이 없습니다\u{1e}" +
+"@BotFather에서 만든 봇으로 Telegram에서 대화\u{1e}" +
+"Telegram에서 열기\u{1e}" +
+"계정 연결\u{1e}" +
+"이 코드를 봇에게 개인 채팅으로 보내거나 링크를 열어 내 Telegram 계정을 연결하세요.\u{1e}" +
+"Telegram 봇\u{1e}" +
+"webhook을 삭제하고 이 Station이 봇 메시지를 읽도록 허용\u{1e}" +
+"봇 토큰\u{1e}" +
+"Telegram에서 @BotFather를 열고 /newbot을 보낸 뒤 안내에 따라 이름을 정하고, 받은 토큰을 여기에 붙여넣으세요\u{1e}" +
+"제거\u{1e}" +
+"{name}은(는) 더 이상 이 봇과 대화할 수 없습니다.\u{1e}" +
+"연결된 계정\u{1e}" +
+"확인\u{1e}" +
+"이 봇에는 webhook이 설정되어 있습니다({url}).\u{1e}" +
 "토큰 저장됨, 연결하는 중\u{1e}" +
 "토큰 저장됨, 다시 연결하는 중\u{1e}" +
 "{name}에서 이를 사용해 대신 Slack 앱을 생성합니다. Slack 관리 페이지에서 일일이 설정할 필요 없이 이름, 프로필 이미지, 권한을 이곳에서 바로 지정할 수 있습니다. 본인만 사용할 수 있으며, 이 station의 다른 사용자는 볼 수 없습니다.\u{1e}" +
@@ -27827,6 +27967,7 @@ let zh_packed : String =
 "已添加连接，正在连接 Slack\u{1e}" +
 "已添加连接，正在连接 Comma\u{1e}" +
 "已添加连接，正在加入 Group 服务器\u{1e}" +
+"已添加连接，正在连接 Telegram\u{1e}" +
 "已添加连接，正在连接微信\u{1e}" +
 "更改后\u{1e}" +
 "按复杂度自动选模\u{1e}" +
@@ -27863,11 +28004,13 @@ let zh_packed : String =
 "断开 Comma 连接；如需移除设备，请在 Comma 的 still.fail 页面操作。\u{1e}" +
 "连接将断开。开放平台中的应用需要你手动删除。\u{1e}" +
 "断开 Group 连接；服务器上的成员与设备需由管理员移除。\u{1e}" +
+"断开 Telegram 连接并停止读取机器人的消息。\u{1e}" +
 "断开微信连接并停止拉取消息。\u{1e}" +
 "断开 Slack 连接，{n} 个会话记录保留但不再收消息；Slack 应用需手动删除。\u{1e}" +
 "断开 Comma 连接，{n} 个会话记录保留但不再收消息；如需移除设备，请在 Comma 页面操作。\u{1e}" +
 "断开连接，{n} 个会话记录保留但不再收消息；开放平台应用需手动删除。\u{1e}" +
 "断开 Group 连接，{n} 个会话记录保留但不再收消息；服务器上的成员需管理员移除。\u{1e}" +
+"断开 Telegram 连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "断开微信连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "删除连接\u{1e}" +
 "已删除连接\u{1e}" +
@@ -27875,6 +28018,7 @@ let zh_packed : String =
 "已停用，Comma 连接已断开\u{1e}" +
 "已停用，连接已断开\u{1e}" +
 "已停用，Group 连接已断开\u{1e}" +
+"已停用，Telegram 连接已断开\u{1e}" +
 "已停用，微信连接已断开\u{1e}" +
 "正在停用\u{1e}" +
 "启用\u{1e}" +
@@ -28021,6 +28165,7 @@ let zh_packed : String =
 "暂无会话。Comma 交给它的每个 Task 各开启一个会话。\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
+"暂无会话，在 Telegram 中给 {name} 发消息即可开始\u{1e}" +
 "暂无会话，在微信中给 {name} 发消息即可开始\u{1e}" +
 "重新连接\u{1e}" +
 "重新连接失败\u{1e}" +
@@ -28070,6 +28215,30 @@ let zh_packed : String =
 "接管连接\u{1e}" +
 "接管到\u{1e}" +
 "选择用于创建 app 的 Slack 工作区配置 token。\u{1e}" +
+"机器人\u{1e}" +
+"更换 Token\u{1e}" +
+"粘贴同一个机器人的新 token（@BotFather 的 /token）。其他机器人的 token 会被拒绝。\u{1e}" +
+"配对码已复制\u{1e}" +
+"复制配对码\u{1e}" +
+"这个配对码已过期。请在连接的页面重新获取。\u{1e}" +
+"{minutes} 分钟后过期\u{1e}" +
+"在群里 @ 机器人或回复它即可对话；若要让它读取群里的所有消息，请在 @BotFather 里关闭 Group Privacy（/setprivacy）。\u{1e}" +
+"Telegram\u{1e}" +
+"新的配对码\u{1e}" +
+"还没有绑定账号\u{1e}" +
+"用你在 @BotFather 创建的机器人，在 Telegram 里对话\u{1e}" +
+"在 Telegram 中打开\u{1e}" +
+"绑定账号\u{1e}" +
+"在 Telegram 里私聊机器人并发送这个配对码，或打开链接，即可绑定你的账号。\u{1e}" +
+"Telegram 机器人\u{1e}" +
+"关闭 webhook，由这台 Station 读取机器人消息\u{1e}" +
+"机器人 Token\u{1e}" +
+"在 Telegram 打开 @BotFather，发送 /newbot，按提示取名，把它给的 token 粘贴到这里\u{1e}" +
+"移除\u{1e}" +
+"{name} 将不能再和这个机器人对话。\u{1e}" +
+"已绑定的账号\u{1e}" +
+"检查\u{1e}" +
+"这个机器人设置了 webhook（{url}）。\u{1e}" +
 "已保存 token，正在连接\u{1e}" +
 "已保存 token，正在重新连接\u{1e}" +
 "{name} 可用它替你在 Slack 创建 app：名称、头像、权限均在此填写，无需在 Slack 后台逐项配置。它仅供你使用，此 station 上的其他人无法查看。\u{1e}" +
@@ -32752,6 +32921,7 @@ let zh_tw_packed : String =
 "已新增連線，正在連線至 Slack\u{1e}" +
 "已新增連線，正在連線至 Comma\u{1e}" +
 "已新增連線，正在加入 Group 伺服器\u{1e}" +
+"已新增連線，正在連線 Telegram\u{1e}" +
 "已新增連線，正在連線微信\u{1e}" +
 "變更後\u{1e}" +
 "依複雜度自動選模型\u{1e}" +
@@ -32788,11 +32958,13 @@ let zh_tw_packed : String =
 "中斷 Comma 連線；如需移除裝置，請在 Comma 的 still.fail 頁面操作。\u{1e}" +
 "連線將中斷。開放平台中的應用程式需要你手動刪除。\u{1e}" +
 "中斷 Group 連線；伺服器上的成員與裝置需由管理員移除。\u{1e}" +
+"中斷 Telegram 連線並停止讀取機器人的訊息。\u{1e}" +
 "中斷微信連線並停止拉取訊息。\u{1e}" +
 "中斷 Slack 連線，{n} 個會話紀錄會保留但不再接收訊息；Slack 應用程式需手動刪除。\u{1e}" +
 "中斷 Comma 連線，{n} 個會話紀錄會保留但不再接收訊息；如需移除裝置，請在 Comma 頁面操作。\u{1e}" +
 "中斷連線，{n} 個會話紀錄會保留但不再接收訊息；開放平台應用程式需手動刪除。\u{1e}" +
 "中斷 Group 連線，{n} 個會話紀錄保留但不再收訊息；伺服器上的成員需由管理員移除。\u{1e}" +
+"中斷 Telegram 連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "中斷微信連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "刪除連線\u{1e}" +
 "已刪除連線\u{1e}" +
@@ -32800,6 +32972,7 @@ let zh_tw_packed : String =
 "已停用，Comma 連線已中斷\u{1e}" +
 "已停用，連線已中斷\u{1e}" +
 "已停用，Group 連線已中斷\u{1e}" +
+"已停用，Telegram 連線已中斷\u{1e}" +
 "已停用，微信連線已中斷\u{1e}" +
 "正在停用\u{1e}" +
 "啟用\u{1e}" +
@@ -32946,6 +33119,7 @@ let zh_tw_packed : String =
 "尚無會話。Comma 交給它的每個 Task 各開啟一個會話。\u{1e}" +
 "尚無會話，在群組裡 @{name} 或傳私訊給它即可開始\u{1e}" +
 "暫無會話，在群組裡 @{name} 或私訊它即可開始\u{1e}" +
+"尚無會話，在 Telegram 中傳訊息給 {name} 即可開始\u{1e}" +
 "尚無會話，在微信中傳訊息給 {name} 即可開始\u{1e}" +
 "重新連線\u{1e}" +
 "重新連線失敗\u{1e}" +
@@ -32995,6 +33169,30 @@ let zh_tw_packed : String =
 "接管連接\u{1e}" +
 "接管到\u{1e}" +
 "選擇用於建立 app 的 Slack 工作區設定 token。\u{1e}" +
+"機器人\u{1e}" +
+"更換 Token\u{1e}" +
+"貼上同一個機器人的新 token（@BotFather 的 /token）。其他機器人的 token 會被拒絕。\u{1e}" +
+"配對碼已複製\u{1e}" +
+"複製配對碼\u{1e}" +
+"這個配對碼已過期。請在連接的頁面重新取得。\u{1e}" +
+"{minutes} 分鐘後過期\u{1e}" +
+"在群組中 @ 機器人或回覆它即可對話；若要讓它讀取群組內所有訊息，請在 @BotFather 中關閉 Group Privacy（/setprivacy）。\u{1e}" +
+"Telegram\u{1e}" +
+"新的配對碼\u{1e}" +
+"尚未綁定帳號\u{1e}" +
+"用你在 @BotFather 建立的機器人，在 Telegram 中對話\u{1e}" +
+"在 Telegram 中開啟\u{1e}" +
+"綁定帳號\u{1e}" +
+"在 Telegram 中私訊機器人並傳送這個配對碼，或開啟連結，即可綁定你的帳號。\u{1e}" +
+"Telegram 機器人\u{1e}" +
+"關閉 webhook，由這台 Station 讀取機器人訊息\u{1e}" +
+"機器人 Token\u{1e}" +
+"在 Telegram 開啟 @BotFather，傳送 /newbot，依提示取名，把它給的 token 貼到這裡\u{1e}" +
+"移除\u{1e}" +
+"{name} 將不能再和這個機器人對話。\u{1e}" +
+"已綁定的帳號\u{1e}" +
+"檢查\u{1e}" +
+"這個機器人設定了 webhook（{url}）。\u{1e}" +
 "已儲存 token，正在連線\u{1e}" +
 "已儲存 token，正在重新連線\u{1e}" +
 "{name} 可用它替你在 Slack 建立 app：名稱、頭像、權限均在此填寫，無需在 Slack 後台逐項設定。它僅供你使用，此 station 上的其他人無法檢視。\u{1e}" +

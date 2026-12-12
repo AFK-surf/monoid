@@ -31,6 +31,7 @@ struct NcFlow {
   group_name : ui::Field
   mut group_filled : Bool
   weixin_code : ui::Field
+  telegram_token : ui::Field
   rebind_weixin : String
   mut weixin_started : Bool
   mut gone : Bool
@@ -91,6 +92,7 @@ fn nc_flow_new(station : String, rebind_weixin : String) -> NcFlow {
     group_name: ui::Field::new(),
     group_filled: false,
     weixin_code: ui::Field::new(),
+    telegram_token: ui::Field::new(),
     rebind_weixin: rebind_weixin,
     weixin_started: false,
     gone: false,
@@ -316,6 +318,7 @@ fn nc_added(core : settings::Core, f : NcFlow, id : String, close : () -> Unit, 
         "comma" => "web-pages.connect.added.comma"
         "group" => "web-pages.connect.added.group"
         "weixin" => "web-pages.connect.added.weixin"
+        "telegram" => "web-pages.connect.added.telegram"
         _ => "web-pages.connect.added"
       }
     }),
@@ -349,6 +352,10 @@ fn nc_kind(step : String, v : Option[codec::Json]) -> String {
     "weixinBind" => "weixinBind"
     "weixinScan" => "weixinScan"
     "done" if settings::text(v, "platform") == "weixin" => "weixinScan"
+    "telegramBind" => "telegramBind"
+    "telegramToken" => "telegramToken"
+    "telegramPair" => "telegramPair"
+    "done" if settings::text(v, "platform") == "telegram" => "telegramPair"
     "feishuBind" | "bind" => step
     "feishuWay" => "feishuWay"
     "feishuScan" => "scan"
@@ -426,6 +433,21 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
           nc_bad_node(k, error)
         }
         "weixinScan" => nc_weixin_scan_node(k, core, f, fn() { settings::field(view(), "weixin") }, error)
+        "telegramBind" => {
+          nc_models_node(k, src, core, f, view)
+          sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
+            mode_choices_node(m, fn() { settings::field(view(), "modeWords") }, fn() {
+              let v = view()
+              (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
+            }, fn(n) {
+              let (mode, mention, _) = n
+              nc_edit(core, f, settings::obj([("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]))
+            })
+          }, loc="src/sfpages/new_connect.pion@stillfail")
+          nc_bad_node(k, error)
+        }
+        "telegramToken" => nc_telegram_token_node(k, core, f, fn() { settings::field(view(), "telegram") }, error)
+        "telegramPair" => nc_telegram_pair_node(k, core, fn() { settings::field(view(), "telegram") }, error)
         "feishuBind" | "bind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
@@ -505,6 +527,11 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
     // (offered only by a station with the WeChat connect)
     if settings::strings(view(), "platforms").contains("weixin") {
       out.push(("weixin", sf::t("web-pages.connect.weixin.name"), sf::t("web-pages.connect.weixin.note")))
+    }
+    // (offered only by a station with the Telegram connect, and only while 实验性功能's Telegram is on: the one gate; a
+    // Telegram connect made before is listed and kept whatever it says)
+    if settings::strings(view(), "platforms").contains("telegram") && settings::experimental_on(core, "telegram") {
+      out.push(("telegram", sf::t("web-pages.connect.telegram.name"), sf::t("web-pages.connect.telegram.note")))
     }
     out
   }, fn(picked) { nc_edit(core, f, settings::obj([("platform", settings::str(picked))])) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
@@ -687,6 +714,102 @@ fn nc_made_steps_node(k : view::View, core : settings::Core, made : () -> Option
     sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (core.open_link)(settings::text(links(), "appToken")) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
     |> ignore
   }, fn(s) { words(s, fn() { sf::t(if oauth() is Some(_) { "web-pages.connect.made.fillOne" } else { "web-pages.connect.made.fillBoth" }) }) }], loc="src/sfpages/new_connect.pion@stillfail")
+}
+
+///|
+/// The Telegram path's token step (`tg` as the core says it now): where the token comes from (@BotFather, in the field's
+/// hint), the token pasted (hidden, told to the wizard's draft as it is typed), what Telegram or the station found wrong
+/// with it, whose bot it is once checked, how to let it into groups, and the webhook it has to be removed first.
+fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg : () -> Option[codec::Json], error : () -> String) -> Unit {
+  // (what the wizard has of it, as the dialog's step is made: the field echoes what is typed, the core has it after)
+  let kept = settings::text(signals::untracked(tg), "token")
+  if f.telegram_token.text() == "" && kept != "" {
+    f.telegram_token.set(kept)
+  }
+  sf::field_node(k, fn() { sf::t("web-pages.connect.telegram.token") }, hint=fn() { sf::t("web-pages.connect.telegram.tokenHint") }, error=fn() {
+    let said = collections::arr_iter(settings::strings(tg(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + "；" + e } })
+    if said != "" {
+      said
+    } else {
+      match settings::opt_text(tg(), "tokenError") {
+        Some(e) => e
+        Option::None => ""
+      }
+    }
+  }, fn(m) { sf::input_node(m, f.telegram_token, secret=true, label=sf::t("web-pages.connect.telegram.token")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
+  k.reacts(at_start=false, fn() { f.telegram_token.text() }, fn(typed) { nc_edit(core, f, settings::obj([("telegram", settings::obj([("token", settings::str(typed))]))])) })
+  let verified = fn() {
+    let identity = settings::field(tg(), "identity")
+    guard settings::flag(tg(), "verified") && identity is Some(codec::Json::Object(_)) else { return "" }
+    let name = settings::text(identity, "botName")
+    "@" + settings::text(identity, "username") + if name != "" { " · " + name } else { "" }
+  }
+  k.show(fn() { verified() != "" }, fn(o) {
+    sf::verify_ok_node(o, verified, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::words_node(o, fn() { sf::t("web-pages.connect.telegram.groupsHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  k.show(fn() { settings::opt_text(tg(), "webhook") is Some(_) }, fn(w) {
+    sf::words_node(w, fn() { sf::t("web-pages.connect.telegram.webhook", args=[("url", settings::text(tg(), "webhook"))]) }, fn() { nc_scan_bad }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+    sf::switch_row_node(w, fn() { sf::t("web-pages.connect.telegram.takeOver") }, fn() { settings::flag(tg(), "takeOver") }, fn(now) {
+      nc_edit(core, f, settings::obj([("telegram", settings::obj([("takeOver", (if now { codec::Json::True } else { codec::Json::False }))]))]))
+    }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  nc_bad_node(k, fn() {
+    match settings::opt_text(tg(), "error") {
+      Some(e) => e
+      Option::None => error()
+    }
+  })
+}
+
+///|
+/// The Telegram path's pairing step (`tg` as the core says it now): the code, large, with how to use it, the way to open
+/// the bot with it in Telegram, how long it holds, and the accounts paired as they pair (the connect is made already).
+fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> Option[codec::Json], error : () -> String) -> Unit {
+  telegram_pairing_node(k, core, fn() { settings::field(tg(), "pairing") })
+  // (the accounts paired as a sheet's field says its list, as the wizard's other steps do: aligned with the words above it, each
+  // as the connect page's row says it, its name and under it who paired it)
+  sf::field_node(k, fn() { sf::t("web-pages.connect.telegram.users") }, fn(m) {
+    m.show(fn() { settings::items(tg(), "users").length() == 0 }, fn(n) {
+      sf::words_node(n, fn() { sf::t("web-pages.connect.telegram.noUsers") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+    }, loc="src/sfpages/new_connect.pion@stillfail")
+    m.each(fn() { settings::items(tg(), "users") }, fn(u) { settings::text(Some(u), "id") }, fn(r, u) {
+      sf::card_lines_node(r, fn() { settings::text(Some(u.get()), "name") }, note=fn() { settings::text(Some(u.get()), "by") }, loc="src/sfpages/new_connect.pion@stillfail")
+    }, loc="src/sfpages/new_connect.pion@stillfail")
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  nc_bad_node(k, fn() {
+    match settings::opt_text(tg(), "error") {
+      Some(e) => e
+      Option::None => error()
+    }
+  })
+}
+
+///|
+/// A Telegram pairing code (`pairing` as the core or the station says it now), in `k`: how to use it, the code large (pressed:
+/// copied), how long it holds, and the way to open the bot with it in Telegram.
+fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json]) -> Unit {
+  let ends = fn() { settings::number(pairing(), "expiresAt") }
+  // (the time, said again as each minute of the code's time goes)
+  let now = sf::countdown_now_node(k, core.now, ends)
+  sf::words_node(k, fn() { sf::t("web-pages.connect.telegram.pairLead") }, fn() { sf::card_body }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+  k.show(fn() { settings::text(pairing(), "code") != "" }, fn(c) {
+    // pressed, copied, as a login's device code is (sfbase::login_code_node, login_card.pion's copy and its toast)
+    let code = fn() { settings::text(pairing(), "code") }
+    sf::action_box_node(c, fn() { sf::t("web-pages.connect.telegram.copyCode") + " " + code() }, fn(_) {
+      sfbase::copy_out(code(), said=sf::t("web-pages.connect.telegram.codeCopied"))
+    }, fn(b) {
+      sf::code_display_node(b, code, groups=[4, 4], loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+    }, loc="src/sfpages/new_connect.pion@stillfail")
+    |> ignore
+    sf::words_node(c, fn() {
+      let minutes = ((ends() - now() + 59999.0) / 60000.0).floor().to_int()
+      if minutes > 0 { sf::t("web-pages.connect.telegram.expires", args=[("minutes", minutes.to_string())]) } else { sf::t("web-pages.connect.telegram.expired") }
+    }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  k.show(fn() { settings::text(pairing(), "link") != "" }, fn(l) {
+    sf::link_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(settings::text(pairing(), "link")) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+  }, loc="src/sfpages/new_connect.pion@stillfail")
 }
 
 ///|
@@ -924,6 +1047,7 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
           let comma = settings::opt_text(v, "platform") == Some("comma") && settings::strings(v, "platforms").contains("comma")
           let group = settings::opt_text(v, "platform") == Some("group") && settings::strings(v, "platforms").contains("group")
           let weixin = settings::opt_text(v, "platform") == Some("weixin") && settings::strings(v, "platforms").contains("weixin")
+          let telegram = settings::opt_text(v, "platform") == Some("telegram") && settings::strings(v, "platforms").contains("telegram") && settings::experimental_on(core, "telegram")
           nc_go(core, f, if feishu {
             "feishuBind"
           } else if comma {
@@ -932,6 +1056,8 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
             "groupBind"
           } else if weixin {
             "weixinBind"
+          } else if telegram {
+            "telegramBind"
           } else {
             "team"
           }, close)
@@ -971,6 +1097,40 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
           }, loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
+      }
+      "telegramBind" => {
+        cancel(false)
+        next(words("web-pages.connect.next"), fn() { !settings::flag(view(), "canCreate") }, never, fn() { nc_go(core, f, "telegramToken", close) })
+      }
+      "telegramToken" => {
+        let tg = fn() { settings::field(view(), "telegram") }
+        cancel(false)
+        row.pick(fn() { settings::flag(tg(), "verified") }, fn(b, verified) {
+          sf::foot_part_node(b, loc="src/sfpages/new_connect.pion@stillfail")
+          if verified {
+            // (a webhook the bot has is removed only as the person allows it)
+            sf::button_node(b, words("web-pages.connect.addConnect"), fn() { nc_act(core, f, "create") }, tone=.Primary, busy=fn() { busy() || settings::flag(tg(), "creating") }, disabled=fn() {
+              settings::opt_text(tg(), "webhook") is Some(_) && !settings::flag(tg(), "takeOver")
+            }, loc="src/sfpages/new_connect.pion@stillfail")
+            |> ignore
+          } else {
+            sf::button_node(b, words("web-pages.connect.telegram.verify"), fn() { nc_act(core, f, "verify") }, tone=.Primary, busy=busy, disabled=fn() {
+              !settings::flag(tg(), "canVerify")
+            }, loc="src/sfpages/new_connect.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfpages/new_connect.pion@stillfail")
+      }
+      "telegramPair" => {
+        // (the connect is made already: the code is for the person to use now or later, from its page)
+        let tg = fn() { settings::field(view(), "telegram") }
+        sf::button_node(row, words("web-pages.connect.telegram.newCode"), fn() { nc_act(core, f, "pair") }, tone=.Ghost, icon="refresh", busy=busy, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+        next(words("common.done"), never, never, fn() {
+          match settings::opt_text(tg(), "connect") {
+            Some(id) if !f.gone => nc_added(core, f, id, close, "telegram")
+            _ => close()
+          }
+        })
       }
       "groupBind" => {
         cancel(false)
