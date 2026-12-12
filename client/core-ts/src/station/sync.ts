@@ -1037,14 +1037,70 @@ export class StationsSync {
   #tally(address: string): void {
     const link = this.#links.get(address);
     if (!link?.catching || link.catching.tallied) return;
+    const catching = link.catching;
+    if (!this.#core.scheduler.busy(address)) {
+      link.catching = null;
+      this.onChange(address, "link");
+      return;
+    }
+    if (catching.tallyCaught) return;
+    const caught = catching.tallyCaught = new Set<number>();
     const data = this.#core.data;
-    // (a chat's messages are never let go for room, `logs.ts` `openEvicted`: none of these is evicted, as the Pion core
-    // has it, `cc_history.pion` `history_tally`)
-    const behind = data.threadsBehind(address, PRIORITY_THREADS);
-    link.catching = behind.length === 0 || !this.#core.scheduler.busy(address)
-      ? null
-      : { epoch: link.catching.epoch, tallied: true, behind: new Set(behind), boosted: link.catching.boosted };
-    this.onChange(address, "link");
+    const account = data.of(address);
+    const ws = ofAddress(address);
+    const gen = this.#core.store.authGen.workspaceAuthGen(ws);
+    const current = () => this.#links.get(address) === link && link.catching === catching && data.of(address) === account;
+    const end = () => {
+      link.catching = null;
+      this.onChange(address, "link");
+    };
+    let priority: Set<number> | undefined;
+    let before: number | null = 2147483648;
+    let ids: number[] = [];
+    let at = 0;
+    const turn = (): boolean => {
+      if (!current()) return false;
+      if (!this.#core.scheduler.busy(address) || !this.reachable(address) ||
+          this.#core.pendingAuthConfirm.has(ws) || this.#core.store.authGen.workspaceAuthGen(ws) !== gen) {
+        end();
+        return false;
+      }
+      try {
+        if (!priority) {
+          priority = new Set(data.priorityThreads(address, PRIORITY_THREADS));
+          ids = [...priority];
+          if (!ids.length) { end(); return false; }
+        }
+        if (at === 0 && before !== null) {
+          const page = data.unreadPage(address, before, HISTORY_REST_THREAD_PAGE);
+          for (const id of page) if (!priority.has(id)) ids.push(id);
+          before = page.length === HISTORY_REST_THREAD_PAGE ? page[page.length - 1]! : null;
+        }
+        while (at < ids.length) {
+          const slice = ids.slice(at, at + HISTORY_REST_THREAD_PAGE);
+          at += slice.length;
+          for (const id of data.threadsBehindBatch(address, slice)) if (!caught.has(id)) catching.behind.add(id);
+          if (at < ids.length && (before !== null || ids.length > 2 * HISTORY_REST_THREAD_PAGE)) return true;
+        }
+      } catch {
+        if (current()) end();
+        return false;
+      }
+      if (before !== null) {
+        at = 0;
+        ids = [];
+        return true;
+      }
+      delete catching.tallyCaught;
+      catching.tallied = true;
+      if (!catching.behind.size) link.catching = null;
+      this.onChange(address, "link");
+      return false;
+    };
+    if (!turn()) return;
+    this.#core.runner.fork(Effect.gen({ self: this }, function* () {
+      do { yield* this.#core.store.turn(); } while (turn());
+    }), link.scoped);
   }
 
   /// A thread opened while the station is catching up (before `/threads` has tallied what is behind): prioritize its
@@ -1063,7 +1119,7 @@ export class StationsSync {
   /// A station's lane with nothing left to run: done catching up, whatever is still behind.
   #lull(address: string): void {
     const link = this.#links.get(address);
-    if (!link?.catching?.tallied) return;
+    if (!link?.catching || (!link.catching.tallied && !link.catching.tallyCaught)) return;
     link.catching = null;
     this.onChange(address, "link");
   }
@@ -1077,6 +1133,13 @@ export class StationsSync {
   /// A thread caught up on that has its latest now (or will not have it while catching up: `gone`), let go of.
   #caughtUp(address: string, id: number, gone = false): void {
     const catching = this.#links.get(address)?.catching;
+    if (catching?.tallyCaught) {
+      if (!catching.tallyCaught.has(id) && (gone || !this.#behind(address, id))) {
+        catching.tallyCaught.add(id);
+        catching.behind.delete(id);
+      }
+      return;
+    }
     if (!catching?.tallied || !catching.behind.has(id) || (!gone && this.#behind(address, id))) return;
     catching.behind.delete(id);
     if (catching.behind.size === 0) this.#links.get(address)!.catching = null;
@@ -3398,6 +3461,7 @@ export class StationsSync {
   }
 
   #threadGone(address: string, id: number): void {
+    this.#caughtUp(address, id, true);
     this.#dropChatPeek(address, { threads: [id] }, true);
     this.#core.data.dropThread(address, id);
     this.#remake(address, { threads: [id] });

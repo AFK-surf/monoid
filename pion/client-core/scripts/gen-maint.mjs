@@ -4,6 +4,7 @@
 // so that both cores run one register (`store`'s maint.pion, `sync`'s cc_maint.pion). Run after the JSON changes
 // (`node pion/client-core/scripts/gen-maint.mjs`; `--check` says whether the table is current).
 import { CHAT_COUNTS_REMAKE, countsTable, countsTriggers, madeStart, oldMadeStart, overlayRows, overlayLatest, refillCounts, listCounts, projectCounts } from "../../../client/core-ts/src/db/chat-counts.ts";
+import { ENTRY_THING_TABLE, ENTRY_THING_FILL_KEY, ENTRY_THING_PRED, ENTRY_THING_ROWS, entryThingTriggers } from "../../../client/core-ts/src/db/entry-things.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,8 @@ const lit = (s) => '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"') +
 const rows = json.tasks.map((t) => `  MaintSpec::{ name: ${lit(t.name)}, whole: ${t.tier === "whole"}, never: ${t.force === "never"}, recurring: ${t.kind === "recurring"}, after: [${t.after.map(lit).join(", ")}], n: ${t.n}, least: ${t.min} },`);
 // Keep the DDL, rebuild and overlay arithmetic in one place for both engines.
 const counts = {
+  ENTRY_THING_TABLE, ENTRY_THING_FILL_KEY, ENTRY_THING_PRED, ENTRY_THING_ROWS,
+  ...Object.fromEntries(entryThingTriggers.map(([name, sql]) => [name.toUpperCase(), sql])),
   CHAT_COUNTS_REMAKE,
   CHAT_COUNTS_TABLE: countsTable,
   CHAT_COUNTS_MADE: madeStart,

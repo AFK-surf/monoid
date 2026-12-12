@@ -338,7 +338,6 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
   match s {
     MaintStepped::More(_) => {
       if name == THREAD_UNREAD_NAME { thread_unread_seen(db) }
-      if name == "entry_things" { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
     }
     _ => ()
   }
@@ -351,7 +350,6 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
       return db.exec(l.1)
     }
   }
-  if name == "entry_things" { return db.exec(ENTRY_THINGS) }
   if name == "entry_edit" {
     let res = db.exec(sql_entry_edit_index())
     match res { sql::SqlResult::Ok(_) => db.indexes_later.remove("entry_edit"); _ => () }
@@ -415,7 +413,6 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
     }
   }
   if has_table("entry") {
-    if !has_index("entry_things") { out.push("entry_things") }
     if !has_index("entry_edit") { out.push("entry_edit") }
     match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
       sql::SqlResult::Ok(rows) => if rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0)) { out.push("entry_person") }

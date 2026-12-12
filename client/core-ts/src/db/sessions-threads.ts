@@ -459,6 +459,11 @@ export class SessionsThreadsStore {
     return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${older ? "NOT " : ""}${FIRST} ORDER BY sort_at DESC, created_at DESC, id DESC`, [station, station, first]).map((r) => r[0] as number);
   }
 
+  threadsBehindBatch(station: string, ids: readonly number[]): number[] {
+    if (!ids.length) return [];
+    return this.#env.sql.all("SELECT t.id FROM json_each(?1) AS k CROSS JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value WHERE t.listed = 1 AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0)", [JSON.stringify(ids), station]).map(row => Number(row[0]));
+  }
+
   /// Of those, the ones whose summary goes further than the entries held of them (none held, or fewer at the end): what
   /// the device has yet to bring of each one's latest.
   threadsBehind(station: string, first: number): number[] {

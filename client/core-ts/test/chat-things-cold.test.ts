@@ -18,7 +18,7 @@ import { merge } from "../src/entries.ts";
 type J = any;
 function assertThingsRead(q: string) {
   assert.doesNotMatch(q, /FROM letter\b|SELECT min\(n\), max\(n\), count\(\*\) FROM entry/i);
-  if (/FROM entry\b/i.test(q) && /\bjson\b/i.test(q) && /\bBETWEEN\b/i.test(q)) assert.match(q, /INDEXED BY entry_things/);
+  if (/FROM entry(?:_thing)?\b/i.test(q) && /\bjson\b/i.test(q) && /\bBETWEEN\b/i.test(q)) assert.match(q, /FROM entry_thing AS t/);
 }
 const S = "ws/st";
 const N = 2000;
@@ -77,13 +77,13 @@ test("a_chats_things_read_cold_read_only_what_may_say_something_besides_words_an
   assert.equal(ran.filter((r) => /\bFROM letter\b/.test(r.q)).length, 0, "no statement of the letters' log");
   assert.equal(host.requests.slice(asked).filter((r) => r.url.includes("/letters")).length, 0, "no /letters read");
   core.inner.store.turn = turn;
-  const pass1 = ran.filter((r) => r.q.includes("json_array_length(json, '$.attachments')"));
+  const pass1 = ran.filter((r) => r.q.includes("json_array_length(e.json, '$.attachments')"));
   assert.equal(pass1.length, 1, "its things read once for both pages");
-  assert.match(pass1[0]!.q, /INDEXED BY entry_things/);
+  assert.match(pass1[0]!.q, /FROM entry_thing AS t/);
   assert.equal(ran.filter(({ q }) => /SELECT n FROM entry .* ORDER BY n DESC/.test(q) && q.includes("BETWEEN")).length, 4);
   assert.equal(host.requests.slice(asked).filter(r => r.url.includes("/entries?from=1&to=")).length, 0);
   for (const { q } of ran) assertThingsRead(q);
-  const rowsRead = ran.filter((r) => /\bFROM entry\b/.test(r.q) && /\bjson\b/.test(r.q)).reduce((a, r) => a + r.rows, 0);
+  const rowsRead = ran.filter((r) => /\bFROM entry(?:_thing)?\b/.test(r.q) && /\bjson\b/.test(r.q)).reduce((a, r) => a + r.rows, 0);
   assert.equal(rowsRead, 13, `only the entries that may say something read: ${rowsRead}`);
   const things = v(values, 1);
   assert.equal(things.whole, true);
@@ -104,7 +104,7 @@ test("a_chats_things_read_cold_read_only_what_may_say_something_besides_words_an
   subscribe(core, ui, 4, { topic: "chatThings", station: S, thread: 7, q: "example" });
   await host.time.pass(500, 10);
   apply(host, values);
-  assert.equal(ran.filter((r) => /\bFROM entry\b/.test(r.q) && /\bjson\b/.test(r.q)).length, 0, "kept: no entry read");
+  assert.equal(ran.filter((r) => /\bFROM entry(?:_thing)?\b/.test(r.q) && /\bjson\b/.test(r.q)).length, 0, "kept: no entry read");
   assert.equal(ran.filter((r) => /\bFROM letter\b/.test(r.q)).length, 0);
 });
 
@@ -247,8 +247,11 @@ test("chat things cold VM steps per turn stay bounded with 13 candidates at 2k a
         }
         sql.all = read;
         assert.equal(count, expected);
-        assert.match(pass, /INDEXED BY entry_things/);
-        assert.match(JSON.stringify(read("EXPLAIN QUERY PLAN " + pass, [S, 7, 1, latest])), /USING INDEX entry_things/);
+        assert.match(pass, /FROM entry_thing AS t/);
+        const plan = JSON.stringify(read("EXPLAIN QUERY PLAN " + pass, [S, 7, 1, latest]));
+        assert.match(plan, /SEARCH t USING PRIMARY KEY/);
+        assert.match(plan, /SEARCH e USING PRIMARY KEY/);
+        assert.doesNotMatch(plan, /SCAN|TEMP B-TREE/);
         assert.ok(peak > 0 && peak <= 4500, JSON.stringify({ peak, count, size }));
         peaks.push(peak);
         windows.push(count);
