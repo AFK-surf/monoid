@@ -647,9 +647,9 @@ jobs:
 
   # Two stations moving chats between them (pion/station-host/tests/e2e) and black-box HTTP/member-door suites
   # (run-node-http-blackbox.mjs), apart from station-host's unit/CLI/live-peers suites and station-host-upkeep's
-  # integration contracts. Split in seven shards (faults-0/1, moves-0/1, and blackbox-0/1/2), each
-  # building the host on its own CAS slot (seeded from station-host-engines', which builds the same host, until main
-  # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
+  # integration contracts. All seven shards build the same Linux host. They restore one CAS slot, seeded from
+  # station-host-engines. Only faults-0 on main saves it. The shards never wait for each other.
+  # What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
@@ -732,7 +732,7 @@ jobs:
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        with: { slot: "station-host-e2e-${{ matrix.shard }}", seed: station-host-engines }
+        with: { slot: station-host-e2e-faults-0, seed: station-host-engines }
       - name: Restore pinned host compiler
         uses: actions/cache@v4
         with:
@@ -857,10 +857,10 @@ jobs:
             ${{ runner.temp }}/blackbox-gate.json
           if-no-files-found: ignore
           retention-days: 14
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && matrix.shard == 'faults-0'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
-        with: { mode: save, slot: "station-host-e2e-${{ matrix.shard }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+        with: { mode: save, slot: station-host-e2e-faults-0, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |

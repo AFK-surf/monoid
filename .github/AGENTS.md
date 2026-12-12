@@ -21,13 +21,12 @@
   job's first step, less its 5 s of setting up (preview's ios and windows 8). Linux and iOS (`xcode-27`) unit stores
   key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
-- Pion station jobs keep pionc's CAS (`~/.cache/pion/cas`) per slot (`pion-cas-v2-*`) and share `pion.lock` checkouts
-  (`~/.cache/pion/git`, bare `repos/` pruned before save because pionc skips `repos/` on checkout hits; lockfile bumps
-  re-clone once on main) once per scope (`pion-station-git-v1-*` for station/station-main/harness,
-  `pion-station-git-host-v1-*` for `pion/station-host` and `station-pion`) via `actions/pion-cas`: restored before
-  build, saved on main alone (the Actions cache sits full so branch entries are evicted within minutes) with `reserve`
-  seconds left before `JOB_END`, one CAS slot per job (two jobs saving one key keep only the first's), skipped on
-  self-hosted runners whose disk keeps it. The Pion station's real-process closed loop
+- Pion station jobs use `actions/pion-cas` before builds. Give each writer one CAS slot (`pion-cas-v2-*`).
+  All `station-host-e2e` shards build the same host and read one slot. Only `faults-0` writes it.
+  Share `pion.lock` checkouts per scope (`pion-station-git-v1-*` for station/station-main/harness,
+  `pion-station-git-host-v1-*` for `pion/station-host` and `station-pion`). Drop bare mirrors before saving.
+  Save only on main with `reserve` seconds left before `JOB_END`. Skip caches on persistent self-hosted runners.
+  The Pion station's real-process closed loop
   (`station/side/pion-station-sessions-host-e2e.test.ts`) runs in `check-base` (`scripts/check.sh` part station,
   `g3_paths`; `test/g3-gate-plan.test.ts`), not as its own job.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
