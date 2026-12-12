@@ -1,7 +1,7 @@
 
 
 /** The agent runtimes a mark is drawn for (still.fail's RuntimeKind). */
-type RuntimeMarkKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "acp";
+type RuntimeMarkKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "acp" | "mar";
 /** A mark stands on its own: no baseline room under it, never squeezed in a row. */
 const BLOCK = { display: "block", flex: "none" } as const;
 
@@ -47,6 +47,13 @@ export function WeixinLogo({ size = 16 }: { size?: number; strokeWidth?: number 
  * its squares in coral, blue and yellow (pi.dev/logo.svg, the app's maker_pi).
  */
 export function RuntimeLogo({ runtime, size = 16, className }: { runtime: RuntimeMarkKind; size?: number; className?: string }) {
+  if (runtime === "mar") return (
+    <svg width={size} height={size} viewBox="0 0 1024 1024" aria-label="Monoid Agent Runtime" role="img" style={BLOCK} className={className}>
+      <rect width="1024" height="1024" rx="224" fill="#1C1D20" />
+      <g fill="white"><circle cx="332" cy="487" r="68" /><circle cx="692" cy="487" r="68" /></g>
+      <path stroke="#F6BC9F" strokeWidth="80" strokeLinecap="round" d="M183 734h68m522 0h68" />
+    </svg>
+  );
   if (runtime === "acp") return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-label="ACP" role="img" style={BLOCK} className={className}><path fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M4 17l6-5-6-5M12 19h8" /></svg>
   );

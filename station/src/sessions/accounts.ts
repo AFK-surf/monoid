@@ -5,12 +5,12 @@ import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/mod
 // allowances: `setHealth`); which ran into their allowance lately is kept here.
 import type { Clock } from "effect";
 import { log } from "../ops/log.ts";
-import { tr, type Lang, stationLang } from "../ops/i18n.ts";
+import { Said, tr, type Lang, stationLang } from "../ops/i18n.ts";
 import { CodedRefusal, code, type NoticeCode, render } from "../ops/notice-code.ts";
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
-import { type HubConfig, noProfileHere, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
+import { type HubConfig, noProfileHere, noProfileHereCode, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
 import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, roomToMove, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
@@ -338,6 +338,46 @@ export class Accounts {
     return this.deps.config().profiles.find((p) => p.id === id)?.runtimes.includes("agy") === true || windowsOf(quota).some((w) => w?.scope === "gemini" || w?.scope === "3p");
   }
 
+  /// For one synchronous decision enumeration only. Keep raw reads local to it: the login may change
+  /// asynchronously, and even a second request for the same profile advances the cooldown clock.
+  healthReader(): (id: string) => ProfileHealth {
+    const raw = new Map<string, ProfileHealth>();
+    const read = (id: string) => {
+      let h = raw.get(id);
+      if (!h) {
+        h = this.health(id);
+        raw.set(id, h);
+      }
+      return h;
+    };
+    // A non-numeric checkedAt never wins a comparison, but stays put if it was the starting
+    // success (the profile's own, otherwise the first in config order).
+    const first = new Map<string, ProfileHealth["quota"]>();
+    const latest = new Map<string, ProfileHealth["quota"]>();
+    let indexed = false;
+    return (id) => {
+      const health = { ...read(id) };
+      const key = this.accountKey(id, health);
+      if (key.startsWith("account:") && health.quota?.state !== "blocked") {
+        if (!indexed) {
+          for (const p of this.deps.config().profiles) {
+            const h = read(p.id);
+            if (h.quota?.state !== "ok") continue;
+            const account = this.accountKey(p.id, h);
+            if (!first.has(account)) first.set(account, h.quota);
+            const at = Number(h.quota.checkedAt ?? 0);
+            if (!Number.isNaN(at) && (!latest.has(account) || at > Number(latest.get(account)!.checkedAt ?? 0))) latest.set(account, h.quota);
+          }
+          indexed = true;
+        }
+        if (health.quota?.state !== "ok" && first.has(key)) health.quota = first.get(key);
+        const best = latest.get(key);
+        if (best && Number(best.checkedAt ?? 0) > Number(health.quota?.checkedAt ?? 0)) health.quota = best;
+      }
+      return this.applyCooldowns(health, key);
+    };
+  }
+
   healthOf(id: string): ProfileHealth {
     const health: ProfileHealth = { ...this.health(id) };
     const key = this.accountKey(id, health);
@@ -351,6 +391,10 @@ export class Accounts {
         if (health.quota?.state !== "ok" || Number(candidate.quota.checkedAt ?? 0) > Number(health.quota.checkedAt ?? 0)) health.quota = candidate.quota;
       }
     }
+    return this.applyCooldowns(health, key);
+  }
+
+  private applyCooldowns(health: ProfileHealth, key: string): ProfileHealth {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const at = this.spent.get(key);
     if (at !== undefined) {
@@ -635,9 +679,9 @@ export class Accounts {
     if (workspaceCandidates.length === 0) {
       const moved = elsewhere(null);
       if (moved) return moved;
+      if (all.length === 0) throw new Said(code("station.refused.profile.noneForRuntime", { runtime: runtimeTitle(runtime) }));
+      throw new Said(noProfileHereCode(runtime, all));
     }
-    // Profiles there are, none of them for its workspace: said so, for people to allow one.
-    if (workspaceCandidates.length === 0 && all.length > 0) throw new Error(noProfileHere(stationLang(), runtime, all));
     const [pooled, keptProfiles] = this.poolFor(row, workspaceCandidates);
     if (row.speed === "ultrafast" && (pooled.length === 0 || (row.profilePinned && !pooled.some((p) => p.id === row.profile)))) {
       throw new Error(tr(stationLang(), "station.speed.ultrafast_unavailable"));
@@ -799,7 +843,6 @@ export class Accounts {
         }
       }
     }
-    if (candidates.length === 0) throw new Error(`session ${key}: no profile runs ${row.runtime}`);
     const next = this.pick(among, row.model, false, key, excludeCapped);
     const keptNow = this.keptPool(row, keptProfiles);
     if (next.id !== row.profile || keptNow !== (row.profiles ?? null)) {

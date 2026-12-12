@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "shell"
 import "sql"
 import "store"
@@ -376,4 +377,78 @@ test "chat move in flight: moved away and back before its POST is answered, the 
   kb(chaos_ok("{\"n\":" + n.to_string() + "}"))
   chaos_pages_pump(core, rt, 3000)
   if mif_landed(s1, 7) != "ck-a,ck-b" { panic("the source has " + mif_landed(s1, 7) + "; outbox " + mif_outbox(core)) }
+}
+
+fn mif_moving_refusal(move_first : Bool, settled : String = "") -> Unit {
+  let rt = effect::Runtime::new_seeded(12)
+  let s1 = mif_station(rt, 201)
+  let s2 = mif_station(rt, 202)
+  let held = mif_held()
+  let core = mif_core(rt, "mif-refused", [
+    ("ws/s1", mif_transport(s1, held, true, false, []), s1),
+    ("ws/s2", mif_transport(s2, mif_held(), false, false, []), s2),
+  ])
+  core.start()
+  chaos_pages_pump(core, rt, 500)
+  mif_send(core, 1, "ck-a", "")
+  chaos_pages_pump(core, rt, 200)
+  if held.posts.length() != 1 { panic("expected one source POST") }
+  let ob = core.local_outbox
+  let id = ob.queued_messages.values()[0].id
+  let move_chat = fn() -> Unit {
+    mif_hand_over(s1, 7, s2, 42, MIF_S1_TO_S2)
+    chaos_pages_pump(core, rt, 500)
+  }
+  if move_first {
+    move_chat()
+    if ob.queued_messages.values()[0].station != "ws/s2" { panic("not moved before the answer") }
+  }
+  if settled == "sent" && !ob.keep_message_ack("ws/s2", 42, "ck-a", 4) { panic("ack failed") }
+  if settled == "removed" && ob.remove_queued_message_in_thread("ws/s2", 42, "ck-a").is_none() { panic("nothing removed") }
+  let (_, answer) = held.posts[0]
+  let key = "station.refused.chat.moving"
+  let body = "{\"error\":\"moving\",\"errorCode\":{\"key\":\"" + key + "\"}}"
+  answer(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: body.to_bytes() }))
+  chaos_pages_pump(core, rt, 500)
+  if !move_first { move_chat() }
+  ob.flush_station_offline(rt, "ws/s2")
+  chaos_pages_pump(core, rt, 3000)
+  if mif_landed(s2, 42) != "" { panic("a refusal is not a redirect: " + mif_landed(s2, 42)) }
+  if ob.in_flight_thread_count() != 0 { panic("lane still held") }
+  if settled == "removed" {
+    if ob.queued_messages.length() != 0 { panic("removed message returned") }
+    return
+  }
+  if ob.queued_messages.length() != 1 { panic("message not kept: " + mif_outbox(core)) }
+  let m = ob.queued_messages.values()[0]
+  if m.station != "ws/s2" || m.thread != 42 || m.id != id || m.client_key != "ck-a" || m.text != "m ck-a" {
+    panic("wrong message: " + mif_outbox(core))
+  }
+  if settled == "sent" {
+    if m.state != "sent" || m.seq != Some(4) { panic("lost acknowledgement") }
+    return
+  }
+  if m.state != "failed" || m.final_failed || m.unreached || m.seq.is_some() || m.error != Some(i18n::tr(ob.lang, key)) {
+    panic("expected a retryable refusal: " + mif_outbox(core))
+  }
+  match base_codec::json_get(m.raw_json, "errorCode") {
+    Some(c) if j_str(c, "key") == key => ()
+    _ => panic("missing refusal code")
+  }
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"chat.retry\",\"params\":{\"station\":\"ws/s2\",\"thread\":42,\"id\":\"" + id + "\"}}")
+  chaos_pages_pump(core, rt, 3000)
+  if mif_landed(s2, 42) != "ck-a" { panic("manual retry: " + mif_landed(s2, 42)) }
+}
+
+test "chat move in flight: a moving refusal before chat-moved waits for manual retry" {
+  mif_moving_refusal(false)
+}
+
+test "chat move in flight: a moving refusal after chat-moved waits for manual retry" {
+  mif_moving_refusal(true)
+}
+
+test "chat move in flight: a moving refusal leaves a message already sent or removed alone" {
+  mif_moving_refusal(true, settled="sent")
+  mif_moving_refusal(true, settled="removed")
 }

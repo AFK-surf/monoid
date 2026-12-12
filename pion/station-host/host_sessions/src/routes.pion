@@ -68,6 +68,7 @@ pub enum Request {
   Release(String)
   Serving
   Http(Command, host_http::Pending)
+  PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
   ConnectRouteSettled(String, String, String, String, String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)
@@ -85,6 +86,7 @@ pub enum Request {
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
+  RemoteUpkeep(host_upkeep::RemoteMaintenance)
   RemoteJobsEndsDone(Int64, Result[String, String])
   PlaceDrain
   PostFiled(PostFiled)
@@ -164,6 +166,8 @@ pub enum Request {
   ReleaseStopped(String)
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // The chats handing over from here changed (stage, progress, held, end): the overview told (move_shown.pion).
+  MoveShown
   // The workspaces' stations may have changed: login cards waiting on one gone closed (logins_cards.pion).
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
@@ -598,6 +602,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
 pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
   let done : Channel[host_http::Reply] = Channel::new(1)
   if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
+}
+
+// Only the disk worker waits for relief. A rejected ask must wake it too.
+pub fn ask_remote_upkeep(box : host_runtime::Mailbox[Request], task : host_upkeep::RemoteMaintenance) -> Unit {
+  if box.try_send(Request::RemoteUpkeep(task)) { wake() } else { task.finish(false) }
 }
 
 pub fn ask_stop_job(box : host_runtime::Mailbox[Request], id : String, done : host_http::Pending) -> Unit {

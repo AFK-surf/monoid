@@ -22,7 +22,7 @@ Subsystem rules live in narrower `AGENTS.md` files loaded when touching those di
 
 ## What a topic sends is bounded
 
-- The app parses every core message on its frame thread, so payloads are strictly capped: at most 32 KB for a whole topic value and 4 KB for a change delta (`client/core-ts/test/topic-bytes.test.ts` on `test/real-size.ts`).
+- The app parses every core message on its frame thread, so payloads are strictly capped: at most 32 KB for a whole topic value and 4 KB for a change delta (`client/core-ts/test/topic-bytes.test.ts` on `test/real-size.ts`). A chat frame may also carry up to 16,384 UTF-8 bytes of placed preview originals beside that JSON, counted separately in the maximum-size test. Every existing combined-byte check still includes those bytes.
 - List items carry only what their rows show. Detail pages subscribe to per-item topics. Never add a detail-page field to a shared list topic.
 - Fetch press-only data on press from local SQLite and open the panel whole once answered (for example `chatRow` menu, `pick` model panel).
 - When the app drops a topic (`keep`) and re-subscribes (`have`), send `same` or a delta against what it kept (`store.ts` `#first`), held to the delta bar (`OVER_AGAIN`).

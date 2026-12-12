@@ -162,6 +162,12 @@ pub fn signed_out_links(src : Source) -> Unit {
   }
 }
 
+// A browser can open another tab, but a notification belongs in the current one.
+fn notice_windows_here() -> Bool {
+  let p = ui::platform()
+  (p == 0 || p == 3 || p == 5) && ui::windows_here()
+}
+
 ///|
 /// Opens one of still.fail's links (AppState.openLink): what the core says it opens (`link.parse`), else `or_else`.
 /// `outside`: a link from outside the app; `notice`: one a notification opened; `at`: the message it is about.
@@ -171,20 +177,25 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   let notice = match notice { Some(v) => v, None => false }
   let or_else = match or_else { Some(v) => v, None => fn() { } }
 
-  (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
-    match r {
-      Result::Ok(t) if (match t { .Object(_) => true, _ => false }) => if !open_target(src, link_target(t), outside, at, notice=notice) { or_else() }
-      Ok(_) => {
-        web_place_led_over()
-        or_else()
+  // Only the synchronous outside-notice callback can take responsibility for showing a window.
+  let claimed = notice && outside && notice_windows_here() && hostapi::notice_claim()
+  let parse = fn() {
+    (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
+      match r {
+        Ok(t) if (match t { .Object(_) => true, _ => false }) => {
+          if !open_target(src, link_target(t), outside, at, notice=notice, claimed=claimed) { or_else() }
+        }
+        _ => {
+          if r is Err(e) { hostapi::log("link.parse failed: " + settings::text(Some(e), "message")) }
+          if claimed { first_window_back() }
+          web_place_led_over()
+          or_else()
+        }
       }
-      Err(e) => {
-        hostapi::log("link.parse failed: " + settings::text(Some(e), "message"))
-        web_place_led_over()
-        or_else()
-      }
-    }
-  })
+    })
+  }
+  // Bind the reply to the first shell's lifetime without showing it.
+  if claimed { in_shell(0, parse) } else { parse() }
 }
 
 fn mark_notice_immediate_stay() -> Unit {
@@ -206,35 +217,70 @@ pub fn take_notice_immediate_stay(stay : (Int, Int)) -> Bool {
 ///|
 /// What a link opens, opened (AppState.open): false when it opens nothing here. One act, all its steps (a workspace
 /// switched, the stack put down, a page opened): an entry for where it left from, of where it lands (history_act).
-pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice? : Bool) -> Bool {
+pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice? : Bool, claimed? : Bool) -> Bool {
   let notice = match notice { Some(x) => x, None => false }
 
+  let at = match at { Some(_) => at; Option::None => t.message }
+  // Open before any shell records history, changes workspace or brings its window forward.
+  if notice && outside && t.workspace != "" && t.station != "" && t.service == "" &&
+  notice_windows_here() && target_chat(t) is Some(r) {
+    if workspace_explicit_owner_of(t.workspace) is Some(_) {
+      if chat_window_front_at(r, at) { return true }
+      // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window.
+      let made = signals::ref_new(false)
+      ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true) })
+      // The host needs an explicit front request even for a new window during MB_OUTSIDE_NOTICE.
+      if made.v {
+        if chat_window_front_at(r, at) { return true }
+        // Give the reader back before the regular route opens it in its workspace.
+        window_hand_back(.Chat(r)) |> ignore
+      }
+    } else if !workspace_is_revoked(t.workspace) {
+      // Another account may still own the chat. The ordinary link route would replace the current stack.
+      let ws = signals::untracked(fn() { src.topic("workspaces", collections::ordered_map_new()).get().snapshot() })
+      if ws.error is None && ws.value is Some(codec::Json::Array(accounts)) && !accounts.is_empty() && !workspaces_of(ws.value).1 {
+        // A cached tap skips link.parse. Ask only when it first has to wait, never on a workspace update.
+        let taken = match claimed { Some(b) => b; None => hostapi::notice_claim() }
+        notice_waiting.push((t, at, taken))
+        return true
+      }
+    }
+  }
   let opened = signals::ref_new(false)
-  history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice) })
+  let taken = claimed.unwrap_or(false)
+  let route = fn() { history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice, taken) }) }
+  if taken { ui::as_window(0, route) } else { route() }
   opened.v
 }
 
 ///|
-fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool) -> Bool {
-  let at = match at { Some(_) => at; Option::None => t.message }
-  let ws = t.workspace
-  let address = ws + "/" + t.station
-  let current = link_workspace.v
-  // (a workspace another window shows live: all of it done there, that window to the front, but a chat in a window of
-  // its own, which goes there itself below, and what is the page here's own (its history, an invitation's sheet):
-  // window_workspace.pion)
-  let alone_session = if t.opens == "chat" && t.chat != "" && t.history == "" {
+fn target_chat(t : LinkTarget) -> Option[ChatRef] {
+  let session = if t.opens == "chat" && t.history == "" {
     t.chat
-  } else if t.opens == "item" && t.session != "" && t.service == "" && t.history == "" {
+  } else if t.opens == "item" && t.service == "" && t.history == "" {
     t.session
   } else {
     ""
   }
-  let chat_alone = alone_session != "" && signals::untracked(fn() { chat_window_of(address, alone_session) }) is Some(_)
-  if ws != "" && t.opens != "history" && t.opens != "invite" && !chat_alone &&
-  in_workspace_window(ws, fn() { history_act(fn() { open_target_now(src, t, outside, at, notice) |> ignore }) }) {
+  if session == "" { None } else { Some(chat_ref(t.workspace + "/" + t.station, session)) }
+}
+
+///|
+fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool) -> Bool {
+  let ws = t.workspace
+  let address = ws + "/" + t.station
+  let current = link_workspace.v
+  // A registered chat can still fail to come forward. In that case, continue in its workspace.
+  if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
+  if ws != "" && t.opens != "history" && t.opens != "invite" &&
+  in_workspace_window(ws, fn() {
+    let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false) |> ignore }) }
+    if claimed { ui::as_window(current_shell(), route) } else { route() }
+  }) {
     return true
   }
+  // No window took the tap. Restore the first window if the host left that to us.
+  if claimed { first_window_back() }
   match t.opens {
     // `?history=…` alone, as a chat's notes link to it: in the chat it is in
     // `?history=…` alone, as a chat's notes link to it: in the chat it is in
@@ -258,10 +304,6 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         return false
       }
       let r = chat_ref(address, t.chat)
-      // (shown in a window of its own: that window to the front, at the message where one is said, nothing here)
-      if t.history == "" && chat_window_front_at(r, at) {
-        return true
-      }
       if notice && ws == current && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
         match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }
@@ -303,9 +345,6 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         return false
       }
       let r = chat_ref(address, t.session)
-      if t.service == "" && t.history == "" && chat_window_front_at(r, at) {
-        return true
-      }
       if notice && ws == current && t.service == "" && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
         match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }

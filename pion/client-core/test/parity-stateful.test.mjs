@@ -15,8 +15,9 @@ import { after, before, test } from "node:test";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { buildPion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { unpackChatFrame } from "../../../client/core-ts/test/inline-preview-wire.ts";
 import { setCurrent } from "../../../client/core-ts/src/i18n.ts";
-import { MARKS, base, chatsOf, started, stationHost, stationReplies, status, threadView } from "../../../client/core-ts/test/station-fixture.ts";
+import { MARKS, base, chatsOf, started, stationHost, stationLater, stationReplies, status, threadView } from "../../../client/core-ts/test/station-fixture.ts";
 import { apply as applyOps } from "../../../client/core-ts/src/delta.ts";
 
 // (the TypeScript core's own Effect, from its packages)
@@ -104,14 +105,14 @@ const FIRST = `retry: 3000\n\nevent: made\ndata: ${JSON.stringify({ rows: true, 
 /// own copy, and every step done to both: what the page asks, what the station tells, the clock passing.
 class Pair {
   /// `answers`: what each core's station answers (made once for each: a station changes its own as it is written to);
-  /// `setup(s, answers)`: anything more of each.
-  static async of(name, answersOf, setup, more = []) {
+  /// `setup(s, answers)`: anything more of each; `sample`: the TypeScript core's spans sampled (its traces read).
+  static async of(name, answersOf, setup, more = [], sample = 0) {
     // (the TypeScript core's words are in one language for the process: each pair starts in Chinese)
     setCurrent("zh");
     const tsAnswers = answersOf();
     const piAnswers = answersOf();
     const p = new Pair();
-    p.ts = await started(tsAnswers, 0, undefined, (st) => {
+    p.ts = await started(tsAnswers, sample, undefined, (st) => {
       if (more.length > 0) st.cloud.more = more;
       setup?.(st, tsAnswers);
     });
@@ -121,6 +122,7 @@ class Pair {
     p.tsValues = new Map();
     p.piValues = new Map();
     p.piFrames = [];
+    p.wire = [];
     p.station = stationHost(piAnswers);
     if (more.length > 0) p.station.cloud.more = more;
     setup?.(p.station, piAnswers);
@@ -151,8 +153,16 @@ class Pair {
     // (as every app says first what it is)
     await p.say({ id: 100, call: "client.device", params: { app: "desktop", build: "0.1.7200", client: "still.fail mbui", locale: "zh-CN" } });
   }
+  #frame(core, frame) {
+    if (!frame.bytes && frame.previewBytes64 === undefined && !this.measureChatFrames) return frame;
+    const { message, jsonBytes, sideBytes } = unpackChatFrame(frame);
+    this.wire.push({ core, id: message.id, delta: "delta" in message, jsonBytes, sideBytes });
+    return message;
+  }
   #took(frames) {
-    for (const m of Array.isArray(frames) ? frames : [frames]) {
+    for (const frame of Array.isArray(frames) ? frames : [frames]) {
+      if (!frame) continue;
+      const m = this.#frame("pion", frame);
       if (process.env.DBG && m && ("ok" in m || "error" in m)) console.log("PI-ANS", JSON.stringify(m).slice(0, 300));
       if (!m || typeof m.id !== "number") continue;
       this.piFrames.push(m);
@@ -161,7 +171,8 @@ class Pair {
     }
   }
   #tsTook() {
-    for (const [, m] of this.ts.host.takeEmitted()) {
+    for (const [, frame] of this.ts.host.takeEmitted()) {
+      const m = this.#frame("ts", frame);
       if (process.env.DBG && ("ok" in m || "error" in m)) console.log("TS-ANS", JSON.stringify(m).slice(0, 300));
       if ("value" in m) this.tsValues.set(m.id, m.value);
       else if ("delta" in m) this.tsValues.set(m.id, applyOps(this.tsValues.get(m.id), m.delta));
@@ -526,5 +537,320 @@ test("jobs' chats: by a chat's id listed or archived, its session, a sub-agent's
     same(pair, 6, "the fleet after a job moved");
   } finally {
     pair.close();
+  }
+});
+
+const preview = (name, inlinePreview, path = "/w/" + name) => ({ name, path, size: Buffer.byteLength(inlinePreview), inlinePreview });
+const placed = (n, ...attachments) => ({ ...said(n), text: attachments.map((a) => "[看](" + a.name + ")").join("\n\n"), attachments });
+const chat = { topic: "chat", station: "ws/st", thread: 7 };
+function previewPair(name, entries, read = entries.length) {
+  const last = entries.length;
+  return Pair.of(name, () => ({
+    ...base(),
+    "GET /threads": [threadView(7, last, read, last - read)],
+    "GET /chats?marks=1": { ...MARKS, reads: { "7": read } },
+    "GET /threads/7/entries?limit=50": { first: 1, last, entries },
+    [`GET /threads/7/entries?from=1&to=${last}`]: { first: 1, last, entries },
+  }));
+}
+
+test("inline previews in chat and compact chat: first page, addition and removal by edit", async () => {
+  const a = preview("a.mbui", '{"title":"检查进度","root":["检查完成"]}');
+  const b = preview("b.mbui", '{"title":"发布计划","root":["明日发布"]}');
+  const c = preview("mini.html", "<p>你好</p>\n");
+  const pair = await previewPair("inline", [said(1), said(2), {
+    ...placed(3, a, b), text: "本次进展\n\n[检查](a.mbui)\n\n后续安排\n\n[发布](b.mbui)\n\n以上为本周汇总",
+  }]);
+  try {
+    function check(id, stage, sources, bytes, delta) {
+      const { inlinePreviews, ...rest } = same(pair, id, stage);
+      assert.deepEqual(inlinePreviews, sources);
+      assert.doesNotMatch(JSON.stringify(rest), /inlinePreview|检查完成|明日发布|<p>你好/);
+      for (const core of ["ts", "pion"]) {
+        const frames = pair.wire.filter((f) => f.core === core && f.id === id && f.sideBytes);
+        assert.equal(frames.length, bytes ? 1 : 0);
+        for (const f of frames) {
+          assert.equal(f.delta, delta);
+          assert.equal(f.sideBytes, bytes);
+          assert.ok(f.jsonBytes + f.sideBytes <= (delta ? 4096 : 32768));
+          console.log(stage, core, "JSON", f.jsonBytes, "side", f.sideBytes, "total", f.jsonBytes + f.sideBytes);
+        }
+      }
+    }
+    for (const id of [1, 2]) {
+      await pair.say({ id, subscribe: id === 1 ? chat : { ...chat, compact: true } });
+      check(id, "first", { [a.path]: a.inlinePreview, [b.path]: b.inlinePreview }, a.size + b.size, false);
+    }
+    pair.wire.length = 0;
+    await pair.tell("thread", { id: 7, entries: [placed(4, c)] });
+    for (const id of [1, 2]) check(id, "append", { [a.path]: a.inlinePreview, [b.path]: b.inlinePreview, [c.path]: c.inlinePreview }, c.size, true);
+    pair.wire.length = 0;
+    await pair.tell("thread", { id: 7, entries: [3, 4].map((target) => ({ ...said(target + 2), kind: "edit", target, text: "已更新", attachments: [] })) });
+    for (const id of [1, 2]) check(id, "edit", undefined, 0, true);
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews: the full side buffer is delivered once on open or append, in both chat layouts", async () => {
+  for (const count of [1, 4]) {
+    const files = Array.from({ length: count }, (_, i) => preview("file" + i + ".html", String(i) + "x".repeat(16384 / count - 1)));
+    const expected = Object.fromEntries(files.map((file) => [file.path, file.inlinePreview]));
+    const report = placed(2, ...files);
+    for (const append of [false, true]) {
+      const pair = await previewPair("max-" + count + "-" + append, append ? [said(1)] : [said(1), report]);
+      try {
+        pair.measureChatFrames = true;
+        for (const id of [1, 2]) await pair.say({ id, subscribe: id === 1 ? chat : { ...chat, compact: true } });
+        if (append) {
+          for (const id of [1, 2]) assert.deepEqual(same(pair, id, "existing chat").messages.map((m) => m.text), [said(1).text]);
+          pair.wire.length = 0;
+          await pair.tell("thread", { id: 7, entries: [report] });
+        }
+        for (const following of [false, true]) {
+          if (following) {
+            pair.wire.length = 0;
+            await pair.tell("thread", { id: 7, entries: [said(3)] });
+          }
+          const delta = append || following;
+          const stage = following ? "next" : append ? "append" : "open";
+          for (const id of [1, 2]) {
+            const page = same(pair, id, stage);
+            assert.deepEqual(page.messages.map((m) => m.text), [said(1).text, report.text, ...(following ? [said(3).text] : [])]);
+            assert.deepEqual(page.inlinePreviews, expected);
+            for (const core of ["ts", "pion"]) {
+              const frames = pair.wire.filter((f) => f.core === core && f.id === id);
+              assert.equal(frames.length, 1, core + " " + stage);
+              const [frame] = frames;
+              assert.equal(frame.delta, delta);
+              assert.equal(frame.sideBytes, following ? 0 : 16384);
+              assert.ok(frame.jsonBytes <= (delta ? 4096 : 32768));
+              console.log(count, append ? "append" : "open", stage, id === 1 ? "chat" : "compact", core,
+                "JSON", frame.jsonBytes, "side", frame.sideBytes, "total", frame.jsonBytes + frame.sideBytes);
+            }
+          }
+        }
+      } finally {
+        pair.close();
+      }
+    }
+  }
+});
+
+test("inline previews: missing and invalid sources, duplicate, quoted, unplaced and other authors", async () => {
+  const f = preview("a.HTM", "秘密");
+  const pair = await previewPair("invalid", [
+    placed(1, { ...f, inlinePreview: undefined }),
+    placed(2, { ...f, inlinePreview: 42 }),
+    placed(3, { ...f, size: 2 }, { ...f, path: "/w/dup" }),
+    { ...placed(4, f), text: "no link" },
+    { ...placed(5, f), authorKind: "person", author: "a@x.com" },
+    { ...placed(6, f), quotes: [{ file: f.name, author: "k1", text: "quoted", comment: "look" }] },
+    placed(7, preview("nil.html", ""), preview("bad.html", "a\0b"), preview("a.txt", "txt"), preview("a.html", "x", " ")),
+  ]);
+  try {
+    await pair.say({ id: 1, subscribe: chat });
+    const v = same(pair, 1, "no sources");
+    assert.equal(v.messages.length, 7);
+    assert.doesNotMatch(JSON.stringify(v), /inlinePreview|秘密/);
+    assert.ok(pair.wire.every((f) => !f.sideBytes));
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews: last four by default, from the first unread forward then backward", async () => {
+  const entries = Array.from({ length: 6 }, (_, i) => placed(i + 1, preview("page.MBUI", String(i), "/w/" + i)));
+  for (const [read, order] of [[6, [5, 4, 3, 2]], [1, [1, 2, 3, 4]], [4, [4, 5, 3, 2]]]) {
+    const pair = await previewPair("order" + read, entries, read);
+    try {
+      await pair.say({ id: 1, subscribe: chat });
+      const v = same(pair, 1, "read " + read);
+      assert.equal(v.at, read === 6 ? undefined : read + 1);
+      assert.deepEqual(v.inlinePreviews, Object.fromEntries(order.map((i) => ["/w/" + i, String(i)])));
+    } finally {
+      pair.close();
+    }
+  }
+});
+
+test("inline previews: exact UTF-8 and quoted path limits, skipping a file without truncation", async () => {
+  const path = '/"' + "x".repeat(1019);
+  assert.equal(Buffer.byteLength(JSON.stringify(path)), 1024);
+  const a = preview("a.html", "🌊".repeat(4096), path);
+  const pair = await previewPair("limits", [placed(1, preview("c.htm", "other")), placed(2, a), placed(3,
+    preview("b.html", "x", path + "y"), preview("d.htm", a.inlinePreview + "x"))]);
+  try {
+    await pair.say({ id: 1, subscribe: chat });
+    assert.deepEqual(same(pair, 1, "limits").inlinePreviews, { [path]: a.inlinePreview });
+    assert.deepEqual(pair.wire.filter((f) => f.sideBytes).map((f) => f.sideBytes), [16384, 16384]);
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews stay out of both cores' stored thread summaries on message and edit", async () => {
+  const pair = await previewPair("summary", [said(1)]);
+  try {
+    await pair.say({ id: 1, subscribe: chat });
+    const image = { name: "a.png", path: "/w/a.png", size: 33, width: 4, height: 5 };
+    const query = "SELECT json FROM thread WHERE station = ? AND id = ?";
+    const args = ["ws/st", 7];
+    for (const n of [2, 3]) {
+      const file = { name: "page.html", path: "/w/" + n + "/page.html", size: 8 };
+      const entry = {
+        ...placed(n, { ...file, inlinePreview: n === 2 ? "<p>a</p>" : "<p>b</p>" }, image),
+        ...(n === 2 ? { declared: "final", ending: "all_done" } : { kind: "edit", target: 2 }),
+      };
+      await pair.tell("thread", { id: 7, entries: [entry] });
+      await Effect.runPromise(pair.ts.core.inner.data.written);
+      const ts = [...pair.ts.host.sqls.values()].flatMap((db) => db.all("SELECT 1 FROM sqlite_master WHERE name = 'thread'").length ? db.all(query, args) : []);
+      const pion = pair.sql.all(query, args);
+      const expected = {
+        agentIdentity: null, seq: 2, thread: 7, ts: "2.0", authorKind: "agent", author: "k1", authorName: null,
+        text: entry.text, attachments: [file, image], quotes: [], declared: "final", ending: "all_done", createdAt: 2, editedAt: null,
+      };
+      for (const rows of [ts, pion]) {
+        assert.equal(rows.length, 1);
+        assert.doesNotMatch(rows[0][0], /inlinePreview/);
+        assert.deepEqual(JSON.parse(rows[0][0]).lastMessage, expected);
+      }
+    }
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews: 50 uploads read only the chosen source, ordinary appends read none", async () => {
+  const files = Array.from({ length: 50 }, (_, i) => preview("one.html", String(i).padStart(2, "0") + "x".repeat(16382), "/w/" + i));
+  const pair = await previewPair("split", files.map((f, i) => placed(i + 1, f)));
+  try {
+    const dbs = [pair.ts.core.inner.data.of(chat.station).sql, pair.sql];
+    const reads = dbs.map((db) => {
+      const all = db.all.bind(db);
+      const got = [];
+      db.all = (stmt, args) => {
+        const rows = all(stmt, args);
+        if (/\bentry_preview\b/.test(stmt)) got.push(rows);
+        return rows;
+      };
+      return got;
+    });
+    await pair.say({ id: 1, subscribe: chat });
+    assert.deepEqual(same(pair, 1, "full window").inlinePreviews, { "/w/49": files[49].inlinePreview });
+    for (const got of reads) {
+      assert.equal(got.length, 1, "one batch of chosen originals");
+      assert.equal(got[0].length, 1);
+      assert.ok(JSON.stringify(got[0]).length < 16500);
+      got.length = 0;
+    }
+    await pair.tell("thread", { id: 7, entries: [said(51)] });
+    assert.deepEqual(same(pair, 1, "plain append").inlinePreviews, { "/w/49": files[49].inlinePreview });
+    assert.deepEqual(reads, [[], []]);
+    await Effect.runPromise(pair.ts.core.inner.data.written);
+    for (const db of dbs) {
+      const rows = db.all("SELECT json FROM entry WHERE station = 'ws/st' AND thread = 7");
+      assert.equal(rows.length, 51);
+      assert.ok(rows.every(([json]) => json.length < 1024));
+      assert.equal(Number(db.all("SELECT count(*) FROM entry_preview")[0][0]), 50);
+    }
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews: replacing a source of equal length, editing and removing it", async () => {
+  const page = (n, text) => placed(n, preview("a.html", text));
+  const pair = await previewPair("replace-source", [page(1, "old")]);
+  try {
+    await pair.say({ id: 1, subscribe: chat });
+    for (const text of ["new", "new", "end"]) {
+      await pair.tell("thread", { id: 7, entries: [page(1, text)] });
+      assert.deepEqual(same(pair, 1, text).inlinePreviews, { "/w/a.html": text });
+    }
+    await pair.tell("thread", { id: 7, entries: [{ ...page(2, "now"), kind: "edit", target: 1 }] });
+    assert.deepEqual(same(pair, 1, "edited").inlinePreviews, { "/w/a.html": "now" });
+    await pair.tell("thread", { id: 7, entries: [{ ...page(3, "bad"), kind: "edit", target: 1,
+      attachments: [{ ...preview("a.html", "bad"), inlinePreview: [2, "a".repeat(64)] }] }] });
+    assert.equal(same(pair, 1, "invalid").inlinePreviews, undefined);
+  } finally {
+    pair.close();
+  }
+});
+
+test("inline previews by session: missing, malformed or unreadable originals leave the file placed", async () => {
+  for (const failure of ["missing", "malformed", "unreadable"]) {
+    const file = preview("a.html", "abc");
+    const pair = await previewPair("fallback-" + failure, [placed(1, file)]);
+    try {
+      const reads = [pair.ts.core.inner.data.of(chat.station).sql, pair.sql].map((db) => {
+        const all = db.all.bind(db);
+        let count = 0;
+        db.all = (query, params) => {
+          if (!/\bentry_preview\b/.test(query)) return all(query, params);
+          count++;
+          if (failure === "unreadable") throw new Error("file read failed");
+          return failure === "missing" ? [] : [[0, "x"]];
+        };
+        return () => count;
+      });
+      await pair.say({ id: 1, subscribe: { topic: "chat", station: chat.station, session: "k1" } });
+      const value = same(pair, 1, failure);
+      assert.deepEqual(reads.map((n) => n() > 0), [true, true]);
+      assert.equal(value.inlinePreviews, undefined);
+      assert.deepEqual(value.messages[0].placed, [file.name]);
+      assert.equal(value.messages[0].attachments[0].path, file.path);
+    } finally {
+      pair.close();
+    }
+  }
+});
+
+/// How each send said since ended, as both cores' `chat.send.e2e` spans say it: its outcome, where it failed (its
+/// `error.type`, none where it says none) and whether it is failed.
+async function sendEnds(pair, bodies) {
+  // (both clocks on together, only so the TypeScript core's batch goes out: `Pair.pass`)
+  await pair.pass(10_000);
+  const spans = bodies.splice(0).flatMap((b) => b.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((x) => x.spans))).filter((x) => x.name === "chat.send.e2e");
+  const attr = (x, k) => x.attributes.find((a) => a.key === k)?.value.stringValue ?? null;
+  const ts = spans.map((x) => ({ outcome: attr(x, "stillfail.outcome"), why: attr(x, "error.type"), failed: x.status.code === 2 }));
+  const pi = await pair.pi.call("stateful.sends", {});
+  return [ts, pi];
+}
+
+test("a send that failed: both cores say it failed, and where, in the same word, of the same station's answers", async () => {
+  // refused: the station answers the POST 503; moving: 409 as its chat is being moved (kept for the person to send
+  // again, never sent again by itself); unanswered: the station is not reached for it; answered: acknowledged, then
+  // nothing heard for 30 s (no error.type)
+  for (const mode of ["refused", "moving", "unanswered", "answered"]) {
+    const pair = await Pair.of(`send-fails-${mode}`, () => ({
+      ...base(),
+      "POST /threads/7/messages": mode === "refused" ? status(503, { error: "secret words", code: "secret_code" })
+        : mode === "moving" ? status(409, { error: "moving", errorCode: { key: "station.refused.chat.moving" } })
+          : { n: 4 },
+    }), (st) => {
+      if (mode === "unanswered") stationLater(st.host, (req) => req.method === "POST" && req.url.endsWith("/threads/7/messages") ? Promise.reject(new Error("secret transport words")) : undefined);
+    }, [], 1);
+    try {
+      const bodies = [];
+      pair.ts.core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(JSON.parse(new TextDecoder().decode(b)))));
+      await pair.say({ id: 1, call: "client.reports", params: { on: true } });
+      const [tsBefore, piBefore] = await sendEnds(pair, bodies);
+      assert.deepEqual([tsBefore, piBefore], [[], []], `${mode}: no send before it is sent`);
+      await pair.say({ id: 2, call: "chat.send", params: { station: "ws/st", thread: 7, text: "hello private message" } });
+      if (mode === "answered") await pair.pass(30_000);
+      const [ts, pi] = await sendEnds(pair, bodies);
+      const want = mode === "refused" || mode === "moving" ? [{ outcome: "failed", why: "post_refused", failed: true }]
+        : mode === "unanswered" ? [{ outcome: "failed", why: "post_failed", failed: true }]
+          : [{ outcome: "timeout", why: null, failed: false }];
+      assert.equal(ts.length, 1, `${mode}: one send ended, once: ${JSON.stringify(ts)}`);
+      assert.equal(pi.length, 1, `${mode}: one send ended, once: ${JSON.stringify(pi)}`);
+      assert.deepEqual(ts, want, `${mode}: the TypeScript core`);
+      assert.deepEqual(pi, want, `${mode}: the Pion core says otherwise`);
+      // (a refusal is never sent again by itself: one POST each)
+      if (mode === "refused" || mode === "moving") assert.deepEqual(pair.asked(/^POST \/threads\/7\/messages$/), [1, 1], `${mode}: each core POSTed it once`);
+    } finally {
+      pair.close();
+    }
   }
 });

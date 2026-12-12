@@ -39,6 +39,7 @@ import {
   exportedToolNames,
   localToolNames,
   mountDisplayName,
+  piMountName,
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 
@@ -766,10 +767,21 @@ export function buildCmftDraftPayload(d: CmftDraftUpdate): Record<string, unknow
   };
 }
 
-/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `mcp__sf-cft__reply`, `stillfail.cft__reply`, `cft__reply`)
-/// is one of the session's own MCP servers' (`exportedToolNames`: `<server>__<tool>` or split `sf-<server>`).
+/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `mcp__sf-cft__reply`, Pi's `mcp__sf_cft__reply`,
+/// `stillfail.cft__reply`, `cft__reply`) is one of the session's own MCP servers' (`exportedToolNames`:
+/// `<server>__<tool>` or split `sf-<server>`).
 export function isSessionServerTool(tool: string, servers: Iterable<string>): boolean {
+  // (a Pi mount's tool, `mcp__sf_<…>` or `mcp__sfx_<…>`: its mount segment alone, exactly `piMountName` of the server
+  // or of its shortened display, so a server named `sf_cft` is never another's `mcp__sf_cft__…`)
+  const pi = tool.startsWith("mcp__sf_") || tool.startsWith("mcp__sfx_");
+  const end = pi ? tool.indexOf("__", 5) : -1;
+  if (pi && end < 0) return false;
+  const mount = pi ? tool.slice(5, end) : "";
   for (const server of servers) {
+    if (pi) {
+      if (mount === piMountName(server) || mount === piMountName(mountDisplayName(server))) return true;
+      continue;
+    }
     const exported = `${server}__`;
     if (
       tool.startsWith(exported) ||

@@ -21,6 +21,8 @@
 
 import { readFile, rename } from "node:fs/promises";
 import { LoginCommitting, type LoginJob, type LoginState } from "../accounts/login.ts";
+import type { PoolBrowser } from "../browser/pool-browser.ts";
+import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
 import type { Viewer } from "../mesh/credential.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { LANGS, tr } from "../ops/i18n.ts";
@@ -45,6 +47,8 @@ export type PoolLoginSnapshot = {
   started_at: number;
   expires_at: number;
   code_seq_applied: number;
+  browser_available: boolean;
+  browser_open: boolean;
 };
 
 /// How long an ended sign-in is still said, and how many ended ones are kept for an id asked again.
@@ -294,6 +298,9 @@ export type PoolLoginDeps = {
   job(key: string): LoginJob | null;
   pending(key: string): { created: string | null; error: string | null } | null;
   submitCode(key: string, code: string): Promise<LoginJob>;
+  browserAvailable?(): boolean;
+  browser?(key: string): PoolBrowser | null;
+  openBrowser?(key: string, run: number | undefined): Promise<PoolBrowser>;
   changes?: (listener: () => void) => () => void;
   file?: string;
   /// How `file` is read (tests hold a read back; none: from disk).
@@ -325,7 +332,7 @@ type Entry = {
   kept: boolean;
 };
 /// One that ended, kept POOL_LOGIN_KEPT_MS for its id asked again: its public fields alone (no link, no code).
-type Recent = Omit<PoolLoginSnapshot, "url" | "user_code"> & { ended_at: number };
+type Recent = Omit<PoolLoginSnapshot, "url" | "user_code" | "browser_available" | "browser_open"> & { ended_at: number };
 
 /// What the accounts refused of a sign-in, said as a refusal of the pool's (its status where it has one, what it said
 /// kept in the log).
@@ -442,7 +449,7 @@ export class PoolLogins {
   /// An ended one kept, said again as the one last ended.
   #entryOf(r: Recent): Entry {
     const { ended_at: endedAt, ...rest } = r;
-    return { id: r.id, runtime: r.runtime, key: "", run: undefined, profile: r.profile_id, fresh: false, startedAt: r.started_at, expiresAt: r.expires_at, applied: r.code_seq_applied, codeError: null, ended: { ...rest, url: null, user_code: null }, endedAt, kept: true };
+    return { id: r.id, runtime: r.runtime, key: "", run: undefined, profile: r.profile_id, fresh: false, startedAt: r.started_at, expiresAt: r.expires_at, applied: r.code_seq_applied, codeError: null, ended: { ...rest, url: null, user_code: null, ...this.#browserFields() }, endedAt, kept: true };
   }
 
   /// Id `id` asked again with nothing under way: said again as the one last ended, where it ended within
@@ -499,7 +506,7 @@ export class PoolLogins {
     const r = this.#recent.find((x) => x.id === id && now - x.ended_at <= POOL_LOGIN_KEPT_MS);
     if (r === undefined) return null;
     const { ended_at: _ended, ...rest } = r;
-    return { ...rest, url: null, user_code: null };
+    return { ...rest, url: null, user_code: null, ...this.#browserFields() };
   }
 
   /// `POST /v1/pool/logins`.
@@ -545,6 +552,7 @@ export class PoolLogins {
   /// a `login` of an earlier one than now, or of a station no pool then, is never started, and one left since the last
   /// put ends what is under way though the station is a pool again.
   configured(login: PoolLoginDirective | undefined, gen?: number, pool?: boolean): Promise<void> {
+    if (!this.isPool() || this.leftGen() !== this.#seenLeft) this.#closeBrowser("not_pool");
     return this.#serial(async () => {
       const e = this.#entry;
       const left = this.deps.leftGen?.() ?? 0;
@@ -584,9 +592,63 @@ export class PoolLogins {
   /// Every sign-in ended, the station closing.
   async close(): Promise<void> {
     this.#off();
+    this.#closeBrowser("cancelled");
     const e = this.#entry;
     if (e !== null && e.ended === null) await this.#cancel(e.id).catch(() => {});
     await this.#writes;
+  }
+
+  #browserFields(e?: Entry): Pick<PoolLoginSnapshot, "browser_available" | "browser_open"> {
+    return {
+      browser_available: this.deps.browserAvailable?.() ?? false,
+      browser_open: e !== undefined && this.isPool() && Boolean(this.deps.browser?.(e.key)?.open),
+    };
+  }
+
+  roleLost(): void { this.#closeBrowser("not_pool"); }
+
+  #closeBrowser(reason: PoolBrowserEnd): void {
+    const e = this.#entry;
+    if (e !== null) this.deps.browser?.(e.key)?.close(reason);
+  }
+
+  #browserEntry(id: string, gen: number, waiting: boolean): Entry {
+    if (this.#leftMeanwhile(gen)) throw new PoolLoginRefused(409, POOL_NOT_POOL);
+    const e = this.#entry;
+    const job = e?.id === id && e.ended === null ? this.#job(e) : null;
+    if (e === null || !job || job === "replaced" || job.pool !== true ||
+        (waiting ? job.state !== "needs_code" && job.state !== "needs_approval" : terminal(job.state))) {
+      throw new PoolLoginRefused(409, "the pool login is not waiting for browser sign-in");
+    }
+    return e;
+  }
+
+  async openBrowser(id: string, gen = this.leftGen()): Promise<PoolBrowser> {
+    return this.#serial(async () => {
+      const e = this.#browserEntry(id, gen, true);
+      if (!this.deps.browserAvailable?.() || !this.deps.openBrowser) throw new PoolLoginRefused(409, "the station browser is unavailable");
+      try {
+        const browser = await this.deps.openBrowser(e.key, e.run);
+        try {
+          if (this.#browserEntry(id, gen, true) !== e || !browser.open) throw new PoolLoginRefused(409, "the sign-in browser closed");
+        } catch (err) {
+          browser.close(this.#leftMeanwhile(gen) ? "not_pool" : "error");
+          throw err;
+        }
+        return browser;
+      } catch (err) {
+        if (err instanceof PoolLoginRefused) throw err;
+        this.#browserEntry(id, gen, true);
+        throw new PoolLoginRefused(409, "could not open the sign-in browser");
+      }
+    });
+  }
+
+  browserForStream(id: string, gen: number): PoolBrowser {
+    const e = this.#browserEntry(id, gen, false);
+    const browser = this.deps.browser?.(e.key);
+    if (!browser?.open) throw new PoolLoginRefused(409, "open the pool login browser first");
+    return browser;
   }
 
   /// Whether this station is a pool now: off one every request is refused (409).
@@ -722,15 +784,16 @@ export class PoolLogins {
     const word = poolLoginWord(why, POOL_LOGIN_WORDS.notStarted) ?? POOL_LOGIN_WORDS.notStarted;
     if (word !== why) log.warn("share", "a pool config sign-in was refused", { id: login.id, error: why });
     // (said, never kept with the sign-ins that ended: a refusal takes no room of theirs)
-    this.#end(entry, false, { id: login.id, runtime, profile_id: login.profile_id ?? null, state: "failed", url: null, user_code: null, error: word, started_at: now, expires_at: now, code_seq_applied: 0 });
+    this.#end(entry, false, { id: login.id, runtime, profile_id: login.profile_id ?? null, state: "failed", url: null, user_code: null, error: word, started_at: now, expires_at: now, code_seq_applied: 0, ...this.#browserFields() });
   }
 
   /// `e` ended as `s`: said as it is from now, and kept for its id asked again (written beside pool.json).
   #end(e: Entry, keep: boolean, s: PoolLoginSnapshot) {
-    e.ended = s;
+    e.ended = { ...s, browser_open: false };
+    this.deps.browser?.(e.key)?.close(s.state === "done" ? "done" : s.state === "cancelled" ? "cancelled" : s.error === POOL_LOGIN_WORDS.replaced ? "replaced" : "error");
     e.endedAt = this.deps.now();
     if (!keep) return;
-    const { url: _u, user_code: _c, ...rest } = s;
+    const { url: _u, user_code: _c, browser_available: _available, browser_open: _open, ...rest } = s;
     // (only those past their ten minutes let go: within them every one stays, a new id refused instead: `#begin`)
     this.#recent = [...this.#recent.filter((r) => r.id !== s.id && e.endedAt! - r.ended_at <= POOL_LOGIN_KEPT_MS), { ...rest, ended_at: e.endedAt }];
     for (const id of this.#keptBy.keys()) if (!this.#recent.some((r) => r.id === id)) this.#keptBy.delete(id);
@@ -765,7 +828,7 @@ export class PoolLogins {
   /// What sign-in `e` says now, kept as it was once it ended: a new account's is `verifying` until its profile is made,
   /// failed where it could not be (its home removed); one another run took the place of is replaced.
   #snapshot(e: Entry): PoolLoginSnapshot {
-    if (e.ended !== null) return { ...e.ended, code_seq_applied: e.applied };
+    if (e.ended !== null) return { ...e.ended, code_seq_applied: e.applied, ...this.#browserFields() };
     const job = this.#job(e);
     let state: LoginState;
     let profile = e.profile;
@@ -811,6 +874,7 @@ export class PoolLogins {
       started_at: live?.startedAt ?? e.startedAt,
       expires_at: live?.expiresAt ?? e.expiresAt,
       code_seq_applied: e.applied,
+      ...this.#browserFields(terminal(state) ? undefined : e),
     };
     if (terminal(state)) this.#end(e, true, s);
     return s;

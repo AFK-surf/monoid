@@ -2523,7 +2523,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
             vw.vzoom.natural(nw, nh, at=at)
           }
         })
-        sf::player_node(s, m, vw.player_file(), stage, back_label=fn() { vw.desk_back(src) }, on_back=fn() { vw.shut_tree() }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { tree_flies() }, going=fn() {
+        sf::player_node(s, m, vw.player_file(), stage, copy_video?=vw.video_copy_action(src), back_label=fn() { vw.desk_back(src) }, on_back=fn() { vw.shut_tree() }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { tree_flies() }, going=fn() {
           vw.said_flying()
           vw.closing && !vw.tree_way.get()
         }, move_beside=fn() { if beside_offered(vw.file.path, vw.file.name) { Some(fn() { vw.move_beside(src) }) } else { Option::None } }, window=fn() { if vw.window_offered() { Some(fn() { vw.to_window() |> ignore }) } else { Option::None } }, named=false, loc="src/sfbase/viewer_tree.pion@stillfail")

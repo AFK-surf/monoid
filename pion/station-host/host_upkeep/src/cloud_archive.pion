@@ -4,6 +4,7 @@
 // Antigravity derived cache cleanup. Eviction, receipt recovery, and upkeep live in
 // `cloud_archive_upkeep.pion`.
 
+import "transcript_io"
 import "base_codec"
 import "crypto"
 import "locate"
@@ -395,6 +396,14 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
       }
     }
     for src in exclusive_sources {
+      if src.runtime == "mar" && transcript_io::mar_session(src.id) {
+        let dir = real_data + "/transcripts/mar/" + src.id + "/artifacts"
+        if station_sys::realpath(dir) == Some(dir) {
+          for name in station_sys::read_dir(dir).unwrap_or([]) {
+            if transcript_io::mar_file(src.id,"artifacts",name) { add(m.key,dir + "/" + name)? }
+          }
+        }
+      }
       if src.runtime == "agy" && ca_is_uuid(src.id) {
         for h in homes {
           // (its files as station_drivers `agy_kept` says them, agy-kept.ts: its brain without what is made again; of the

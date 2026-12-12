@@ -1203,15 +1203,19 @@ export class Hub {
     return this.actors.get(key)?.processState() === "running";
   }
 
-  /// Once session `key`'s turn ended, as the store says it (at once where none runs).
-  turnEnded(key: string): Promise<void> {
-    if (!this.busy(key)) return Promise.resolve();
+  /// Wait until the store reports the turn ended, or the caller stops waiting. Never stop the turn itself.
+  turnEnded(key: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || !this.busy(key)) return Promise.resolve();
     return new Promise((resolve) => {
-      const off = this.store.subscribe((change) => {
-        if (change.type !== "session" || change.key !== key || this.busy(key)) return;
+      const done = () => {
         off();
+        signal?.removeEventListener("abort", done);
         resolve();
+      };
+      const off = this.store.subscribe((change) => {
+        if (change.type === "session" && change.key === key && !this.busy(key)) done();
       });
+      signal?.addEventListener("abort", done, { once: true });
     });
   }
 
@@ -1786,7 +1790,7 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const resume = (snap.runtime === "mar" || (snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp"))) && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
         const rawListener = actor.listener(generation);
         const listener = (event: RuntimeEvent) => {
           if (event.type === "turnEnded") queuedTurnEnd = true;
@@ -2438,6 +2442,8 @@ export class Hub {
       this.store.touch(key);
       const row = this.store.getSession(key);
       if (!row) return;
+      // Keep external input in deliveries for the destination (or for wakeChat if it stays).
+      if (this.store.chatWrites.moving(key)) return;
       const actor = this.actor(row);
       if (command === null) {
         void actor.kick();
@@ -2522,6 +2528,11 @@ export class Hub {
     return rows;
   }
 
+  /// Check the whole selection before either batch operation changes its first session.
+  interruptedTargets(viewer: InWorkspace, keys?: string[]): string[] {
+    return (keys ?? [...this.interruptedByRestart]).filter((key) => this.interruptedByRestart.has(key) && sees(viewer, this.store.sessionWs(key) ?? null));
+  }
+
   /// Resumes sessions interrupted by a non-update restart visible to `viewer` (optionally narrowed to `keys`),
   /// gently staggered on the hub clock so a batch click does not spike the machine all at once.
   resumeInterrupted(viewer: InWorkspace, keys?: string[]): number {
@@ -2592,7 +2603,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
+      if (row.runtime === "mar" || (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key)))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;
@@ -2660,20 +2671,25 @@ export class Hub {
     return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
-  /// A profile newly became available to a workspace: retry its failed starts without a second message. A profile
-  /// belonging to another workspace is not available, even when its copy has arrived at this station.
+  /// A borrowed account that stops serving a workspace retires the processes using it there. A profile newly
+  /// available to a workspace wakes its failed starts without a second message.
   profilesChanged() {
     const before = this.profileScopes;
     const after = this.config().profiles;
     this.profileScopes = this.copyProfileScopes(after);
     if (before === null) return;
-    const scope = (p: Profile) => {
-      const share = p.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
-      return JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share?.borrowed, share?.workspaces]);
-    };
+    const share = (p: Profile) => p.share as { borrowed?: unknown; workspaces?: unknown; paused?: unknown } | undefined;
+    const scope = (p: Profile) => JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share(p)?.borrowed, share(p)?.workspaces]);
     const previous = new Map(before.map((p) => [p.id, p]));
+    const current = new Map(after.map((p) => [p.id, p]));
+    const changed: Profile[] = [];
+    const changedIds = new Set(previous.keys());
     for (const p of after) {
       const prev = previous.get(p.id);
+      if (!prev || scope(prev) !== scope(p)) {
+        changed.push(p);
+        changedIds.add(p.id);
+      } else changedIds.delete(p.id);
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
         for (const row of this.store.listSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
@@ -2701,13 +2717,23 @@ export class Hub {
         }
       }
     }
-    const changed = after.filter((p) => !previous.has(p.id) || scope(previous.get(p.id)!) !== scope(p));
-    if (changed.length === 0) return;
+    if (changedIds.size === 0) return;
     const home = this.workspaces()[0] ?? null;
     for (const actor of this.actors.values()) {
       const row = this.store.getSession(actor.key);
-      if (!row || row.archivedAt !== null || this.handedOver(row.key) || !this.store.hasPending(row.key) || !this.online(row)) continue;
+      if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
       const allowed = (p: Profile) => p.enabled !== false && p.runtimes.includes(actor.runtime) && allowedIn(p, row.ws ?? null, home);
+      const profileId = actor.processProfile() ?? (actor.isOpening() ? row.profile : null);
+      if (profileId !== null && changedIds.has(profileId)) {
+        const prior = previous.get(profileId);
+        const next = current.get(profileId);
+        // A copy paused here is already handled by Accounts' profileGone callback.
+        const pausedHere = next?.enabled === false && share(next)?.paused === true;
+        if (prior && share(prior)?.borrowed === true && !pausedHere && allowed(prior) && (!next || !allowed(next))) {
+          void actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message }));
+        }
+      }
+      if (changed.length === 0 || !this.store.hasPending(row.key) || !this.online(row)) continue;
       const added = new Set(changed.filter((p) => allowed(p) && (!previous.has(p.id) || !allowed(previous.get(p.id)!))).map((p) => p.id));
       if (added.size === 0) continue;
       // A start may still be in flight when the profile arrives. Once its queue reaches this barrier, retry only if
@@ -3431,8 +3457,9 @@ export class Hub {
   /// How to ask decision model `model` now for a connect of workspace `ws`: on the first profile that workspace may use,
   /// usable now and with that model verified (none: no such profile).
   decisionTransport(model: string, ws: string | null) {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return decisionTransport(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return decisionTransport(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined, model);
   }
 
   /// A new session's tier (`tier`: its connect runs by tiers) and listing from its first message `text`, one request of
@@ -3459,8 +3486,9 @@ export class Hub {
 
   /// The first decision model a profile workspace `ws` may use, usable now, has verified (model-tiers.ts).
   firstDecisionModel(ws: string | null): string | undefined {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return firstDecisionModel(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return firstDecisionModel(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined);
   }
 
 
@@ -3878,6 +3906,7 @@ export class Hub {
         return this.skillsLinker ? this.skillsLinker(row, person) : linkSkills(row, this.deps, person);
       },
       sessionSkills: async (key) => (await skillsForSession(this, key)).resolved,
+      moving: (key) => this.store.chatWrites.moving(key),
       pendingDeliveries: async (key, signal) => this.pendingDeliveries
         ? this.pendingDeliveries(key, signal) : this.store.pendingMessages(key),
       deliveryCardState: async (thread, n, signal) => {

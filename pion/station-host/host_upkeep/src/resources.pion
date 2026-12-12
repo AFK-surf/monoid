@@ -377,10 +377,6 @@ pub fn WorkspaceWatch::limit_bytes(self : WorkspaceWatch, session : String, stat
 // Only report a measurement for a still-working session. A partial walk can
 // establish an excess but cannot establish recovery. Limits are shared with
 // Node, including limits for the same chat on other stations.
-pub fn WorkspaceWatch::consider(self : WorkspaceWatch, _w : World, session : String, workspace : String, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String]) -> Result[Unit,String] {
-  self.consider_disk(session, workspace, now, working, notify)
-}
-
 pub fn WorkspaceWatch::consider_disk(self : WorkspaceWatch, session : String, workspace : String, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String]) -> Result[Unit,String] {
   self.consider_disk_with(session, workspace, now, working, notify, fn(walk_path : String, walk_stop : Int64) -> Result[(Int64, Bool), String] {
     let reading = footprint::answer(FootprintAsk::{path:walk_path,stop_after:walk_stop,max_entries:1000000,max_duration_ms:60000}.to_json(),"/")

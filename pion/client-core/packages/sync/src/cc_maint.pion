@@ -17,6 +17,7 @@ pub enum MaintJob {
   ChatDerive
   ChatCounts
   Remake
+  EntryThings
   SaidFill
   SlackFill
   SlackWho
@@ -171,6 +172,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   for name in store::maint_log_indexes_left(db) {
     self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+  }
+  if store::maint_entry_thing_pending(db) {
+    self.maint_add(maint_task("entry.things", MaintJob::EntryThings))
   }
   if store::maint_said_fill_pending(db) {
     self.maint_add(maint_task("said.fill", MaintJob::SaidFill))
@@ -642,6 +646,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       }
       s
     }
+    MaintJob::EntryThings => store::maint_entry_things(db, b, n)
     MaintJob::SaidFill => {
       let s = store::maint_said_fill(db, b, n)
       match s {

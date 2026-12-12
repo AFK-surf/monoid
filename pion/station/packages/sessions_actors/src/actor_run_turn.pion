@@ -4514,7 +4514,7 @@ pub fn ActorsGen::give_up_k(
   turn : Option[String],
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  let said = if a.posted { "" } else { a.last_said }
+  let said = if a.posted || a.runtime == "mar" { "" } else { a.last_said }
   a.last_said = ""
   if said == "" {
     self.t_k(a, "station.notice.noResult", base_codec::json_null(), fn(

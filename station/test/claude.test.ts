@@ -366,7 +366,30 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const settingsTerm = JSON.parse(argsTerm[argsTerm.indexOf("--settings") + 1]!);
     assert.equal(settingsTerm.enableArtifact, undefined);
     assert.equal(startedTerm.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);
+    const poolShare = { borrowed: true, origin: "pool" };
+    const oldPool = { ...oTerm, model: "claude-opus-5-5", profile: { ...oTerm.profile, share: poolShare } };
+    assert.equal(sTerm.retune(oldPool), false, "a process launched with default tools cannot be reused for a pool copy");
     await sTerm.dispose();
+
+    const basePool = options({ instructions: "" });
+    const oPool = { ...basePool, profile: { ...basePool.profile, share: poolShare, claudeArtifacts: true } };
+    const lPool = listen();
+    const sPool = await d.open(oPool, lPool.push);
+    await sPool.prompt("say:ok");
+    await lPool.until(ended(1));
+    const startedPool = JSON.parse(readFileSync(oPool.dump, "utf8").trim());
+    const argsPool = startedPool.argv as string[];
+    assert.ok(!argsPool.includes("--append-system-prompt-file"));
+    assert.equal(JSON.parse(argsPool[argsPool.indexOf("--settings") + 1]!).enableArtifact, false);
+    assert.equal(startedPool.env.CLAUDE_CODE_DISABLE_ARTIFACT, "1");
+
+    await d.freeze();
+    const snapshot = sPool.snapshot();
+    d.detach();
+    await allLeft();
+    const adopted = await driver().adopt(oPool, snapshot, () => {});
+    assert.equal(adopted.retune?.({ ...oPool, model: "claude-opus-5-5" }), true);
+    await adopted.dispose();
   });
 
   test("multiline instructions go in a per-session file so argv never contains CR or LF", async () => {

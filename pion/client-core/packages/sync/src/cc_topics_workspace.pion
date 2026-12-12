@@ -299,7 +299,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
         page,
         row,
         overview_unreadable: fit == Some(false),
-        updatable: match software { Some(sw) => present::cj_true(sw, "updatable"); None => false },
+        updatable: match software { Some(sw) => views::can_update_station(sw); None => false },
       }
       let made = present::station_row_view(input, clock)
       let (silent_unreadable, silent) = if asked.length() > 0 { asked[asked.length() - 1] } else { (false, false) }

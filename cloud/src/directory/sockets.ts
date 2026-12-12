@@ -7,6 +7,7 @@ import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, Role, StationEvent } from "../types";
+import { DirectoryOutbox, type Target } from "./outbox";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
 
@@ -99,6 +100,7 @@ export class DirectorySockets {
   #db: DirectoryDb;
   #host: DirectoryHost;
   #meshEvents: MeshRelayEvents;
+  readonly #outbox: DirectoryOutbox;
 
   /** Each object's sending now (`kind key`): what is written for it meanwhile goes next, in the same run. */
   readonly #sending = new Map<string, Promise<void>>();
@@ -112,6 +114,7 @@ export class DirectorySockets {
 
   constructor(db: DirectoryDb, host: DirectoryHost, meshEvents: MeshRelayEvents) {
     this.#db = db;
+    this.#outbox = new DirectoryOutbox(db);
     this.#host = host;
     this.#meshEvents = meshEvents;
   }
@@ -231,54 +234,77 @@ export class DirectorySockets {
 
   /** Sends what is due, to each object not being sent to already. */
   flush(): void {
-    for (const r of this.#db.rows("SELECT DISTINCT kind, key FROM outbox WHERE next_at <= ?", nowSeconds())) {
-      const kind = r.kind as "account" | "station", key = r.key as string, k = `${kind} ${key}`;
+    for (const target of this.#outbox.due(nowSeconds())) {
+      const k = `${target.kind} ${target.key}`;
       if (this.#sending.has(k)) continue;
-      this.#sending.set(k, this.#sendAll(kind, key).finally(() => {
-        this.#sending.delete(k);
-        // Written between its last read and now.
-        if (this.#db.one("SELECT 1 AS x FROM outbox WHERE kind = ? AND key = ? AND next_at <= ?", kind, key, nowSeconds())) this.flush();
-      }));
+      const sending = Promise.resolve().then(() => this.#sendAll(k, target));
+      this.#sending.set(k, sending);
+      // A background delivery may have no waiter. Keep the rejection visible to delivered() and alarm().
+      void sending.catch((error) => console.error("directory: outbox delivery failed", error));
     }
   }
 
-  async #sendAll(kind: "account" | "station", key: string): Promise<void> {
-    for (;;) {
-      // All that waits for it, what failed before with what is new, so it never hears a later change before an earlier one.
-      const group = this.#db.rows("SELECT id, body, tries FROM outbox WHERE kind = ? AND key = ? ORDER BY id", kind, key);
-      if (group.length === 0) return;
-      const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
-      const tried = group.some((r) => (r.tries as number) > 0);
-      const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
-      const rawFrames = bodies.flatMap((b) => b.frames ?? []);
-      const body: Delivery = {
-        frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
-        ...(beta === undefined ? {} : { beta }),
-        // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
-        // Made as it is sent, so the station need not ask for it.
-        ...(bodies.some((b) => b.state) || (kind === "station" && tried) ? { state: true as const, frame: this.frame(key) } : {}),
-      };
-      const maxId = group.at(-1)!.id as number;
-      const gen = this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined;
-      try {
-        const said = await this.#host.send(kind, key, body);
-        this.#db.run("DELETE FROM outbox WHERE kind = ? AND key = ? AND id <= ?", kind, key, maxId);
-        // It holds no socket: out of `live`, unless one opened since (a newer gen).
-        if (!said.live && gen !== undefined) this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
-      } catch (error) {
-        const tries = group.reduce((max, r) => Math.max(max, r.tries as number), 0) + 1;
-        if (tries % 8 === 0) console.warn(`directory: ${kind} ${key} not told after ${tries} tries: ${(error as Error).message}`);
-        this.#db.run(
-          "UPDATE outbox SET tries = ?, next_at = ? WHERE kind = ? AND key = ? AND id <= ?",
-          tries,
-          nowSeconds() + Math.min(2 ** tries, OUTBOX_MAX_DELAY),
-          kind,
-          key,
-          maxId,
-        );
-        await this.arm();
-        return;
+  async #sendAll(k: string, target: Target): Promise<void> {
+    const { kind, key } = target;
+    let alarmError: unknown;
+    try {
+      while (target.ids.length) {
+        // Even a retry not due yet goes before anything new for the same object.
+        const ids = target.ids.slice();
+        let previous: number | undefined;
+        let gen: number | undefined;
+        let said: { live: boolean };
+        try {
+          const group = this.#outbox.read(ids);
+          previous = group.reduce((max, r) => Math.max(max, r.tries as number), 0);
+          const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
+          const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
+          const rawFrames = bodies.flatMap((b) => b.frames ?? []);
+          const body: Delivery = {
+            frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
+            ...(beta === undefined ? {} : { beta }),
+            // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
+            // Made as it is sent, so the station need not ask for it.
+            ...(bodies.some((b) => b.state) || (kind === "station" && previous > 0) ? { state: true as const, frame: this.frame(key) } : {}),
+          };
+          gen = this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined;
+          said = await this.#host.send(kind, key, body);
+          this.#outbox.sent(target, ids);
+        } catch (error) {
+          let next = nowSeconds() + 2;
+          let recorded = false;
+          try {
+            const tries = (previous ?? this.#outbox.maxTries(ids)) + 1;
+            if (tries % 8 === 0) console.warn(`directory: ${kind} ${key} not told after ${tries} tries: ${String(error)}`);
+            next = nowSeconds() + Math.min(2 ** tries, OUTBOX_MAX_DELAY);
+            this.#outbox.retry(ids, tries, next);
+            recorded = true;
+          } catch (writeError) {
+            console.error("directory: could not record retry", writeError);
+          }
+          try {
+            await this.#earlier(next * 1000);
+          } catch (error) {
+            // Report the alarm failure after draining any ids appended while the alarm was being set.
+            alarmError = error ?? new Error("outbox alarm failed");
+          }
+          if (target.ids.length !== ids.length) continue;
+          if (!recorded) this.#outbox.restore(target);
+          break;
+        }
+        // Already deleted. A stale live hint must neither retry these ids nor strand a later batch.
+        if (!said.live && gen !== undefined) {
+          try {
+            this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
+          } catch (error) {
+            console.error("directory: could not remove stale live row", error);
+          }
+        }
       }
+      if (alarmError !== undefined) throw alarmError;
+    } finally {
+      // No await between the last check for appends and releasing the key. A later flush starts a new run.
+      this.#sending.delete(k);
     }
   }
 
@@ -325,11 +351,33 @@ export class DirectorySockets {
 
   /** The alarm at the next delivery due again, unless it is set sooner. */
   async arm(): Promise<void> {
-    const next = this.#db.one("SELECT MIN(next_at) AS at FROM outbox")?.at as number | null | undefined;
-    if (next === null || next === undefined) return;
-    const at = Math.max(next * 1000, Date.now());
-    const set = await this.#db.ctx.storage.getAlarm();
-    if (set === null || at < set) await this.#db.ctx.storage.setAlarm(at); // timer: a retry after a failure, with a backoff
+    const next = this.#outbox.next();
+    if (next !== null) await this.#earlier(Math.max(next * 1000, Date.now()));
+    else if (this.#requested !== Infinity) await this.#earlier(this.#requested);
+  }
+
+  // Concurrent failures and heartbeat checks share one alarm. Never let a later write delay an earlier one.
+  #requested = Infinity;
+  #arming: Promise<void> | null = null;
+
+  #earlier(at: number): Promise<void> {
+    this.#requested = Math.min(this.#requested, at);
+    return this.#arming ??= Promise.resolve().then(() => this.#setAlarm());
+  }
+
+  async #setAlarm(): Promise<void> {
+    const storage = this.#db.ctx.storage;
+    try {
+      while (this.#requested !== Infinity) {
+        const set = await storage.getAlarm();
+        const at = this.#requested;
+        if (set === null || at < set) await storage.setAlarm(at); // timer: retry or check the station's heartbeat
+        // Retain the deadline on I/O failure or if an earlier request arrived during the write.
+        if (this.#requested === at) this.#requested = Infinity;
+      }
+    } finally {
+      this.#arming = null;
+    }
   }
 
   /** Every delivery under way has got there or failed (the tests' barrier, instead of waiting a while). */
@@ -538,7 +586,7 @@ export class DirectorySockets {
     const relayToken = await relayTokenFrame(this.#db.env, station);
     if (pair[1].readyState === WebSocket.OPEN) pair[1].send(relayToken);
     await this.#member(pair[1], station, this.frame(station));
-    if ((await this.#db.ctx.storage.getAlarm()) === null) await this.#db.ctx.storage.setAlarm(Date.now() + SILENT_MS);
+    await this.#earlier(Date.now() + SILENT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -766,9 +814,14 @@ export class DirectorySockets {
   }
 
   async alarm(sweepFn: (now: number) => boolean): Promise<void> {
-    if (sweepFn(Date.now())) await this.#db.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the stations' pings
-    this.flush();
-    await Promise.all(this.#sending.values());
+    try {
+      if (sweepFn(Date.now())) await this.#earlier(Date.now() + SILENT_MS);
+      this.flush();
+      await Promise.all(this.#sending.values());
+    } finally {
+      // Preserve later retries and any deadline an interrupted alarm write still owes.
+      await this.arm();
+    }
   }
 
   /** Drops station sockets silent at `now`; says whether any station is still connected. */

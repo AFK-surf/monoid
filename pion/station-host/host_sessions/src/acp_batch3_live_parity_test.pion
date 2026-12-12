@@ -401,7 +401,7 @@ test "parity(agy): actor deliver_pending_with -> promptTakeover BEFORE+AFTER liv
 
   // 4. `run_agy_spawn_retries`: login refusal short-circuits retry loop.
   let mut attempts = 0
-  let wt = WarmTurn::{ input: in_take, prompt: rdl_prompt_json("hi"), warm_only: false }
+  let wt = WarmTurn::{mar: None, input: in_take, prompt: rdl_prompt_json("hi"), warm_only: false }
   let (retry_res, _, _) = run_agy_spawn_retries(
     spec, dir, "k-agy", wt, fn() -> Bool { false }, fn() -> Bool { false }, fn() -> String { "r1" }, fn(_ : Int) -> Bool { true },
     fn(_ : Int, _ : String, _ : Int, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> Unit {},

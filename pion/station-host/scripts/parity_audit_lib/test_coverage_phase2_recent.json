@@ -3,6 +3,35 @@
   "domain": "phase2_recent",
   "files": [
     {
+      "ts_file": "station/test/pool-login-browser.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/pool_browser_test.pion",
+          "test": "pool browser framing keeps JPEG binary and checks the client bounds before taking the payload"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/pool_browser_test.pion",
+          "test": "pool browser action parser clamps size and limits input to the browser"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/pool_browser_test.pion",
+          "test": "pool browser limits local requests to the login callback port and preflights public DNS"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/pool_browser_test.pion",
+          "test": "pool browser appends the connection policy to page and worker responses"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool browser refuses a login from another role generation or outside the active profile"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": ["Upgrade and stream replacement across the real Pion status socket"],
+      "notes": "Pion checks the actor authorization and stream codec. The member screen isolation is exercised by the Colab closed-key browser actor fixture."
+    },
+    {
       "ts_file": "station/test/comma-relay.test.ts",
       "status": "ported_new",
       "pion_tests": [

@@ -1,6 +1,7 @@
 // Security path, symlink, transcript allowlist, and restore-auth guards shared by
 // carry.pion, export.pion, and restore.pion.
 
+import "transcript_io"
 import "base_codec"
 import "js_json"
 import "locate"
@@ -399,6 +400,11 @@ pub fn Files::is_legacy_data_uploads(self : Files, data_dir : String, path : Str
   parts.length() == 2 && parts[0] == "uploads" && valid_single_filename(parts[1])
 }
 
+fn mar_path_allowed(parts : Array[String], allowed : Array[String]) -> Bool {
+  parts.length() == 5 && transcript_io::mar_session(parts[2]) &&
+  allowed.contains("mar-id:" + parts[2]) && transcript_io::mar_file(parts[2],parts[3],parts[4])
+}
+
 pub fn Files::transcript_path_allowed(
   self : Files,
   data_dir : String,
@@ -415,12 +421,18 @@ pub fn Files::transcript_path_allowed(
     None => return false
   }
   let parts = self.segments(rel)
+  // MAR permits only runtime-owned filenames. Reject a directory grant,
+  // including one produced by an older sender's generic runtime fallback.
+  if parts.length() >= 2 && self.key(parts[0]) == "transcripts" && self.key(parts[1]) == "mar" {
+    return mar_path_allowed(parts,allowed)
+  }
   let path_key = self.key(resolved_path)
   for i in 0..<allowed.length() {
     let raw = allowed[i]
     if raw == "" || has_nul(raw) {
       continue
     }
+    if str_has_prefix(raw, "mar-id:") { continue }
     if str_has_prefix(raw, "codex-id:") {
       let cid = str_slice(raw, 9, raw.to_bytes().length())
       if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && self.key(parts[0]) == "transcripts" && self.key(parts[1]) == "codex" {

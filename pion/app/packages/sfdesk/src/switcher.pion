@@ -315,19 +315,21 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
             })
           }
           let chat = src.topic("chat", sfbase::chat_params(r)).get().value
-          let open = !v.archived && !v.offline
+          // (going to another station: read only till it is there, nothing offered that changes it)
+          let moving = v.moving is Some(_) || sfbase::chat_move_asked(r.station, r.session)
+          let open = !v.archived && !v.offline && !moving
           // (its station offline too: the core holds the archive till it is reached)
-          if !v.archived {
+          if !v.archived && !moving {
             offer(action_offered("chat.archive", "archive", fn() { archive_asked(src, w, r, v, chat) }))
           }
           if v.agents.length() > 0 {
             offer(action_offered("chat.history", "thread", fn() { history_toggle(src, r, v) }))
           }
-          if agents_working(v) {
+          if agents_working(v) && !moving {
             offer(action_offered("chat.stop", "stop", fn() { stop_agents(src, r, v) }))
           }
           if open {
-            offer(action_offered("composer.file", "file", fn() { sfpages::pick_files(sfbase::writing(src, r.station + ":" + r.session)) }))
+            offer(action_offered("composer.file", "file", fn() { if !sfbase::chat_moving_refused(src, r) { sfpages::pick_files(sfbase::writing(src, r.station + ":" + r.session)) } }))
           }
           match v.thread {
             Some(th) if open && v.agents.length() > 0 =>

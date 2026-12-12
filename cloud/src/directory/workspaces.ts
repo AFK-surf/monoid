@@ -234,13 +234,14 @@ export class DirectoryWorkspaces {
     const nextName = identity.name || ((old?.name as string | undefined) ?? "");
     const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
     this.#db.run(
-      `INSERT INTO users (sub, email, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (sub) DO UPDATE SET
          email = excluded.email,
+         email_lower = excluded.email_lower,
          name = CASE WHEN excluded.name != '' THEN excluded.name ELSE users.name END,
          picture = CASE WHEN excluded.picture != '' THEN excluded.picture ELSE users.picture END,
          last_seen = excluded.last_seen`,
-      identity.sub, identity.email, identity.name, identity.picture, nowSeconds(), nowSeconds(),
+      identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(),
     );
     this.#joinAdded(identity.sub, identity.email);
     this.#takePending(identity.sub, identity.email);

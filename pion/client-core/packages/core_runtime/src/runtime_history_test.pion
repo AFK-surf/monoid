@@ -705,8 +705,8 @@ test "runtime: a delayed archive thread resolves its existing notification subsc
       saved[0] = p[10]
       return Some([])
     }
-    if stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ?") && saved[0] is base_codec::Json::Str(_) {
-      return Some([base_codec::json_arr([base_codec::json_int(29)])])
+    if stmt.starts_with("SELECT id, sort_at, created_at FROM thread WHERE station = ? AND first_member = ? AND +listed = 1") && saved[0] is base_codec::Json::Str(_) {
+      return Some([base_codec::json_arr([base_codec::json_int(29), base_codec::json_int(0), base_codec::json_int(0)])])
     }
     if stmt.starts_with("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE") && saved[0] is base_codec::Json::Str(_) {
       return Some([base_codec::json_arr([

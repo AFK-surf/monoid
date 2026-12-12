@@ -5346,6 +5346,45 @@ test("updating_available_software_skips_installs_and_updates_station_last", asyn
   core.close();
 });
 
+test("update all skips a local station replacement even after a failed restore", async () => {
+  for (const offer of [{ newer: true }, { downgrade: true }, { state: "failed" }]) {
+    const items = [
+      { id: "station", installed: true, updatable: true, overridden: true, ...offer },
+      { id: "claude", installed: true, updatable: true, newer: true },
+    ];
+    const { host, core } = await started({ ...base(), "GET /overview": { ...overview, updates: items }, "POST /updates": items });
+    await run(core.inner.stations.perform(op("software.updateAll", {}), null));
+    assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude"]);
+    core.close();
+  }
+});
+
+test("a replacement reported while a runtime updates keeps the station out of this batch", async () => {
+  for (const source of ["reply", "event"]) {
+    const station = { id: "station", installed: true, updatable: true, newer: true };
+    const runtime = { id: "claude", installed: true, updatable: true, newer: true };
+    const held = { ...station, overridden: true };
+    const { host, core, push } = await started({
+      ...base(),
+      "GET /overview": { ...overview, updates: [station, runtime] },
+      "POST /updates": [{ ...runtime, state: "updating" }, source === "reply" ? held : station],
+    });
+    const done = Effect.runPromise(Effect.result(core.inner.stations.perform(op("software.updateAll", {}), null)));
+    await host.time.pass(500, 100);
+    assert.equal(posted(host, "/admin/api/updates").length, 1);
+    if (source === "event") {
+      push("overview", { ...overview, updates: [{ ...runtime, state: "updating" }, held] });
+      await host.time.pass(500, 100);
+    }
+    // A final progress event with only the runtime must not reinstate the station.
+    push("overview", { ...overview, updates: [{ id: "claude", state: "idle" }] });
+    await host.time.pass(500, 100);
+    assert.equal((await done)._tag, "Success");
+    assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude"]);
+    core.close();
+  }
+});
+
 test("a_failed_runtime_stops_the_batch_before_station_restarts", async () => {
   const { host, core } = await started({
     ...base(),

@@ -42,6 +42,7 @@ import { hasDecisionSessionRepair, hasLegacyDecisionSession, hasSharedDecisionSe
 import { findRuntimeSource, type RuntimeSource } from "./runtime-source.ts";
 import * as usage from "./usage.ts";
 import { timed } from "./timed.ts";
+import { ChatWrites } from "./chat-writes.ts";
 import * as handover from "./handover.ts";
 import { installIncrementalUsageTotals, usageTotalsComplete } from "./usage-totals-source.ts";
 import { type CacheBucket, inSnapshot, readCacheBuckets, HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, SPEND_HOURS_READ, spendHourOf, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
@@ -845,6 +846,7 @@ export const KEPT_SENDS_DROP = "DELETE FROM kept_sends WHERE rowid IN (SELECT ro
 export const KEPT_SENDS_DROP_MOST = 4096;
 
 export class Store {
+  readonly chatWrites = new ChatWrites();
   readonly db: DatabaseSync;
   readonly backfillPriority: SharedArrayBuffer;
   readonly #effortsIndex: boolean;

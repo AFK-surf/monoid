@@ -534,7 +534,7 @@ test "approval slot changes message without replaying a resolution or answering 
       }
     }
     chat_bound_slice(f, fn() { key.get() }, fn() { slice.get() }, fn(k) {
-      Some(ChatBodyRow::{ entry: .Said(message(k)), gap: .Apart, slices: 1 })
+      Some(ChatBodyRow::new(.Said(message(k)), .Apart))
     }, fn(slot, which, part, _) {
       ids.push(fn() { (which(), part()) })
       message_decision_node(slot, src, here, fn() { message(which()) })

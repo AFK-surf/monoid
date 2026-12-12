@@ -600,6 +600,10 @@ test("words: a station waited for, by its overview: updatable and newer, an owne
   assert.equal(line()?.canUpdate, undefined, "nothing newer: no press, as its page offers none");
   overviewOf(w, at, { updatable: true, state: "failed", message: "x" });
   assert.equal(line()?.canUpdate, true, "its update failed: pressed again, as its page's 重试");
+  overviewOf(w, at, { updatable: true, newer: true, overridden: true });
+  assert.equal(line()?.canUpdate, undefined, "a local replacement can only be restored from settings");
+  overviewOf(w, at, { updatable: true, state: "failed", overridden: true });
+  assert.equal(line()?.canUpdate, undefined, "a failed restore cannot be retried from handover");
   overviewOf(w, at, { updatable: false, newer: true });
   assert.equal(line()?.canUpdate, undefined, "not updatable from the pages");
   overviewOf(w, at, { state: "updating", percent: 41.6 });

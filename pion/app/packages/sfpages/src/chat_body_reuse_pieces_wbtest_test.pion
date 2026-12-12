@@ -222,12 +222,12 @@ test "the makes a chat's blocks are put by as: one said while the chat shows by 
   reset()
   let v = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("很长的历史")), ("messages", codec::Json::Array([]))])))
   let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { v }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
-  let row = fn(m : codec::Json) { ChatBodyRow::{ entry: sfbase::Entry::Said(sfbase::message_of(m)), gap: .Apart, slices: 1 } }
+  let row = fn(m : codec::Json) { ChatBodyRow::new(sfbase::Entry::Said(sfbase::message_of(m)), .Apart) }
   let read = row(rpc_message(4, false))
   let said = row(rpc_message(4, true))
-  let pieces = collections::opt_unwrap(chat_body_pieces(read.entry))
+  let pieces = collections::opt_unwrap(read.pieces())
   if !(pieces.length() == 8) { panic("assert_eq failed at chat_body_reuse_pieces_wbtest_test.pion: pieces \{pieces.length()}") }
-  let shape = fn(r : ChatBodyRow, b : Int) { chat_body_shape(here, r, Some(pieces[b])) }
+  let shape = fn(r : ChatBodyRow, b : Int) { chat_body_shape(here, r, r.piece(b)) }
   // (its first piece: one said while the chat showed drawn as it is now, apart; one after it the same either way)
   if !(shape(read, 0) is Some(_) && shape(said, 0) is Some(_) && shape(read, 0) != shape(said, 0)) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: first") }
   if !(shape(read, 2) == shape(said, 2) && shape(read, 7) == shape(said, 7)) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: after the first") }
@@ -242,12 +242,12 @@ test "the makes a chat's blocks are put by as: one said while the chat shows by 
   if !(shape(read, 2) == shape(read, 3) && shape(read, 5) == shape(read, 6)) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: after the first items or rows") }
   // (some items of a list as a message's first piece, under its head, apart from the same items after its first)
   let first = row(rpc_message(6, false))
-  let first_pieces = collections::opt_unwrap(chat_body_pieces(first.entry))
+  let first_pieces = collections::opt_unwrap(first.pieces())
   if !(chat_body_shape(here, first, Some(first_pieces[0])) is Some(_) && chat_body_shape(here, first, Some(first_pieces[0])) != shape(read, 1)) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: a list's first items as the first piece") }
   // (the viewer's own said while the chat shows: it flew in, none)
   let mine = sfbase::Message::{ ..sfbase::message_of(rpc_message(4, true)), mine: true, author_kind: "person", md: Some(body_md("我的")), text: "我的" }
-  if !(chat_body_shape(here, ChatBodyRow::{ ..said, entry: sfbase::Entry::Said(mine) }, Option::None) is Option::None) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: mine said") }
-  if !(chat_body_shape(here, ChatBodyRow::{ ..said, entry: sfbase::Entry::Said(sfbase::Message::{ ..mine, said: false }) }, Option::None) is Some(_)) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: mine read") }
+  if !(chat_body_shape(here, ChatBodyRow::new(.Said(mine), said.gap), Option::None) is Option::None) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: mine said") }
+  if !(chat_body_shape(here, ChatBodyRow::new(.Said(sfbase::Message::{ ..mine, said: false }), said.gap), Option::None) is Some(_)) { panic("assertion failed at chat_body_reuse_pieces_wbtest_test.pion: mine read") }
 }
 
 ///|
@@ -355,8 +355,8 @@ test "chat_body_shape encodes MdPiece.kind for single-block slices and allows no
   let m0 = sfbase::Message::{ ..base_msg, md: Some(md_all) }
   let v_on = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", s("混合块")), ("messages", codec::Json::Array([])), ("projects", codec::Json::True)])))
   let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { v_on }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
-  let r0 = ChatBodyRow::{ entry: sfbase::Entry::Said(m0), gap: .Apart, slices: 1 }
-  let pieces = collections::opt_unwrap(chat_body_pieces(r0.entry))
+  let r0 = ChatBodyRow::new(sfbase::Entry::Said(m0), .Apart)
+  let pieces = collections::opt_unwrap(r0.pieces())
   // [p(0), p(0), h(1), quote(2), list(3), pre(4), math(5), hr(6), table(7), p(0)]
   if !(pieces.length() == 10) { panic("assert_eq failed: expected 10 pieces, got \{pieces.length()}") }
   let kinds = collections::arr_map(pieces, fn(pc) { pc.kind })
@@ -372,28 +372,28 @@ test "chat_body_shape encodes MdPiece.kind for single-block slices and allows no
   if !(mid_shapes.length() == 8) { panic("assert_eq failed: expected 8 distinct middle shapes, got \{mid_shapes.length()}") }
   // Multi-slice agent message with unplaced attachment: only the last slice holds the files
   let m_att = sfbase::message_of(rpc_mixed_message(2, true, false))
-  let r_att = ChatBodyRow::{ entry: sfbase::Entry::Said(m_att), gap: .Apart, slices: 1 }
-  let ps_att = collections::opt_unwrap(chat_body_pieces(r_att.entry))
+  let r_att = ChatBodyRow::new(sfbase::Entry::Said(m_att), .Apart)
+  let ps_att = collections::opt_unwrap(r_att.pieces())
   if !(chat_body_shape(here, r_att, Some(ps_att[0])) is Some(_)) { panic("expected first slice with unplaced attachment reusable") }
   if !(chat_body_shape(here, r_att, Some(ps_att[2])) is Some(_)) { panic("expected middle slice with unplaced attachment reusable") }
   if !(chat_body_shape(here, r_att, Some(ps_att[ps_att.length() - 1])) == Some(chat_files_shape)) { panic("expected a separate pool for trailing files") }
   let video = sfbase::Message::{ ..m_att, attachments: [media_one(), files_one("clip.mp4")] }
-  let video_row = ChatBodyRow::{ ..r_att, entry: .Said(video) }
+  let video_row = ChatBodyRow::new(.Said(video), r_att.gap)
   if chat_body_shape(here, video_row, Some(ps_att[ps_att.length() - 1])) is Some(_) { panic("a trailing video would keep its decoder off screen") }
   // With placed inline file: all slices None
   let m_placed = sfbase::Message::{ ..m_att, placed: ["report-2.pdf"] }
-  let r_placed = ChatBodyRow::{ entry: sfbase::Entry::Said(m_placed), gap: .Apart, slices: 1 }
+  let r_placed = ChatBodyRow::new(sfbase::Entry::Said(m_placed), .Apart)
   if !(chat_body_shape(here, r_placed, Some(ps_att[0])) is Option::None) { panic("expected placed first slice None") }
   if !(chat_body_shape(here, r_placed, Some(ps_att[2])) is Option::None) { panic("expected placed middle slice None") }
   // With attachment AND quote: first slice None (quote may draw attachment), middle slice reusable
   let m_quote_att = sfbase::Message::{ ..m_att, quotes: [sfbase::Quote::{ author: "A", text: "hi", comment: "", ts: "q1", role: "user", file: "" }] }
-  let r_quote_att = ChatBodyRow::{ entry: sfbase::Entry::Said(m_quote_att), gap: .Apart, slices: 1 }
+  let r_quote_att = ChatBodyRow::new(sfbase::Entry::Said(m_quote_att), .Apart)
   if !(chat_body_shape(here, r_quote_att, Some(ps_att[0])) is Option::None) { panic("expected first slice with quote+attachment None") }
   if !(chat_body_shape(here, r_quote_att, Some(ps_att[2])) is Some(_)) { panic("expected middle slice with quote+attachment reusable") }
   // A card on the last slice must never be taken for a plain message.
   let m_card = sfbase::message_of(rpc_mixed_message(3, false, true))
-  let r_card = ChatBodyRow::{ entry: sfbase::Entry::Said(m_card), gap: .Apart, slices: 1 }
-  let ps_card = collections::opt_unwrap(chat_body_pieces(r_card.entry))
+  let r_card = ChatBodyRow::new(sfbase::Entry::Said(m_card), .Apart)
+  let ps_card = collections::opt_unwrap(r_card.pieces())
   if !(chat_body_shape(here, r_card, Some(ps_card[0])) is Some(_)) { panic("expected first slice with card reusable") }
   if !(chat_body_shape(here, r_card, Some(ps_card[2])) is Some(_)) { panic("expected middle slice with card reusable") }
   if !(chat_body_shape(here, r_card, Some(ps_card[ps_card.length() - 1])) == Some(chat_approval_shape)) { panic("expected a separate pool for approvals") }
@@ -404,7 +404,7 @@ test "chat_body_shape encodes MdPiece.kind for single-block slices and allows no
   let legacy = sfbase::Message::{ ..typed, card: Some(sfbase::Card::{ ..card, ask: Option::None }) }
   let no_id = sfbase::Message::{ ..typed, card: Some(sfbase::Card::{ ..card, vault: "" }) }
   for m in [dec_msg("text"), typed, legacy, no_id, sfbase::Message::{ ..m_att, card: m_card.card }] {
-    if chat_body_shape(here, ChatBodyRow::{ ..r0, entry: .Said(m) }, Option::None) is Some(_) { panic("editor or mixed card entered the pool") }
+    if chat_body_shape(here, ChatBodyRow::new(.Said(m), r0.gap), Option::None) is Some(_) { panic("editor or mixed card entered the pool") }
   }
 }
 
@@ -506,7 +506,7 @@ test "agent_screens rebinds live screen Peek to new m().ts when a block is reuse
   }
   let msg_a = make_screen_msg(1, "ts-a")
   let msg_b = make_screen_msg(2, "ts-b")
-  let piece_0 = collections::opt_unwrap(chat_body_piece(sfbase::Entry::Said(msg_a), 0))
+  let piece_0 = collections::opt_unwrap(ChatBodyRow::new(.Said(msg_a), .Apart).piece(0))
   let v = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", s("屏幕复用")), ("messages", codec::Json::Array([]))])))
   let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { v }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
   let active_msg = signals::signal(msg_a)
@@ -629,4 +629,77 @@ test "a loading image drops its timer while parked and shows progress when scrol
   let badges = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
   if parked.v || blocks.length() != 1 || badges.length() != 1 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected one progress badge on the same image after wake") }
   t.dispose()
+}
+
+///|
+test "a decoded row shares its list and table pieces across slice reads" {
+  let m = sfbase::message_of(rpc_message(4, false))
+  let row = ChatBodyRow::new(.Said(m), .Apart)
+  let pieces = collections::opt_unwrap(row.pieces())
+  if row.slices() != 8 || row.piece(-1) is Some(_) { panic("slice count or negative index") }
+  for i, piece in pieces {
+    if !physical_equal(pieces, collections::opt_unwrap(row.pieces())) ||
+    !physical_equal(piece, collections::opt_unwrap(row.piece(i))) {
+      panic("slice \{i} rebuilt the pieces")
+    }
+  }
+  if row.piece(8) != Some(pieces[7]) || !pieces[7].last { panic("past the last slice") }
+  for md in [Option::None, Some(body_md("one"))] {
+    let single = ChatBodyRow::new(.Said(sfbase::Message::{ ..m, text: "one", md: md }), .Apart)
+    if single.slices() != 1 || single.piece(0) is Some(_) { panic("one slice without a piece") }
+  }
+}
+
+///|
+test "a retained row follows the plugin switch and the Markdown reader" {
+  let card = codec::Json::Object(collections::ordered_map_from_array([("pluginAsk", codec::Json::Object(collections::ordered_map_new()))]))
+  let msg = keyed_with(rpc_message(4, false), collections::ordered_map_from_array([("card", card)]))
+  let before = sfbase::plugins_feature.untracked()
+  sfbase::plugins_feature.set(false)
+  let row = ChatBodyRow::new(.Said(sfbase::message_of(msg)), .Apart)
+  let count = signals::computed(fn(_) { row.slices() }, loc="src/sfpages/chat_body_reuse_pieces_wbtest_test.pion:660@stillfail")
+  for enabled in [false, true, false] {
+    sfbase::plugins_feature.set(enabled)
+    let expected = if enabled { 1 } else { 8 }
+    if count.get() != expected || chat_said_slices_raw(msg) != expected || (row.piece(0) is Some(_)) == enabled {
+      panic("plugin card did not follow the switch")
+    }
+  }
+  count.dispose()
+  sfbase::plugins_feature.set(before)
+  let msg = sfbase::Message::{ ..sfbase::message_of(rpc_message(4, false)), md: Some(codec::Json::Null) }
+  let fallback = ChatBodyRow::new(.Said(msg), .Apart)
+  if !chat_body_dynamic_pieces(fallback.entry) || fallback.pieces() != chat_body_pieces(fallback.entry) {
+    panic("non-array Markdown must use the current reader")
+  }
+}
+
+///|
+test "a plugin card replaces both paragraphs and gives them back in the same open chat" {
+  let before = sfbase::plugins_feature.untracked()
+  sfbase::reset()
+  reset()
+  sfbase::plugins_feature.set(false)
+  let first = "开关前段"
+  let last = "开关后段"
+  let name = "云杉插件"
+  let ask = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("request", codec::Json::String("spruce"))]))
+  let card = codec::Json::Object(collections::ordered_map_from_array([("pluginAsk", ask)]))
+  let msg = keyed_with(scale_message(1, first + "\n\n" + last), collections::ordered_map_from_array([("md", codec::Json::Array([body_para(first), body_para(last)])), ("card", card)]))
+  let chat = sfbase::chat_view_made(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([msg]))])))
+  let t = body_new(src_of_reuse(), 390.0, 844.0, 2, signals::signal(chat), signals::signal(sfbase::entries_of(chat)))
+  let seen : Array[(Int, Int, Int)] = []
+  for enabled in [false, true, false] {
+    sfbase::plugins_feature.set(enabled)
+    t.run_for(ui::move_most_ms)
+    let words = t.words()
+    let count = fn(s : String) { collections::arr_filter(words, fn(w) { utf16::find(w.0, s) is Some(_) }).length() }
+    seen.push((count(first), count(last), count(name)))
+  }
+  t.dispose()
+  sfbase::plugins_feature.set(before)
+  for i, counts in seen {
+    let expected = if i == 1 { (0, 0, 1) } else { (1, 1, 0) }
+    if counts != expected { panic("step \{i} showed the first paragraph \{counts.0} times, the last \{counts.1}, the card \{counts.2}") }
+  }
 }

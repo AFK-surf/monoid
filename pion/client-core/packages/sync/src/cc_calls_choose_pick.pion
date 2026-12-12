@@ -766,8 +766,23 @@ pub fn ClientCore::choose_overview_came(self : ClientCore, station : String, cha
     self.arm_station_updates_stale_wake()
   }
   self.choose_lent_now_run(station)
-  match self.overview_profiled(station) {
+  if changed.is_some() && !cols.contains("profiles") && !cols.contains("profiled") && self.choose.checked_scanned.contains(station) {
+    return
+  }
+  let overview = if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    None
+  } else {
+    match self.warm_overview_fields(station) {
+      Some((_, fs)) => {
+        self.note_overview_read(station)
+        Some(self.overview_profiles_shown(station, base_codec::json_obj(fs)))
+      }
+      None => self.overview_profiled(station)
+    }
+  }
+  match overview {
     Some(o) => {
+      self.choose.checked_scanned.set(station, true)
       let profiles = present::cj_arr(o, "profiles")
       for i in 0..<profiles.length() {
         let p = profiles[i]

@@ -64,7 +64,7 @@ import { devinData } from "../agents/devin.ts";
 import { ULTRA, type UltraHarness, ultraEnv, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
-import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { AGY_LOGIN_ENV, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { Refused } from "../api/request.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -74,7 +74,9 @@ import { withShellCommand } from "../ops/shell-path.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { platform } from "../platform/index.ts";
 import { started } from "../platform/processes.ts";
-import { callbackError, loopbackOf, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
+import { callbackError, loopbackOf, poolCallbackPort, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
+import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
+import type { PoolBrowser } from "../browser/pool-browser.ts";
 import type { LoginPages } from "../logins/pages.ts";
 
 export type LoginState = "starting" | "needs_code" | "needs_project" | "needs_approval" | "verifying" | "done" | "failed" | "cancelled";
@@ -327,7 +329,7 @@ export class LoginManager {
               ? agyCallbackCode(pages.urlOf(key), running.job.url)
               : null;
         if (code !== null) {
-          pages.close(key);
+          if (!running.job.pool) pages.close(key);
           void this.submitCode(profile, code, running.lang).catch((error) => log.warn("login", "a code read off the station's browser was not taken", { profile, error: (error as Error).message }));
           return;
         }
@@ -342,7 +344,7 @@ export class LoginManager {
       const job: LoginJob = { ...running.job };
       if (this.pages !== null) {
         const screen = this.pages.screenOf(pageKey(profile));
-        if (screen !== null) job.screen = screen;
+        if (screen !== null && !job.pool) job.screen = screen;
         if ((screen !== null || this.hasPage(running)) && this.pages.can()) job.browser = true;
       }
       return job;
@@ -358,7 +360,7 @@ export class LoginManager {
     if (job.state !== "needs_code" && job.state !== "needs_approval") return null;
     if (running.opened) {
       const opened = urlsIn(await readFile(running.opened, "utf8").catch(() => ""));
-      const back = opened.findLast((u) => loopbackOf(u) !== null);
+      const back = opened.findLast((u) => job.pool ? poolCallbackPort(u) !== null : loopbackOf(u) !== null);
       if (back !== undefined) return (running.back = back);
     }
     return webPage(job.url) ? job.url : null;
@@ -373,16 +375,35 @@ export class LoginManager {
 
   /// Opens the page of `profile`'s sign-in in the station's browser (the tab open already, if there is one): its
   /// screen.
-  async openPage(profile: string, lang: Lang = stationLang(), workspace: string | null = null): Promise<string> {
+  openPage(profile: string, lang: Lang = stationLang(), workspace: string | null = null): Promise<string> {
+    return this.#openPage(profile, lang, workspace, false);
+  }
+
+  browserAvailable(): boolean { return this.pages?.can() ?? false; }
+
+  poolBrowser(profile: string): PoolBrowser | null {
+    return this.pages?.poolBrowser(pageKey(profile)) ?? null;
+  }
+
+  async openPoolPage(profile: string, run: number | undefined): Promise<PoolBrowser> {
     const running = this.jobs.get(profile);
-    if (!running) throw new Error(tr(lang, "station.loginPage.nothing"));
+    if (!running?.job.pool || running.job.run !== run) throw new Error("the pool sign-in has changed");
+    await this.#openPage(profile, running.lang, null, true);
+    const browser = this.poolBrowser(profile);
+    if (browser === null) throw new Error("the pool sign-in browser closed");
+    return browser;
+  }
+
+  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean): Promise<string> {
+    const running = this.jobs.get(profile);
+    if (!running || Boolean(running.job.pool) !== pool) throw new Error(tr(lang, "station.loginPage.nothing"));
     if (this.pages === null || !this.pages.can()) throw new Error(tr(lang, "station.loginPage.noBrowser"));
     const url = await this.stationPage(running);
     if (this.jobs.get(profile) !== running) throw new Error(tr(lang, "station.loginPage.nothing"));
     if (url === null && this.pages.screenOf(pageKey(profile)) === null) throw new Error(tr(lang, "station.loginPage.nothing"));
     let screen: string;
     try {
-      screen = await this.pages.open(pageKey(profile), url ?? "about:blank", { stateFile: () => this.stateFile(profile), workspace });
+      screen = await this.pages.open(pageKey(profile), url ?? "about:blank", { stateFile: () => this.stateFile(profile), workspace, ...(pool ? { pool: true } : {}) });
     } catch (error) {
       throw new Error(tr(lang, "station.loginPage.failed", { error: (error as Error).message }));
     }
@@ -463,7 +484,7 @@ export class LoginManager {
       env.USERPROFILE = stage;
       // Its sign-in kept in a file in that HOME, none of the keychain's (as a remote session's: it then asks the terminal
       // what it is, which `agyAnswer` answers).
-      Object.assign(env, AGY_FILE_TOKENS);
+      Object.assign(env, AGY_LOGIN_ENV);
       delete env.SSH_CONNECTION;
       env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
       pathCommand = this.commands.agy ?? "agy";
@@ -1194,10 +1215,12 @@ export class LoginManager {
 
   /// `profile`'s sign-in ended for another, never one writing what it signed in with (refused then: LoginCommitting).
   private replace(profile: string) {
-    if (!this.cancel(profile)) throw new LoginCommitting();
+    if (this.jobs.get(profile)?.committing === true) throw new LoginCommitting();
+    if (this.jobs.has(profile)) this.finish(profile, "cancelled", null, "replaced");
+    else this.cancel(profile);
   }
 
-  private finish(profile: string, state: LoginState, error: string | null) {
+  private finish(profile: string, state: LoginState, error: string | null, browserEnd?: PoolBrowserEnd) {
     const running = this.jobs.get(profile);
     if (!running) return;
     this.jobs.delete(profile);
@@ -1252,7 +1275,7 @@ export class LoginManager {
         }
       });
     }
-    this.pages?.close(pageKey(profile));
+    this.pages?.close(pageKey(profile), browserEnd ?? (state === "done" ? "done" : state === "cancelled" ? "cancelled" : "error"));
     this.finished.set(profile, { ...running.job, state, error });
     log.info("login", "login ended", { profile, state, error });
     this.emit(profile);

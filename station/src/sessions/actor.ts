@@ -164,6 +164,8 @@ export type SessionDeps = {
   linkSkills(row: any, person?: string): Promise<string>;
   /// Slash-invocable skills resolved for session `key`'s attached runtime, used when a person's message invokes `/<skill>`.
   sessionSkills?(key: string): Promise<readonly ResolvedSkill[]>;
+  /// A move has closed this chat to new turns while the current one finishes.
+  moving?(key: string): boolean;
   /// Pending messages and letters, merged as they are now, read off the station thread.
   pendingDeliveries(key: string, signal?: AbortSignal): Promise<PendingMessage[]>;
   /// Card state for a person's delivery, read off the station thread.
@@ -421,7 +423,7 @@ export async function retuneAgent(deps: SessionDeps, key: string, session: Agent
   const retunes = row && profile && !restart && profile.id === profileNow && session.retune;
   const person = retunes ? await personOf(row, deps) : "";
   const ready = retunes ? await deps.linkSkills(row, person) : "";
-  if (!restart && row && profile && profile.id === profileNow && session.retune?.(await openOptions(row, profile, deps, ready, person))) {
+  if (!restart && row && profile && profile.id === profileNow && await session.retune?.(await openOptions(row, profile, deps, ready, person))) {
     return { runtime, model: (row.model ?? null) as string | null, effort: (row.effort ?? null) as string | null };
   }
   return null;
@@ -881,6 +883,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   }
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
+  if (row.runtime === "mar" && /^plugin:/i.test(String(row.createdBy ?? row.created_by ?? "").trim())) throw new Error("MAR cannot run an external plugin session");
   const isolated = isolatedOf(deps, row.key);
   const preset = row.cwd || isolated ? null : await presetCopyOf(row.workspace);
   const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
@@ -900,10 +903,12 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
-    ...(runtimeKind(row.runtime) === "claude" && deps.mcpServersFor !== undefined
+    // (Claude Code and Pi mount each third-party server apart from `stillfail`: claude.ts `mcpMounts`)
+    ...((runtimeKind(row.runtime) === "claude" || runtimeKind(row.runtime) === "pi") && deps.mcpServersFor !== undefined
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,
+    ...(row.runtime === "mar" ? { hostIsolated: isolated, noLocalTools: isolated } : {}),
     ...(row.runtime === "acp" && (row.noLocalTools === true || isolated) ? { noLocalTools: true } : {}),
     ...(gitIdentity !== null ? { gitIdentity } : {}),
   };

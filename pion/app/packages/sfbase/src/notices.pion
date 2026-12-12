@@ -24,8 +24,8 @@ import "view"
 //   {asked}`), and again as they are turned on in settings (refused there, a toast says where to allow them). Android
 //   cannot tell never asked from refused ("ask"), so once `asked` it is told "denied"; a browser can ("default": its
 //   prompt put away leaves it so), which is told as it is, the page's way to allow them asking it again.
-// - A chat on top: its notification taken off. A notification tapped: its link read by the core
-//   (`link.parse`), its workspace switched to, the chat pushed over Home at the message (chat.mbt `go_to`).
+// - A chat on top clears its notification. A tap uses the saved target or asks the core to parse the link.
+//   On desktop, open_target can show the message in a separate chat window and leave the workspace in place.
 // - Pushes: this device's registration held as the core's `notify` says (`push.register` with the host's
 //   token, `push.unregister` while off), a token come later registered then. A push delivered is the app's push
 //   service's (android/…/Push.java, as PushService: it asks the core whether to show it, `notice.pushed`, then brings
@@ -96,6 +96,7 @@ fn notices_reset() -> Unit {
   notice_cancelled_by.clear()
   notice_targets.clear()
   notice_target_order.clear()
+  notice_waiting.clear()
   notice_state.src = Option::None
   notice_host.v = host_notices()
 }
@@ -220,6 +221,21 @@ pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Un
 }
 
 ///|
+/// Retry parsed taps once per workspace update, after ownership has been reconciled.
+/// The shell which received a tap may already have closed.
+pub fn notices_resume(src : Source) -> Unit {
+  if notice_waiting.is_empty() { return }
+  let batch = notice_waiting.copy()
+  notice_waiting.clear()
+  in_shell(0, fn() {
+    for tap in batch {
+      let (target, at, claimed) = tap
+      open_target(src, target, true, at, notice=true, claimed=claimed) |> ignore
+    }
+  })
+}
+
+///|
 /// A tapped notification consumed reactively (between frames via `outside_notice`, or at frame start in
 /// `view_arrived`) ahead of `first_page_node`, so a cold-start or background tap routes straight to its target
 /// without waiting for legacy `after_build` or queueing startup `notify.permission` / `push.register` calls first.
@@ -321,16 +337,26 @@ fn notices_window_gone(wid : Int) -> Unit {
 /// stack has its notification taken off (App.kt LaunchedEffect(top)), each window its own (what notices_frame does
 /// besides is the process's, its host shell's alone).
 pub fn notices_window_frame(wid : Int) -> Unit {
-  let was = collections::ordered_map_get_mapkey(notice_cancelled_by, wid).unwrap_or("")
   match app.nav.top() {
-    .Chat(r) => {
+    .Chat(r) if !window_shows(.Chat(r)) => notices_window_chat(wid, Some(r))
+    _ => notices_window_chat(wid, None)
+  }
+}
+
+///|
+/// A shell can keep a placeholder on top while the chat is in another window.
+/// Only the window showing the chat dismisses its notification.
+pub fn notices_window_chat(wid : Int, chat : Option[ChatRef]) -> Unit {
+  let was = collections::ordered_map_get_mapkey(notice_cancelled_by, wid).unwrap_or("")
+  match chat {
+    Some(r) => {
       let tag = r.station + "/" + r.session
       if was != tag {
         notice_cancelled_by.set(wid, tag)
         (notice_host.v.cancel)(tag)
       }
     }
-    _ => if was != "" { notice_cancelled_by.remove(wid) }
+    None => if was != "" { notice_cancelled_by.remove(wid) }
   }
 }
 
@@ -460,9 +486,7 @@ fn resolve_permission_state(notify : Option[codec::Json], perm : String) -> Stri
 }
 
 ///|
-/// A notification tapped (MainActivity.handle): its link opened as one from outside (links.mbt: the core's
-/// `link.parse`), an item's chat over its workspace's Home at the message it is about; `settings:<page>` (the app's own
-/// notifications: 共享调试's, AdbShare.java) that settings page over Home.
+/// Open a notification at its message. A `settings:<page>` notification opens that settings page over Home.
 fn open_notice(src : Source, opens : String) -> Unit {
   if opens.starts_with("settings:") {
     let name = utf16::exact_view(opens, start=9)

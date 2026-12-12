@@ -1,6 +1,7 @@
 // A chat drawn as one long picture (its "…"'s 分享图片): `ChatView.publish` says whether the viewer may, and
 // `chat.publishPreview` what a picture of it holds now, made here of what the device holds (its station is not asked, so
 // a busy one keeps nobody waiting).
+import { publicEntry } from "../inline-previews.ts";
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers } from "../core/execute.ts";
@@ -177,7 +178,7 @@ function hiddenIn(x: unknown, mark: string): { value: unknown; count: number } {
 /// it), so it is drawn at once whatever its station is doing. Its title as the chat's list says it.
 export function heldPreview(inner: Inner, station: string, thread: number): J {
   const span = inner.data.logSpan("entry", station, String(thread));
-  const held = span === null ? [] : [...inner.data.logRange("entry", station, String(thread), span.min, span.max).values()].filter(isObject);
+  const held = span === null ? [] : [...inner.data.logRange("entry", station, String(thread), span.min, span.max).values()].map(publicEntry).filter(isObject);
   held.sort((a, b) => num(get(a, "n")) - num(get(b, "n")));
   const said = held.filter((e) => get(e, "kind") === "message");
   const kept = said.slice(Math.max(0, said.length - MOST));

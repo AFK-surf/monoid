@@ -23,7 +23,7 @@ import { exe, script, temp, upon } from "./accounts-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
 import { WINDOWS } from "../src/platform/index.ts";
 
-const SNAPSHOT_KEYS = ["id", "runtime", "profile_id", "state", "url", "user_code", "error", "started_at", "expires_at", "code_seq_applied"];
+const SNAPSHOT_KEYS = ["id", "runtime", "profile_id", "state", "url", "user_code", "error", "started_at", "expires_at", "code_seq_applied", "browser_available", "browser_open"];
 /// What a credential would look like if any leaked: never in anything the socket says.
 const REFRESH = "sk-ant-ort01-" + "R".repeat(60);
 const ACCESS = "sk-ant-oat01-" + "A".repeat(60);
@@ -230,7 +230,7 @@ test("only a pool station signs in for its console; a new account by id once, an
   a.pool = true;
   const first = await logins.start({ id: "plg_1", runtime: "claude" });
   assert.deepEqual(Object.keys(first), SNAPSHOT_KEYS);
-  assert.deepEqual(first, { id: "plg_1", runtime: "claude", profile_id: null, state: "starting", url: null, user_code: null, error: null, started_at: a.at, expires_at: a.at + 15 * 60_000, code_seq_applied: 0 });
+  assert.deepEqual(first, { id: "plg_1", runtime: "claude", profile_id: null, state: "starting", url: null, user_code: null, error: null, started_at: a.at, expires_at: a.at + 15 * 60_000, code_seq_applied: 0, browser_available: false, browser_open: false });
   assert.deepEqual(a.started, [JSON.stringify({ runtime: "claude" })]);
   // Its link once the command printed it.
   a.jobs.get("login-1")!.state = "needs_code";
@@ -617,7 +617,7 @@ test("the ended ones are written as the Pion station writes them and read as it 
   writeFileSync(b.file, RECENT_FILE);
   b.at = 6000;
   const read = await new PoolLogins(b.deps()).get("plg_x");
-  assert.deepEqual(read, { id: "plg_x", runtime: "codex", profile_id: "lin-example-com", state: "done", url: null, user_code: null, error: null, started_at: 1000, expires_at: 901000, code_seq_applied: 2 });
+  assert.deepEqual(read, { id: "plg_x", runtime: "codex", profile_id: "lin-example-com", state: "done", url: null, user_code: null, error: null, started_at: 1000, expires_at: 901000, code_seq_applied: 2, browser_available: false, browser_open: false });
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -725,6 +725,9 @@ test("a pool station's console signs a new account in on its status socket, and 
     }
     assert.equal((await ask("GET", "/v1/pool/state")).json.login, null);
     assert.equal((await ask("PUT", "/v1/pool/config", { revision: 1, role: "pool", leases: [] })).status, 200);
+    const idle = (await ask("GET", "/v1/pool/state")).json;
+    assert.equal(idle.login, null);
+    assert.equal(idle.browser_supported, true);
     // Asked of its shape.
     assert.equal((await ask("POST", "/v1/pool/logins", { id: "plg_1", runtime: "claude", refresh_token: REFRESH })).status, 400);
     assert.equal((await ask("POST", "/v1/pool/logins", { id: "plg_1", runtime: "grok" })).status, 400);

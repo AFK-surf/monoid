@@ -21,6 +21,7 @@ import { DshDriver } from "../agents/dsh.ts";
 import { GrokDriver } from "../agents/grok.ts";
 import { CursorDriver } from "../agents/cursor.ts";
 import { HermesDriver } from "../agents/hermes.ts";
+import { MarDriver } from "../agents/mar.ts";
 import { PiDriver } from "../agents/pi.ts";
 import { AGY_TOOL_BUDGET, AgyDriver, agyRenew } from "../agents/agy.ts";
 import { type RuntimeKind, runtimeKind } from "../agents/runtime.ts";
@@ -406,6 +407,13 @@ export const AgentsLive = (control: Control) =>
           kiro,
           fx,
           acp,
+          new MarDriver({
+            data,
+            subscription: async p => {
+              if (p.runtime === "codex" && sharing) return sharing.codexExecution(p);
+              throw new Error("Subscription unavailable");
+            },
+          }),
         ],
         mcpUrl: () => door?.url ?? "",
         mcpServersFor: (session) => mcp.externalServersFor(session),
@@ -921,6 +929,9 @@ export const AgentsLive = (control: Control) =>
           job: (key) => accounts.logins.get(key),
           pending: (key) => accounts.pendingOf(key),
           submitCode: (key, code) => accounts.logins.submitCode(key, code),
+          browserAvailable: () => accounts.logins.browserAvailable(),
+          browser: (key) => accounts.logins.poolBrowser(key),
+          openBrowser: (key, run) => accounts.logins.openPoolPage(key, run),
           changes: (f) => {
             const offLogins = accounts.logins.changes(f);
             const offAccounts = accounts.onChange(f);

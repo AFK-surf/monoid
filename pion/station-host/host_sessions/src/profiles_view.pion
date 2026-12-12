@@ -38,8 +38,8 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
-fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None) -> Array[base_codec::Json] {
-  let key = profile_projection_key(viewer)
+fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
+  let key = profile_projection_key(viewer) + if mar_available { "/mar" } else { "" }
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()
@@ -60,6 +60,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   let exists = fn(path : String) -> Bool { fs_exists(w, path) }
   // (runtimes turned off on this station run on no profile: sessions/config.ts keeps them out of its `runtimes`)
   let off = string_items(prop(cfg,"disabledRuntimes"))
+  if !mar_available { off.push("mar") }
   // (the station's workspaces, its home one first, and whether the viewer may see each one withheld: a manager, or the
   // station's own door, every one; a member their own alone)
   let all_ws = station_workspaces_of(data)
@@ -296,7 +297,7 @@ fn profile_view_with(
   out.push(("enabled",base_codec::json_bool(enabled)))
   out.push(("backgroundOnMessage",base_codec::json_bool(!(prop(p,"backgroundOnMessage") is Bool(false)))))
   if has_name(string_items(runtimes),"claude") {
-    out.push(("claudeArtifacts",base_codec::json_bool(!(prop(p,"claudeArtifacts") is Bool(false)))))
+    out.push(("claudeArtifacts",base_codec::json_bool(claude_artifacts_enabled(p))))
   }
   if subscription && runtime == "agy" {
     out.push(("directQuota",base_codec::json_bool(prop(p,"directQuota") is Bool(true))))
@@ -362,9 +363,14 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
   if is_borrowed(p) {
     let had = prop(prop(state,"borrowed"),id)
     let off = prop(s,"hostOff") is Bool(true) || (prop(p,"enabled") is Bool(false) && !(prop(s,"paused") is Bool(true)))
-    let out : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("role",base_codec::json_str("user")),("host",base_codec::json_str(field(s,"host"))),("allow",shown(prop(had,"allow")))]
-    if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
-    out.push(("reachable",base_codec::json_bool(true)))
+    let pool = is_pool_copy(p)
+    let out : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("role",base_codec::json_str("user")),("host",base_codec::json_str(field(s,"host"))),("allow",if pool { base_codec::json_null() } else { shown(prop(had,"allow")) })]
+    if pool {
+      // The Pion engine can serve a pool but cannot consume its leases.
+      out.push(("origin",base_codec::json_str("pool")))
+      for k in ["hostWorkspace","poolName"] { match prop(s,k) { Str(_) => out.push((k,prop(s,k))); _ => () } }
+    } else if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
+    out.push(("reachable",base_codec::json_bool(!pool)))
     if !off { out.push(("pausable",base_codec::json_bool(true))) }
     return base_codec::json_obj(out)
   }

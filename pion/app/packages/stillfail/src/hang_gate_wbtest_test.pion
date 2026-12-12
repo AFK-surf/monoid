@@ -367,6 +367,47 @@ test "active_core_kind resolves static entrypoints and dual-core fallback, and h
 }
 
 ///|
+test "only hangs counted in the foreground summary set its peak" {
+  let previous = max_hang_ms.v
+  max_hang_ms.v = 0.0
+  let now = signals::ref_new(100.0)
+  ui::set_work_clock(Some(fn() { now.v }))
+  let channel = "stillfail_hang_peak"
+  ui::on_message_said(channel, fn(msg, _) {
+    if msg != "hidden" { return false }
+    now.v += 140.0
+    true
+  })
+  ui::on_message(channel, fn(_, _) { now.v += 70.0 })
+  let t = ui::Tester::tree(
+    fn(root) { root.box(fn(b) { b.words(view::Live::Is("chat")) |> ignore }) |> ignore },
+    begun=fn() { listen_for_hangs(false) },
+  )
+  t.app_state(false, false)
+  ui::outside_post(channel, "hidden")
+  t.advance(1.0)
+  let hidden = ui::hangs()
+  let hidden_peak = max_hang_ms.v
+  t.app_state(true, true)
+  t.post(channel, "visible")
+  t.frame()
+  let visible_peak = max_hang_ms.v
+  ui::hangs_told_with_count(Option::None)
+  ui::on_message_said(channel, fn(_, _) { false })
+  ui::on_message(channel, fn(_, _) { () })
+  ui::set_work_clock(Option::None)
+  t.dispose()
+  max_hang_ms.v = previous
+
+  if hidden.length() != 1 || hidden[0].stall_ms != 140.0 {
+    panic("expected the journal to keep the 140 ms hidden hang")
+  }
+  if hidden_peak != 0.0 || visible_peak != 70.0 {
+    panic("expected peaks of 0 ms while hidden and 70 ms in front, got \{hidden_peak} and \{visible_peak}")
+  }
+}
+
+///|
 test "hang_summary_metric_params emits real invar worst_frame 4-bucket telemetry" {
   // Produce a real invar HangSummary with worst_frame populated via Tester::tree + work clock + hide.
   let now_ms : signals::Ref[Double] = signals::ref_new(100.0)

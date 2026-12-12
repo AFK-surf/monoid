@@ -1032,12 +1032,12 @@ function weixinView(w: J, overview: J, pending: boolean): J {
 
 // ── the add-profile pages ──
 
-const usesNames = (u: providers.Uses) => ([[u.claude, "claude"], [u.codex, "codex"], [u.dsh, "dsh"], [u.grok, "grok"], [u.agy, "agy"], [u.pi, "pi"], [u.decision, "decision"]] as [boolean, string][]).filter(([on]) => on).map(([, id]) => id);
+const usesNames = (u: providers.Uses) => ([[u.claude, "claude"], [u.codex, "codex"], [u.dsh, "dsh"], [u.grok, "grok"], [u.agy, "agy"], [u.pi, "pi"], [u.mar, "mar"], [u.decision, "decision"]] as [boolean, string][]).filter(([on]) => on).map(([, id]) => id);
 const usesTextOf = present.usesText;
 const runtimeName = format.runtimeLabel;
 
 /// The runtimes a station runs only where its overview's `updates` lists them.
-const LISTED = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"];
+const LISTED = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"];
 
 /// The runtimes a station can run: Claude Code and Codex on any; DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent,
 /// the Antigravity CLI and Pi each on one that lists its version (a station from before it does not, and is not offered it).
@@ -1184,6 +1184,7 @@ export function groups(supported: string[] | null, runtimes: string[] = format.R
     if (group === "labs") for (const r of PLAN_ALONE) if (runtimes.includes(r)) tiles.push(planTile(r));
     if (group === "local") {
       for (const runtime of runtimes) {
+        if (runtime === "mar") continue; // Runs on an existing account.
         if (runtime === "acp") {
           if (canManageAcp) {
             const uses = ["acp"];
@@ -1259,7 +1260,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
   out.hint = "";
   const runtime = str(tile.runtime, "claude");
   // OpenCode Go's plan is signed in to with the person's OpenCode account, and runs every runtime its key does; Kimi
-  // Code's with a Kimi account, and runs Claude Code (the only one that reads its token again as it is renewed).
+  // Code's with a Kimi account, read again on each request by Claude Code and MAR.
   const opencode = tile.id === "opencode-go";
   const kimi = tile.id === "moonshotai";
   const ultra = ultraRuntimes(tile, stationUltraRuntimes(overview, runtimes));
@@ -1328,6 +1329,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     return out;
   }
   if (method === "plan") {
+    const planUses = (id: string) => id === "codex" && runtimes.includes("mar") ? usesTextOf([id, "mar"]) : runtimeName(id);
     if (opencode) {
       out.signIn = signInFor("claude", "opencode-go");
       out.usesLine = t("core-views.flow.uses", { uses: usesTextOf(arr(tile.uses).filter((u: unknown) => u !== "decision")) });
@@ -1335,10 +1337,10 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     }
     if (kimi) {
       out.signIn = signInFor("claude", "kimi-code");
-      out.usesLine = t("core-views.flow.uses", { uses: runtimeName("claude") });
+      out.usesLine = t("core-views.flow.uses", { uses: runtimes.includes("mar") ? usesTextOf(["claude", "mar"]) : runtimeName("claude") });
       return out;
     }
-    out.usesLine = t("core-views.flow.uses", { uses: runtimeName(runtime) });
+    out.usesLine = t("core-views.flow.uses", { uses: planUses(runtime) });
     // Signed in with the runtime's own command: one the station does not have is installed first, the sign-in after.
     const install = present.installView(runtime, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;

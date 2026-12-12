@@ -39,21 +39,8 @@ pub fn McpTool::to_json(self : McpTool) -> base_codec::Json {
 
 pub fn mcp_tool_of(j : base_codec::Json) -> Option[McpTool] {
   match base_codec::json_get(j, "name") {
-    Some(Str(n)) if n.trim() != "" => Some(McpTool::{ name: n, description: match base_codec::json_get(j, "description") { Some(Str(d)) => d; _ => "" }, input_schema: normalize_schema(base_codec::json_get(j, "inputSchema")) })
+    Some(Str(n)) if n.trim() != "" => Some(McpTool::{ name: n, description: match base_codec::json_get(j, "description") { Some(Str(d)) => d; _ => "" }, input_schema: station_tools::normalize_tool_schema(base_codec::json_get(j, "inputSchema")) })
     _ => None
-  }
-}
-
-// `normalizeSchema`: an object schema, `type: object` added where it says no type.
-fn normalize_schema(schema : Option[base_codec::Json]) -> base_codec::Json {
-  match schema {
-    Some(Obj(fs)) => {
-      if base_codec::json_obj_get(fs, "type").is_some() { return base_codec::json_obj(fs) }
-      let out : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("object"))]
-      for kv in fs { out.push(kv) }
-      base_codec::json_obj(out)
-    }
-    _ => base_codec::json_obj([("type", base_codec::json_str("object")), ("properties", base_codec::json_obj([]))])
   }
 }
 

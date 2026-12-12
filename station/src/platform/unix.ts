@@ -857,6 +857,12 @@ export const unix: Platform = {
     return `linux_${arch}`;
   },
   agyStaging: (env, url) => (env.HOME ? join(env.HOME, ".cache", "antigravity", "staging", url.includes(".tar.gz") ? "agy.tar.gz" : "agy") : null),
+  muslSoon: async () => {
+    if (process.platform !== "linux") return false;
+    const there = (f: string) => access(f).then(() => true, () => false);
+    return (await there("/lib/libc.musl-x86_64.so.1")) || (await there("/lib/libc.musl-aarch64.so.1"));
+  },
+  claudeDownload: (env, version, build) => (env.HOME ? join(env.HOME, ".claude", "downloads", `claude-${version}-${build}`) : null),
   /// In the background of a shell that ends at once: the installer is nobody's child here, and outlives both a handover
   /// (this process is let go) and a restart (the service's processes are stopped).
   installerExt: "sh",

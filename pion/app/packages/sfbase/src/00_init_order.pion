@@ -25,7 +25,7 @@ pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json
 })
 
 // origin: act.mbt:15:5:27:27
-pub let acting : Acting = Acting::{ doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
+pub let acting : Acting = Acting::{ moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
 
 // origin: act.mbt:134:1:26:26
 let failed_ms : Double = 6000.0
@@ -475,7 +475,7 @@ let opening_looks : signals::Ref[Int] = signals::ref_new(0)
 let opening_indexed : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: chat_move_watch.mbt:6:1:52:71
-let chat_move_watchers : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
+let chat_move_watchers : collections::OrderedMap[String, ChatMoveWatcher] = collections::ordered_map_new()
 
 // origin: chat_screens.mbt:9:5:50:62
 pub let terminals_capable_fn : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
@@ -633,7 +633,7 @@ let doc_note_w : Double = 320.0
 pub let doc_notes_foot_room : Double = 56.0
 
 // origin: downloads.mbt:20:1:29:29
-let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), unread: 0 }
+let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0 }
 
 // origin: downloads.mbt:25:1:49:49
 let saved_paths : sf::LiveMap[String, String] = sf::LiveMap::new()
@@ -3877,6 +3877,9 @@ let held_read_now : signals::Ref[Array[HeldTopic]] = signals::ref_new([])
 // origin: held.mbt:32:1:33:45
 let held_building : signals::Ref[Bool] = signals::ref_new(false)
 
+// kept across runs: only a change matters to readers that still wait for a page to hold its row.
+let chat_row_opened : signals::Signal[Int] = signals::signal(0)
+
 // origin: held.mbt:170:5:32:32
 pub let drive_scope : String = "drive"
 
@@ -6549,8 +6552,10 @@ let words_keys : String =
 "web-main.chat.moveFailedDismiss\u{1e}" +
 "web-main.chat.moveFailedTitle\u{1e}" +
 "web-main.chat.moveFailedToast\u{1e}" +
+"web-main.chat.moveRequesting\u{1e}" +
 "web-main.chat.moveRetry\u{1e}" +
 "web-main.chat.moveStarted\u{1e}" +
+"web-main.chat.movingReadOnly\u{1e}" +
 "web-main.chat.movingTo\u{1e}" +
 "web-main.chat.mute\u{1e}" +
 "web-main.chat.mutedMark\u{1e}" +
@@ -6636,6 +6641,7 @@ let words_keys : String =
 "web-main.composer.pastedText\u{1e}" +
 "web-main.composer.placeholder\u{1e}" +
 "web-main.composer.placeholderArchived\u{1e}" +
+"web-main.composer.placeholderMoving\u{1e}" +
 "web-main.composer.placeholderOffline\u{1e}" +
 "web-main.composer.placeholderUpdating\u{1e}" +
 "web-main.composer.pressToTypeCjk\u{1e}" +
@@ -7039,6 +7045,9 @@ let words_keys : String =
 "web-main.preview.closeKey\u{1e}" +
 "web-main.preview.comments\u{1e}" +
 "web-main.preview.copyPath\u{1e}" +
+"web-main.preview.copyVideo\u{1e}" +
+"web-main.preview.copyVideoAgain\u{1e}" +
+"web-main.preview.copyVideoWait\u{1e}" +
 "web-main.preview.dimensions\u{1e}" +
 "web-main.preview.download\u{1e}" +
 "web-main.preview.files\u{1e}" +
@@ -9108,6 +9117,17 @@ let words_keys : String =
 "web-pages.profiles.share.localNote\u{1e}" +
 "web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
+"web-pages.profiles.share.poolArtifactsOffNote\u{1e}" +
+"web-pages.profiles.share.poolContextCapNote\u{1e}" +
+"web-pages.profiles.share.poolEnableHere\u{1e}" +
+"web-pages.profiles.share.poolFollow\u{1e}" +
+"web-pages.profiles.share.poolFollowCap\u{1e}" +
+"web-pages.profiles.share.poolProvided\u{1e}" +
+"web-pages.profiles.share.poolSessionCapHint\u{1e}" +
+"web-pages.profiles.share.poolSessionCapNote\u{1e}" +
+"web-pages.profiles.share.poolSessionFollowHint\u{1e}" +
+"web-pages.profiles.share.poolSessionOverCap\u{1e}" +
+"web-pages.profiles.share.poolUnreachable\u{1e}" +
 "web-pages.profiles.share.stationHostUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotectedTooOld\u{1e}" +
@@ -11489,8 +11509,10 @@ let en_packed : String =
 "Dismiss migration failure\u{1e}" +
 "Failed to move to “{station}”\u{1e}" +
 "Failed to move to “{station}”: {error}\u{1e}" +
+"Requesting a move\u{1e}" +
 "Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
+"Read-only while moving\u{1e}" +
 "Moving to {station}\u{1e}" +
 "Mute\u{1e}" +
 "Muted\u{1e}" +
@@ -11576,6 +11598,7 @@ let en_packed : String =
 "Pasted text\u{1e}" +
 "Message\u{1e}" +
 "Archived · Send to restore\u{1e}" +
+"Read-only until the move is done\u{1e}" +
 "Offline · Sends when back\u{1e}" +
 "Updating · Sends when back\u{1e}" +
 "Press {key} to type\u{1e}" +
@@ -11979,6 +12002,9 @@ let en_packed : String =
 "Close (Esc)\u{1e}" +
 "{count} comments\u{1f}{count} comment\u{1e}" +
 "Copy path\u{1e}" +
+"Copy video\u{1e}" +
+"Video not copied. Click “Copy video” again.\u{1e}" +
+"Downloading the video. It will be copied when ready.\u{1e}" +
 "Dimensions\u{1e}" +
 "Download\u{1e}" +
 "{count} files\u{1f}{count} file\u{1e}" +
@@ -14048,6 +14074,17 @@ let en_packed : String =
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
+"Accounts provided by Monoid do not support Claude Code Artifacts\u{1e}" +
+"Monoid caps context at {cap}. Changes apply only on this station.\u{1e}" +
+"Enable this account on this station\u{1e}" +
+"Follow Monoid\u{1e}" +
+"Follow Monoid ({cap})\u{1e}" +
+"Provided by Monoid\u{1e}" +
+"Enter an integer from 1 to {cap}. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Monoid caps concurrent sessions at {cap}. Leave blank to follow Monoid.\u{1e}" +
+"Enter a positive integer. Leave blank or enter 0 to follow Monoid.\u{1e}" +
+"Cannot exceed the Monoid cap ({cap})\u{1e}" +
+"Cannot connect to the account pool right now\u{1e}" +
 "Protected · cannot receive shares from unprotected host\u{1e}" +
 "Unprotected · cannot receive shares\u{1e}" +
 "Outdated & unprotected · update first\u{1e}" +
@@ -16417,8 +16454,10 @@ let ja_packed : String =
 "移行失敗の通知を閉じる\u{1e}" +
 "「{station}」へ移行できませんでした\u{1e}" +
 "「{station}」へ移行できませんでした：{error}\u{1e}" +
+"移行をリクエストしています\u{1e}" +
 "再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
+"移行中は閲覧のみ\u{1e}" +
 "{station} へ移行中\u{1e}" +
 "ミュート\u{1e}" +
 "ミュート中\u{1e}" +
@@ -16504,6 +16543,7 @@ let ja_packed : String =
 "貼り付けたテキスト\u{1e}" +
 "メッセージを入力\u{1e}" +
 "アーカイブ済み · 送信すると復元します\u{1e}" +
+"移行が完了するまで閲覧のみ\u{1e}" +
 "オフライン · 再接続後に送信されます\u{1e}" +
 "アップデート中 · 復帰後に送信されます\u{1e}" +
 "{key} を押して入力\u{1e}" +
@@ -16907,6 +16947,9 @@ let ja_packed : String =
 "閉じる（Esc）\u{1e}" +
 "{count} 件のコメント\u{1e}" +
 "パスをコピー\u{1e}" +
+"動画をコピー\u{1e}" +
+"動画はコピーされていません。もう一度「動画をコピー」をクリックしてください\u{1e}" +
+"ダウンロードが完了すると動画がコピーされます\u{1e}" +
 "寸法\u{1e}" +
 "ダウンロード\u{1e}" +
 "{count} 個のファイル\u{1e}" +
@@ -18976,6 +19019,17 @@ let ja_packed : String =
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
 "古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
+"Monoid が提供するアカウントは Claude Code Artifacts に対応していません\u{1e}" +
+"Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます\u{1e}" +
+"この station でこのアカウントを有効にする\u{1e}" +
+"Monoid に従う\u{1e}" +
+"Monoid に従う（{cap}）\u{1e}" +
+"Monoid が提供\u{1e}" +
+"1〜{cap} の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限は {cap} です。空欄にすると Monoid の設定に従います\u{1e}" +
+"正の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
+"Monoid の上限（{cap}）を超えることはできません\u{1e}" +
+"現在、アカウントプールに接続できません\u{1e}" +
 "保護済み・未保護 station からの共有は不可\u{1e}" +
 "未保護のため共有を受信できません\u{1e}" +
 "バージョンが古く未保護・先に更新が必要\u{1e}" +
@@ -21345,8 +21399,10 @@ let ko_packed : String =
 "이전 실패 알림 닫기\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다: {error}\u{1e}" +
+"이전 요청 중\u{1e}" +
 "다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
+"이전 중 읽기 전용\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
 "음소거\u{1e}" +
 "알림 꺼짐\u{1e}" +
@@ -21432,6 +21488,7 @@ let ko_packed : String =
 "붙여넣은 텍스트\u{1e}" +
 "메시지 입력\u{1e}" +
 "보관됨 · 메시지를 보내면 복원됩니다\u{1e}" +
+"이전이 끝날 때까지 읽기만 가능\u{1e}" +
 "오프라인 · 연결되면 전송됩니다\u{1e}" +
 "업데이트 중 · 복구되면 전송됩니다\u{1e}" +
 "{key} 키를 눌러 입력\u{1e}" +
@@ -21835,6 +21892,9 @@ let ko_packed : String =
 "닫기 (Esc)\u{1e}" +
 "댓글 {count}개\u{1e}" +
 "경로 복사\u{1e}" +
+"동영상 복사\u{1e}" +
+"동영상이 복사되지 않았습니다. ‘동영상 복사’를 다시 클릭해 주세요\u{1e}" +
+"다운로드가 끝나면 동영상이 자동으로 복사됩니다\u{1e}" +
 "해상도\u{1e}" +
 "다운로드\u{1e}" +
 "파일 {count}개\u{1e}" +
@@ -23904,6 +23964,17 @@ let ko_packed : String =
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
 "이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
+"Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다\u{1e}" +
+"이 station에서 이 계정 활성화\u{1e}" +
+"Monoid 따르기\u{1e}" +
+"Monoid 따르기 ({cap})\u{1e}" +
+"Monoid에서 제공\u{1e}" +
+"1–{cap} 사이의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한은 {cap}입니다. 비워 두면 Monoid 설정을 따릅니다\u{1e}" +
+"양의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
+"Monoid 상한({cap})을 초과할 수 없습니다\u{1e}" +
+"지금은 계정 풀에 연결할 수 없습니다\u{1e}" +
 "보호됨 · 미보호 station의 공유를 받을 수 없음\u{1e}" +
 "미보호 상태 · 공유를 받을 수 없음\u{1e}" +
 "구버전 미보호 · 먼저 업데이트 필요\u{1e}" +
@@ -26273,8 +26344,10 @@ let zh_packed : String =
 "关闭迁移失败提示\u{1e}" +
 "未能迁移到「{station}」\u{1e}" +
 "未能迁移到「{station}」：{error}\u{1e}" +
+"正在请求迁移\u{1e}" +
 "重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
+"迁移期间只读\u{1e}" +
 "迁移到 {station}\u{1e}" +
 "静音\u{1e}" +
 "已静音\u{1e}" +
@@ -26360,6 +26433,7 @@ let zh_packed : String =
 "粘贴的文字\u{1e}" +
 "发消息\u{1e}" +
 "已归档，发消息自动还原\u{1e}" +
+"迁移完成前只能浏览\u{1e}" +
 "离线，消息连上后送达\u{1e}" +
 "更新中，恢复后送达\u{1e}" +
 "按{key}输入\u{1e}" +
@@ -26763,6 +26837,9 @@ let zh_packed : String =
 "关闭（Esc）\u{1e}" +
 "{count} 条评论\u{1e}" +
 "复制路径\u{1e}" +
+"复制视频\u{1e}" +
+"视频未复制，请再点「复制视频」\u{1e}" +
+"正在下载，完成后会自动复制视频\u{1e}" +
 "尺寸\u{1e}" +
 "下载\u{1e}" +
 "{count} 个文件\u{1e}" +
@@ -28832,6 +28909,17 @@ let zh_packed : String =
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
 "请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下发的账号不支持 Claude Code Artifacts\u{1e}" +
+"Monoid 上限为 {cap}。此设置仅对本机生效\u{1e}" +
+"在此 station 启用此账号\u{1e}" +
+"跟随 Monoid\u{1e}" +
+"跟随 Monoid（{cap}）\u{1e}" +
+"Monoid 下发\u{1e}" +
+"填写 1–{cap} 的整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"Monoid 上限为 {cap}。留空可跟随 Monoid\u{1e}" +
+"填写正整数。留空或填 0 可跟随 Monoid\u{1e}" +
+"不能超过 Monoid 上限（{cap}）\u{1e}" +
+"暂时无法连接号池\u{1e}" +
 "已受保护，无法接收未受保护 station 分享\u{1e}" +
 "未受保护，暂无法接收分享\u{1e}" +
 "版本过旧未受保护，需先更新\u{1e}" +
@@ -31201,8 +31289,10 @@ let zh_tw_packed : String =
 "關閉遷移失敗提示\u{1e}" +
 "未能遷移到「{station}」\u{1e}" +
 "未能遷移到「{station}」：{error}\u{1e}" +
+"正在請求遷移\u{1e}" +
 "重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
+"遷移期間唯讀\u{1e}" +
 "遷移到 {station}\u{1e}" +
 "靜音\u{1e}" +
 "已靜音\u{1e}" +
@@ -31288,6 +31378,7 @@ let zh_tw_packed : String =
 "貼上的文字\u{1e}" +
 "傳送訊息\u{1e}" +
 "已封存，傳送訊息自動還原\u{1e}" +
+"遷移完成前只能瀏覽\u{1e}" +
 "離線，訊息連上後送達\u{1e}" +
 "更新中，恢復後送達\u{1e}" +
 "按{key}輸入\u{1e}" +
@@ -31691,6 +31782,9 @@ let zh_tw_packed : String =
 "關閉（Esc）\u{1e}" +
 "{count} 則留言\u{1e}" +
 "複製路徑\u{1e}" +
+"複製影片\u{1e}" +
+"影片尚未複製，請再按一次「複製影片」\u{1e}" +
+"正在下載，完成後會自動複製影片\u{1e}" +
 "尺寸\u{1e}" +
 "下載\u{1e}" +
 "{count} 個檔案\u{1e}" +
@@ -33760,6 +33854,17 @@ let zh_tw_packed : String =
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
 "請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
+"Monoid 下發的帳號不支援 Claude Code Artifacts\u{1e}" +
+"Monoid 上限為 {cap}。此設定僅在本機生效\u{1e}" +
+"在此 station 啟用此帳號\u{1e}" +
+"跟隨 Monoid\u{1e}" +
+"跟隨 Monoid（{cap}）\u{1e}" +
+"Monoid 下發\u{1e}" +
+"填寫 1–{cap} 的整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"Monoid 上限為 {cap}。留空可跟隨 Monoid\u{1e}" +
+"填寫正整數。留空或填 0 可跟隨 Monoid\u{1e}" +
+"不能超過 Monoid 上限（{cap}）\u{1e}" +
+"暫時無法連線至號池\u{1e}" +
 "已受保護，無法接收未受保護 station 分享\u{1e}" +
 "未受保護，暫無法接收分享\u{1e}" +
 "版本過舊未受保護，需先更新\u{1e}" +
@@ -35678,6 +35783,14 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
+
+// A request and its watch belong to the account that picked the destination.
+let init_chat_moves : Unit = {
+  on_account_revoked(fn(owner) { chat_moves_revoke(fn(account, _) { account == owner }) })
+  on_workspace_owner_change(fn(ws, old, _) {
+    chat_moves_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
+  })
+}
 
 // origin: viewer_tab.mbt:250:1:9:42
 let init_viewer_tab : Unit = {
@@ -37916,6 +38029,12 @@ let notice_cancelled_by : collections::OrderedMap[Int, String] = collections::or
 // so tapping a shown notification routes synchronously without duplicating core's URL parser.
 let notice_targets : collections::OrderedMap[String, LinkTarget] = collections::ordered_map_new()
 let notice_target_order : Array[String] = []
+
+// A parsed tap has no account to bind it to until the workspace is known. Never carry it past sign-out.
+let notice_waiting : Array[(LinkTarget, Option[Double], Bool)] = []
+let init_notice_waiting : Unit = on_account_revoked(fn(old) {
+  if old != "" { notice_waiting.clear() }
+})
 
 // (the library's copy keys say a copy the system refused in the toast, as the app's own do: act.pion's copy_then)
 let init_copy_failed : Unit = sf::set_copy_failed(copy_failed_said)

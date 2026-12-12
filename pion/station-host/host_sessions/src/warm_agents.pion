@@ -21,7 +21,7 @@ fn is_warm_kind(kind : station_drivers::RuntimeKind) -> Bool {
 // session/cancel), the process kept; else the process is ended with the turn (DeepSeek Harness, Cursor, Copilot, Pi).
 fn turn_cancels(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
-    Claude | Agy | Devin | Grok | Hermes | Kiro | Fx | Acp => true
+    Claude | Agy | Devin | Grok | Hermes | Kiro | Fx | Acp | Mar => true
     _ => false
   }
 }
@@ -124,6 +124,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         credential_lease: None,
       })
     }
+    Mar => mar_agent(w, io, taken, runner, snap, first.input, profile_id, spec.cwd, stop)
     Cursor | Copilot | Pi => {
       let p = BridgeProcess::new(io,taken)
       if taken {

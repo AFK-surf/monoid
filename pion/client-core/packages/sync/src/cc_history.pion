@@ -509,14 +509,8 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
         if ok {
           // The thread list advances last even when only a page is open.
           self.chat_page_reads.deps.changed("station:" + self.page_station(st))
-          for sub_id in self.chat_sub_targets.keys() {
-            match self.chat_sub_targets.get(sub_id) {
-              Some((target, _)) if target == st => {
-                self.outbox.tell(CoreEvent::OverlayApplied(st, "", "history_threads"))
-                break
-              }
-              _ => ()
-            }
+          if self.chat_sub_targets.counts.stations.contains(st) {
+            self.outbox.tell(CoreEvent::OverlayApplied(st, "", "history_threads"))
           }
         }
         finish(ok, false)
