@@ -92,16 +92,3 @@ pub let LISTED_FIRST_TEXT_ALL_SQL : String = "SELECT t.thread, substr(m.text, 1,
 pub let LISTED_FIRST_TEXT_OF_SQL : String = "SELECT t.thread, substr(m.text, 1, 300) AS t\n  FROM json_each(?1) req\n  CROSS JOIN thread_state t ON t.thread = req.value\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n"
 
 pub let ASKER_BEFORE_SQL : String = "SELECT author FROM entries INDEXED BY entries_people_by_n WHERE thread = ?1 AND n < ?2\n  AND author_kind = 'person' AND kind = 'message' ORDER BY n DESC LIMIT 1"
-
-/// A change alone is routine only without a notice. Preserve warnings, failures and unrecognized notices.
-/// CASE keeps json_extract off malformed JSON. Match station/src/store/said-state.ts.
-pub let SAID_INFORMATIONAL_SQL : String = "CASE WHEN author_kind IN ('station','ember','stillfail') AND COALESCE(text, '') NOT LIKE '⚠️%' THEN (notice IS NULL AND change IS NOT NULL) OR CASE WHEN json_valid(notice) THEN COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND COALESCE(json_extract(notice, '$.key') IN ('station.notice.runAccountChanged', 'station.notice.runChanged', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshCold', 'station.notice.afreshRefused', 'station.notice.codexUpdating', 'station.notice.overageBudget', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.notice.stopped', 'station.notice.retryCanceled', 'station.session.imported', 'station.session.continued', 'station.session.opened', 'station.session.adoptedByAgent'), 0) ELSE 0 END ELSE 0 END"
-
-/// Seek backward from the head, even without entries_said. Stop at the first message that counts.
-pub let LISTED_MESSAGE_N_SQL : String = "SELECT n, author_kind, author, at FROM entries WHERE thread = ?1 AND n <= ?2 AND kind = 'message' AND letter IS NULL AND NOT (" + SAID_INFORMATIONAL_SQL + ") ORDER BY n DESC LIMIT 1"
-
-/// Only a person's message needs an earlier boundary. Classify within the original 64-message window.
-pub let LISTED_OTHER_SQL : String = "SELECT n, author_kind, author, " + SAID_INFORMATIONAL_SQL + " AS routine FROM entries WHERE thread = ?1 AND n < ?2 AND kind = 'message' AND letter IS NULL ORDER BY n DESC LIMIT 64"
-
-/// Without entries_said, bound raw entries before excluding edits and letters.
-pub let LEGACY_LISTED_OTHER_SQL : String = "SELECT n, author_kind, author, CASE WHEN kind = 'message' AND letter IS NULL THEN " + SAID_INFORMATIONAL_SQL + " ELSE 1 END AS routine FROM entries WHERE thread = ?1 AND n < ?2 ORDER BY n DESC LIMIT 64"

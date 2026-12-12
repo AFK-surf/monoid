@@ -11,12 +11,45 @@ export const SAID_SCAN = `SELECT n, author_kind, author FROM entries INDEXED BY 
   WHERE thread = ?1 AND kind = 'message' AND letter IS NULL AND n < ?2 ORDER BY n DESC LIMIT ?3`;
 export const SAID_BATCH_SIZE = 64;
 /// Only an uncoded change counts as routine on its own. Keep failures, warnings, relayed words and
-/// unknown or damaged notices. The sidebar preview and unread boundary share this rule.
-const SAID_INFORMATIONAL = "CASE WHEN author_kind IN ('station','ember','stillfail') AND COALESCE(text, '') NOT LIKE '⚠️%' THEN (notice IS NULL AND change IS NOT NULL) OR CASE WHEN json_valid(notice) THEN COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND COALESCE(json_extract(notice, '$.key') IN ('station.notice.runAccountChanged', 'station.notice.runChanged', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshCold', 'station.notice.afreshRefused', 'station.notice.codexUpdating', 'station.notice.overageBudget', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.notice.stopped', 'station.notice.retryCanceled', 'station.session.imported', 'station.session.continued', 'station.session.opened', 'station.session.adoptedByAgent'), 0) ELSE 0 END ELSE 0 END";
-export const LISTED_MESSAGE = `SELECT n, author_kind, author, at FROM entries WHERE thread = ?1 AND n <= ?2 AND kind = 'message' AND letter IS NULL AND NOT (${SAID_INFORMATIONAL}) ORDER BY n DESC LIMIT 1`;
-export const LISTED_OTHER = `SELECT n, author_kind, author, ${SAID_INFORMATIONAL} AS routine FROM entries WHERE thread = ?1 AND n < ?2 AND kind = 'message' AND letter IS NULL ORDER BY n DESC LIMIT 64`;
-
-export const LEGACY_LISTED_OTHER = `SELECT n, author_kind, author, CASE WHEN kind = 'message' AND letter IS NULL THEN ${SAID_INFORMATIONAL} ELSE 1 END AS routine FROM entries WHERE thread = ?1 AND n < ?2 ORDER BY n DESC LIMIT 64`;
+/// unknown or damaged notices. When this rule changes, update both readers and bump the shared rowVersion for handover.
+export const SAID_INFORMATIONAL = "CASE WHEN author_kind IN ('station','ember','stillfail') AND COALESCE(text, '') NOT LIKE '⚠️%' THEN (notice IS NULL AND change IS NOT NULL) OR CASE WHEN json_valid(notice) THEN COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND COALESCE(json_extract(notice, '$.key') IN ('station.notice.runAccountChanged', 'station.notice.runChanged', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshCold', 'station.notice.afreshRefused', 'station.notice.codexUpdating', 'station.notice.overageBudget', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.notice.stopped', 'station.notice.retryCanceled', 'station.session.imported', 'station.session.continued', 'station.session.opened', 'station.session.openedForPerson', 'station.session.adoptedByAgent'), 0) ELSE 0 END ELSE 0 END";
+// Only chats that needed more than a page have a row. A non-null token belongs to an
+// unfinished scan. A ready row with neither n nor other_n means the chat had only notices.
+const SIDEBAR_DDL = `CREATE TABLE IF NOT EXISTS sidebar_said(thread INTEGER PRIMARY KEY, head_n INTEGER NOT NULL, n INTEGER, other_n INTEGER, token TEXT) WITHOUT ROWID;
+DROP TRIGGER IF EXISTS sidebar_said_insert;
+DROP TRIGGER IF EXISTS sidebar_said_append;
+DROP TRIGGER IF EXISTS sidebar_said_delete;
+DROP TRIGGER IF EXISTS sidebar_said_update;
+DELETE FROM sidebar_said;
+CREATE TRIGGER sidebar_said_insert BEFORE INSERT ON entries BEGIN
+  DELETE FROM sidebar_said WHERE thread = NEW.thread AND (
+    EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.n=NEW.n)
+    OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.ts=NEW.ts)));
+  DELETE FROM sidebar_said WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid);
+END;
+CREATE TRIGGER sidebar_said_append AFTER INSERT ON entries WHEN NEW.kind='message' AND NEW.letter IS NULL BEGIN
+  DELETE FROM sidebar_said WHERE thread=NEW.thread AND (head_n>=NEW.n OR token IS NOT NULL);
+  UPDATE sidebar_said SET head_n=NEW.n, (n,other_n)=(
+    SELECT CASE WHEN routine THEN sidebar_said.n ELSE NEW.n END,
+      CASE WHEN routine THEN sidebar_said.other_n
+        WHEN NEW.author_kind!='person' THEN NEW.n
+        WHEN EXISTS (SELECT 1 FROM entries p WHERE p.thread=NEW.thread AND p.n=sidebar_said.n
+          AND p.author_kind='person' AND p.author=NEW.author) THEN sidebar_said.other_n
+        ELSE sidebar_said.n END
+    FROM (SELECT ${SAID_INFORMATIONAL} AS routine FROM entries WHERE thread=NEW.thread AND n=NEW.n)
+  ) WHERE thread=NEW.thread;
+END;
+CREATE TRIGGER sidebar_said_delete BEFORE DELETE ON entries BEGIN
+  DELETE FROM sidebar_said WHERE thread=OLD.thread;
+END;
+CREATE TRIGGER sidebar_said_update BEFORE UPDATE OF thread,n,rowid,_rowid_,oid,kind,author_kind,author,letter,ts,text,change,notice ON entries
+  WHEN OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.rowid IS NOT NEW.rowid OR OLD.kind IS NOT NEW.kind
+    OR OLD.author_kind IS NOT NEW.author_kind OR OLD.author IS NOT NEW.author OR OLD.letter IS NOT NEW.letter OR OLD.ts IS NOT NEW.ts
+    OR (OLD.author_kind IN ('station','ember','stillfail') AND
+      (OLD.text IS NOT NEW.text OR OLD.change IS NOT NEW.change OR OLD.notice IS NOT NEW.notice)) BEGIN
+  DELETE FROM sidebar_said WHERE thread IN (OLD.thread,NEW.thread);
+  DELETE FROM sidebar_said WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid AND OLD.rowid IS NOT NEW.rowid);
+END;`;
 
 export type Latest = { n: number; author_kind: string; author: string };
 export type State = { said_n: number | null; said_other_n: number | null; said_other_known: number | null;
@@ -175,7 +208,14 @@ export function installSaidState(db: DatabaseSync): void {
     });
     return writes && ((trigger.get("said_state_before_update") as { sql: string } | undefined)?.sql ?? "").includes("said_rowid_v2");
   };
-  if (installed() && current()) return;
+  const needsSidebar = () => {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sidebar_said'").get()) {
+      const trigger = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='sidebar_said_append'").get();
+      return !String(trigger?.sql ?? "").includes(SAID_INFORMATIONAL);
+    }
+    return db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('entries') WHERE name IN ('text','notice','change')").get()?.n === 3;
+  };
+  if (installed() && current() && !needsSidebar()) return;
   db.exec("BEGIN IMMEDIATE");
   try {
     const { addState,beforeInsert } = stateWriters(legacy);
@@ -193,6 +233,7 @@ export function installSaidState(db: DatabaseSync): void {
         DROP TRIGGER IF EXISTS said_state_before_delete; DROP TRIGGER IF EXISTS said_state_before_update;
         ${addState} ${beforeInsert} ${invalidate}`);
     }
+    if (needsSidebar()) db.exec(SIDEBAR_DDL);
     db.exec("COMMIT");
   } catch (error) {
     try { db.exec("ROLLBACK"); } catch {}

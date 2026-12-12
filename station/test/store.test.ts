@@ -1,5 +1,6 @@
 // the Rust station's store/tests.rs ported (same names, same checks), and what else the write side promises: cards closed
 // and withdrawn, turns, jobs, bindings and usage.
+import { withoutSidebarProjection } from "./legacy-message-fixture.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -899,6 +900,7 @@ test("letters from before they were marked are marked as the column comes, by th
   store.close();
   // As a station from before letters left it (from before the lists' kept state too, whose trigger reads the column).
   const db = new DatabaseSync(path);
+  withoutSidebarProjection(db);
   db.exec("DROP TRIGGER said_state_before_insert; DROP TRIGGER said_state_before_delete; DROP TRIGGER said_state_before_update; DROP TABLE said_state_guard");
   db.exec("DROP TRIGGER thread_state_add; DROP TRIGGER thread_state_drop; DROP TRIGGER session_first_add; DROP TRIGGER session_first_drop");
   db.exec("DROP TABLE thread_state; DROP TABLE thread_people; DROP TABLE session_first");

@@ -4,6 +4,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_legacy"
+import "builders_requested"
 import "js_json"
 import "readops_core"
 import "sql_db"
@@ -53,10 +54,7 @@ fn said_of_body(
   let r_ak = readops_core::field(r, "author_kind")
   let r_author = readops_core::field(r, "author")
   if base_codec::json_eq(readops_core::author_kind(r_ak), base_codec::json_str("station")) {
-    return match station_choice(db, thread, r_n, r_author) {
-      Ok(message) => said_past_station(db, thread, message, legacy=legacy)
-      Err(e) => Err(e)
-    }
+    return sidebar_said(db, thread, r_n, r_ak, r_author, r_n, legacy)
   }
   let person = base_codec::json_eq(r_ak, base_codec::json_str("person"))
   let state = if person {
@@ -137,9 +135,8 @@ fn said_of_body(
   if person && !(other is base_codec::Json::Null) {
     match readops_core::one(db, readops_core::SAID_OTHER_KIND_SQL, [thread, other]) {
       Ok(Some(row)) => {
-        match listed_other(db, thread, other, readops_core::field(row, "author_kind"), r_author, legacy) {
-          Ok(v) => other = v
-          Err(e) => return Err(e)
+        if is_station(readops_core::field(row, "author_kind")) {
+          return sidebar_said(db, thread, r_n, r_ak, r_author, other, legacy)
         }
       }
       Ok(None) => ()
@@ -156,90 +153,62 @@ fn said_of_body(
   )
 }
 
-/// Find the same message for the preview and unread boundary. Old stores without notice or
-/// change cannot identify routine messages, so keep the original station head there.
-fn station_choice(
+fn is_station(kind : base_codec::Json) -> Bool {
+  base_codec::json_eq(readops_core::author_kind(kind), base_codec::json_str("station"))
+}
+
+/// None asks for a continuation. Some(null) is a complete, notice-only chat.
+fn sidebar_choice(
   db : sql_db::Db,
   thread : base_codec::Json,
-  n : base_codec::Json,
+  head : base_codec::Json,
+  kind : base_codec::Json,
   author : base_codec::Json,
-) -> Result[base_codec::Json, readops_core::ReadError] {
-  match db.first(readops_core::LISTED_MESSAGE_N_SQL, [thread, n]) {
-    Ok(Some(r)) => Ok(base_codec::json_obj([
+  other : base_codec::Json,
+  legacy : Bool,
+) -> Result[Option[base_codec::Json], readops_core::ReadError] {
+  match builders_requested::sidebar_lookup(db, thread, head, legacy) {
+    Ok((false, _)) => Ok(None)
+    Ok((true, None)) => Ok(Some(base_codec::json_null()))
+    Ok((true, Some(r))) => Ok(Some(base_codec::json_obj([
       ("n", readops_core::field(r, "n")),
       ("authorKind", readops_core::author_kind(readops_core::field(r, "author_kind"))),
       ("author", readops_core::field(r, "author")),
+      ("other", readops_core::field(r, "other_n")),
       ("createdAt", readops_core::field(r, "at")),
-    ]))
-    Ok(None) => Ok(base_codec::json_null())
-    Err(e) if e.message.contains("no such column: notice") || e.message.contains("no such column: change") => {
-      Ok(base_codec::json_obj([("n", n), ("authorKind", base_codec::json_str("station")), ("author", author)]))
+    ])))
+    Err(e) if e.message.contains("no such table: sidebar_said") || e.message.contains("no such column: notice") || e.message.contains("no such column: change") => {
+      Ok(Some(base_codec::json_obj([("n", head), ("authorKind", readops_core::author_kind(kind)), ("author", author), ("other", other)])))
     }
     Err(e) => Err(readops_core::map_sql_err(e))
   }
 }
 
-/// The maintained boundary skips a run of the same author, but may itself be a routine
-/// notice. Skip that tail before spending the 64-message budget on earlier words of theirs.
-fn listed_other(
-  db : sql_db::Db,
-  thread : base_codec::Json,
-  other : base_codec::Json,
-  kind : base_codec::Json,
-  author : base_codec::Json,
-  legacy : Bool,
-) -> Result[base_codec::Json, readops_core::ReadError] {
-  if !base_codec::json_eq(readops_core::author_kind(kind), base_codec::json_str("station")) {
-    return Ok(other)
+fn sidebar_boundary(message : base_codec::Json) -> base_codec::Json {
+  if message is base_codec::Json::Null {
+    return message
   }
-  let chosen = match station_choice(db, thread, other, base_codec::json_null()) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if base_codec::json_eq(readops_core::json_val_or_null(chosen, "authorKind"), base_codec::json_str("person")) &&
-  base_codec::json_eq(readops_core::json_val_or_null(chosen, "author"), author) {
-    return match said_past_station(db, thread, chosen, legacy=legacy) {
-      Ok(v) => Ok(readops_core::json_val_or_null(v, "other"))
-      Err(e) => Err(e)
-    }
-  }
-  Ok(readops_core::json_val_or_null(chosen, "n"))
+  base_codec::json_obj([
+    ("n", readops_core::json_val_or_null(message, "n")),
+    ("authorKind", readops_core::json_val_or_null(message, "authorKind")),
+    ("author", readops_core::json_val_or_null(message, "author")),
+    ("other", readops_core::json_val_or_null(message, "other")),
+  ])
 }
 
-/// Only look behind a person. The notice tail does not consume any of the 64 earlier messages.
-fn said_past_station(
+fn sidebar_said(
   db : sql_db::Db,
   thread : base_codec::Json,
-  message : base_codec::Json,
-  legacy : Bool = false,
+  head : base_codec::Json,
+  kind : base_codec::Json,
+  author : base_codec::Json,
+  other : base_codec::Json,
+  legacy : Bool,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
-  if message is base_codec::Json::Null {
-    return Ok(message)
+  match sidebar_choice(db, thread, head, kind, author, other, legacy)? {
+    Some(message) => Ok(sidebar_boundary(message))
+    None => Err(readops_core::refused(503, readops_core::SAID_PENDING + sql_db::stringify_json(base_codec::json_arr([thread]))))
   }
-  let n = readops_core::json_val_or_null(message, "n")
-  let kind = readops_core::json_val_or_null(message, "authorKind")
-  let author = readops_core::json_val_or_null(message, "author")
-  let mut other = n
-  if base_codec::json_eq(kind, base_codec::json_str("person")) {
-    other = base_codec::json_null()
-    let sql = if legacy { readops_core::LEGACY_LISTED_OTHER_SQL } else { readops_core::LISTED_OTHER_SQL }
-    let nearby = match db.all(sql, [thread, n]) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    for i in 0..<nearby.length() {
-      let row = nearby[i]
-      if readops_core::num(readops_core::field(row, "routine")) == 1.0 {
-        continue
-      }
-      if !base_codec::json_eq(readops_core::field(row, "author_kind"), kind) ||
-      !base_codec::json_eq(readops_core::field(row, "author"), author) {
-        other = readops_core::field(row, "n")
-        break
-      }
-    }
-  }
-  Ok(base_codec::json_obj([("n", n), ("authorKind", kind), ("author", author), ("other", other)]))
 }
 
 /// `store.ts` `saidOf`: a chat's latest message that counts as unread and the latest before it its author did not write.
@@ -286,17 +255,6 @@ pub fn said_of_batch(
     let thread = readops_core::field(r, "thread")
     let r_ak = readops_core::field(r, "author_kind")
     let r_author = readops_core::field(r, "author")
-    if base_codec::json_eq(readops_core::author_kind(r_ak), base_codec::json_str("station")) {
-      let message = match station_choice(db, thread, r_n, r_author) {
-        Ok(v) => v
-        Err(e) => return Err(e)
-      }
-      match said_past_station(db, thread, message) {
-        Ok(v) => out.set(sql_db::stringify_json(thread), v)
-        Err(e) => return Err(e)
-      }
-      continue
-    }
     let person = base_codec::json_eq(r_ak, base_codec::json_str("person"))
     let (bknown, bother) = if !person {
       (true, r_n)
@@ -335,11 +293,12 @@ pub fn said_of_batch(
       }
     }
     if !skip {
-      if person && !(other is base_codec::Json::Null) {
-        match listed_other(db, thread, other, other_kind, r_author, false) {
-          Ok(v) => other = v
-          Err(e) => return Err(e)
+      if is_station(r_ak) || (person && is_station(other_kind)) {
+        match sidebar_choice(db, thread, r_n, r_ak, r_author, other, false)? {
+          Some(v) => out.set(sql_db::stringify_json(thread), sidebar_boundary(v))
+          None => need.push(thread)
         }
+        continue
       }
       out.set(
         sql_db::stringify_json(thread),

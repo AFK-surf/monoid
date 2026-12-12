@@ -1,5 +1,5 @@
 // The sidebar skips routine station notices for both the preview and the activity time.
-// Only the search before a person is bounded to 64 messages. The preview also works without unread counts.
+// A long run of my messages or notices must not hide an earlier unread message.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,7 +101,7 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
   const plain = chat("plain");
   say(plain, "station", "station", "changed");
   db.prepare("UPDATE entries SET change = '{}' WHERE thread = ?").run(plain);
-  const kept = ["station.session.handedToPerson", "station.session.openedForPerson", "station.notice.limitShownAccount", "station.notice.accountCapPaused", "station.notice.accountCapProtectionPaused", "station.cc.said", "station.notice.runChanged"].map((key) => {
+  const kept = ["station.session.handedToPerson", "station.notice.limitShownAccount", "station.notice.accountCapPaused", "station.notice.accountCapProtectionPaused", "station.cc.said", "station.notice.runChanged"].map((key) => {
     const id = chat(key);
     const n = say(id, "station", "station", key === "station.notice.runChanged" ? "⚠️ warning" : "needs attention");
     db.prepare("UPDATE entries SET change = '{}', notice = ? WHERE thread = ?").run(JSON.stringify({ key }), id);
@@ -152,6 +152,23 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
       await checkOwn(program, worker, own, latest, other, false);
       compact(own);
       await checkOwn(program, worker, own, latest, other, false);
+    });
+    await t.test("opening a chat for the agent or the person leaves its parent unchanged", async () => {
+      const parent = chat("opener");
+      say(parent, "agent", "opener", "ready");
+      const before = rowsOf(await shared(program, [parent])).get(parent);
+      for (const key of ["station.session.opened", "station.session.openedForPerson"]) {
+        const notice = { key, args: { chat: "[New chat](?history=new)" } };
+        assert.ok(validCode(notice));
+        const n = say(parent, "station", "station", "Opened New chat", { notice });
+        assert.deepEqual(JSON.parse(String(stored.get(parent, n)!.notice)), notice);
+        for (const reader of [program, worker]) {
+          const after = rowsOf(await shared(reader, [parent])).get(parent);
+          assert.deepEqual(after.last, before.last);
+          assert.deepEqual(after.said, before.said);
+          assert.equal(after.lastActiveAt, before.lastActiveAt);
+        }
+      }
     });
     const long = chat("long");
     const peer = say(long, "person", "q@x", "please read");
@@ -217,6 +234,74 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
       assert.equal(rows.get(burst).lastActiveAt, at(burst, reply));
       assert.deepEqual([...rows.keys()].filter((t) => t === burst || t === rival), [burst, rival]);
     }
+    const tails = (prefix: string) => {
+      const cases: { id: number; n: number | null; text: string | null; other: number | null; unread: boolean }[] = [];
+      for (const [name, notices, messages, runs] of [
+        ["one", 70, 1, 1], ["long", 70, 70, 1], ["mine", 0, 70, 1], ["mixed", 1, 1, 40], ["read", 70, 70, 1],
+      ] as const) {
+        const id = chat(prefix + name);
+        const other = say(id, "person", "q@x", "please read");
+        if (name === "read") db.prepare("INSERT INTO reads (viewer,thread,n,at) VALUES ('p@x',?,?,1)").run(id, other);
+        let n = 0;
+        for (let run = 0; run < runs; run++) {
+          for (let i = 0; i < notices; i++) compact(id);
+          for (let i = 0; i < messages; i++) n = say(id, "person", "p@x", "my reply");
+        }
+        cases.push({ id, n, text: "my reply", other, unread: name !== "read" });
+      }
+      const empty = chat(prefix + "empty");
+      const failure = chat(prefix + "failure");
+      const n = say(failure, "station", "station", "failed", { notice: { key: "station.notice.failed", failed: true } });
+      for (let i = 0; i < 70; i++) { compact(empty); compact(failure); }
+      cases.push({ id: empty, n: null, text: null, other: null, unread: false },
+        { id: failure, n, text: "failed", other: n, unread: true });
+      return cases;
+    };
+    const checkTails = async (reader: Readers, reference: Readers, cases: ReturnType<typeof tails>, mode: string) => {
+      for (const phase of ["before", "after"]) {
+        if (phase === "after") for (const { id } of cases) compact(id);
+        for (const threads of [null, cases.map(({ id }) => id)]) {
+          const op = threads === null ? "chats" : "chatRows";
+          await t.test(`${mode} ${op} keeps the unread boundary ${phase} a final notice`, async () => {
+            const result = await shared(reader, threads);
+            assert.deepEqual(result, await shared(reference, threads));
+            const args = { viewer, sessions: [], threads, archived: false };
+            const visible = JSON.parse(await reader.read(op, args, "en"));
+            assert.deepEqual(visible, JSON.parse(await reference.read(op, args, "en")));
+            const rows = rowsOf(result), projected = rowsOf(visible);
+            const actual = cases.map(({ id }) => {
+              const row = rows.get(id), view = projected.get(id);
+              assert.deepEqual(view.last, row.last);
+              assert.equal(view.lastActiveAt, row.lastActiveAt);
+              return { id, n: row.last?.seq ?? null, text: row.last?.text ?? null, time: row.lastActiveAt,
+                said: row.said?.n ?? null, other: row.said?.other ?? null, unread: view.unread };
+            });
+            assert.deepEqual(actual, cases.map((c) => ({ ...c, time: c.n === null ? 1 : at(c.id, c.n), said: c.n })));
+          });
+        }
+      }
+    };
+    const coldRows = async (reader: Readers, threads: number[], archived: boolean) => {
+      for (const id of threads) db.prepare("DELETE FROM sidebar_said WHERE thread=?").run(id);
+      const batches: number[][] = [];
+      const prepare = reader.prepareSaid.bind(reader);
+      reader.prepareSaid = (ids, signal) => {
+        batches.push([...ids].sort((a, b) => a - b));
+        return prepare(ids, signal);
+      };
+      try {
+        const result = JSON.parse(await reader.read("chatRows", { viewer, sessions: [], threads, archived }, "en"));
+        assert.deepEqual(batches, [[...threads].sort((a, b) => a - b)], "one preparation for all unseen boundaries");
+        return result;
+      } finally { reader.prepareSaid = prepare; }
+    };
+    const current = tails("current-");
+    await t.test("one cold request collects station heads and people whose raw other is a station", async () => {
+      const ids = [current[0], current[1], ...current.slice(-2)].map((c) => c.id);
+      assert.deepEqual(await coldRows(program, ids, false), await coldRows(worker, ids, false));
+    });
+    await checkTails(program, worker, current, "current");
+    const oldTails = tails("legacy-");
     // Reopen on a prepared old store without entries_said. Active rows still need the unread boundary.
     installLegacySaid(db);
     db.exec("DROP INDEX entries_said");
@@ -225,6 +310,7 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
     const oldWorker = readersOf(data, null);
     const oldProgram = readersOf(data, binary);
     try {
+      await checkTails(oldProgram, oldWorker, oldTails, "legacy");
       await checkOwn(oldProgram, oldWorker, long, last, peer, true);
       await checkOwn(oldProgram, oldWorker, alert, sent, warning, true);
       for (const threads of [null, [switched, mine, only]]) {
@@ -238,6 +324,19 @@ test("the sidebar skips routine station notices and keeps the unread boundary", 
         assert.equal(rows.get(only).last, null);
         assert.equal(rows.get(only).said ?? null, null);
       }
+      await t.test("an archived delta prepares all cold previews even when it skips unread", async () => {
+        const cases = oldTails.slice(-2);
+        const ids = cases.map((c) => c.id);
+        for (const id of ids) db.prepare("UPDATE threads SET hidden_at=100 WHERE id=?").run(id);
+        const archive = await coldRows(oldProgram, ids, true);
+        assert.deepEqual(archive, await coldRows(oldWorker, ids, true));
+        const rows = rowsOf(archive);
+        for (const c of cases) {
+          const row = rows.get(c.id);
+          assert.equal(row.last?.seq ?? null, c.n);
+          assert.equal(row.lastActiveAt, c.n === null ? 1 : at(c.id, c.n));
+        }
+      });
     } finally { oldWorker.close(); oldProgram.close(); }
     // Archived deltas omit the unread lookup. Old stores may also lack both indexes.
     db.prepare("UPDATE threads SET hidden_at = 100 WHERE id = ?").run(switched);

@@ -25,7 +25,8 @@ import { SESSION_BINDINGS_PENDING, SESSION_BINDINGS_SELECTED, sessionBindingsRea
 import { sessionUpJobsReady } from "../../src/store/session-up-jobs.ts";
 import { WORKSPACE_UP_JOBS, remoteForm, remoteFormWs, workspaceUpJobsReady } from "./backfill/workspace-up-jobs.ts";
 import { JOB_NAME_FIRST_LARGE, JOB_NAME_FIRST_PENDING, JOB_NAME_FIRST_ROW, checkJobNameFirst } from "./backfill/job-name-first.ts";
-import { LEGACY_LISTED_OTHER, LISTED_MESSAGE, LISTED_OTHER, SAID_BATCH_SIZE, SAID_LATEST, SAID_SCAN, SAID_STATE, type Latest, saidBoundary } from "../../src/store/said-state.ts";
+import { sidebarRead } from "./backfill/said-state.ts";
+import { SAID_BATCH_SIZE, SAID_LATEST, SAID_SCAN, SAID_STATE, type Latest, saidBoundary } from "../../src/store/said-state.ts";
 import { archiveLastKey } from "./backfill/archive-last.ts";
 import { PAGE_LETTER_KEYS, PAGE_LETTER_KEYS_AFTER, pageLetterReady } from "./backfill/page-letter-index.ts";
 import { legacyMergedReadReady } from "../../src/store/legacy-edits-build.ts";
@@ -51,6 +52,7 @@ export const nowMs = () => wall.now();
 export type ThreadSummary = {
   thread: ThreadRow; sessions: Membership[]; last: number; lastMessage: MessageRow | null; read: number; unread: number;
   people: string[]; firstText: string | null;
+  sidebar?: ReturnType<typeof stationChoice>;
   /// How many letters it has (store/rows.ts Letter), in either way.
   letters: number;
   /// Its own log of letters' last (store/schema.ts LETTERS; 0: none).
@@ -569,7 +571,7 @@ export function birthExternalThread(s: Store, key: string): number | null {
 /// first: those of one session, one thread (or those named), or all. A list that only needs to know whether there are
 /// unread messages can ask for existence instead of their exact count. A workspace-scoped list checks membership
 /// before reading each thread's message and other details.
-export function listThreads(s: Store, viewer: string, session: string | null, thread: number | number[] | null, unread: "count" | "exists" | "none" = "count", visibleTo?: InWorkspace, sidebar = false): ThreadSummary[] {
+export function listThreads(s: Store, viewer: string, session: string | null, thread: number | number[] | null, unread: "count" | "exists" | "none" = "count", visibleTo?: InWorkspace, sidebar?: number[]): ThreadSummary[] {
   const base = "SELECT t.*, COALESCE(r.n, 0) AS read_n FROM threads t LEFT JOIN reads r ON r.thread = t.id AND r.viewer = ?1";
   const where: string[] = [], args: Json[] = [viewer];
   if (Array.isArray(thread)) {
@@ -605,10 +607,24 @@ export function listThreads(s: Store, viewer: string, session: string | null, th
   const summaries: ThreadSummary[] = rows.map((r) => {
     const t = toThread(r);
     const read: number = r.read_n;
+    let lastMessage = lastSaid(s, t.id);
+    let choice: ReturnType<typeof stationChoice> | undefined;
+    if (sidebar && lastMessage?.authorKind === "station") {
+      const head = { n: lastMessage.n, author_kind: lastMessage.authorKind, author: lastMessage.author };
+      try {
+        choice = stationChoice(s, t.id, head);
+        if (t.surface === STILLFAIL_SURFACE) lastMessage = sidebarMessage(s, t.id, lastMessage, choice);
+      } catch (e) {
+        if (!(e instanceof SaidUnavailable)) throw e;
+        sidebar.push(...e.threads);
+        choice = null; // This request will retry. Do not visit the same page for unread.
+      }
+    }
     return {
       sessions: threadSessions(s, t.id),
       last: lastEntry(s, t.id),
-      lastMessage: sidebar && t.surface === STILLFAIL_SURFACE ? sidebarMessage(s, t.id) : lastSaid(s, t.id),
+      lastMessage,
+      ...(choice !== undefined ? { sidebar: choice } : {}),
       read,
       unread: unread === "none" ? 0 : unreadOf(s, t.id, read, t.surface !== STILLFAIL_SURFACE ? selves.slack : selves.own, unread),
       people: threadPeople(s, t.id, t.surface),
@@ -717,27 +733,23 @@ export function lettersBefore(s: Store, thread: number, n: bigint | null, limit:
   return all(s, "SELECT * FROM letters WHERE thread = ? AND n < ? ORDER BY n DESC LIMIT ?", thread, n ?? I64_MAX, limit).map(letterEntry).reverse();
 }
 
-/// A store without change or notice cannot classify the station's messages.
-function stationChoice(s: Store, thread: number, head: Latest): (Latest & { at?: number }) | null {
-  try { return one(s, LISTED_MESSAGE, thread, head.n) ?? null; }
-  catch (error) {
-    if (error instanceof Error && /no such column: (notice|change)/.test(error.message)) return head;
-    throw error;
-  }
+function stationChoice(s: Store, thread: number, head: Latest, other: number | null = head.n) {
+  const chosen = sidebarRead(s.db, thread, head, other);
+  if (chosen === undefined) throw new SaidUnavailable([thread]);
+  return chosen;
 }
 
 /// External conversations show no message. Keep the original thread for naming and read only the time.
-export function sourceActivity(s: Store, t: ThreadSummary): number {
-  const head = t.lastMessage;
-  if (head?.authorKind !== "station") return head?.createdAt ?? t.thread.createdAt;
-  const chosen = stationChoice(s, t.thread.id, { n: head.n, author_kind: head.authorKind, author: head.author });
-  return chosen ? chosen.at ?? head.createdAt : t.thread.createdAt;
+export function sourceActivity(t: ThreadSummary): number {
+  if (t.sidebar === null) return t.thread.createdAt;
+  return t.sidebar?.at ?? t.lastMessage?.createdAt ?? t.thread.createdAt;
 }
 
-function sidebarMessage(s: Store, thread: number): MessageRow | null {
-  const head = lastSaid(s, thread);
-  if (head?.authorKind !== "station") return head;
-  const chosen = stationChoice(s, thread, { n: head.n, author_kind: head.authorKind, author: head.author });
+export function sidebarBoundary(p: ReturnType<typeof stationChoice>) {
+  return p && { n: p.n, authorKind: authorKind(p.author_kind), author: p.author, other: p.other_n };
+}
+
+function sidebarMessage(s: Store, thread: number, head: MessageRow, chosen: ReturnType<typeof stationChoice>): MessageRow | null {
   if (!chosen) return null;
   if (chosen.n === head.n) return head;
   if (!legacyMergedReadReady(s.db)) return mergedWithBoundedEdit(s, thread, String(chosen.n));
@@ -803,20 +815,6 @@ export class LegacySaidUnavailable extends Refused {
   constructor() { super(503, LEGACY_SAID_PENDING); }
 }
 
-/// Count up to 64 messages before the selected person, regardless of the length of the notice tail.
-function otherBefore(s: Store, thread: number, p: Latest): number | null {
-  return all(s, s.legacySaid ? LEGACY_LISTED_OTHER : LISTED_OTHER, thread, p.n)
-    .find((q) => !q.routine && (q.author_kind !== "person" || q.author !== p.author))?.n ?? null;
-}
-
-function saidPastStation(s: Store, thread: number, head: Latest) {
-  const p = stationChoice(s, thread, head);
-  if (!p) return null;
-  const kind = authorKind(p.author_kind);
-  const other = kind !== "person" ? p.n : otherBefore(s, thread, p);
-  return { n: p.n, authorKind: kind, author: p.author, other };
-}
-
 export function saidOf(s: Store, thread: number): { n: number; authorKind: string; author: string; other: number | null } | null {
   // On old stores the bounded head probe, dirty-key check and boundary read must see the same snapshot.
   if (s.legacySaid) s.db.exec("SAVEPOINT said_read");
@@ -825,7 +823,9 @@ export function saidOf(s: Store, thread: number): { n: number; authorKind: strin
     if (!head.known) throw new SaidUnavailable([thread]);
     const r = head.row;
     if (!r) return null;
-    if (authorKind(r.author_kind) === "station") return saidPastStation(s, thread, r);
+    if (authorKind(r.author_kind) === "station") {
+      return sidebarBoundary(stationChoice(s, thread, r));
+    }
     const state = r.author_kind === "person" ? one(s, SAID_STATE, thread) : null;
     const boundary = saidBoundary(state, r);
     let other = boundary.other;
@@ -846,10 +846,7 @@ export function saidOf(s: Store, thread: number): { n: number; authorKind: strin
     if (r.author_kind === "person" && other !== null) {
       const previous = one(s, "SELECT n, author_kind, author FROM entries WHERE thread = ? AND n = ?", thread, other);
       if (previous && authorKind(previous.author_kind) === "station") {
-        const chosen = stationChoice(s, thread, previous);
-        other = chosen?.author_kind === "person" && chosen.author === r.author
-          ? otherBefore(s, thread, chosen)
-          : chosen?.n ?? null;
+        other = stationChoice(s, thread, r, other)?.other_n ?? null;
       }
     }
     return { n: r.n, authorKind: r.author_kind, author: r.author, other };

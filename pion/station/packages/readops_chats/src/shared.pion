@@ -383,7 +383,7 @@ struct Listed {
   thread : Map[String, base_codec::Json]
   sessions : Array[Map[String, base_codec::Json]]
   last_message : base_codec::Json
-  station_head : Bool
+  sidebar : Option[base_codec::Json]
   people : base_codec::Json
   first_text : base_codec::Json
   sort_at : Double
@@ -410,14 +410,13 @@ fn listed_message(
   db : sql_db::Db,
   thread : base_codec::Json,
   head : base_codec::Json,
+  message : base_codec::Json,
   chat : Bool,
   merged_ready : Bool,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let head_n = readops_core::json_val_or_null(head, "n")
-  let message = match station_choice(db, thread, head_n, readops_core::json_val_or_null(head, "author")) {
-    Ok(base_codec::Json::Null) => return Ok(base_codec::json_null())
-    Ok(v) => v
-    Err(e) => return Err(e)
+  if message is base_codec::Json::Null {
+    return Ok(message)
   }
   let n = readops_core::json_val_or_null(message, "n")
   if base_codec::json_eq(n, head_n) {
@@ -444,6 +443,7 @@ fn listed_message(
 pub fn listed_threads(
   db : sql_db::Db,
   of : Option[Array[base_codec::Json]],
+  pending : Option[Array[base_codec::Json]] = None,
 ) -> Result[Array[Listed], readops_core::ReadError] {
   match of {
     Some(ids) => {
@@ -569,6 +569,8 @@ pub fn listed_threads(
         }
       }
       let out : Array[Listed] = []
+      let need : Array[base_codec::Json] = pending.unwrap_or([])
+      let mut old : Option[Bool] = None
       for i in 0..<rows.length() {
         let r = rows[i]
         let id = readops_core::field(r, "id")
@@ -629,14 +631,27 @@ pub fn listed_threads(
           }
           (lm, ft)
         }
-        let station_head = base_codec::json_eq(readops_core::json_val_or_null(head, "authorKind"), base_codec::json_str("station"))
-        let last_message = if station_head {
-          match listed_message(sp_db, id, head, chat, merged_ready) {
-            Ok(v) => v
-            Err(e) => return Err(e)
+        let kind = readops_core::json_val_or_null(head, "authorKind")
+        let (last_message, sidebar) = if is_station(kind) {
+          let legacy = match old {
+            Some(v) => v
+            None => {
+              let v = readops_core::has_legacy_said(sp_db)?
+              old = Some(v)
+              v
+            }
+          }
+          let n = readops_core::json_val_or_null(head, "n")
+          let author = readops_core::json_val_or_null(head, "author")
+          match sidebar_choice(sp_db, id, n, kind, author, n, legacy)? {
+            Some(m) => (listed_message(sp_db, id, head, m, chat, merged_ready)?, Some(sidebar_boundary(m)))
+            None => {
+              need.push(id)
+              continue
+            }
           }
         } else {
-          head
+          (head, None)
         }
         let created = readops_core::num(readops_core::field(r, "created_at"))
         let activity_at = match readops_core::json_val(last_message, "createdAt") {
@@ -652,11 +667,14 @@ pub fn listed_threads(
             last_message: last_message,
             people: people,
             first_text: first_text,
-            station_head: station_head,
+            sidebar: sidebar,
             sort_at: sort_at,
             activity_at: activity_at,
           },
         )
+      }
+      if pending.is_none() && need.length() > 0 {
+        return Err(readops_core::refused(503, readops_core::SAID_PENDING + sql_db::stringify_json(base_codec::json_arr(need))))
       }
       Ok(
         readops_core::stable_sort(out, fn(a : Listed, b : Listed) -> Int {
@@ -1176,7 +1194,9 @@ pub fn shared_rows(
       }
     }
   }
-  let all_listed = match listed_threads(db, of) {
+  // Collect both kinds of missing boundaries in one refusal, including previews on the archive path.
+  let need_said : Array[base_codec::Json] = []
+  let all_listed = match listed_threads(db, of, pending=Some(need_said)) {
     Ok(ls) => ls
     Err(e) => return Err(e)
   }
@@ -1393,26 +1413,21 @@ pub fn shared_rows(
     Err(e) => return Err(e)
   }
   let said_by : Map[String, base_codec::Json] = Map::new()
-  let need_said : Array[base_codec::Json] = []
   if !skip_said {
     let legacy = match readops_core::has_legacy_said(db) {
       Ok(b) => b
       Err(e) => return Err(e)
     }
-    if !legacy && item_threads.length() > 0 {
-      // Reuse the preview selected in listed_threads, including a null result for a notice-only chat.
-      let remaining : Array[base_codec::Json] = []
-      for i in 0..<item_threads.length() {
-        let id = item_thread_ids[i]
-        if item_threads[i].station_head {
-          match said_past_station(db, id, item_threads[i].last_message) {
-            Ok(v) => said_by.set(sql_db::stringify_json(id), v)
-            Err(e) => return Err(e)
-          }
-        } else {
-          remaining.push(id)
-        }
+    // The preview and the unread boundary belong to the same snapshot, even on an old store.
+    let remaining : Array[base_codec::Json] = []
+    for i in 0..<item_threads.length() {
+      let id = item_thread_ids[i]
+      match item_threads[i].sidebar {
+        Some(v) => said_by.set(sql_db::stringify_json(id), v)
+        None => remaining.push(id)
       }
+    }
+    if !legacy {
       let (batch_said, batch_need) = match said_of_batch(db, remaining) {
         Ok(v) => v
         Err(e) => return Err(e)
@@ -1429,8 +1444,7 @@ pub fn shared_rows(
         need_said.push(batch_need[i])
       }
     } else {
-      for i in 0..<item_threads.length() {
-        let id = readops_core::field(item_threads[i].thread, "id")
+      for id in remaining {
         match said_of(db, legacy, id) {
           Ok(s) => said_by.set(sql_db::stringify_json(id), s)
           Err(readops_core::ReadError::Refused(503, m)) => {

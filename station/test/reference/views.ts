@@ -688,9 +688,10 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   const of = scope !== null ? scope.threads : archived ? null : store.threadsOfShown(s);
   const jobNameThreads = () => scope?.jobNameMembers === undefined ? store.threadsForChatNames(s, of)
     : (scope.jobNameThreads ??= store.threadsForChatNames(s, of, scope.jobNameMembers));
+  const needSaid: number[] = [];
   const selected: ListedThread[] = titlesOnly
     ? jobNameThreads().map((t) => ({ ...t, summary: null }))
-    : store.listThreads(s, "", null, of, "none", undefined, true).map((t) => ({ thread: t.thread, sessions: t.sessions, lastAt: t.lastMessage?.createdAt ?? 0, summary: t }));
+    : store.listThreads(s, "", null, of, "none", undefined, needSaid).map((t) => ({ thread: t.thread, sessions: t.sessions, lastAt: t.lastMessage?.createdAt ?? 0, summary: t }));
   const threads = selected.filter((t) => t.sessions.some((m) => all.has(m.session)));
   const titleTexts = new Map<number, string | null>();
   const nameText = (t: ListedThread): string | null => {
@@ -709,7 +710,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   const spoke = new Map<string, Json[]>();
   for (const t of threads) {
     if (t.thread.surface === STILLFAIL_SURFACE && listed(t) && t.thread.home !== null) chattedConvs.add(t.thread.home);
-    const sourceAt = t.thread.surface !== STILLFAIL_SURFACE && t.summary ? store.sourceActivity(s, t.summary) : t.lastAt;
+    const sourceAt = t.thread.surface !== STILLFAIL_SURFACE && t.summary ? store.sourceActivity(t.summary) : t.lastAt;
     const writers = t.thread.surface !== STILLFAIL_SURFACE && t.summary !== null ? people(t.summary.people) : [];
     for (const m of t.sessions) {
       if (t.thread.surface === STILLFAIL_SURFACE) {
@@ -732,9 +733,9 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   // Each card view below can need its old posts. Ask once for the list, rather than retrying it once per chat.
   store.requireCardPosts(s, carded);
   const saidByThread = new Map<number, ReturnType<typeof store.saidOf>>();
-  const needSaid: number[] = [];
   for (const t of titlesOnly || skipSaid ? [] : itemThreads) {
-    try { saidByThread.set(t.thread.id, store.saidOf(s, t.thread.id)); }
+    const choice = t.summary?.sidebar;
+    try { saidByThread.set(t.thread.id, choice === undefined ? store.saidOf(s, t.thread.id) : store.sidebarBoundary(choice)); }
     catch (error) {
       if (!(error instanceof store.SaidUnavailable)) throw error;
       needSaid.push(...error.threads);
