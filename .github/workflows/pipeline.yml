@@ -3283,24 +3283,35 @@ jobs:
             echo "HBC_CACHE=$HOME/stillfail-ci/mbui-mac-beta/hbc" >> "$GITHUB_ENV"
             echo "HBC_CACHE_KEEP=8" >> "$GITHUB_ENV"
           else
-            echo "HBC_CACHE=$RUNNER_TEMP/ci-live/hbc" >> "$GITHUB_ENV"
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              echo "HBC_CACHE=$RUNNER_TEMP/ci-live/hbc" >> "$GITHUB_ENV"
+            else
+              echo "HBC_CACHE=$GITHUB_WORKSPACE/.ci/hbc" >> "$GITHUB_ENV"
+            fi
             echo "HBC_CACHE_KEEP=3" >> "$GITHUB_ENV"
             sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
             git config --global http.lowSpeedLimit 1024
             git config --global http.lowSpeedTime 20
           fi
+          # Smoke builds use the plan's build number for Info.plist but keep the preview core's zero timestamp.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "MBUI_BUILT_AT=0" >> "$GITHUB_ENV"
+          fi
       - uses: actions/checkout@v5
         with:
           fetch-depth: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
-      # (a branch's history first: mac-app.sh numbers the build by it, and desktop checks that number. Main takes its
-      # build number from plan.outputs.build_number and needs no history fetch.)
-      - if: github.ref != 'refs/heads/main' && runner.environment != 'self-hosted'
-        run: bash scripts/git-history.sh main
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      # (core.hbc by what it holds, main's newest, as this job saves it below; self-hosted keeps HBC_CACHE on disk)
+      # On branches, core.sh checks the Apple bytecode from main's iOS preview against the smoke build's inputs.
+      - if: runner.environment != 'self-hosted' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci/hbc
+          key: mbui-ios-hbc-${{ github.sha }}
+          restore-keys: mbui-ios-hbc-
+      # Main keeps its own Mac cache. Self-hosted runners keep it on disk.
       - id: pion-hbc
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ci-live/hbc
@@ -3378,7 +3389,7 @@ jobs:
         if: runner.environment != 'self-hosted'
         env:
           POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
-          MBUI_BUILD: ${{ github.ref == 'refs/heads/main' && needs.plan.outputs.build_number || '' }}
+          MBUI_BUILD: ${{ needs.plan.outputs.build_number }}
         run: |
           if [ -n "${POSTHOG_JSON:-}" ]; then
             (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog-kept.json")
@@ -3498,6 +3509,7 @@ jobs:
         id: bundle
         env:
           POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
+          MBUI_BUILD: ${{ needs.plan.outputs.build_number }}
         run: |
           set -eu
           if [ -n "${POSTHOG_JSON:-}" ]; then
@@ -3506,12 +3518,7 @@ jobs:
           fi
           unset POSTHOG_JSON
           trap 'rm -f "$RUNNER_TEMP/posthog.json"' EXIT
-          # (main's: core.hbc says when it was built; the number is mac-app.sh's own, its Info.plist's, from
-          # plan.outputs.build_number)
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
-            export MBUI_BUILD="${{ needs.plan.outputs.build_number }}"
-            case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
-          fi
+          case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
           MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
