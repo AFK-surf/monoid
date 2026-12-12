@@ -45,10 +45,21 @@ fn band_pane_top(at? : BandAt) -> Double {
 }
 
 ///|
+/// Bottom padding under the sidebar header band in the open sidebar: 10pt in Comma's look (keeping the 8pt scroll-edge
+/// fade strictly below the new-chat bar and filter icon), 2pt (`side_new_under`) in still.fail's own look.
+fn band_new_under() -> Double {
+  if sf::comma_look() {
+    10.0
+  } else {
+    side_new_under
+  }
+}
+
+///|
 fn band_pane_under(at? : BandAt) -> Double {
   let at = match at { Some(v) => v, None => band_at_old() }
 
-  band_between(side_new_under, bar_band_in, at=at)
+  band_between(band_new_under(), bar_band_in, at=at)
 }
 
 ///|
@@ -92,7 +103,7 @@ fn band_new_tape(at? : BandAt) -> ui::Style {
     return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1))
   }
   let corner = sf::tape_side_corners()[1].radius(at.roots)
-  sf::nav_new().then(ui::style(pr=sf::room_of(sf::line_end_in(corner, band_new_end, side=filter_side)), pt=sf::room_of(band_new_top + band_new_tape_over(at=at))))
+  sf::nav_new().then(ui::style(pr=sf::room_of(sf::line_end_in(corner, band_new_end, side=filter_side)), pt=sf::room_of(band_new_top + band_new_tape_over(at=at)), pb=sf::room_of(band_new_under())))
 }
 
 ///|

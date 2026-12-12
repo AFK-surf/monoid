@@ -1,0 +1,77 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// The desktop sidebar's 新建对话 bar in the Comma look (`MBUI_LOOK=comma`): borderless, shadowless 8pt soft
+// monochrome bar with the live `chat.new` shortcut chip, deepening cleanly on NewChat, and leaving the default
+// look unchanged when Comma look is off.
+
+///|
+test "comma new chat: wide sidebar uses borderless 8pt soft bar with live shortcut in Comma look, default row when off" {
+  let check_mode = fn(mode : String, comma : Bool) {
+    let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let made = fn() -> sfbase::Source {
+      match src_ref.v {
+        Some(s) => s
+        Option::None => {
+          let s = fixture_app(mode)
+          src_ref.v = Some(s)
+          s
+        }
+      }
+    }
+    let env : Array[(String, String)] = if comma { [("MBUI_LOOK", "comma")] } else { [] }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, corners_held=!comma, env=env, loc="src/sfapp/comma_new_chat_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    let p = sf::theme().p
+    let live_key = sf::shortcut_keys("chat.new")
+    let btn = t.get(.Button, label="新建对话")
+    let (bx, by, bw, bh) = btn.rect
+    let matches = collections::arr_filter(t.boxes_held(), fn(b) {
+      (b.x - bx).abs() < 1.5 && (b.y - by).abs() < 1.5 && (b.w - bw).abs() < 1.5 && (b.h - bh).abs() < 1.5
+    })
+    let has_border = collections::arr_iter(matches).any(fn(b) { b.border_w > 0.0 })
+    let mut got_r : Option[Double] = Option::None
+    let mut got_bg : Int64 = 0L
+    for rc in t.drawn_rect_corners() {
+      if (rc.0 - bx).abs() < 1.5 && (rc.1 - by).abs() < 1.5 && (rc.2 - bw).abs() < 1.5 && (rc.3 - bh).abs() < 1.5 && rc.4 != 0L {
+        got_r = Some(rc.5 .0)
+        got_bg = rc.4
+      }
+    }
+    let chip_shown = live_key != "" && t.find(live_key) is Some(_)
+    sf::set_comma_look(false)
+    if comma {
+      if has_border {
+        panic("comma new chat (\{mode}): expected borderless soft bar on 新建对话")
+      }
+      let want_bg = if mode == "newchat" { p.secondary_bg } else { sf::alpha(p.text, 0.045) }
+      if got_bg != want_bg {
+        panic("comma new chat (\{mode}): expected bg \{want_bg}, got \{got_bg}")
+      }
+      match got_r {
+        Some(r) =>
+        if (r - sf::comma_control_corner).abs() > 0.1 {
+          panic("comma new chat (\{mode}): expected 8pt corner on 新建对话, got \{r}")
+        }
+        Option::None => panic("comma new chat (\{mode}): expected painted rect for 新建对话")
+      }
+      if live_key != "" && !chip_shown {
+        panic("comma new chat (\{mode}): expected live shortcut chip \{live_key} inside 新建对话")
+      }
+    } else {
+      if has_border {
+        panic("comma new chat (\{mode}, off): expected no border when commaLook is off")
+      }
+      if chip_shown {
+        panic("comma new chat (\{mode}, off): expected no shortcut chip when commaLook is off")
+      }
+    }
+  }
+  check_mode("chat", true)
+  check_mode("newchat", true)
+  check_mode("chat", false)
+  check_mode("newchat", false)
+}

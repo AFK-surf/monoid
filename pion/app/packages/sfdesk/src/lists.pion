@@ -296,7 +296,7 @@ fn band_h(src : sfbase::Source, w : sfbase::Workspace, at? : BandAt, in_archive?
   at.brand +
   sf::band_row_h() +
   (if at.tape {
-    band_new_top + side_new_under + band_new_tape_over(at=at)
+    band_new_top + band_new_under() + band_new_tape_over(at=at)
   } else {
     band_pane_top(at=at) + band_pane_under(at=at)
   }) +

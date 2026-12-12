@@ -273,3 +273,58 @@ test "comma look: touch wide screen (iPad / Duo) uses drill-down submenu instead
   ui::set_glass_solid(Option::None)
   presenters_reset()
 }
+
+test "comma look: soft band_row_node uses 8pt borderless monochrome surface and live shortcut chip" {
+  let check_soft = fn(dark : Bool, active : Bool) {
+    let key_sig = signals::signal("⌘N")
+    let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=dark, platform=0, tree=fn(root) {
+      set_dark(Some(dark))
+      set_comma_look(true)
+      set_shortcuts(fn(a) { if a == "chat.new" { key_sig.get() } else { "" } })
+      root.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/comma_look_test.pion@ui").ground(.By(fn() { theme().p.sidebar }), loc="src/comma_look_test.pion@ui") |> ignore
+      band_row_node(root, fn() { active }, fn() { "新建对话" }, fn() { }, .Side, fn(b) {
+        nav_words_node(b, fn() { "新建对话" }, loc="src/comma_look_test.pion@ui")
+        band_shortcut_chip_node(b, "chat.new", loc="src/comma_look_test.pion@ui")
+      }, soft=true, loc="src/comma_look_test.pion@ui")
+      band_row_node(root, fn() { true }, fn() { "待处理" }, fn() { }, .Side, fn(b) {
+        nav_words_node(b, fn() { "待处理" }, loc="src/comma_look_test.pion@ui")
+      }, loc="src/comma_look_test.pion@ui")
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    let p = theme().p
+    let want_bg = if active { p.secondary_bg } else { alpha(p.text, if dark { 0.055 } else { 0.045 }) }
+    let mut found_soft = false
+    let mut found_ghost = false
+    for rc in t.drawn_rect_corners() {
+      let r = rc.5 .0
+      if rc.4 == want_bg && (r - comma_control_corner).abs() < 0.01 {
+        found_soft = true
+      }
+      if rc.4 == p.selected && (r - comma_control_corner).abs() < 0.01 {
+        found_ghost = true
+      }
+    }
+    comma_look_must(found_soft, "soft band_row_node uses 8pt monochrome tint (dark=\{dark}, active=\{active})")
+    comma_look_must(found_ghost, "plain band_row_node uses 8pt Comma corner when selected (dark=\{dark})")
+    comma_look_must(edged(t, w=0.0).length() == 0, "soft band_row_node draws no hairline border (dark=\{dark}, active=\{active})")
+    comma_look_must(comma_shadows_drawn(t) == 0, "soft band_row_node draws no shadow (dark=\{dark}, active=\{active})")
+    comma_look_must(t.find("⌘N") is Some(_), "shortcut chip renders live binding (dark=\{dark})")
+    // Updating the live binding updates the rendered chip; clearing it hides the chip.
+    key_sig.set("Ctrl+Shift+N")
+    t.draw()
+    comma_look_must(t.find("Ctrl+Shift+N") is Some(_), "shortcut chip tracks live binding updates (dark=\{dark})")
+    key_sig.set("")
+    t.draw()
+    comma_look_must(t.find("Ctrl+Shift+N") is Option::None, "shortcut chip hides when unbound (dark=\{dark})")
+    key_sig.set("⌘N")
+    set_comma_look(false)
+    t.draw()
+    comma_look_must(t.find("⌘N") is Option::None, "shortcut chip hides when Comma look turns off (dark=\{dark})")
+    set_shortcuts(fn(_) { "" })
+    set_dark(Option::None)
+  }
+  check_soft(false, false)
+  check_soft(false, true)
+  check_soft(true, false)
+  check_soft(true, true)
+}

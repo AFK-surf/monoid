@@ -37,26 +37,83 @@ pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64) -> Unit {
 }
 
 ///|
-/// An action in a sidebar's band over its list as a node (band_row's: 返回对话 beside the update): not one of the
-/// list's rows but the band's, its height and its words' room the theme's band's, its corner a sidebar row's; its ground
-/// as nav_ground_by has it, the selected one's while `on()`; pressed, `press`; read out a link named `label()`. What it
-/// holds `body` makes. `at`: where its list stands (its words' room: band_pad_in).
+/// Quiet monochrome soft-tinted surface for the sidebar's primary band action in Comma's look (`band_row_node` with
+/// `soft=true`): zero border and zero shadow, a whisper-light rest tint (`4.5%` light / `5.5%` dark) deepening to
+/// `secondary_bg` while `on()`. Falls back cleanly to `nav_ground_node`'s look if `commaLook` is turned off.
+fn soft_band_ground_node(v : view::View, on : () -> Bool) -> Unit {
+  let hover = motion::NodeWay::new(0.0)
+  let chosen = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+  v.reacts(fn() { lit_in_node(v) }, fn(h) { hover.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
+  v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
+  v
+  .focus_ring_theme(loc="src/controls/side_rows_node.pion@ui")
+  .ground(.By(fn() {
+    let t = theme()
+    let h = hover.shown(v)
+    let o = chosen.shown(v)
+    if !comma_look() {
+      if h <= 0.0 && o <= 0.0 {
+        0L
+      } else {
+        over(alpha(t.p.selected, o), alpha(t.p.hover, h * (1.0 - 0.35 * o)))
+      }
+    } else {
+      let rest = alpha(t.p.text, if t.dark { 0.055 } else { 0.045 })
+      let base = mix_seen(t.p.secondary_bg, o, rest)
+      if h <= 0.0 {
+        base
+      } else {
+        over(base, alpha(t.p.hover, h * (1.0 - 0.5 * o)))
+      }
+    }
+  }), loc="src/controls/side_rows_node.pion@ui")
+  |> ignore
+}
 
-pub fn band_row_node(parent : view::View, on : () -> Bool, label : () -> String, press : () -> Unit, at : ListAt, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
+///|
+/// Subtle trailing shortcut badge for a sidebar band row in Comma's look (`shortcut_keys(action)` — live binding for
+/// the current platform and user preferences; hidden whenever unbound, on touch-only input, or when Comma look is off).
+pub fn band_shortcut_chip_node(parent : view::View, action : String, loc~ : String = "") -> Unit {
+  parent.show(at_once=true, fn() { comma_look() && shortcut_keys(action) != "" }, fn(chip) {
+    chip
+    .radius(.Is(4.0), loc="src/controls/side_rows_node.pion@ui")
+    .padding(.Is((4.0, 1.0, 4.0, 1.0)), loc="src/controls/side_rows_node.pion@ui")
+    .ground(.By(fn() {
+      let t = theme()
+      alpha(t.p.text, if t.dark { 0.07 } else { 0.06 })
+    }), loc="src/controls/side_rows_node.pion@ui")
+    |> ignore
+    words_node(chip, fn() { shortcut_keys(action) }, fn() { ui::text_style(size=.Caption, weight=.Medium, color=.Subtle, wrap=false, w=.Hug) }, loc="src/controls/side_rows_node.pion@ui") |> ignore
+  }, loc=loc)
+}
+
+///|
+/// An action in a sidebar's band over its list as a node (band_row's: 返回对话 beside the update): not one of the
+/// list's rows but the band's, its height and its words' room the theme's band's, its corner a sidebar row's (8pt
+/// `comma_control_corner` in Comma's look); its ground as nav_ground_by has it (or `soft_band_ground_node` when
+/// `soft=true` in Comma's look), the selected one's while `on()`; pressed, `press`; read out a link named `label()`.
+/// What it holds `body` makes. `at`: where its list stands (its words' room: band_pad_in).
+
+pub fn band_row_node(parent : view::View, on : () -> Bool, label : () -> String, press : () -> Unit, at : ListAt, body : (view::View) -> Unit, soft? : Bool, loc~ : String = "") -> Unit {
+  let soft = match soft { Some(v) => v, None => false }
   headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(r, _) {
     r
     .row(.Is(true), loc="src/controls/side_rows_node.pion@ui")
     .grow(.Is(1.0), loc="src/controls/side_rows_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/side_rows_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/side_rows_node.pion@ui")
-    .radius(.By(fn() { ui::tree_theme().corner(side_row_radius) }), loc="src/controls/side_rows_node.pion@ui")
+    .radius(.By(fn() { if comma_look() { comma_control_corner } else { ui::tree_theme().corner(side_row_radius) } }), loc="src/controls/side_rows_node.pion@ui")
     .min_height(.By(fn() { Some(theme().chat_list.band_h) }), loc="src/controls/side_rows_node.pion@ui")
     .padding(.By(fn() {
       let x = band_pad_in(at)
       (x, 0.0, x, 0.0)
     }), loc="src/controls/side_rows_node.pion@ui")
     |> ignore
-    nav_ground_node(r, on)
+    if soft && comma_look_set.untracked() {
+      soft_band_ground_node(r, on)
+    } else {
+      nav_ground_node(r, on)
+    }
     body(r)
   }, loc="src/controls/side_rows_node.pion@ui")
   |> ignore

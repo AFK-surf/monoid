@@ -375,9 +375,11 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
       let a = band_at()
       let fade = if a.tape && sf::native_on() {
         14.0
+      } else if sf::comma_look() {
+        8.0
       } else {
         let line = sf::node_sp(band, ui::style_words(sf::theme().chat_list.title).line)
-        let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
+        let under = if a.tape { band_new_under() } else { band_pane_under(at=a) }
         sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0))
       }
       (0.0, 0.0, 0.0, fade)
@@ -420,9 +422,20 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             workspace_glass_node(r, src, workspace)
           } else {
             sf::band_row_node(r, fn() { sfbase::app.nav.top() is .NewChat }, fn() { sf::t("web-main.sidebar.newChat") }, new_chat, list_at, fn(b) {
-              sf::icon_node(b, "compose", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+              sf::icon_node(b, "compose", sf::theme().chat_list.band_icon, .By(fn() {
+                let t = sf::theme()
+                if sf::comma_look() {
+                  if sfbase::app.nav.top() is .NewChat { t.p.text } else { t.p.subtle }
+                } else {
+                  t.p.muted
+                }
+              }), loc="src/sfdesk/side_node.pion@stillfail")
+              |> ignore
               sf::nav_words_node(b, fn() { sf::t("web-main.sidebar.newChat") }, loc="src/sfdesk/side_node.pion@stillfail")
-            }, loc="src/sfdesk/side_node.pion@stillfail")
+              if sf::comma_look_now() {
+                sf::band_shortcut_chip_node(b, "chat.new", loc="src/sfdesk/side_node.pion@stillfail")
+              }
+            }, soft=true, loc="src/sfdesk/side_node.pion@stillfail")
           }
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }, loc="src/sfdesk/side_node.pion@stillfail")
