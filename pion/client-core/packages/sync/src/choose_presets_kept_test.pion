@@ -192,7 +192,7 @@ test "newChat preset scale: kept presets read an id kept twice as the old read d
   let text = "{\"records\":{\"p001\":" + pk_record("p001", "", gone=true) + ",\"p001\":" + pk_record("p001", "Ship") + ",\"p002\":" + pk_record("p002", "Dock") +
   ",\"p002\":" + pk_record("p002", "", gone=true) + ",\"p003\":" + pk_record("p003", "Yard") + "},\"before\":[]}"
   pk_put(core, text)
-  let (records, _) = core.choose_presets_held(CH_WS)
+  let records = core.choose_presets_held(CH_WS)
   match core.choose_presets_kept(CH_WS) {
     Some(h) => {
       ch_must(h.records.length() == records.length(), "every record the old read has: " + h.records.length().to_string() + "/" + records.length().to_string())
@@ -222,7 +222,7 @@ test "newChat preset scale: kept presets find a record by its key, as the old re
   // two keys whose records say one id: both listed, each found by its key alone
   let text = "{\"records\":{\"k1\":" + pk_record("p001", "Ship") + ",\"k2\":" + pk_record("p001", "Dock") + "},\"before\":[]}"
   pk_put(core, text)
-  let (records, _) = core.choose_presets_held(CH_WS)
+  let records = core.choose_presets_held(CH_WS)
   match core.choose_presets_kept(CH_WS) {
     Some(h) => {
       ch_must(h.records.length() == 2 && h.live.length() == 2, "both kept, both not deleted")

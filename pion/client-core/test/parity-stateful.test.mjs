@@ -233,6 +233,23 @@ function same(pair, id, what, pick = (v) => v) {
 
 const said = (n, at = n) => ({ thread: 7, n, kind: "message", ts: `${n}.0`, authorKind: "agent", author: "k1", authorName: null, text: `好 ${n}`, at });
 
+test("other presets: both cores ask only on press and never fall back to the station list", async () => {
+  const pair = await Pair.of("other-presets", () => ({
+    ...base(),
+    "GET /presets/others": status(404, { error: "no route GET /presets/others" }),
+  }));
+  try {
+    assert.deepEqual(pair.asked(/^GET \/presets\/others$/), [0, 0]);
+    const lists = pair.asked(/^GET \/presets$/);
+    await pair.say({ id: 1, subscribe: { topic: "otherPresets", scope: "ws" } });
+    assert.deepEqual(pair.asked(/^GET \/presets\/others$/), [1, 1]);
+    assert.deepEqual(pair.asked(/^GET \/presets$/), lists);
+    assert.deepEqual(same(pair, 1, "no route"), { reading: false, presets: [] });
+  } finally {
+    pair.close();
+  }
+});
+
 test("unreadLine: as the chat opens, as it is shown, read with its end in view, and opened again", async () => {
   const pair = await Pair.of("unread", () => ({
     ...base(),

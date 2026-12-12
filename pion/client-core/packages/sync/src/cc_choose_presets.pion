@@ -70,18 +70,10 @@ fn own_preset_cmp(a : OwnPresetKey, b : OwnPresetKey) -> Int {
   if a.id < b.id { -1 } else if b.id < a.id { 1 } else { 0 }
 }
 
-/// `#ownPresets`: the person's own presets in `scope` as the new chat's page lists them: the device's live records
-/// (those used first, by how much and how lately, else as made), then those a station from before up now lists that
-/// they made and the device holds nothing of; each with its station's address and name.
-fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online : Array[base_codec::Json], usage : Map[String, (Double, Double)]) -> Array[(base_codec::Json, String, String)] {
+/// `#ownPresets`: live records ordered by use and creation, with their stations' addresses and names.
+fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, usage : Map[String, (Double, Double)], names : Map[String, String]) -> Array[(base_codec::Json, String, String)] {
   // (read once a text: the records not deleted listed apart, so deletions are never walked again)
   let held = self.choose_presets_kept(scope_ws)
-  let before = match held { Some(h) => h.before; None => [] }
-  let names : Map[String, String] = Map::new()
-  let listed = self.choose_listed(scope_ws)
-  for i in 0..<listed.length() {
-    names.set(match cj_string(listed[i], "station") { Some(s) => s; None => "" }, match cj_string(listed[i], "name") { Some(n) => n; None => "" })
-  }
   // (each record's order read once, then a stable merge sort: as the insertion it was, ties kept as found)
   let live : Array[OwnPresetKey] = []
   let (records, live_at) = match held { Some(h) => (h.records, h.live); None => ([], []) }
@@ -95,31 +87,6 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
   for i in 0..<sorted.length() {
     let at = choose_address(scope_ws, match cj_string(sorted[i].p, "home") { Some(h) => h; None => "" })
     out.push((sorted[i].p, at, match names.get(at) { Some(n) => n; None => "" }))
-  }
-  let email = present::mn_lower(self.viewer_marks.me)
-  if email.length() == 0 || before.length() == 0 {
-    return out
-  }
-  for i in 0..<online.length() {
-    let s = online[i]
-    let at = match cj_string(s, "station") {
-      Some(x) => x
-      None => ""
-    }
-    let ps = self.choose_listed_before(at, before)
-    for j in 0..<ps.length() {
-      let p = ps[j]
-      let id = match present::cj_text(p, "id") {
-        Some(x) => x
-        None => continue
-      }
-      // (the device holds a record of it, a deletion too)
-      let kept = match held { Some(h) => h.first.contains(id); None => false }
-      if kept || present::mn_lower(match present::cj_text(p, "createdBy") { Some(x) => x; None => "" }) != email {
-        continue
-      }
-      out.push((p, at, match cj_string(s, "name") { Some(n) => n; None => "" }))
-    }
   }
   out
 }
