@@ -169,15 +169,32 @@ const loadSqlite = async (): Promise<WasmSqlite> => {
     console.error("still.fail core: no OPFS pool:", error);
     return null;
   });
-  const noPool = () => {
-    throw new Error("OPFS is not available here");
-  };
+  // A freeze can leave the pool smaller than its initial capacity. Each database needs
+  // a slot for its journal even before the first write creates it.
+  const files = new Set(pool?.getFileNames());
+  let ready = Promise.resolve();
   return {
-    open: (path) => (pool ? new pool.OpfsSAHPoolDb(path) : noPool()) as never,
+    open(path) {
+      const result = ready.then(async () => {
+        if (!pool) throw new Error("OPFS is not available here");
+        const journal = path + "-journal";
+        const extra = Number(!files.has(path)) + Number(!files.has(journal));
+        await pool.reserveMinimumCapacity(files.size + extra);
+        const db = new pool.OpfsSAHPoolDb(path);
+        files.add(path).add(journal);
+        return db;
+      });
+      // The next open waits for this one. A failed open can still leave a file in the pool.
+      ready = result.then(() => {}, () => {
+        for (const name of pool?.getFileNames() ?? []) files.add(name);
+      });
+      return result;
+    },
     memory: () => new sqlite3.oo1.DB(":memory:") as never,
-    unlink: (path) => pool?.unlink(path) ?? false,
-    reserve: async (files) => {
-      if (pool) await pool.reserveMinimumCapacity(pool.getFileCount() + files);
+    unlink(path) {
+      const removed = pool?.unlink(path) ?? false;
+      files.delete(path);
+      return removed;
     },
     capi: wasmCapiOf(sqlite3),
   };

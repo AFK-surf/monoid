@@ -135,6 +135,7 @@ function startWorker(): void {
     referral.reset();
     const started = workerPage(worker, (data) => toApp(data, started));
     worker.onerror = (event) => {
+      if (cores.current !== started) return;
       cores.ended(started);
       host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
     };
@@ -221,20 +222,22 @@ installWebReports(String(BUILT_AT));
     return true;
   },
 };
-// Hidden, the page lets go of what it asked of the core; shown again from the browser's back/forward cache, it asks
-// again (`rejoin`, as when another tab's worker takes the core over) what the core let go of then (page-life.ts).
-pageLife(globalThis, {
-  bye: () => {
+pageLife(globalThis, document, {
+  leave: () => {
     peripherals.stop();
-    const worker = cores.current;
-    if (!worker) return false;
-    worker.postMessage({ bye: true });
-    return true;
+    cores.current?.postMessage({ bye: true });
   },
-  rejoin: () => {
-    // Tell the app to enter `awaiting_auth_sync` BEFORE posting `{ join: true }` to the worker so the fresh `{ auth }` snapshot cannot race ahead of `rejoin`.
-    host()?.post("core", JSON.stringify({ rejoin: true }));
-    cores.rejoined();
+  suspend: () => {
+    peripherals.stop();
+    cores.suspend();
+  },
+  resume: () => {
+    try {
+      // Let the app wait for auth before the new worker can answer join.
+      cores.resume(() => host()?.post("core", JSON.stringify({ rejoin: true })));
+    } catch (error) {
+      host()?.post("core", JSON.stringify({ fatal: error instanceof Error ? error.message : String(error) }));
+    }
   },
 });
 
