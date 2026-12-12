@@ -40,7 +40,7 @@ pub fn ProfilesBatch::picked(self : ProfilesBatch, key : String) -> Bool {
   self.chosen.contains(key)
 }
 
-fn ProfilesBatch::choose(self : ProfilesBatch, r : codec::Json, on : Bool) -> Unit {
+fn ProfilesBatch::choose(self : ProfilesBatch, r : codec::Json, on : Bool, keep_scope~ : Bool = false) -> Unit {
   let key = pb_key(r)
   if on {
     self.serial.v += 1
@@ -48,7 +48,7 @@ fn ProfilesBatch::choose(self : ProfilesBatch, r : codec::Json, on : Bool) -> Un
   } else {
     self.chosen.remove(key)
   }
-  self.include_hidden.set(false)
+  if !keep_scope { self.include_hidden.set(false) }
 }
 
 fn ProfilesBatch::matches(self : ProfilesBatch, r : codec::Json) -> Bool {
@@ -308,19 +308,23 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       sf::action_box_node(head, count, fn(_) {
         let selected = all.get()
         let live_row = fn(k : String) { live.get().get(k) }
-        let live = within.get()
-        let count_out = outside()
-        let sts = stations()
         sf::panel_nodes(count(), from=.Unanchored, steps=true, fn(v, _) {
-          if count_out > 0 {
-            sf::panel_switch_row_node(v, fn() { sf::t("web-pages.profiles.bulk.outside", args=[("n", count_out.to_string())]) }, fn() { batch.include_hidden.get() }, fn(on) { batch.include_hidden.set(on) })
-          }
+          v.show(at_once=true, fn() { outside() > 0 }, fn(row) {
+            sf::panel_switch_row_node(row, fn() { sf::t("web-pages.profiles.bulk.outside", args=[("n", outside().to_string())]) }, fn() { batch.include_hidden.get() }, fn(on) { batch.include_hidden.set(on) })
+          })
           for r in selected {
-            let why = if !can_select_row(r, stations=sts) { sf::t("web-pages.profiles.batch.why.offline") } else if live.contains(r) { "" } else { sf::t("web-pages.profiles.bulk.hidden") }
             sf::panel_switch_row_node(v, fn() { profiles_batch_name(Some(r)) }, fn() { batch.matches(r) }, fn(on) {
-              if !on { batch.choose(r, false); return }
-              if live_row(pb_key(r)) is Some(now) { if pb_same(now, r) { batch.choose(r, true) } }
-            }, note=fn() { pm_station_name(sts, pb_station(r)) + (if why == "" { "" } else { "  " + why }) })
+              if !on {
+                batch.choose(r, false, keep_scope=true)
+                if outside() == 0 { batch.include_hidden.set(false) }
+                return
+              }
+              if live_row(pb_key(r)) is Some(now) { if pb_same(now, r) { batch.choose(now, true, keep_scope=true) } }
+            }, note=fn() {
+              let visible_now = collections::arr_iter(visible()).any(fn(x) { pb_same(r, x) })
+              let why = if live_row(pb_key(r)) is None { sf::t("web-pages.profiles.batch.why.offline") } else if visible_now { "" } else { sf::t("web-pages.profiles.bulk.hidden") }
+              pm_station_name(stations(), pb_station(r)) + (if why == "" { "" } else { "  " + why })
+            })
           }
         })
       }, fn(cnt) {

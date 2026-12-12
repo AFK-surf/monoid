@@ -1,5 +1,6 @@
 import "codec"
 import "settings"
+import "ui"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -33,6 +34,8 @@ test "share batches: the second asked while the first goes waits its turn, then 
 }
 
 test "批量管理 rate limit per station, serialize refreshes and keep failures per row" {
+  settings::reset()
+  sffixture::fixture_reset()
   let sent : Array[String] = []
   let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
@@ -60,6 +63,9 @@ test "批量管理 rate limit per station, serialize refreshes and keep failures
 
 test "批量管理 a delayed reply cannot send the next write to a moved profile or past Stop" {
   sfbase::reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  pb_reports.clear()
   sf::set_words(sfbase::fill)
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
   let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
@@ -92,4 +98,84 @@ test "批量管理 a delayed reply cannot send the next write to a moved profile
     if signals::untracked(fn() { log.rows[3].status.get() }) != sf::t("web-pages.profiles.bulk.stopped") { panic("unsent write reported as saved") }
   }
   sfbase::reset()
+  pb_reports.clear()
+  settings::reset()
+  sffixture::fixture_reset()
+}
+
+test "批量管理 a delayed lane waits for fresh settings and releases reads after the last reply" {
+  let t = setting_tester(.ProfilesManage(""), 1100.0)
+  t.run_for(ui::move_most_ms)
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
+  let rows : Array[codec::Json] = []
+  let calls : Array[(String, String, codec::Json)] = []
+  let frozen : Array[(codec::Json, ProfileChange)] = []
+  let input = settings::obj([("fast", codec::Json::True)])
+  for i in 0..<20 {
+    let id = i.to_string()
+    let row = settings::obj([("key", settings::str(id)), ("station", settings::str("ws1/home")), ("profile", settings::obj([("id", settings::str(id))]))])
+    rows.push(row)
+    calls.push((id, "profile.put", settings::obj([("station", settings::str("ws1/home")), ("id", settings::str(id)), ("input", input)])))
+    frozen.push((row, .Put(input)))
+  }
+  let stale = signals::signal(false)
+  let reads = signals::computed(fn(_) { stale.get() })
+  let follow = pb_follow(frozen, fn(r) {
+    if reads.get() && pb_key(r) == "3" { return ProfileChange::Unconfirmed }
+    .Put(input)
+  })
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let core = settings::Core::{ ..base, call: fn(_, _, reply) { replies.push(reply) } }
+  let edit = ProfileEdit::{ core, here, rows, batch: ProfilesBatch::new(), valid: fn() { true }, stations: fn() { [] }, done: fn(_) {}, current: fn(id) {
+    for r in rows { if pb_key(r) == id { return Some(r) } }
+    None
+  } }
+  let watch = ProfileWatch::{ ..pb_watch(edit), verify: follow.0, release: follow.1 }
+  let done = signals::ref_new(false)
+  batch_each(core, calls, watch=watch, fn(failed) { if !failed.is_empty() { panic("fresh sibling rejected") }; done.v = true })
+  t.run_for(ui::move_most_ms)
+  if !reads.watched() || replies.length() != 3 { panic("the queue must hold its own reads") }
+  stale.set(true)
+  (replies[0])(Ok(input))
+  t.run_for(100.0)
+  if replies.length() != 3 { panic("never send stale settings or skip ahead") }
+  stale.set(false)
+  t.run_for(100.0)
+  if replies.length() != 4 { panic("a fresh reply must resume the queue") }
+  for i in 1..<20 { (replies[i])(Ok(input)) }
+  t.run_for(100.0)
+  if !done.v || reads.watched() || replies.length() != 20 { panic("release the reads on completion") }
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+}
+
+test "批量管理 a failed check remains a failure after stopping quota even if the message equals the status" {
+  sfbase::reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
+  let row = settings::obj([("key", settings::str("a")), ("station", settings::str("home")), ("profile", settings::obj([("id", settings::str("a"))]))])
+  let params = settings::obj([("station", settings::str("home")), ("id", settings::str("a"))])
+  let fail = sf::t("web-pages.profiles.bulk.failed")
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let core = settings::Core::{ ..base, call: fn(_, _, reply) { replies.push(reply) } }
+  let edit = ProfileEdit::{ core, here, rows: [row], batch: ProfilesBatch::new(), valid: fn() { true }, stations: fn() { [] }, done: fn(_) {}, current: fn(_) { Some(row) } }
+  batch_each(core, [("a", "profile.check", params), ("a", "profile.quota", params)], watch=pb_watch(edit), fn(_) {})
+  guard signals::untracked(fn() { pb_reports.get("ws1") }) is Some(log) else { panic("no report") }
+  log.stop.set(true)
+  (replies[0])(Err(settings::obj([("message", settings::str(fail))])))
+  if replies.length() != 1 || signals::untracked(fn() { log.rows[0].status.get() != fail || log.rows[0].error.get() == "" }) { panic("preserve the failed first step for reselection") }
+  batch_each(core, [("a", "profile.check", params), ("a", "profile.quota", params)], watch=pb_watch(edit), fn(_) {})
+  (replies[1])(Ok(settings::obj([("state", settings::str("login"))])))
+  (replies[2])(Ok(settings::obj([])))
+  guard signals::untracked(fn() { pb_reports.get("ws1") }) is Some(next) else { panic("lost login result") }
+  if signals::untracked(fn() { next.rows[0].status.get() != sf::t("web-pages.signIn.again") || next.rows[0].error.get() != "" }) { panic("a successful quota read cannot hide the sign-in prompt") }
+  reset()
+  if signals::untracked(fn() { pb_reports.get("ws1") }) is Some(_) { panic("reset kept a report") }
+  settings::reset()
+  sffixture::fixture_reset()
 }

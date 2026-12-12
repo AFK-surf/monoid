@@ -26,11 +26,35 @@ struct ProfileReport {
 struct ProfileWatch {
   edit : ProfileEdit
   skipped : collections::OrderedMap[String, String]
-  verify : (codec::Json) -> Bool
+  verify : (codec::Json) -> Option[Bool]
+  release : () -> Unit
 }
 
 fn pb_watch(edit : ProfileEdit) -> ProfileWatch {
-  ProfileWatch::{ edit, skipped: collections::ordered_map_new(), verify: fn(_) { true } }
+  ProfileWatch::{ edit, skipped: collections::ordered_map_new(), verify: fn(_) { Some(true) }, release: fn() {} }
+}
+
+// A detached reader bridges the sheet and the last queued call. Read through
+// the graph even on a callback, so it never pins a raw topic on the page.
+fn pb_follow(frozen : Array[(codec::Json, ProfileChange)], classify : (codec::Json) -> ProfileChange) -> ((codec::Json) -> Option[Bool], () -> Unit) {
+  let prev = signals::set_owner(None)
+  let held = signals::watch(fn() {})
+  let checks : collections::OrderedMap[String, signals::Computed[ProfileChange]] = collections::ordered_map_new()
+  let planned : collections::OrderedMap[String, ProfileChange] = collections::ordered_map_new()
+  for pair in frozen {
+    let r = pair.0
+    checks.set(pb_key(r), signals::computed(fn(_) { classify(r) }))
+    planned.set(pb_key(r), pair.1)
+  }
+  held.read(fn() { for k in checks.keys() { if checks.get(k) is Some(read) { read.get() |> ignore } } })
+  signals::set_owner(prev) |> ignore
+  let verify = fn(r : codec::Json) -> Option[Bool] {
+    guard checks.get(pb_key(r)) is Some(read) else { return Some(false) }
+    let now = read.get()
+    if now == .Unconfirmed { return None }
+    Some(planned.get(pb_key(r)) == Some(now))
+  }
+  (verify, fn() { held.stop() })
 }
 
 fn pb_begin(watch : ProfileWatch, counts : collections::OrderedMap[String, Int]) -> ProfileReport {
@@ -78,7 +102,7 @@ fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array
           for x in log.rows {
             sf::link_row_node(group, fn() { x.name }, fn() {}, acts=false, goes=false, value=fn() { x.status.get() }, value_bad=fn() { x.error.get() != "" }, note=fn() {
               pm_station_name(sts, x.station) + x.refresh.get()
-            }, trouble=fn() { x.error.get() })
+            }, trouble=fn() { if x.error.get() == x.status.get() { "" } else { x.error.get() } })
           }
         })
       }, foot=fn(foot, close) {
@@ -97,22 +121,56 @@ fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array
   })
 }
 
+enum ProfileCheck {
+  Send
+  Wait
+  Skip(String)
+}
+
+enum ProfileStep {
+  Completed
+  Login
+  Failed(String)
+  Skipped(String)
+}
+
 // Each lane sends one call at a time. Synchronous replies advance the loop
 // without recursing, asynchronous replies resume at the next unsent request.
-fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], first : Int, check : (String, String, codec::Json) -> Option[String], record : (String, String, String, Bool) -> Unit) -> Unit {
+fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], first : Int, check : (String, String, codec::Json) -> ProfileCheck, started : (String) -> Unit, record : (String, String, ProfileStep) -> Unit, root : Option[view::View], waited~ : Bool = false) -> Unit {
   for i in first..<lane.length() {
     let (key, op, params) = lane[i]
     match signals::untracked(fn() { check(key, op, params) }) {
-      Some(reason) => { record(key, op, reason, false); continue }
-      None => ()
+      .Skip(reason) => { record(key, op, .Skipped(reason)); continue }
+      .Wait => {
+        // An overview refresh can temporarily mark every sibling stale.
+        // Wait on the same subscriptions, with one deadline and no polling.
+        if !waited || i != first {
+          if root is Some(v) {
+            let gate = view::HoldGate::new()
+            let resume = fn() { pb_send(core, lane, i, check, started, record, root, waited=true) }
+            gate.open_when(v, most=5000.0, fn() { !(check(key, op, params) is ProfileCheck::Wait) },
+              while_still=fn() { true }, on_give_up=resume, resume)
+            return
+          }
+        }
+        record(key, op, .Skipped(sf::t("web-pages.profiles.bulk.recheck")))
+        continue
+      }
+      .Send => ()
     }
+    started(key)
     let replied = signals::ref_new(false)
     let returned = signals::ref_new(false)
     (core.call)(op, params, fn(answer) {
       if replied.v { return }
       replied.v = true
-      record(key, op, match answer { Ok(_) => ""; Err(e) => settings::error_text(e) }, true)
-      if returned.v { pb_send(core, lane, i + 1, check, record) }
+      let step : ProfileStep = match answer {
+        Ok(v) if op == "profile.check" && settings::text(Some(v), "state") == "login" => .Login
+        Ok(_) => .Completed
+        Err(e) => .Failed(match settings::error_text(e) { "" => sf::t("web-pages.profiles.bulk.failed"); msg => msg })
+      }
+      record(key, op, step)
+      if returned.v { pb_send(core, lane, i + 1, check, started, record, root) }
     })
     returned.v = true
     if !replied.v { return }
@@ -120,7 +178,7 @@ fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], f
 }
 
 fn batch_each(core : settings::Core, calls : Array[(String, String, codec::Json)], done : (Array[(String, String)]) -> Unit, watch? : ProfileWatch) -> Unit {
-  if calls.is_empty() { done([]); return }
+  if calls.is_empty() { if watch is Some(w) { (w.release)() }; done([]); return }
   let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let lanes : collections::OrderedMap[String, Array[(String, String, codec::Json)]] = collections::ordered_map_new()
   let assigned : collections::OrderedMap[String, String] = collections::ordered_map_new()
@@ -143,51 +201,92 @@ fn batch_each(core : settings::Core, calls : Array[(String, String, codec::Json)
   let items : collections::OrderedMap[String, ProfileOutcome] = collections::ordered_map_new()
   if report is Some(log) { for x in log.rows { items.set(x.key, x) } }
   let failed : Array[(String, String)] = []
-  let errors : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let errors : collections::OrderedMap[String, ProfileStep] = collections::ordered_map_new()
   let left = signals::ref_new(calls.length())
-  let check = fn(key : String, op : String, params : codec::Json) -> Option[String] {
+  let check = fn(key : String, op : String, params : codec::Json) -> ProfileCheck {
     if watch is Some(w) {
-      if !(w.edit.valid)() || (match report { Some(log) => log.stop.get(); None => false }) { return Some(sf::t("web-pages.profiles.bulk.stopped")) }
-      let matching = match (w.edit.current)(key) {
+      if !(w.edit.valid)() || (match report { Some(log) => log.stop.get(); None => false }) { return .Skip(sf::t("web-pages.profiles.bulk.stopped")) }
+      let current = (w.edit.current)(key)
+      let matching = match current {
         Some(r) => pb_station(r) == settings::text(Some(params), "station") && pb_id(r) == settings::text(Some(params), "id") &&
         (op != "profile.share" || can_share_row(r)) && (op != "profile.delete" || !settings::flag(Some(r), "machine")) &&
         (op != "profile.move" || (can_move_row(r) && collections::arr_iter((w.edit.stations)()).any(fn(st) {
           settings::flag(Some(st), "online") && settings::text(Some(st), "id") == settings::text(Some(params), "to")
-        }))) && (w.verify)(r)
+        })))
         None => false
       }
-      if !matching { return Some(sf::t("web-pages.profiles.bulk.recheck")) }
-      if items.get(key) is Some(x) { x.status.set(sf::t("web-pages.profiles.bulk.running")) }
+      if !matching { return .Skip(sf::t("web-pages.profiles.bulk.recheck")) }
+      if current is Some(r) {
+        match (w.verify)(r) {
+          None => return .Wait
+          Some(false) => return .Skip(sf::t("web-pages.profiles.bulk.recheck"))
+          Some(true) => ()
+        }
+      }
     }
-    None
+    .Send
   }
-  let record = fn(key : String, op : String, reason : String, sent : Bool) {
+  // Multiple replies can arrive in one frame. Publish progress once for that
+  // frame, and the final result immediately even if the page is no longer visible.
+  let remaining = signals::ref_new(counts.keys().length())
+  let scheduled = signals::ref_new(false)
+  let progress = fn(log : ProfileReport) {
+    remaining.v -= 1
+    if remaining.v == 0 {
+      log.remaining.set(0)
+    } else if !scheduled.v {
+      scheduled.v = true
+      ui::after_drawn_frame(fn() {
+        scheduled.v = false
+        if remaining.v > 0 { log.remaining.set(remaining.v) }
+      })
+    }
+  }
+  let login : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let record = fn(key : String, op : String, step : ProfileStep) {
+    if step is ProfileStep::Login { login.set(key, true) }
     if op == "profile.check" || op == "profile.quota" {
       if items.get(key) is Some(x) {
         let label = if op == "profile.check" { sf::t("web-pages.profiles.recheck") } else { sf::t("web-pages.profiles.quota") }
-        let status = if !sent { sf::t("web-pages.profiles.bulk.stopped") } else if reason == "" { sf::t("web-pages.profiles.bulk.success") } else { sf::t("web-pages.profiles.bulk.failed") }
+        let status = match step {
+          .Login => sf::t("web-pages.signIn.again")
+          .Completed => sf::t("web-pages.profiles.bulk.success")
+          .Failed(_) => sf::t("web-pages.profiles.bulk.failed")
+          .Skipped(_) => sf::t("web-pages.profiles.bulk.stopped")
+        }
         x.refresh.set(x.refresh.get() + "  " + label + " " + status)
       }
     }
-    if reason != "" && errors.get(key) is None {
-      errors.set(key, reason)
-      failed.push((key, reason))
+    if errors.get(key) is None {
+      match step {
+        .Failed(why) | .Skipped(why) => {
+          errors.set(key, step)
+          failed.push((key, why))
+        }
+        _ => ()
+      }
     }
     let rest = counts.get(key).unwrap_or(1) - 1
     counts.set(key, rest)
     if rest == 0 {
       if items.get(key) is Some(x) {
-        if errors.get(key) is Some(why) {
-          x.status.set(if sent { sf::t("web-pages.profiles.bulk.failed") } else { sf::t("web-pages.profiles.bulk.stopped") })
-          if why != x.status.get() { x.error.set(why) }
-        } else {
-          x.status.set(sf::t("web-pages.profiles.bulk.success"))
+        match errors.get(key) {
+          Some(.Failed(why)) => { x.status.set(sf::t("web-pages.profiles.bulk.failed")); x.error.set(why) }
+          Some(.Skipped(why)) => { x.status.set(sf::t("web-pages.profiles.bulk.stopped")); x.error.set(why) }
+          _ => x.status.set(if login.get(key) is Some(_) { sf::t("web-pages.signIn.again") } else { sf::t("web-pages.profiles.bulk.success") })
         }
       }
-      if report is Some(log) { log.remaining.set(log.remaining.get() - 1) }
+      if report is Some(log) { progress(log) }
     }
     left.v -= 1
-    if left.v == 0 { done(failed) }
+    if left.v == 0 {
+      if watch is Some(w) { (w.release)() }
+      done(failed)
+    }
   }
-  for slot in lanes.keys() { pb_send(core, lanes.get(slot).unwrap_or([]), 0, check, record) }
+  let started = fn(key : String) {
+    if items.get(key) is Some(x) { x.status.set(sf::t("web-pages.profiles.bulk.running")) }
+  }
+  let root = match ui::view_tree() { Some(t) => Some(t.root()); None => None }
+  for slot in lanes.keys() { pb_send(core, lanes.get(slot).unwrap_or([]), 0, check, started, record, root) }
 }

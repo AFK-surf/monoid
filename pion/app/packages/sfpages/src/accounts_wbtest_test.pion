@@ -1425,6 +1425,21 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     t.click(.MenuItemCheckbox, label="未分享")
     t.run_for(ui::move_most_ms)
     if t.find("已选 2 项") is None || t.find("筛选外 1 项") is None { panic("the dock must account for hidden selections") }
+    t.click(.Button, label="已选 2 项")
+    presented_in(t)
+    t.click(.Switch, label="包含筛选外的 1 项")
+    t.click(.Switch, label="备用 key")
+    t.run_for(ui::move_most_ms)
+    if t.get(.Switch, label="包含筛选外的 1 项").check != Some(.On) { panic("changing a visible pick must preserve the scope") }
+    t.click(.Switch, label="备用 key")
+    t.click(.Switch, label="Claude 主账号")
+    t.run_for(ui::move_most_ms)
+    if t.query(.Switch, label="包含筛选外的 1 项") is Some(_) { panic("no picks outside the filter") }
+    t.click(.Switch, label="Claude 主账号")
+    t.run_for(ui::move_most_ms)
+    if t.get(.Switch, label="包含筛选外的 1 项").check != Some(.Off) { panic("a new hidden selection needs a new opt-in") }
+    sf::close_presented()
+    t.run_for(ui::move_most_ms)
     t.click(.Button, label="未分享")
     presented_in(t)
     t.click(.MenuItemCheckbox, label="手动")
@@ -4929,4 +4944,14 @@ test "批量管理 enabling a globally disabled profile enables only this worksp
   if signals::untracked(fn() { pb_workspace(edit, r, detail([settings::str("withheld")]), true) }) != .Unconfirmed { panic("do not rewrite partial state") }
   sfbase::reset()
   settings::reset()
+}
+
+test "批量管理 model policy requires the account's own model controls and a settled catalog" {
+  let station = settings::obj([("overview", settings::obj([("profileModelPolicy", codec::Json::True)]))])
+  let detail = fn(p : codec::Json) { Some(settings::obj([("station", station), ("profile", p)])) }
+  if pb_models_available(detail(settings::obj([]))) || pb_models_available(detail(settings::obj([("decisionOnly", codec::Json::True), ("canAddModel", codec::Json::True)]))) { panic("station policy alone cannot grant an account model settings") }
+  if !pb_models_available(detail(settings::obj([("canAddModel", codec::Json::True)]))) { panic("an account with custom models can choose policy") }
+  let h = settings::obj([("profileModelPolicy", codec::Json::True), ("modelsReading", codec::Json::True)])
+  let page = ProfileModelPages::{ head: Some(h), rows: settings::obj([]), series: [], named: [], complete: true }
+  if pb_model_change(page, "allowlist", "") != .Unconfirmed { panic("wait until the initial probe finishes") }
 }
