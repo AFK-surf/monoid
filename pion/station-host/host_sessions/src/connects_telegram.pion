@@ -106,6 +106,35 @@ fn tg_bot_in_use(asker : Asker, cfg : base_codec::Json, bot_id : String) -> Resu
   Ok(())
 }
 
+// The connect this workspace has for a bot ("" for none).
+fn tg_own_bot_connect(asker : Asker, cfg : base_codec::Json, bot_id : String) -> String {
+  for c in connects_of(cfg) {
+    if field(c, "kind") == "telegram" && field(prop(c, "telegram"), "botId") == bot_id && asker.sees(c) { return field(c, "id") }
+  }
+  ""
+}
+
+// What a create checks on the config where it is written, after every wait (`putConnect`'s guard in telegram.ts): this
+// workspace has the bot's connect now (its id is noted in `reused` and nothing is written: the create becomes that
+// connect's reuse), or another workspace has the bot.
+fn tg_create_guard(asker : Asker, cfg : base_codec::Json, bot_id : String, reused : Array[String]) -> Result[Unit, Refusal] {
+  let same = tg_own_bot_connect(asker, cfg, bot_id)
+  if same != "" {
+    reused.push(same)
+    return Err(refusal(409, "connect " + same + " has this bot already"))
+  }
+  tg_bot_in_use(asker, cfg, bot_id)
+}
+
+// The connect this workspace has for the bot, with a new code (as a pairing asked for it: a connect moving is not
+// paired, and one with all its people takes no more).
+fn tg_reuse(w : World, data : String, asker : Asker, c : base_codec::Json) -> Result[Answered, Refusal] {
+  tg_busy(w, data, field(c, "id"))?
+  if tg_connect_full(c) { return Err(refusal(400, asker.tr("station.telegram.tooManyUsers", []))) }
+  let p = telegram_pairing_start(w, data, field(c, "id"), asker)?
+  Ok(Answered::{ body: base_codec::json_obj([("id", base_codec::json_str(field(c, "id"))), ("pairing", p)]), overview: "overview", changed: false, reconnect: "", clear_binding: "" })
+}
+
 fn tg_pair_answer(pairing : base_codec::Json) -> Answered {
   route_answer(pairing, "overview", false)
 }
@@ -124,11 +153,7 @@ fn telegram_create(w : World, job : MemberConnects, asker : Asker, call : Connec
   // A bot already connected here: that connect (a second request, or one whose answer was lost), with a new code.
   for c in connects_of(cfg) {
     if field(c, "kind") == "telegram" && field(prop(c, "telegram"), "botId") == bot_id && asker.sees(c) {
-      // (as a pairing asked for it: a connect moving is not paired, and one with all its people takes no more)
-      tg_busy(w, data, field(c, "id"))?
-      if tg_connect_full(c) { return Err(refusal(400, asker.tr("station.telegram.tooManyUsers", []))) }
-      let p = pair(field(c, "id"))?
-      return Ok(Answered::{ body: base_codec::json_obj([("id", base_codec::json_str(field(c, "id"))), ("pairing", p)]), overview: "overview", changed: false, reconnect: "", clear_binding: "" })
+      return tg_reuse(w, data, asker, c)
     }
   }
   tg_bot_in_use(asker, cfg, bot_id)?
@@ -152,7 +177,19 @@ fn telegram_create(w : World, job : MemberConnects, asker : Asker, call : Connec
     ("users", base_codec::json_arr([])),
   ])
   // (checked again where it is written: Telegram and the webhook were asked meanwhile)
-  add_connect_held_guarded(w, job, asker, id, with_input(input, "telegram", fields), fn(doc : Array[(String, base_codec::Json)]) -> Result[Unit, Refusal] { tg_bot_in_use(asker, base_codec::json_obj(doc), bot_id) })?
+  let reused : Array[String] = []
+  match add_connect_held_guarded(w, job, asker, id, with_input(input, "telegram", fields), fn(doc : Array[(String, base_codec::Json)]) -> Result[Unit, Refusal] { tg_create_guard(asker, base_codec::json_obj(doc), bot_id, reused) }) {
+    Ok(_) => ()
+    Err(r) => {
+      // (this workspace connected the bot meanwhile, a second request of the same person: that connect is reused, nothing was written)
+      if reused.length() == 0 { return Err(r) }
+      let now = base_codec::json_obj(read_config_obj(w, data))
+      return match tg_existing(asker, now, reused[0]) {
+        Ok(c) => tg_reuse(w, data, asker, c)
+        Err(gone) => Err(gone)
+      }
+    }
+  }
   let p = pair(id)?
   Ok(Answered::{ body: base_codec::json_obj([("id", base_codec::json_str(id)), ("pairing", p)]), overview: "overview", changed: true, reconnect: "", clear_binding: "" })
 }

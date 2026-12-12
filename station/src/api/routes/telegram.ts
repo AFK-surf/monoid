@@ -18,6 +18,17 @@ import { type ConnectEditDeps, Refused, connectEdits, connectSlug, field, idOf, 
 
 type Json = any;
 
+/// Thrown by a create's guard where the connect is written: this workspace has the bot's connect now. It is no refusal
+/// the person sees (the create becomes the reuse of that connect and nothing is written); it is a `Refused` only so the
+/// config edit's wrapper lets it through as it is.
+class TelegramReuse extends Refused {
+  readonly id: string;
+  constructor(id: string) {
+    super(409, `connect ${id} has this bot already`);
+    this.id = id;
+  }
+}
+
 export type TelegramRoutesDeps = Omit<ConnectEditDeps, "entry"> & { telegram: TelegramParts };
 
 const identityKeys = ["botToken", "botId", "username"] as const;
@@ -125,14 +136,16 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         const { client, me, webhook } = await looked(r, token);
         const botId = String(me.id);
         const pair = (id: string) => start(r, id);
-        // A bot already connected here: that connect (a second request, or one whose answer was lost), with a new code.
-        const had = connectsRaw(raw()).find((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && ofViewer(r, c));
-        if (had !== undefined) {
-          // (as a pairing asked for it: a connect moving is not paired, and one with all its people takes no more)
+        // The connect this workspace has for the bot, with a new code: as a pairing asked for it (a connect moving is not
+        // paired, and one with all its people takes no more).
+        const reuse = async (had: Json) => {
           busy(had.id);
           if (telegramConnects({ connects: [had] })[0]!.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
-        }
-        if (had !== undefined) return ok({ id: had.id, pairing: await pair(had.id), overview: await deps.overview(r.viewer, r.lang) });
+          return ok({ id: had.id, pairing: await pair(had.id), overview: await deps.overview(r.viewer, r.lang) });
+        };
+        // A bot already connected here: that connect (a second request, or one whose answer was lost), with a new code.
+        const had = connectsRaw(raw()).find((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && ofViewer(r, c));
+        if (had !== undefined) return await reuse(had);
         // A bot one Bot API reader serves: another workspace of this station connected it already, and two would read the
         // same updates. Said without naming that workspace, its connect or its people (a person here may not see them).
         const inUse = (doc: Json) => connectsRaw(doc).some((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && !ofViewer(r, c));
@@ -152,9 +165,22 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
         const fields: Json = { botToken: token, botId, username, botName: String(me.first_name ?? ""), users: [] };
         // (checked again where it is written: Telegram and the webhook were asked meanwhile)
-        const overview = await putConnect(r, id, { ...i, kind: "telegram", telegram: fields }, (doc) => {
-          if (inUse(doc)) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
-        });
+        let overview: Json;
+        try {
+          overview = await putConnect(r, id, { ...i, kind: "telegram", telegram: fields }, (doc) => {
+            // (this workspace connected the bot meanwhile, a second request of the same person: that connect is reused, nothing is written)
+            const same = connectsRaw(doc).find((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && ofViewer(r, c));
+            if (same !== undefined) throw new TelegramReuse(same.id);
+            if (inUse(doc)) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
+          });
+        } catch (e) {
+          if (e instanceof TelegramReuse) {
+            const same = connectsRaw(raw()).find((c: Json) => c?.id === e.id);
+            if (same === undefined) throw new Refused(404, `unknown connect ${e.id}`);
+            return await reuse(same);
+          }
+          throw e;
+        }
         return ok({ id, pairing: await pair(id), overview });
       }),
     },

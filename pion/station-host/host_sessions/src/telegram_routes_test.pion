@@ -126,3 +126,23 @@ test "a pairing code the station cannot keep is refused with what to do next, an
   sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{\"v\":1,\"bots\":{},\"pairings\":[]}".to_bytes(), 384), "put right")
   sched_must(telegram_pairing_keep(dir, "mybot", asker, 1000L) is Ok(_), "the next code is made")
 }
+
+test "a create whose bot this workspace connected meanwhile reuses that connect where it is written, and another workspace's still refuses it" {
+  // (the config as it is where the connect is written: wsA's connect came in while Telegram and the other stations were asked)
+  let cfg = tg_jp("{\"connects\":[{\"id\":\"my-bot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"123456\"}}]}")
+  let mine = asker_as("owner", "wsA", "wsHome")
+  let reused : Array[String] = []
+  match tg_create_guard(mine, cfg, "123456", reused) {
+    Err(_) => ()
+    Ok(_) => panic("the write is stopped for the reuse")
+  }
+  debug_assert(reused.length() == 1 && reused[0] == "my-bot", "the existing connect's id is kept")
+  let other : Array[String] = []
+  match tg_create_guard(asker_as("owner", "wsB", "wsHome"), cfg, "123456", other) {
+    Err(r) => debug_assert(r.words == "This bot is already connected on this station. Use another bot, or ask whoever connected it." && other.length() == 0, "another workspace is refused, nothing reused")
+    Ok(_) => panic("another workspace's bot is refused")
+  }
+  let none : Array[String] = []
+  debug_assert(tg_create_guard(mine, cfg, "999", none) is Ok(_) && none.length() == 0, "another bot is written")
+  debug_assert(tg_own_bot_connect(mine, cfg, "123456") == "my-bot" && tg_own_bot_connect(mine, cfg, "999") == "", "its own workspace's connect for the bot")
+}

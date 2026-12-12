@@ -1087,6 +1087,60 @@ describe("telegram routes", () => {
     });
   });
 
+  it("two creates of one bot in one workspace at once give one connect and the same id", async () => {
+    await withWorld({ connects: false }, async (w) => {
+      const a = { ...viewer, workspace: "wsA" };
+      const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+      // (the first request waits while the station asks who else holds the bot; the second runs to the end meanwhile)
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => (release = resolve));
+      let asked = 0;
+      const heldBy = async () => {
+        if (asked++ === 0) await waiting;
+        return null;
+      };
+      const routes = route(w.parts, w, { heldBy });
+      const first = call(routes, "POST", "/telegram/connects", body, a);
+      await settle();
+      const second = await call(routes, "POST", "/telegram/connects", body, a);
+      assert.equal(second.status, 200);
+      release();
+      const done = await first;
+      assert.equal(done.status, 200);
+      assert.equal(done.body.id, second.body.id);
+      assert.equal(w.config.raw().connects.length, 1, "one connect, not a second slug");
+      assert.notEqual(done.body.pairing.code, second.body.pairing.code, "each request got a code, the later one replaced the first");
+      assert.deepEqual(w.parts.pairings.of("alice@example.com", "wsA").map((p) => p.connect), [second.body.id]);
+    });
+  });
+
+  it("a reused connect that is full or moving at write time is refused as the first look refuses it", async () => {
+    for (const how of ["full", "moving"] as const) {
+      await withWorld({ connects: false }, async (w) => {
+        const a = { ...viewer, workspace: "wsA" };
+        const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+        let moving = false;
+        // (the same workspace connected the bot while the station asked who else holds it)
+        const heldBy = async () => {
+          const users = how === "full" ? Array.from({ length: MAX_USERS }, (_, i) => ({ id: String(100 + i), name: `U${i}`, by: null })) : [];
+          w.config.update((doc) => {
+            doc.connects = [{ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "claude" }, workspace: "wsA", telegram: { botToken: TOKEN, botId: "123456", username: "my_bot", botName: "My Bot", users } }];
+          });
+          moving = how === "moving";
+          return null;
+        };
+        const routes = route(w.parts, w, { heldBy, busy: () => moving });
+        const made = await call(routes, "POST", "/telegram/connects", body, a);
+        if (how === "full") {
+          assert.equal(made.status, 400);
+          assert.equal(made.body.error, tr("en", "station.telegram.tooManyUsers"));
+        } else assert.equal(made.status, 409);
+        assert.equal(w.config.raw().connects.length, 1);
+        assert.equal(w.parts.pairings.of("alice@example.com", "wsA").length, 0, "no code was made");
+      });
+    }
+  });
+
   it("makes codes and unbinds users for those who may, and keeps a bot's offset when its token changes, refusing another bot's", async () => {
     await withWorld({}, async (w) => {
       const routes = route(w.parts, w);
