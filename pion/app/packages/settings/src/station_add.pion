@@ -334,7 +334,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
       }
       sf::tap_text_node(l, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
         open_add_station(core, here, [], existing=true)
-      }, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }, size=14.0, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore

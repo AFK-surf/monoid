@@ -2125,10 +2125,14 @@ pub fn page_choice_node(parent : view::View, labels : () -> Array[String], chose
 /// Words that do something when tapped (tap_text's, as a node): a link's ink, `size` (15) on 1.4 its size, one line,
 /// rippled round its words (6 past them on each side, 3 over and under, 8 round) as it is pressed; `press` done then.
 
-pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Unit, size? : Double, loc~ : String = "") -> Unit {
+pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Unit, size? : Double, wrap? : Bool, loc~ : String = "") -> Unit {
   let size = match size { Some(v) => v, None => 15.0 }
 
+  let wrap = wrap.unwrap_or(false)
   parent.box(made_for=loc, fn(b) {
+    if wrap {
+      b.shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+    }
     // (its ripple's room round its words, taking none of the line's: tap_text's press_out)
     b
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
@@ -2137,9 +2141,12 @@ pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Un
     |> ignore
     pressed_node(b, press, .Is(tap_corner), view::Role::Link, label, loc="src/controls/page_node.pion@ui")
     b.box(fn(w) {
+      if wrap {
+        w.shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+      }
       w
       .words(.By(label), loc="src/controls/page_node.pion@ui")
-      .words_look(.Is(view::WordsLook::{ size: size, weight: 400, line: size * 1.4, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/page_node.pion@ui")
+      .words_look(.Is(view::WordsLook::{ size: size, weight: 400, line: size * 1.4, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/page_node.pion@ui")
       .ink(.By(fn() { link_ink() }), loc="src/controls/page_node.pion@ui")
       |> ignore
     }, loc="src/controls/page_node.pion@ui")
