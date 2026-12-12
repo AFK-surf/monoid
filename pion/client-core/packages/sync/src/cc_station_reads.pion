@@ -87,6 +87,7 @@ fn ClientCore::station_get_k(
   dial : Bool = false,
   if_none_match : Option[String] = None,
   on_etag : Option[(Option[String]) -> Unit] = None,
+  on_raw : Option[(String) -> Unit] = None,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -137,7 +138,10 @@ fn ClientCore::station_get_k(
             }
             let raw = bytes_to_str(reply.body)
             match base_codec::json_parse(raw) {
-              base_codec::JsonParseResult::Ok(body) => k(StationGot::Answered(reply.status, body))
+              base_codec::JsonParseResult::Ok(body) => {
+                match on_raw { Some(take) => take(raw); None => () }
+                k(StationGot::Answered(reply.status, body))
+              }
               base_codec::JsonParseResult::Err(_) =>
               if reply.status >= 200 && reply.status < 300 && require_json {
                 k(StationGot::NotAnswered("bad_response"))
