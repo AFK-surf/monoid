@@ -2509,7 +2509,8 @@
             "answers wrong, not paired, when the connect went between the check and the write",
             "makes codes and unbinds users for those who may, and keeps a bot's offset when its token changes, refusing another bot's",
             "gives a bot's connect that is full of people no new code when it is made again, as asking its code does",
-            "keeps no token in the overview and drops a deleted connect's state and codes"
+            "keeps no token in the overview and drops a deleted connect's state and codes",
+            "a pairing for a connect deleted during the recheck is 404, not 500, and one that began moving or filled up there is refused"
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing codes are eight characters of the alphabet",
@@ -2517,7 +2518,8 @@
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing: nothing is written once the connect is gone, full, or the person is in it",
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram connect: one with as many people as it takes is full, so no code is made for it again either",
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram_entry keeps bot, token and users read-only on edit, and takes none new through it",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a new connect is checked again where it is written: the caller's refusal first, then a claim another station made meanwhile"
           ]
         },
         {
@@ -2538,7 +2540,9 @@
             "never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so",
             "says the station cannot keep messages after three failed batches, and clears it once one is taken",
             "writes again, as the Pion station does, once a file it could not read is mended",
-            "leaves no pairing code past its time in the file, whatever writes it"
+            "leaves no pairing code past its time in the file, whatever writes it",
+            "a pairing code whose write fails is answered 503 pairingNotKept, kept nowhere and not told; the next one is kept",
+            "a state file mended with a later offset than the one held is asked from the later one, and an earlier one never takes it back"
           ],
           "pion_refs": [
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that could not be read is written again once it is mended",
@@ -2546,20 +2550,27 @@
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status comes back to open once the state file can be written again",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status says the station cannot keep messages from the third failed batch in a row, on each until it is said"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status says the station cannot keep messages from the third failed batch in a row, on each until it is said",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::after a rate limit, a batch that still fails says the station cannot keep messages again"
           ]
         },
         {
           "assertion": "a Telegram update is acked only when it is durably handled: a new chat refused for good (the policy, an ACP connect with no account) moves the offset on and is told in its thread, a store error keeps the offset, and a photo whose file cannot be recorded is not kept without it",
           "why": "Node's hub and the in-process surface against a fake Bot API; the Pion station decides the same by `inbound_refused_for_good` and the one transaction of `handle_connect_inbound_in_db`",
           "node_tests": [
-            "keeps a photo's file when its update comes again after the files could not be written"
+            "keeps a photo's file when its update comes again after the files could not be written",
+            "a refused chat's notice that Telegram refuses for now keeps the offset; one it can never take is passed"
           ],
           "pion_refs": [
-            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked and told; a store error is not acked",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::inbound_refused_for_good: what only this chat's account can put right, and not a store's error",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice the pool cannot take is not acked and its thread's mark is undone, so the next delivery tells it",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice Telegram refuses for now is not acked and its mark is undone; sent on the next delivery, it is acked",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice Telegram can never take (403, a chat or topic gone) is acked, so a dead chat holds no other back",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a stopped pool drains a queued refusal as not acked: the update comes again after a restart"
           ]
         },
         {
@@ -2570,12 +2581,19 @@
             "refuses a create whose id another station of the workspace already holds",
             "refuses a bot another workspace of this station connected, naming nothing of it, and stays idempotent in its own",
             "tells a person whose pairing code the station cannot keep what to do next, and a connect just made stays without one",
-            "refuses a create of a bot another workspace connects while this one is being made, where it writes"
+            "refuses a create of a bot another workspace connects while this one is being made, where it writes",
+            "a connect added while another station claimed it meanwhile is refused where it is written",
+            "a reused connect that is full or moving at write time is refused as the first look refuses it",
+            "a token change for a connect deleted while Telegram was asked is 404 and writes nothing",
+            "a token change for a connect whose bot was another meanwhile is refused where it is written",
+            "two creates of one bot in one workspace at once give one connect and the same id"
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right",
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a bot another workspace of this station connected is refused, naming nothing of it, and its own workspace's is no one's else",
-            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a connect that is moving is refused with its words, wherever the check is made"
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a connect that is moving is refused with its words, wherever the check is made",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a create whose bot this workspace connected meanwhile reuses that connect where it is written, and another workspace's still refuses it",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a new connect is checked again where it is written: the caller's refusal first, then a claim another station made meanwhile"
           ]
         },
         {
@@ -2585,11 +2603,15 @@
             "a long options card whose keyboard is refused ends with every option numbered, never its first part again",
             "a keyboard refused on a card whose printed lines run over several messages sends no earlier part again",
             "a long text card is ended on its last message",
-            "says a refused keyboard's last message in numbered words as the vectors say"
+            "says a refused keyboard's last message in numbered words as the vectors say",
+            "a card sent as plain words is ended in plain words, and one sent as numbered words after a restart too",
+            "keeps at most 200 ways of sending, the oldest let go, and drops those of a connect that left"
           ],
           "pion_refs": [
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: keyboard fallback vectors",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a text card's last message is the one it is ended on, as a question's with its keyboard is"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a text card's last message is the one it is ended on, as a question's with its keyboard is",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state keeps how a card's message was sent after the pairings, left out when none, bounded, pruned with its connect, and as Node writes it",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram card end: a card ends as its message was sent: as plain words, as numbered words with no keyboard to take off, or both"
           ]
         },
         {
