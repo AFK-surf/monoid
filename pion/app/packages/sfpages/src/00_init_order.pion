@@ -2670,7 +2670,7 @@ let fdrag_ghost_off : Double = 12.0
 
 // origin: files_drag.mbt:826:1:32:32
 fn fclash_facts() -> ui::Style {
-  css_kept("row w=Full px=S3 py=S2_5 gap=S3 radius=Xl bg=Neutral")
+  css_kept("w=Full px=S3 py=S2_5 gap=S1 radius=Xl bg=Neutral")
 }
 
 // origin: files_drag.mbt:831:1:30:30
@@ -2687,21 +2687,15 @@ fn fdrag_ghost_chip() -> ui::Style {
   ))
 }
 
-// origin: files_drag.mbt:843:1:38:38
-fn fclash_said_column() -> ui::Style {
-  css_kept("gap=S1")
-}
-
-// origin: files_drag.mbt:847:1:40:40
-fn fclash_values_column() -> ui::Style {
-  style_kept("fclash_values_column", fn() { ui::style(w=sf::grow, gap=.S1, clip=true) })
+fn fclash_fact_row() -> ui::Style {
+  css_kept("row w=Full gap=S3 align=AStart justify=JBetween")
 }
 
 // origin: files_drag.mbt:851:1:35:35
 let fclash_said : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
 // origin: files_drag.mbt:855:1:36:36
-let fclash_value : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
+let fclash_value : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg)
 
 // origin: files_drag.mbt:859:1:26:26
 let drag_icon : Double = 16.0

@@ -611,30 +611,27 @@ fn clash_body_node(v : view::View) -> Unit {
   let name = fn() { collections::opt_map(clash_shown(), fn(s) { s.1 }) }
   v.box(fn(facts) {
     sf::style_node(facts, fn() { fclash_facts() }, loc="src/sfpages/files_drag.pion@stillfail")
-    facts.box(fn(said) {
-      sf::style_node(said, fn() { fclash_said_column() }, in_row=true, loc="src/sfpages/files_drag.pion@stillfail")
-      sf::words_node(said, fn() { sf::t("web-pages.files.coming") }, fn() { fclash_said }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
-      sf::words_node(said, fn() { sf::t("web-pages.files.there") }, fn() { fclash_said }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
-    }, loc="src/sfpages/files_drag.pion@stillfail")
-    |> ignore
-    facts.box(fn(values) {
-      sf::style_node(values, fn() { fclash_values_column() }, in_row=true, loc="src/sfpages/files_drag.pion@stillfail")
-      sf::words_node(values, fn() {
-        match name() {
-          Some(n) => (if n.dir { sf::t("web-pages.files.folder") } else { sf::file_size(n.size) }) + " · " + n.station
-          None => ""
-        }
-      }, fn() { fclash_value }, loc="src/sfpages/files_drag.pion@stillfail")
+    let fact = fn(key : String, value : () -> String) {
+      facts.box(fn(row) {
+        sf::style_node(row, fn() { fclash_fact_row() }, loc="src/sfpages/files_drag.pion@stillfail")
+        row.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+        sf::words_node(row, fn() { sf::t(key) }, fn() { fclash_said }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+        sf::words_node(row, value, fn() { fclash_value }, loc="src/sfpages/files_drag.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/files_drag.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+      }, loc="src/sfpages/files_drag.pion@stillfail")
       |> ignore
-      sf::words_node(values, fn() {
-        match name() {
-          Some(n) => (if n.there.dir { sf::t("web-pages.files.folder") } else { n.there.size_text }) + " · " + n.there.time_text
-          None => ""
-        }
-      }, fn() { fclash_value }, loc="src/sfpages/files_drag.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/files_drag.pion@stillfail")
-    |> ignore
+    }
+    fact("web-pages.files.coming", fn() {
+      match name() {
+        Some(n) => (if n.dir { sf::t("web-pages.files.folder") } else { sf::file_size(n.size) }) + " · " + n.station
+        None => ""
+      }
+    })
+    fact("web-pages.files.there", fn() {
+      match name() {
+        Some(n) => (if n.there.dir { sf::t("web-pages.files.folder") } else { n.there.size_text }) + " · " + n.there.time_text
+        None => ""
+      }
+    })
   }, loc="src/sfpages/files_drag.pion@stillfail")
   |> ignore
   sf::words_node(v, fn() { sf::t("web-pages.files.replaceNote") }, fn() { clash_note }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore

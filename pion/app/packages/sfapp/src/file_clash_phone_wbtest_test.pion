@@ -1,0 +1,12 @@
+import "collections"
+
+///|
+test "phone file conflict metadata stays readable at large system text sizes" {
+  let t = screen_in("files-clash", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+  let text = "320 B · 10/01"
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    f.contains("「320 B · 10/01") && (f.contains("cut short") || f.contains("cut off") || f.contains("cut to 0 characters"))
+  })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find(text) is Option::None { panic("The full label should be present") }
+}
