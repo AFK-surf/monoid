@@ -3026,20 +3026,7 @@ fn fdrag_says() -> ui::Style {
 // origin: files_places_node.mbt:667:1:40:40
 let fdrag_says_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.OnPrimary, wrap=false)
 
-// origin: find.mbt:40:5:29:29
-pub let finding : Finding = Finding::{
-  chat: signals::signal("", same=fn(a, b) { a == b }),
-  field: ui::Field::new(),
-  query: "",
-  asked: signals::signal("", same=fn(a, b) { a == b }),
-  found: signals::signal(Option::None),
-  at: signals::signal(-1, same=fn(a, b) { a == b }),
-  k: signals::signal(0, same=fn(a, b) { a == b }),
-  position: signals::signal(0, same=fn(a, b) { a == b }),
-  total: signals::signal(0, same=fn(a, b) { a == b }),
-  moves: 0,
-  bringing: signals::signal(false, same=fn(a, b) { a == b }),
-}
+let findings : ui::WindowSlot[Finding] = ui::WindowSlot::new(new_finding)
 
 // origin: find.mbt:284:5:35:35
 pub let find_typing_ms : Double = 120.0

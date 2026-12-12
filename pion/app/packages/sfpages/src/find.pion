@@ -48,7 +48,22 @@ pub struct Finding {
 }
 
 ///|
-// moved to 00_init_order.pion: finding
+/// A window owns its field and search results. Keep this instance through delayed and asynchronous replies.
+fn new_finding() -> Finding {
+  Finding::{
+    chat: signals::signal("", same=fn(a, b) { a == b }),
+    field: ui::Field::new(),
+    query: "",
+    asked: signals::signal("", same=fn(a, b) { a == b }),
+    found: signals::signal(Option::None),
+    at: signals::signal(-1, same=fn(a, b) { a == b }),
+    k: signals::signal(0, same=fn(a, b) { a == b }),
+    position: signals::signal(0, same=fn(a, b) { a == b }),
+    total: signals::signal(0, same=fn(a, b) { a == b }),
+    moves: 0,
+    bringing: signals::signal(false, same=fn(a, b) { a == b }),
+  }
+}
 
 ///|
 /// The list the find goes along (the page's message list): the messages showing (the first's
@@ -81,16 +96,17 @@ pub fn chat_key(r : sfbase::ChatRef) -> String {
 ///|
 /// The chat ⌘F's bar is open in ("" none).
 pub fn find_chat() -> String {
-  finding.chat.get()
+  findings.untracked().chat.get()
 }
 
 ///|
 /// ⌘F's bar open in the chat `key` (opened again: its field takes the keyboard again, as it comes to hold it).
 pub fn find_open(key : String) -> Unit {
+  let finding = findings.untracked()
   // (the person's ⌘F: what it changes on the chat's page goes its way, @view.transition)
   view::transition(fn() {
     if finding.chat.untracked() != key {
-      find_close_now()
+      find_close_now(finding)
       // (what was typed before, kept by the bar as it went: forgotten as it opens again)
       finding.field.set("")
       finding.chat.set(key)
@@ -104,13 +120,14 @@ pub fn find_open(key : String) -> Unit {
 /// keyboard let go of. Its field's words are left as they were for the bar as it leaves (it fades out showing what it
 /// showed: find_bar_node), and emptied as it is opened again (find_open).
 pub fn find_close() -> Unit {
+  let finding = findings.untracked()
   // (the person's: what it changes on the chat's page goes its way, @view.transition)
-  view::transition(find_close_now)
+  view::transition(fn() { find_close_now(finding) })
 }
 
 ///|
 /// find_close's work.
-fn find_close_now() -> Unit {
+fn find_close_now(finding : Finding) -> Unit {
   finding.field.let_go()
   finding.chat.set("")
   finding.query = ""
@@ -128,12 +145,13 @@ fn find_close_now() -> Unit {
 /// ⌘F's bar closed and its field emptied too (a run's start: nothing of the run before kept).
 pub fn find_reset() -> Unit {
   find_close()
-  finding.field.set("")
+  findings.untracked().field.set("")
 }
 
 ///|
 /// ⌘F's bar open in chat `key` with `words` typed (a screen's fixture).
 pub fn find_preset(key : String, words : String) -> Unit {
+  let finding = findings.untracked()
   finding.chat.set(key)
   finding.field.set(words)
 }
@@ -141,6 +159,7 @@ pub fn find_preset(key : String, words : String) -> Unit {
 ///|
 /// The words to mark in every message of chat `key` drawn now: what ⌘F found while its bar is open in it.
 pub fn find_words_in(key : String) -> Array[String] {
+  let finding = findings.untracked()
   match finding.found.get() {
     Some(f) if finding.chat.get() == key => f.words
     _ => []
@@ -151,6 +170,7 @@ pub fn find_words_in(key : String) -> Array[String] {
 /// Which time of what ⌘F found in message `seq` of chat `key` the reader is at (0 the first; -1 none: they are at
 /// another message, or its bar is not open in the chat).
 pub fn find_at_in(key : String, seq : Double) -> Int {
+  let finding = findings.untracked()
   let at = finding.at.get()
   match finding.found.get() {
     Some(f) if finding.chat.get() == key && at >= 0 && at < f.hits.length() && f.hits[at].0 == seq => finding.k.get()
@@ -161,18 +181,18 @@ pub fn find_at_in(key : String, seq : Double) -> Int {
 ///|
 /// Which time in the message gone to the reader is at (0 the first).
 pub fn find_k() -> Int {
-  finding.k.get()
+  findings.untracked().k.get()
 }
 
 ///|
 /// Which of the messages found the reader is at (-1 none), and what is typed (a test's).
 pub fn find_at() -> Int {
-  finding.at.get()
+  findings.untracked().at.get()
 }
 
 ///|
 pub fn find_query() -> String {
-  finding.query
+  findings.untracked().query
 }
 
 ///|
@@ -196,7 +216,7 @@ fn found_of(v : codec::Json) -> Found {
 
 ///|
 /// The list to the time the reader is at: its message gone to, the words marked there.
-fn find_go(list : FindList) -> Unit {
+fn find_go(finding : Finding, list : FindList) -> Unit {
   match finding.found.get() {
     Some(f) if finding.at.get() >= 0 && finding.at.get() < f.hits.length() => (list.go)(f.hits[finding.at.get()].0, f.words)
     _ => ()
@@ -209,7 +229,7 @@ fn find_go(list : FindList) -> Unit {
 /// one before (-1). The list goes there as the reader moves to another message or another time in one. How many times
 /// the words are in what the list holds as it marks them told (`drawn`), so a step goes along those marked, not those
 /// the core counts in a message's text (a link's address, a code block's: never marked, a step onto them not moving).
-fn find_move(src : sfbase::Source, key : String, list : FindList, by : Int) -> Unit {
+fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindList, by : Int) -> Unit {
   let f = match finding.found.get() {
     Some(f) => f
     Option::None => return
@@ -263,7 +283,7 @@ fn find_move(src : sfbase::Source, key : String, list : FindList, by : Int) -> U
         finding.position.set(settings::number(Some(j), "position").to_int())
         finding.total.set(settings::number(Some(j), "total").to_int())
         if (finding.at.get(), finding.k.get()) != was {
-          find_go(list)
+          find_go(finding, list)
         }
       }
       // the core an older one: where the reader is stays as it is
@@ -280,7 +300,7 @@ fn find_move(src : sfbase::Source, key : String, list : FindList, by : Int) -> U
 ///|
 /// The chat (station `station`, thread `thread`) looked in for `query`: at once in what the device holds, then with
 /// what it does not.
-fn find_ask(src : sfbase::Source, station : String, thread : Double, key : String, list : FindList, query : String) -> Unit {
+fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : Double, key : String, list : FindList, query : String) -> Unit {
   finding.asked.set(query)
   let q = utf16::trim(query, chars=" ")
   if q == "" {
@@ -316,7 +336,7 @@ fn find_ask(src : sfbase::Source, station : String, thread : Double, key : Strin
       finding.position.set(0)
       finding.total.set(collections::arr_fold(f.hits, 0, fn(n, h) { n + h.1 }))
       // kept where it is still found, else where the reader starts (the core's)
-      find_move(src, key, list, 0)
+      find_move(finding, src, key, list, 0)
     }, bringing=fn() { finding.bringing.set(true) }, failed=fn() { finding.bringing.set(false) })
 }
 
@@ -338,6 +358,7 @@ pub fn ask_bringing(src : sfbase::Source, call : String, params : collections::O
 ///|
 /// Which of how many times the words are in the chat the reader is at (1 the first; 0 none), as the core said it.
 pub fn find_position() -> (Int, Int) {
+  let finding = findings.untracked()
   (finding.position.get(), finding.total.get())
 }
 
