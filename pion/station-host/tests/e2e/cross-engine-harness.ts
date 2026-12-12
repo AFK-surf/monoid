@@ -49,6 +49,7 @@ export const skip = binary === null ? "the station's reader (stillfail-pion) is 
   : false;
 
 export const mainTs = fileURLToPath(new URL("../../../../station/src/main.ts", import.meta.url));
+let nodeCache: string | undefined;
 
 // ── what a run leaves: its directories and processes, ended as the file ends ──
 export const dirs: string[] = [];
@@ -406,8 +407,15 @@ export class Twins {
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
     // program, and these stations bind their mesh each of their own)
-    if (kind === "node") writeFileSync(join(app, "station", "main.js"), `process.env.STILLFAIL_PION_READER = ${JSON.stringify(binary)};\nawait import(${JSON.stringify(pathToFileURL(mainTs).href)});\n`);
-    else rmSync(join(app, "station", "main.js"), { force: true });
+    if (kind === "node") {
+      // Each launch starts a fresh Node process. Only the compile cache is shared within this test file.
+      nodeCache ??= fresh("node-cache");
+      writeFileSync(join(app, "station", "main.js"), `import { enableCompileCache } from "node:module";
+process.env.STILLFAIL_PION_READER = ${JSON.stringify(binary)};
+enableCompileCache(${JSON.stringify(nodeCache)});
+await import(${JSON.stringify(pathToFileURL(mainTs).href)});
+`);
+    } else rmSync(join(app, "station", "main.js"), { force: true });
   }
 
   /// `o.peer`: a peer of the others' (a move's), its mesh bound on `127.0.0.1:0` and announced via `wirePeers()`, and
