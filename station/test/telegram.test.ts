@@ -634,6 +634,42 @@ describe("telegram posting", () => {
       assert.equal(last.reply_markup, undefined);
       assert.equal(last.parse_mode, "MarkdownV2");
       assert.match(last.text, /1\\\. A\n2\\\. B — why/);
+      // ...and it ends on that message, as the numbered words it was sent as, with no keyboard to take off (there is none)
+      const asked = await w.surface().post(thread, "Pick", [], { type: "options", options: [{ label: "A" }, { label: "B", detail: "why" }] });
+      await w.surface().cardEnded(thread, asked, "Pick", { type: "options", options: [{ label: "A" }, { label: "B", detail: "why" }] }, { why: "replaced" });
+      const edit = w.fake.of("editMessageText").at(-1)!.params;
+      assert.equal(edit.message_id, Number(asked));
+      assert.equal(edit.parse_mode, "MarkdownV2");
+      assert.match(edit.text, /^Pick\n\n1\\\. A\n2\\\. B — why\n\n_/, "the words it was sent as, the ended line under them");
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 0, "a refused keyboard is not taken off");
+    });
+  });
+
+  it("a card sent as plain words is ended in plain words, and one sent as numbered words after a restart too", async () => {
+    await withWorld({}, async (w) => {
+      const card = { type: "options", options: [{ label: "A" }, { label: "B" }] };
+      // (Telegram cannot read the markup: the words go as plain text, the keyboard stays)
+      w.fake.handlers.sendMessage = (p) => (p.parse_mode !== undefined ? (w.fake.fail(400, "Bad Request: can't parse entities: Character '.' is reserved") as unknown as Json) : { message_id: 710 });
+      const id = await w.surface().post(thread, "Pick a.b", [], card);
+      assert.equal(id, "710");
+      await w.surface().cardEnded(thread, id, "Pick a.b", card, { why: "replaced" });
+      const edit = w.fake.of("editMessageText").at(-1)!.params;
+      assert.equal(edit.parse_mode, undefined, "plain words are edited as plain words");
+      assert.match(edit.text, /^Pick a\.b\n\n[^_\\]+$/, "no markup in the ended line either");
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 1, "its keyboard stayed, so it is taken off");
+      // the keyboard refused as well and the markup too: numbered plain words, after a restart (a new state on the same file)
+      w.fake.handlers.sendMessage = (p) => (p.parse_mode !== undefined || p.reply_markup !== undefined ? (w.fake.fail(400, p.parse_mode !== undefined ? "Bad Request: can't parse entities: x" : "Bad Request: BUTTON_DATA_INVALID") as unknown as Json) : { message_id: 720 });
+      const both = await w.surface().post(thread, "Pick a.b", [], card);
+      assert.equal(both, "720");
+      await w.parts.telegramState.written();
+      const state = new TelegramState(join(w.dir, "telegram-state.json"));
+      const surface = new TelegramSurface({ connect: "mybot", stateKey: w.key, token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: w.fake.fetch, clock: w.time.clock });
+      const before = w.fake.of("editMessageReplyMarkup").length;
+      await surface.cardEnded(thread, both, "Pick a.b", card, { why: "replaced" });
+      const later = w.fake.of("editMessageText").at(-1)!.params;
+      assert.equal(later.parse_mode, undefined);
+      assert.match(later.text, /^Pick a\.b\n\n1\. A\n2\. B\n\n[^_\\]+$/, "the numbered plain words it was sent as");
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, before, "no keyboard was there to take off");
     });
   });
 
@@ -1363,6 +1399,38 @@ describe("telegram state and addresses", () => {
     await state.written();
     assert.equal(readFileSync(path, "utf8"), vectors.state.bytes);
     assert.equal(new TelegramState(path).offset("ws|123456|mybot"), 731000042);
+    // a card's way of sending is kept after the pairings, as the Pion station writes it, and left out when there is none
+    const tails = vectors.stateTails;
+    const kept = new TelegramState(join(makeTemp(), "telegram-state.json"));
+    for (const t of tails.value.tails) kept.addTail(t.connect, t.message, t.how);
+    await kept.written();
+    assert.equal(readFileSync(kept.path, "utf8"), '{"v":1,"bots":{},"pairings":[],"tails":' + JSON.stringify(tails.value.tails) + "}");
+    assert.equal(kept.tail("mybot", "987654321:710"), "plain");
+    assert.equal(new TelegramState(kept.path).tail("mybot", "987654321:720"), "fallback-plain", "read again from the file");
+    // (the vector's bytes are the Pion station's: it reads them and writes them again as they are)
+    const theirs = join(makeTemp(), "telegram-state.json");
+    writeFileSync(theirs, tails.bytes);
+    const again = new TelegramState(theirs);
+    again.setOffset("ws|123456|mybot", 731000043);
+    await again.written();
+    assert.deepEqual(JSON.parse(readFileSync(theirs, "utf8")).tails, tails.value.tails, "the tails stay through another write");
+  });
+
+  it("keeps at most 200 ways of sending, the oldest let go, and drops those of a connect that left", async () => {
+    const dir = makeTemp();
+    const state = new TelegramState(join(dir, "telegram-state.json"));
+    for (let i = 0; i < 205; i++) state.addTail(i % 2 === 0 ? "mybot" : "other", `1:${i}`, "plain");
+    assert.equal(state.tail("mybot", "1:0"), null, "the oldest went");
+    assert.equal(state.tail("other", "1:3"), null);
+    assert.equal(state.tail("other", "1:5"), "plain", "the fifth added is the oldest kept");
+    await state.written();
+    assert.equal(JSON.parse(readFileSync(state.path, "utf8")).tails.length, 200);
+    state.prune(new Set(), new Set(["mybot"]));
+    await state.written();
+    assert.deepEqual([...new Set(JSON.parse(readFileSync(state.path, "utf8")).tails.map((t: Json) => t.connect))], ["mybot"], "the connect that left takes its ways with it");
+    state.prune(new Set(), new Set());
+    await state.written();
+    assert.equal("tails" in JSON.parse(readFileSync(state.path, "utf8")), false, "none: left out of the file");
   });
 
   it("never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so", async () => {

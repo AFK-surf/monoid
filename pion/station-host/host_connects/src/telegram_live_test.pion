@@ -375,3 +375,42 @@ test "telegram send: a text card's last message is the one it is ended on, as a 
   debug_assert(tg_card_is_asked(false, "text"), "a text card has no keyboard")
   debug_assert(!tg_card_is_asked(false, "") && !tg_card_is_asked(false, "login"), "no card, a login: the first message, as before")
 }
+
+test "telegram state keeps how a card's message was sent after the pairings, left out when none, bounded, pruned with its connect, and as Node writes it" {
+  let data = make_temp_dir("tg_tails")
+  debug_assert(telegram_tail_how(data, "mybot", "987654321:710") == "", "none kept yet")
+  debug_assert(telegram_state_set_offset(data, "ws|123456|mybot", 731000042L), "an offset")
+  debug_assert(tg_test_read(data) == "{\"v\":1,\"bots\":{\"ws|123456|mybot\":{\"offset\":731000042}},\"pairings\":[]}", "no tails: the file is as it was: " + tg_test_read(data))
+  debug_assert(telegram_tail_keep(data, "mybot", "987654321:710", "plain") && telegram_tail_keep(data, "mybot", "987654321:720", "fallback-plain") && telegram_tail_keep(data, "mybot", "-1001234567890:730", "fallback"), "kept")
+  // (station/test/fixtures/telegram-vectors.json `stateTails`: the Node station's bytes)
+  let want = "{\"v\":1,\"bots\":{\"ws|123456|mybot\":{\"offset\":731000042}},\"pairings\":[],\"tails\":[{\"connect\":\"mybot\",\"message\":\"987654321:710\",\"how\":\"plain\"},{\"connect\":\"mybot\",\"message\":\"987654321:720\",\"how\":\"fallback-plain\"},{\"connect\":\"mybot\",\"message\":\"-1001234567890:730\",\"how\":\"fallback\"}]}"
+  debug_assert(tg_test_read(data) == want, "bytes: " + tg_test_read(data))
+  debug_assert(telegram_tail_how(data, "mybot", "987654321:720") == "fallback-plain" && telegram_tail_how(data, "other", "987654321:720") == "", "read back, by connect")
+  // another write keeps them, as an older station's would drop them
+  debug_assert(telegram_state_set_offset(data, "ws|123456|mybot", 731000043L) && tg_test_read(data).contains("\"tails\":[{"), "the tails stay through an offset's write")
+  // at most 200, the oldest let go
+  for i in 0..<205 { let _ = telegram_tail_keep(data, if i % 2 == 0 { "mybot" } else { "other" }, "1:" + i.to_string(), "plain") }
+  debug_assert(telegram_tail_how(data, "mybot", "1:0") == "" && telegram_tail_how(data, "other", "1:3") == "" && telegram_tail_how(data, "other", "1:5") == "plain", "the oldest went")
+  let kept = match base_codec::json_parse(tg_test_read(data)) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(match base_codec::json_get(kept, "tails") { Some(base_codec::Json::Arr(xs)) => xs.length() == 200; _ => false }, "200 kept")
+  // a connect that left takes its tails with it, by prune and by forget
+  debug_assert(telegram_prune(data, ["ws|123456|mybot"], ["mybot"]), "pruned")
+  debug_assert(telegram_tail_how(data, "other", "1:7") == "" && telegram_tail_how(data, "mybot", "1:6") == "plain", "only the connect that stays keeps its tails")
+  debug_assert(telegram_forget(data, "ws|123456|mybot", "mybot"), "forgotten")
+  debug_assert(tg_test_read(data) == "{\"v\":1,\"bots\":{},\"pairings\":[]}", "none: left out: " + tg_test_read(data))
+}
+
+test "telegram card end: a card ends as its message was sent: as plain words, as numbered words with no keyboard to take off, or both" {
+  let card = match base_codec::json_parse("{\"type\":\"options\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\",\"detail\":\"why\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+  let usual = tg_card_end_plan("Pick a.b", card, "options", "", "(reply)", "No longer waiting")
+  debug_assert(usual.clear_keyboard && usual.v2 && usual.body.starts_with("Pick a\\.b") && usual.body.contains("\n\n_No longer waiting_"), "as before: " + usual.body)
+  let plain = tg_card_end_plan("Pick a.b", card, "options", "plain", "(reply)", "No longer waiting")
+  debug_assert(plain.clear_keyboard && !plain.v2 && plain.body.starts_with("Pick a.b") && plain.body.ends_with("\n\nNo longer waiting") && !plain.body.contains("_"), "plain words, its keyboard stayed: " + plain.body)
+  let numbered = tg_card_end_plan("Pick a.b", card, "options", "fallback", "(reply)", "No longer waiting")
+  debug_assert(!numbered.clear_keyboard && numbered.v2 && numbered.body.contains("1\\. A\n2\\. B") && numbered.body.contains("\n\n_No longer waiting_"), "numbered words, as markup, no keyboard: " + numbered.body)
+  let both = tg_card_end_plan("Pick a.b", card, "options", "fallback-plain", "(reply)", "No longer waiting")
+  debug_assert(!both.clear_keyboard && !both.v2 && both.body.contains("1. A\n2. B — why") && both.body.ends_with("\n\nNo longer waiting"), "numbered plain words: " + both.body)
+  let text_card = match base_codec::json_parse("{\"type\":\"text\"}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(!tg_card_end_plan("Key?", text_card, "text", "", "(reply)", "No longer waiting").clear_keyboard, "a text card has no keyboard")
+  debug_assert(tg_how_of(false, false) == "" && tg_how_of(true, false) == "plain" && tg_how_of(false, true) == "fallback" && tg_how_of(true, true) == "fallback-plain", "how a message went")
+}

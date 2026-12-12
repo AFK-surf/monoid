@@ -3,6 +3,8 @@
 // compact JSON, no trailing newline, the keys in this order.
 // - `offset`: the next update to ask for; Telegram drops what is before it once it is asked for
 // - `pairings`: pairing codes handed out and not used yet (ten minutes each), by the member who asked for them
+// - `tails` (after `pairings`, left out when none): how a card's message was sent where that was not as usual, by connect and
+//   `<chat>:<message>`, so a card that ends later (after a restart too) is changed as it was sent; at most 200, the oldest go
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { PrivateFile } from "../ops/files.ts";
@@ -28,12 +30,20 @@ export class PairingNotKept extends Error {
 /// Where the file is written: `PrivateFile`, or a stand-in a test fails or holds.
 export type StateFile = { write(text: string): Promise<void>; written(): Promise<void> };
 
-type Kept = { v: 1; bots: Record<string, { offset: number }>; pairings: Pairing[] };
+/// How a card's message was sent where it was not as MarkdownV2 with its keyboard: `plain` (Telegram could not read the
+/// markup, the keyboard stayed), `fallback` (the keyboard was refused, the options sent as numbered words), both.
+export type TailHow = "plain" | "fallback" | "fallback-plain";
+export type Tail = { connect: string; message: string; how: TailHow };
+const TAILS_MOST = 200;
+const HOWS: readonly string[] = ["plain", "fallback", "fallback-plain"];
+const tailShaped = (t: any): t is Tail => t !== null && typeof t === "object" && typeof t.connect === "string" && typeof t.message === "string" && HOWS.includes(t.how);
+
+type Kept = { v: 1; bots: Record<string, { offset: number }>; pairings: Pairing[]; tails: Tail[] };
 
 export class TelegramState {
   readonly path: string;
   private readonly file: StateFile;
-  private kept: Kept = { v: 1, bots: {}, pairings: [] };
+  private kept: Kept = { v: 1, bots: {}, pairings: [], tails: [] };
   /// The file is there but cannot be read, parsed or is not this version's: it is never written over, and what is kept
   /// (offsets) stays in memory (the Pion station's `tg_kept_read` / `TgOffsetMem`).
   #blocked = false;
@@ -64,7 +74,7 @@ export class TelegramState {
   #took(v: any) {
     if (v !== null && typeof v === "object" && !Array.isArray(v) && v.v === 1) {
       const bots = v.bots !== null && typeof v.bots === "object" ? v.bots : {};
-      this.kept = { v: 1, bots: { ...bots, ...this.kept.bots }, pairings: Array.isArray(v.pairings) ? v.pairings : [] };
+      this.kept = { v: 1, bots: { ...bots, ...this.kept.bots }, pairings: Array.isArray(v.pairings) ? v.pairings : [], tails: Array.isArray(v.tails) ? v.tails.filter(tailShaped) : [] };
       this.#blocked = false;
     } else {
       if (!this.#blocked) log.warn("telegram", "telegram state file is not this version's; left as it is", { path: this.path });
@@ -103,7 +113,9 @@ export class TelegramState {
     const now = at ?? this.#now();
     this.kept.pairings = this.kept.pairings.filter((p) => typeof p.expiresAt === "number" && p.expiresAt > now);
     // (whether this write was kept: nothing below throws)
-    return this.file.write(JSON.stringify(this.kept)).then(
+    // (`tails` last, and not at all while there are none: the file's bytes for today's files stay as they were)
+    const { tails, ...rest } = this.kept;
+    return this.file.write(JSON.stringify(tails.length > 0 ? { ...rest, tails } : rest)).then(
       () => {
         this.#writeFailed = false;
         return true;
@@ -167,6 +179,17 @@ export class TelegramState {
     throw new PairingNotKept();
   }
 
+  /// How the card's message (`<chat>:<message>`) of `connect` was sent, null where as usual or not known.
+  tail(connect: string, message: string): TailHow | null {
+    return this.kept.tails.find((t) => t.connect === connect && t.message === message)?.how ?? null;
+  }
+
+  /// Keeps how a card's message was sent (the oldest of many let go).
+  addTail(connect: string, message: string, how: TailHow) {
+    this.kept.tails = [...this.kept.tails.filter((t) => !(t.connect === connect && t.message === message)), { connect, message, how }].slice(-TAILS_MOST);
+    this.save();
+  }
+
   /// Takes `connect`'s codes away (those of `by` alone when given, the one `code` names when that is); whether any went.
   removePairings(connect: string, by?: string, code?: string): boolean {
     const before = this.kept.pairings.length;
@@ -189,6 +212,11 @@ export class TelegramState {
     const kept = this.kept.pairings.filter((p) => connects.has(p.connect) && typeof p.expiresAt === "number" && p.expiresAt > now);
     if (kept.length !== this.kept.pairings.length) {
       this.kept.pairings = kept;
+      changed = true;
+    }
+    const tails = this.kept.tails.filter((t) => connects.has(t.connect));
+    if (tails.length !== this.kept.tails.length) {
+      this.kept.tails = tails;
       changed = true;
     }
     if (changed) this.save();

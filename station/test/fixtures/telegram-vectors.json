@@ -1368,5 +1368,34 @@
    ]
   },
   "bytes": "{\"v\":1,\"bots\":{\"ws|123456|mybot\":{\"offset\":731000042}},\"pairings\":[{\"connect\":\"mybot\",\"workspace\":\"ws\",\"code\":\"K7Q2M9XA\",\"by\":\"alice@example.com\",\"byName\":\"Alice\",\"expiresAt\":1765181400000}]}"
+ },
+ "stateTails": {
+  "value": {
+   "v": 1,
+   "bots": {
+    "ws|123456|mybot": {
+     "offset": 731000042
+    }
+   },
+   "pairings": [],
+   "tails": [
+    {
+     "connect": "mybot",
+     "message": "987654321:710",
+     "how": "plain"
+    },
+    {
+     "connect": "mybot",
+     "message": "987654321:720",
+     "how": "fallback-plain"
+    },
+    {
+     "connect": "mybot",
+     "message": "-1001234567890:730",
+     "how": "fallback"
+    }
+   ]
+  },
+  "bytes": "{\"v\":1,\"bots\":{\"ws|123456|mybot\":{\"offset\":731000042}},\"pairings\":[],\"tails\":[{\"connect\":\"mybot\",\"message\":\"987654321:710\",\"how\":\"plain\"},{\"connect\":\"mybot\",\"message\":\"987654321:720\",\"how\":\"fallback-plain\"},{\"connect\":\"mybot\",\"message\":\"-1001234567890:730\",\"how\":\"fallback\"}]}"
  }
 }

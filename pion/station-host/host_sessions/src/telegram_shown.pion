@@ -36,7 +36,7 @@ fn TelegramShowJob::run(self : TelegramShowJob, w : World) -> Unit {
     match host_connects::telegram_known_person(self.data, self.connect_id, self.by) { Some(n) => n; None => "" }
   } else { "" }
   let ended = slack_ended_words(sfield(card, "type"), self.ended, name, words)
-  host_connects::telegram_card_ended(words, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
+  host_connects::telegram_card_ended(words, self.data, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
 }
 
 /// "typing" in a Telegram thread (best effort, nothing repeated), off the sessions actor.

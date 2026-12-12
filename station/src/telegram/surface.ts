@@ -17,7 +17,7 @@ import type { Attachment } from "../store/store.ts";
 import type { ChatEvent, Handler, InboundFile, ThreadRef } from "../sessions/chat.ts";
 import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, isPhoto } from "./client.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
-import type { TelegramState } from "./state.ts";
+import type { TailHow, TelegramState } from "./state.ts";
 
 type Json = any;
 
@@ -611,13 +611,16 @@ export class TelegramSurface implements Connection {
   /// One text: as MarkdownV2, as plain words when Telegram cannot read its markup, as numbered words when it refuses its
   /// keyboard; to the supergroup a group became when Telegram says so. It answers under `replyTo` only where that is a
   /// message id: a button's answer is kept as `cb-<id>`, which Telegram refuses, and is posted plainly in the thread.
-  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string }[] | null, replyTo?: string): Promise<{ id: string; chat: number }> {
+  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string }[] | null, replyTo?: string): Promise<{ id: string; chat: number; how: TailHow | null }> {
     const base: Json = { chat_id: address.chat, ...(address.topic !== null ? { message_thread_id: address.topic } : {}), ...(replyTo !== undefined && /^[1-9][0-9]*$/.test(replyTo) ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {}) };
     // (`words` are the ones `params.text` says, as markup and as plain: what a failed parse falls back to)
-    const attempt = async (params: Json, words: { md: string; v2: string }): Promise<{ id: string; chat: number }> => {
+    // (how the message that went was sent, for a card that ends on it later: as plain words, as numbered words, or both)
+    let numbered = false;
+    const attempt = async (params: Json, words: { md: string; v2: string }): Promise<{ id: string; chat: number; how: TailHow | null }> => {
       try {
         const sent = await this.sending(() => this.client.sendMessage(params));
-        return { id: String(sent.message_id), chat: params.chat_id };
+        const plain = params.parse_mode === undefined;
+        return { id: String(sent.message_id), chat: params.chat_id, how: numbered ? (plain ? "fallback-plain" : "fallback") : plain ? "plain" : null };
       } catch (e) {
         if (!(e instanceof TelegramApiError)) throw e;
         if (e.status === 400 && /can't parse entities/i.test(e.description) && params.parse_mode !== undefined) {
@@ -627,7 +630,8 @@ export class TelegramSurface implements Connection {
         if (e.status === 400 && keyboard !== null && fallback !== null && fallback.length > 0 && params.reply_markup !== undefined && /button|reply markup|keyboard/i.test(e.description)) {
           // the numbered words, every message of them in order (the options are at their end), the last one's id
           const { reply_markup: _, ...bare } = params;
-          let sent = { id: "", chat: params.chat_id as number };
+          numbered = true;
+          let sent: { id: string; chat: number; how: TailHow | null } = { id: "", chat: params.chat_id as number, how: null };
           for (const part of fallback) sent = await attempt({ ...bare, chat_id: sent.chat, text: params.parse_mode !== undefined ? part.v2 : part.md }, part);
           return sent;
         }
@@ -669,7 +673,10 @@ export class TelegramSurface implements Connection {
       chat = sent.chat;
       first ??= sent.id;
       // (a text card has no keyboard, and is ended on this message too: its last)
-      if (last && (keyboard !== null || card?.type === "text" || card?.type === "options")) asked = sent.id;
+      if (last && (keyboard !== null || card?.type === "text" || card?.type === "options")) {
+        asked = sent.id;
+        if (sent.how !== null) this.state.addTail(this.connect, `${sent.chat}:${sent.id}`, sent.how);
+      }
     }
     for (const [i, f] of files.entries()) {
       this.assertActive();
@@ -702,12 +709,19 @@ export class TelegramSurface implements Connection {
     this.wasAnswered(`${address.chat}:${message}`);
     const lang = stationLang();
     const who = end.why === "message" ? this.knownPerson(end.by)?.name || null : null;
+    // How its message was sent, which only the station knows (Telegram gives no message's text): as plain words where the
+    // markup could not be read, as numbered words where the keyboard was refused (none is there to take off then).
+    const how = this.state.tail(this.connect, `${address.chat}:${message}`);
+    const plain = how === "plain" || how === "fallback-plain";
+    const numbered = how === "fallback" || how === "fallback-plain";
     // (only an options card has a keyboard: Telegram refuses to change what has none, "message is not modified")
-    if (card.type === "options") await this.client.editMessageReplyMarkup(address.chat, message, { inline_keyboard: [] }).catch(() => {});
-    const shown = markdownChunks(formatCard(text, card, lang).text).at(-1);
+    if (card.type === "options" && !numbered) await this.client.editMessageReplyMarkup(address.chat, message, { inline_keyboard: [] }).catch(() => {});
+    const chunks = markdownChunks(formatCard(text, card, lang).text);
+    const shown = (numbered && card.type === "options" ? fallbackChunks(chunks, numberedOptions(card)) : chunks).at(-1);
     if (shown === undefined) return;
+    const ended = endedWords(card, end, who, lang);
     await this.client
-      .editMessageText({ chat_id: address.chat, message_id: message, text: `${shown.v2}\n\n_${escapeV2(endedWords(card, end, who, lang))}_`, parse_mode: "MarkdownV2" })
+      .editMessageText(plain ? { chat_id: address.chat, message_id: message, text: `${shown.md}\n\n${ended}` } : { chat_id: address.chat, message_id: message, text: `${shown.v2}\n\n_${escapeV2(ended)}_`, parse_mode: "MarkdownV2" })
       .catch(() => {});
   }
 }
