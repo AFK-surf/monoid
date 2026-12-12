@@ -4,6 +4,7 @@
 // - `offset`: the next update to ask for; Telegram drops what is before it once it is asked for
 // - `pairings`: pairing codes handed out and not used yet (ten minutes each), by the member who asked for them
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { PrivateFile } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -36,6 +37,7 @@ export class TelegramState {
   /// The last write failed.
   #writeFailed = false;
   readonly #now: () => number;
+  #looking: Promise<void> | null = null;
 
   /// `now`: the wall clock a write drops expired codes by.
   constructor(path: string, now: () => number = wall.now) {
@@ -45,33 +47,55 @@ export class TelegramState {
     this.#load();
   }
 
-  /// Reads the file: what it keeps becomes what is held (`kept`'s offsets held while it could not be read stay over it),
-  /// and `#blocked` says whether it is there but cannot be taken (read, parsed, or this version's).
+  /// Reads the file once, before the station serves.
   #load() {
     try {
-      const v = JSON.parse(readFileSync(this.path, "utf8")); // sync: read once at start, and again where a write finds it blocked
-      if (v !== null && typeof v === "object" && !Array.isArray(v) && v.v === 1) {
-        const bots = v.bots !== null && typeof v.bots === "object" ? v.bots : {};
-        this.kept = { v: 1, bots: { ...bots, ...this.kept.bots }, pairings: Array.isArray(v.pairings) ? v.pairings : [] };
-        this.#blocked = false;
-      } else {
-        if (!this.#blocked) log.warn("telegram", "telegram state file is not this version's; left as it is", { path: this.path });
-        this.#blocked = true;
-      }
+      this.#took(JSON.parse(readFileSync(this.path, "utf8"))); // sync: read once at start, before the station serves
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        if (!this.#blocked) log.warn("telegram", "telegram state file unreadable; left as it is", { error: (error as Error).message });
-        this.#blocked = true;
-      } else {
-        this.#blocked = false;
-      }
+      this.#failed(error);
     }
   }
 
+  /// Takes what the file says: what it keeps becomes what is held (offsets held while it could not be read stay over it),
+  /// and `#blocked` says whether it is there but cannot be taken (not this version's).
+  #took(v: any) {
+    if (v !== null && typeof v === "object" && !Array.isArray(v) && v.v === 1) {
+      const bots = v.bots !== null && typeof v.bots === "object" ? v.bots : {};
+      this.kept = { v: 1, bots: { ...bots, ...this.kept.bots }, pairings: Array.isArray(v.pairings) ? v.pairings : [] };
+      this.#blocked = false;
+    } else {
+      if (!this.#blocked) log.warn("telegram", "telegram state file is not this version's; left as it is", { path: this.path });
+      this.#blocked = true;
+    }
+  }
+
+  #failed(error: unknown) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      if (!this.#blocked) log.warn("telegram", "telegram state file unreadable; left as it is", { error: (error as Error).message });
+      this.#blocked = true;
+    } else {
+      this.#blocked = false;
+    }
+  }
+
+  /// A file that could not be read is looked at again as a write comes (never on the main thread): mended, what is held is
+  /// written as the Pion station does. One look at a time.
+  #look() {
+    if (this.#looking !== null) return;
+    this.#looking = readFile(this.path, "utf8")
+      .then((text) => this.#took(JSON.parse(text)))
+      .catch((error) => this.#failed(error))
+      .then(() => {
+        this.#looking = null;
+        if (!this.#blocked) this.save();
+      });
+  }
+
   private save(at?: number) {
-    // (a file that could not be read is looked at again as a write comes: mended, it is written as the Pion station does)
-    if (this.#blocked) this.#load();
-    if (this.#blocked) return;
+    if (this.#blocked) {
+      this.#look();
+      return;
+    }
     // (a code past its time is not kept: no write leaves one in the file)
     const now = at ?? this.#now();
     this.kept.pairings = this.kept.pairings.filter((p) => typeof p.expiresAt === "number" && p.expiresAt > now);
@@ -91,8 +115,16 @@ export class TelegramState {
     return this.#blocked || this.#writeFailed;
   }
 
+  /// Looks at a file that could not be read once more (a person may have put it right), before a code is asked of it.
+  async recheck(): Promise<void> {
+    while (this.#looking !== null) await this.#looking; // (a look begun before may have read it before it was mended)
+    if (this.#blocked) this.#look();
+    while (this.#looking !== null) await this.#looking;
+  }
+
   /// Resolves once all pending writes have completed.
-  written(): Promise<void> {
+  async written(): Promise<void> {
+    while (this.#looking !== null) await this.#looking;
     return this.file.written();
   }
 
@@ -115,8 +147,10 @@ export class TelegramState {
 
   /// Keeps `p` as the only code its member has for its connect; the expired ones go.
   addPairing(p: Pairing, now: number) {
-    if (this.#blocked) this.#load();
-    if (this.#blocked) throw new PairingNotKept();
+    if (this.#blocked) {
+      this.#look();
+      throw new PairingNotKept();
+    }
     this.kept.pairings = [...this.pairings(now).filter((q) => !(q.connect === p.connect && q.by === p.by)), p];
     this.save(now);
   }
