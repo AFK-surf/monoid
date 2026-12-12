@@ -1341,7 +1341,7 @@ fn ClientCore::station_safe_mode_block(
   let can_protect = !too_old && can
   let can_manage = owner
   let can_update = too_old && can_manage && read_update &&
-  present::cj_true(self.overview_part(addr, "software").unwrap_or(base_codec::Json::Null), "updatable")
+  views::can_update_station(self.overview_part(addr, "software").unwrap_or(base_codec::Json::Null))
   let fields : Array[(String, base_codec::Json)] = [
     ("reason", base_codec::json_str(if too_old { "tooOld" } else { "unprotected" })),
     ("canManage", base_codec::json_bool(can_manage)),

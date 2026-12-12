@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// What a station's page is made of, as the core holds it.
 pub struct StationPageIn {
@@ -150,7 +151,7 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
       let us = cj_arr(o, "updates")
       let mut found = false
       for i in 0..<us.length() {
-        if cj_string(us[i], "id") == Some("station") && cj_true(us[i], "updatable") {
+        if cj_string(us[i], "id") == Some("station") && views::can_update_station(us[i]) {
           found = true
         }
       }

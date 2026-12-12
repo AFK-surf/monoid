@@ -399,6 +399,11 @@ export function moveFailedOf(failed: J, keys: string[], named: (id: string) => s
   return { to: best.to, toName: best.toName, error: best.error, at: best.at };
 }
 
+/// Shortcuts can install a release. Only Settings can confirm replacing a local build.
+export function canUpdateStation(software: unknown): boolean {
+  return get(software, "updatable") === true && get(software, "overridden") !== true;
+}
+
 /// Kept overview progress survives a handover's disconnected interval. No update is inferred from a disconnect.
 /// `name` is the station's as its workspace has it, so people can tell which one it is.
 export function stationUpdate(overview: J, chat: J, dismissed: string | null, open: boolean, manager: boolean, name = ""): J {
@@ -419,9 +424,9 @@ export function stationUpdate(overview: J, chat: J, dismissed: string | null, op
   }
   if (update.state === "failed") {
     const detail = typeof update.message === "string" ? update.message : t("core-logic.looks.update.retry");
-    return { tone: "trouble", label: t("core-logic.looks.update.failed"), text: t("core-logic.looks.update.failed.text", { name: station }), detail, ...said, open, canUpdate: manager && !offline && update.updatable === true, dismissible: false };
+    return { tone: "trouble", label: t("core-logic.looks.update.failed"), text: t("core-logic.looks.update.failed.text", { name: station }), detail, ...said, open, canUpdate: manager && !offline && canUpdateStation(update), dismissible: false };
   }
-  if (update.newer === true && update.updatable === true) {
+  if (update.newer === true && canUpdateStation(update)) {
     const version = typeof update.latest === "string" ? `${typeof update.channel === "string" ? update.channel : ""}:${update.latest}` : null;
     if (version !== null && version === dismissed) return null;
     const detail = update.auto === true && update.idleOnly === true ? t("core-logic.looks.update.idle") : manager ? t("core-logic.looks.update.now") : t("core-logic.looks.update.admin");

@@ -85,7 +85,7 @@ const ROLLUP_PENDING = Object.freeze({ _rollupPending: true });
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
 import { fleetView } from "./fleet.ts";
-import { stationUpdates } from "./station-updates.ts";
+import { canUpdateStation, stationUpdates } from "./station-updates.ts";
 import { STALE_BUILD_MS } from "../station/oldest.ts";
 import { resourcesView } from "./resources.ts";
 import { stationProfileSummary, workspaceProfiles } from "./profiles.ts";
@@ -3821,7 +3821,7 @@ export class Views implements Owner {
         const list = manages
           ? stations.map((s) => {
               const software = data.overviewSoftware(s.address);
-              if (isObject(software) && get(software, "updatable") === true) {
+              if (isObject(software) && canUpdateStation(software)) {
                 const builtAt = get(software, "builtAt");
                 if (typeof builtAt === "number" && Number.isFinite(builtAt) && builtAt > 0) {
                   this.#moments.reached(builtAt + STALE_BUILD_MS, true);
@@ -6534,8 +6534,8 @@ export class Views implements Owner {
         isTooOld &&
         s.online &&
         (row
-          ? get(this.#core.data.overviewSoftware(s.address), "updatable") === true
-          : arr(get(overview, "updates")).some((u) => get(u, "id") === "station" && get(u, "updatable") === true));
+          ? canUpdateStation(this.#core.data.overviewSoftware(s.address))
+          : arr(get(overview, "updates")).some((u) => get(u, "id") === "station" && canUpdateStation(u)));
       const safeModeBlock = unprotected ? safeModeBlockFor(guard, String(s.id), s.version, linkOld, canUpdate) : null;
       // 7-day compat shim for stations before the waiting-lock fix (e.g. 0.1.11853) that return `credential_refused`
       // with "unknown credential key" while waiting on a moved lock; drop once older stations roll off (OLDEST_STATION).

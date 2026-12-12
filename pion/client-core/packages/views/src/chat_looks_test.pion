@@ -66,6 +66,12 @@ test "chat looks: stationUpdate of an update under way, failed or offered" {
   let offered = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"latest\":\"2\",\"channel\":\"beta\"}"
   clt_must(clt_text(station_update(ov(offered), chat, None, false, false, "S", "en")).contains("\"version\":\"beta:2\""), "offered")
   clt_must(station_update(ov(offered), chat, Some("beta:2"), false, true, "S", "en").is_none(), "that version let be")
+  let local = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"overridden\":true"
+  clt_must(station_update(ov(local + "}"), chat, None, false, true, "S", "en").is_none(), "a local replacement has no notice")
+  let restoring = station_update(ov(local + ",\"state\":\"updating\"}"), chat, None, false, true, "S", "en")
+  clt_must(clt_text(restoring).contains("\"tone\":\"busy\""), "show restore progress")
+  let error = station_update(ov(local + ",\"state\":\"failed\",\"message\":\"disk full\"}"), chat, None, false, true, "S", "en")
+  clt_must(clt_text(error).contains("\"detail\":\"disk full\"") && clt_text(error).contains("\"canUpdate\":false"), "no retry from chat")
   clt_must(station_update(ov("{\"id\":\"station\",\"newer\":true}"), chat, None, false, true, "S", "en").is_none(), "not updatable from here")
   clt_must(station_update(clt_j("{}"), chat, None, false, true, "S", "en").is_none(), "none said")
 }

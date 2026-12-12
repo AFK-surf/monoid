@@ -351,12 +351,9 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
     }
     None => base_codec::json_null()
   }
-  let newer = match latest_v {
-    Str(lv) => lv != "" && lv != ver
-    _ => false
-  }
+  let override_doc = read_release_override_json(app_dir)
   let auto_on = read_auto_update_enabled(w, data)
-  let obj = format_station_version_list(ver, latest_v, newer, ch, auto_on, read_auto_update_when(w, data), read_release_override_json(app_dir))
+  let obj = format_station_version_list(ver, latest_v, ch, auto_on, read_auto_update_when(w, data), override_doc)
   text_result(base_codec::json_stringify(obj), false)
 }
 
@@ -366,12 +363,15 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
 fn format_station_version_list(
   ver : String,
   latest_v : base_codec::Json,
-  newer : Bool,
   ch : String,
   auto_on : Bool,
   auto_when : Option[base_codec::Json],
   override_doc : Option[base_codec::Json],
 ) -> base_codec::Json {
+  let newer = match latest_v {
+    Str(lv) => override_doc.is_none() && lv != "" && lv != ver
+    _ => false
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("version", base_codec::json_str(ver)),
     ("latest", latest_v),
