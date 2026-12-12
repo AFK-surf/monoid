@@ -331,6 +331,41 @@ describe("telegram polling", () => {
     }
   });
 
+  it("keeps a photo's file when its update comes again after the files could not be written", async () => {
+    const dir = makeTemp();
+    const time = testClock();
+    const store = Store.open(":memory:", null, time.clock);
+    const cfg = hubConfig({ profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h") }], connects: [{ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "claude" } }] }, dir);
+    const fake = makeFake();
+    const state = new TelegramState(join(dir, "telegram-state.json"));
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+    const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "mybot" ? surface : undefined), drivers: [new FakeDriver("claude")], mcpUrl: "http://127.0.0.1:1/mcp", internal: null });
+    hub.actor = (() => ({ kick() {}, stop() {}, compact() {} })) as unknown as typeof hub.actor;
+    const db = (store as unknown as { db: { exec(sql: string): void; prepare(sql: string): { get(): Json } } }).db;
+    // (the files cannot be written the first time: a busy database in a handover, as a SQL trigger says it, no sleep)
+    db.exec("CREATE TEMP TABLE tg_fail (fail INTEGER); INSERT INTO tg_fail VALUES (1); CREATE TEMP TRIGGER tg_busy BEFORE INSERT ON main.deferred_files WHEN (SELECT fail FROM tg_fail) BEGIN SELECT RAISE(ABORT, 'database is busy'); END");
+    try {
+      const photo = update(7, message(10, "", { photo: [{ file_id: "f1", file_unique_id: "u1", width: 10, height: 10, file_size: 100 }] }));
+      fake.push([photo]);
+      await surface.start((ev) => hub.receive("mybot", ev));
+      await settle();
+      assert.equal(state.offset("k"), null, "not delivered: its offset is kept");
+      assert.equal(Number(db.prepare("SELECT count(*) AS c FROM entries").get().c), 0, "and its message is not kept without its files");
+      db.exec("UPDATE tg_fail SET fail = 0");
+      fake.push([photo]);
+      await time.adjust(1000);
+      await settle();
+      assert.equal(state.offset("k"), 8);
+      const thread = store.openThread("telegram:mybot", "tg_987654321", "tg_987654321", null, null);
+      assert.equal(store.messageCount(thread.id), 1);
+      assert.equal(Number(db.prepare("SELECT count(*) AS c FROM deferred_files").get().c), 1, "its file is recorded");
+    } finally {
+      await surface.stop();
+      await hub.shutdown();
+      store.close();
+    }
+  });
+
   it("names its sender to the agent as Telegram calls them, with their @username in the parentheses (`from=\"<name> (@<username>)\"`)", async () => {
     const dir = makeTemp();
     const time = testClock();
