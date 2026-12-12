@@ -367,7 +367,7 @@ export function counts(call: Call, name: string): boolean {
     case "lock":
       return call.name !== "state" && call.name !== "toggle" && call.name !== "dismiss" && call.name !== "pair" && call.name !== "pairCode" && call.name !== "pairCancel";
     case "lockPrompt":
-      return false;
+      return call.name === "approvePending";
     case "vault":
       return call.name !== "state" && call.name !== "lock" && call.name !== "open" && call.name !== "browseCandidates";
     case "password":
@@ -395,7 +395,7 @@ export const PASSWORD_CALLS = ["state", "setEnabled", "connect", "unlock", "lock
 export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss", "addStation", "joinStation", "renew", "removeDevice", "disable", "switchToMonoid", "pair", "pairCode", "pairCancel", "handOver", "confirmSigner", "restartOwn", "forgetOwn", "adoptNewRoot", "readyNewcomer"];
 
 /// The calls on a new device showing this one's code (views/pair.ts, `lockPrompts`).
-export const LOCK_PROMPT_CALLS = ["deny", "hide", "state"];
+export const LOCK_PROMPT_CALLS = ["deny", "hide", "state", "approvePending", "dismissPending"];
 
 /// What `client.metric` reports: a switch of the bar's place, the UI's hangs, the app's first page shown (and, where it
 /// was shown before what it shows was there, when that came: `first_page_ready`), a chat opened till its words show, an
@@ -687,7 +687,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     return { kind: "password", name: name.slice(9), workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name.startsWith("lockPrompt.") && LOCK_PROMPT_CALLS.includes(name.slice(11))) {
-    read(params, [["device", S, name === "lockPrompt.state" ? "opt" : "req"]]);
+    const pending = name === "lockPrompt.approvePending" || name === "lockPrompt.dismissPending";
+    read(params, pending ? [["id", S, "req"]] : [["device", S, name === "lockPrompt.state" ? "opt" : "req"]]);
     return { kind: "lockPrompt", name: name.slice(11), params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name.startsWith("lock.") && LOCK_CALLS.includes(name.slice(5))) {
