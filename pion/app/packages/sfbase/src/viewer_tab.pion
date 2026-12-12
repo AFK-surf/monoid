@@ -935,6 +935,11 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // 复制: the whole picture on the clipboard, a check a moment after (as the whole window's bar has it: image_tools)
   let copy_image = fn() { vw.ask_copy() }
   slot(tab_keys_drop_copy, fn() { (gives || !vw.upgrading()) && vw.bytes.get() is Some(_) && vw.shown_kind() == Some(KImage) }, fn() { Some(sf::menu_item_of(sf::t("common.copy"), fn() { copy_image() |> ignore }, icon="copy")) }, fn(x) { sf::copy_tool_node(x, ink, corner, copy_image, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore })
+  if vw.video_copy_action(src) is Some(copy) {
+    slot(tab_keys_drop_copy, fn() { gives || !vw.upgrading() }, fn() { Some(sf::menu_item_of(sf::t("web-main.preview.copyVideo"), copy, icon="copy")) }, fn(x) {
+      sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "copy", label: sf::t("web-main.preview.copyVideo"), on: false, disabled: false } }, ink, corner, copy, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
+    })
+  }
   // 在访达中显示: where this file is on this device (local station or downloaded here)
   slot(tab_keys_drop_reveal, fn() { hostapi::reveals_files() && (gives || !vw.upgrading()) && !vw.coming() && vw.saved_path() != "" }, fn() { Some(sf::menu_item_of(reveal_words(), fn() { vw.reveal_saved() }, icon="folder")) }, fn(x) {
     sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "folder", label: reveal_words(), on: false, disabled: false } }, ink, corner, fn() { vw.reveal_saved() }, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail")

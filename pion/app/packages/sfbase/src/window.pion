@@ -739,6 +739,9 @@ pub fn window_page_on_top(p : Page) -> Unit {
 ///|
 /// Window `wid` of this run closed (@ui.when_window_closed): forgotten, and what it showed told (window_page_left).
 fn window_here_gone(wid : Int) -> Unit {
+  if video_copy_window() is Some(owner) && owner.wid == wid {
+    video_copy_clear()
+  }
   // (what the window told the core of its attention and the chat it showed let go of, its alone, whatever it showed or
   // gave back before it closed: app_frame.pion)
   focus_window_closed(wid)

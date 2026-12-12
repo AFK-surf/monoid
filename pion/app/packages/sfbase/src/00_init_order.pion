@@ -633,7 +633,7 @@ let doc_note_w : Double = 320.0
 pub let doc_notes_foot_room : Double = 56.0
 
 // origin: downloads.mbt:20:1:29:29
-let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), unread: 0 }
+let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0 }
 
 // origin: downloads.mbt:25:1:49:49
 let saved_paths : sf::LiveMap[String, String] = sf::LiveMap::new()
@@ -7038,6 +7038,9 @@ let words_keys : String =
 "web-main.preview.closeKey\u{1e}" +
 "web-main.preview.comments\u{1e}" +
 "web-main.preview.copyPath\u{1e}" +
+"web-main.preview.copyVideo\u{1e}" +
+"web-main.preview.copyVideoAgain\u{1e}" +
+"web-main.preview.copyVideoWait\u{1e}" +
 "web-main.preview.dimensions\u{1e}" +
 "web-main.preview.download\u{1e}" +
 "web-main.preview.files\u{1e}" +
@@ -11975,6 +11978,9 @@ let en_packed : String =
 "Close (Esc)\u{1e}" +
 "{count} comments\u{1f}{count} comment\u{1e}" +
 "Copy path\u{1e}" +
+"Copy video\u{1e}" +
+"Video not copied. Click “Copy video” again.\u{1e}" +
+"Downloading the video. It will be copied when ready.\u{1e}" +
 "Dimensions\u{1e}" +
 "Download\u{1e}" +
 "{count} files\u{1f}{count} file\u{1e}" +
@@ -16900,6 +16906,9 @@ let ja_packed : String =
 "閉じる（Esc）\u{1e}" +
 "{count} 件のコメント\u{1e}" +
 "パスをコピー\u{1e}" +
+"動画をコピー\u{1e}" +
+"動画はコピーされていません。もう一度「動画をコピー」をクリックしてください\u{1e}" +
+"ダウンロードが完了すると動画がコピーされます\u{1e}" +
 "寸法\u{1e}" +
 "ダウンロード\u{1e}" +
 "{count} 個のファイル\u{1e}" +
@@ -21825,6 +21834,9 @@ let ko_packed : String =
 "닫기 (Esc)\u{1e}" +
 "댓글 {count}개\u{1e}" +
 "경로 복사\u{1e}" +
+"동영상 복사\u{1e}" +
+"동영상이 복사되지 않았습니다. ‘동영상 복사’를 다시 클릭해 주세요\u{1e}" +
+"다운로드가 끝나면 동영상이 자동으로 복사됩니다\u{1e}" +
 "해상도\u{1e}" +
 "다운로드\u{1e}" +
 "파일 {count}개\u{1e}" +
@@ -26750,6 +26762,9 @@ let zh_packed : String =
 "关闭（Esc）\u{1e}" +
 "{count} 条评论\u{1e}" +
 "复制路径\u{1e}" +
+"复制视频\u{1e}" +
+"视频未复制，请再点「复制视频」\u{1e}" +
+"正在下载，完成后会自动复制视频\u{1e}" +
 "尺寸\u{1e}" +
 "下载\u{1e}" +
 "{count} 个文件\u{1e}" +
@@ -31675,6 +31690,9 @@ let zh_tw_packed : String =
 "關閉（Esc）\u{1e}" +
 "{count} 則留言\u{1e}" +
 "複製路徑\u{1e}" +
+"複製影片\u{1e}" +
+"影片尚未複製，請再按一次「複製影片」\u{1e}" +
+"正在下載，完成後會自動複製影片\u{1e}" +
 "尺寸\u{1e}" +
 "下載\u{1e}" +
 "{count} 個檔案\u{1e}" +

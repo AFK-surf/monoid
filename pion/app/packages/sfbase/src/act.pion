@@ -83,13 +83,18 @@ pub fn copy_out(text : String, said? : String) -> Unit {
 /// Says `words` in the toast from the next frame on (from a call's answer, between frames), with a button of
 /// `action`'s words on it doing `run` ("" none).
 pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit {
+  toast_to(app.toast, words, action?=action, run?=run)
+}
+
+// A page window can share its shell with another window, but has its own toast.
+fn toast_to(target : signals::Signal[ToastSaid], words : String, action? : String, run? : () -> Unit) -> Unit {
   let action = match action { Some(v) => v, None => "" }
   let run = match run { Some(v) => v, None => fn() { } }
 
   // (its words, which saying it is, its button and what that does said as one: what reads them never sees one without
   // the others)
-  let n = signals::untracked(fn() { app.toast.get().n }) + 1
-  app.toast.set(ToastSaid::{ words: words, n: n, action: action, run: run })
+  let n = target.untracked().n + 1
+  target.set(ToastSaid::{ words: words, n: n, action: action, run: run })
 }
 
 ///|
