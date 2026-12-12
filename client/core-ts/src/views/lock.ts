@@ -22,6 +22,8 @@
 // Calls (lockPrompt.<name> {device}), on a new device showing this one's code (views/pair.ts):
 //   deny                    turned away
 //   hide                    its prompt closed: no longer shown, the code still good
+//   approvePending {id}     an approval proved here that did not finish, asked again on the person's press
+//   dismissPending {id}     that one no longer offered
 //
 // A station that refuses this device for the lock (`lock_unconfirmed`) is not asked again until the lock moves on
 // (someone confirmed something): what waits for it then is tried at once.
@@ -4491,14 +4493,17 @@ function ownPendingRows(inner: Inner, ws: string, mine: readonly Pending[]): Pen
 /// The `lockPrompts` topic: the new devices showing a code of this one's to type (views/pair.ts), and the members'
 /// devices waiting on this one for a vault's key (views/vault.ts `vaultAsks`), wherever the person is.
 export function promptsView(inner: Inner): J {
-  return { pairing: pairs.shown(inner), asks: vaultAsks(inner) };
+  return { pairing: pairs.shown(inner), asks: vaultAsks(inner), pendingApprovals: pairs.pending(inner) };
 }
 
 /// A `lockPrompt.*` call: `deny {device}`, a new device showing this one's code turned away (views/pair.ts); `hide
-/// {device}`, its prompt closed; `state`, the topic's value (tests, scripts).
+/// {device}`, its prompt closed; `approvePending {id}`, an approval proved here that did not finish, asked again on the
+/// person's press; `dismissPending {id}`, that one no longer offered; `state`, the topic's value (tests, scripts).
 export function runPrompt(inner: Inner, name: string, params: Record<string, unknown>, _ctx: SpanContext | null): Effect.Effect<unknown, CoreError> {
   if (name === "state") return Effect.succeed(promptsView(inner));
-  if (name === "deny") pairs.deny(inner, str(params.device) ?? "");
+  if (name === "approvePending") return pairs.approvePending(inner, str(params.id) ?? "");
+  if (name === "dismissPending") return pairs.dismissPending(inner, str(params.id) ?? "");
+  if (name === "deny") return pairs.deny(inner, str(params.device) ?? "");
   else if (name === "hide") pairs.hide(inner, str(params.device) ?? "");
   else return Effect.fail(CoreError.invalid(`no lockPrompt call ${name}`));
   return Effect.succeed(null);
@@ -4508,8 +4513,12 @@ export function runPrompt(inner: Inner, name: string, params: Record<string, unk
 /// device's own try to be approved, and the calls of that try.
 export const pairs: {
   shown(inner: Inner): J[];
+  /// The approvals proved here that did not finish, offered again (views/pair.ts `pendingShown`), and their calls.
+  pending(inner: Inner): J[];
+  approvePending(inner: Inner, id: string): Effect.Effect<unknown, CoreError>;
+  dismissPending(inner: Inner, id: string): Effect.Effect<null, CoreError>;
   mine(inner: Inner, ws: string): J | null;
-  deny(inner: Inner, device: string): void;
+  deny(inner: Inner, device: string): Effect.Effect<null, CoreError>;
   hide(inner: Inner, device: string): void;
   moved(inner: Inner, ws: string): void;
   reading(inner: Inner, ws: string): void;
@@ -4529,7 +4538,7 @@ export const pairs: {
   /// (views/pair.ts `personalDialled`, `personalUnverified`).
   dialled(inner: Inner, sub: string): readonly PersonDevice[];
   unverified(inner: Inner, sub: string): boolean;
-} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, adoptingGenesis: () => null, waiting: () => false, active: () => false };
+} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], pending: () => [], approvePending: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), dismissPending: () => Effect.succeed(null), mine: () => null, deny: () => Effect.succeed(null), hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, adoptingGenesis: () => null, waiting: () => false, active: () => false };
 
 /// The draft of turning it on: the devices that came to the stations (that asked the cloud for credentials, where no
 /// station says), the stations asked whether they understand a lock (GET /lock: one from before answers 404).

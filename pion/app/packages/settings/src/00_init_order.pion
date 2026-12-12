@@ -196,6 +196,10 @@ let fx : SettingsFixture = SettingsFixture::{
   pairing_code: "482915",
   pairing_more: false,
   pairing_clarity: false,
+  pending_approval: false,
+  pending_approval_ended: "",
+  pending_approval_id: "",
+  pending_partial: false,
   protecting: false,
   pending: [],
   upgrade: "",
@@ -603,6 +607,7 @@ pub let local_read_ms : Double = 3000.0
 
 // origin: lock_prompts.mbt:9:1:38:38
 let prompts_closed : Array[String] = []
+let pending_closed : Array[String] = []
 
 // origin: lock_prompts.mbt:238:1:31:31
 fn pair_column() -> ui::Style {
@@ -2558,6 +2563,7 @@ let words_keys : String =
 "common.saving\u{1e}" +
 "core-logic.choose.account.auto\u{1e}" +
 "core-logic.format.connection.connected\u{1e}" +
+"core-misc.lock.listSep\u{1e}" +
 "core-misc.lock.restartNote\u{1e}" +
 "core-views.admin.plan.admin\u{1e}" +
 "core-views.admin.plan.beta\u{1e}" +
@@ -3561,6 +3567,13 @@ let words_keys : String =
 "web-pages.security.pairWaitStationNamed\u{1e}" +
 "web-pages.security.pairWaitStations\u{1e}" +
 "web-pages.security.pairWrong\u{1e}" +
+"web-pages.security.pendingApprove\u{1e}" +
+"web-pages.security.pendingBody\u{1e}" +
+"web-pages.security.pendingBodyOther\u{1e}" +
+"web-pages.security.pendingDismiss\u{1e}" +
+"web-pages.security.pendingNotKept\u{1e}" +
+"web-pages.security.pendingPartialFailed\u{1e}" +
+"web-pages.security.pendingTitle\u{1e}" +
 "web-pages.security.promptFor\u{1e}" +
 "web-pages.security.protected\u{1e}" +
 "web-pages.security.recent\u{1e}" +
@@ -5035,6 +5048,7 @@ let en_packed : String =
 "Saving\u{1e}" +
 "Auto\u{1e}" +
 "Online\u{1e}" +
+"; \u{1e}" +
 "Choosing “My other devices are all gone” makes this device your only trusted device; workspaces with security mode on will need to remove and re-add you first, and your other devices will need to be approved again.\u{1e}" +
 "Admin\u{1e}" +
 "Beta\u{1e}" +
@@ -6038,6 +6052,13 @@ let en_packed : String =
 "You can open the workspace when {stations} comes online.\u{1e}" +
 "You can open the workspace when {others} or {last} comes online.\u{1e}" +
 "That security code isn't right; {n} tries left\u{1e}" +
+"Approve\u{1e}" +
+"This device's security code was already checked here, but its approval didn't finish. If it's your device, select Approve; no security code is needed again.\u{1e}" +
+"This device's security code was already checked here, but its approval didn't finish. Confirm the requester and permissions before selecting Approve; no security code is needed again.\u{1e}" +
+"Ignore\u{1e}" +
+"Approved, but this device couldn't save that it was: {error}\u{1e}" +
+"Some workspaces didn't finish approving; you can continue later under Settings › Security: {error}\u{1e}" +
+"Finish approving a device\u{1e}" +
 "Requesting access to\u{1e}" +
 "Protected\u{1e}" +
 "new\u{1e}" +
@@ -7500,6 +7521,7 @@ let ja_packed : String =
 "保存中\u{1e}" +
 "自動割り当て\u{1e}" +
 "オンライン\u{1e}" +
+"；\u{1e}" +
 "「他のデバイスがすべて手元にない」を選ぶと、このデバイスが唯一の信頼済みデバイスになります。セキュリティモードがオンのワークスペースでは一度あなたを削除して再追加する必要があり、他のデバイスも再承認が必要になります。\u{1e}" +
 "管理者\u{1e}" +
 "ベータ版\u{1e}" +
@@ -8503,6 +8525,13 @@ let ja_packed : String =
 "{stations} がオンラインになると、ワークスペースを開けます。\u{1e}" +
 "{others} または {last} のいずれかがオンラインになると、ワークスペースを開けます。\u{1e}" +
 "セキュリティコードが正しくありません（残り {n} 回）\u{1e}" +
+"承認\u{1e}" +
+"このデバイスのセキュリティコードはここで確認済みですが、承認が完了していません。ご自身のデバイスであれば「承認」を選んでください。セキュリティコードの再入力は不要です。\u{1e}" +
+"このデバイスのセキュリティコードはここで確認済みですが、承認が完了していません。申請者と権限を確認してから「承認」を選んでください。セキュリティコードの再入力は不要です。\u{1e}" +
+"無視\u{1e}" +
+"承認しましたが、このデバイスに承認結果を保存できませんでした：{error}\u{1e}" +
+"一部のワークスペースで承認が完了しませんでした。後で「設定 › セキュリティ」から続行できます：{error}\u{1e}" +
+"未完了のデバイス承認\u{1e}" +
 "アクセス申請先\u{1e}" +
 "保護済み\u{1e}" +
 "新規\u{1e}" +
@@ -9965,6 +9994,7 @@ let ko_packed : String =
 "저장 중\u{1e}" +
 "자동 배정\u{1e}" +
 "온라인\u{1e}" +
+"; \u{1e}" +
 "'다른 기기가 모두 없습니다'를 선택하면 이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 보안 모드가 켜진 워크스페이스에서는 회원님을 제외했다가 다시 추가해야 하며, 다른 기기도 다시 승인을 받아야 합니다.\u{1e}" +
 "관리자\u{1e}" +
 "베타\u{1e}" +
@@ -10968,6 +10998,13 @@ let ko_packed : String =
 "{stations}이(가) 온라인 상태가 되면 워크스페이스를 열 수 있습니다.\u{1e}" +
 "{others} 또는 {last} 중 한 곳이 온라인 상태가 되면 워크스페이스를 열 수 있습니다.\u{1e}" +
 "보안 코드가 맞지 않습니다. {n}번 더 시도할 수 있습니다\u{1e}" +
+"승인\u{1e}" +
+"이 기기의 보안 코드는 여기서 이미 확인되었지만 승인이 완료되지 않았습니다. 본인 기기가 맞으면 ‘승인’을 누르세요. 보안 코드를 다시 입력할 필요는 없습니다.\u{1e}" +
+"이 기기의 보안 코드는 여기서 이미 확인되었지만 승인이 완료되지 않았습니다. 요청자와 권한을 확인한 뒤 ‘승인’을 누르세요. 보안 코드를 다시 입력할 필요는 없습니다.\u{1e}" +
+"무시\u{1e}" +
+"승인했지만 이 기기에 승인 결과를 저장하지 못했습니다: {error}\u{1e}" +
+"일부 워크스페이스 승인이 완료되지 않았습니다. 나중에 설정 › 보안에서 계속할 수 있습니다: {error}\u{1e}" +
+"완료되지 않은 기기 승인\u{1e}" +
 "접근 요청 대상\u{1e}" +
 "보호됨\u{1e}" +
 "신규\u{1e}" +
@@ -12430,6 +12467,7 @@ let zh_packed : String =
 "正在保存\u{1e}" +
 "自动分配\u{1e}" +
 "在线\u{1e}" +
+"；\u{1e}" +
 "选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你的其它设备也需重新获批。\u{1e}" +
 "管理员\u{1e}" +
 "测试版\u{1e}" +
@@ -13433,6 +13471,13 @@ let zh_packed : String =
 "等 {stations} 上线后，你就能进入这个 workspace。\u{1e}" +
 "等 {others} 或 {last} 上线后，你就能进入这个 workspace。\u{1e}" +
 "安全码不对，还可以试 {n} 次\u{1e}" +
+"批准\u{1e}" +
+"这台设备已在此核对过安全码，但批准没有完成。确认是你的设备后点「批准」，无需再输入安全码。\u{1e}" +
+"这台设备已在此核对过安全码，但批准没有完成。确认申请人与权限无误后点「批准」，无需再输入安全码。\u{1e}" +
+"忽略\u{1e}" +
+"已批准，但这台设备没能记下批准结果：{error}\u{1e}" +
+"部分工作区尚未完成批准，可稍后在「设置 › 安全」中继续批准：{error}\u{1e}" +
+"待完成设备批准\u{1e}" +
 "申请访问\u{1e}" +
 "受保护\u{1e}" +
 "新增\u{1e}" +
@@ -14895,6 +14940,7 @@ let zh_tw_packed : String =
 "正在儲存\u{1e}" +
 "自動分配\u{1e}" +
 "線上\u{1e}" +
+"；\u{1e}" +
 "選「我的其他裝置都不在了」後，這台裝置會成為你唯一的受信任裝置；已開啟安全模式的 workspace 需先將你移出再重新新增，你的其他裝置也需重新獲得核准。\u{1e}" +
 "管理員\u{1e}" +
 "測試版\u{1e}" +
@@ -15898,6 +15944,13 @@ let zh_tw_packed : String =
 "等 {stations} 上線後，你就能進入這個 workspace。\u{1e}" +
 "等 {others} 或 {last} 上線後，你就能進入這個 workspace。\u{1e}" +
 "安全碼不正確，還可以試 {n} 次\u{1e}" +
+"核准\u{1e}" +
+"這台裝置已在此核對過安全碼，但核准尚未完成。確認是你的裝置後點選「核准」，不必再輸入安全碼。\u{1e}" +
+"這台裝置已在此核對過安全碼，但核准尚未完成。確認申請人與權限無誤後點選「核准」，不必再輸入安全碼。\u{1e}" +
+"忽略\u{1e}" +
+"已核准，但這台裝置未能記下核准結果：{error}\u{1e}" +
+"部分工作區尚未完成核准，可稍後在「設定 › 安全」中繼續核准：{error}\u{1e}" +
+"待完成的裝置核准\u{1e}" +
 "申請存取\u{1e}" +
 "受保護\u{1e}" +
 "新增\u{1e}" +

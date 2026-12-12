@@ -7,7 +7,7 @@
 // (`answer:<method> <route>?<query keys>`, a station request's route as its trace names it, `answer:other` for any
 // other), one task (`task:<its name's first letters>`, `task:fibers` for one unnamed), a frame (`frame`), a topic a frame
 // said again (`refresh:<topic>`), a message's own drain (`drain_in:<its step>`, inside it), `flush`,
-// `md_ahead`, `maintenance:<part>`, `search:chat_find_walk` (a part of a search's walk). Its name is a topic's, a
+// `md_ahead`, `maintenance:<part>`, `search:chat_find_walk` (titles), `search:said_walk` (messages). Its name is a topic's, a
 // call's, a route's or a part's as the program names them: never what the person asked or wrote, nor a station or an
 // id. A turn of the thread is also counted whole by name, every step of it however short (`turn_begin`, `turn_top`:
 // held.pion), apart from the latest steps kept here.

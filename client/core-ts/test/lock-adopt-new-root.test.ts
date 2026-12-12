@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { t } from "../src/i18n.ts";
 import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
@@ -712,6 +713,8 @@ test("moved workspace lock (already-admitted): real two-Core PAKE E2E prompts as
     c.setAskCancelA(true);
     const cancelled = await askB(c, "lock.pairCode", { workspace: "ws", code });
     assert.equal(cancelled.error?.code, "pair_wrong", "cancelled biometric on Device A returns retryable error");
+    assert.equal(cancelled.error?.message, t("core-misc.lock.pairRetryCancelled"));
+    assert.deepEqual((await c.promptsA()).pendingApprovals, [], "a root confirmation cannot be resumed from Settings");
     assert.equal(c.asksA.length, 1, "Device A prompted askPerson once");
     assert.match(c.asksA[0]!, /批准|Approve/, "Device A prompt says approving another device, not self-switching");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "cancel MUST NOT swap pin");

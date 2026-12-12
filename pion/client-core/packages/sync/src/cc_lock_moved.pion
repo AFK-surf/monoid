@@ -1000,17 +1000,23 @@ fn ClientCore::forget_lock_safe(self : ClientCore, ws : String) -> Result[Unit, 
   }
 }
 
-/// Every moved lock held (the workspace in view's and the others') made again as the person's own pinned log changed:
-/// it is one of the logs their state is made of (`logsOf`), so what the `lock` topic and the authorization say
-/// follows it at once.
+/// Refresh moved locks and linear locks bound to this person when their pinned log changes.
+/// The lock topic, pending approvals and authorization all read this state.
 fn ClientCore::refresh_all_moved_effective(self : ClientCore) -> Unit {
   let wss : Array[String] = []
-  if self.moved_held(self.workspace).is_some() {
+  let sub = self.membership.effective_sub()
+  let follows = fn(ws : String) -> Bool {
+    match self.held_lock_state(ws) {
+      Some(st) => st.moved.is_some() || (!st.disabled && st.persons.contains(sub))
+      None => false
+    }
+  }
+  if follows(self.workspace) {
     wss.push(self.workspace)
   }
   let ks = self.extra_locks.keys()
   for i in 0..<ks.length() {
-    if ks[i] != self.workspace && self.moved_held(ks[i]).is_some() {
+    if ks[i] != self.workspace && follows(ks[i]) {
       wss.push(ks[i])
     }
   }

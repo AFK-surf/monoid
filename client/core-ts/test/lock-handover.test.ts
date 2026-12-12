@@ -209,7 +209,7 @@ test("a member the chain named with only a web page, after the move: their first
   const r5 = new Log("r5");
   for (const c of Object.values(w.stations)) await c.bring(r5, false, "ws");
   const { answer, done } = await w.firstApp("r5", r5);
-  assert.deepEqual(answer, { t: "code", workspaces: ["ws"] }, "a code shown");
+  assert.deepEqual(answer, { t: "code", workspaces: ["ws"], v: 2 }, "a code shown");
   assert.equal(done?.error, undefined, done?.error?.message);
   assert.equal(w.asked(), 1, "the owner asked once, for the admit");
   assert.deepEqual(w.said().map((x) => x.what), ["member.remove r5", "member r5 admin"], "said with the role the state gives them");
@@ -444,7 +444,7 @@ test("a member with only a web page, moved by itself, the page run out: their fi
   const r5 = new Log("r5");
   for (const c of Object.values(w.stations)) await c.bring(r5, false, "ws");
   const { answer, done } = await w.firstApp("r5", r5);
-  assert.deepEqual(answer, { t: "code", workspaces: ["ws"] }, "a code shown on the owner's device");
+  assert.deepEqual(answer, { t: "code", workspaces: ["ws"], v: 2 }, "a code shown on the owner's device");
   assert.equal(done?.error, undefined, done?.error?.message);
   assert.equal(w.asked(), 1, "the owner asked once");
   const app = admitted("r5", r5.app, "admin");
@@ -790,7 +790,7 @@ test("no log at all: approving their own web page face to face begins their log 
   const [trusted, conn] = await pipe();
   w.inner.runner.fork(serveTrusted(w.inner, page.hex, w.base.hex, trusted));
   const first = await w.run(Effect.andThen(conn.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: w.g.credential("ws", page.hex, "s1") }], kind: "web", label: "Chrome", sign_key: null }), conn.next()));
-  assert.deepEqual(first.ok, { t: "code", workspaces: ["ws"] }, "a code shown here, by their own device");
+  assert.deepEqual(first.ok, { t: "code", workspaces: ["ws"], v: 2 }, "a code shown here, by their own device");
   const code = ((await prompts()).pairing as { device: string; code: string }[]).find((p) => p.device === page.hex)!.code;
   const done = await w.run(tryOne(w.inner, { id: w.base.hex, d: conn, workspaces: ["ws"] }, page.hex, code));
   assert.equal(done.error, undefined, done.error?.message);
@@ -806,7 +806,7 @@ test("no log at all: approving their own new app face to face (it asks to join t
   const [trusted, conn] = await pipe();
   w.inner.runner.fork(serveTrusted(w.inner, id, w.base.hex, trusted));
   const first = await w.run(Effect.andThen(conn.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: w.g.credential("ws", id, "s1") }], kind: "app", label: "Pixel", sign_key: SIGNS, personal: { subs: ["s1"], key: k.id } }), conn.next()));
-  assert.deepEqual(first.ok, { t: "code", workspaces: ["person:s1"] }, "a code shown here, by their own device");
+  assert.deepEqual(first.ok, { t: "code", workspaces: ["person:s1"], v: 2 }, "a code shown here, by their own device");
   const code = ((await prompts()).pairing as { device: string; code: string }[]).find((p) => p.device === id)!.code;
   const done = await w.run(tryOne(w.inner, { id: w.base.hex, d: conn, workspaces: ["person:s1"] }, id, code));
   assert.equal(done.error, undefined, done.error?.message);

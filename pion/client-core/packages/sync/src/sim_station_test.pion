@@ -1781,6 +1781,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for r in self.sim_search_listed_messages(p, exclude_led=(stmt == store::sql_search_picker_messages())) {
       rows.push(r)
     }
+  } else if stmt.starts_with(store::sql_said_again_head()) {
+    for r in self.sim_said_again(p, stmt) {
+      rows.push(r)
+    }
+  } else if stmt.starts_with(store::sql_said_part_head()) {
+    for r in self.sim_said_part(p, stmt) {
+      rows.push(r)
+    }
   } else if stmt.starts_with("SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said AS s WHERE s.station = ?1") {
     for r in self.sim_search_listed_candidates(p, stmt) {
       rows.push(r)
