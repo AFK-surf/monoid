@@ -105,13 +105,12 @@ pub fn viz_mermaid_node(v : view::View, src : Source, station : String, code : (
           sf::style_node(g, fn() { viz_wait_ground.then(ui::style(h=.Fixed(viz_first_height.to_double()))) }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
           g.box(fn(f) {
             sf::style_node(f, fn() { viz_wait_fill }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
-            // (breathing as every wait's shapes: whole to half and back in breath_ms, from moment 0 on, as breathe's)
-            f.alpha(.By(fn() {
-              let at = f.cycle(sf::breath_ms)
+            // (breathing as every wait's shapes: whole to half and back in breath_ms, from moment 0 on, as breathe's, with
+            // motion reduced too; a look by the clock on its ground alone, a frame of it building and painting nothing)
+            ui::cycle_look(f, sf::breath_ms, fn(at) {
               let way = if at < 0.5 { at * 2.0 } else { 2.0 - at * 2.0 }
-              1.0 - 0.5 * ui::Ease::InOut.at(way)
-            }), loc="src/sfbase/viz_mermaid_node.pion@stillfail")
-            |> ignore
+              ui::look(alpha=1.0 - 0.5 * ui::Ease::InOut.at(way))
+            }, held=false, same_box=true, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
           }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
           |> ignore
         }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
