@@ -7,7 +7,7 @@ import { parseAcpSessionId } from "../agents/generic-acp-id.ts";
 // read/transcript-soon.ts answers off the station's thread.
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { runtimeKind, type RuntimeKind } from "../agents/runtime.ts";
-import { isMarOwnedFile, sessionBytes } from "./mar-files.ts";
+import { isMarOwnedFile, sessionBytes } from "./mar-ids.ts";
 
 /// TimelineEntry as serde writes it: `tool`, `ok`, `callId`, `subagent` left out when none; `brief` when what it says is
 /// cut to what a history shows before it is opened (`brief`).
