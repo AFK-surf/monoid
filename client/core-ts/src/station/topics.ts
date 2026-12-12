@@ -77,7 +77,9 @@ const u64 = (v: unknown): number | null => (typeof v === "number" && Number.isIn
 export type LeftAt = { at: number; offset: number | null };
 
 /// A thread topic's window: entries `first ..= last` (`last` null: up to the end as it grows), opened `at` an entry.
-type Window = { first: number; last: number | null; at: number | null; atOffset: number | null; caught: number };
+/// `jumpGen`: the jumps asked of it (`latest`, `around`), counted as each is asked: one answered moves it only while none
+/// was asked after it, a page after or before only while none was asked since it was (Pion `ChatPage.jump_gen`).
+type Window = { first: number; last: number | null; at: number | null; atOffset: number | null; caught: number; jumpGen?: number };
 
 export function placeKey(station: string, thread: number): string {
   return `place/${station}/${thread}`;
@@ -115,7 +117,24 @@ export class StationTopics implements Owner {
   readonly #oldPlaces = new Set<string>();
   /// The thread topics whose window's entries are being read to open it (#thread): asked once while it reads, again
   /// once it ended (a stream back says to read it again).
-  readonly #bringing = new Set<string>();
+  /// The token of the read on its way (#bringRange): what a read let go of (its topic stopped, asked again) says after it
+  /// touches nothing of the one after it.
+  readonly #bringing = new Map<string, symbol>();
+  /// The range a thread topic's window asked that its station answered without (`incompleteReply`), with the stream it
+  /// was asked on: not asked again till the window, the chat's latest or the stream moves (Pion `ChatOpenSlot.gap_tried`).
+  readonly #gapTried = new Map<string, string>();
+  /// How many reads of a thread topic's range failed in a row (#bringRange's backoff).
+  readonly #gapMisses = new Map<string, number>();
+  /// The range a thread topic opened on and has not had whole yet (#opening's `bring`): asked again after its backoff
+  /// and as its station comes back, though the window is open (Pion `ChatOpenSlot.pending_range`).
+  readonly #pendingBring = new Map<string, [number, number]>();
+  /// The read of a thread topic's range on its way, let go of as the topic stops: its fiber, its lane and key in the
+  /// scheduler (the request itself let go of there), the range it asks, and whether it only waits out a backoff.
+  readonly #bringReads = new Map<string, { fiber: Fiber.Fiber<unknown, unknown>; lane: string; key: string; from: number; to: number; backoff: boolean }>();
+  /// The thread topics whose range read was let go of as no one showed them (`idle`): made again as shown again.
+  readonly #idleLetGo = new Set<string>();
+  /// The streams of its station opened as a thread topic's range was last looked at (`Link.streamsOpened`).
+  readonly #gapOpens = new Map<string, number>();
   /// Entries told as they were said (an event), by thread: they come in with a motion; the rest is caught up on.
   readonly told = new Map<string, Set<number>>();
   /// What runs for a topic while it is started (a drive folder kept as it is), by topic.
@@ -268,6 +287,8 @@ export class StationTopics implements Owner {
   resume(topic: Topic): void {
     const station = topicStation(topic);
     if (station === null) return;
+    // (its range read let go of as no one showed it: made again, so asked again)
+    if (topic.topic === "thread" && this.#idleLetGo.delete(topicKey(topic))) this.#core.store.invalidate(topic);
     this.#core.meshNow()?.refreshIdle?.(station);
     // What the agents spent, and the archive: read as a page shows them, not with each change while none does.
     if (topic.topic === "stationUsage") this.#sync.usageShown(station);
@@ -330,6 +351,11 @@ export class StationTopics implements Owner {
   }
 
   idle(topic: Topic): void {
+    // (a thread no one shows: its own range read let go of at once, its window kept; shown again, asked again)
+    if (topic.topic === "thread" && this.#bringReads.has(topicKey(topic))) {
+      this.#letGoBringRead(topicKey(topic));
+      this.#idleLetGo.add(topicKey(topic));
+    }
     if (topic.topic === "stationSearch") this.#sync.searchPaused(topic);
     if (topic.topic === "archivedRows") {
       const station = this.#stationOf(topic);
@@ -363,6 +389,12 @@ export class StationTopics implements Owner {
     this.#core.scheduler.prioritize(key, null);
     this.#windows.delete(key);
     this.#bringing.delete(key);
+    this.#gapTried.delete(key);
+    this.#gapMisses.delete(key);
+    this.#pendingBring.delete(key);
+    this.#gapOpens.delete(key);
+    this.#idleLetGo.delete(key);
+    this.#letGoBringRead(key);
     this.#firsts.delete(key);
     this.#liveTimelines.delete(key);
     this.#olders.delete(key);
@@ -960,6 +992,19 @@ export class StationTopics implements Owner {
       this.#windows.delete(tk);
       window = undefined;
     }
+    // (a stream of its station opened again since its range was last asked, the window open or not yet: what was
+    // answered without it, and a read of the stream before or its backoff, let go of; asked again now on this one, an
+    // answer of the one before coming late writes nothing)
+    if (this.#gapOpens.has(tk)) {
+      this.#sync.seen.read(station, "link");
+      const opens = this.#sync.link(station)?.streamsOpened ?? 0;
+      if (this.#gapOpens.get(tk) !== opens) {
+        this.#gapOpens.set(tk, opens);
+        this.#gapTried.delete(tk);
+        this.#gapMisses.delete(tk);
+        this.#letGoBringRead(tk);
+      }
+    }
     if (!window) {
       // (made again as its station is found down meanwhile: it opens then on what is held, #opening)
       this.#sync.seen.read(station, "link");
@@ -967,26 +1012,23 @@ export class StationTopics implements Owner {
       if (opening.bring && !this.#bringing.has(tk)) {
         const [from, to] = opening.bring;
         const entries = entriesOf(station, id);
-        this.#bringing.add(tk);
+        this.#pendingBring.set(tk, [from, to]);
         // Read, what is behind it (between what was held and it, after it) is brought after, its highest first: before
         // the window, so the chat shown is not made again for it.
-        const read = Effect.andThen(this.#sync.ask(station, `range/${id}/${from}`, this.#sync.channels.range(entries, from, to, { quiet: false })), Effect.sync(() => {
+        this.#bringRange(tk, station, id, from, to, latest, Effect.sync(() => {
           if (!data.evicted("entry", station, String(id)) && (this.#sync.channels.behind(entries) || this.#sync.channels.latestMissing(entries))) this.#sync.channels.bring(entries, Priority.shown, "latest");
         }));
-        this.#core.runner.fork(Effect.ignore(Effect.ensuring(read, Effect.sync(() => this.#bringing.delete(tk))), { log: "Unhandled", message: "range read" }));
       }
       if (!opening.window) return undefined;
       window = opening.window;
       this.#windows.set(tk, window);
     }
     const stop = window.last ?? Math.max(latest, span?.max ?? 0);
-    const held = data.logRange("entry", station, String(id), window.first, stop);
+    // (what it shows unbroken found a page at a time, then read: never what is held past a gap)
+    const last = this.#shownLast(station, id, window.first, stop);
+    const held = data.logRange("entry", station, String(id), window.first, last);
     const entries: unknown[] = [];
-    let last = window.first - 1;
-    for (let n = window.first; n <= stop && held.has(n); n++) {
-      entries.push(held.get(n));
-      last = n;
-    }
+    for (let n = window.first; n <= last; n++) entries.push(held.get(n));
     // What came as it was said comes in with a motion; what was read is caught up on.
     const told = this.told.get(`${station}\u0001${id}`);
     let caught = window.caught;
@@ -997,8 +1039,20 @@ export class StationTopics implements Owner {
     window.caught = Math.max(window.caught, caught);
     const row = data.chatOfThread(station, id);
     // A window kept to the chat's end is at its end even while the summary is ahead of what is held (a message just
-    // said, its entry on its way): what comes joins it as it does, not a page to load after it.
-    const value: Record<string, unknown> = { first: window.first, last, caught: Math.min(window.caught, last), entries, thread: summary, title: row === undefined ? null : (get(row, "title") ?? null), end: window.last === null };
+    // said, its entry on its way): what comes joins it as it does, not a page to load after it. Not where what is held
+    // goes on past a gap in it (an entry missed, a later one come): the gap is read (#mendGap), its end not reached
+    // till it is (Pion `newer: page.last || page.has_gap`).
+    const hasGap = window.last === null && span !== null && last < span.max;
+    const pending = this.#pendingBring.get(tk);
+    if (pending || hasGap) {
+      // (made again as its station comes back meanwhile: what it misses read then)
+      this.#sync.seen.read(station, "link");
+      const missing = pending ? this.#shownLast(station, id, pending[0], pending[1]) + 1 : null;
+      if (pending && missing !== null && missing > pending[1]) this.#pendingBring.delete(tk);
+      if (pending && missing !== null && missing <= pending[1]) this.#bringRange(tk, station, id, missing, pending[1], latest);
+      else if (hasGap) this.#bringRange(tk, station, id, last + 1, Math.min(last + PAGE, latest), latest);
+    }
+    const value: Record<string, unknown> = { first: window.first, last, caught: Math.min(window.caught, last), entries, thread: summary, title: row === undefined ? null : (get(row, "title") ?? null), end: window.last === null && !hasGap };
     // Of what is past `caught`, what came as it was said (the rest was caught up on, read or told again: attend.ts).
     const past: number[] = [];
     for (const n of told ?? []) if (n > window.caught && n >= window.first) past.push(n);
@@ -1010,6 +1064,87 @@ export class StationTopics implements Owner {
     if (window.at !== null) value.at = window.at;
     if (window.atOffset !== null) value.atOffset = window.atOffset;
     return { ok: value };
+  }
+
+  /// Entries `from..to` of a thread topic's chat read (its opening's range, what it has not had of it, the gap at the
+  /// end of a window kept to it), one read a topic at a time, while its station is reached; `then` after. One its station
+  /// answers without (`incompleteReply`) is not asked again till the range, the chat's latest or the stream moves; one
+  /// that fails is asked again after a backoff (`retryAfter`, longer each time in a row) as the topic is made again.
+  #bringRange(tk: string, station: string, id: number, from: number, to: number, latest: number, then: Effect.Effect<void> = Effect.void): void {
+    if (to < from || this.#bringing.has(tk) || !this.#sync.reachable(station)) return;
+    const asked = this.#gapKey(station, from, to, latest);
+    if (this.#gapTried.get(tk) === asked) return;
+    const token = Symbol();
+    const mine = () => this.#bringing.get(tk) === token;
+    const topic: Topic = { topic: "thread", station, thread: id };
+    this.#bringing.set(tk, token);
+    // (a key of its own: a thread's letters, read whole from 1, never let go of with it)
+    const what = `thread-range/${id}/${from}`;
+    const opens = this.#sync.link(station)?.streamsOpened ?? 0;
+    this.#gapOpens.set(tk, opens);
+    const read = this.#sync.ask(station, what, this.#sync.channels.range(entriesOf(station, id), from, to, { quiet: false })).pipe(
+      Effect.andThen(Effect.sync(() => {
+        if (mine()) this.#gapMisses.delete(tk);
+      })),
+      Effect.andThen(then),
+      Effect.catch((e) => Effect.suspend(() => {
+        if (!mine() || (this.#sync.link(station)?.streamsOpened ?? 0) !== opens) return Effect.void;
+        if (e.code === "bad_response") {
+          this.#gapTried.set(tk, asked);
+          return Effect.void;
+        }
+        const misses = this.#gapMisses.get(tk) ?? 0;
+        this.#gapMisses.set(tk, misses + 1);
+        const reading = this.#bringReads.get(tk);
+        if (reading) reading.backoff = true;
+        // timer: retry after a failure, with a backoff
+        return Effect.sleep(retryAfter(misses)).pipe(Effect.andThen(Effect.sync(() => {
+          if (!mine()) return;
+          this.#bringing.delete(tk);
+          if (this.#core.store.inUse(topic)) this.#core.store.invalidate(topic);
+        })));
+      })),
+    );
+    const fiber = this.#core.runner.fork(Effect.ignore(Effect.ensuring(read, Effect.sync(() => {
+      if (!mine()) return;
+      this.#bringing.delete(tk);
+      this.#bringReads.delete(tk);
+    })), { log: "Unhandled", message: "range read" }));
+    if (mine()) this.#bringReads.set(tk, { fiber: fiber as Fiber.Fiber<unknown, unknown>, lane: station, key: `${station} ${what}`, from, to, backoff: false });
+  }
+
+  /// What a thread topic's range asked is kept as, answered without it: the range, the chat's latest and the streams of
+  /// its station opened then.
+  #gapKey(station: string, from: number, to: number, latest: number): string {
+    return `${from} ${to} ${latest} ${this.#sync.link(station)?.streamsOpened ?? 0}`;
+  }
+
+  /// A thread topic's range read let go of: its request in the scheduler (where no one else waits on it) and its fiber.
+  #letGoBringRead(tk: string): void {
+    const reading = this.#bringReads.get(tk);
+    this.#bringReads.delete(tk);
+    this.#bringing.delete(tk);
+    if (!reading) return;
+    if (!reading.backoff) this.#core.scheduler.cancel(reading.lane, reading.key);
+    this.#core.runner.interrupt(reading.fiber);
+  }
+
+  /// The last entry from `first` on that is held unbroken, `to` at most: counted a page at a time, read only where
+  /// a page is not whole.
+  #shownLast(station: string, id: number, first: number, to: number): number {
+    const data = this.#core.data;
+    let last = first - 1;
+    while (last < to) {
+      const upto = Math.min(to, last + PAGE);
+      if (data.logCount("entry", station, String(id), last + 1, upto) === upto - last) {
+        last = upto;
+        continue;
+      }
+      const held = data.logRange("entry", station, String(id), last + 1, upto);
+      while (last < upto && held.has(last + 1)) last++;
+      return last;
+    }
+    return last;
   }
 
   /// Check one window now and resume on later turns. A pending probe is not evidence of a gap.
@@ -1184,6 +1319,18 @@ export class StationTopics implements Owner {
     return w ? [tk, w] : null;
   }
 
+  /// A jump asked of `window` (`latest`, `around`), counted as it is asked: its count.
+  #jump(window: Window): number {
+    window.jumpGen = (window.jumpGen ?? 0) + 1;
+    return window.jumpGen;
+  }
+
+  /// Whether `window` is still its thread's and no jump was asked of it since `jump`: what a call asked before it read
+  /// moves it only then (a jump asked after it wins, whichever answers first; one let go of and opened again is another's).
+  #stands(tk: string, window: Window, jump: number): boolean {
+    return this.#windows.get(tk) === window && (window.jumpGen ?? 0) === jump;
+  }
+
   /// The page before a chat's window into it (`chat.older`): from the device, else read now; `rows`, as many of its
   /// messages as its page asks for more (read back, a screen of them kept above what shows), else the page whole. Answers
   /// whether still older ones exist.
@@ -1204,11 +1351,14 @@ export class StationTopics implements Owner {
           return asked.first > 1;
         }
         const from = Math.max(1, before - PAGE);
+        const jump = window.jumpGen ?? 0;
         const held = () => this.#core.data.logRange("entry", station, String(id), from, before - 1);
         // Read now unless all held; its station not reached and it not held: not had now (said, not a page that never
         // comes).
         if (held().size < before - from && (!this.#sync.link(station) || !this.#sync.reachable(station))) return yield* Effect.fail(new CoreError("offline", downWords(this.#sync.link(station)?.state ?? { state: "offline" }, this.#core.views.stationName(station))));
         yield* this.#sync.channels.older(entriesOf(station, id), before, { quiet: false });
+        // (a jump asked meanwhile, or the window let go of: what it read is not put over it)
+        if (!this.#stands(tk, window, jump) || window.first !== before) return false;
         const items = held();
         let first = before;
         while (first > from && items.has(first - 1)) first--;
@@ -1223,17 +1373,38 @@ export class StationTopics implements Owner {
     });
   }
 
-  /// The page after a window short of its end (`chat.newer`): as many go at its start. Answers whether still newer
-  /// ones exist.
+  /// The page after a window short of its end (`chat.newer`), or after the gap in one kept to its end (#thread's
+  /// `end`): as many go at its start. Answers whether still newer ones exist.
   newer(station: string, id: number): Effect.Effect<boolean, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const found = this.#window(station, id);
-      if (!found || found[1].last === null) return false;
-      const window = found[1];
-      const after = window.last!;
+      if (!found) return false;
+      const [tk, window] = found;
       const latest = this.#latest(station, id);
+      // (from what it shows unbroken: a gap in it read first, as Pion's `shown_last`)
+      const after = this.#shownLast(station, id, window.first, window.last ?? latest);
+      if (window.last === null && after >= latest) return false;
       const to = Math.min(after + PAGE, latest);
-      yield* this.#sync.channels.range(entriesOf(station, id), after + 1, to, { quiet: false });
+      // (the same entries on their way already, its own gap read: not asked twice, the window made again as they come;
+      // the station answered that very ask without them: said so again, not asked of it again till a stream of it opens
+      // again or the chat goes further)
+      // (all of it held already, however it came: moved there now, nothing asked)
+      const whole = this.#core.data.logCount("entry", station, String(id), after + 1, to) >= to - after;
+      const reading = this.#bringReads.get(tk);
+      if (!whole && reading && !reading.backoff && reading.from <= after + 1 && reading.to >= to) return true;
+      const asked = this.#gapKey(station, after + 1, to, latest);
+      if (!whole && this.#gapTried.get(tk) === asked) return yield* Effect.fail(new CoreError("bad_response", t("station.core.incompleteReply")));
+      const jump = window.jumpGen ?? 0;
+      const startFirst = window.first;
+      const startLast = window.last;
+      // (answered without any more of it: the station's word, not asked the same again; a part of it come, asked again as
+      // the reader asks)
+      const had = this.#core.data.logCount("entry", station, String(id), after + 1, to);
+      yield* this.#sync.channels.range(entriesOf(station, id), after + 1, to, { quiet: false }).pipe(Effect.tapError((e) => Effect.sync(() => {
+        if (e.code === "bad_response" && this.#windows.get(tk) === window && this.#core.data.logCount("entry", station, String(id), after + 1, to) <= had) this.#gapTried.set(tk, asked);
+      })));
+      // (a jump asked meanwhile, the window let go of, or moved: what it read is not put over it)
+      if (!this.#stands(tk, window, jump) || window.first !== startFirst || window.last !== startLast) return true;
       const held = this.#core.data.logRange("entry", station, String(id), after + 1, to);
       let last = after;
       while (last < to && held.has(last + 1)) last++;
@@ -1247,13 +1418,18 @@ export class StationTopics implements Owner {
     });
   }
 
-  /// The thread's latest page in place of its window (`chat.latest`).
+  /// The thread's latest page in place of its window (`chat.latest`); one kept to its end is left as it is unless
+  /// what it shows stops at a gap.
   latest(station: string, id: number): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const found = this.#window(station, id);
-      if (!found || found[1].last === null) return;
+      if (!found) return;
+      // (asked now: a jump asked before it, still on its way, moves nothing once it comes)
+      const jump = this.#jump(found[1]);
       const latest = this.#latest(station, id);
+      if (found[1].last === null && this.#shownLast(station, id, found[1].first, latest) >= latest) return;
       yield* this.#sync.channels.range(entriesOf(station, id), Math.max(1, latest - PAGE + 1), latest, { quiet: false });
+      if (!this.#stands(found[0], found[1], jump)) return;
       const held = this.#core.data.logRange("entry", station, String(id), Math.max(1, latest - PAGE), latest);
       let first = latest;
       while (first > 1 && held.has(first - 1) && first > latest - PAGE + 1) first--;
@@ -1273,6 +1449,10 @@ export class StationTopics implements Owner {
   /// it nowhere (the window as it was).
   around(station: string, id: number, seq: number | null, ts: string | null = null): Effect.Effect<{ seq: number | null }, CoreError> {
     return Effect.gen({ self: this }, function* () {
+      // (asked now, the window open now: a jump asked before it, still on its way, moves nothing once it comes; one asked
+      // after it, or the window let go of while its time is looked for, wins)
+      const opened = this.#window(station, id);
+      const jump = opened ? this.#jump(opened[1]) : 0;
       let at = seq;
       if (at === null && ts !== null) {
         at = this.#core.data.messageAt(station, id, ts);
@@ -1285,13 +1465,18 @@ export class StationTopics implements Owner {
       const found = this.#window(station, id);
       const latest = this.#latest(station, id);
       if (!found || at < 1 || at > latest) return { seq: null };
+      if (opened && !this.#stands(opened[0], opened[1], jump)) return { seq: null };
       const window = found[1];
-      // Already in it, and not at its edge: left as it is (what is around it is on the page).
-      const end = window.last ?? latest;
-      if (at >= window.first && at <= end && (at - window.first >= AROUND || window.first === 1) && (end - at >= AROUND || window.last === null)) return { seq: at };
+      const mine = (window.jumpGen ?? 0);
+      // Already in what it shows unbroken, and not at its edge: left as it is (what is around it is on the page).
+      const end = this.#shownLast(station, id, window.first, window.last ?? latest);
+      const atEnd = window.last === null && end >= (this.#core.data.logEnds("entry", station, String(id))?.max ?? 0);
+      if (at >= window.first && at <= end && (at - window.first >= AROUND || window.first === 1) && (end - at >= AROUND || atEnd)) return { seq: at };
       const from = Math.max(at - PAGE, 1);
       const to = Math.min(at + PAGE - 1, latest);
-      yield* this.#sync.channels.range(entriesOf(station, id), from, to, { quiet: false });
+      // (a valid answer without some of it: about what is held of it, as Pion's `settle`; the entry itself not had, none)
+      yield* this.#sync.channels.range(entriesOf(station, id), from, to, { quiet: false, allowPartial: true });
+      if (!this.#stands(found[0], window, mine)) return { seq: null };
       const held = this.#core.data.logRange("entry", station, String(id), from, to);
       if (!held.has(at)) return { seq: null };
       let first = at;
