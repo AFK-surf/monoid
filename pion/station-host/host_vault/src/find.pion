@@ -424,7 +424,8 @@ fn choose_owner_vault(
   sub : String,
   allowed_devices : Array[String],
 ) -> Result[String, GrantError] {
-  let has_boxes = db.first("SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('vault_boxes','vault_box_signers') LIMIT 1", []).unwrap_or(None).is_some()
+  let has_boxes = db.has_schema("table", "vault_boxes").unwrap_or(false) ||
+  db.has_schema("table", "vault_box_signers").unwrap_or(false)
   let admitted = if has_boxes { admitted_box_devices(db, st.ws, st, sub, allowed_devices) } else { Map::new() }
   if has_boxes && admitted.length() == 0 {
     return Ok("")

@@ -19,6 +19,7 @@ import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import * as keymap from "../keymap.ts";
 import * as ops from "../ops.ts";
+import { MODEL_EDIT_FIELDS, modelDeltaValid } from "../profile-model-edits.ts";
 import { parseTopic, type Topic } from "../protocol.ts";
 import { LOOK_COLOURS, type MermaidLook } from "../mermaid.ts";
 import { draftAt } from "../refs.ts";
@@ -56,19 +57,19 @@ export type Call =
   | { kind: "deleteAccount"; account: string }
   | { kind: "op"; op: ops.Request }
   | { kind: "hubConnect"; op: ops.HubConnectOperation }
-  | { kind: "profileModels"; op: ops.Request; id: string; models?: unknown; disabledModels?: unknown }
+  | { kind: "profileModels"; op: ops.Request; id: string }
   | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
   | { kind: "widgetState"; op: ops.Request; key: string; path: string; state: unknown | undefined }
   | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean }
   | { kind: "stationJoin"; workspace: string; station: string; name: string | null; mode?: "full" | "tasks" }
-  | { kind: "chatSend"; station: string; thread: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null }
+  | { kind: "chatSend"; station: string; thread: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
   | { kind: "chatCreate"; station: string; ask: Record<string, unknown>; key?: string }
   | { kind: "shareIn"; scope: string; source: string; title: string | null; target: { station: string; id?: string }; key: string | null }
-  | { kind: "chatSendTo"; station: string; session: string; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null }
-  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option: string }
-  | { kind: "decisionReply"; station: string; thread: number; seq: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown }
+  | { kind: "chatSendTo"; station: string; session: string; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
+  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option: string; serialized?: boolean }
+  | { kind: "decisionReply"; station: string; thread: number; seq: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; serialized?: boolean }
   | { kind: "decisionDismiss"; op: ops.Request; station: string; thread: number; seq: number }
   /// A chat's side-panel tabs changed (chat-tabs.ts): by the key they are kept under, the tab.
   | { kind: "chatTabs"; chat: string; action: "open" | "close" | "closeOthers" | "closeRight" | "move" | "reopen" | "front" | "clear" | "replace"; tab: string | null; auto: boolean; was?: string; to?: number }
@@ -117,7 +118,7 @@ export type Call =
   /// `quiet`: the core's own (fill.ts), in the background: not waited on, and nothing a viewer let go; `noHedge`: brought
   /// after all else, never asked twice at once (requests.ts NO_HEDGE).
   | { kind: "stationFilePart"; station: string; key: string; name: string; offset: number; length: number; progress: boolean; stream: boolean; keep: number | null; quiet?: boolean; noHedge?: boolean; lane?: number; from?: unknown }
-  | { kind: "stationPoster"; station: string; key: string; name: string }
+  | { kind: "stationPoster"; station: string; key: string; name: string; refresh: boolean }
   /// A link's card's picture, or a file's peek's, its bytes beside: out of what the topic's read brought (peek-pictures.ts).
   | { kind: "linkPicture"; station: string; url: string; which: LinkPicture }
   | { kind: "peekPicture"; station: string; key: string; path: string; line: number | null }
@@ -164,8 +165,8 @@ export type Call =
   | { kind: "draftGet"; station: string; chat: string }
   | { kind: "composer"; key: string; act: ComposerAct }
   | { kind: "chatRef"; station: string; id: string; title: string; base: string | null; into: string | null }
-  | { kind: "chatOutsideRefs"; station: string; text: string }
-  | { kind: "chatOutsideShare"; station: string; text: string }
+  | { kind: "chatOutsideRefs"; station: string; text: string; serialized?: boolean }
+  | { kind: "chatOutsideShare"; station: string; text: string; serialized?: boolean; draftKey?: string | null; draftId?: string | null; contentRev?: number | null }
   | { kind: "chatXshareAdd"; station: string; id: string; workspace: string; prefer: string | null }
   /// A chat made public (views/publish.ts): what a snapshot would hold, one kept, one revoked.
   | { kind: "chatPublishPreview"; station: string; thread: number; turn: number | null }
@@ -366,7 +367,7 @@ export function counts(call: Call, name: string): boolean {
     case "lock":
       return call.name !== "state" && call.name !== "toggle" && call.name !== "dismiss" && call.name !== "pair" && call.name !== "pairCode" && call.name !== "pairCancel";
     case "lockPrompt":
-      return false;
+      return call.name === "approvePending";
     case "vault":
       return call.name !== "state" && call.name !== "lock" && call.name !== "open" && call.name !== "browseCandidates";
     case "password":
@@ -394,11 +395,12 @@ export const PASSWORD_CALLS = ["state", "setEnabled", "connect", "unlock", "lock
 export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss", "addStation", "joinStation", "renew", "removeDevice", "disable", "switchToMonoid", "pair", "pairCode", "pairCancel", "handOver", "confirmSigner", "restartOwn", "forgetOwn", "adoptNewRoot", "readyNewcomer"];
 
 /// The calls on a new device showing this one's code (views/pair.ts, `lockPrompts`).
-export const LOCK_PROMPT_CALLS = ["deny", "hide", "state"];
+export const LOCK_PROMPT_CALLS = ["deny", "hide", "state", "approvePending", "dismissPending"];
 
 /// What `client.metric` reports: a switch of the bar's place, the UI's hangs, the app's first page shown (and, where it
-/// was shown before what it shows was there, when that came: `first_page_ready`), a chat opened till its words show.
-const METRIC_KINDS = ["bar_switch", "ui_hang_summary", "first_page", "first_page_ready", "chat_open"] as const;
+/// was shown before what it shows was there, when that came: `first_page_ready`), a chat opened till its words show, an
+/// interaction that waited for the core till every wait it began was over (`interaction`).
+const METRIC_KINDS = ["bar_switch", "ui_hang_summary", "first_page", "first_page_ready", "chat_open", "interaction"] as const;
 export type MetricKind = (typeof METRIC_KINDS)[number];
 
 /// Strict allowlist of flat attributes accepted by `client.metric` (never user text, paths, or session IDs).
@@ -517,6 +519,9 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "worst_vol_switches",
   "worst_invol_switches",
   "worst_major_faults",
+  "page",
+  "via",
+  "untold",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {
@@ -682,7 +687,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     return { kind: "password", name: name.slice(9), workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name.startsWith("lockPrompt.") && LOCK_PROMPT_CALLS.includes(name.slice(11))) {
-    read(params, [["device", S, name === "lockPrompt.state" ? "opt" : "req"]]);
+    const pending = name === "lockPrompt.approvePending" || name === "lockPrompt.dismissPending";
+    read(params, pending ? [["id", S, "req"]] : [["device", S, name === "lockPrompt.state" ? "opt" : "req"]]);
     return { kind: "lockPrompt", name: name.slice(11), params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name.startsWith("lock.") && LOCK_CALLS.includes(name.slice(5))) {
@@ -807,8 +813,9 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       ["attachments", "value", "opt"],
       ["quotes", "value", "opt"],
       ["client", S, "opt"],
+      ["serialized", "bool", "opt"],
     ]);
-    return { kind: "chatSendTo", station: p.station as string, session: p.session as string, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null };
+    return { kind: "chatSendTo", station: p.station as string, session: p.session as string, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null, ...(p.serialized === true ? { serialized: true } : {}) };
   }
   if (bySession && (name === "chat.retry" || name === "chat.discard")) {
     const p = read(params, [
@@ -821,7 +828,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   switch (name) {
     case "chat.send": {
       const p = send(params);
-      return { kind: "chatSend", station: p.station as string, thread: p.thread as number, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null };
+      const serialized = get(params, "serialized") === true;
+      return { kind: "chatSend", station: p.station as string, thread: p.thread as number, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null, ...(serialized ? { serialized: true } : {}) };
     }
     case "decision.answer": {
       const p = read(params, [
@@ -829,10 +837,11 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["thread", "u64", "req"],
         ["seq", "u64", "req"],
         ["option", S, "req"],
+        ["serialized", "bool", "opt"],
       ]);
       const option = (p.option as string).trim();
       if (option === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
-      return { kind: "decisionAnswer", station: p.station as string, thread: p.thread as number, seq: p.seq as number, option };
+      return { kind: "decisionAnswer", station: p.station as string, thread: p.thread as number, seq: p.seq as number, option, ...(p.serialized === true ? { serialized: true } : {}) };
     }
     case "decision.reply": {
       const p = read(params, [
@@ -842,13 +851,14 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["text", S, "req"],
         ["attachments", "values", "default"],
         ["quotes", "values", "default"],
+        ["serialized", "bool", "opt"],
       ]);
       const text = (p.text as string).trim();
       const attachments = p.attachments as unknown[];
       const quotes = p.quotes as unknown[];
       const files = uploads();
       if (text === "" && attachments.length === 0 && files.length === 0 && quotes.length === 0) throw CoreError.invalid(t("core-misc.params.empty_reply"));
-      return { kind: "decisionReply", station: p.station as string, thread: p.thread as number, seq: p.seq as number, text, attachments, ...(files.length ? { uploads: files } : {}), quotes };
+      return { kind: "decisionReply", station: p.station as string, thread: p.thread as number, seq: p.seq as number, text, attachments, ...(files.length ? { uploads: files } : {}), quotes, ...(p.serialized === true ? { serialized: true } : {}) };
     }
     case "station.updateNotice": {
       const p = read(params, [
@@ -1180,15 +1190,28 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       const p = read(params, [
         ["station", S, "req"],
         ["text", S, "req"],
+        ["serialized", "bool", "opt"],
       ]);
-      return { kind: "chatOutsideRefs", station: p.station as string, text: p.text as string };
+      return { kind: "chatOutsideRefs", station: p.station as string, text: p.text as string, ...(p.serialized === true ? { serialized: true } : {}) };
     }
     case "chat.outsideShare": {
       const p = read(params, [
         ["station", S, "req"],
         ["text", S, "req"],
+        ["serialized", "bool", "opt"],
+        ["draftKey", S, "opt"],
+        ["draftId", S, "opt"],
+        ["contentRev", "u32", "opt"],
       ]);
-      return { kind: "chatOutsideShare", station: p.station as string, text: p.text as string };
+      return {
+        kind: "chatOutsideShare",
+        station: p.station as string,
+        text: p.text as string,
+        ...(p.serialized === true ? { serialized: true } : {}),
+        ...(p.draftKey !== null ? { draftKey: p.draftKey as string } : {}),
+        ...(p.draftId !== null ? { draftId: p.draftId as string } : {}),
+        ...(p.contentRev !== null ? { contentRev: p.contentRev as number } : {}),
+      };
     }
     case "chat.xshareAdd": {
       const p = read(params, [
@@ -1531,8 +1554,9 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["station", S, "req"],
         ["key", S, "req"],
         ["name", S, "req"],
+        ["refresh", "bool", "default"],
       ]);
-      return { kind: "stationPoster", station: p.station as string, key: p.key as string, name: p.name as string };
+      return { kind: "stationPoster", station: p.station as string, key: p.key as string, name: p.name as string, refresh: p.refresh as boolean };
     }
     case "cache.usage": {
       const p = read(params, [["first", "u32", "opt"]]);
@@ -1658,16 +1682,18 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     }
     return { kind: "profilesReorder", scope: scope ?? "", station: station === "" ? null : station, keys: p.keys as string[] };
   }
-  if (name === "profile.put" && (get(get(params, "input"), "models") !== undefined || get(get(params, "input"), "disabledModels") !== undefined)) {
+  if (name === "profile.put" && MODEL_EDIT_FIELDS.some((field) => get(get(params, "input"), field) !== undefined)) {
     const op = ops.request(name, params)!;
-    const models = get(get(params, "input"), "models");
-    const disabledModels = get(get(params, "input"), "disabledModels");
+    const input = get(params, "input");
+    const models = get(input, "models");
+    const disabledModels = get(input, "disabledModels");
+    if (!modelDeltaValid(input)) throw CoreError.invalid(t("core-misc.params.bad_models"));
     if (models !== undefined && (!Array.isArray(models) || !models.every((m) => typeof m === "string"))) throw CoreError.invalid(t("core-misc.params.bad_models"));
     if (disabledModels !== undefined && disabledModels !== null && (!Array.isArray(disabledModels) || !disabledModels.every((m) => typeof m === "string"))) {
       throw CoreError.invalid(t("core-misc.params.bad_models"));
     }
     const id = get(params, "id");
-    return { kind: "profileModels", op, id: typeof id === "string" ? id : "", models, disabledModels };
+    return { kind: "profileModels", op, id: typeof id === "string" ? id : "" };
   }
   // What a visualization's widget kept, read (`state` undefined) or kept: kept on the device as well (station/calls.ts
   // widgetState).

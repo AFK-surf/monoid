@@ -2,7 +2,8 @@
  * counting what it is asked), Pion's runtime (`pion_enter_mt`, `mb_core_attach_pion_runtime`) and a platform of the
  * test's own, with the real `core_mode_switch.c` on a test clock in a directory of its own, process after process:
  *
- *   - the default: Hermes, every call to it, Pion never entered; the switch says it is there and off;
+ *   - stable's default: Hermes, every call to it, Pion never entered; the switch says it is there and off;
+ *   - a beta's default: Pion, shown on, `pending` kept; switched off, Hermes from the next start;
  *   - the switch turned on (`core_mode_set`): the next process runs Pion, MT mode and its driver once, every call to it,
  *     `pending` kept; `boot_ready` heard (and handed on to the platform's own: the updater's health) and 10 s later
  *     healthy, `pending` cleared;
@@ -12,7 +13,9 @@
  *   - time behind is no hang; a clean stop is no crash;
  *   - STILLFAIL_CORE_RUNTIME chooses alone, and the switch still keeps the next start's choice;
  *   - `host_detail` and `host_tell` the switch does not take go to the platform's own;
- *   - a build's name as a platform reads it (trimmed, refused where it is not one, MBUI_BUILD, else "0").
+ *   - a build's name as a platform reads it (trimmed, refused where it is not one, MBUI_BUILD, else "0");
+ *   - Windows' channel as its MBUI_BETA reads (`stillfail_host_dual_beta_w`), and its own platform before `main()`
+ *     (`stillfail_host_dual_win_test.c`).
  *
  *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native \
  *     pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -lpthread -o /tmp/dual_test && /tmp/dual_test
@@ -36,6 +39,8 @@ static char g_dir[512];
 static const char *g_build = "100";
 static int g_front = 1;
 static int g_prewarm = 0;
+/* (the channel: stable unless a case says a beta) */
+static int g_beta = 0;
 /* (a copy of `s`, malloc'd: Windows' CRT calls strdup deprecated) */
 static char *test_dup(const char *s) {
   size_t n = strlen(s) + 1;
@@ -46,7 +51,7 @@ static char *test_dup(const char *s) {
 static int test_front(void) { return g_front; }
 static const char *dual_platform_dir(void) { return g_dir; }
 static char *dual_platform_build(void) { return g_build ? test_dup(g_build) : NULL; }
-static int dual_platform_beta(void) { return 1; }
+static int dual_platform_pion_default(void) { return g_beta; }
 static core_mode_front_fn dual_platform_front(void) { return test_front; }
 static int dual_platform_prewarm(void) { return g_prewarm; }
 
@@ -85,6 +90,7 @@ typedef struct {
   mb_core_message_fn said;
   void *ctx;
   int fatal_at_start;
+  int locked_at_start;
 } fake_core;
 static fake_core P, H;
 
@@ -93,7 +99,10 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_
   P.starts++;
   P.said = on_message;
   P.ctx = ctx;
-  if (P.fatal_at_start) {
+  if (P.locked_at_start) {
+    static const char locked[] = "{\"fatal\":\"data_dir_locked: another core instance already owns this data directory\"}";
+    on_message(locked, sizeof locked - 1, NULL, 0, ctx);
+  } else if (P.fatal_at_start) {
     static const char fatal[] = "{\"fatal\":\"did not start\"}";
     on_message(fatal, sizeof fatal - 1, NULL, 0, ctx);
   }
@@ -191,6 +200,8 @@ static void new_process(void) {
   memset(&P, 0, sizeof P);
   memset(&H, 0, sizeof H);
   mt_entered = pion_attached = 0;
+  g_dual_pre_init_ran = 0;
+  g_dual_mt_entered = 0;
   g_dual_pion_ready = 0;
   dual_set_app(NULL, NULL);
   app_heard = app_fatal = 0;
@@ -198,6 +209,7 @@ static void new_process(void) {
   g_now = 0;
   g_front = 1;
   g_prewarm = 0;
+  g_beta = 0;
 }
 
 /* What the app does as it starts (`stillfail_host_glue.c`): the engine chosen and readied, the core started. */
@@ -240,6 +252,16 @@ static void test_build_of(void) {
   test_unsetenv("MBUI_BUILD");
 }
 
+/* Windows' channel as `mb_win_env` reads MBUI_BETA (UTF-16): a beta's "1" alone, as the other platforms' `getenv`. */
+static void test_beta_w(void) {
+  CHECK(stillfail_host_dual_beta_w(L"1"), "MBUI_BETA=1: a beta");
+  CHECK(!stillfail_host_dual_beta_w(NULL), "MBUI_BETA unset: stable");
+  CHECK(!stillfail_host_dual_beta_w(L""), "MBUI_BETA empty: stable");
+  CHECK(!stillfail_host_dual_beta_w(L"0"), "MBUI_BETA=0: stable");
+  CHECK(!stillfail_host_dual_beta_w(L"11"), "MBUI_BETA=11: stable");
+  CHECK(!stillfail_host_dual_beta_w(L"1 "), "MBUI_BETA='1 ': stable");
+}
+
 static void test_default_hermes(void) {
   new_process();
   app_starts();
@@ -266,9 +288,34 @@ static void test_default_hermes(void) {
   CHECK(kept().pending == 0, "nothing pending over Hermes");
 }
 
+static void test_beta_default_pion(void) {
+  new_process();
+  g_beta = 1;
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "a beta's default: Pion");
+  CHECK(mt_entered == 1 && pion_attached == 1, "MT mode and the driver: %d %d", mt_entered, pion_attached);
+  CHECK(P.starts == 1 && H.starts == 0, "the Pion core started for the app");
+  CHECK(kept().want == CORE_WANT_DEFAULT && kept().pending == 1, "pending until healthy, the switch left at default");
+  CHECK(say("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_ON), "shown on");
+  stillfail_host_dual_core_stop();
+  CHECK(kept().pending == 0, "a clean stop: no crash");
+  CHECK(say("core_mode_set", 0) == 1 && kept().want == CORE_WANT_TS, "switched off");
+
+  new_process();
+  g_beta = 1;
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && H.starts == 1 && P.starts == 0, "switched off: Hermes next");
+  CHECK(say("core_mode_status", 0) == CORE_MODE_SUPPORTED, "shown off");
+  stillfail_host_dual_core_stop();
+  /* (the switch's file gone: the cases after start from nothing kept) */
+  char path[600];
+  snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);
+  remove(path);
+}
+
 static void test_switch_on_healthy(void) {
   new_process();
-  CHECK(core_mode_rt_choose(g_dir, "100", 1, NULL) == CORE_ENGINE_TS, "Hermes until turned on");
+  CHECK(core_mode_rt_choose(g_dir, "100", 0, NULL) == CORE_ENGINE_TS, "Hermes until turned on");
   CHECK(say("core_mode_set", 1) == 1, "turned on");
   CHECK(kept().want == CORE_WANT_PION, "kept: want=pion");
   CHECK(say("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_ON), "on from the next start");
@@ -468,6 +515,157 @@ static void test_prewarm(void) {
         "prewarmed after a crash: Hermes");
 }
 
+/* Pre-main constructor (`stillfail_host_dual_pre_init`): read-only peek that enters MT before `init_consts()` over
+ * Pion alone, leaves `core_mode` and `core_mode_rt` state untouched for early-exit handoffs (single-instance handoff
+ * on Linux/Windows, move-to-Applications on macOS), and preserves the synchronous `data_dir_locked` non-fallback
+ * invariant. */
+static void test_pre_init(void) {
+  /* Over Hermes (default): no MT mode entered, no file written, no engine committed yet. */
+  new_process();
+  char path[600];
+  snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);
+  remove(path);
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 0 && pion_attached == 0,
+        "pre_init over Hermes is read-only and single-threaded: engine=%d mt=%d attached=%d", core_mode_rt_engine(),
+        mt_entered, pion_attached);
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0,
+        "attach after Hermes pre_init stays single-threaded");
+  stillfail_host_dual_core_stop();
+
+  /* Over Pion: pre_init enters MT before `init_consts()` without writing pending=1 or locking in the engine. */
+  switch_on();
+  new_process();
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 1 && pion_attached == 0 && kept().pending == 0,
+        "pre_init over Pion enters MT read-only: engine=%d mt=%d attached=%d pending=%d", core_mode_rt_engine(),
+        mt_entered, pion_attached, kept().pending);
+
+  /* Early exit after pre_init (secondary single-instance handoff or macOS move-to-Applications `_exit(0)`):
+   * disk still has pending=0, so the next launch runs Pion. */
+  new_process();
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 1 && kept().pending == 0,
+        "relaunch after early exit still sees pending=0");
+  stillfail_host_dual_pion_ready();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && mt_entered == 1 && pion_attached == 1 && kept().pending == 1,
+        "attach commits Pion choice, writes pending=1, binds driver, and does not re-enter MT: mt=%d attached=%d pending=%d",
+        mt_entered, pion_attached, kept().pending);
+  stillfail_host_dual_pion_ready();
+  CHECK(mt_entered == 1 && pion_attached == 1, "repeated attach is idempotent");
+
+  /* While primary instance has pending=1 on disk (not yet healthy), a secondary launch whose pre_init runs before
+   * single-instance handoff must NOT trigger a fallback or modify core_mode on disk. */
+  new_process();
+  stillfail_host_dual_pre_init();
+  core_mode_state during = kept();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 0 && pion_attached == 0 && during.want == CORE_WANT_PION &&
+            during.pending == 1 && during.fallback_reason == CORE_REASON_NONE && during.fallback_ver[0] == '\0',
+        "secondary pre_init while primary is pending leaves disk untouched: want=%d pending=%d reason=%s",
+        (int)during.want, during.pending, core_mode_reason_name(during.fallback_reason));
+
+  /* Synchronous `data_dir_locked` fatal inside `mb_core_start()` (before `core_mode_rt_pion_started(1)`):
+   * `core_mode_rt_stopped()` clears pending=0 and does not fall back to Hermes. */
+  switch_on();
+  new_process();
+  stillfail_host_dual_pre_init();
+  P.locked_at_start = 1;
+  app_starts();
+  core_mode_state locked_st = kept();
+  CHECK(app_fatal == 1 && locked_st.want == CORE_WANT_PION && locked_st.pending == 0 &&
+            locked_st.fallback_ver[0] == '\0' && locked_st.fallback_reason == CORE_REASON_NONE,
+        "sync data_dir_locked after pre_init clears pending with no fallback: want=%d pending=%d reason=%s",
+        (int)locked_st.want, locked_st.pending, core_mode_reason_name(locked_st.fallback_reason));
+  stillfail_host_dual_core_stop();
+  new_process();
+  stillfail_host_dual_pre_init();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "next launch after sync data_dir_locked still runs Pion");
+  stillfail_host_dual_core_stop();
+
+  /* TOCTOU between pre_init and attach: if pre_init saw core_mode unreadable (or want=ts) and skipped MT,
+   * restoring beta-default Pion (or even setting STILLFAIL_CORE_RUNTIME=pion) before attach must NOT enter Pion MT
+   * late after init_consts(); keep Hermes, leave disk untouched (no pending=1, no fallback), and leave CORE_MODE_FORCED
+   * clear so the settings switch stays usable. */
+  core_mode_state ts_state;
+  core_mode_state_default(&ts_state);
+  ts_state.want = CORE_WANT_TS;
+  CHECK(core_mode_store(g_dir, &ts_state) == 0, "seed want=ts before pre_init");
+  new_process();
+  g_beta = 1;
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 0 && pion_attached == 0,
+        "pre_init over want=ts skips MT");
+  core_mode_state def_state;
+  core_mode_state_default(&def_state);
+  CHECK(core_mode_store(g_dir, &def_state) == 0, "restore want=default before attach");
+  app_starts();
+  core_mode_state after_toctou = kept();
+  int st_toctou = (int)say("core_mode_status", 0);
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0 && P.starts == 0 &&
+            H.starts == 1,
+        "attach after single-threaded pre_init keeps Hermes without late MT: engine=%d mt=%d attached=%d P=%d H=%d",
+        core_mode_rt_engine(), mt_entered, pion_attached, P.starts, H.starts);
+  CHECK(after_toctou.want == CORE_WANT_DEFAULT && after_toctou.pending == 0 && after_toctou.fallback_ver[0] == '\0' &&
+            after_toctou.fallback_reason == CORE_REASON_NONE,
+        "TOCTOU keep_ts leaves disk untouched: want=%d pending=%d reason=%s", (int)after_toctou.want,
+        after_toctou.pending, core_mode_reason_name(after_toctou.fallback_reason));
+  CHECK((st_toctou & CORE_MODE_FORCED) == 0 && (st_toctou & CORE_MODE_ACTIVE_PION) == 0,
+        "TOCTOU keep_ts leaves settings switch usable (not forced): status=0x%x", st_toctou);
+  stillfail_host_dual_core_stop();
+
+  /* Same guard even if STILLFAIL_CORE_RUNTIME=pion is set after pre_init skipped MT. */
+  CHECK(core_mode_store(g_dir, &ts_state) == 0, "seed want=ts before pre_init (env override)");
+  new_process();
+  g_beta = 1;
+  stillfail_host_dual_pre_init();
+  CHECK(mt_entered == 0, "pre_init skipped MT before late env override");
+  test_setenv("STILLFAIL_CORE_RUNTIME", "pion");
+  app_starts();
+  test_unsetenv("STILLFAIL_CORE_RUNTIME");
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0 && P.starts == 0 &&
+            H.starts == 1,
+        "late STILLFAIL_CORE_RUNTIME=pion after single-threaded pre_init still keeps Hermes");
+  stillfail_host_dual_core_stop();
+
+  /* Crash recovery with pre_init: previous process started Pion via pre_init and died unhealthy (leaving pending=1).
+   * Next process's pre_init peeks pending=1 -> skips MT; attach must STILL run core_mode_decide_opts(..., allow_pion=0)
+   * so fallback_reason=crash, fallback_ver=build, pending=0, CORE_MODE_NOTICE, and core_mode_fallback JSON are all
+   * recorded while mt_entered stays 0. */
+  CHECK(core_mode_store(g_dir, &def_state) == 0, "seed clean default state before crash-via-pre_init");
+  new_process();
+  g_beta = 1;
+  stillfail_host_dual_pre_init();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && mt_entered == 1 && kept().pending == 1,
+        "beta launch via pre_init starts Pion and writes pending=1");
+  /* Crash (no clean stop, pending=1 remains on disk). */
+  new_process();
+  g_beta = 1;
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 0 && kept().pending == 1,
+        "post-crash pre_init peeks pending=1, skips MT, and leaves disk untouched");
+  app_starts();
+  core_mode_state fell_st = kept();
+  int st_fell = (int)say("core_mode_status", 0);
+  char *fell_json = detail("core_mode_fallback");
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0 && H.starts == 1 &&
+            P.starts == 0,
+        "post-crash attach runs Hermes with no MT: engine=%d mt=%d H=%d P=%d", core_mode_rt_engine(), mt_entered,
+        H.starts, P.starts);
+  CHECK(fell_st.pending == 0 && strcmp(fell_st.fallback_ver, g_build) == 0 &&
+            fell_st.fallback_reason == CORE_REASON_CRASH,
+        "post-crash attach records crash fallback and clears pending: pending=%d ver=%s reason=%s", fell_st.pending,
+        fell_st.fallback_ver, core_mode_reason_name(fell_st.fallback_reason));
+  CHECK((st_fell & CORE_MODE_NOTICE) != 0 && (st_fell & CORE_MODE_FELL_BACK) != 0 && (st_fell & CORE_MODE_FORCED) == 0,
+        "post-crash status carries NOTICE and FELL_BACK without FORCED: 0x%x", st_fell);
+  CHECK(fell_json != NULL && strstr(fell_json, "\"reason\":\"crash\"") != NULL && strstr(fell_json, g_build) != NULL,
+        "post-crash core_mode_fallback JSON kept: %s", fell_json ? fell_json : "(null)");
+  free(fell_json);
+  stillfail_host_dual_core_stop();
+}
+
 int main(void) {
 #ifdef _WIN32
   char tmp[MAX_PATH];
@@ -481,13 +679,16 @@ int main(void) {
   test_unsetenv("STILLFAIL_CORE_RUNTIME");
   stillfail_host_dual_set_base(base_tell, base_detail);
   test_build_of();
+  test_beta_w();
   test_default_hermes();
+  test_beta_default_pion();
   test_switch_on_healthy();
   test_crash_falls_back();
   test_fatal_and_hang();
   test_runtime_override();
   test_data_dir_locked();
   test_prewarm();
+  test_pre_init();
   core_mode_rt_reset();
   char path[600];
   snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);

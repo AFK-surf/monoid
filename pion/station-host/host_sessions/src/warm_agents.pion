@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "js_json"
-import "pieces"
 import "station_drivers"
 import "station_sys"
 
@@ -22,7 +21,7 @@ fn is_warm_kind(kind : station_drivers::RuntimeKind) -> Bool {
 // session/cancel), the process kept; else the process is ended with the turn (DeepSeek Harness, Cursor, Copilot, Pi).
 fn turn_cancels(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
-    Claude | Agy | Devin | Grok | Hermes | Kiro | Fx => true
+    Claude | Agy | Devin | Grok | Hermes | Kiro | Fx | Acp => true
     _ => false
   }
 }
@@ -67,7 +66,7 @@ struct WarmAgent {
 fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, runner_proxied~ : Option[Bool] = None, retry_open~ : Bool = false, profile_id~ : String = "") -> Result[WarmAgent,String] {
   let io = link_io(w,link)
   match spec.runtime {
-    Agy | Devin | Grok | Hermes | Kiro | Fx => {
+    Agy | Devin | Grok | Hermes | Kiro | Fx | Acp => {
       let input = first.input
       let said = match base_codec::json_parse(snap) { Ok(j) => j; Err(_) => base_codec::json_null() }
       let state = if !(spec.runtime is Agy) {
@@ -84,7 +83,10 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         let peers = "STILLFAIL_PEER_HTTP"
         p.take(said,input.resume,input.mcp_url,env_value(env,peers) == station_drivers::env_get(spec.env,peers).unwrap_or(""),runner_proxied=runner_proxied,borrowed=borrowed)
         if spec.runtime is Agy { state.tracker.session_id = p.session }
-        if p.session != "" && !(said is Obj(_)) {
+        if spec.runtime is Acp {
+          if p.generic_id == "" || p.session == "" { return Err("ACP runner has no matching session identity") }
+          if !(said is Obj(_)) { take_generic_transcript(p.kept,p.generic_id,p.session)? }
+        } else if p.session != "" && !(said is Obj(_)) {
           if AcpRun::of(spec,input).keeps {
             p.kept.named(p.session,spec.cwd,false)
           } else {
@@ -112,7 +114,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       })
     }
     Dsh => {
-      let p = DshProcess::new(io,taken)
+      let p = BridgeProcess::new(io,taken)
       Ok(WarmAgent::{
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { dsh_exchange(p,spec,t.prompt,stop,t.input,fail_kind=fk) },
         leavable: fn() -> Bool { p.opened && !p.opening },
@@ -149,9 +151,9 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
 // prompt is written as its turn starts, so it may be left at any time.
 fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String) -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
-  let parts = pieces::Pieces::new()
+  let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
   WarmAgent::{
-    turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,parts,io.consumed,fail_kind=fk) },
+    turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,scanner,io.consumed,fail_kind=fk) },
     leavable: fn() -> Bool { true },
     close: fn(_ : Bool) -> String { "" },
     outlived: None,
@@ -168,6 +170,7 @@ fn still_open(w : World, kind : station_drivers::RuntimeKind, home : String, ses
   match kind {
     Agy => session != "" && fs_exists(w,station_drivers::agy_gemini_dir(home,"/")+"/antigravity-cli/conversations/"+session+".db")
     Devin => session != "" && kept_exists(home,"devin",session)
+    Acp => session != "" && kept_exists(home,"acp",session)
     Grok => session != "" && grok_session_dir(home,session).is_some()
     _ => true
   }

@@ -692,7 +692,7 @@ fn ClientCore::adb_devices_of(self : ClientCore, sub : String) -> Option[form::O
   if pinned.length() == 0 {
     return None
   }
-  personal_check_active(pinned, sub, c=self.verified_person_crypto())
+  personal_check_active(pinned, sub, self.verified_person_crypto())
 }
 
 /// Whether any of `items` took a grant off this phone; those the lock here cannot check yet held (`#applyRevokes`).

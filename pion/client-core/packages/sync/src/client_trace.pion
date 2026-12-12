@@ -208,7 +208,7 @@ fn client_trace_route(path : String) -> String {
     }
     let id = segment != "" && (after_collection || !word || !letters)
     after_collection = !id && match segment {
-      "sessions" | "threads" | "connects" | "profiles" | "logins" | "workspaces" | "stations" | "members" | "enrollments" | "accounts" => true
+      "sessions" | "threads" | "connects" | "profiles" | "logins" | "workspaces" | "stations" | "members" | "enrollments" | "accounts" | "asks" => true
       _ => false
     }
     if i > 0 {
@@ -337,7 +337,7 @@ fn ClientCore::trace_call(
 ) -> Option[protocol::CoreEvent] {
   let r = self.client_reports
   if !r.enabled || name.starts_with("client.") {
-    return self.handle_call(req, id, name, params, bytes)
+    return self.call_answered_now(id, self.handle_call(req, id, name, params, bytes))
   }
   let span = r.start_span(name, 1)
   let before = r.current
@@ -347,9 +347,19 @@ fn ClientCore::trace_call(
   }
   let answer = self.handle_call(req, id, name, params, bytes)
   r.current = before
+  self.call_answered_now(id, answer)
+}
+
+/// What `handle_call` answered call `id` at once: an answer settles its span and its row on `doing` (`finish_call`);
+/// none (answered later) says its row under way.
+fn ClientCore::call_answered_now(self : ClientCore, id : Int64, answer : Option[protocol::CoreEvent]) -> Option[protocol::CoreEvent] {
   match answer {
-    Some(ev) => r.finish_call_span(ev)
-    None => ()
+    Some(ev) =>
+    match ev {
+      protocol::CoreEvent::Ok(_, _, _) | protocol::CoreEvent::Err(_, _) => self.finish_call(ev)
+      _ => self.call_doing_said(id)
+    }
+    None => self.call_doing_said(id)
   }
   answer
 }

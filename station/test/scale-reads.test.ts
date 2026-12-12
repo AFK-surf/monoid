@@ -27,10 +27,10 @@ import { READ_OPS, Readers } from "../src/read/pool.ts";
 import { SERVED_ROUTES } from "../src/mesh/served.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
 import { DAYS, SCALE_WS, SIZES, T0, type ScaleSize } from "./scale-fixture.ts";
-import { ANSWER_GROWS, FULLSCAN, GROWS_RUN, KNOWN_RUN, WHY } from "./scale-reads-known.ts";
+import { ANSWER_GROWS, FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./scale-reads-known.ts";
 
-/// The larger size measured: three times the station, or ten in the daily run (`SCALE_BIG=ten`, its tables held by
-/// their keys alone: scripts/scale-gate.ts `held`'s `keysOnly`).
+/// The larger size measured: three times the station, or ten in the daily run (`SCALE_BIG=ten`: held to `KNOWN_TEN`
+/// alone, every entry to its number and taken out once nothing fails it, the tables kept at three only to their whys).
 const DAILY = process.env.SCALE_BIG === "ten";
 const BIG = DAILY ? SIZES.ten : SIZES.three;
 const print = process.env.SCALE_READS_PRINT === "1";
@@ -303,9 +303,8 @@ test("what each read runs and touches follows what it answers, not how large the
     const g = a.out > 0 ? b.out / a.out : 1;
     if (g > 1.1 && ANSWER_GROWS[label] === undefined) answerGrows.push(`${label}: its answer grows × ${g.toFixed(2)} with the station (${a.out} → ${b.out}): page it, or say why in ANSWER_GROWS`);
   }
-  const faults = held(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set(Object.keys(one)), (fp) => text.get(fp), DAILY);
-  // (what each table lists would fail it: each less its first entry, judged again on these counts)
-  if (!DAILY) assert.ok(dropOneFails(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set(Object.keys(one))), "a table less one entry passes: the gate would let it in");
+  const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];
+  const faults = held(violations, tables, WHY, new Set(Object.keys(one)), (fp) => text.get(fp), others);
   for (const [label, why] of Object.entries(ANSWER_GROWS)) {
     const a = one[label];
     const b = three[label];
@@ -318,4 +317,6 @@ test("what each read runs and touches follows what it answers, not how large the
     console.log(`${violations.map((v) => said(v, (fp) => text.get(fp))).join("\n")}\nThe tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES`);
   }
   assert.deepEqual(faults, []);
+  // (what each table lists would fail it: each less its first entry, judged again on these counts)
+  assert.ok(dropOneFails(violations, tables, WHY, new Set(Object.keys(one)), others), "a table less one entry passes: the gate would let it in");
 });

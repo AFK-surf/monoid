@@ -404,11 +404,44 @@ test("a pending card: an option chosen by an old client is refused; an answer qu
     assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: quote }), [409, { error: en("station.admin.updateClientForOption"), errorCode: { key: "station.admin.updateClientForOption" } }]);
     // The old-client check uses raw quotes, even those omitted from the message by quotesOf.
     assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: [{ ts: quote[0]!.ts }] }), [409, { error: en("station.admin.updateClientForOption"), errorCode: { key: "station.admin.updateClientForOption" } }]);
-    const laterQuote = [...Array.from({ length: 20 }, () => ({ text: "other" })), ...quote];
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: laterQuote }), [409, { error: en("station.admin.updateClientForOption"), errorCode: { key: "station.admin.updateClientForOption" } }]);
+    const twentyQuotes = [...Array.from({ length: 19 }, () => ({ text: "other" })), ...quote];
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: twentyQuotes }), [409, { error: en("station.admin.updateClientForOption"), errorCode: { key: "station.admin.updateClientForOption" } }]);
+    const tooManyQuotes = [...Array.from({ length: 20 }, () => ({ text: "other" })), ...quote];
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: tooManyQuotes }), [400, { error: en("station.admin.tooManyQuotes"), errorCode: { key: "station.admin.tooManyQuotes" } }]);
     const [status] = await r.ask("POST", `/threads/${id}/messages`, { text: "yes", quotes: quote });
     assert.equal(status, 200);
     assert.equal(r.store.readPosition("a@x", id), n, "read up to the card, not past it");
+  } finally {
+    await r.close();
+  }
+});
+
+test("POST /threads/:id/messages accepts 20 attachments or quotes and rejects >20 with 400", async () => {
+  const r = rig();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const id = made.thread.id;
+    const sess = r.store.getSession(made.key)!;
+    const uploadsDir = join(sess.workspace, "uploads");
+    mkdirSync(uploadsDir, { recursive: true });
+    const files = Array.from({ length: 21 }, (_, idx) => {
+      const p = join(uploadsDir, `f-${idx}.txt`);
+      writeFileSync(p, `file-${idx}`);
+      return { name: `f-${idx}.txt`, path: p, size: 6 };
+    });
+    // 20 attachments succeed; 21 attachments are explicitly refused with 400.
+    assert.equal((await r.ask("POST", `/threads/${id}/messages`, { text: "ok20a", attachments: files.slice(0, 20) }))[0], 200);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "bad21a", attachments: files }), [
+      400,
+      { error: en("station.files.tooManyAttachments"), errorCode: { key: "station.files.tooManyAttachments" } },
+    ]);
+    // 20 quotes succeed; 21 quotes are explicitly refused with 400.
+    const quotes21 = Array.from({ length: 21 }, (_, idx) => ({ text: `q-${idx}` }));
+    assert.equal((await r.ask("POST", `/threads/${id}/messages`, { text: "ok20q", quotes: quotes21.slice(0, 20) }))[0], 200);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "bad21q", quotes: quotes21 }), [
+      400,
+      { error: en("station.admin.tooManyQuotes"), errorCode: { key: "station.admin.tooManyQuotes" } },
+    ]);
   } finally {
     await r.close();
   }

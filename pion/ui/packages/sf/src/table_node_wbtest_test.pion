@@ -544,3 +544,142 @@ test "a table's row whose one cell wraps onto lines: a short cell beside it leve
   // (the short one level with its first line)
   if !((sy - ly).abs() < 0.5) { panic("assertion failed at table_node_wbtest.mbt:616: the short cell at \{dmath::format_double_shortest(sy)}, the long one's first line at \{dmath::format_double_shortest(ly)}") }
 }
+
+///|
+test "table with files: a text table adds at most one slot per cell for a file resolver" {
+  let (text, doc) = tw_four()
+  let measure = fn(files : Bool) {
+    let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=400.0, platform=2)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      markdown_node(root, fn() { text }, tree=fn() { Some(doc) }, copy=false, files?=if files { Some(fn(_) { None }) } else { None }) |> ignore
+    })
+    tt.draw()
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let made = tree.work().made
+    let live = tree.alive()
+    tt.resize(320.0, 400.0)
+    tt.draw()
+    if tn_drawn("Haiku 5.5") != 1 || tn_drawn("模型") != 1 { panic("missing table cells") }
+    (made, live, tree.alive())
+  }
+  let plain = measure(false)
+  let files = measure(true)
+  // tw_four has four columns and four rows including the header.
+  let slots = 4 * 4
+  if files.0 > plain.0 + slots || files.1 > plain.1 + slots || files.2 > plain.2 + slots {
+    panic("extra nodes for text cells with a file resolver: \{files.1} vs \{plain.1}")
+  }
+}
+
+///|
+test "table with files: only the cell switching between words and images is replaced" {
+  let s = fn(w : String) { codec::Json::String(w) }
+  let el = fn(tag : String, kids : Array[codec::Json]) { codec::Json::Array([s(tag), codec::Json::Array(kids)]) }
+  let link = codec::Json::Array([s("a"), codec::Json::Array([s("read")]), codec::Json::Object(collections::ordered_map_from_array([("href", s("notes.md"))]))])
+  let img = codec::Json::Array([s("img"), codec::Json::Array([]), codec::Json::Object(collections::ordered_map_from_array([("src", s("a.jpg")), ("alt", s("alt"))]))])
+  let content = signals::signal([s("plain")])
+  let ratio = signals::signal(0.0)
+  let led : Array[String] = []
+  let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=400.0, platform=2)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    markdown_node(root, fn() { "table" }, nodes=fn() {
+      let head = el("tr", [el("th", [s("name")]), el("th", [s("value")])])
+      let row = el("tr", [el("td", [s("fixed")]), el("td", content.get())])
+      [el("table", [head, row])]
+    }, copy=false, on_link=fn(href) { led.push(href) }, files=fn(name) {
+      guard name == "a.jpg" && ratio.get() > 0.0 else { return None }
+      Some(PlacedNode::{
+        draw: fn(_) { },
+        image: Some((ratio.get(), fn(v, _) { v.words(.Is("photo")) |> ignore })),
+      })
+    }) |> ignore
+  })
+  tt.draw()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let one = fn(words : String) {
+    let ds = collections::arr_filter(tree.drawn(), fn(d) { d.words == words })
+    if ds.length() != 1 { panic("expected one \{words}, got \{ds.length()}") }
+    ds[0]
+  }
+  let fixed = one("fixed").id
+  let header = one("value").id
+  let plain = one("plain").id
+  let check = fn(words : String) {
+    tt.draw()
+    if one("fixed").id != fixed || one("value").id != header { panic("rebuilt another cell") }
+    one(words)
+  }
+  content.set([s("read")])
+  if check("read").id != plain { panic("rebuilt on edit") }
+  content.set([link])
+  let linked = check("read")
+  if linked.id != plain { panic("rebuilt on link") }
+  tt.tap(linked.x + 3.0, linked.y + linked.h / 2.0)
+  tt.run_for(ui::move_most_ms)
+  if led != ["notes.md"] { panic("new link did not open") }
+  content.set([img])
+  if check("alt").id != plain { panic("missing image should still be text") }
+  ratio.set(0.25)
+  let photo = check("photo")
+  if tn_drawn("alt") != 0 || photo.w != 60.0 { panic("image did not replace text immediately") }
+  ratio.set(0.5)
+  let wider = check("photo")
+  if wider.id != photo.id || wider.w != 120.0 { panic("image width did not track the file") }
+  content.set([img, img])
+  tt.draw()
+  if tn_drawn("photo") != 2 { panic("second image missing") }
+  content.set([img])
+  if check("photo").id != photo.id { panic("rebuilt the first image") }
+  ratio.set(0.0)
+  let back = check("alt")
+  if back.id == plain || tn_drawn("photo") != 0 { panic("stale image or text node") }
+  content.set([s("read")])
+  let current = check("read")
+  tt.tap(current.x + 3.0, current.y + current.h / 2.0)
+  tt.run_for(ui::move_most_ms)
+  if led != ["notes.md"] || current.id != back.id { panic("stale link or unexpected rebuild") }
+}
+
+///|
+test "table with files: the list animates an added column but replaces words with images at once" {
+  for add_column in [true, false] {
+    let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=320.0, h=620.0, platform=2, transitions_only=true)
+    let changed = signals::signal(false)
+    let long = "首次绘制前要读完整个会话的消息与附件索引，冷启动时还要解压缓存并重建布局树，因此这一项明显更慢"
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.scrolls_window(view::Scroll::list(), fn() { [0, 1] }, flips=true, from_end=true, fn(v, i) {
+        if i == 0 {
+          v.words(.Is("anchor")).height(.Is(Some(40.0))) |> ignore
+          return
+        }
+        md_table_body_node(v, fn() {
+          let head = [[MdInline::Text("name")], [MdInline::Text("value")]]
+          let row = [[MdInline::Text("fixed")], [if changed.get() && !add_column { MdInline::Image("a.jpg", "") } else { MdInline::Text(long) }]]
+          if changed.get() && add_column {
+            head.push([MdInline::Text("extra")])
+            row.push([MdInline::Text("行内换行后会改变高度")])
+          }
+          Some(MdTable::{ head: head, rows: [row], align: [], md: "", csv: "" })
+        }, .Is(0.0), false, fn(_) { }, None, cell_images=fn(xs) {
+          if xs.length() == 1 && xs[0] is MdInline::Image(_, _) {
+            Some([(0.5, fn(im, _) { im.height(.Is(Some(240.0))).words(.Is("photo")) |> ignore })])
+          } else { None }
+        })
+      }) |> ignore
+    })
+    let top = fn() { collections::opt_unwrap(tt.rect_of("anchor")).1 }
+    tt.draw()
+    let start = top()
+    view::transition(fn() { changed.set(true) })
+    tt.draw()
+    let first = top()
+    tt.run_for(ui::move_most_ms)
+    let last = top()
+    if !(last < start && (if add_column { first > last } else { first == last })) {
+      panic("column=\{add_column} anchor \{start} -> \{first} -> \{last}")
+    }
+  }
+}

@@ -4177,6 +4177,11 @@ let player_list_sheet : Double = 0.62
 // origin: player_parts.mbt:668:1:36:36
 let player_pill_spinner : Double = 12.0
 
+///|
+/// How far what it waits on stands off its pill's edges over and under it, and a phone's title off its pill's
+/// (player_wait_pill_node, phone_top_bar_h).
+let player_pill_pad_y : Double = 4.0
+
 // origin: player_parts.mbt:672:1:36:36
 let phone_controls_most : Double = 720.0
 
@@ -7054,6 +7059,9 @@ pub let switch_w : Double = 50.0
 
 // origin: tokens.mbt:2621:5:29:29
 pub let switch_h : Double = 22.0
+
+// A small switch (switch_node's `size`), beside a list's heading's words: 32 by 18.
+pub let small_switch : (Double, Double) = (32.0, 18.0)
 
 // origin: tokens.mbt:1084:1:26:26
 let narrow_rows : Rows = Rows::{

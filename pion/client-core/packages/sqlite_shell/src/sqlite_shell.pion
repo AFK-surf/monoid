@@ -34,6 +34,8 @@ pub struct SqliteShell {
   mut serial : Int
   /// Every statement asked, in order (`sql.exec`, `sql.run`, `sql.all`), for tests that count them.
   pub ran : Array[String]
+  /// SQLite VM steps (`SQLITE_STMTSTATUS_VM_STEP`) for each statement in `ran`, in lockstep.
+  pub ran_steps : Array[Int64]
   /// Asks to fail with `message` while `Some`, by op (`sql.run`): a disk that refuses writes, say.
   pub refuse : Map[String, String]
   /// The next this many `COMMIT`s fail as a full disk fails them, the transaction left open for its `ROLLBACK`
@@ -43,6 +45,9 @@ pub struct SqliteShell {
   holder : Array[SqliteShell]
   /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one (sql.rs `Waiting`).
   waiting : Ptr
+  // (every statement run and the µs it took, only ever growing: `sql.total`, as sql.rs `TOTAL_CALLS`, `TOTAL_US`)
+  mut total_calls : Int64
+  mut total_us : Int64
 }
 
 let SHELLS_MADE : Array[Int] = [0]
@@ -84,7 +89,7 @@ pub fn SqliteShell::new(
   )
   let waiting = sqlite_ffi::alloc_len_buf()
   sqlite_ffi::set_waiting(waiting)
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new(), fail_commits: 0, holder, waiting }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, holder, waiting, total_calls: 0L, total_us: 0L }
   holder.push(s)
   s
 }
@@ -242,6 +247,9 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       base_codec::JsonParseResult::Err(e) => shell_err(e)
     }
   }
+  if op == "sql.total" {
+    return shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int64(self.total_calls)), ("us", base_codec::json_int64(self.total_us))]))
+  }
   if op == "sql.turn" {
     let ms = match base_codec::json_get(args, "ms") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
     return shell::AskResult::Ok(self.turn(ms))
@@ -328,7 +336,9 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     Some(s) => s
     None => return shell_err("missing sql")
   }
+  let ran_idx = self.ran.length()
   self.ran.push(sql)
+  self.ran_steps.push(0L)
   let params = match base_codec::json_get(args, "params") {
     Some(base_codec::Json::Arr(a)) => a
     _ => []
@@ -373,7 +383,10 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     Err((_, _, a)) => a
   }
   let steps = if op == "sql.exec" && (armed || conn.step == 1) { db.budget_steps() } else { steps }
+  self.ran_steps[ran_idx] = steps
   let us = clock_monotonic_us() - t0
+  self.total_calls += 1L
+  self.total_us += us
   let out = match ran { Err((_, code, _)) => stopped(code, by); Ok(_) => false }
   if out {
     let told = told_out(by, steps, us / 1000L, print.fp)

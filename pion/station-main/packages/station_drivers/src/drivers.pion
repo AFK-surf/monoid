@@ -1,5 +1,5 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 12 runtimes:
+// Pure Pion CLI argv / environment / config / bridge builders for all 13 runtimes:
 //   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx.
 //
 // Security invariant:
@@ -1479,6 +1479,24 @@ pub fn dsh_scrubbed() -> Array[String] {
   ]
 }
 
+fn dsh_retry_policy() -> base_codec::Json {
+  base_codec::json_obj([
+    ("mode", base_codec::json_str("normal")),
+    (
+      "retryableCodes",
+      station_common::json_str_arr([
+        "EMPTY_RESPONSE",
+        "MALFORMED_RESPONSE",
+        "RATE_LIMIT",
+        "SERVER",
+        "STREAM_CLOSED",
+        "TIMEOUT",
+        "TRANSPORT",
+      ]),
+    ),
+  ])
+}
+
 pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("dsh: mcp_url must be a local loopback address")
@@ -1573,6 +1591,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
         Some(r) => prov.push(("reasoning", base_codec::json_str(r)))
         None => ()
       }
+      prov.push(("retryPolicy", dsh_retry_policy()))
       patch_arr.push(base_codec::json_obj([("id", base_codec::json_str("llm-pi-ai")), ("config", base_codec::json_obj([("providers", base_codec::json_obj([("stillfail", base_codec::json_obj(prov))]))]))]))
       chosen_provider = Some("stillfail")
       chosen_model = Some(m)
@@ -1592,6 +1611,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
         Some(r) => ds_cfg.push(("reasoningEffort", base_codec::json_str(r)))
         None => ()
       }
+      ds_cfg.push(("retryPolicy", dsh_retry_policy()))
       patch_arr.push(base_codec::json_obj([("id", base_codec::json_str("llm-deepseek")), ("config", base_codec::json_obj(ds_cfg))]))
       chosen_provider = Some("deepseek-official")
       chosen_model = Some(m)
@@ -2051,5 +2071,6 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
     RuntimeKind::Fx => build_fx_launch(opts)
+    RuntimeKind::Acp => build_generic_acp_launch(opts)
   }
 }

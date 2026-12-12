@@ -1584,17 +1584,19 @@ export class Exporter {
               break;
             }
             const plain = buf.subarray(0, n);
+            const alreadyZst = path.endsWith(".zst");
             const plainHash = createHash("sha256").update(plain).digest("hex");
-            const known = this.#state.prepare("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?").get(plainHash) as { chunk_hash: string } | undefined;
+            const cacheKey = alreadyZst ? `raw:${plainHash}` : plainHash;
+            const known = this.#state.prepare("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?").get(cacheKey) as { chunk_hash: string } | undefined;
             let ch: string;
             if (known !== undefined && existsSync(join(chunksDir, known.chunk_hash))) { // sync: in the export's own thread (worker.ts)
               ch = known.chunk_hash;
             } else {
-              const zst = zstdCompressSync(plain); // sync: in the export's own thread (worker.ts)
-              ch = createHash("sha256").update(zst).digest("hex");
+              const stored = alreadyZst ? Buffer.from(plain) : zstdCompressSync(plain); // sync: in the export's own thread (worker.ts)
+              ch = alreadyZst ? plainHash : createHash("sha256").update(stored).digest("hex");
               const chunkPath = join(chunksDir, ch);
-              if (!existsSync(chunkPath)) writeWhole(chunkPath, zst, false); // sync: in the export's own thread (worker.ts)
-              this.#state.prepare("INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)").run(plainHash, ch, zst.length);
+              if (!existsSync(chunkPath)) writeWhole(chunkPath, stored, false); // sync: in the export's own thread (worker.ts)
+              this.#state.prepare("INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)").run(cacheKey, ch, stored.length);
             }
             chunks.push(ch);
             offset += n;
@@ -1613,7 +1615,7 @@ export class Exporter {
         this.#state.prepare("INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, ?, ?, ?, ?, ?)").run(ws, path, room, size, mtime, mode, JSON.stringify(chunks));
         this.#tfCache.delete(ws);
         this.#manifestCache.delete(ws);
-        say(ws, { tr: path, room, size, mtime, mode, chunks });
+        say(ws, path.endsWith(".zst") ? { tr: path, room, size, mtime, mode, chunks, raw: true } : { tr: path, room, size, mtime, mode, chunks });
         doneFiles++;
         doneBytes += readBytes;
       }

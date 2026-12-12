@@ -15,6 +15,7 @@ import * as looks from "../looks.ts";
 import { t } from "../i18n.ts";
 import * as ops from "../ops.ts";
 import * as prefs from "../prefs.ts";
+import { mergeModelPatches, modelDeltaValid, MODEL_DELTA_FIELDS, modelReplacements, type ModelPatch } from "../profile-model-edits.ts";
 import * as refs from "../refs.ts";
 import type { SpanContext } from "../trace.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -48,31 +49,22 @@ const unreachedCode = (error: CoreError) => error.code === "host" || error.code 
 const parse = (station: string) => Effect.try({ try: () => StationAddr.parse(station), catch: asCoreError });
 
 /// What goes out of a message written here, with the key that makes it go once however often it is sent.
-function outgoing(inner: Inner, station: string, text: string, attachments: unknown, quotes: unknown, client: string | null, uploads: { id: string; name: string; size: number; width?: number; height?: number }[] = []): J {
+function outgoing(inner: Inner, station: string, text: string, attachments: unknown, quotes: unknown, client: string | null, uploads: { id: string; name: string; size: number; width?: number; height?: number }[] = [], serialized = false): J {
   const key = new Uint8Array(16);
   inner.host.randomBytes(key);
   // An image's size the page had not heard of yet when it sent it: as the core has read it since.
   uploads = uploads.map((u) => u.width && u.height ? u : { ...u, ...inner.composers.sizeOf(u.id) });
   // And how far it has gone already: its card goes on from there.
   uploads = uploads.map((u) => ({ ...u, ...inner.composers.sentOf(u.id) }));
-  const message: J = { text: refs.expand(inner.data, station, text), attachments, quotes, queued: true, ...(uploads.length ? { uploads } : {}), idem: hex(key) };
+  const message: J = { text: serialized ? text : refs.expand(inner.data, station, text, inner.host.cloudOrigin()), attachments, quotes, queued: true, ...(uploads.length ? { uploads } : {}), idem: hex(key) };
   const from = client ?? prefs.sentFrom(inner.data);
   if (from !== null && from !== "") message.client = from;
   return message;
 }
 
-/// One profile's `profileModels` writes: the one on the wire (`tail`) and those coalesced behind it (`pending`).
-type ProfileModelsSlot = {
-  tail: Deferred.Deferred<unknown, CoreError>;
-  tailDone: boolean;
-  pending: {
-    op: ops.Request;
-    body: Record<string, unknown>;
-    // What the writes waiting in it change, later ones over earlier: all the overlay keeps where the write before fails.
-    edit: { models?: unknown; disabledModels?: unknown };
-    done: Deferred.Deferred<unknown, CoreError>;
-  } | null;
-};
+/// One profile's model writes. A sent batch is immutable while the next batch collects new intents.
+type ModelBatch = { body: ModelPatch; done: Deferred.Deferred<unknown, CoreError> };
+type ProfileModelsSlot = { wire: ModelBatch | null; next: ModelBatch | null };
 
 export class ViewCalls {
   readonly #inner: Inner;
@@ -569,7 +561,7 @@ export class ViewCalls {
     };
     handlers.chatSend = (_inner, call, _p, at, ctx) => {
       const c = call as Of<"chatSend">;
-      return Effect.andThen(parse(c.station), Effect.andThen(ready(c.station), Effect.suspend(() => send(c.station, c.thread, outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads), ctx, at))));
+      return Effect.andThen(parse(c.station), Effect.andThen(ready(c.station), Effect.suspend(() => send(c.station, c.thread, outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads, c.serialized === true), ctx, at))));
     };
     handlers.chatCc = (_inner, call) => {
       const c = call as Of<"chatCc">;
@@ -603,7 +595,7 @@ export class ViewCalls {
     handlers.chatSendTo = (_inner, call, _p, at, ctx) => {
       const c = call as Of<"chatSendTo">;
       return Effect.andThen(ready(c.station), Effect.suspend((): Effect.Effect<unknown, CoreError> => {
-        const message = outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads);
+        const message = outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads, c.serialized === true);
         const restore = this.#restoreTarget(c.station, null, c.session);
         if (restore !== null) message.restore = restore;
         const pending = local.pendingThread(c.station, c.session);
@@ -782,7 +774,7 @@ export class ViewCalls {
         if (picked.closes) {
           // (the card's own label and its id: the station keeps and decides by those, not by the words shown here)
           const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: picked.label, ...(picked.id !== undefined ? { optionId: picked.id } : {}) });
-          const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null);
+          const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null, c.seq);
           const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op }, progress, at, ctx));
           local.changed(change, result._tag === "Success", inner.data.rowsRev(c.station));
           return yield* settle(result);
@@ -790,7 +782,7 @@ export class ViewCalls {
         const answer = decisions.answer(card, c.option);
         if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
         const [text, quotes] = answer;
-        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null), ctx, at);
+        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null, [], c.serialized === true), ctx, at);
       });
     };
     handlers.decisionReply = (_inner, call, _p, at, ctx) => {
@@ -803,7 +795,7 @@ export class ViewCalls {
         const reply = decisions.reply(card, c.text, extras);
         if (reply === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.reply_in_chat")));
         const [text, quotes] = reply;
-        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, c.attachments, [...quotes, ...arr(c.quotes)], null, c.uploads), ctx, at);
+        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, c.attachments, [...quotes, ...arr(c.quotes)], null, c.uploads, c.serialized === true), ctx, at);
       });
     };
     handlers.decisionDismiss = (_inner, call, progress, at, ctx) => {
@@ -823,88 +815,70 @@ export class ViewCalls {
     handlers.chatRefsKeep = (_inner, call) => {
       const c = call as Of<"chatRefsKeep">;
       return Effect.sync(() => {
-        refs.keep(inner.data, c.links);
+        refs.keep(inner.data, c.links, undefined, inner.host.cloudOrigin());
         return null;
       });
     };
     handlers.profileModels = (_inner, call, progress, at, ctx) => {
       const c = call as Of<"profileModels">;
-      const self = this;
       return Effect.suspend((): Effect.Effect<unknown, CoreError> => {
         if (!("station" in c.op.target)) return Effect.fail(CoreError.invalid(t("core-misc.params.missing_station")));
         const station = c.op.target.station;
         const key = JSON.stringify([station, c.id]);
-        inner.data.beginModels(station, c.id, c.models, c.disabledModels);
-        const slot = self.#profileModels.get(key);
-        // A write that failed with later ones waiting: the overlay shows only what those still change, not what failed.
-        const failedBefore = (s: ProfileModelsSlot) => {
-          if (s.pending === null) return;
-          inner.data.endModels(station, c.id);
-          inner.data.beginModels(station, c.id, s.pending.edit.models, s.pending.edit.disabledModels);
+        const body = isObject(c.op.body) ? c.op.body : {};
+        const slot = this.#profileModels.get(key) ?? { wire: null, next: null };
+        const show = () => {
+          inner.data.showModelPatches(station, c.id, [slot.wire, slot.next].flatMap((batch) => batch === null ? [] : [batch.body]));
+          if (slot.wire === null && slot.next === null) this.#profileModels.delete(key);
         };
-        if (slot !== undefined) {
-          const patch = isObject(c.op.body) ? c.op.body : {};
-          if (slot.pending !== null) {
-            slot.pending.body = { ...slot.pending.body, ...patch };
-            slot.pending.op = { ...c.op, body: slot.pending.body };
-            if (c.models !== undefined) slot.pending.edit.models = c.models;
-            if (c.disabledModels !== undefined) slot.pending.edit.disabledModels = c.disabledModels;
-            return Deferred.await(slot.pending.done);
+        if (slot.next !== null) {
+          const next = slot.next.body;
+          if (next.modelPolicy !== undefined || body.modelPolicy !== undefined || next.expectedPolicy !== body.expectedPolicy) {
+            return Effect.fail(CoreError.invalid(t("core-misc.params.bad_models")));
           }
-          const body = { ...patch };
-          const batch = {
-            op: { ...c.op, body },
-            body,
-            edit: { models: c.models, disabledModels: c.disabledModels },
-            done: Deferred.makeUnsafe<unknown, CoreError>(),
-          };
-          slot.pending = batch;
-          const wait = slot.tail;
-          let started = false;
-          return Effect.andThen(
-            Effect.ignore(Deferred.await(wait)),
-            Effect.suspend(() => {
-              started = true;
-              if (slot.pending === batch) slot.pending = null;
-              slot.tail = batch.done;
-              slot.tailDone = false;
-              return handlers.op!(inner, { kind: "op", op: batch.op }, progress, at, ctx);
-            }),
-          ).pipe(
-            Effect.onExit((exit) => Effect.sync(() => {
-              if (!started) {
-                if (slot.pending === batch) slot.pending = null;
-                Deferred.doneUnsafe(batch.done, exit);
-                if (slot.tailDone && slot.pending === null && self.#profileModels.get(key) === slot) {
-                  self.#profileModels.delete(key);
-                  inner.data.endModels(station, c.id);
-                }
-                return;
-              }
-              slot.tailDone = true;
-              if (Exit.isFailure(exit)) failedBefore(slot);
-              Deferred.doneUnsafe(batch.done, exit);
-              if (slot.tail === batch.done && slot.pending === null && self.#profileModels.get(key) === slot) {
-                self.#profileModels.delete(key);
-                inner.data.endModels(station, c.id);
-              }
-            })),
-          );
+          slot.next.body = mergeModelPatches(slot.next.body, body);
+          show();
+          return Deferred.await(slot.next.done);
         }
-        const done = Deferred.makeUnsafe<unknown, CoreError>();
-        const own: ProfileModelsSlot = { tail: done, tailDone: false, pending: null };
-        self.#profileModels.set(key, own);
-        return handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx).pipe(
-          Effect.onExit((exit) => Effect.sync(() => {
-            own.tailDone = true;
-            if (Exit.isFailure(exit)) failedBefore(own);
-            Deferred.doneUnsafe(done, exit);
-            if (own.tail === done && own.pending === null && self.#profileModels.get(key) === own) {
-              self.#profileModels.delete(key);
-              inner.data.endModels(station, c.id);
+        const batch: ModelBatch = { body: mergeModelPatches({}, body), done: Deferred.makeUnsafe() };
+        if (slot.wire !== null) slot.next = batch;
+        else slot.wire = batch;
+        this.#profileModels.set(key, slot);
+        show();
+        const send = Effect.suspend(() => {
+          if (slot.next === batch) {
+            slot.next = null;
+            slot.wire = batch;
+            show();
+          }
+          const patch = { ...batch.body };
+          const overview = inner.data.overviewModelFields(station);
+          const legacy = get(overview, "profileModelDelta") !== true;
+          if (["modelPolicy", "expectedPolicy", "allowedModels"].some((key) => patch[key] !== undefined) &&
+              get(overview, "profileModelPolicy") !== true) {
+            return Effect.fail(CoreError.invalid(t("web-pages.profiles.modelsUpdateStation")));
+          }
+          if (!modelDeltaValid(patch)) return Effect.fail(CoreError.invalid(t("core-misc.params.bad_models")));
+          if (legacy) {
+            const replacements = modelReplacements(inner.data.confirmedProfile(station, c.id), patch);
+            if (Object.values(replacements).some((items) => Array.isArray(items) && items.length > 200)) {
+              return Effect.fail(CoreError.invalid(t("web-pages.profiles.modelsUpdateStation")));
             }
-          })),
-        );
+            if (MODEL_DELTA_FIELDS.some((field) => patch[field] !== undefined)) {
+              for (const field of MODEL_DELTA_FIELDS) delete patch[field];
+              Object.assign(patch, replacements);
+            }
+          }
+          return handlers.op!(inner, { kind: "op", op: { ...c.op, body: ops.profileInput(patch) } }, progress, at, ctx);
+        });
+        const wire = slot.wire;
+        const run = wire !== null && wire !== batch ? Effect.andThen(Effect.ignore(Deferred.await(wire.done)), send) : send;
+        return run.pipe(Effect.onExit((exit) => Effect.sync(() => {
+          if (slot.wire === batch) slot.wire = null;
+          if (slot.next === batch) slot.next = null;
+          show();
+          Deferred.doneUnsafe(batch.done, exit);
+        })));
       });
     };
     handlers.profilesReorder = (_inner, call, progress, at, ctx) => {

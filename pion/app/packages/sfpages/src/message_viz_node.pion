@@ -41,7 +41,7 @@ fn message_viz_node(parent : view::View, src : sfbase::Source, tips : sf::TipLay
         sf::style_node(w, fn() { sfbase::viz_wait_under }, loc="src/sfpages/message_viz_node.pion@stillfail")
         w.box(fn(i) {
           sf::style_node(i, fn() { sfbase::viz_wait }, loc="src/sfpages/message_viz_node.pion@stillfail")
-          sf::breathe_node(i, loc="src/sfpages/message_viz_node.pion@stillfail")
+          sf::breathe_marks(i)
         }, loc="src/sfpages/message_viz_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/message_viz_node.pion@stillfail")
@@ -186,7 +186,7 @@ fn viz_page_node(parent : view::View, place : String, html : String, state : Opt
         sf::style_node(o, fn() { sfbase::viz_wait_ground }, loc="src/sfpages/message_viz_node.pion@stillfail")
         o.box(fn(i) {
           sf::style_node(i, fn() { sfbase::viz_wait_fill }, loc="src/sfpages/message_viz_node.pion@stillfail")
-          sf::breathe_node(i, loc="src/sfpages/message_viz_node.pion@stillfail")
+          sf::breathe_marks(i)
         }, loc="src/sfpages/message_viz_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/message_viz_node.pion@stillfail")

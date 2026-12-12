@@ -107,7 +107,7 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
   b6e3_pm_must(b6e3_pm_str(v1, "total") == "≈ 285 token/s", "total 285: " + b6e3_pm_str(v1, "total"))
   let rows1 = cj_arr(v1, "rows")
   b6e3_pm_must(rows1.length() == RATE_ROWS, "capped at RATE_ROWS")
-  b6e3_pm_must(b6e3_pm_str(rows1[0], "title") == "a22", "top row a22")
+  b6e3_pm_must(b6e3_pm_str(rows1[0], "title") == "a0", "top row a0")
   b6e3_pm_must(b6e3_pm_str(v1, "more") == "另有 4 个会话计入合计", "more text: " + b6e3_pm_str(v1, "more"))
   b6e3_pm_must(cj_arr(v1, "notes").length() == 2, "2 notes")
 
@@ -140,6 +140,50 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
   let rows3 = cj_arr(v3, "rows")
   b6e3_pm_must(rows3.length() == 3, "3 valid rows")
   b6e3_pm_must(b6e3_pm_str(rows3[0], "title") == "x" && b6e3_pm_str(rows3[1], "title") == "y" && b6e3_pm_str(rows3[2], "title") == "z", "tie order x,y,z")
+
+  // Test 4: rows keep their places as speeds change, one title across stations ordered by (station, key)
+  let named_same = fn(key : String) -> (Option[String], Option[String], Option[String]) {
+    let t = if key.starts_with("same") { "同名" } else { key }
+    (Some(t), None, Some(key))
+  }
+  let at_rates = fn(r0 : Int, r1 : Int, r2 : Int, r3 : Int) -> Array[String] {
+    let v = agent_rates([
+      RateSource::{
+        address: "b",
+        name: "b",
+        value: base_codec::json_obj([
+          ("online", base_codec::json_bool(true)),
+          ("supported", base_codec::json_bool(true)),
+          ("items", base_codec::json_arr([
+            base_codec::json_obj([("key", base_codec::json_str("same")), ("rate", base_codec::json_int(r0))]),
+            base_codec::json_obj([("key", base_codec::json_str("部署")), ("rate", base_codec::json_int(r1))]),
+          ])),
+        ]),
+        named: named_same,
+      },
+      RateSource::{
+        address: "a",
+        name: "a",
+        value: base_codec::json_obj([
+          ("online", base_codec::json_bool(true)),
+          ("supported", base_codec::json_bool(true)),
+          ("items", base_codec::json_arr([
+            base_codec::json_obj([("key", base_codec::json_str("same")), ("rate", base_codec::json_int(r2))]),
+            base_codec::json_obj([("key", base_codec::json_str("Alpha")), ("rate", base_codec::json_int(r3))]),
+          ])),
+        ]),
+        named: named_same,
+      },
+    ], "zh")
+    let out : Array[String] = []
+    for row in cj_arr(v, "rows") {
+      out.push(b6e3_pm_str(row, "key"))
+    }
+    out
+  }
+  let want4 = ["a\nAlpha", "a\nsame", "b\nsame", "b\n部署"]
+  b6e3_pm_must(at_rates(1, 50, 9, 3) == want4, "title + cross-station tie order")
+  b6e3_pm_must(at_rates(90, 2, 1, 40) == want4, "order stable as speeds change")
 }
 
 // ── 3. fleet.test.ts (4 tests) ──

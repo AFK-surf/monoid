@@ -8,6 +8,9 @@ import { apiCredits, profile as shownProfile, times } from "../src/present.ts";
 import { choices, models, runtimes, runnableOn, servingIn } from "../src/views/models.ts";
 import { stationProfileSummary, workspaceProfiles } from "../src/views/profiles.ts";
 import { profilesOverview } from "../src/views/profiles-overview.ts";
+import { topicKey } from "../src/protocol.ts";
+import { largeModelCatalog, overviewOf } from "./real-size.ts";
+import { setup, ui } from "./views-rig.ts";
 
 holdLanguage();
 
@@ -923,10 +926,10 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   setCurrent("zh");
   assert.deepEqual(apiCredits(sub("agy", "Ultra 20x")), {
     title: "Gemini API 赠金",
-    claim: "在 AI Studio 领取",
+    claim: "领取赠金",
     amount: "$100/月",
-    text: "在 AI Studio 左侧菜单点「Claim monthly credits」领取，开启自动领取后每月到账。",
-    url: "https://aistudio.google.com/",
+    text: "在 Google Developer Program 权益页选择 Billing 账号领取，勾选「Always use this billing account」后每月自动到账。",
+    url: "https://me.developers.google.com/benefits",
   });
   assert.equal(apiCredits(sub("agy", "Ultra 5x"))?.amount, "$40/月");
   // (Google AI Pro: the station's `agyPlan` names g1-pro-tier Pro)
@@ -944,7 +947,8 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   setCurrent("en");
   try {
     assert.deepEqual([apiCredits(sub("agy", "Ultra 5x"))?.amount, apiCredits(sub("claude", "max"))?.claim, apiCredits(sub("codex", "pro"))?.title], ["$40/mo", "Claim on claude.ai", "OpenAI API credits"]);
-    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Claim it under “Claim monthly credits” in AI Studio's left menu; with auto-apply on, it arrives every month.");
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.claim, "Claim credits");
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Select a billing account on the Google Developer Program Benefits page to claim it. Check “Always use this billing account” so it arrives every month.");
   } finally {
     setCurrent("zh");
   }
@@ -990,4 +994,49 @@ test("an account pool's copy is its own row, usable by its station's word on the
   assert.deepEqual(stationProfileSummary(mini.overview, mini, byId).profileStates, {}, "usable with no station of its host here");
   const unreached = station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: "Team pool" } }]);
   assert.deepEqual(stationProfileSummary(unreached.overview, unreached, new Map([[B, unreached]])).profileStates, { "claude-sub-1": { text: "Team pool 离线", tone: "red" } });
+});
+
+test("the account detail stays small and the model panel exposes all 334 models in bounded pages", async () => {
+  const t = setup({ all: true });
+  const station = "ws/maple";
+  const id = "openrouter-maple-0";
+  const catalog = largeModelCatalog();
+  const data = overviewOf(t.host.nowMs(), 0);
+  const account = { ...data.profiles.find((p: { id: string }) => p.id === id), models: catalog, disabledModels: [], named: [catalog[0]], check: { state: "ok", checkedAt: 1, detail: "", models: catalog } };
+  t.set({ topic: "workspace", workspace: "ws" }, { id: "ws", name: "Acme", role: "owner", stations: [{ id: "maple", name: "Maple" }], members: [] });
+  t.set({ topic: "overview", station }, { ...data, profileModelDelta: true, modelMakers: { [catalog[0]]: { maker: "google" } }, profiles: [account] });
+  const asked = { scope: "ws", station, id };
+  const detail = ui();
+  t.subscribe(1, { topic: "profileDetail", ...asked });
+  await t.read(detail, 1);
+  assert.equal(detail.value.profile.id, id);
+  assert.equal(detail.value.profile.availableCount, 334);
+  assert.ok(Buffer.byteLength(JSON.stringify(detail.value)) < 8192);
+  for (const field of ["available", "makers", "names", "series", "models", "disabledModels", "named"]) {
+    assert.equal(detail.value.profile[field], undefined, field);
+  }
+  assert.equal(detail.value.profile.check.models, undefined);
+
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  let number = 2;
+  do {
+    const page = ui();
+    const topic = { topic: "profileModels", ...asked, ...(cursor === undefined ? {} : { cursor }) };
+    t.subscribe(number, topic);
+    await t.read(page, number++);
+    assert.equal(page.value.profileModelDelta, true, topicKey(topic));
+    assert.equal(page.value.totalCount, cursor === undefined ? catalog.length : undefined);
+    assert.equal(page.value.enabledCount, cursor === undefined ? catalog.length : undefined);
+    assert.ok(Buffer.byteLength(JSON.stringify(page.value)) <= 24 * 1024, topicKey(topic));
+    for (const item of page.value.items) {
+      assert.ok(!seen.has(item.id), item.id);
+      seen.add(item.id);
+      if (item.id === catalog[0]) assert.equal(item.maker, "gemini");
+    }
+    cursor = page.value.nextCursor;
+    assert.equal(page.value.hasMore, cursor !== undefined);
+    assert.ok(number < 20);
+  } while (cursor !== undefined);
+  assert.deepEqual([...seen].sort(), catalog.toSorted());
 });

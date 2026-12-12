@@ -421,7 +421,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       // picked, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
       // (answered while 待处理 is gone through on a phone: on to the next of it, sfbase's review.pion)
-      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label))])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
+      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label)), ("serialized", codec::Json::True)])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent; one that closes
       // the card says nothing there)
       if !o.closes {
@@ -486,7 +486,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
     decision_for_other(now, fn() {
       // sent, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words))])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
+      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent)
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
@@ -913,7 +913,8 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   let key = here.station + ":" + here.session
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   let busy = fn() { composing.restoring.get(key).unwrap_or(false) }
-  let off = fn() { busy() || (here.view)().offline || src.read_only }
+  // The core can undo an archive that is still queued, as it does from the archive list.
+  let off = fn() { busy() || src.read_only }
   let failed = fn() { composing.restore_errors.get(key).unwrap_or("") }
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }

@@ -27,10 +27,12 @@ export const spaced = (s) => s.replace(/\s+/g, " ").trim();
 
 export function nodeSql(file) {
   const db = new DatabaseSync(file);
+  const extState = { dirty: false };
   return {
     raw: db,
-    exec: (sql) => db.exec(sql),
-    run: (sql, params = []) => Number(db.prepare(sql).run(...params).changes ?? 0),
+    extState,
+    exec: (sql) => { extState.dirty = true; return db.exec(sql); },
+    run: (sql, params = []) => { extState.dirty = true; return Number(db.prepare(sql).run(...params).changes ?? 0); },
     all: (sql, params = []) => {
       const s = db.prepare(sql);
       s.setReturnArrays(true);
@@ -89,6 +91,15 @@ export class Pion {
       if (op === "sql.open") return reply({ ok: { id: 1 } });
       if (op === "sql.close") return reply({ ok: null });
       if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
+      if (op === "sql.begin") {
+        if (this.sql.raw.isTransaction) return reply({ err: "refused: in_transaction" });
+        this.sql.raw.exec("BEGIN IMMEDIATE");
+        return reply({ ok: null });
+      }
+      if (op === "sql.end") {
+        if (this.sql.raw.isTransaction) this.sql.raw.exec(args.commit ? "COMMIT" : "ROLLBACK");
+        return reply({ ok: null });
+      }
       const c = this.count;
       const sql = args.sql;
       // (every statement asked, in order, with what it was given: for a test that runs them again, `log` set)
@@ -104,8 +115,18 @@ export class Pion {
         const k = spaced(sql).slice(0, 90);
         c.by[k] = (c.by[k] ?? 0) + 1;
       }
-      if (op === "sql.exec") return reply({ ok: (this.sql.exec(sql), null) });
-      if (op === "sql.run") return reply({ ok: this.sql.run(sql, args.params ?? []) });
+      if (op === "sql.exec") {
+        const prev = this.sql.extState?.dirty;
+        this.sql.exec(sql);
+        if (this.sql.extState) this.sql.extState.dirty = prev;
+        return reply({ ok: null });
+      }
+      if (op === "sql.run") {
+        const prev = this.sql.extState?.dirty;
+        const n = this.sql.run(sql, args.params ?? []);
+        if (this.sql.extState) this.sql.extState.dirty = prev;
+        return reply({ ok: n });
+      }
       if (op === "sql.all") {
         const rows = this.sql.all(sql, args.params ?? []);
         if (c) {
@@ -122,6 +143,12 @@ export class Pion {
 
   /// `op` on `sql`, counted: its answer and what it asked of the database.
   async call(sql, op, args, counted = true) {
+    if (sql && sql.extState && sql.extState.dirty) {
+      sql.extState.dirty = false;
+      if (op !== "budget.open" && op !== "budget.clearRowCaches" && op !== "viewwork.open") {
+        await this.call(sql, "budget.clearRowCaches", {}, false);
+      }
+    }
     this.sql = sql;
     this.count = counted ? { op, statements: 0, rows: 0, bytes: 0, writes: 0, writtenBytes: 0, transactions: 0, by: {} } : null;
     const resp = await new Promise((resolve, reject) => {
@@ -131,7 +158,7 @@ export class Pion {
     }).finally(() => {
       this.sql = null;
     });
-    const count = this.count;
+    const count = resp.sqlCount ?? this.count;
     this.count = null;
     if ("err" in resp) throw new Error(`${op}: ${resp.err}`);
     return { ok: resp.ok, count };
@@ -160,22 +187,26 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
   const compiler = pionc();
   if (!fs.existsSync(bin)) {
     // The station fixture can feed the running session, with no test entry point in the shipped ABI.
-    // Keep the fixture path deterministic when `PION_COLD_RUNTIME_FIXTURE_ROOT` is set so `--release`
-    // reuses the workspace's CAS dependency objects instead of recompiling them in debug mode.
-    const packages = path.join(repoRoot, "pion/client-core/packages");
-    const fixtureBase = process.env.PION_COLD_RUNTIME_FIXTURE_ROOT || path.join(dir, "fixture");
-    const fixtureRoot = path.join(fixtureBase, "pion");
-    const peers = path.join(fixtureRoot, "client-core/packages");
-    if (process.env.PION_COLD_RUNTIME_FIXTURE_ROOT) fs.rmSync(fixtureBase, { recursive: true, force: true });
-    fs.mkdirSync(peers, { recursive: true });
-    for (const name of ["base", "rules", "plugin_registry", "plugin_sdk"]) fs.symlinkSync(path.join(repoRoot, "pion", name), path.join(fixtureRoot, name), "dir");
-    for (const name of fs.readdirSync(packages)) {
-      if (name !== "core_runtime") fs.symlinkSync(path.join(packages, name), path.join(peers, name), "dir");
+    // (CI: `PION_COLD_RUNTIME_WORKSPACE` is a copy of the job's test workspace, core_runtime a member of it, so every
+    // package is built from the same place in it as parity_cli's and takes its `--release` objects from the CAS.)
+    const workspace = process.env.PION_COLD_RUNTIME_WORKSPACE;
+    let runtime;
+    if (workspace) {
+      runtime = path.join(workspace, "pion/client-core/packages/core_runtime");
+    } else {
+      const packages = path.join(repoRoot, "pion/client-core/packages");
+      const fixtureRoot = path.join(dir, "fixture", "pion");
+      const peers = path.join(fixtureRoot, "client-core/packages");
+      fs.mkdirSync(peers, { recursive: true });
+      for (const name of ["base", "rules", "plugin_registry", "plugin_sdk"]) fs.symlinkSync(path.join(repoRoot, "pion", name), path.join(fixtureRoot, name), "dir");
+      for (const name of fs.readdirSync(packages)) {
+        if (name !== "core_runtime") fs.symlinkSync(path.join(packages, name), path.join(peers, name), "dir");
+      }
+      runtime = path.join(peers, "core_runtime");
+      fs.cpSync(path.join(packages, "core_runtime"), runtime, { recursive: true });
     }
-    const runtime = path.join(peers, "core_runtime");
-    fs.cpSync(path.join(packages, "core_runtime"), runtime, { recursive: true });
-    fs.copyFileSync(path.join(packages, "../test/b6d1b1b_runtime_entries_test.pion"), path.join(runtime, "src/budget_station_event.pion"));
-    execFileSync(compiler, ["build", "--release", "--no-main", "--emit-staticlib", lib, runtime], { cwd: repoRoot });
+    fs.copyFileSync(path.join(repoRoot, "pion/client-core/test/b6d1b1b_runtime_entries_test.pion"), path.join(runtime, "src/budget_station_event.pion"));
+    execFileSync(compiler, ["build", "--release", "--no-main", "--init-symbol", "budget_runtime_init", "--emit-staticlib", lib, workspace ? path.relative(workspace, runtime) : runtime], { cwd: workspace || repoRoot });
     const rt = process.env.PION_RT_LIB || path.resolve(path.dirname(fs.realpathSync(compiler)), "../lib/libpionrt.a");
     execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-Werror",
       "pion/client-core/test/parity-b6d2-budgets-host.c", "pion/client-core/packages/core_runtime/native/core_runtime_test_host.c",
@@ -220,6 +251,11 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
         continue;
       }
       const { op, args } = msg;
+      if (op === "sql.all.bin") {
+        // This host only sends JSON. Count the read when the client retries with sql.all.
+        proc.stdin.write(JSON.stringify({ error: "no operation sql.all.bin" }) + "\n");
+        continue;
+      }
       let value;
       if (op === "sql.open") {
         opens.push(args.name);
@@ -233,6 +269,10 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
       } else if (op === "sql.turn") {
         // (a turn that held the core asks the shell's meter, which this host keeps none of: held.pion)
         value = { top: [], lost: false };
+      } else if (op === "sql.total") {
+        // (the shell's statement totals, which a turn that may hold the core marks before its first statement:
+        // this host keeps none, so it answers none ran)
+        value = { calls: 0, us: 0 };
       } else if (op === "sql.meter") {
         value = { entries: [], other: {} };
       } else {

@@ -502,6 +502,8 @@ export class S3Place implements Place {
   >();
   /// Last head reconciled against `#orphanFileTags` per `${ws}\n${origin}` (present ONLY while orphans are non-empty, for O(delta) incremental checks).
   readonly #lastOrphanHead = new Map<string, Head>();
+  /// Per `${ws}\n${origin}` -> `gen` -> listed batch names (so `retireOldGens` can delete old gens' batches too).
+  readonly #genBatches = new Map<string, Map<string, string[]>>();
 
   constructor(target: NormalizedS3Target, opts: S3ClientOptions = {}) {
     this.target = target;
@@ -677,6 +679,7 @@ export class S3Place implements Place {
     if (unverified.size > 0) this.#unverifiedGens.set(scopeKey, unverified);
     else this.#unverifiedGens.delete(scopeKey);
     this.#genRefHashes.set(scopeKey, byGen);
+    this.#genBatches.set(scopeKey, batchesByGen);
     if (allHeadsVerified) {
       const orphans = new Set<string>();
       for (const tag of fileTags) {
@@ -985,6 +988,65 @@ export class S3Place implements Place {
       const sample = realErrors[0]!;
       throw new Error(`S3 pruneOrphans failed for ${realErrors.length} key(s): ${sample.key} (${sample.code}: ${sample.message})`);
     }
+  }
+
+  /// Retires older generations' `head/<oldGen>.enc` and `log/<oldGen>/<batch>.enc` once `currentGen` is fully
+  /// synced, releasing `k.others` / `#genRefHashes` protection on deleted sessions' attachments.
+  async retireOldGens(ws: string, origin: string, currentGen: string): Promise<string[]> {
+    if (!WORKSPACE.test(ws) || !STATION.test(origin) || !GEN.test(currentGen)) throw new Error("not a copy's name");
+    const scopeKey = `${ws}\n${origin}`;
+    const unverified = this.#unverifiedGens.get(scopeKey);
+    if (unverified !== undefined && unverified.size > 0) return [];
+    const byGen = this.#genRefHashes.get(scopeKey);
+    const batchesByGen = this.#genBatches.get(scopeKey);
+    const curMade = genMade(currentGen);
+    const oldGens = new Set<string>();
+    if (byGen !== undefined) {
+      for (const g of byGen.keys()) if (g !== currentGen && genMade(g) <= curMade) oldGens.add(g);
+    }
+    if (batchesByGen !== undefined) {
+      for (const g of batchesByGen.keys()) if (g !== currentGen && genMade(g) <= curMade) oldGens.add(g);
+    }
+    if (oldGens.size === 0) return [];
+    const keys: string[] = [];
+    for (const g of oldGens) {
+      keys.push(this.#headKey(ws, origin, g));
+      for (const b of batchesByGen?.get(g) ?? []) {
+        if (BATCH.test(b)) keys.push(this.#batchKey(ws, origin, g, b));
+      }
+    }
+    if (keys.length > 0) {
+      const { errors } = await this.client.deleteObjects(keys);
+      const realErrors = errors.filter((e) => e.code !== "NoSuchKey");
+      if (realErrors.length > 0) {
+        const sample = realErrors[0]!;
+        throw new Error(`S3 retireOldGens failed for ${realErrors.length} key(s): ${sample.key} (${sample.code}: ${sample.message})`);
+      }
+    }
+    for (const g of oldGens) {
+      byGen?.delete(g);
+      batchesByGen?.delete(g);
+    }
+    // Recompute orphan file tags now that old generations no longer protect their exclusive files.
+    const present = this.#presentFileTags.get(scopeKey);
+    if (present !== undefined && present.size > 0 && byGen !== undefined) {
+      const referenced = new Set<string>();
+      for (const refs of byGen.values()) {
+        for (const h in refs.files) if (Object.hasOwn(refs.files, h)) referenced.add(this.fileTag(h));
+        if (refs.transcriptFiles !== undefined) {
+          for (const h in refs.transcriptFiles) if (Object.hasOwn(refs.transcriptFiles, h)) referenced.add(this.fileTag(h));
+        }
+        if (refs.manifestRefs !== undefined) {
+          for (const h of refs.manifestRefs) referenced.add(this.fileTag(h));
+        }
+      }
+      const orphans = new Set<string>();
+      for (const tag of present) if (!referenced.has(tag)) orphans.add(tag);
+      if (orphans.size > 0) this.#orphanFileTags.set(scopeKey, orphans);
+      else this.#orphanFileTags.delete(scopeKey);
+      this.#lastOrphanHead.delete(scopeKey);
+    }
+    return [...oldGens];
   }
 
   /// Discovers all backed-up stations for `ws` in this S3 bucket using only `ws` and `encryptionKey`.

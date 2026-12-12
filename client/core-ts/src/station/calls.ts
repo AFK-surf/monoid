@@ -626,15 +626,16 @@ export function install(): void {
   handlers.stationPoster = (inner, call, _p, _a, ctx) => {
     const c = call as Extract<Call, { kind: "stationPoster" }>;
     // Kept on the device as a thumbnail is.
-    const kept = inner.data.keptFile(c.station, c.key, c.name, "poster");
+    const kept = c.refresh ? null : inner.data.keptFile(c.station, c.key, c.name, "poster");
     if (kept !== null) return Effect.succeed(keptBeside(kept));
-    return Effect.flatMap(parse(c.station), (addr) =>
-      Effect.map(inner.stations.requests.poster(addr, c.key, c.name, ctx), (bytes) => {
+    return Effect.flatMap(parse(c.station), (addr) => {
+      if (c.refresh) inner.data.dropKeptFile(c.station, c.key, c.name, "poster");
+      return Effect.map(inner.stations.requests.poster(addr, c.key, c.name, ctx), (bytes) => {
         if (bytes === null) return null;
         inner.data.keepFile(c.station, c.key, c.name, "poster", "image/jpeg", base64(bytes));
         return new Beside({ type: "image/jpeg" }, bytes);
-      }),
-    );
+      });
+    });
   };
   // A link's card's picture and a file's peek's, out of what their topic's read brought (the link's memory): no request
   // made; none there (not read yet, read with none), the error that says so.

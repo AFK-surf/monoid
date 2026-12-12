@@ -37,7 +37,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   match prop(cfg,"connects") { Arr(cs) => { for c in cs { if scope_sees(sight,host_connects::connect_workspace(c)) { connects.push(c) } } }; _ => () }
   for p in ps {
     let id = field(p,"id")
-    if id == "" { continue }
+    if id == "" || (joined.is_some() && field(p,"runtime") == "acp") { continue }
     // (a member sees the copies that serve their workspace alone; the station's own door, every one)
     // (judged on this one reading of config.json, never read again by its id: a copy taken away meanwhile is not shown)
     match viewer { Some(v) if is_borrowed(p) && !copy_serves(p,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
@@ -73,8 +73,10 @@ fn with_machine_email(view : base_codec::Json, runtime : String, machine_logins 
 // Whether profile `p` (as this reading of config.json has it) serves workspace `ws` (None: the home one): a copy those
 // its host named, one of this station's own those not withheld from it (sessions/config.ts `allowedIn`).
 fn profile_serves_ws(p : base_codec::Json, ws : Option[String], home : Option[String]) -> Bool {
+  let at = match ws { Some(v) => Some(v); None => home }
+  if field(p,"runtime") == "acp" && at.is_some() && at != home { return false }
   if is_borrowed(p) { return copy_serves(p,ws,home) }
-  let at = match ws { Some(v) => v; None => home.unwrap_or("") }
+  let at = at.unwrap_or("")
   match prop(p,"withheld") { Arr(held) => !string_items(base_codec::json_arr(held)).contains(at); _ => true }
 }
 
@@ -93,7 +95,7 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
   let named = field(p,"model")
   // (the profile as config.ts normalizes it: the models it runs and its own default without the disabled ones, so one
   // whose every model is disabled serves no connect bound to none)
-  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels"))}
+  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(p)}
   let runs : Array[String] = []
   for m in string_items(base_codec::json_arr(models)) { if !station_drivers::profile_model_disabled_for(base,runtime,m) { runs.push(m) } }
   let own = if named == "" || station_drivers::profile_model_disabled_for(base,runtime,named) { None } else { Some(named) }
@@ -178,9 +180,9 @@ fn profile_view_with(
       for k in keys {
         // (accounts/index.ts `secretKey`)
         let low = station_common::ascii_lower(k)
-        let secret = low.contains("key") || low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("auth")
+        let secret = runtime == "acp" || low.contains("key") || low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("auth")
         let value = field(prop(p,"env"),k)
-        env.push(base_codec::json_obj([("key",base_codec::json_str(k)),("secret",base_codec::json_bool(secret)),("value",base_codec::json_str(if secret { station_tools::mask_value(value) } else { value }))]))
+        env.push(base_codec::json_obj([("key",base_codec::json_str(k)),("secret",base_codec::json_bool(secret)),("value",base_codec::json_str(if runtime == "acp" { "••••" } else if secret { station_tools::mask_value(value) } else { value }))]))
       }
     }
     _ => ()
@@ -201,17 +203,33 @@ fn profile_view_with(
   // usage credits on: agents/profiles.ts `takesFast`, `fastNeedsCredits`)
   let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
+  let ultra_h = station_drivers::ultra_plan_of(runtime, kind, field(access, "plan"))
   let email = if subscription && runtime == "claude" {
     match read_json_fn(dir + "/.claude.json") { Ok(c) => str_or_null(field(prop(c,"oauthAccount"),"emailAddress")); Err(_) => base_codec::json_null() }
   } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
     match read_json_fn(dir + "/opencode-console.json") { Ok(c) => str_or_null(field(c,"email")); Err(_) => base_codec::json_null() }
+  } else if ultra_h is Some(h) {
+    match read_json_fn(station_drivers::ultra_account_file(h, dir)) { Ok(c) => str_or_null(field(c,"email")); Err(_) => base_codec::json_null() }
   } else {
     base_codec::json_null()
+  }
+  let raw_name = station_drivers::strip_machine_profile_name(field(p,"name"),machine)
+  let shown_name = match (ultra_h, email) {
+    (Some(h), Str(e)) if e != "" && !machine && !is_borrowed(p) => {
+      let rt_label = station_drivers::ultra_label(h)
+      let mut is_default = false
+      for l in [station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko] {
+        let w = host_upkeep::Words::{ lang: l, product: station_ops::stillfail_product() }
+        if w.tr("station.profile.ultraSubscription", [("runtime", rt_label)]) == raw_name { is_default = true; break }
+      }
+      if is_default { e } else { raw_name }
+    }
+    _ => raw_name
   }
   let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
   let serves = profile_serves_ws(p,joined,home)
   let out : Array[(String,base_codec::Json)] = [
-    ("id",base_codec::json_str(id)),("name",base_codec::json_str(station_drivers::strip_machine_profile_name(field(p,"name"),machine))),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
+    ("id",base_codec::json_str(id)),("name",base_codec::json_str(shown_name)),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
     ("runtimes",runtimes),("email",email),
     ("access",base_codec::json_obj([
       ("kind",base_codec::json_str(if kind == "api-provider" { "env" } else { kind })),("key",base_codec::json_str(station_tools::mask_value(field(access,"key").trim()))),
@@ -221,7 +239,17 @@ fn profile_view_with(
     ("home",base_codec::json_str(dir)),("homeExists",base_codec::json_bool(exists_fn(dir))),("model",str_or_null(eff_model)),
     ("models",base_codec::json_arr(models)),("named",base_codec::json_arr(named)),
   ]
-  match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
+  if prop(prop(p,"share"),"policyUpgrade") is Bool(true) { out.push(("sharePolicyUpgrade",base_codec::json_bool(true))) }
+  if field(p,"modelPolicy") == "allowlist" {
+    out.push(("modelPolicy",base_codec::json_str("allowlist")))
+    let excluded = allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models
+    if excluded.length() > 0 { out.push(("disabledModels",strs_json(excluded))) }
+  } else {
+    match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
+  }
+  if runtime == "acp" {
+    match station_drivers::acp_spec(prop(p,"acp")) { Some(spec) => out.push(("acp",station_drivers::acp_spec_json(spec))); None => () }
+  }
   out.push(("env",base_codec::json_arr(env)))
   out.push(("usedBy",base_codec::json_arr(used_by)))
   out.push(("loginCommand",base_codec::json_str(login_command)))
@@ -249,7 +277,7 @@ fn profile_view_with(
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))
   out.push(("share",share))
-  out.push(("shareable",base_codec::json_bool(!is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")) && station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")).is_none())))
+  out.push(("shareable",base_codec::json_bool(runtime != "acp" && !is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")) && station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")).is_none())))
   // (the joined workspaces whose chats run on it; those withheld from it, a member shown only their own: accounts/index.ts)
   let serving : Array[base_codec::Json] = []
   for i in 1..<all_ws.length() { if profile_serves_ws(p,Some(all_ws[i]),home) { serving.push(base_codec::json_str(all_ws[i])) } }

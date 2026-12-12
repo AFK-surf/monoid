@@ -864,6 +864,8 @@ pub fn ActorsGen::ensure_agent_k(
                       }
                       let g = Agent::{ generation: generation, handle: handle }
                       self.set_agent(a, Some(g))
+                      // (what it held back until it had its process is said now: `say`)
+                      self.say_now(a)
                       a.running_identity = sessions_core::field_of(opened, "identity")
                       a.profile = sessions_core::field_of(opened, "profile")
                       if a.change_seq == seq {

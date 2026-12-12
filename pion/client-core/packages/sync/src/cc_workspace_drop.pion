@@ -45,13 +45,17 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 /// Pure in-memory purge of all caches, transports, outbox, composers, locks, marks, and notices
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  self.drop_workspace_workloads(ws, stations)
   self.membership.workspace_event_base.remove(ws)
   self.archive_forget_where(fn(st) { stations.contains(st) || choose_scope_of(st) == ws })
   for st in self.archives_unconfirmed.keys() {
     if self.archives_unconfirmed.get(st) == Some(ws) { self.archives_unconfirmed.remove(st) }
   }
-  self.profiles_overview.forget_workspace(ws)
-  self.forget_profile_rows_workspace(ws)
+  self.profiles_overview.forget_workspace(ws, stations=stations)
+  // (what was kept of its pages let go of, a new chat's: `cc_new_chat_retained.pion`)
+  self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { protocol::topic_workspace(t) == Some(ws) })
+  self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
+  self.pc.forget_parsed(ws)
   self.search_stamps.clear()
   self.workspace_marks.forget_workspace(ws, stations)
   // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.
@@ -80,16 +84,6 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forget_drawn_workspace(ws)
   self.opened_kept_forget_workspace(ws, stations)
   self.forget_chat_pages(ws + "/")
-  let kept_scopes : Array[(String, ChatsChangedScope)] = []
-  for pair in self.pending_chats_changed_scopes {
-    if pair.1.st_ws != ws && !of_ws(pair.1.canon_st) {
-      kept_scopes.push(pair)
-    }
-  }
-  self.pending_chats_changed_scopes.clear()
-  for pair in kept_scopes {
-    self.pending_chats_changed_scopes.push(pair)
-  }
   for k in self.pending_drawn_pages_by_station.keys() {
     if of_ws(k) {
       self.pending_drawn_pages_by_station.remove(k)
@@ -104,6 +98,10 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   let _ = self.drop_station_memory(stations, of_ws)
+  // (its record as read last, and its stations' overview parts kept parsed, let go of: `workspace_kept`,
+  // `overview_part`)
+  let _ = self.station_searches.workspace_docs.remove(ws)
+  self.overview_parts_forget(of_ws)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
   // (its password requests forgotten, what the password manager unlocked wiped)
@@ -136,9 +134,10 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.station_usage.drop_workspace(ws, stations)
   self.usage_memo.drop_workspace(ws, stations)
   self.composers.clear_station(ws)
+  // The workspace drop transaction deletes the overview tags for all its stations.
   if self.events.workspace == ws {
     self.events.stop()
-    self.events.reset_state()
+    self.events.reset_state(clear_disk=false)
     let off = core_offline_transport()
     self.events.set_transport(off)
     self.sync.bump_epoch()
@@ -155,7 +154,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       match self.extra_events.get(st) {
         Some(ev) => {
           ev.stop()
-          ev.reset_state()
+          ev.reset_state(clear_disk=false)
           ev.dispose()
         }
         None => ()

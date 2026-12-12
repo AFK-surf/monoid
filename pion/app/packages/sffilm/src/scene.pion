@@ -96,11 +96,15 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
         }
         let s1 = if arg("MBUI_CORE_CLIENT") == "1" {
           sffixture::round_trip_again(s0, late)
+        } else if late > 0.0 && base_mode == "settings-profile-model-catalog" {
+          sffixture::round_trip_by(s0, fn() { late }, delay_topic=fn(name, params) { name == "profileModels" && params.get("cursor").is_some() })
         } else if late > 0.0 {
           sffixture::round_trip(s0, late)
         } else {
           s0
         }
+        // (MBUI_CALL_MS: the calls it names answered that late, `name=ms,name=ms`)
+        let s1 = if arg("MBUI_CALL_MS") != "" { sffixture::calls_late(s1, arg("MBUI_CALL_MS")) } else { s1 }
         let s2 = if arg("MBUI_OPEN_WHOLE") == "1" {
           sfbase::Source::{ ..s1, gates_opens: fn() -> Bool { true } }
         } else {

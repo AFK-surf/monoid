@@ -120,7 +120,7 @@ fn history_signature(cx : HistoryContext) -> base_codec::Json {
   for name in cx.slack_users { users.push(base_codec::json_str(name)) }
   base_codec::json_arr([
     base_codec::json_str(cx.lang), base_codec::json_str(cx.brand), base_codec::json_arr(cx.threads),
-    base_codec::json_arr(cx.members), base_codec::json_arr(users), hi_opt(cx.bot_user_id),
+    base_codec::json_arr(cx.members.list), base_codec::json_arr(users), hi_opt(cx.bot_user_id),
     base_codec::json_str(cx.bot_name), hi_pairs(cx.slack_names), base_codec::json_int(cx.offset_min),
     base_codec::json_arr(ws), hi_pairs(cx.stations),
   ])

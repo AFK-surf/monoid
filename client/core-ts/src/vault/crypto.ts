@@ -332,6 +332,9 @@ export type Request = {
   /// The station offers sharing its grant with the owner's other chats on that station (the item's listing says
   /// `mine`, its vault personal, the chat its owner's alone): approved so with `Grant.mine`.
   mine?: true;
+  /// As `mine`, its item's listing not saying `mine` yet: `approve` with `mine` shares the item first (written with
+  /// `listing.mine`), then signs the grant.
+  mineAsk?: true;
   /// Granted by the station reusing the grant of this request (one its owner approved with `mine`): no card.
   reused?: string;
 };
@@ -624,6 +627,13 @@ export function recoveryWsTag(sub: string, ws: string): string {
 export function recoverySignPair(entropy: Uint8Array): { pub: string; seed: Uint8Array } {
   const seed = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery-sign/1"), 32);
   return { pub: `ed25519:${hex(ed25519.getPublicKey(seed))}`, seed };
+}
+
+/// Signs `recovery_pub` on `person:<sub>` (`seq === 0`, genesis) binding `(sub, deviceKey, pub)` to the 24-word private key.
+export function signPersonRecoveryGenesis(seed: Uint8Array, sub: string, deviceKey: string, pub?: string): string {
+  const rpub = pub ?? `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+  const digest = sha256(utf8(canonical({ v: 1, sub, device: deviceKey, pub: rpub })));
+  return hex(ed25519.sign(concat(utf8("stillfail-person-recovery-genesis/1\0"), digest), seed));
 }
 
 /// Signs `recovery_pub` on `person:<sub>` (`seq >= 1`) binding `(sub, wsTag, genesis, pub)` to the 24-word private key.

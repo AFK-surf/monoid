@@ -387,6 +387,8 @@ pub fn transcript_dir(runtime : String) -> String {
     "copilot/sessions"
   } else if runtime == "kiro" {
     "kiro/sessions"
+  } else if runtime == "acp" {
+    "acp/sessions"
   } else if runtime == "fx" {
     "fx/sessions"
   } else {
@@ -407,7 +409,8 @@ pub fn runtime_kind(runtime : String) -> Bool {
   runtime == "pi" ||
   runtime == "copilot" ||
   runtime == "kiro" ||
-  runtime == "fx"
+  runtime == "fx" ||
+  runtime == "acp"
 }
 
 /// `transcript.ts` `claudeProject`: each UTF-16 code unit other than ASCII letter/digit becomes `-`,
@@ -780,6 +783,11 @@ fn Finder::transcript_in(
   placed : Bool,
   anywhere : Bool,
 ) -> Option[String] {
+  if runtime == "acp" {
+    let parts = match parse_acp_session_id(id) { Some(x) => x; None => return None }
+    let path = self.join([dir, parts.local + ".jsonl"])
+    return if self.kept(path) { Some(path) } else { None }
+  }
   if runtime == "dsh" {
     return self.dsh(dir, id)
   }

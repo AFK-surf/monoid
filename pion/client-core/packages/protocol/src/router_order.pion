@@ -1,0 +1,42 @@
+// Keep the position in sub_ids with the active subscription. A direct
+// replacement keeps it. An unsubscribe closes the gap, so subscribing
+// to the same id again puts it at the end.
+fn Slice1Router::sub_position(self : Slice1Router, id : Int64) -> Int {
+  match self.subs.get(id) {
+    Some(sub) => sub.position
+    None => {
+      let position = self.sub_ids.length()
+      self.sub_ids.push(id)
+      position
+    }
+  }
+}
+
+fn Slice1Router::remove_sub_position(self : Slice1Router, position : Int) -> Unit {
+  for i in (position + 1)..<self.sub_ids.length() {
+    let id = self.sub_ids[i]
+    self.sub_ids[i - 1] = id
+    match self.subs.get(id) {
+      Some(sub) => sub.position = i - 1
+      None => ()
+    }
+  }
+  let _ = self.sub_ids.pop()
+}
+
+/// The given subscribers in the order of active_subs_snapshot, without
+/// walking subscriptions that have no part in the change.
+pub fn Slice1Router::in_sub_order(self : Slice1Router, ids : Array[Int64]) -> Array[Int64] {
+  if ids.length() < 2 { return ids }
+  let positions : Array[Int] = []
+  for id in ids {
+    match self.subs.get(id) {
+      Some(sub) => positions.push(sub.position)
+      None => ()
+    }
+  }
+  positions.sort()
+  let ordered : Array[Int64] = []
+  for pos in positions { ordered.push(self.sub_ids[pos]) }
+  ordered
+}

@@ -53,12 +53,9 @@ pub fn msg(seq : Int, kind : String, by : codec::Json, text : String, when : Str
   } else {
     "ember"
   })), ("text", codec::Json::String(text)), ("attachments", codec::Json::Array([])), ("quotes", codec::Json::Array([])), ("createdAt", codec::Json::Number(seq.to_double(), Option::None)), ("mine", codec::Json::False), ("system", (if (kind == "ember") { codec::Json::True } else { codec::Json::False })), ("by", by), ("waiting", codec::Json::False), ("time", ago(when, "10/19 0\{seq % 10}:12:0\{seq % 6}"))])
-  // a person's words in runs, as the core gives them (views.ts drawn: personWords)
-  if kind == "person" {
-    match sf::kept_words(text) {
-      Some(w) => m.set("words", w)
-      Option::None => ()
-    }
+  // a person's words in runs, as the core gives them (`words::words_runs_of`)
+  if kind == "person" && text != "" {
+    m.set("words", sfbase::serialized_words_runs(text))
   }
   { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, v)
@@ -998,10 +995,10 @@ fn outgoing_json_made(id : String, params : codec::Json, state : String, error :
     // (its time, as the core says it of `createdAt` from the moment it has it, sent or not: present.ts times)
     o.set("time", ago("刚刚", "10/19 09:12:00"))
   }
-  // its words in runs, as its message will draw them (views.ts drawn: personWords)
-  match sf::kept_words(settings::text(p, "text")) {
-    Some(w) => o.set("words", w)
-    Option::None => ()
+  // its words in runs, as its message will draw them (`words::words_runs_of`)
+  let sent_text = settings::text(p, "text")
+  if sent_text != "" {
+    o.set("words", sfbase::serialized_words_runs(sent_text))
   }
   if error != "" {
     o.set("error", codec::Json::String(error))
@@ -1172,10 +1169,6 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     "chat.relayPlaces" => Some(Ok(fix_relay_places()))
     "chat.relay" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
     "chat.skills" => Some(Ok(fix_chat_skills(p)))
-    "chat.selectionIntent" => {
-      let picked = settings::text(Some(params), "selection")
-      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("intent", codec::Json::String("解释选中内容在当前对话里的含义")), ("reply", codec::Json::String("关于「" + picked + "」：这是由轻量模型结合当前对话上下文自动推断并生成的示例回复。")), ("model", codec::Json::String("claude-sonnet-5")), ("effort", codec::Json::String("low")), ("tier", codec::Json::String("small"))]))),)
-    }
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     "chat.cc" => {
@@ -1383,20 +1376,21 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
       let chats : Array[codec::Json] = []
       for x in fix_outside {
         let (id, title, may) = x
-        if words.contains("@[" + title + "]") && !fix_xshared.contains(id) {
+        let mentioned = words.contains("@[" + title + "]") || words.contains("/chats/" + id) || words.contains("/ws2/st9/" + id)
+        if mentioned && !fix_xshared.contains(id) {
           chats.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws2/st9")), ("id", codec::Json::String(id)), ("title", codec::Json::String(title)), ("workspace", codec::Json::String("ws2")), ("workspaceName", codec::Json::String("个人")), ("may", (if may { codec::Json::True } else { codec::Json::False }))])))
         }
       }
       Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("chats", codec::Json::Array(chats))]))))
     }
     // those of them the viewer may share, shared with 星火工作室 (xshare.ts chat.outsideShare)
-    // those of them the viewer may share, shared with 星火工作室 (xshare.ts chat.outsideShare)
     "chat.outsideShare" => {
       let words = settings::text(p, "text")
       let mut shared = 0
       for x in fix_outside {
         let (id, title, may) = x
-        if may && words.contains("@[" + title + "]") && !fix_xshared.contains(id) {
+        let mentioned = words.contains("@[" + title + "]") || words.contains("/chats/" + id) || words.contains("/ws2/st9/" + id)
+        if may && mentioned && !fix_xshared.contains(id) {
           fix_xshared.set(id, true)
           shared += 1
         }

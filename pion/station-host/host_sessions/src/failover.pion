@@ -42,6 +42,7 @@ fn stored_account_key(db : sql_db::Db, id : String) -> Option[String] {
 }
 
 fn resolve_account_key(db : sql_db::Db, prof : station_drivers::Profile) -> String {
+  if prof.runtime is Some(station_drivers::RuntimeKind::Acp) { return prof.id }
   match stored_account_key(db, prof.id) {
     Some(a) => a
     None => {
@@ -57,6 +58,7 @@ fn resolve_account_key(db : sql_db::Db, prof : station_drivers::Profile) -> Stri
 }
 
 fn resolve_account_key_by_id(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, id : String, runtime : String) -> String {
+  if runtime == "acp" { return id }
   match stored_account_key(db, id) {
     Some(a) => a
     None => match failover_profile_config(w, cfg, data, id, runtime) {
@@ -180,9 +182,14 @@ fn live_catalog_of(prof : station_drivers::Profile, check : base_codec::Json) ->
   let runtimes : Array[String] = []
   for rk in station_drivers::profile_runtimes(prof) { runtimes.push(station_drivers::runtime_kind_to_str(rk)) }
   let as_json = fn(xs : Array[String]) -> base_codec::Json { let out : Array[base_codec::Json] = []; for x in xs { out.push(base_codec::json_str(x)) }; base_codec::json_arr(out) }
+  let fields = [("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]
+  match prof.allowed_models {
+    Some(models) => { fields.push(("modelPolicy", base_codec::json_str("allowlist"))); fields.push(("allowedModels", as_json(models))) }
+    None => ()
+  }
   let resolved = station_sessions::resolve_profile_models(
     station_drivers::access_kind_eq(prof.access_kind, station_drivers::AccessKind::Subscription),
-    base_codec::json_obj([("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]),
+    base_codec::json_obj(fields),
     prof.model,
     station_sessions::check_listed_models(check),
     station_sessions::check_allowed_models(check),
@@ -273,7 +280,11 @@ fn select_profile_with_config(
   // candidate before their health; where none of them runs it the chat is refused, "no profile has <model> enabled",
   // never begun on one that does not)
   serving_first~ : Bool = false,
+  // (a session moved off its account: only to one with room for it, the sessions there counted, `pool.ts` `roomToMove`
+  // as accounts.ts `runOn`, `spend` and `takeAcross` ask it; none has: none, and it waits for its own refill)
+  moving~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
+  if runtime == "acp" && listed.length() != 1 { return Err("Choose one ACP profile by ID or unique name") }
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
     Some(world) => match runtime_refused(world, owner.data, cfg, runtime) { Some(e) => return Err(e); None => () }
@@ -291,6 +302,7 @@ fn select_profile_with_config(
   let eff_models : Map[String, String] = Map::new()
   let circuits : Map[String, AccountCircuit] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
+  let moving_loads : Map[String, Int] = if moving { account_loads(db, cfg, owner.data, active, owner.borrow.slots_snapshot()) } else { Map::new() }
   let eligible = fn(entry : base_codec::Json) -> Option[station_drivers::Profile] {
     let id = field(entry, "id")
     if id == "" || has_name(tried, id) || (listed.length() > 0 && !has_name(listed, id)) { return None }
@@ -328,7 +340,7 @@ fn select_profile_with_config(
     accounts.set(id, acc_key)
     let health = candidate_health_at(db, id, Some(owner), now_ms, host_unreachable=host_down, account_key=acc_key)
     let prof = live_catalog(db, prof_raw)
-    if (strict || serving_strict) && !station_drivers::profile_serves_model(prof, model) { continue }
+    if (strict || serving_strict || (prof.allowed_models is Some(_))) && !station_drivers::profile_serves_model(prof, model) { continue }
     let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
     let eff_model_str = eff_model.unwrap_or("")
     eff_models.set(id, eff_model_str)
@@ -347,6 +359,7 @@ fn select_profile_with_config(
       if quota_is_blocked_for(health, eff_model) { continue }
       if station_drivers::quota_unavailable(health) { continue }
       if !circuit.open() && station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { continue }
+      if moving && !station_drivers::billed_per_use(prof_raw) && !station_drivers::room_to_move(eff_quota, moving_loads.get(account_of(runtime, acc_key)).unwrap_or(0), now_ms) { continue }
     } else {
       if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
       let failed = match health.check {
@@ -444,10 +457,10 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms, soft~, circuits~)
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, moving~ : Bool = false) -> Result[station_drivers::Profile, String] {
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, moving~)
 }
 
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
@@ -468,11 +481,12 @@ fn select_profile_across_with_config(
   tried : Array[String],
   strict : Bool,
   only_paid~ : Bool = false,
+  moving~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, moving~) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
-      if listed.length() > 0 || model.is_none() { return Err(same_err) }
+      if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
       let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return Err(same_err) }
       let seen_rt : Array[String] = [runtime]
       for entry in raw {
@@ -482,9 +496,9 @@ fn select_profile_across_with_config(
           if r != "" { rts = [r] } else { rts = resolved_profile_runtimes(entry) }
         }
         for other_rt in rts {
-          if other_rt == "" || has_name(seen_rt, other_rt) { continue }
+          if other_rt == "" || other_rt == "acp" || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid) {
+          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, moving~) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }
@@ -506,11 +520,12 @@ fn select_profile_across(
   tried : Array[String],
   strict : Bool,
   only_paid~ : Bool = false,
+  moving~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
   let cfg = disk_json(w, owner.data + "/config.json")?
   let home = home_workspace(w, owner.data)
   let now_ms = owner.wall_ms(w)
-  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid)
+  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, moving~)
 }
 
 // `among`: the session's runtime's profiles of its workspace (`workspace_runtime_candidates`): its own no longer
@@ -564,8 +579,8 @@ fn maybe_failover_before_turn_with_config(
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home)
   let only_paid = owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt)
   let next_res = match w_opt {
-    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid)
-    None => select_profile_across_with_config(None, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid)
+    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true)
+    None => select_profile_across_with_config(None, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true)
   }
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
@@ -600,8 +615,9 @@ fn select_cross_runtime_profile(
   tried : Array[String],
   forbid_billed_api : Bool,
   now_ms : Int64,
+  moving~ : Bool = false,
 ) -> Option[(String, station_drivers::Profile)] {
-  if model == "" { return None }
+  if model == "" || own_runtime == "acp" { return None }
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return None }
   let seen_rts : Array[String] = []
@@ -612,13 +628,13 @@ fn select_cross_runtime_profile(
       if rt != "" { rts = [rt] }
     }
     for rt in rts {
-      if rt != "" && rt != own_runtime && !has_name(seen_rts, rt) {
+      if rt != "" && rt != "acp" && rt != own_runtime && !has_name(seen_rts, rt) {
         seen_rts.push(rt)
       }
     }
   }
   for rt in seen_rts {
-    match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms) {
+    match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, moving~) {
       Ok(p) => {
         if forbid_billed_api && profile_is_api_key(p) { continue }
         return Some((rt, p))
@@ -693,28 +709,6 @@ fn schedule_overloaded_wait(
   true
 }
 
-fn failover_needs_borrowed_handoff(w_opt : Option[World], owner : TurnOwner, key : String, next_prof : String, rt : String, ws : String) -> Bool {
-  let is_bor = match w_opt {
-    Some(w) => borrowed_profile(w, owner.data, next_prof)
-    None => match failover_disk_json(None, owner.data + "/config.json") {
-      Ok(cfg) => match prop(cfg, "profiles") {
-        Arr(ps) => {
-          let mut found = false
-          for p in ps { if field(p, "id") == next_prof && is_borrowed(p) { found = true } }
-          found
-        }
-        _ => false
-      }
-      Err(_) => false
-    }
-  }
-  let login_waits = match w_opt {
-    Some(w) => owner.borrow.waits(w, owner, next_prof, rt, ws)
-    None => false
-  }
-  login_waits || (is_bor && owner.borrow.slot_held.get(key) != Some(next_prof))
-}
-
 fn switch_unsupported_with(
   w_opt : Option[World],
   group_opt : Option[Scope],
@@ -729,26 +723,13 @@ fn switch_unsupported_with(
 ) -> Bool {
   match switch_unsupported_target(w_opt, db, owner, key, run.profile, run.tried, now_ms) {
     None => false
-    Some((_from_label, next_label, next)) => {
+    Some((_from_label, _next_label, next)) => {
       let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms) {
         Some(pair) => pair
         None => return false
       }
-      owner.borrow.release_slot(key)
-      // (a borrowed login/slot is handed off to normal delivery with waits/waits_slot rather than bypassing slot claim)
-      if failover_needs_borrowed_handoff(w_opt, owner, key, next, text_column(updated, "runtime"), text_column(updated, "ws")) { return false }
-      let _ = turn_notice_at(db, key, run.turn, "The account does not support this model. Retrying on " + next_label + ".", now_ms, owner=Some(owner), w_opt=w_opt)
-      let res = match on_start {
-        Some(cb) => cb(updated, run.turn, run.prompt, run.tried)
-        None => match (w_opt, group_opt) {
-          (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, updated, key, run.turn, run.prompt, false, run.tried)
-          _ => Ok(())
-        }
-      }
-      match res {
-        Ok(_) => true
-        Err(err) => { let _ = turn_notice_at(db, key, run.turn, err, now_ms, owner=Some(owner), w_opt=w_opt); false }
-      }
+      let launch = failover_launch(updated, run, run.tried, on_start)
+      begin_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..launch, unsupported: true }, now_ms)
     }
   }
 }
@@ -791,7 +772,7 @@ fn spend_profile_commit(
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
-  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms) {
+  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, moving=true) {
     Ok(next) => {
       match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
         Some((updated, afresh_note)) => {
@@ -810,7 +791,7 @@ fn spend_profile_commit(
   if listed.length() == 0 {
     match model {
       Some(m) if m != "" => {
-        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], !is_api, now_ms) {
+        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], !is_api, now_ms, moving=true) {
           Some((next_rt, next)) => {
             match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms, next_runtime=Some(next_rt)) {
               Some((updated, afresh_note)) => {

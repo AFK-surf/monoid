@@ -263,14 +263,14 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       let circuit = account_circuit(owner,id,account,health.quota,now_ms)
       match health.check { Some(check) if check.state == "login" || check.state == "failed" => continue; _ => () }
       let eff_prof = live_catalog(db, prof)
-      if agy_all_live_models_disabled(eff_prof, runtime, health.check) { continue }
+      if ((eff_prof.allowed_models is Some(_)) && eff_prof.models.length() == 0) || agy_all_live_models_disabled(eff_prof, runtime, health.check) { continue }
       let quota = station_drivers::quota_for_model(health.quota, eff_prof.model)
       match quota { Some(q) if q.state == "blocked" => continue; _ => () }
       if !circuit.open() && station_drivers::quota_used_max(quota,now_ms) >= 100 && !station_drivers::quota_overage_credits(quota) { continue }
       // (one that listed its models, or whose check did, and runs none of them now, each turned off or its catalog's no
       // more, runs nothing)
       let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(stored_check_json(db, id)).length() > 0
-      let models = if listed_any && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
+      let models = if eff_prof.allowed_models is Some(_) { Some(eff_prof.models) } else if listed_any && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
       match models { Some(ms) if ms.length() == 0 => continue; _ => () }
       let cap = match (eff_prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {
         (Some(a),Some(b)) => Some(if a < b { a } else { b })

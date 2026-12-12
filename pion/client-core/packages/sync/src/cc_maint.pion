@@ -6,6 +6,7 @@
 // an enum, never a closure kept in the core it would keep.
 
 import "base_codec"
+import "present"
 import "sql"
 import "store"
 
@@ -13,14 +14,22 @@ import "store"
 pub enum MaintJob {
   ChatIndex(String)
   LogIndex(String)
+  ChatDerive
   Remake
+  SaidFill
+  SlackFill
+  SlackWho
+  SlackIdentity
   SlackBot
+  LogRecount
   LogBytes
   Prune
   Vacuum
   Trim
   Keep
   MdUpgrade
+  ChatFind
+  UsageRollup
 }
 
 /// A task registered: its name (its spec's, or a family's `index:<name>`), what it is, and what it carries: the `rowid`
@@ -72,6 +81,8 @@ pub struct MaintState {
   /// What each task's steps came to this open: steps, how often out of their budget, ms in all.
   spent : Map[String, (Int, Int, Int64)]
   told : Array[MaintTold]
+  mut rollup_after : String
+  mut rollup_key : String
 }
 
 /// A task ended this open (`core.maint`, `MaintEvent`).
@@ -87,7 +98,7 @@ pub struct MaintTold {
 }
 
 pub fn MaintState::new() -> MaintState {
-  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [] }
+  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "" }
 }
 
 fn maint_task(name : String, job : MaintJob, least : Int64 = 0L) -> MaintTask {
@@ -148,11 +159,26 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
       self.maint_add(maint_task("index:" + c.0, MaintJob::ChatIndex(c.0)))
     }
   }
+  if store::maint_chat_derive_needed(db) {
+    self.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  }
   if store::maint_remake_marked(db) {
     self.maint_add(maint_task("chat.remake", MaintJob::Remake))
   }
   for name in store::maint_log_indexes_left(db) {
     self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+  }
+  if store::maint_said_fill_pending(db) {
+    self.maint_add(maint_task("said.fill", MaintJob::SaidFill))
+  }
+  if store::maint_slack_fill_pending(db) {
+    self.maint_add(maint_task("slack.fill", MaintJob::SlackFill))
+  }
+  if store::maint_slack_who_pending(db) {
+    self.maint_add(maint_task("slack.who", MaintJob::SlackWho))
+  }
+  if store::maint_slack_identity_pending(db) {
+    self.maint_add(maint_task("slack.identity", MaintJob::SlackIdentity))
   }
   if store::slack_said_backfill_pending(db) {
     self.maint_add(maint_task("slack.bot", MaintJob::SlackBot))
@@ -169,6 +195,8 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     Some(_) => self.maint_md_upgrade()
     None => ()
   }
+  self.maint_chat_find()
+  self.maint_add(maint_task("usage.rollup", MaintJob::UsageRollup))
 }
 
 /// The jobs over past what is kept let go of (`jobs.prune`), counted again from now on (`jobs_prune` says so).
@@ -186,6 +214,15 @@ pub fn ClientCore::maint_count_logs(self : ClientCore) -> Unit {
   }
 }
 
+/// The logs' counts made again once first where they may have been kept short (`log.bytes:again`, data.ts `#recount`),
+/// looked at only as they are first read (`cache.usage`, the room), never as the database opens; counted anew after
+/// (`log.bytes`, registered as its step ends), so that what waits on `log.bytes` waits on both.
+pub fn ClientCore::maint_recount_logs(self : ClientCore) -> Unit {
+  if store::logs_to_recount(self.db) {
+    self.maint_add(maint_task("log.bytes:again", MaintJob::LogRecount))
+  }
+}
+
 /// The Markdown trees read again (`md.upgrade`: `md-ahead.ts` `#upgrade`).
 pub fn ClientCore::maint_md_upgrade(self : ClientCore) -> Unit {
   self.maint_add(maint_task("md.upgrade", MaintJob::MdUpgrade))
@@ -194,6 +231,7 @@ pub fn ClientCore::maint_md_upgrade(self : ClientCore) -> Unit {
 /// Something of the room's: its keeping (`#keepWithin`) after the logs are counted, its pages given back after.
 fn ClientCore::maint_keep(self : ClientCore, epoch : Int64) -> Unit {
   // (the transcripts' counts made first where they are not yet: what the room reads)
+  self.maint_recount_logs()
   if !store::transcripts_counted(self.db) {
     self.maint_count_logs()
   }
@@ -249,6 +287,15 @@ pub fn ClientCore::maint_add_log_index(self : ClientCore, name : String) -> Unit
 /// Free pages trimmed where at least `least` are (a test's: `room.trim`, as a prune's end registers it).
 pub fn ClientCore::maint_add_trim(self : ClientCore, least : Int64) -> Unit {
   self.maint_add(maint_task("room.trim", MaintJob::Trim, least=least))
+}
+
+/// Enqueue/reset `usage.rollup` recurring maintenance (e.g. upgraded DB or timezone change).
+pub fn ClientCore::maint_add_usage_rollup(self : ClientCore) -> Unit {
+  if self.db.is_read_only() || self.usage_memo.rollup_backfill_failed || self.maint_has("usage.rollup") {
+    return
+  }
+  self.maint.rollup_after = ""
+  self.maint_add(maint_task("usage.rollup", MaintJob::UsageRollup))
 }
 
 /// Every task pending let go of but `name` (a test's: one task looked at alone).
@@ -337,6 +384,10 @@ fn ClientCore::maint_ended(self : ClientCore, t : MaintTask, spec : store::Maint
   // (one refused or failed keeps its interruptions and opens: the third open still forces it, `#ended`)
   if outcome == "done" && !spec.never {
     let _ = store::delete_meta(self.db, store::maint_kept_key(t.name))
+  }
+  if t.name == "usage.rollup" && (outcome == "failed" || outcome == "refused") {
+    self.usage_memo.rollup_backfill_failed = true
+    self.queue_view_refresh(fn(topic) { topic.name == "usage" || topic.name == "fleet" })
   }
   self.maint_told(t, forced, outcome, kind)
   self.maint.spent.remove(t.name)
@@ -569,11 +620,52 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
   match t.job {
     MaintJob::ChatIndex(name) => store::maint_chat_index(db, b, name)
     MaintJob::LogIndex(name) => store::maint_log_index(db, b, name)
+    MaintJob::ChatDerive => {
+      let s = store::maint_chat_derive(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
     MaintJob::Remake => {
-      let s = store::maint_remake(db, b)
+      let s = store::maint_remake(db, b, n)
       match s {
         // (every read of `chat_agent` or `chat_tag` read again: told at the drain's next turn, `touched_refresh`)
-        store::MaintStepped::More(_) => self.jobs_kept.chat_remade = true
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
+    MaintJob::SaidFill => {
+      let s = store::maint_said_fill(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
+    MaintJob::SlackFill => {
+      let (s, changed) = store::maint_slack_fill(db, b, n, slack_read_item)
+      for item in changed {
+        let (st, sess) = item
+        self.transcripts.slack_touched.set(tk(st, sess), (st, sess))
+        self.transcripts.drop_slack_said_cache(tk(st, sess))
+      }
+      s
+    }
+    MaintJob::SlackWho => {
+      let s = store::maint_slack_who(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
+    MaintJob::SlackIdentity => {
+      let s = store::maint_slack_identity(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
         _ => ()
       }
       s
@@ -586,6 +678,14 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
           self.transcripts.drop_slack_said_cache(tk(st, sess))
         }
         None => ()
+      }
+      s
+    }
+    MaintJob::LogRecount => {
+      let s = store::maint_log_recount(db, b)
+      // (counted anew as it ends, as `#recount`'s `ended`)
+      if !(s is store::MaintStepped::Out) {
+        self.maint_count_logs()
       }
       s
     }
@@ -609,6 +709,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     MaintJob::Vacuum => store::maint_vacuum(db, b)
     MaintJob::Trim => if store::freelist_pages(db) < t.least { store::MaintStepped::More(false) } else { store::maint_trim(db, b, n) }
     MaintJob::Keep => self.transcript_keep_part(b)
+    MaintJob::ChatFind => self.chat_find_maint_step(b, n)
     MaintJob::MdUpgrade =>
     match self.md_upgrade_turn() {
       None => store::MaintStepped::More(false)
@@ -617,6 +718,89 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
           t.not_before = self.rt.now() + d
         }
         store::MaintStepped::More(true)
+      }
+    }
+    MaintJob::UsageRollup => {
+      let offset = self.utc_offset_min
+      let rkey = present::usage_rollup_key(offset)
+      let today = present::usage_local_day(self.rt.now(), offset)
+      if self.maint.rollup_key != rkey {
+        self.maint.rollup_key = rkey
+        self.maint.rollup_after = ""
+      }
+      let mut corrupt_pick : Option[String] = None
+      for k in self.usage_memo.corrupt_rollups.keys() {
+        match corrupt_pick {
+          None => corrupt_pick = Some(k)
+          Some(cur) => if k < cur { corrupt_pick = Some(k) }
+        }
+      }
+      let (target_opt, is_corrupt) = match corrupt_pick {
+        Some(st) => (Some(st), true)
+        None => match store::list_stations_missing_usage_rollup(db, rkey, self.maint.rollup_after, 1) {
+          sql::SqlResult::Err(e) => return store::MaintStepped::Failed(store::maint_error_kind(e.message))
+          sql::SqlResult::Ok(addrs) if addrs.length() > 0 => (Some(addrs[0]), false)
+          sql::SqlResult::Ok(_) => (None, false)
+        }
+      }
+      match target_opt {
+        Some(st) => {
+          let fallback_station = fn() -> store::MaintStepped {
+            if is_corrupt {
+              self.usage_memo.corrupt_rollups.remove(st)
+            } else {
+              self.maint.rollup_after = st
+            }
+            self.usage_memo.mark_rollup_fallback(st, offset, today)
+            self.notify_usage_consumers(st)
+            store::MaintStepped::More(true)
+          }
+          match store::get_station_doc(db, st, kind="usage") {
+            sql::SqlResult::Err(e) => store::MaintStepped::Failed(store::maint_error_kind(e.message))
+            sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+              base_codec::JsonParseResult::Ok(fdoc) => match present::build_usage_rollup(fdoc, offset) {
+                Some(rdoc) if present::rollup_covers_today(rdoc, today) => {
+                  let rjson = base_codec::json_stringify(rdoc)
+                  match store::put_usage_rollup(db, st, rkey, rjson) {
+                    sql::SqlResult::Err(e) => store::MaintStepped::Failed(store::maint_error_kind(e.message))
+                    sql::SqlResult::Ok(_) => {
+                      if !is_corrupt {
+                        self.maint.rollup_after = st
+                      }
+                      self.usage_memo.clear_rollup_fallback(st)
+                      let can_trust_gen = db.verified_tables.contains("station_fit") && !db.is_read_only()
+                      self.usage_memo.next_rev += 1L
+                      let rentry = UsageDocCached::{
+                        raw_json: if can_trust_gen { None } else { Some(rjson) },
+                        raw_doc: rdoc,
+                        read: present::UsageRead::Said(rdoc),
+                        index: None,
+                        rev: self.usage_memo.next_rev,
+                      }
+                      self.usage_memo.put_rollup(st, rkey, rentry)
+                      self.notify_usage_consumers(st)
+                      store::MaintStepped::More(true)
+                    }
+                  }
+                }
+                _ => fallback_station()
+              }
+              base_codec::JsonParseResult::Err(_) => fallback_station()
+            }
+            sql::SqlResult::Ok(None) => {
+              if is_corrupt {
+                self.usage_memo.corrupt_rollups.remove(st)
+              } else {
+                self.maint.rollup_after = st
+              }
+              store::MaintStepped::More(true)
+            }
+          }
+        }
+        None => {
+          self.maint.rollup_after = ""
+          store::MaintStepped::More(false)
+        }
       }
     }
   }
@@ -688,6 +872,7 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     None => None
   }
   self.transcripts.timelines.remove(k)
+  self.transcripts.spans.remove(k)
   self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)
   self.transcripts.room.gone.push(k)

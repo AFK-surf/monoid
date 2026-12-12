@@ -163,19 +163,14 @@ fn tape_room(ww : Double, wh : Double, ime : Double, open : Bool, shown : Bool) 
   let col = rail_left() + s + bar_in_now() + bar_gap_now() + rail_more()
   let bars = ui::system_bars()
   let top = bars.top
-  // (down the side, the cards to the column's own foot, the home indicator's line under their ground: cards_foot; the
-  // soft keyboard up, the window ends where it starts: the cards end on it from its first point on. A touch device's
-  // navigation bar over the app, edge to edge, the cards' ground under it to the window's foot, what is in them clear
-  // of it; not a window's on a computer, whose foot is its own; nor an iPhone Duo's upright, the system's tabs across
-  // its foot in that room: the user, 2026-10-28)
+  // (down the side, the cards to the column's own foot, the home indicator's line under their ground: cards_foot. A
+  // touch device's navigation bar over the app, edge to edge, the cards' ground under it to the window's foot too, what
+  // is in them clear of it; not a window's on a computer, whose foot is its own; nor an iPhone Duo's upright, the
+  // system's tabs across its foot in that room, kept clear of as far as the keyboard leaves it under the window
+  // (sf::bars_foot): the user, 2026-10-28. The soft keyboard up, the host measures it from the window's foot and the
+  // window ends where it starts: the cards end on it from its first point on, at its own pace)
   let edge = sf::native_side() || (sf::native_input() is .Finger && !sf::native_on())
-  let foot = if sf::native_side() {
-    cards_foot
-  } else if edge {
-    sf::dmin(bars.bottom, cards_foot + ime)
-  } else {
-    bars.bottom
-  }
+  let foot = if edge { cards_foot } else { sf::bars_foot(keyboard=ime) }
   let page_h = sf::dmax(0.0, wh - top - foot)
   let panel_top = top + bar_in_now()
   let panel_h = sf::dmax(0.0, page_h - 2.0 * bar_in_now())
@@ -938,7 +933,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   })
   |> ignore
   // what the page's panel shows as the page on top changes, at its cause's moment (page_wait.mbt)
-  tape_page_wait.follow(v, fn(p) { (tape_goes.ready)(p) }, fn() { tape_goes.most })
+  tape_page_wait.follow(v, fn(p) { (tape_goes.ready)(p) }, fn() { tape_goes.most }, untold=fn(p) { sfbase::page_untold(src, p, true) })
   // the side panel last open, kept while it closes (tape_shown_side); let go once the tape rests at the page
   v.reacts(fn() { (tape_goes.panel_of)() }, fn(side) {
     match side {
@@ -1602,6 +1597,8 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         side_terminal_node(s, src, r, agent)
       } else if web_tab(agent) is Some(_) {
         side_web_node(s, src, r, agent)
+      } else if sfpages::side_tab(agent) {
+        side_chat_node(s, src, r, agent, tips, fn(c) { side_chat_became(r, c) }, fn(c) { side_chat_failed(r, c) })
       } else if side_own_tab(agent) {
         side_own_node(s, src, r, agent, tips, fn() {
           sf::pane_round.v = Some(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under))

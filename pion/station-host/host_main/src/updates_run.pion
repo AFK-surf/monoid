@@ -31,7 +31,9 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   let installed = match release { Some(r) => r; None => match station_common_channel(config_now(w, data)) { Some(c) => c; None => "stable" } }
   let items : Map[String, Item] = Map::new()
   let kinds = ["station"]
-  for k in station_drivers::runtime_kinds() { kinds.push(station_drivers::runtime_kind_to_str(k)) }
+  for k in station_drivers::runtime_kinds() {
+    if !(k is Acp) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
+  }
   for k in kinds { items.set(k, empty_item()) }
   remove_own_node_links(env_get(w, "HOME").unwrap_or(""), data, station_sys::os_name())
   let u = Updates::{

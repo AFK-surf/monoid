@@ -14,7 +14,7 @@ import type { Clock } from "effect";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -31,7 +31,7 @@ import {
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
-import { type CloudConversation, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, cloudConversation, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, putCloudReceipt, transcriptReferencedOutside } from "./cloud-archive.ts";
+import { type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
@@ -57,6 +57,7 @@ import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-
 import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
 import { installJobEndedTime } from "./job-ended-time.ts";
 import { installJobWorkloadEnded } from "./job-workload-ended.ts";
+import { installTurnWorkloadEnded } from "./turn-workload-ended.ts";
 import { installUsageFilesSession } from "./usage-files-session.ts";
 import { agentWriters, installAgentWriters } from "./agent-writers.ts";
 import { installWorkspaceActivity, workspaceActivityReady, WORKSPACE_ACTIVITY } from "./workspace-activity.ts";
@@ -792,9 +793,15 @@ export const CUT_OFF_AT =
   "SELECT ended_at FROM turns WHERE session_key = ?1 AND detail = 'other: cut off by restart' ORDER BY started_at DESC LIMIT 1";
 export const CUT_OFF_LAST =
   "SELECT trim(replace(replace(substr(text, 1, 140), char(13), ' '), char(10), ' ')) AS text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at <= ?3 AND text IS NOT NULL ORDER BY n DESC LIMIT 1";
+/// A session's latest turn and the one before (`crashResumable`).
+export const CRASH_RESUMABLE = "SELECT kind, detail, declared, about_n, ended_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 2";
 export const CUT_OFF_LED = "SELECT 1 AS led FROM opened_chats WHERE child_station = '' AND child = ?1 AND led = 1";
 export const CUT_OFF_LET_BE =
   "INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) SELECT session_key, id, ?2 FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1";
+// The chats a person started past their account's concurrency cap (capAdmitted, admitOverCap): one text each with
+// host_sessions `cap_queue.pion`. Read by its key.
+export const CAP_ADMITTED = "SELECT profile FROM cap_admitted WHERE session = ?1";
+export const CAP_ADMIT = "INSERT OR REPLACE INTO cap_admitted (session, profile, at) VALUES (?1, ?2, ?3)";
 export { writeCompressed } from "./archive.ts";
 export type { UsageCall, UsageFile, UsageFor, UsageGroup, UsageTurn } from "./usage.ts";
 
@@ -827,6 +834,15 @@ export class MessageWriteBusy extends Error {}
 /// The system cards waiting (pending_system_cards, by its key), with their post (store `waitingSystemCards`).
 export const WAITING_SYSTEM_CARDS = `SELECT s.thread, s.n, e.ts, e.author, e.at, e.card FROM pending_system_cards s
   JOIN entries e ON e.thread = s.thread AND e.n = s.n AND e.kind = 'message' AND e.author_kind = 'agent'`;
+
+/// A kept message as Node's file carries it (api/admin.ts \`KeptSend\`).
+export type KeptSendRow = { viewer: string; thread: number; key: string; at: number; status: number; headers: Record<string, string>; body: string; workspace?: string };
+/// How long a keyed message's answer is kept (api/admin.ts \`ONCE_KEEP_MS\`, host_mesh \`ONCE_KEEP_MS\`).
+export const KEPT_SEND_MS = 10 * 60_000;
+export const KEPT_SENDS_PAGE = "SELECT rowid AS r, viewer, workspace, thread, key, at, status, headers, body FROM kept_sends INDEXED BY kept_sends_at WHERE at >= ? AND (at > ? OR rowid > ?) ORDER BY at, rowid LIMIT ?";
+export const KEPT_SENDS_PAGE_MOST = 512;
+export const KEPT_SENDS_DROP = "DELETE FROM kept_sends WHERE rowid IN (SELECT rowid FROM kept_sends INDEXED BY kept_sends_at WHERE at <= ? ORDER BY at LIMIT ?)";
+export const KEPT_SENDS_DROP_MOST = 4096;
 
 export class Store {
   readonly db: DatabaseSync;
@@ -948,6 +964,7 @@ export class Store {
       addSmallJobColumn(db);
       addJobRanAtColumn(db);
       installJobWorkloadEnded(db);
+      installTurnWorkloadEnded(db);
       addWaitWatchColumn(db);
       addWorkspaceColumns(db);
       addConvColumn(db);
@@ -1406,7 +1423,7 @@ export class Store {
   }
 
   insertSession(s: NewSession): void {
-    s = { ...s, connect: ownName(s.connect) };
+    s = { ...s, connect: ownName(s.connect), ...(s.runtime === "acp" ? { profilePinned: true, profiles: [s.profile] } : {}) };
     const list = s.profiles !== undefined ? (s.profiles && s.profiles.length > 0 ? s.profiles : null) : (s.profilePinned ? [s.profile] : null);
     // Pinned to a pool of one unless told it is not (a session on another account, borrowed while that one was off).
     const pinned = list !== null ? list.length === 1 && s.profilePinned !== false : (s.profilePinned ?? false);
@@ -1437,13 +1454,14 @@ export class Store {
   }
 
   /// A runtime change is one setting: readers must never see a runtime paired with another's profile or model.
-  setSessionRuntime(key: string, runtime: string, profile: string, pinned: boolean, model: string | null, effort: string | null, fast: boolean | null, context: number | null, profiles?: string[] | null): void {
+  setSessionRuntime(key: string, runtime: string, profile: string, pinned: boolean, model: string | null, effort: string | null, fast: boolean | null, context: number | null, profiles?: string[] | null, resetTranscript = false): void {
     const list = profiles !== undefined ? (profiles && profiles.length > 0 ? profiles : null) : (pinned ? [profile] : null);
     // Before this field existed a station with the ordered index could already have changed runtime. Its first
     // transcript recovers the original. Without the index no older station could have made such a change.
     const first = hasRuntimeOrderIndex(this.db)
       ? "(SELECT runtime FROM runtime_sessions INDEXED BY runtime_sessions_ordered WHERE session_key = ?9 ORDER BY at, rowid LIMIT 1), " : "";
-    this.#updateSession(key, `UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8 WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
+    const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL" : "";
+    this.#updateSession(key, `UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
   }
 
   /// A session's model and effort from its next start on (null: the runtime's default).
@@ -2518,6 +2536,18 @@ export class Store {
     };
   }
 
+  /// Whether a crash's cut off of `key` is taken up again by itself where the station is set to (hub.ts `recover`;
+  /// host_sessions `crash_resumable`, the same statement): its latest turn is under way, has said no state it ends in
+  /// but a wait (about a post or not) and asks nothing (a turn retried, as `endCutOff` binds its notice), and is not the resume of one a
+  /// restart cut off (a crash it brings on itself: left for a person, so a crash loop never runs on by itself).
+  crashResumable(key: string): boolean {
+    const [last, before] = this.#all(CRASH_RESUMABLE, key);
+    if (last === undefined || last.ended_at !== null) return false;
+    // (a wait may say which progress post it is about; a turn that said nothing must ask nothing)
+    if (!(last.declared === "waiting" || (last.declared === null && last.about_n === null))) return false;
+    return !(last.kind === "resume" && before?.detail === "other: cut off by restart");
+  }
+
   /// Whether an agent leads session `key` (chat_create for me): a chat cut off taken up after its leader
   /// (host_sessions `cut_off_led`, the same statement).
   cutOffLed(key: string): boolean {
@@ -2532,6 +2562,27 @@ export class Store {
     this.#with(() => {
       for (const key of keys) this.#run(CUT_OFF_LET_BE, key, at);
     });
+  }
+
+  /// The profile session `key` was started on past its account's concurrency cap by a person (a retry or a reply to it
+  /// queued), on which the cap never queues it again (accounts.ts `runOn`); null: none. Asked as each turn starts, so
+  /// kept in memory once read (as `sessionWs`): only `admitOverCap` and deleting the session change it, and this
+  /// station's writer alone writes it; read inside a transaction, it is not kept.
+  capAdmitted(key: string): string | null {
+    if (this.#capAdmittedOf.has(key)) return this.#capAdmittedOf.get(key)!;
+    const row = this.#one(CAP_ADMITTED, key);
+    const profile = row !== undefined && typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+    if (!this.db.isTransaction) this.#capAdmittedOf.set(key, profile);
+    return profile;
+  }
+  readonly #capAdmittedOf = new Map<string, string | null>();
+
+  /// Session `key` was started on `profile` past its account's concurrency cap, as a person asked (`capAdmitted`).
+  admitOverCap(key: string, profile: string): void {
+    if (this.capAdmitted(key) === profile) return;
+    this.#run(CAP_ADMIT, key, profile, this.now());
+    if (this.db.isTransaction) this.#capAdmittedOf.delete(key);
+    else this.#capAdmittedOf.set(key, profile);
   }
 
   /// Who opened session `child` of this station, if another agent did.
@@ -2752,6 +2803,26 @@ export class Store {
   putCloudReceiptIf(receipt: CloudReceipt, still: (now: CloudConversation) => boolean): boolean {
     return this.#tx(() => {
       if (!still(cloudConversation(this.db, receipt.conversationKey))) return false;
+      const prev = this.#one(
+        "SELECT target_id, ws, origin, conversation_key, archive_id, manifest_key, manifest_sha256 FROM cloud_archives WHERE conversation_key = ?1 AND target_id = ?2",
+        receipt.conversationKey,
+        receipt.targetId,
+      );
+      if (prev !== undefined && String(prev.archive_id) !== receipt.archiveId) {
+        cloudDeleteQueueEnqueueOne(
+          this.db,
+          {
+            targetId: String(prev.target_id),
+            ws: String(prev.ws),
+            origin: prev.origin == null ? "" : String(prev.origin),
+            conversationKey: String(prev.conversation_key),
+            archiveId: String(prev.archive_id),
+            manifestKey: String(prev.manifest_key),
+            manifestSha256: prev.manifest_sha256 == null ? "" : String(prev.manifest_sha256),
+          },
+          this.now(),
+        );
+      }
       putCloudReceipt(this.db, receipt);
       return true;
     });
@@ -2790,9 +2861,152 @@ export class Store {
     return Number(r?.n ?? 0);
   }
 
+  /// Number of pending remote cloud-archive deletions queued for any of `gone`.
+  cloudDeletePending(gone: readonly string[]): number {
+    return cloudDeletePending(this.db, gone);
+  }
+
+  cloudDeleteQueueEnqueueOne(
+    item: { targetId: string; ws: string; origin: string; conversationKey: string; archiveId: string; manifestKey: string; manifestSha256: string; chatKey?: string; candidates?: readonly string[] },
+  ): void {
+    this.#tx(() => cloudDeleteQueueEnqueueOne(this.db, item, this.now()));
+  }
+
+  retireOldGensNeeded(ws: string, targetId: string): number {
+    return retireOldGensNeeded(this.db, ws, targetId);
+  }
+
+  clearRetireOldGens(ws: string, targetId: string, retiredAt: number): void {
+    this.#tx(() => clearRetireOldGens(this.db, ws, targetId, retiredAt));
+  }
+
+  cloudDeleteQueueList(limit = 64): CloudDeleteItem[] {
+    return cloudDeleteQueueList(this.db, limit);
+  }
+
+  cloudDeleteQueueSetCandidates(id: number, candidates: readonly string[], chatKey?: string, bumpAttempts = false): void {
+    this.#tx(() => cloudDeleteQueueSetCandidates(this.db, id, candidates, chatKey, bumpAttempts));
+  }
+
+  cloudDeleteQueueFail(id: number, error: string): void {
+    this.#tx(() => cloudDeleteQueueFail(this.db, id, error));
+  }
+
+  cloudDeleteQueueDone(id: number): void {
+    this.#tx(() => cloudDeleteQueueDone(this.db, id));
+  }
+
+  cloudArchivesForTarget(targetId: string, afterRowid = 0, limit = 500): { receipts: CloudReceipt[]; lastRowid: number } {
+    return cloudArchivesForTarget(this.db, targetId, afterRowid, limit);
+  }
+
+  /// Attachment paths referenced in `entries` and `letters` of threads that belong exclusively to `key`
+  /// (i.e. threads that `deleteSession(key)` will remove). Bounded per thread.
+  exclusiveThreadAttachmentPaths(key: string): string[] {
+    const threads: number[] = this.#all("SELECT thread FROM thread_sessions WHERE session = ?", key).map((r) => Number(r.thread));
+    const paths = new Set<string>();
+    const collect = (raw: unknown) => {
+      if (typeof raw !== "string" || raw === "" || raw === "[]") return;
+      try {
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr)) return;
+        for (const item of arr) {
+          if (item !== null && typeof item === "object" && typeof (item as { path?: unknown }).path === "string" && (item as { path: string }).path !== "") {
+            paths.add((item as { path: string }).path);
+          }
+        }
+      } catch {}
+    };
+    for (const thread of threads) {
+      if (this.#one("SELECT 1 FROM thread_sessions WHERE thread = ? AND session != ? LIMIT 1", thread, key) !== undefined) continue;
+      for (const table of ["entries", "letters"] as const) {
+        let after = Number.MIN_SAFE_INTEGER;
+        for (;;) {
+          const page = this.#all(`SELECT n, attachments FROM ${table} WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 500`, thread, after);
+          if (page.length === 0) break;
+          for (const r of page) {
+            if (r.attachments != null && r.attachments !== "[]") collect(r.attachments);
+          }
+          after = Number(page[page.length - 1]!.n);
+          if (page.length < 500) break;
+        }
+      }
+    }
+    return [...paths];
+  }
+
+  /// Candidate surviving sessions whose workspace is outside `<dataDir>/sessions/` (for async realpath alias matching).
+  externalSiblingSessions(dataDir: string, exceptKey: string, realDataDir?: string | null): { sessions: { key: string; workspace: string; cloudEvictedAt: number | null }[]; truncated: boolean } {
+    const likePrefix = (d: string) => `${join(d, "sessions").replace(/\\/g, "/").replace(/[%_]/g, "\\$&")}/%`;
+    const p1 = likePrefix(dataDir);
+    const p2 = realDataDir && realDataDir !== dataDir ? likePrefix(realDataDir) : p1;
+    const rows = this.#all(
+      "SELECT key, workspace, cloud_evicted_at FROM sessions WHERE key != ?1 AND workspace != '' AND replace(workspace, '\\', '/') NOT LIKE ?2 ESCAPE '\\' AND replace(workspace, '\\', '/') NOT LIKE ?3 ESCAPE '\\' LIMIT 1025",
+      exceptKey,
+      p1,
+      p2,
+    );
+    const truncated = rows.length > 1024;
+    const slice = truncated ? rows.slice(0, 1024) : rows;
+    return {
+      sessions: slice.map((r) => ({
+        key: String(r.key),
+        workspace: String(r.workspace),
+        cloudEvictedAt: r.cloud_evicted_at == null ? null : Number(r.cloud_evicted_at),
+      })),
+      truncated,
+    };
+  }
+
+  /// Collects all attachment paths referenced by `sessionKeys` across their threads' `entries` and `letters` (paginated by `n`).
+  /// Returns `{ paths, truncated: true }` (fail-closed) when the sessions span more than 512 distinct threads.
+  attachmentPathsForSessions(sessionKeys: readonly string[]): { paths: string[]; truncated: boolean } {
+    if (sessionKeys.length === 0) return { paths: [], truncated: false };
+    const keys = JSON.stringify(sessionKeys);
+    const threads = this.#all(
+      "SELECT DISTINCT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session IN (SELECT value FROM json_each(?1)) LIMIT 513",
+      keys,
+    );
+    if (threads.length > 512) return { paths: [], truncated: true };
+    const out = new Set<string>();
+    const collect = (raw: unknown) => {
+      if (typeof raw !== "string" || raw === "" || raw === "[]") return;
+      try {
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr)) return;
+        for (const item of arr) {
+          if (item !== null && typeof item === "object" && typeof (item as { path?: unknown }).path === "string" && (item as { path: string }).path !== "") {
+            out.add((item as { path: string }).path);
+          }
+        }
+      } catch {}
+    };
+    for (const t of threads) {
+      const tid = Number(t.thread);
+      for (const table of ["entries", "letters"] as const) {
+        let after = Number.MIN_SAFE_INTEGER;
+        for (;;) {
+          const page = this.#all(`SELECT n, attachments FROM ${table} WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 500`, tid, after);
+          if (page.length === 0) break;
+          for (const r of page) collect(r.attachments);
+          after = Number(page[page.length - 1]!.n);
+          if (page.length < 500) break;
+        }
+      }
+    }
+    return { paths: [...out], truncated: false };
+  }
+
   /// The workspaces of conversations let go to the cloud with no receipt here (a station restored from a copy): where
   /// their archives are looked for, "" for the home one (bounded by the workspaces a station is in).
-  cloudUnreceiptedWs(): string[] {
+  cloudUnreceiptedWs(targetId?: string): string[] {
+    if (targetId !== undefined && targetId !== "") {
+      return this.#all(
+        `SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key) AND c.target_id = ?1) LIMIT 64`,
+        targetId,
+      ).map((r) => String(r.ws));
+    }
     return this.#all(`SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT 64`)
       .map((r) => String(r.ws));
@@ -3073,13 +3287,23 @@ export class Store {
   deleteSession(key: string): void {
     this.#with((changes) => {
       // Which workspace's it was, for those its going is told to.
-      const session = this.#one("SELECT ws FROM sessions WHERE key = ?", key);
+      const session = this.#one("SELECT ws, conv FROM sessions WHERE key = ?", key);
       const ws: string | null = session?.ws ?? null;
+      const anchor: string = typeof session?.conv === "string" && session.conv !== "" ? session.conv : key;
       const kept: number[] = [];
       const removed: number[] = [];
-      let reanchored: { sessions: string[]; threads: number[] } = { sessions: [], threads: [] };
+      let reanchored: { sessions: string[]; threads: number[]; newAnchor: string | null } = { sessions: [], threads: [], newAnchor: null };
       this.#tx(() => {
         reanchored = reanchorOnDeleteInTx(this.db, key);
+        const hasRemaining = reanchored.sessions.length > 0 || (anchor !== key && this.#one("SELECT 1 FROM sessions WHERE (conv = ?1 OR key = ?1) AND key != ?2 LIMIT 1", anchor, key) !== undefined);
+        enqueueCloudDeletesOnDeleteInTx(this.db, anchor, !hasRemaining, reanchored.newAnchor, this.now());
+        markRetireOldGensInTx(this.db, ws, this.now());
+        if (this.#one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_channel_sessions'") !== undefined) {
+          this.#run("DELETE FROM cloud_channel_sessions WHERE chat_key = ?", key);
+        }
+        if (this.#one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_channel_inbound'") !== undefined) {
+          this.#run("DELETE FROM cloud_channel_inbound WHERE chat_key = ?", key);
+        }
         const threads: number[] = this.#all("SELECT thread FROM thread_sessions WHERE session = ?", key).map((r) => r.thread);
         this.#run("DELETE FROM thread_sessions WHERE session = ?", key);
         this.#run("DELETE FROM slack_stops WHERE session = ?", key);
@@ -3100,6 +3324,8 @@ export class Store {
         this.#run("DELETE FROM session_usage WHERE session = ?", key);
         this.#run("DELETE FROM pending_proposals WHERE author = ?", key);
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
+        this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
+        this.#capAdmittedOf.delete(key);
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);
@@ -5070,6 +5296,43 @@ export class Store {
     );
   }
 
+  /// What a Pion station kept of members' keyed messages with them (`kept_sends`, host_mesh member_once_store.pion)
+  /// still within their ten minutes at `now`, oldest first, read a page at a time by the `at` index: as Node's file
+  /// carries them (`KeptSend`, the body in base64; no workspace for one kept with none). An older store without the
+  /// table has none; any other read error throws so keyed sends wait rather than write twice.
+  keptSendsWithin(now: number): KeptSendRow[] {
+    const out: KeptSendRow[] = [];
+    let lo = now - KEPT_SEND_MS + 1;
+    let after = -1;
+    try {
+      for (;;) {
+        const rows = this.#all(KEPT_SENDS_PAGE, lo, lo, after, KEPT_SENDS_PAGE_MOST);
+        for (const r of rows) {
+          lo = r.at;
+          after = r.r;
+          let headers: Record<string, string> = { "content-type": "application/json" };
+          try { headers = JSON.parse(r.headers); } catch {}
+          out.push({ viewer: r.viewer, thread: r.thread, key: r.key, at: r.at, status: r.status, headers, body: Buffer.from(r.body, "utf8").toString("base64"), ...(r.workspace ? { workspace: r.workspace } : {}) });
+        }
+        if (rows.length < KEPT_SENDS_PAGE_MOST) return out;
+      }
+    } catch (error) {
+      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return [];
+      throw error;
+    }
+  }
+
+  /// Kept messages past their ten minutes at `now` let go, at most `KEPT_SENDS_DROP_MOST` by the `at` index: with
+  /// the hub's archive upkeep, so a store a Pion station handed over keeps none for ever. How many.
+  dropKeptSendsPast(now: number): number {
+    try {
+      return this.#run(KEPT_SENDS_DROP, now - KEPT_SEND_MS, KEPT_SENDS_DROP_MOST);
+    } catch (error) {
+      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return 0;
+      throw error;
+    }
+  }
+
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.
   keptChats(viewer: string | null): Set<number> {
     const rows = viewer === null ? this.#all("SELECT DISTINCT thread FROM kept_chats")
@@ -6491,6 +6754,18 @@ export class Store {
     this.#send([{ type: "usage", sessions, ...(from !== undefined ? { from } : {}), ...(statisticsOnly ? { statisticsOnly: true } : {}) }]);
   }
 
+  /// Lightweight SQLite change-counter signature for 304 pre-check (detects in-process and external writers).
+  usageDbSig(): string | null {
+    try {
+      const tc = this.db.prepare("SELECT total_changes() AS c").get() as { c?: unknown } | undefined;
+      const dv = this.db.prepare("PRAGMA data_version").get() as { data_version?: unknown } | undefined;
+      if (tc?.c === undefined || dv?.data_version === undefined) return null;
+      return `${tc.c}:${dv.data_version}`;
+    } catch {
+      return null;
+    }
+  }
+
   /// Sessions whose transcripts may have grown since `since`: a turn running, or ended since then.
   usageActiveSessions(since: number): string[] {
     return usage.usageActiveSessions(this.db, since);
@@ -7422,6 +7697,85 @@ export class Store {
           if (rows.length < page) break;
         }
         return { updated, skippedLocked: 0 };
+      });
+      for (const c of pending) changes.push(c);
+      return result;
+    });
+  }
+
+  /// Bulk renames (`toRaw !== null`) or deletes (`toRaw === null`) a tag across all threads in workspace `ws`
+  /// (including archived and `project_locked = 1` threads) in one BEGIN IMMEDIATE transaction.
+  /// Preserves tag order and deduplicates when renaming into an existing tag.
+  renameOrDeleteTagInWorkspace(
+    ws: string | null,
+    home: string | null,
+    fromRaw: string,
+    toRaw: string | null,
+    opts?: { batchLimit?: number; viewerHome?: boolean },
+  ): { changed: number; failed: number } {
+    const normFrom = normalizeTags([fromRaw], true);
+    if (normFrom.length === 0) throw new Error("from tag is required");
+    const from = normFrom[0]!;
+    let to: string | null = null;
+    if (toRaw !== null) {
+      const normTo = normalizeTags([toRaw], true);
+      if (normTo.length === 0) throw new Error("to tag is required");
+      to = normTo[0]!;
+      if (to === from) throw new Error("from and to tags must differ");
+    }
+    const page = Math.max(1, Math.min(opts?.batchLimit ?? 500, 1000));
+    const viewerHome = opts?.viewerHome ?? true;
+    const isHome = home !== null && home !== ""
+      ? (ws === null || ws === "" || ws === home)
+      : viewerHome;
+    if (!isHome && (ws === null || ws === "")) {
+      return { changed: 0, failed: 0 };
+    }
+    const homeKey = ws !== null && ws !== "" ? ws : home;
+    const wsCond = !isHome
+      ? "s.ws = ?"
+      : (homeKey !== null && homeKey !== "" ? "(s.ws IS NULL OR s.ws = ?)" : "s.ws IS NULL");
+    const wsArgs: (string | number)[] = !isHome
+      ? [ws!]
+      : (homeKey !== null && homeKey !== "" ? [homeKey] : []);
+
+    return this.#with((changes) => {
+      const pending: StoreChange[] = [];
+      const result = this.#tx(() => {
+        let changed = 0;
+        let lastId = 0;
+        for (;;) {
+          const rows = this.#all(
+            `SELECT t.id, t.tags
+             FROM threads t INDEXED BY threads_tags
+             WHERE t.tags IS NOT NULL AND t.id > ?
+               AND EXISTS (
+                 SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session
+                 WHERE m.thread = t.id AND ${wsCond}
+               )
+             ORDER BY t.id
+             LIMIT ?`,
+            lastId, ...wsArgs, page,
+          );
+          if (rows.length === 0) break;
+          for (const r of rows) {
+            const id = Number(r.id);
+            lastId = id;
+            const cur = parseThreadTags(r.tags) ?? [];
+            if (!cur.includes(from)) continue;
+            const next: string[] = [];
+            for (const tag of cur) {
+              const mapped = tag === from ? to : tag;
+              if (mapped !== null && !next.includes(mapped)) next.push(mapped);
+            }
+            const nextJson = next.length > 0 ? JSON.stringify(next) : null;
+            this.#run("UPDATE threads SET tags = ? WHERE id = ?", nextJson, id);
+            pending.push({ type: "thread", id, entries: [] });
+            changed++;
+          }
+          if (rows.length < page) break;
+        }
+        return { changed, failed: 0 };
       });
       for (const c of pending) changes.push(c);
       return result;

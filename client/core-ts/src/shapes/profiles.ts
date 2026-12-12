@@ -7,6 +7,10 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["secret", "bool"],
     ["value", "String", { said: true }],
   ], { keepNone: true }),
+  AcpSpec: struct([
+    ["command", "String"],
+    ["args", vec("String")],
+  ], { doc: "Custom ACP harness command and arguments.", keepNone: true }),
   Access: struct([
     ["kind", "AccessKind", { doc: "subscription | opencode-go | anthropic-api | env | api-provider | service" }],
     ["key", "String"],
@@ -24,6 +28,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["state", "String", { doc: "ok | login | failed | unknown" }],
     ["detail", "String", { said: true }],
     ["models", opt(vec("String"))],
+    ["reauthAt", opt("i64"), { client: opt("I54"), doc: "When a time-limited subscription grant (such as Google AI Ultra's 7-day OAuth) must be signed in again, in epoch ms." }],
     ["checkedAt", "i64", { client: "I54" }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`, `lastActiveAt`, …)." }],
   ]),
@@ -119,6 +124,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["service", opt("String")],
     ["runtimes", vec("RuntimeKind")],
     ["access", "Access"],
+    ["acp", opt("AcpSpec"), { doc: "Custom ACP harness command and arguments (when runtime is `acp`)." }],
     ["home", "String"],
     ["homeExists", "bool"],
     ["model", opt("String")],
@@ -173,6 +179,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["signInProvider", "String", { default: true, doc: "Who signing it in goes to: OpenCode, Kimi, Claude, Grok, Cursor, Devin, ChatGPT, GitHub (Copilot's), Google, Google\nColab, Kiro." }],
     ["signInKind", "String", { default: true, doc: "Its kind of sign-in, which steps' words the app shows for it: claude, chatgpt, grok, cursor, devin, copilot,\nkiro, google, colab, opencode, kimi (empty: no subscription to sign in to; absent from a core of before it, whose app\ntells them by `signInProvider`)." }],
     ["checkLine", "String", { said: true, default: true, doc: "Its last check in a line: its detail (without the 可用 a working one starts with), or that it has none yet." }],
+    ["reauthAt", opt("i64"), { client: opt("I54"), doc: "When a time-limited subscription sign-in must be renewed, in epoch ms; absent when not applicable or not signed in." }],
+    ["reauthText", opt("String"), { doc: "When the sign-in must be renewed, in words." }],
+    ["reauthShort", opt("String"), { doc: "When the sign-in must be renewed, said short for a narrow row." }],
   ], { doc: "A profile, with its last check in words and its models' makers. What a topic sends of it is its own shape: a\nstation's page `StationProfile`, the workspace's list `ListedProfile`; the whole is a station part's (`stationPart`\n`profiles`) and the core's." }),
   StationProfile: struct([
     ["id", "String"],
@@ -231,6 +240,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["signInProvider", "String", { default: true, doc: "As Profile's." }],
     ["signInKind", "String", { default: true, doc: "As Profile's." }],
     ["checkLine", "String", { said: true, default: true, doc: "As Profile's." }],
+    ["reauthAt", opt("i64"), { client: opt("I54"), doc: "As Profile's." }],
+    ["reauthText", opt("String"), { doc: "As Profile's." }],
+    ["reauthShort", opt("String"), { doc: "As Profile's." }],
   ], { doc: "A profile as a station's page sends it (`StationView.overview.profiles`), for the profile's page and the station's\nprofiles panel (accounts.mbt, station_page.mbt). The rest of a Profile is not sent there: its home and the models its\ncheck found (`home`, `homeExists`, `models`), its check's reasoning levels, models, plan and decision probe\n(`check.modelEfforts`: 10 KB of the workspace's list at its real size), its kind of account (`group`, `groupTitle`,\n`usesText`: the station part's list reads those) and whom it serves." }),
   StationCheck: struct([
     ["state", "String", { doc: "As ProfileCheck's: ok | login | failed | unknown." }],
@@ -254,6 +266,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["planText", "String", { said: true, default: true, doc: "As Profile's." }],
     ["providerMark", opt("String")],
     ["priority", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
+    ["reauthAt", opt("i64"), { client: opt("I54"), doc: "As Profile's." }],
+    ["reauthText", opt("String"), { doc: "As Profile's." }],
+    ["reauthShort", opt("String"), { doc: "As Profile's." }],
   ], { doc: "An account's profile as the workspace's list sends it (`WorkspaceProfile.profile`): its row's name, mark, check and\nallowance, and the account's page of several stations (profile_new.mbt). Its page on its station reads the station's\n(`StationProfile`); the rest of a Profile (its check's reasoning levels and models, its models' makers, names and\nseries: 60 KB of the list at a workspace's real size) is not sent here." }),
   ListedAccess: struct([
     ["kind", "AccessKind", { doc: "As Access's: its row's mark." }],
@@ -353,6 +368,12 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["key", "String"],
     ["keyLabel", "String"],
     ["keyHint", opt("String")],
+    ["showAcp", "bool", { default: true }],
+    ["acpName", "String", { default: true }],
+    ["acpCommand", "String", { default: true }],
+    ["acpArgs", "String", { default: true }],
+    ["acpEnv", "String", { default: true }],
+    ["acpHint", opt("String")],
     ["error", opt("String"), { doc: "Shown under the key." }],
     ["canSubmit", "bool"],
     ["pending", "bool"],
@@ -456,6 +477,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["kindText", "String", { default: true, doc: "As Profile's." }],
     ["planText", "String", { said: true, default: true, doc: "As Profile's." }],
     ["priority", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
+    ["reauthAt", opt("i64"), { client: opt("I54"), doc: "As Profile's." }],
+    ["reauthText", opt("String"), { doc: "As Profile's." }],
+    ["reauthShort", opt("String"), { doc: "As Profile's." }],
     ["quota", opt("RowQuota")],
   ], { doc: "An account's profile as its row in the workspace's list draws it (ProfileRow `profile`)." }),
   RowQuota: struct([
@@ -497,14 +521,39 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["state", "String", { doc: "How what it is read of stands: fresh; stale (what was kept before the latest writes, made whole soon after);\nnotReady (not made whole yet: nothing else said); absent (no such profile or account)." }],
     ["key", opt("String"), { doc: "The account's key, where the profile is listed in one." }],
     ["station", opt("ProfileDetailStation")],
-    ["profile", opt("StationProfile"), { doc: "The profile asked (by its key: the one standing for its account), as its station's page shows it." }],
+    ["profile", opt("ProfileDetailProfile"), { doc: "The profile asked (by its key: the one standing for its account), as its station's page shows it." }],
+    ["acp", opt("AcpSpec"), { doc: "Custom ACP harness command and arguments for this profile (when runtime is `acp`)." }],
     ["apiCredits", opt("ApiCredits"), { doc: "The API credits its subscription's plan includes, to claim on its maker's site: Google AI Pro and Ultra\n(Antigravity CLI), Claude Max and Ultra, ChatGPT Pro (Codex); none on any other plan, nor on another station's copy\nof the profile." }],
     ["account", opt("ProfileDetailAccount")],
     ["cut", opt(vec("String")), { doc: "The profile's lists cut short to keep it within 8 KB, by name (`share.allow`, `share.users`: the stations it may be\nused on are `profilePlaces`' to say; the rest its station's part's, `stationPart`)." }],
   ], { doc: "One account's page, bounded (the `profileDetail` view, at most 8 KB): what an account's page reads first, of its\nown rows alone. Where the account's stations may use it is `profilePlaces`'." }),
+  ProfileModels: struct([
+    ["state", "String"],
+    ["items", vec("ProfileModel"), { default: true }],
+    ["enabledCount", opt("u32"), { doc: "Enabled models in the full catalog. Present on the first page." }],
+    ["totalCount", opt("u32"), { doc: "Models in the full catalog. Present on the first page." }],
+    ["nextCursor", opt("String")],
+    ["hasMore", "bool", { default: true }],
+    ["profileModelDelta", "bool", { default: true }],
+    ["profileModelPolicy", opt("bool")],
+    ["modelPolicy", opt("String")],
+    ["profileDisabledModels", "bool", { default: true }],
+    ["modelsReading", "bool", { default: true }],
+    ["modelsSaving", "bool", { default: true }],
+  ], { doc: "One account's model catalog, in pages of at most 24 KB. The model's declaration, enabled state and pending edit are independent." }),
+  ProfileModel: struct([
+    ["id", "String"],
+    ["name", "String"],
+    ["maker", "String"],
+    ["series", "String"],
+    ["named", "bool"],
+    ["added", "bool"],
+    ["disabled", "bool"],
+    ["saving", "bool"],
+  ]),
   ApiCredits: struct([
     ["title", "String", { said: true, doc: "Its group's title: whose API the credits are for (Gemini API credits)." }],
-    ["claim", "String", { said: true, doc: "Its row's title: where they are claimed (Claim in AI Studio)." }],
+    ["claim", "String", { said: true, doc: "Its row's title: opens the claim page (Claim credits, Claim on claude.ai)." }],
     ["amount", "String", { said: true, doc: "How much a month or billing cycle, in words: $100/mo." }],
     ["text", "String", { said: true, doc: "Where and how they are claimed, in a sentence." }],
     ["url", "String", { doc: "The page they are claimed on." }],
@@ -523,7 +572,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
+    ["canManageAcp", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
+    ["profileModelDelta", opt("bool"), { doc: "As Overview's." }],
     ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
     ["ultra", vec("FlowOption"), { default: true, doc: "Its profile a person's own Google account of the Antigravity CLI's, on a station that runs any of\n`ULTRA_RUNTIMES`: the one way to use its Google AI Ultra plan in a third-party tool from its page, its id the tile whose\nways it opens (google: the section beneath them) and its label its words." }],
   ], { doc: "What an account's page reads of its station's overview but its profiles." }),
@@ -703,6 +754,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { keepNone: true }),
   ModelOption: struct([
     ["model", "String", { doc: "The spelling a client sends: the one that is its key when a profile has that, else the first." }],
+    ["acpDefault", opt("bool"), { doc: "An enabled custom ACP profile with an empty model catalog: selects its harness default model." }],
+    ["acpProfile", opt("String"), { doc: "For an `acpDefault` option, the single ACP profile ID it represents." }],
     ["name", "String", { said: true, doc: "As people call it (Opus 5.5)." }],
     ["shortName", opt("String"), { said: true, doc: "Shortened model name for tight spaces when shorter than `name`." }],
     ["family", opt("String"), { doc: "Its series (Opus, GPT), what a list groups it under; none when not known. Lists come by series, newest first." }],
@@ -864,4 +917,22 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["more", opt("String"), { said: true }],
     ["quota", opt("QuotaAttention")],
   ], { doc: "What is worth a look about a session now (account | quota | disk): what it says (`text`; for a quota, its tip's\nfirst line, `more` the rest), and a quota's ring." }),
+};
+
+// The account page uses the station's profile fields apart from the model catalog.
+const stationProfile = PROFILE_SHAPES.StationProfile!;
+if (stationProfile.kind !== "struct") throw new Error("StationProfile must be a struct");
+const modelFields = new Set(["available", "added", "makers", "models", "modelsSaving", "named", "names", "series", "disabledModels"]);
+const detailModelFields = struct([
+  ["modelPolicy", opt("String")],
+  ["sharePolicyUpgrade", opt("bool")],
+  ["modelName", opt("String")],
+  ["availableCount", "u32", { default: true }],
+  ["modelsSavingNow", "bool", { default: true }],
+]);
+if (detailModelFields.kind !== "struct") throw new Error("ProfileDetail model summary must be a struct");
+PROFILE_SHAPES.ProfileDetailProfile = {
+  ...stationProfile,
+  doc: "One profile on its account page. The full model catalog is on profileModels.",
+  fields: [...stationProfile.fields.filter(({ name }) => name !== "acp" && !modelFields.has(name)), ...detailModelFields.fields],
 };

@@ -26,21 +26,23 @@ pub struct Member {
   pub lock_proof : Option[String]
 }
 
-fn said(status : Int, code : String, error : String) -> (Int, String) {
-  (status, vault_refusal_body(code, error))
+/// `personal`: the workspace in no security mode, its members' own locks gone by (`vaultRefusalCode` `personal`).
+fn said(status : Int, code : String, error : String, personal : Bool = false) -> (Int, String) {
+  (status, vault_refusal_body(code, error, personal=personal))
 }
 
-/// A decision refused: its words with their code, a request gone's where no row had the request.
-fn said_grant(e : GrantError) -> (Int, String) {
+/// A decision refused: its words with their code, a request gone's where no row had the request. `personal` as `said`'s.
+fn said_grant(e : GrantError, personal : Bool = false) -> (Int, String) {
   match e {
     Gone(_, why) => (409, vault_gone_body("vault_refused", why))
-    _ => said(409, "vault_refused", grant_error(e))
+    _ => said(409, "vault_refused", grant_error(e), personal=personal)
   }
 }
 
-fn routed(r : station_vault::VaultRouteResponse) -> (Int, String) {
+/// `personal`: the workspace in no security mode, its members' own locks gone by (`vaultRefusalCode` `personal`).
+fn routed(r : station_vault::VaultRouteResponse, personal : Bool) -> (Int, String) {
   let body = station_rules_bridge::form_to_base(r.body)
-  (r.status, coded_route_body(body, base_codec::json_stringify(body)))
+  (r.status, coded_route_body(body, base_codec::json_stringify(body), personal=personal))
 }
 
 // The query's pairs as Node's request gives them (`URLSearchParams`): each name and value decoded.
@@ -166,7 +168,7 @@ fn VaultDoor::route_with(
       match body { Obj(_) => (); _ => return said(400, "vault_invalid", "a decision, as JSON") }
       return match browse_answer(db, l, m.sub, body, now_ms / 1000L) {
         None => (200, "{\"ok\":true}")
-        Some(why) => said(409, "vault_refused", why)
+        Some(why) => said(409, "vault_refused", why, personal=l.genesis == "")
       }
     }
     ("POST", "/plain/saves") => {
@@ -231,7 +233,7 @@ fn VaultDoor::route_with(
       }
       return match done {
         Ok(_) => (200, "{\"ok\":true}")
-        Err(e) => said_grant(e)
+        Err(e) => said_grant(e, personal=rest == "/grants" && lock_state.genesis == "")
       }
     }
     ("POST", "/saves") | ("POST", "/described") | ("POST", "/removed") => {
@@ -293,7 +295,7 @@ fn VaultDoor::route_with(
   if method == "PUT" && (rest == "/vaults" || rest == "/items") && r.status < 300 {
     let _ = self.actor.recheck_locked(Some(m.workspace), lock_fn, now_ms / 1000L)
   }
-  routed(r)
+  routed(r, match lock_fn(m.workspace) { Some(l) => l.genesis == ""; None => false })
 }
 
 fn station_cloud_home(w : World, data : String) -> Option[String] {

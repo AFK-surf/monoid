@@ -299,6 +299,8 @@ pub struct VaultAsk {
   pub save_plain : Bool
   /// The station offers one approval shared by the chats its owner starts there (its card's `mine`).
   pub mine : Bool
+  /// So offered, its item not shared so yet (its card's `mineAsk`): the card's row starts unticked.
+  pub mine_ask : Bool
 }
 
 ///|
@@ -651,6 +653,7 @@ pub fn message_of(m : codec::Json) -> Message {
             hosts: settings::strings(a, "hosts"),
             save_plain: settings::flag(a, "savePlain"),
             mine: settings::flag(a, "mine"),
+            mine_ask: settings::flag(a, "mineAsk"),
           })
           _ => Option::None
         },
@@ -1734,6 +1737,13 @@ pub fn machine_logins_ask(station : String) -> (String, collections::OrderedMap[
 /// workspace is shown, held across a switch. Asked of the one shown, each switch asked another, sent whole (24.6 KB of
 /// the real-size two) for what it said of the others alone.
 pub fn marks_asked() -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("summary", codec::Json::True)])
+}
+
+///|
+/// The core's marks with every workspace's full attention `items[]`, read only while 待处理's panel/page or a
+/// phone's review bar needs the rows.
+pub fn marks_items_asked() -> collections::OrderedMap[String, codec::Json] {
   collections::ordered_map_new()
 }
 

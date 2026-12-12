@@ -3,12 +3,21 @@
 import "base_codec"
 import "protocol"
 import "views"
+import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
 pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
   match req {
-    protocol::CoreRequest::Call(id, call_name, params, bytes) => self.trace_call(req, id, call_name, params, bytes)
+    protocol::CoreRequest::Call(id, call_name, params, bytes) => {
+      // A synchronously dispatched call (e.g. find) can read another chat.
+      let deps = self.chat_page_reads.deps
+      let outer = deps.reading
+      deps.reading = None
+      let answer = self.trace_call(req, id, call_name, params, bytes)
+      deps.reading = outer
+      answer
+    }
     protocol::CoreRequest::Subscribe(id, topic, keyed, _from, _have, gen) => {
       // Rule 4: subscribing NEVER starts a network request; only reads local SQLite.
       // If subscribing to a specific chat thread, only raises priority without opening a new fetch.
@@ -29,6 +38,15 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       let previous = self.router.active_sub_topic(id)
       if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
       let ev = self.router.handle(asked)
+      // (answered what was kept of the page let go of last: made again after, a background step of its own, never
+      // on this message: `router_retained.pion`)
+      match self.router.take_answered_retained() {
+        Some(_) => {
+          let key = protocol::topic_key(topic)
+          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+        }
+        None => ()
+      }
       match previous {
         Some(was) if protocol::topic_key(was) != protocol::topic_key(topic) => self.topic_hidden(was)
         _ => ()
@@ -87,6 +105,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     self.use_count_call(call_name)
   }
   let params = self.aim_moved_call(params)
+  // (under way on `doing` from here until it is answered, as its policy says: cc_call_doing.pion)
+  self.begin_call_doing(id, call_name, params)
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)
@@ -238,10 +258,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
       None => ()
     }
   }
+  // (a write its engine did not show at once goes as any write: under way on `doing`)
+  self.doing_not_shown_at_once(id, call_name, params)
   if is_picker_call(call_name) {
     return self.call_picker(id, call_name, params, bytes)
   }
-  if views::is_words_call(call_name) {
+  if words::is_words_call(call_name) {
     return self.call_words(id, call_name, params)
   }
   if is_scheduling_call(call_name) {
@@ -387,7 +409,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
     }
     OpResult::Ok(req) => {
       match req.target {
-        OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc, params))
+        OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc))
         OpTarget::Station(st_target) => {
           if st_target.length() == 0 {
             return Some(Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station"))))
@@ -401,7 +423,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
           if req.method != "GET" && (call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body)) {
-            self.perform_asked(id, call_name, params, with_lang)
+            self.perform_asked(id, call_name, with_lang)
             return Some(None)
           }
           if is_overlay_station_op(call_name) {
@@ -421,9 +443,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 }
               }
             }
-            return Some(self.call_overlay_op(id, call_name, call_name, with_lang, req, st_target, chat_id))
+            return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id))
           }
-          return Some(self.call_station_read(id, call_name, req, st_target, params=Some(with_lang)))
+          return Some(self.call_station_read(id, call_name, req, st_target))
         }
       }
     }

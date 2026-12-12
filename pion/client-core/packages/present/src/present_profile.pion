@@ -211,7 +211,7 @@ fn pp_strs(v : base_codec::Json) -> Array[String] {
 }
 
 /// `format.RUNTIMES`, in the order they are offered.
-let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"]
+let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
 
 /// `uses`: what a profile can do (each runtime it runs, and `decision`), and its provider's name and mark.
 fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[String])]) {
@@ -393,6 +393,8 @@ fn pp_decision_reason(reason : String, n : Int, lang : String) -> Option[String]
 }
 
 /// `profile`: a profile with its last check in words, its models' makers and series, what it can do, and its trouble.
+pub fn exact_model_key(model : String) -> String { views::js_lower(views::js_trim(model)) }
+
 pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json {
   if !cj_is_obj(p) {
     return p
@@ -434,16 +436,18 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   let group = profile_group(o)
   o = cj_with(o, "group", base_codec::json_str(group))
   o = cj_with(o, "groupTitle", base_codec::json_str(profile_group_title(group, lang)))
+  let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
+  let key_of = if allowlist { exact_model_key } else { model_key }
   let enabled = pp_strs(cj_at(o, "models"))
   let disabled = pp_strs(cj_at(o, "disabledModels"))
   let seen : Array[String] = []
   let all : Array[String] = []
   for i in 0..<enabled.length() {
-    seen.push(model_key(enabled[i]))
+    seen.push(key_of(enabled[i]))
     all.push(enabled[i])
   }
   for i in 0..<disabled.length() {
-    let k = model_key(disabled[i])
+    let k = key_of(disabled[i])
     if disabled[i] == "" || ch_has(seen, k) {
       continue
     }
@@ -453,13 +457,15 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   let found_list = pp_strs(cj_at(check, "models"))
   let found : Array[String] = []
   for i in 0..<found_list.length() {
-    found.push(model_key(found_list[i]))
+    found.push(key_of(found_list[i]))
   }
   let makers : Array[(String, base_codec::Json)] = []
   for i in 0..<all.length() {
     base_codec::json_obj_set(makers, all[i], model_maker_said(Some(all[i]), base_codec::Json::Null, lang))
   }
-  let models_text = if all.length() == 0 {
+  let models_text = if allowlist {
+    i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
+  } else if all.length() == 0 {
     i18n::tr(lang, "core-views.present.profile.no_models")
   } else if enabled.length() == all.length() {
     i18n::tr(lang, "core-views.present.profile.models", args=[("n", all.length().to_string())])
@@ -470,7 +476,7 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   let added : Array[String] = []
   let named = pp_strs(cj_at(o, "named"))
   for i in 0..<named.length() {
-    if !ch_has(found, model_key(named[i])) {
+    if !ch_has(found, key_of(named[i])) {
       added.push(named[i])
     }
   }
@@ -600,6 +606,11 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
     i18n::tr(lang, "core-views.present.profile.never_checked")
   }
   o = cj_with(o, "checkLine", base_codec::json_str(check_line))
+  let reauth_ok = !disabled_profile && cj_string(check, "state") == Some("ok")
+  match cj_num(check, "reauthAt") {
+    Some(at) if reauth_ok && at > 0.0 => o = cj_with(o, "reauthAt", base_codec::json_int64(at.to_int64()))
+    _ => o = cj_without(o, "reauthAt")
+  }
   o
 }
 
@@ -607,6 +618,9 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
 fn pp_kind_text(o : base_codec::Json, kind : Option[String], lang : String) -> base_codec::Json {
   if cj_true(o, "machine") {
     return base_codec::json_str(i18n::tr(lang, "core-views.present.profile.machine"))
+  }
+  if cj_string(o, "runtime") == Some("acp") {
+    return base_codec::json_str(i18n::tr(lang, "core-views.flow.acp"))
   }
   match cj_get(o, "providerName") {
     Some(base_codec::Json::Null) | None => base_codec::json_str(pp_access_label(match kind { Some(k) => k; None => "" }, lang))
@@ -661,7 +675,7 @@ pub fn api_credits(p : base_codec::Json, lang : String) -> Option[base_codec::Js
       i18n::tr(lang, "core-views.present.apiCredits.gemini.title"),
       i18n::tr(lang, "core-views.present.apiCredits.gemini.claim"),
       i18n::tr(lang, "core-views.present.apiCredits.gemini.text"),
-      "https://aistudio.google.com/",
+      "https://me.developers.google.com/benefits",
     )
     "claude" => (
       i18n::tr(lang, "core-views.present.apiCredits.claude.title"),

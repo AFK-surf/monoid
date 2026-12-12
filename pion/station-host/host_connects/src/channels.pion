@@ -664,7 +664,7 @@ pub fn group_canonical_json(j : base_codec::Json) -> String {
     Null => "null"
     Bool(true) => "true"
     Bool(false) => "false"
-    Num(_, repr) => repr
+    Num(n, repr) => base_codec::json_num_repr(n, repr)
     Str(s) => canon_escape_str(s)
     Arr(items) => {
       let sb = StringBuilder()

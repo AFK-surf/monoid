@@ -67,8 +67,42 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
       }
       [base_codec::json_arr([base_codec::json_int(xs.length()), base_codec::json_int(max)])]
     }
+    if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" || stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? AND n <= ? ORDER BY n DESC LIMIT ?" {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<entries.length() {
+        let n = entries[entries.length() - i - 1].0
+        if p.length() == 2 || n <= sql::col_int(p, 2) { out.push(base_codec::json_arr([base_codec::json_int(n)])) }
+        if p.length() == 2 || out.length() >= sql::col_int(p, 3) { break }
+      }
+      return Some(out)
+    }
     if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" {
       return Some(range(entries))
+    }
+    if stmt.starts_with("SELECT n, json FROM entry") && stmt.contains("n BETWEEN 1 AND ? AND (json_array_length") {
+      let to = sql::col_int(p, 2)
+      let out : Array[base_codec::Json] = []
+      for x in entries {
+        if x.0 >= 1 && x.0 <= to && (x.1.contains("://") || x.1.contains("\"attachments\"") || x.1.contains("\"edit\"")) {
+          out.push(base_codec::json_arr([base_codec::json_int(x.0), base_codec::json_str(x.1)]))
+        }
+      }
+      return Some(out)
+    }
+    if stmt.starts_with("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (") {
+      let out : Array[base_codec::Json] = []
+      for x in entries {
+        let ids = match base_codec::json_parse(sql::col_text(p, 2)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        for i in 0..<ids.length() {
+          if sql::col_int(ids, i) == x.0 {
+            out.push(base_codec::json_arr([base_codec::json_int(x.0), base_codec::json_str(x.1)]))
+          }
+        }
+      }
+      return Some(out)
     }
     if stmt == "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" {
       return Some(range(letters))
@@ -147,16 +181,7 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
   })
 }
 
-test "runtime: a chat's outline, letters, things and images near one, of all it holds, told again as more comes and gone with its workspace" {
-  let h = Harness::new()
-  let entries : Array[(Int, String)] = [
-    (1, "{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"see https://x.example/p\",\"at\":1790000000000}"),
-    (2, "{\"n\":2,\"kind\":\"message\",\"thread\":42,\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k9\",\"text\":\"来自 Other：\\n\\nhello\",\"at\":1790000001000,\"letter\":{\"way\":\"in\",\"title\":\"Other\",\"link\":\"https://cloud.example/c/2\"}}"),
-    (3, "{\"n\":3,\"kind\":\"message\",\"thread\":42,\"ts\":\"3\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"![](shot.png) and ![](b.png)\",\"at\":1790000002000,\"attachments\":[{\"name\":\"shot.png\",\"path\":\"/tmp/shot.png\",\"size\":5},{\"name\":\"b.png\",\"path\":\"/tmp/b.png\",\"size\":6}]}"),
-  ]
-  let letters : Array[(Int, String)] = [
-    (1, "{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"l1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"发给 Other：\\n\\nreply\",\"at\":1790000003000,\"letter\":{\"way\":\"out\",\"title\":\"Other\",\"link\":\"https://cloud.example/c/2\"}}"),
-  ]
+fn rp_show_pages(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, String)]) -> (RuntimeSession, String) {
   rp_held(h, entries, letters)
   let sess = signed_in_session(h)
   read_me(h, sess)
@@ -177,17 +202,99 @@ test "runtime: a chat's outline, letters, things and images near one, of all it 
   send(h, sess, "{\"id\":62,\"subscribe\":{\"topic\":\"chatThings\"," + at + "}}")
   send(h, sess, "{\"id\":63,\"subscribe\":{\"topic\":\"imageNear\"," + at + ",\"path\":\"/tmp/shot.png\"}}")
   let _ = drain_and_emit(sess)
+  (sess, station)
+}
+
+test "runtime: page dependencies coalesce under load and wake for a write inside the last page" {
+  let h = Harness::new()
+  let entries = [(1, "{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"one\",\"at\":1790000000000}")]
+  let (sess, station) = rp_show_pages(h, entries, [])
+  let work : Map[String, Int] = Map::new()
+  sess.core.chat_page_reads.work = Some(work)
+  let q = sess.refreshes
+  let tell = fn() -> Unit {
+    sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, "42", "chat_window"))
+  }
+  let idle = drain_and_emit(sess)
+  rp_must(idle != Some(h.rt.now()) && !frame_refreshes_left([sess]), "no wake while idle")
+  pion_rt_test_set_queued(1L, 0L)
+  for _ in 0..<6 { refresh_later(sess, "status") }
+  tell()
+  for _ in 0..<12 {
+    if work.contains("sub/62") { break }
+    let _ = drain_and_emit(sess)
+    let names : Map[String, Bool] = Map::new()
+    for i in q.head..<q.waiting.length() {
+      let r = q.waiting[i]
+      if r.dirty_pages {
+        rp_must(!names.contains(r.name), "only one pending refresh for " + r.name)
+        names.set(r.name, true)
+      }
+    }
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  rp_must(q.left() == 1 && q.waiting[q.head].name == "imageNear", "one page left: " + q.left().to_string())
+  let wrote = [false]
+  h.extra_sql.push(fn(_stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if work.contains("sub/63") && !wrote[0] {
+      wrote[0] = true
+      tell()
+    }
+    None
+  })
+  let due = drain_and_emit(sess)
+  rp_must(wrote[0] && q.left() == 0 && frame_refreshes_left([sess]), "the last read scheduled another frame")
+  rp_must(due == Some(h.rt.now()), "a turn due without app messages")
+  let after = drain_and_emit(sess)
+  for id in 60..=63 {
+    rp_must(work.get("sub/" + id.to_string()) == Some(2), "one more read after the nested write: " + id.to_string())
+  }
+  rp_must(!frame_refreshes_left([sess]) && after != Some(h.rt.now()), "no idle wake after delivery")
+  work.clear()
+  tell()
+  rp_must(frame_refreshes_left([sess]), "a fresh write needs a turn")
+  sess.core.account_epoch += 1L
+  let _ = drain_and_emit(sess)
+  rp_must(!frame_refreshes_left([sess]) && work.length() == 0, "an old account cannot send")
+  sess.core.membership.mark_session_invalidated()
+  tell()
+  rp_must(!frame_refreshes_left([sess]), "a lost session never wakes")
+}
+
+test "runtime: a chat's outline, letters, things and images near one, of all it holds, told again as more comes and gone with its workspace" {
+  let h = Harness::new()
+  let entries : Array[(Int, String)] = [
+    (1, "{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"see https://x.example/p\",\"at\":1790000000000}"),
+    (2, "{\"n\":2,\"kind\":\"message\",\"thread\":42,\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k9\",\"text\":\"来自 Other：\\n\\nhello\",\"at\":1790000001000,\"letter\":{\"way\":\"in\",\"title\":\"Other\",\"link\":\"https://cloud.example/c/2\"}}"),
+    (3, "{\"n\":3,\"kind\":\"message\",\"thread\":42,\"ts\":\"3\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"![](shot.png) and ![](b.png)\",\"at\":1790000002000,\"attachments\":[{\"name\":\"shot.png\",\"path\":\"/tmp/shot.png\",\"size\":5},{\"name\":\"b.png\",\"path\":\"/tmp/b.png\",\"size\":6}]}"),
+  ]
+  let letters : Array[(Int, String)] = [
+    (1, "{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"l1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"发给 Other：\\n\\nreply\",\"at\":1790000003000,\"letter\":{\"way\":\"out\",\"title\":\"Other\",\"link\":\"https://cloud.example/c/2\"}}"),
+  ]
+  let (sess, station) = rp_show_pages(h, entries, letters)
   let said = emitted_text()
   rp_must(said.contains("\"id\":60,\"value\":{\"days\":[{\"date\":\"2026-") && said.contains("\"seqs\":[1]}],\"count\":1,\"others\":false,\"held\":3,\"of\":3,\"whole\":true"), "the outline: the viewer's one message: " + said)
   rp_must(said.contains("\"id\":61,\"value\":{\"title\":\"Lead\",\"chats\":[{\"key\":\"https://cloud.example/c/2\",\"title\":\"Other\"") && said.contains("\"way\":\"in\"") && said.contains("\"way\":\"out\"") && said.contains("\"whole\":true"), "the letters both ways, by the other chat: " + said)
   rp_must(said.contains("\"last\":\"agent：reply\""), "the last letter went out, said by this chat's agent: " + said)
   rp_must(said.contains("\"id\":62,\"value\":{\"title\":\"Lead\",\"whole\":true,\"counts\":{\"media\":2,\"files\":0,\"links\":1,\"pulls\":0}"), "what was said besides words: " + said)
   rp_must(said.contains("\"id\":63,\"value\":{\"after\":{\"name\":\"b.png\"") && said.contains("\"index\":0,\"count\":2"), "the image after the one shown, placed in its order: " + said)
+  let work : Map[String, Int] = Map::new()
+  sess.core.chat_page_reads.work = Some(work)
+  pion_rt_test_emitted_clear()
+  for i in 0..<32 {
+    sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["thread:99"]))
+    let _ = drain_and_emit(sess)
+  }
+  rp_must(work.length() == 0, "unrelated station rows must not evaluate a page")
+  for id in 60..=63 { rp_must(emitted("\"id\":" + id.to_string() + ",") == 0, "no unrelated output") }
   // more of it read: told again
   pion_rt_test_emitted_clear()
   entries.push((4, "{\"n\":4,\"kind\":\"message\",\"thread\":42,\"ts\":\"4\",\"authorKind\":\"person\",\"author\":\"bo@example.com\",\"text\":\"ok\",\"at\":1790000004000}"))
-  sess.core.chat_page_reads.touched = true
+  sess.core.outbox.tell(sync::CoreEvent::EntryAdded(station, 42, store::Entry::of_json(4, base_codec::json_obj([])), None))
   let _ = drain_and_emit(sess)
+  for id in 60..=63 {
+    rp_must(work.get("sub/" + id.to_string()) == Some(1), "one evaluation per changed page " + id.to_string())
+  }
   let again = emitted_text()
   rp_must(again.contains("\"id\":60,\"delta\":[{\"path\":[\"count\"],\"set\":2}") && again.contains("{\"path\":[\"others\"],\"set\":true}"), "the outline told again, by what changed: " + again)
   // the workspace taken away: nothing of the chat shown
@@ -236,7 +343,8 @@ test "runtime: Slack names refresh the chat pages that read the affected station
   re_heard(sess, first, "speaker", "introduces a Slack name")
   reads.clear()
   let _ = drain_and_emit(sess)
-  rp_must(reads == [first, first], "only the two pages of the changed station read again: " + reads.join(","))
+  // (its letters' page alone reads the letters' log: its things' page reads none of it)
+  rp_must(reads == [first], "only the letters page of the changed station read again: " + reads.join(","))
   re_heard(sess, first, "speaker", "the same name again")
   reads.clear()
   let _ = drain_and_emit(sess)

@@ -539,7 +539,7 @@ fn ClientCore::personal_joined_in_turn_k(self : ClientCore, fence : PersonalFenc
     }
     None => ()
   }
-  let devs = match personal_check(entries, fence.sub) {
+  let devs = match personal_check(entries, fence.sub, self.verified_person_crypto()) {
     Some(d) => if entries.length() > 0 { d } else {
       k(Err(self.personal_outside_err()))
       return
@@ -637,7 +637,7 @@ fn ClientCore::personal_recover_joined_k(
     if entries.length() == 0 || !roots.contains(personal_root_of(entries)) {
       return None
     }
-    let devs = match personal_check(entries, fence.sub) {
+    let devs = match personal_check(entries, fence.sub, self.verified_person_crypto()) {
       Some(d) => d
       None => return None
     }

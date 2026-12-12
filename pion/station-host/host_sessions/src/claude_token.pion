@@ -2,7 +2,6 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "host_upkeep"
-import "pieces"
 import "proc"
 import "station_jobs"
 import "station_sys"
@@ -249,15 +248,21 @@ fn claude_probe(w : World, stop : host_runtime::CancelToken, home : String, toke
 // and whether it ended in time.
 fn drain_child(w : World, stop : host_runtime::CancelToken, child : proc::Child, ms : Int64, take : (String) -> Option[base_codec::Json]) -> (Option[base_codec::Json],Bool) {
   let deadline = clock_monotonic_us() / 1000L + ms
-  let parts = pieces::Pieces::new()
+  let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
   let mut found : Option[base_codec::Json] = None
   while clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
     let _ = proc::child_read_stderr_timeout(w,child,65536,0)
     match proc::child_read_stdout_timeout(w,child,65536,100) {
-      Ok(Data(bytes)) => if found.is_none() { for line in parts.lines(bytes) { if found.is_none() { found = take(line.to_string()) } } }
+      Ok(Data(bytes)) => if found.is_none() {
+        let (lines,_) = scanner.push(bytes)
+        for item in lines {
+          match item { Whole(line) => found = take(line.to_string()); Skipped(_,_,_) => () }
+          if found.is_some() { break }
+        }
+      }
       Ok(Timeout) => ()
       _ => {
-        match parts.rest() { Some(tail) if found.is_none() => found = take(tail.to_string()); _ => () }
+        match scanner.rest() { Some(tail) if found.is_none() => found = take(tail.to_string()); _ => () }
         return (found,true)
       }
     }

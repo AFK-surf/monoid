@@ -130,6 +130,13 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     }
   }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
   |> ignore
+  // (a page pushed that waits for what it shows timed as a wait of the interaction that pushed it)
+  sfbase::stack_waits_timed(v, src, fn(page) {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) => page_ready(src, w, page)
+      Option::None => true
+    }
+  }, fn() { page_local_ms }, false)
   // (none kept of another workspace: those put by left for good only when switching between two distinct workspaces,
   // never on initial mount or transient None during unrelated workspace invalidation)
   let last_ws : signals::Ref[Option[String]] = signals::ref_new(Option::None)
@@ -363,6 +370,7 @@ fn new_frame_node(src : sfbase::Source, w : sfbase::Workspace, width : () -> Dou
     foot: fn() { nav_foot() },
     over: fn(_, _) { },
     in_place: true,
+    stays: Option::None,
     sent: fn(_) { },
   }
 }
@@ -644,7 +652,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // (已归档 laid out Small: its page, the settings' 已归档; as a place of the bottom bar, its filter funnel in that bar)
     sfbase::Page::Archived | .Setting(.Archive) =>
     made("archive", fn(p, core, here, frame, _stint, acts) {
-      sfpages::archive_node(p, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
+      sfpages::archive_node(p, src, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
     })
     .Setting(.Progress) =>
     made("progress", fn(p, core, here, frame, _stint, _acts) {

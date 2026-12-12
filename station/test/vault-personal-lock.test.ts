@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type Entry, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, personChain, signedBytes as lockBytes, stateWord } from "../../shared/lock.ts";
+import { type Entry, type LockState, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, personChain, signedBytes as lockBytes, stateWord } from "../../shared/lock.ts";
 import { preservesRevocations } from "../../shared/revocations.ts";
 import { signedBytes as rigSignedBytes } from "../../client/core-ts/src/rig-form.ts";
 import { addRefusal } from "../src/rigs/adds.ts";
@@ -20,6 +20,7 @@ import { PersonChains } from "../src/mesh/person-chains.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
 import { type BoxCert, type Deny, type Grant, type Item, type Sig, type Vault, TAG, certOk, grantContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes, vaultOk } from "../src/vault/crypto.ts";
+import { vaultRefusalCode } from "../src/vault/refusal-codes.ts";
 import { PlainStore } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
@@ -152,6 +153,7 @@ function harness(lock: () => ReturnType<typeof personalVaultLock>) {
       getSession: (k: string) => (k === "s1" ? { key: "s1", ws: null, workspace: "/tmp", archivedAt: null } : null),
       starter: () => "alice@x.com",
       participants: (k: string) => new Map(k === "s1" ? [["s1", ["alice@x.com"]]] : []),
+      agentAuthors: () => [], movedHere: () => false, openerOf: () => null, ledChildren: () => [],
       latestThread: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
       sessionThreadById: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
       withdrawCard: () => true,
@@ -297,6 +299,7 @@ test("workspace vault agent tools: secret_use assigns to chat starter member, se
       getSession: (k: string) => (k === "s-bob" ? { key: "s-bob", ws: null, workspace: "/tmp", archivedAt: null } : null),
       starter: () => "bob@x.com",
       participants: (k: string) => new Map(k === "s-bob" ? [["s-bob", ["bob@x.com"]]] : []),
+      agentAuthors: () => [], movedHere: () => false, openerOf: () => null, ledChildren: () => [],
       latestThread: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
       sessionThreadById: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
       withdrawCard: () => true,
@@ -609,6 +612,7 @@ test("FB-85: non-security mode personalVaultLock scopes chains to the workspace 
         getSession: (k: string) => (k === "s-a" ? { key: "s-a", ws: null, workspace: hDir, archivedAt: null } : null),
         starter: () => "a@x.com",
         participants: (k: string) => new Map(k === "s-a" ? [["s-a", ["a@x.com"]]] : []),
+        agentAuthors: () => [], movedHere: () => false, openerOf: () => null, ledChildren: () => [],
         latestThread: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
         sessionThreadById: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
         withdrawCard: () => true,
@@ -1968,4 +1972,155 @@ test("chain.retire Phase 1 (Refs #11352): PersonChains quota exclusion, unseen-r
     "stations converge identically regardless of thief-ws vs recovery-retire arrival order",
   );
   assert.equal((stWsFirst.kept(wsSolo.genesis)?.at(-1) as Entry | undefined)?.kind, "chain.retire");
+});
+
+test("vaultRefusalCode maps 'lock is retired' and 'this personal lock has been retired' under personal lock to station.refused.vault.personalLockRetired", () => {
+  assert.deepEqual(
+    vaultRefusalCode("vault_invalid", "lock is retired", { personal: true }),
+    { key: "station.refused.vault.personalLockRetired" },
+  );
+  assert.deepEqual(
+    vaultRefusalCode("vault_invalid", "this personal lock has been retired", { personal: true }),
+    { key: "station.refused.vault.personalLockRetired" },
+  );
+  assert.equal(vaultRefusalCode("vault_invalid", "lock is retired", { personal: false }), undefined);
+});
+
+test("PUT /vault/boxes rejects far-future BoxCert.at past 300s skew and accepts in-skew timestamp", async () => {
+  const db = new DatabaseSync(":memory:");
+  const vaults = new VaultStore(db);
+  const dev = ed();
+  const signer = ed();
+  const box = newBoxPair();
+
+  const nowSec = 1_700_000_000;
+  const gBase = {
+    v: 1 as const,
+    ws: "person:alice",
+    seq: 0,
+    prev: null,
+    at: nowSec - 10,
+    kind: "genesis",
+    body: { sub: "alice", device: { key: dev.id, id: dev.hex, label: "Mac", sign_key: signer.id } },
+  } as Omit<Entry, "sig">;
+  const g = { ...gBase, sig: { key: dev.id, alg: "Ed25519" as const, sig: dev.sign(lockBytes(entryHash(gBase as Entry))) } } as Entry;
+  const chains = [[entryHash(g), [g]] as [string, unknown[]]];
+  const sources = {
+    chains: { version: () => 1, every: () => chains },
+    members: { version: () => 1, members: () => new Map([["alice", "alice@example.com"]]) },
+  };
+  const owner = {};
+  const lock = (): LockState =>
+    personalVaultLock(owner, WS, sources, {
+      version: () => vaults.version(),
+      vaults: (w) => vaults.vaults(w),
+      boxes: (w) => vaults.boxes(w),
+      certOk: (l, c) => certOk(l, c) === null,
+    });
+
+  const put = vaultRoutes({ vaults, lock, now: () => nowSec * 1000 })
+    .find((x) => x.method === "PUT" && x.pattern.test("/vault/boxes"))!;
+  const viewer = { sub: "alice", workspace: WS, email: "alice@example.com", name: "Alice", role: "member", device: dev.hex };
+
+  // Far-future timestamp (+301s) MUST be refused 400
+  const futureCert = signed({ v: 1 as const, ws: WS, device: dev.hex, box: box.pub, at: nowSec + 301 }, TAG.box, signer);
+  const rFuture = await put.handle({ method: "PUT", path: "/vault/boxes", query: [], headers: {}, body: Buffer.from(JSON.stringify(futureCert)), viewer, lang: "en" } as never, []);
+  assert.equal(rFuture.status, 400);
+  assert.ok(rFuture.body.toString().includes("too far in the future"));
+
+  // In-skew timestamp (+120s) MUST be accepted 200
+  const okCert = signed({ v: 1 as const, ws: WS, device: dev.hex, box: box.pub, at: nowSec + 120 }, TAG.box, signer);
+  const rOk = await put.handle({ method: "PUT", path: "/vault/boxes", query: [], headers: {}, body: Buffer.from(JSON.stringify(okCert)), viewer, lang: "en" } as never, []);
+  assert.equal(rOk.status, 200);
+});
+
+test("unauthenticated foreign-root PUT /vault/boxes cannot hijack pending #unsaved vault_requests (P0-5 #5)", async () => {
+  const db = new DatabaseSync(":memory:");
+  const vaults = new VaultStore(db);
+  const aliceDev = ed();
+  const aliceSigner = ed();
+  const aliceBox = newBoxPair();
+  const attackerDev = ed();
+  const attackerSigner = ed();
+  const attackerBox = newBoxPair();
+
+  const nowSec = 1_700_000_000;
+  const gBase = {
+    v: 1 as const,
+    ws: "person:alice",
+    seq: 0,
+    prev: null,
+    at: nowSec - 10,
+    kind: "genesis",
+    body: { sub: "alice", device: { key: aliceDev.id, id: aliceDev.hex, label: "Alice Mac", sign_key: aliceSigner.id } },
+  } as Omit<Entry, "sig">;
+  const g = { ...gBase, sig: { key: aliceDev.id, alg: "Ed25519" as const, sig: aliceDev.sign(lockBytes(entryHash(gBase as Entry))) } } as Entry;
+  const chains = [[entryHash(g), [g]] as [string, unknown[]]];
+  const sources = {
+    chains: { version: () => 1, every: () => chains },
+    members: { version: () => 1, members: () => new Map([["alice", "alice@example.com"]]) },
+  };
+  const owner = {};
+  const lock = (): LockState =>
+    personalVaultLock(owner, WS, sources, {
+      version: () => vaults.version(),
+      vaults: (w) => vaults.vaults(w),
+      boxes: (w) => vaults.boxes(w),
+      certOk: (l, c) => certOk(l, c) === null,
+    });
+
+  const secrets = new Secrets({
+    db,
+    vaults,
+    data: ".",
+    now: () => nowSec * 1000,
+    home: () => WS,
+    lock: () => lock(),
+    hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
+    proxy: {} as never,
+    plain: {} as never,
+  });
+  try {
+    const saveReq = {
+      id: "req-unsaved-1",
+      ws: WS,
+      vault: "",
+      item: "",
+      session: "s-1",
+      chat: "",
+      mode: "env",
+      reason: "save",
+      box: "",
+      owner: "alice@example.com",
+      status: "pending",
+      save: { name: "Stripe Key", kind: "token", about: "prod" },
+      at: nowSec,
+    };
+    db.prepare("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, ?, ?, ?, ?)")
+      .run(WS, saveReq.id, saveReq.session, saveReq.status, JSON.stringify(saveReq));
+    secrets.carry({
+      keeper: { boxes: [], held: [], pool: [] },
+      unsaved: [["req-unsaved-1", { value: "sk_live_super_secret_000" }, [{ ws: WS, owner: "alice@example.com" }]]],
+    });
+
+    const put = vaultRoutes({ vaults, lock, now: () => nowSec * 1000, boxed: (l, c) => secrets.boxed(l, c) })
+      .find((x) => x.method === "PUT" && x.pattern.test("/vault/boxes"))!;
+
+    const attackerViewer = { sub: "alice", workspace: WS, email: "alice@example.com", name: "Alice", role: "member", device: attackerDev.hex };
+    const attackerCert = signed({ v: 1 as const, ws: WS, device: attackerDev.hex, box: attackerBox.pub, at: nowSec }, TAG.box, attackerSigner);
+    const rAttacker = await put.handle({ method: "PUT", path: "/vault/boxes", query: [], headers: {}, body: Buffer.from(JSON.stringify(attackerCert)), viewer: attackerViewer, lang: "en" } as never, []);
+    assert.equal(rAttacker.status, 400, "foreign-root PUT /vault/boxes must be rejected");
+    const reqAfterAttack = secrets.pending(WS, lock(), { sub: "alice", email: "alice@example.com" }).find((r) => r.id === "req-unsaved-1");
+    assert.equal(reqAfterAttack?.sealed?.some((s) => s.box === attackerBox.pub) ?? false, false, "pending #unsaved secret MUST NOT be sealed to foreign-root attacker");
+
+    const aliceViewer = { sub: "alice", workspace: WS, email: "alice@example.com", name: "Alice", role: "member", device: aliceDev.hex };
+    const aliceCert = signed({ v: 1 as const, ws: WS, device: aliceDev.hex, box: aliceBox.pub, at: nowSec }, TAG.box, aliceSigner);
+    const rAlice = await put.handle({ method: "PUT", path: "/vault/boxes", query: [], headers: {}, body: Buffer.from(JSON.stringify(aliceCert)), viewer: aliceViewer, lang: "en" } as never, []);
+    assert.equal(rAlice.status, 200, "authorized Alice PUT /vault/boxes must succeed");
+    const reqAfterAlice = secrets.pending(WS, lock(), { sub: "alice", email: "alice@example.com" }).find((r) => r.id === "req-unsaved-1");
+    assert.equal(reqAfterAlice?.sealed?.some((s) => s.box === aliceBox.pub), true, "authorized Alice device receives sealed #unsaved secret");
+    assert.equal(reqAfterAlice?.sealed?.some((s) => s.box === attackerBox.pub), false, "attacker still has no sealed copy");
+  } finally {
+    secrets.close();
+  }
 });

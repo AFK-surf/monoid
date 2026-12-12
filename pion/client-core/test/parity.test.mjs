@@ -64,8 +64,8 @@ class ParityClient {
     this.proc.stderr.on("data", (d) => {
       this.stderr += d.toString("utf8");
     });
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       let nl;
       while ((nl = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, nl);
@@ -117,18 +117,22 @@ const counts = {
 };
 
 before(() => {
-  builtBin = path.join(os.tmpdir(), `pion-client-core-parity-cli-${process.pid}`);
-  execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/parity_cli"], {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
+  // (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
+  if (process.env.PION_PARITY_BIN) builtBin = process.env.PION_PARITY_BIN;
+  else {
+    builtBin = path.join(os.tmpdir(), `pion-client-core-parity-cli-${process.pid}`);
+    execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/parity_cli"], {
+      cwd: repoRoot,
+      stdio: "pipe",
+    });
+  }
   assert.ok(fs.existsSync(builtBin), "parity_cli binary not found after pionc build");
   rpc = new ParityClient(builtBin);
 });
 
 after(() => {
   if (rpc) rpc.close();
-  if (builtBin && fs.existsSync(builtBin)) {
+  if (builtBin && builtBin !== process.env.PION_PARITY_BIN && fs.existsSync(builtBin)) {
     try { fs.unlinkSync(builtBin); } catch {}
   }
   console.log("Parity test call counts (0 diffs):", counts);
@@ -654,6 +658,10 @@ test("Module D: presets, stars, boardDrafts — vectors + 200 seeded fuzz", asyn
   const validStars = [
     {},
     { "claude/opus": { on: true, rev: 1, at: 0 }, "gpt/sol": { on: false, rev: 3, at: 999 } },
+    Object.fromEntries([
+      ...Array.from({ length: 2000 }, (_, i) => [`live-${i}`, { on: true, rev: 1, at: i }]),
+      ...Array.from({ length: 500 }, (_, i) => [`gone-${i}`, { on: false, rev: 2, at: i }]),
+    ]),
   ];
   for (const raw of validStars) {
     assert.deepEqual(await rpc.call("stars.starsOf", { raw }), presetRecordsTs.starsOf(raw));
@@ -665,7 +673,8 @@ test("Module D: presets, stars, boardDrafts — vectors + 200 seeded fuzz", asyn
     { m: { on: "yes", rev: 1, at: 0 } },
     { m: { on: true, rev: 0, at: 0 } },
     { m: { on: true, rev: 1, at: -1 } },
-    Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`m${i}`, { on: true, rev: 1, at: i }])),
+    Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`m${i}`, { on: true, rev: 1, at: i }])),
+    Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`g${i}`, { on: false, rev: 1, at: i }])),
   ];
   for (const raw of invalidStars) {
     let tsErr = null;
@@ -705,43 +714,57 @@ test("Module D: presets, stars, boardDrafts — vectors + 200 seeded fuzz", asyn
     counts.moduleD++;
   }
 
-  // 4. Eviction stress (>200 gone presets, >200 stars, >200 live + >200 gone drafts)
+  // 4. Separate active (2000) & tombstone (500) pool eviction + refusal parity
   const rng = makeRng(424242);
-  const manyGone = Array.from({ length: 240 }, (_, i) => ({
+  const manyGone = Array.from({ length: 540 }, (_, i) => ({
     id: `g-${i}`, owner: i % 3 === 0 ? "alice" : "bob", rev: rng.int(1, 5), gone: true, updatedAt: rng.int(1, 50),
   }));
   assert.deepEqual(await rpc.call("presets.goneKept", { gone: manyGone }), presetRecordsTs.goneKept(manyGone));
   const manyRecMap = Object.fromEntries(
-    Array.from({ length: 230 }, (_, i) => [
+    Array.from({ length: 530 }, (_, i) => [
       `g-${i}`,
       { id: `g-${i}`, owner: "alice", rev: rng.int(1, 4), gone: true, updatedAt: rng.int(1, 40) },
     ]),
   );
   assert.deepEqual(await rpc.call("presets.recordsKept", { records: manyRecMap }), presetRecordsTs.recordsKept(manyRecMap));
 
-  const starsA = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`m-${i}`, { on: i % 2 === 0, rev: rng.int(1, 3), at: rng.int(0, 100) }]));
-  const starsB = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`m-${i + 80}`, { on: i % 3 === 0, rev: rng.int(1, 3), at: rng.int(0, 100) }]));
-  assert.deepEqual(await rpc.call("stars.mergeStars", { kept: starsA, given: starsB }), presetRecordsTs.mergeStars(starsA, starsB));
+  const starsA = Object.fromEntries([
+    ...Array.from({ length: 1200 }, (_, i) => [`live-${i}`, { on: true, rev: rng.int(1, 3), at: rng.int(0, 100) }]),
+    ...Array.from({ length: 350 }, (_, i) => [`gone-${i}`, { on: false, rev: rng.int(1, 3), at: rng.int(0, 100) }]),
+  ]);
+  const starsB = Object.fromEntries([
+    ...Array.from({ length: 800 }, (_, i) => [`live-${i + 1200}`, { on: true, rev: rng.int(1, 3), at: rng.int(0, 100) }]),
+    ...Array.from({ length: 250 }, (_, i) => [`gone-${i + 300}`, { on: false, rev: rng.int(1, 3), at: rng.int(0, 100) }]),
+  ]);
+  const tsMergedStars = presetRecordsTs.mergeStars(starsA, starsB);
+  assert.deepEqual(await rpc.call("stars.mergeStars", { kept: starsA, given: starsB }), tsMergedStars);
+  let tsStarsOverErr = null;
+  try { presetRecordsTs.mergeStars(tsMergedStars, { "live-over": { on: true, rev: 1, at: 999 } }); } catch (e) { tsStarsOverErr = e.message; }
+  assert.equal((await rpc.callRaw("stars.mergeStars", { kept: tsMergedStars, given: { "live-over": { on: true, rev: 1, at: 999 } } })).err, tsStarsOverErr);
 
   const keptDrafts = Object.fromEntries(
-    Array.from({ length: 180 }, (_, i) => [
+    Array.from({ length: 1950 }, (_, i) => [
       `d-${i}`,
       { id: `d-${i}`, owner: "alice", rev: 1, at: rng.int(1, 500), updatedAt: rng.int(1, 500), title: `t${i}`, station: "ws/s1", stationName: "S1", files: [] },
     ]),
   );
   const givenDrafts = [
-    ...Array.from({ length: 60 }, (_, i) => ({
-      id: `d-${150 + i}`, owner: "alice", rev: rng.int(1, 3), at: rng.int(1, 500), updatedAt: rng.int(1, 500), title: `n${i}`, station: "ws/s1", stationName: "S1", files: [],
+    ...Array.from({ length: 50 }, (_, i) => ({
+      id: `d-${1950 + i}`, owner: "alice", rev: rng.int(1, 3), at: rng.int(1, 500), updatedAt: rng.int(1, 500), title: `n${i}`, station: "ws/s1", stationName: "S1", files: [],
     })),
-    ...Array.from({ length: 220 }, (_, i) => ({
+    ...Array.from({ length: 520 }, (_, i) => ({
       id: `gd-${i}`, owner: "alice", rev: rng.int(1, 3), gone: true, updatedAt: rng.int(1, 100),
     })),
   ];
   const tsMergedDrafts = boardDraftsTs.mergeDrafts(keptDrafts, givenDrafts);
   const piMergedDrafts = await rpc.call("drafts.mergeDrafts", { kept: keptDrafts, given: givenDrafts });
-  assert.deepEqual(piMergedDrafts, tsMergedDrafts, "mergeDrafts eviction >200 live + >200 gone");
+  assert.deepEqual(piMergedDrafts, tsMergedDrafts, "mergeDrafts 2000 live + >500 gone");
   assert.deepEqual(await rpc.call("drafts.liveDrafts", { drafts: tsMergedDrafts }), boardDraftsTs.liveDrafts(tsMergedDrafts));
-  counts.moduleD += 5;
+  const overDraft = [{ id: "d-overflow", owner: "alice", rev: 1, at: 999, updatedAt: 999, title: "over", station: "ws/s1", stationName: "S1", files: [] }];
+  let tsDraftsOverErr = null;
+  try { boardDraftsTs.mergeDrafts(tsMergedDrafts, overDraft); } catch (e) { tsDraftsOverErr = e.message; }
+  assert.equal((await rpc.callRaw("drafts.mergeDrafts", { kept: tsMergedDrafts, given: overDraft })).err, tsDraftsOverErr);
+  counts.moduleD += 7;
 
   // 5. 200 seeded random concurrent merge / lacking / newer fuzz rounds
   for (let round = 0; round < 200; round++) {

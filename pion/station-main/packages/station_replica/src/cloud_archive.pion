@@ -11,6 +11,8 @@ import "station_common"
 /// chat, the manifest.
 pub fn cloud_chunk_logical(sha256 : String) -> String { "archive/chunks/" + sha256 }
 
+pub fn cloud_chunk_raw_logical(sha256 : String) -> String { "archive/chunks-raw/" + sha256 }
+
 pub fn cloud_blob_logical(sha256 : String) -> String { "archive/blobs/" + sha256 }
 
 pub fn cloud_chat_logical(archive_id : String) -> String { "archive/conv/" + archive_id + "/chat" }
@@ -22,6 +24,7 @@ pub struct CloudChunk {
   pub raw_size : Int64
   pub comp_size : Int64
   pub key : String
+  pub raw : Bool
 }
 
 pub struct CloudTranscript {
@@ -93,7 +96,21 @@ pub fn parse_cloud_manifest(text : String, conversation_key : String, archive_id
     Some(base_codec::Json::Bool(true)) => ()
     _ => return Err("the cloud archive's manifest is not whole")
   }
-  if str_of(j, "conversationKey")? != conversation_key || str_of(j, "archiveId")? != archive_id {
+  let m_conv = str_of(j, "conversationKey")?
+  let m_aid = str_of(j, "archiveId")?
+  let members_check : Array[String] = []
+  match base_codec::json_get(j, "members") {
+    Some(base_codec::Json::Arr(ms)) => {
+      for m in ms {
+        match m {
+          base_codec::Json::Str(s) => members_check.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if (m_conv != conversation_key && !members_check.contains(conversation_key)) || m_aid != archive_id {
     return Err("the cloud archive's manifest is not of this conversation")
   }
   let chat = match base_codec::json_get(j, "chatBlob") {
@@ -123,7 +140,8 @@ pub fn parse_cloud_manifest(text : String, conversation_key : String, archive_id
     let chunks : Array[CloudChunk] = []
     for c in arr_of(t, "chunks")? {
       let cs = match base_codec::json_get(c, "compSize") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
-      chunks.push(CloudChunk::{ sha256: str_of(c, "sha256")?, raw_size: num_of(c, "rawSize")?, comp_size: cs, key: str_of(c, "key")? })
+      let is_raw = match base_codec::json_get(c, "raw") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+      chunks.push(CloudChunk::{ sha256: str_of(c, "sha256")?, raw_size: num_of(c, "rawSize")?, comp_size: cs, key: str_of(c, "key")?, raw: is_raw })
     }
     let tsize = match base_codec::json_get(t, "size") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
     transcripts.push(CloudTranscript::{ path: path, session: str_of(t, "session")?, size: tsize, sha256: str_of(t, "sha256")?, chunks: chunks })
@@ -178,6 +196,10 @@ pub fn cloud_chunk_key(base : String, key : Bytes, sha256 : String) -> String {
   base + "/chunks/" + crypto::hmac_sha256_hex(key, ("archive-chunk:" + sha256).to_bytes()) + ".enc"
 }
 
+pub fn cloud_chunk_raw_key(base : String, key : Bytes, sha256 : String) -> String {
+  base + "/chunks/" + crypto::hmac_sha256_hex(key, ("archive-chunk-raw:" + sha256).to_bytes()) + ".enc"
+}
+
 pub fn cloud_blob_key(base : String, key : Bytes, sha256 : String) -> String {
   base + "/blobs/" + crypto::hmac_sha256_hex(key, ("archive-blob:" + sha256).to_bytes()) + ".enc"
 }
@@ -210,12 +232,14 @@ pub fn cloud_manifest_to_json(m : CloudManifest) -> String {
   for t in m.transcripts {
     let chunks : Array[base_codec::Json] = []
     for c in t.chunks {
-      chunks.push(base_codec::json_obj([
+      let cfields : Array[(String, base_codec::Json)] = [
         ("sha256", base_codec::json_str(c.sha256)),
         ("rawSize", base_codec::json_int64(c.raw_size)),
         ("compSize", base_codec::json_int64(c.comp_size)),
         ("key", base_codec::json_str(c.key)),
-      ]))
+      ]
+      if c.raw { cfields.push(("raw", base_codec::json_bool(true))) }
+      chunks.push(base_codec::json_obj(cfields))
     }
     transcripts.push(base_codec::json_obj([
       ("path", base_codec::json_str(t.path)),

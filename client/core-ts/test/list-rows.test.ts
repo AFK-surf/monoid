@@ -415,14 +415,15 @@ const CHANGES: Record<string, Record<string, number>> = {
     "COMMIT": 1
   },
   "a new message on a chat outside the window": {
-    "BEGIN IMMEDIATE": 1,
+    "BEGIN IMMEDIATE": 2,
     "SELECT ord, json, unread FROM chat WHERE station = ? AND arc": 1,
     "SELECT id FROM chat_row WHERE station = ?": 1,
     "INSERT INTO chat (station, id, archived, ord, thread, sessio": 1,
-    "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1,
     "INSERT INTO list (station, list, confirmed, rev) VALUES (?, ": 1,
-    "COMMIT": 1,
-    "window": 1
+    "COMMIT": 2,
+    "window": 1,
+    "SELECT k.state, k.whole, k.sent FROM chat_row AS k WHERE k.s": 1,
+    "INSERT OR REPLACE INTO chat_row (station, id, key, state, wh": 1
   }
 };
 
@@ -506,10 +507,9 @@ test("rows_an_older_core_put_are_derived_again_at_the_next_open_and_every_read_o
     const every = rowsOf(u.value).map((r: J) => r.id);
     assert.ok(!every.includes(hidden.id) && !every.includes(gone.id));
     const windowed = t.store.value(LIST) as J;
-    // (the list whole, its stations' rows loaded behind its first screen: views.ts #head)
-    t.views.chatsWhole("ws");
-    await t.host.time.pass(100);
-    const whole = t.views.chatsWhole("ws") as J;
+    t.window(LIST, 1000);
+    await t.read(u, 1);
+    const whole = t.store.value(LIST) as J;
     const { days: d1, ...rest1 } = JSON.parse(JSON.stringify(windowed.ok));
     const { days: d2, ...rest2 } = JSON.parse(JSON.stringify(firstOf(whole.ok, WINDOW)));
     assert.deepEqual(rest1, rest2);

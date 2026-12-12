@@ -82,9 +82,17 @@ test("a pool login's requests are taken only of their shape", () => {
 });
 
 test("what a pool login says is never a credential: its runtime's own sign-in page as a browser reads it, a device code", () => {
+  const compact45 = "H8" + "aB9-_".repeat(8) + "xyz";
+  const compact44 = "H" + "aB9-_".repeat(8) + "xyz";
+  const compact128 = "H8" + "a".repeat(126);
   for (const [runtime, url] of [
     ["claude", "https://claude.com/cai/oauth/authorize?code=true&client_id=x&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile+user%3Ainference&code_challenge=c-_9&code_challenge_method=S256&state=y"],
     ["claude", "https://claude.ai/oauth/authorize?state=y"], ["claude", "https://console.anthropic.com/oauth/authorize?client_id=x"],
+    ["claude", "https://platform.claude.com/oauth/authorize?code=true&client_id=x&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&code_challenge=c-_9&code_challenge_method=S256&state=y"],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact44}`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact128}`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}&login_hint=alice%40example.com&login_method=google`],
     ["codex", "https://auth.openai.com/codex/device"], ["codex", "https://auth.openai.com/oauth/authorize?originator=codex_cli_rs&codex_cli_simplified_flow=true&state=y"],
     ["agy", "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com&prompt=consent&redirect_uri=http%3A%2F%2Flocalhost%3A1&response_type=code&scope=openid&state=y"],
     ["agy", "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&%73tate=y"], ["copilot", "https://github.com/login/device"],
@@ -117,6 +125,20 @@ test("what a pool login says is never a credential: its runtime's own sign-in pa
     ["agy", "https://accounts.google.com/o/oauth2/auth?access_type=forever"], ["agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fevil.example%2Foauth-callback"],
     ["codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A123456%2F"],
     ["agy", "https://accounts.google.com/o/oauth2/auth?code=true"], ["agy", "https://accounts.google.com/o/oauth2/auth?state=%FF"], ["agy", "https://accounts.google.com/o/oauth2/auth?state=%C3"],
+    // Claude compact OAuth query: 44..=128 base64url chars, first segment on claude.ai/oauth/authorize only.
+    ["claude", `https://claude.ai/oauth/authorize?${compact45.slice(0, 43)}`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact128}a`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}%20`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}#frag`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45} x`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}+`],
+    ["claude", `https://claude.com/cai/oauth/authorize?${compact45}`],
+    ["claude", `https://platform.claude.com/oauth/authorize?${compact45}`],
+    ["codex", `https://auth.openai.com/oauth/authorize?${compact45}`],
+    ["claude", `https://claude.ai/oauth/authorize?state=y&${compact45}`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}&${compact45}`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}&unknown=1`],
+    ["claude", `https://claude.ai/oauth/authorize?${compact45}&redirect_uri=https%3A%2F%2Fevil.example%2Foauth%2Fcode%2Fcallback`],
   ] as const) assert.equal(saidUrl(bad, runtime), null, String(bad));
   for (const code of ["ABCD-12345", "ABCD-EFGH", "WDJB-MJHT", "ABC"]) assert.equal(saidUserCode(code), code);
   for (const bad of ["", "abcd-1234", "AB", "AB CD", "A".repeat(17), "ABC-DEF-GHI-JKL-MNO", "ABC\u0000", "ABC--DEF", 5]) assert.equal(saidUserCode(bad), null, String(bad));

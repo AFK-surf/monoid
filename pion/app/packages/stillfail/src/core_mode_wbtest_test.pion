@@ -1,0 +1,105 @@
+import "codec"
+import "collections"
+import "core"
+
+// This build's fallback told as the app is up (core_mode_fallback_tell): to the host's reports and, where the person
+// lets errors be reported, to the core's Cloud Trace as `client.error`, once.
+
+///|
+/// The host's switch as a test keeps it: its status bits (16: a fallback the person was not told; 2: Pion runs), the
+/// fallback it says, and what it was told.
+struct FakeSwitch {
+  mut bits : Int
+  fallback : String
+  told : Array[(String, String)]
+}
+
+///|
+fn FakeSwitch::tell(s : FakeSwitch, what : String, a : String) -> Int {
+  s.told.push((what, a))
+  match what {
+    "core_mode_status" => s.bits
+    "core_mode_notice_seen" => {
+      s.bits = s.bits % 16
+      1
+    }
+    _ => 0
+  }
+}
+
+///|
+fn fallback_errors(sent : Array[String]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for wire in sent {
+    guard codec::parse_json(wire) is Ok(codec::Json::Object(m)) else { continue }
+    guard collections::ordered_map_get_mapkey(m, "call") is Some(codec::Json::String("client.error")) else { continue }
+    guard collections::ordered_map_get_mapkey(m, "params") is Some(codec::Json::Object(p)) else { continue }
+    let source = match collections::ordered_map_get_mapkey(p, "source") {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
+    let message = match collections::ordered_map_get_mapkey(p, "message") {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
+    out.push((source, message))
+  }
+  out
+}
+
+///|
+test "a fallback told once: the host's reports and Cloud Trace's client.error, then seen; nothing more after" {
+  let sent : Array[String] = []
+  let _ = core::serve(fn(json) { sent.push(json) })
+  let why = "{\"reason\":\"crash\",\"build\":\"0.1.14400\"}"
+  let s = FakeSwitch::{ bits: 16, fallback: why, told: [] }
+  let first = core_mode_fallback_tell(fn(w, a) { s.tell(w, a) }, fn(_) { s.fallback }, fn() { true })
+  let second = core_mode_fallback_tell(fn(w, a) { s.tell(w, a) }, fn(_) { s.fallback }, fn() { true })
+  core::serve_end()
+  if !first || second {
+    panic("told once: first=\{first} second=\{second}")
+  }
+  let errors = fallback_errors(sent)
+  if errors != [("core_pion_fallback", why)] {
+    panic("one client.error with the fallback's JSON, got: " + sent.join(" | "))
+  }
+  if !s.told.contains(("core_pion_fallback", why)) || !s.told.contains(("core_mode_notice_seen", "")) {
+    panic("the host's reports told and the notice seen")
+  }
+}
+
+///|
+test "a fallback where the person turned error reports off: the host told, seen, nothing to Cloud Trace" {
+  let sent : Array[String] = []
+  let _ = core::serve(fn(json) { sent.push(json) })
+  let s = FakeSwitch::{ bits: 16, fallback: "{\"reason\":\"hang\"}", told: [] }
+  let told = core_mode_fallback_tell(fn(w, a) { s.tell(w, a) }, fn(_) { s.fallback }, fn() { false })
+  core::serve_end()
+  if !told || fallback_errors(sent).length() != 0 {
+    panic("no client.error without consent, got: " + sent.join(" | "))
+  }
+  if !s.told.contains(("core_mode_notice_seen", "")) {
+    panic("the notice still seen")
+  }
+}
+
+///|
+test "no fallback to tell: Pion runs, or nothing was missed, or no reason kept" {
+  let sent : Array[String] = []
+  let _ = core::serve(fn(json) { sent.push(json) })
+  // (Pion runs on after it fell back as it ran: said only once Hermes runs for it)
+  let running = FakeSwitch::{ bits: 16 + 2, fallback: "{\"reason\":\"fatal\"}", told: [] }
+  let a = core_mode_fallback_tell(fn(w, x) { running.tell(w, x) }, fn(_) { running.fallback }, fn() { true })
+  let quiet = FakeSwitch::{ bits: 0, fallback: "{\"reason\":\"fatal\"}", told: [] }
+  let b = core_mode_fallback_tell(fn(w, x) { quiet.tell(w, x) }, fn(_) { quiet.fallback }, fn() { true })
+  // (a notice with no reason kept: seen, nothing reported)
+  let bare = FakeSwitch::{ bits: 16, fallback: "", told: [] }
+  let c = core_mode_fallback_tell(fn(w, x) { bare.tell(w, x) }, fn(_) { bare.fallback }, fn() { true })
+  core::serve_end()
+  if a || b || !c || fallback_errors(sent).length() != 0 {
+    panic("nothing reported: a=\{a} b=\{b} c=\{c}, got: " + sent.join(" | "))
+  }
+  if running.told.contains(("core_mode_notice_seen", "")) || !bare.told.contains(("core_mode_notice_seen", "")) {
+    panic("seen only where there was a notice to see")
+  }
+}

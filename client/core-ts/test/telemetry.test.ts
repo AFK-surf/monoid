@@ -8,8 +8,9 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { parseCall } from "../src/core/calls.ts";
+import { TRACES } from "../src/route.ts";
 import { SEND_TRACE_TIMEOUT_MS, SendTrace } from "../src/station/send-trace.ts";
-import { EXPORT_MS, QUIET_MS, Tracer } from "../src/trace.ts";
+import { EXPORT_MS, Kind, QUIET_MS, Tracer } from "../src/trace.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
 import { parseJson } from "../src/util.ts";
@@ -342,6 +343,9 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     // till its words show, its parts timed apart, each told.
     core.receive(ui, { kind: "call", id: 34, call: "client.metric", params: { kind: "first_page_ready", duration_ms: 2310.6, attrs: { in_view_ms: 2040, core_kind: "ts" } } });
     core.receive(ui, { kind: "call", id: 35, call: "client.metric", params: { kind: "chat_open", duration_ms: 812.2, attrs: { cold_start: true, wait_core_ms: 640, wait_ws_ms: 790, waiting_seen: true, cancelled: false, core_kind: "ts", title: "secret" } } });
+    // interaction: one that waited for the core till every wait it began was over, each told, its page by kind alone.
+    core.receive(ui, { kind: "call", id: 36, call: "client.metric", params: { kind: "interaction", duration_ms: 1000.4, attrs: { page: "Place stations", via: "press+stack", cut: true, cancelled: false, untold: "usage", core_kind: "ts", title: "secret" } } });
+    core.receive(ui, { kind: "call", id: 37, call: "client.metric", params: { kind: "interaction", duration_ms: 42, attrs: { page: "Setting Usage", via: "stack", cut: false, cancelled: false } } });
 
     await host.time.pass(EXPORT_MS + 50, 50);
 
@@ -355,6 +359,12 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.deepEqual(
       [o["stillfail.duration_ms"], o["stillfail.cold_start"], o["stillfail.wait_core_ms"], o["stillfail.wait_ws_ms"], o["stillfail.waiting_seen"], o["stillfail.cancelled"], o["stillfail.core_kind"], o["stillfail.title"], Number(o["stillfail.since_core_ms"])],
       [812, true, 640, 790, true, false, "ts", undefined, sinceCore],
+    );
+    const interactions = all.filter((s) => s.name === "ui.interaction").map(attrsOf);
+    assert.deepEqual(
+      interactions.map((i) => [i["stillfail.duration_ms"], i["stillfail.page"], i["stillfail.via"], i["stillfail.cut"], i["stillfail.untold"], i["stillfail.title"]]),
+      [[1000, "Place stations", "press+stack", true, "usage", undefined], [42, "Setting Usage", "stack", false, undefined, undefined]],
+      "each interaction told, fast ones too, nothing past the allowed attributes",
     );
     const firstPage = all.filter((s) => s.name === "app.first_page");
     assert.equal(firstPage.length, 1);
@@ -604,4 +614,29 @@ test("chat.send integration emits chat.send.e2e when live event arrives on stati
   } finally {
     await s.core.close();
   }
+});
+
+test("Tracer.flush emits resource attributes from TraceNames (TRACES tags stillfail.core_kind=ts, non-client omits it)", async () => {
+  const flushWith = async (names: ConstructorParameters<typeof Tracer>[3]) => {
+    const host = new FakeHost();
+    const runner = new Runner(host.time.clock);
+    const tracer = new Tracer(host, runner, 1, names);
+    const bodies: unknown[] = [];
+    tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+    try {
+      const span = tracer.root("client.wake", Kind.Internal);
+      span.end();
+      await host.time.pass(EXPORT_MS + 50, 50);
+      assert.equal(bodies.length, 1);
+      const resAttrs = (bodies[0] as { resourceSpans: { resource: { attributes: Attr[] } }[] }).resourceSpans[0]!.resource.attributes;
+      return Object.fromEntries(resAttrs.map((a) => [a.key, a.value.stringValue]));
+    } finally {
+      runner.shutdown();
+    }
+  };
+
+  assert.equal((await flushWith(TRACES))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ ...TRACES, service: { name: "stillfail-web", os: "browser" } }))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ scope: "station", own: "", service: { name: "stillfail-station", os: "linux" } }))["stillfail.core_kind"], undefined);
+  assert.equal((await flushWith(undefined))["stillfail.core_kind"], undefined);
 });

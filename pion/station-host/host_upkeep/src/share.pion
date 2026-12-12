@@ -126,8 +126,10 @@ enum Asked {
   // A login lent for a move, the station's copy asked for (`share.borrow`): the share, the station, its version, what
   // lending changed, and where the end is told.
   Borrow(String,String,base_codec::Json,Bool,Bool,Channel[Result[LentShare,String]])
+  BorrowPolicy(String,String,String,base_codec::Json,Bool,Bool,Channel[Result[LentShare,String]],Option[base_codec::Json])
   // A profile handed to a station to host, its `share.take` asked (`share_take.pion`).
   TakeAsked(HostMove)
+  TakePolicyDescribed(String,String,String,Channel[Result[(String,String),String]],String)
   // A station told where a share that moved went (`share.changed` `host`): the share, the station.
   MovedTold(String,String)
   // A copy's check and allowance asked of its host (`share.status`): (host, reply).
@@ -335,8 +337,9 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       LendUp(_,_,_,_,_,to) => to.tell(Err("station stopping"))
       Fresh(Asked(req,_,_)) => req.answer(Err("station stopping"))
       Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
-      Borrow(_,_,_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
+      Borrow(_,_,_,_,_,reply) | BorrowPolicy(_,_,_,_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
       TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")) }
+      TakePolicyDescribed(_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
       Status(_,reply) => { let _ = reply.send(Err("station stopping")) }
       CopilotLeaseAsked(_,_,reply) => { let _ = reply.send(Err("station stopping")) }
       SlotClaimed(tok) => match self.slots.pending_claims.get(tok) { Some(p) if !p.replied => { let _ = p.reply.send(Err("station stopping")) }; _ => () }
@@ -635,8 +638,15 @@ fn gone_request(id : String) -> base_codec::Json {
   base_codec::json_obj([("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(id)),("gone",base_codec::json_bool(true))])
 }
 
+fn profile_policy_copy(data : String, share_id : String) -> Bool {
+  for p in config_profiles_disk(data) {
+    if borrowed_profile(p) && jstr(jget(p,"share"),"id") == share_id && jstr(p, "modelPolicy") == "allowlist" { return true }
+  }
+  false
+}
+
 fn share_request(method : String, id : String) -> base_codec::Json {
-  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id))])
+  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", MODEL_POLICY_CAPS)])
 }
 
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
@@ -653,7 +663,24 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     LendUp(id,host,share,gen,rejected,to) => { self.note_host_reachability(host, unreached && result.is_err()); self.lent_here(w,id,host,share,gen,rejected,to,result,unreached); return }
     Fresh(what) => { self.fresh(w,what,result); return }
     Borrow(id,to,version,made,widened,reply) => { self.borrow_answered(w,id,to,version,made,widened,reply,result); return }
+    BorrowPolicy(id,to,ws,version,made,widened,reply,legacy) => {
+      match (legacy, result) {
+        (Some(request), Err(e)) if e.contains("unknown share request share.borrowModelPolicy") =>
+        self.ask(to,Some(ws),request,BorrowPolicy(id,to,ws,version,made,widened,reply,None))
+        (None, _) => self.borrow_answered(w,id,to,version,made,widened,reply,Err(POLICY_MOVE_UPGRADE))
+        _ => self.borrow_answered(w,id,to,version,made,widened,reply,result)
+      }
+      return
+    }
     TakeAsked(m) => { self.took(w,m,result,unreached); return }
+    TakePolicyDescribed(profile,to,ws,reply,restore_id) => {
+      match result {
+        Ok(answer) if policy_capable(answer.json()) => self.move_host(w,profile,to,ws,reply,restore_id,policy_checked=true)
+        Ok(_) => { let _ = reply.send(Err(POLICY_MOVE_UPGRADE)) }
+        Err(e) => { let _ = reply.send(Err(e)) }
+      }
+      return
+    }
     Status(host,reply) => { if result.is_ok() { self.note_host_reachability(host, false) }; status_told(reply,result); return }
     CopilotLeaseAsked(share_id,_,reply) => { self.copilot_lease_answered(w,share_id,result,unreached,reply); return }
     CopilotInvalidated => return
@@ -721,7 +748,8 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
             base_codec::json_obj_set(had,"stale",base_codec::json_bool(true))
             self.bump(id)
             self.pending = true
-          } else if base_codec::json_eq(jget(now,"version"),jget(base_codec::json_obj(had),"version")) {
+          } else if base_codec::json_eq(jget(now,"version"),jget(base_codec::json_obj(had),"version")) &&
+          (jstr(now,"modelPolicy") != "allowlist" || profile_policy_copy(self.data, id)) {
             self.checked.set(id,true)
           } else {
             match self.ask_in(w,id) {
@@ -864,6 +892,7 @@ fn num_or0(v : base_codec::Json) -> base_codec::Json { match v { Num(_,_) => v; 
 // config.json's profiles with share `id`'s copy from `host` made or changed as `got` says, and its home: only a copy
 // is ever written over, a profile of this station's own never, by its id or its share's.
 fn copy_into(list : Array[base_codec::Json], id : String, host : String, given : base_codec::Json, got : base_codec::Json, common : Array[String]) -> Result[(Array[base_codec::Json],String),String] {
+  if nonportable_acp(given) { return Err("station.share.acpLocalOnly") }
   let mut at = -1
   for i in 0..<list.length() {
     let share = jget(list[i],"share")
@@ -879,6 +908,7 @@ fn copy_into(list : Array[base_codec::Json], id : String, host : String, given :
   base_codec::json_obj_set(made,"home",base_codec::json_str(home))
   let share : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("borrowed",base_codec::json_bool(true)),("host",base_codec::json_str(host))]
   match jget(given,"enabled") { Bool(false) => base_codec::json_obj_set(share,"hostOff",base_codec::json_bool(true)); _ => () }
+  if jtrue(got, "policyUpgrade") { base_codec::json_obj_set(share, "policyUpgrade", base_codec::json_bool(true)) }
   if at >= 0 && jtrue(jget(list[at],"share"),"paused") {
     base_codec::json_obj_set(share,"paused",base_codec::json_bool(true))
     base_codec::json_obj_set(made,"enabled",base_codec::json_bool(false))

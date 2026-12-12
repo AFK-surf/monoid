@@ -142,14 +142,19 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   match req {
     protocol::CoreRequest::Call(id, call_name, params, _) =>
     if call_name == "auth.signOut" {
+      // (under way on `doing` as the core's own calls are, `sync`'s cc_call_doing.pion; settled by `emit_reply`)
+      sess.core.begin_call_doing(id, call_name, params)
       handle_sign_out_call(sess, id, params)
+      sess.core.call_doing_said(id)
       let _ = drain_and_emit(sess)
       return
     } else if call_name == "account.switch" && handle_account_switch_call(sess, id, params) {
       let _ = drain_and_emit(sess)
       return
     } else if call_name == "auth.deleteAccount" {
+      sess.core.begin_call_doing(id, call_name, params)
       handle_delete_account_call(sess, id, params)
+      sess.core.call_doing_said(id)
       let _ = drain_and_emit(sess)
       return
     } else if call_name == "client.syncAuth" {
@@ -160,8 +165,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       let _ = drain_and_emit(sess)
       return
     } else if call_name == "client.wake" {
-      // (the runtime's: told to every station's mesh and stream, wake.pion)
+      // (the runtime's: told to every station's mesh and stream, wake.pion; one asked again by a person on `doing`)
+      sess.core.begin_call_doing(id, call_name, params)
       handle_wake_call(sess, id, params)
+      sess.core.call_doing_said(id)
       let _ = drain_and_emit(sess)
       return
     } else if !reread_tried && is_device_prefs_write_call(call_name, params) && (slot_dev(sess).prefs_unread[0] || slot_dev(sess).prefs_reread_in_flight[0]) {
