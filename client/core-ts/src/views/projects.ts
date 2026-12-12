@@ -781,7 +781,8 @@ function askWorkspace(
       if (r._tag === "Success") return { station, res: r.success };
       lastErr = r.failure;
       // Fall back to another full station when caller did not pin a station and the station lacks the route (404) or is a tasks/rig station (403).
-      const isTasksRefusal = r.failure.status === 403 && /rig|tasks/i.test(r.failure.message);
+      // By its code (the message is in the person's language); only a station from before codes by its text.
+      const isTasksRefusal = r.failure.status === 403 && (r.failure.coded !== undefined ? r.failure.coded.key === "station.refused.rig.tasksOnly" : /rig|tasks/i.test(r.failure.message));
       if (preferred === undefined && (fromBeforeRoute(r.failure) || isTasksRefusal)) continue;
       return yield* Effect.fail(r.failure);
     }

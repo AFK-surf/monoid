@@ -329,7 +329,7 @@ fn MemberMove::run(self : MemberMove) -> Unit {
     ("POST","/connects/drain") => self.moves.drain_later(ws,self.ask.body,done)
     // (nothing is retiring here, retire.ts `cancel` and `again`: called off answers at once, tried again is refused)
     ("DELETE","/retire") => { let _ = done.send(reply(200,"{\"ok\":true}")) }
-    ("POST","/retire/again") => { let _ = done.send(said(409,NOT_RETIRING)) }
+    ("POST","/retire/again") => { let _ = done.send(coded(409,NOT_RETIRING,"station.refused.retire.notUnderway")) }
     _ => { let _ = done.send(reply(405,"{\"error\":\"method not allowed\"}")) }
   }
   match ch.recv() { Some(r) => self.ask.answer(r.status,"application/json",r.body); None => self.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}") }

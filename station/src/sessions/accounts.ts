@@ -6,7 +6,7 @@ import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/mod
 import type { Clock } from "effect";
 import { log } from "../ops/log.ts";
 import { tr, type Lang, stationLang } from "../ops/i18n.ts";
-import { code, type NoticeCode, render } from "../ops/notice-code.ts";
+import { CodedRefusal, code, type NoticeCode, render } from "../ops/notice-code.ts";
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
@@ -684,11 +684,10 @@ export class Accounts {
     if (!candidates.some(fits)) {
       const moved = elsewhere(keptProfiles);
       if (moved) return moved;
-      throw new Error(
-        row.model !== null
-          ? tr(stationLang(), "station.session.noProfileForModel", { model: row.model, runtime: runtimeTitle(runtime) })
-          : `no profile has any model enabled for ${runtimeTitle(runtime)}; enable a model on a profile first`,
-      );
+      if (row.model === null) {
+        throw new CodedRefusal(`no profile has any model enabled for ${runtimeTitle(runtime)}; enable a model on a profile first`, { errorCode: code("station.refused.profile.noModelEnabled", { runtime: runtimeTitle(runtime) }) });
+      }
+      throw new Error(tr(stationLang(), "station.session.noProfileForModel", { model: row.model, runtime: runtimeTitle(runtime) }));
     }
     const keeps = current && this.can(current.id, row.model) && fits(current);
     let among = candidates;
@@ -1363,7 +1362,8 @@ export class Accounts {
       const candidates = all.filter((p) => this.allows(key, p));
       if (candidates.length === 0) throw new Error(noProfileHere(lang, target, all));
       if (!candidates.some((p) => serves(p, model))) {
-        throw new Error(model !== null ? t("station.session.noProfileForModel", { model, runtime: runtimeTitle(target) }) : `no profile has any model enabled for ${runtimeTitle(target)}`);
+        if (model === null) throw new CodedRefusal(`no profile has any model enabled for ${runtimeTitle(target)}`, { errorCode: code("station.refused.profile.noModelEnabled", { runtime: runtimeTitle(target) }) });
+        throw new Error(t("station.session.noProfileForModel", { model, runtime: runtimeTitle(target) }));
       }
       const pick = (pool: Profile[]) => {
         if (target !== "codex" || change.speed !== "ultrafast") return this.pick(pool, model, true, key);

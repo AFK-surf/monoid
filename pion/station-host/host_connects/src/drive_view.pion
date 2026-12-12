@@ -437,7 +437,7 @@ fn drive_put_roots(w : World, data : String, viewer : DriveViewer, body_raw : St
     let p = match x { Str(s) if s.trim() != "" => s.trim(); _ => return Err(d_err(400, "invalid_request", "roots: absolute paths")) }
     // (one named before stays even while it is not there, a disk not mounted: it is only checked when new)
     if !before.contains(p) {
-      if !drive_absolute(p) { return Err(d_err(400, "invalid_request", p + ": not an absolute path")) }
+      if !drive_absolute(p) { return Err(d_err_coded(400, "invalid_request", p + ": not an absolute path", "station.refused.drive.rootNotAbsolute", args=[("path", base_codec::json_str(station_ops::notice_quote(p)))])) }
       match stat_follow(p) {
         Ok(st) if st.is_dir => ()
         Ok(_) => return Err(d_err(409, "not_a_directory", p + ": not a folder"))
