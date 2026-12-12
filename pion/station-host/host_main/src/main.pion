@@ -684,6 +684,14 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         let agents_done : Channel[Bool] = Channel::new(2)
         let agents_doors = if mcp_unix_box.is_some() { 2 } else { 1 }
         // (the local status's door, the last, only where its socket was had)
+        let bootstrap_state = host_upkeep::BootstrapState::new()
+        let bootstrap_gate = BootstrapGate::{
+          handover: control.handover,
+          carries: control.carries,
+          took_over: control.took_over,
+          handed_over: control.handed_over,
+          vault_finished: control.vault_finished,
+        }
         let doors = if status >= 0 { 3 } else { 2 }
         for i in 0..<3 {
           if i == 2 && doors < 3 { continue }
@@ -723,10 +731,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 1 {
               register_loopback(w,routes,data)
             }
-            // (the local status socket: the account pool's state and config, share_pool.pion)
+            // (the local status socket: the account pool's state and config, share_pool.pion; local bootstrap, bootstrap.pion)
             if i == 2 {
               host_upkeep::register_pool_routes(routes,share)
               host_sessions::register_pool_logins(routes,sessions,share)
+              register_bootstrap_routes(routes,admin_pool,bootstrap_state,bootstrap_gate,share,updates)
             }
             if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))
