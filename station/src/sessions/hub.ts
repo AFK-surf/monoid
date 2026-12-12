@@ -3431,8 +3431,9 @@ export class Hub {
   /// How to ask decision model `model` now for a connect of workspace `ws`: on the first profile that workspace may use,
   /// usable now and with that model verified (none: no such profile).
   decisionTransport(model: string, ws: string | null) {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return decisionTransport(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return decisionTransport(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined, model);
   }
 
   /// A new session's tier (`tier`: its connect runs by tiers) and listing from its first message `text`, one request of
@@ -3459,8 +3460,9 @@ export class Hub {
 
   /// The first decision model a profile workspace `ws` may use, usable now, has verified (model-tiers.ts).
   firstDecisionModel(ws: string | null): string | undefined {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return firstDecisionModel(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return firstDecisionModel(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined);
   }
 
 

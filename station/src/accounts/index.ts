@@ -287,6 +287,7 @@ export type AccountsDeps = {
     accounts: {
       setHealth(health: (id: string) => ProfileHealth): void;
       healthOf(id: string): ProfileHealth;
+      healthReader?(): (id: string) => ProfileHealth;
       setRecheck?(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>): void;
       setRefreshModels?(refresh: (id: string) => unknown): void;
       setQuotaAgain?(read: (id: string) => Promise<unknown>): void;
@@ -737,15 +738,21 @@ export class Accounts {
   /// when the config or a check changed: health, decisionModels, the hub's settings and the overview ask it for every
   /// profile of every viewer, and parsing the config each time held the main thread for seconds on a station of many
   /// profiles and devices.
-  settings(): HubConfig {
+  private currentSettings() {
     const raw = this.deps.config.raw();
     const made = this.settingsMade;
-    if (made !== null && made.raw === raw && made.checks === this.checksChanged) return made.settings;
+    if (made !== null && made.raw === raw && made.checks === this.checksChanged) return made;
     const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels);
-    this.settingsMade = { raw, checks: this.checksChanged, settings };
-    return settings;
+    const byId = new Map<string, Profile>();
+    for (const p of settings.profiles) if (!byId.has(p.id)) byId.set(p.id, p);
+    this.settingsMade = { raw, checks: this.checksChanged, settings, byId };
+    return this.settingsMade;
   }
-  private settingsMade: { raw: unknown; checks: number; settings: HubConfig } | null = null;
+  private settingsMade: { raw: unknown; checks: number; settings: HubConfig; byId: Map<string, Profile> } | null = null;
+
+  settings(): HubConfig {
+    return this.currentSettings().settings;
+  }
 
   /// The profiles as the config has them now (`settings`).
   profiles(): Profile[] {
@@ -765,7 +772,7 @@ export class Accounts {
   };
 
   private profile(id: string): Profile | undefined {
-    return this.profiles().find((p) => p.id === id);
+    return this.currentSettings().byId.get(id);
   }
 
   /// How a profile is doing, for the pool: its last check and allowance, and which Codex account the allowance is of.
@@ -3262,23 +3269,25 @@ export class Accounts {
   /// The models the decisions may ask: each a usable profile's verified one, with the profiles that have it. With
   /// `workspace` (a connect's automatic run, sessions/model-tiers.ts), only of profiles that workspace may use.
   decisionModels(workspace?: string | null): { id: string; name: string; profiles: string[] }[] {
-    const models = new Map<string, string[]>();
+    const models = new Map<string, Set<string>>();
     const home = this.deps.workspaces?.()[0] ?? null;
+    const pool = this.deps.hub?.accounts;
+    const read = pool?.healthReader?.() ?? ((id: string) => pool?.healthOf(id) ?? this.health(id));
     for (const profile of this.profiles()) {
       if (profile.enabled === false) continue;
       if (workspace !== undefined && !allowedIn(profile, workspace, home)) continue;
-      const health = this.deps.hub?.accounts.healthOf(profile.id) ?? this.health(profile.id);
+      const health = read(profile.id);
       if (!usable(health)) continue;
       const capability: Capability | undefined = health.check?.decision;
       if (!capability) continue;
       for (const model of [...(capability.models ?? []), ...(capability.model ? [capability.model] : [])]) {
         if (!resolvedModel(profile, capability, model)) continue;
-        const names = models.get(model) ?? [];
-        if (!names.includes(profile.name)) names.push(profile.name);
+        const names = models.get(model) ?? new Set<string>();
+        names.add(profile.name);
         models.set(model, names);
       }
     }
-    return [...models.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, profiles]) => ({ id, name: modelName(id), profiles }));
+    return [...models.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, profiles]) => ({ id, name: modelName(id), profiles: [...profiles] }));
   }
 
   /// PUT /automatic-decisions (a workspace manager's).

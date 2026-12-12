@@ -338,6 +338,46 @@ export class Accounts {
     return this.deps.config().profiles.find((p) => p.id === id)?.runtimes.includes("agy") === true || windowsOf(quota).some((w) => w?.scope === "gemini" || w?.scope === "3p");
   }
 
+  /// For one synchronous decision enumeration only. Keep raw reads local to it: the login may change
+  /// asynchronously, and even a second request for the same profile advances the cooldown clock.
+  healthReader(): (id: string) => ProfileHealth {
+    const raw = new Map<string, ProfileHealth>();
+    const read = (id: string) => {
+      let h = raw.get(id);
+      if (!h) {
+        h = this.health(id);
+        raw.set(id, h);
+      }
+      return h;
+    };
+    // A non-numeric checkedAt never wins a comparison, but stays put if it was the starting
+    // success (the profile's own, otherwise the first in config order).
+    const first = new Map<string, ProfileHealth["quota"]>();
+    const latest = new Map<string, ProfileHealth["quota"]>();
+    let indexed = false;
+    return (id) => {
+      const health = { ...read(id) };
+      const key = this.accountKey(id, health);
+      if (key.startsWith("account:") && health.quota?.state !== "blocked") {
+        if (!indexed) {
+          for (const p of this.deps.config().profiles) {
+            const h = read(p.id);
+            if (h.quota?.state !== "ok") continue;
+            const account = this.accountKey(p.id, h);
+            if (!first.has(account)) first.set(account, h.quota);
+            const at = Number(h.quota.checkedAt ?? 0);
+            if (!Number.isNaN(at) && (!latest.has(account) || at > Number(latest.get(account)!.checkedAt ?? 0))) latest.set(account, h.quota);
+          }
+          indexed = true;
+        }
+        if (health.quota?.state !== "ok" && first.has(key)) health.quota = first.get(key);
+        const best = latest.get(key);
+        if (best && Number(best.checkedAt ?? 0) > Number(health.quota?.checkedAt ?? 0)) health.quota = best;
+      }
+      return this.applyCooldowns(health, key);
+    };
+  }
+
   healthOf(id: string): ProfileHealth {
     const health: ProfileHealth = { ...this.health(id) };
     const key = this.accountKey(id, health);
@@ -351,6 +391,10 @@ export class Accounts {
         if (health.quota?.state !== "ok" || Number(candidate.quota.checkedAt ?? 0) > Number(health.quota.checkedAt ?? 0)) health.quota = candidate.quota;
       }
     }
+    return this.applyCooldowns(health, key);
+  }
+
+  private applyCooldowns(health: ProfileHealth, key: string): ProfileHealth {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const at = this.spent.get(key);
     if (at !== undefined) {

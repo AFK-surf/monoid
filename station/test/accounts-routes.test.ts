@@ -15,16 +15,19 @@ import { routes } from "../src/api/routes/accounts.ts";
 import { overview } from "../src/api/overview.ts";
 import type { Request } from "../src/api/request.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { liveClock } from "../src/ops/fibers.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
 import { profileEnv } from "../src/agents/profiles.ts";
+import { Accounts as Pool, CREDIT_COOLDOWN_MS } from "../src/sessions/accounts.ts";
 import { fingerprint } from "../src/sessions/decision.ts";
+import type { ProfileHealth } from "../src/sessions/pool.ts";
 import { allowedIn } from "../src/sessions/config.ts";
 import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { Store } from "../src/store/store.ts";
 import { SessionChatPreparation, sessionChatReady } from "./reference/backfill/session-chat-index.ts";
 import { approval, exe, fakeBrowser, fakeLogin, machine as fakeMachine, provider, script, temp, until, upon } from "./accounts-fakes.ts";
 import { URLS } from "../src/accounts/profiles.ts";
-import { settle, testClock } from "./hub-fakes.ts";
+import { Rig as HubRig, settle, testClock } from "./hub-fakes.ts";
 
 const viewer = (email: string, role: string) => ({ sub: `sub-${email}`, email, name: "", role, workspace: "ws", device: "d" });
 const owner = viewer("owner@example.com", "owner");
@@ -3007,6 +3010,94 @@ test("PUT /profiles/:id disabledModels re-probes decision capability when a prof
     );
   } finally {
     await t.close();
+  }
+});
+
+test("a synchronous health reader agrees with single reads, including ties, bad dates and cooldown changes", async () => {
+  const r = new HubRig();
+  try {
+    const rows = new Map<string, ProfileHealth>();
+    for (const [id, checkedAt] of Object.entries({ bad: "?", older: 2, first: "12", tied: 12, missing: null })) {
+      rows.set(id, { account: "shared", quota: { state: "ok", checkedAt, id, windows: [] }, check: { state: id === "older" ? "login" : "ok" } });
+    }
+    rows.set("blocked", { account: "shared", quota: { state: "blocked" } });
+    rows.set("failed", { account: "shared", quota: { state: "unavailable" }, hostUnreachable: true });
+    rows.set("empty", { account: "" });
+    rows.set("unknown", {});
+    r.edit((raw) => {
+      raw.profiles = [...rows.keys(), "first"].map((id) => ({ id, runtime: "claude", home: id }));
+    });
+    const make = () => {
+      const reads: string[] = [];
+      let ticks = 0;
+      const clock = { ...liveClock, currentTimeMillisUnsafe: () => CREDIT_COOLDOWN_MS + ticks++ };
+      const pool = new Pool({ config: () => r.config, store: r.store, clock, running: () => [] });
+      pool.setHealth((id) => { reads.push(id); return rows.get(id)!; });
+      pool["creditSpent"].set("account:shared", 3);
+      pool["spent"].set("account:shared", 1);
+      return { pool, reads, ticks: () => ticks };
+    };
+    const single = make();
+    const batch = make();
+    const read = batch.pool.healthReader();
+    const compare = (id: string) => assert.deepEqual(read(id), single.pool.healthOf(id), id);
+    for (const id of ["empty", "unknown", "blocked"]) compare(id);
+    assert.deepEqual(batch.reads, ["empty", "unknown", "blocked"]);
+    for (const id of ["tied", "failed", "tied", ...rows.keys()]) compare(id);
+    assert.equal(batch.reads.length, rows.size);
+    assert.equal(batch.ticks(), single.ticks());
+    assert.deepEqual(batch.pool["spent"], single.pool["spent"]);
+    assert.deepEqual(batch.pool["creditSpent"], single.pool["creditSpent"]);
+    rows.delete("bad");
+    r.edit((raw) => { raw.profiles = raw.profiles.slice(1); });
+    assert.equal(batch.pool.healthReader()("failed").quota.id, "first");
+    batch.pool.setHealth(() => ({ account: "new" }));
+    assert.deepEqual(batch.pool.healthReader()("first"), { account: "new" });
+  } finally {
+    await r.close();
+  }
+});
+
+test("decision enumerations read each id once, taking quota but no names from other workspaces", async () => {
+  const r = new HubRig();
+  const config = new ConfigFile(r.dir);
+  const accounts = new Accounts({ data: r.dir, store: r.store, config, machine: null, hub: r.hub });
+  try {
+    for (const n of [8, 64]) {
+      r.edit((raw) => {
+        raw.profiles = Array.from({ length: n }, (_, i) => ({
+          id: "p" + i, name: i < 2 ? "hidden" + i : "name" + (i % 3), runtime: "codex", home: "homes/p" + i,
+          access: { kind: "env" }, env: { JEV_API_KEY: "fake" }, withheld: i === 0 ? ["ws"] : [], enabled: i !== 1,
+        }));
+        raw.profiles.push({ ...raw.profiles[2], home: "duplicate" });
+      });
+      config.update((raw) => Object.assign(raw, r.raw));
+      const profiles = accounts.profiles();
+      assert.equal(accounts["profile"]("p2"), profiles[2]);
+      accounts["keepCheck"]("p2", { state: "ok", detail: "", checkedAt: 1, models: ["model" + n] });
+      assert.notEqual(accounts.profiles(), profiles);
+      assert.equal(accounts["profile"]("p2"), accounts.profiles()[2]);
+      const decisions = new Map(r.config.profiles.map((p) => [p.id, { state: "ready", model: "jev-latest", models: ["jev-latest"], provider: "jev", fingerprint: fingerprint(p) }]));
+      decisions.get("p2")!.fingerprint = fingerprint(r.config.profiles[2]!);
+      let reads = 0;
+      let used = 100;
+      r.hub.accounts.setHealth((id) => {
+        reads++;
+        return { account: "same", check: { decision: decisions.get(id) }, quota: { state: "ok", checkedAt: id === "p0" ? 2 : 1, windows: [{ usedPercent: id === "p0" ? used : 0 }] } };
+      });
+      assert.deepEqual(accounts.decisionModels("ws"), []);
+      assert.equal(reads, n);
+      used = 0;
+      assert.deepEqual(accounts.decisionModels("ws").map((m) => m.profiles), [["name2", "name0", "name1"]]);
+      assert.equal(reads, 2 * n);
+      assert.equal(r.hub.firstDecisionModel("ws"), "jev-latest");
+      assert.equal(reads, 3 * n);
+      assert.equal(r.hub.decisionTransport("jev-latest", "ws")?.model, "jev-latest");
+      assert.equal(reads, 4 * n);
+    }
+  } finally {
+    await accounts.close();
+    await r.close();
   }
 });
 
