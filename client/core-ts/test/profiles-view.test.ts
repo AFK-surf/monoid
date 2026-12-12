@@ -926,7 +926,7 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   setCurrent("zh");
   assert.deepEqual(apiCredits(sub("agy", "Ultra 20x")), {
     title: "Gemini API 赠金",
-    claim: "在 Google Developer Program 领取",
+    claim: "领取赠金",
     amount: "$100/月",
     text: "在 Google Developer Program 权益页选择 Billing 账号领取，勾选「Always use this billing account」后每月自动到账。",
     url: "https://me.developers.google.com/benefits",
@@ -947,6 +947,7 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   setCurrent("en");
   try {
     assert.deepEqual([apiCredits(sub("agy", "Ultra 5x"))?.amount, apiCredits(sub("claude", "max"))?.claim, apiCredits(sub("codex", "pro"))?.title], ["$40/mo", "Claim on claude.ai", "OpenAI API credits"]);
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.claim, "Claim credits");
     assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Select a billing account on the Google Developer Program Benefits page to claim it. Check “Always use this billing account” so it arrives every month.");
   } finally {
     setCurrent("zh");

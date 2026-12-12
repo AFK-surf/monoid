@@ -553,7 +553,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ]),
   ApiCredits: struct([
     ["title", "String", { said: true, doc: "Its group's title: whose API the credits are for (Gemini API credits)." }],
-    ["claim", "String", { said: true, doc: "Its row's title: where they are claimed (Claim in Google Developer Program)." }],
+    ["claim", "String", { said: true, doc: "Its row's title: opens the claim page (Claim credits, Claim on claude.ai)." }],
     ["amount", "String", { said: true, doc: "How much a month or billing cycle, in words: $100/mo." }],
     ["text", "String", { said: true, doc: "Where and how they are claimed, in a sentence." }],
     ["url", "String", { doc: "The page they are claimed on." }],
