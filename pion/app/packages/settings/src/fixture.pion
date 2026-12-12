@@ -566,6 +566,7 @@ fn fixture_reset() -> Unit {
   fixture_open.sheet = ""
   fixture_open.desk = ""
   fx_connect_step.v = "team"
+  fx_telegram_paired.v = false
   fx_group_typed.clear()
   fx_group_made.v = false
   fx_google.v = ""
@@ -645,6 +646,14 @@ fn fx_mine_request(r : codec::Json) -> codec::Json {
     _ => ()
   }
   r
+}
+
+///|
+/// The Telegram pairing step's code used (MBUI_FIXTURE=settings-new-connect-telegram-pair-paired): the station lets it
+/// go and tells of the account that paired, told to what follows its topics.
+pub fn fixture_telegram_paired() -> Unit {
+  fx_telegram_paired.v = true
+  fx_changed()
 }
 
 ///|
@@ -1621,7 +1630,7 @@ pub fn fixture_page(mode : String) -> String {
     // a station with the Telegram connect: offered among the platforms; its token step; its pairing step
     "settings-new-connect-platform-telegram" => fx_connect_step.v = "platformTelegram"
     "settings-new-connect-telegram" => fx_connect_step.v = "telegramToken"
-    "settings-new-connect-telegram-pair" => fx_connect_step.v = "telegramPair"
+    "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-paired" => fx_connect_step.v = "telegramPair"
     "settings-new-connect-telegram-pair-expired" => fx_connect_step.v = "telegramPairExpired"
     // a new Slack app's step: its name, its look
     // a new Slack app's step: its name, its look
@@ -1672,7 +1681,7 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-telegram" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
-    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" => "connects"
+    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
@@ -2468,18 +2477,23 @@ fn fx_group_flow(step : String, mode : String) -> codec::Json {
 ///|
 /// A new Telegram connect (MBUI_FIXTURE=settings-new-connect-platform-telegram, -telegram, -telegram-pair): Telegram
 /// offered among the platforms; its bot's token checked; the pairing code under way with one account paired
-/// (-telegram-pair-expired: its time already gone).
+/// (-telegram-pair-expired: its time already gone; -telegram-pair-paired: its code used at 0.5 s).
 fn fx_telegram_flow(step : String) -> codec::Json {
   let platform = step == "platformTelegram"
   let expired = step == "telegramPairExpired"
   let pair = step == "telegramPair" || expired
+  let paired = pair && !expired && fx_telegram_paired.v
   let step = if platform { "platform" } else if expired { "telegramPair" } else { step }
-  let telegram : Array[(String, codec::Json)] = [("token", str(if pair { "" } else { "7012345678:AAH-made-up-token-only-for-drawing-0123" })), ("canVerify", codec::Json::True), ("tokenError", codec::Json::Null), ("verified", if step == "telegramToken" { codec::Json::True } else { codec::Json::False }), ("takeOver", codec::Json::False), ("errors", codec::Json::Array([])), ("creating", codec::Json::False), ("error", codec::Json::Null), ("connect", if pair { str("k1") } else { codec::Json::Null }), ("users", codec::Json::Array(if pair { [obj([("id", str("100200300")), ("name", str("林")), ("by", str("lin@example.com"))])] } else { [] }))]
+  let telegram : Array[(String, codec::Json)] = [("token", str(if pair { "" } else { "7012345678:AAH-made-up-token-only-for-drawing-0123" })), ("canVerify", codec::Json::True), ("tokenError", codec::Json::Null), ("verified", if step == "telegramToken" { codec::Json::True } else { codec::Json::False }), ("takeOver", codec::Json::False), ("errors", codec::Json::Array([])), ("creating", codec::Json::False), ("error", codec::Json::Null), ("connect", if pair { str("k1") } else { codec::Json::Null }), ("users", codec::Json::Array(if pair { (if paired { [obj([("id", str("100200300")), ("name", str("林")), ("by", str("lin@example.com"))]), obj([("id", str("100200400")), ("name", str("@alice")), ("by", str("lin@example.com"))])] } else { [obj([("id", str("100200300")), ("name", str("林")), ("by", str("lin@example.com"))])] }) } else { [] }))]
   if step == "telegramToken" || pair {
     telegram.push(("identity", obj([("botId", str("7012345678")), ("username", str("token_muncher_bot")), ("botName", str("Token Muncher")), ("canJoinGroups", codec::Json::True), ("readsAllGroupMessages", codec::Json::False)])))
   }
-  if pair {
+  // (a used code is let go of by the station: no pairing, and so no QR code of its link)
+  if pair && !paired {
     telegram.push(("pairing", obj([("connect", str("k1")), ("code", str("K7M2QX9P")), ("link", str("https://t.me/token_muncher_bot?start=K7M2QX9P")), ("expiresAt", codec::Json::Number(if expired { -1.0 } else { 600000.0 }, Option::None))])))
+    if !expired {
+      telegram.push(("qr", fx_qr(25)))
+    }
   }
   obj([("step", str(step)), ("title", str(if platform { "选择平台" } else if pair { "绑定账号" } else { "机器人 Token" })), ("back", str(if platform { "close" } else if pair { "close" } else { "telegramBind" })), ("number", codec::Json::Number(if platform { 1.0 } else if pair { 4.0 } else { 3.0 }, Option::None)), ("total", codec::Json::Number(4.0, Option::None)), ("mobile", codec::Json::True), ("platforms", codec::Json::Array([str("slack"), str("feishu"), str("telegram")])), ("platform", str(if platform { "slack" } else { "telegram" })), ("telegram", obj(telegram)), ("mode", str("multi-session")), ("requireMention", codec::Json::True), ("threads", codec::Json::False), ("modeWords", fx_mode_words(false)), ("noProfile", codec::Json::False), ("canCreate", codec::Json::True), ("pick", fx_session_pick())])
 }

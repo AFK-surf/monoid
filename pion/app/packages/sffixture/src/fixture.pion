@@ -2645,6 +2645,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
     fix_later(2000.0, fn() { settings::fixture_motion(1) })
     fix_later(3600.0, fn() { settings::fixture_motion(2) })
   }
+  if f.mode == "settings-new-connect-telegram-pair-paired" {
+    // the code used soon after the step is drawn: the station lets it go and says who paired
+    fix_later(500.0, fn() { settings::fixture_telegram_paired() })
+  }
   // A move from the row can land before a single progress update reaches the phone.
   if f.mode == "home-move-held" {
     fix_later(9000.0, fn() { f.step = 5 })

@@ -8428,6 +8428,8 @@ let words_keys : String =
 "web-pages.connect.telegram.open\u{1e}" +
 "web-pages.connect.telegram.pair\u{1e}" +
 "web-pages.connect.telegram.pairLead\u{1e}" +
+"web-pages.connect.telegram.paired\u{1e}" +
+"web-pages.connect.telegram.qr\u{1e}" +
 "web-pages.connect.telegram.section\u{1e}" +
 "web-pages.connect.telegram.takeOver\u{1e}" +
 "web-pages.connect.telegram.token\u{1e}" +
@@ -8436,6 +8438,7 @@ let words_keys : String =
 "web-pages.connect.telegram.unbindBody\u{1e}" +
 "web-pages.connect.telegram.users\u{1e}" +
 "web-pages.connect.telegram.verify\u{1e}" +
+"web-pages.connect.telegram.waiting\u{1e}" +
 "web-pages.connect.telegram.webhook\u{1e}" +
 "web-pages.connect.tokenSavedConnecting\u{1e}" +
 "web-pages.connect.tokenSavedReconnecting\u{1e}" +
@@ -13430,7 +13433,9 @@ let en_packed : String =
 "Use a bot you create in @BotFather to chat in Telegram\u{1e}" +
 "Open in Telegram\u{1e}" +
 "Pair an account\u{1e}" +
-"Send this code to the bot in a private chat, or open the link, to pair your Telegram account.\u{1e}" +
+"Scan with your phone's camera, or send this code to the bot in a private chat.\u{1e}" +
+"{name} paired\u{1e}" +
+"QR code to open the bot in Telegram\u{1e}" +
 "Telegram bot\u{1e}" +
 "Remove the webhook and let this Station read the bot\u{1e}" +
 "Bot token\u{1e}" +
@@ -13439,6 +13444,7 @@ let en_packed : String =
 "{name} will no longer be able to talk to this bot.\u{1e}" +
 "Paired accounts\u{1e}" +
 "Check\u{1e}" +
+"Waiting for pairing…\u{1e}" +
 "This bot has a webhook set ({url}).\u{1e}" +
 "Tokens saved, connecting\u{1e}" +
 "Tokens saved, reconnecting\u{1e}" +
@@ -18421,7 +18427,9 @@ let ja_packed : String =
 "@BotFather で作成したボットで Telegram 上で会話\u{1e}" +
 "Telegram で開く\u{1e}" +
 "アカウントを連携\u{1e}" +
-"このコードをボットへのプライベートチャットで送信するか、リンクを開くと、あなたの Telegram アカウントを連携できます。\u{1e}" +
+"スマートフォンのカメラでスキャンするか、このコードをボットへのプライベートチャットで送信してください。\u{1e}" +
+"{name} を連携しました\u{1e}" +
+"Telegram でボットを開く QR コード\u{1e}" +
 "Telegram ボット\u{1e}" +
 "webhook を削除し、この Station でボットのメッセージを読み取る\u{1e}" +
 "ボットのトークン\u{1e}" +
@@ -18430,6 +18438,7 @@ let ja_packed : String =
 "{name} はこのボットと会話できなくなります。\u{1e}" +
 "連携済みアカウント\u{1e}" +
 "確認\u{1e}" +
+"ペアリングを待っています…\u{1e}" +
 "このボットには webhook が設定されています（{url}）。\u{1e}" +
 "トークンを保存しました。接続中\u{1e}" +
 "トークンを保存しました。再接続中\u{1e}" +
@@ -23412,7 +23421,9 @@ let ko_packed : String =
 "@BotFather에서 만든 봇으로 Telegram에서 대화\u{1e}" +
 "Telegram에서 열기\u{1e}" +
 "계정 연결\u{1e}" +
-"이 코드를 봇에게 개인 채팅으로 보내거나 링크를 열어 내 Telegram 계정을 연결하세요.\u{1e}" +
+"휴대폰 카메라로 스캔하거나 이 코드를 봇에게 개인 채팅으로 보내세요.\u{1e}" +
+"{name} 연결됨\u{1e}" +
+"Telegram에서 봇을 여는 QR 코드\u{1e}" +
 "Telegram 봇\u{1e}" +
 "webhook을 삭제하고 이 Station이 봇 메시지를 읽도록 허용\u{1e}" +
 "봇 토큰\u{1e}" +
@@ -23421,6 +23432,7 @@ let ko_packed : String =
 "{name}은(는) 더 이상 이 봇과 대화할 수 없습니다.\u{1e}" +
 "연결된 계정\u{1e}" +
 "확인\u{1e}" +
+"페어링을 기다리는 중…\u{1e}" +
 "이 봇에는 webhook이 설정되어 있습니다({url}).\u{1e}" +
 "토큰 저장됨, 연결하는 중\u{1e}" +
 "토큰 저장됨, 다시 연결하는 중\u{1e}" +
@@ -28403,7 +28415,9 @@ let zh_packed : String =
 "用你在 @BotFather 创建的机器人，在 Telegram 里对话\u{1e}" +
 "在 Telegram 中打开\u{1e}" +
 "绑定账号\u{1e}" +
-"在 Telegram 里私聊机器人并发送这个配对码，或打开链接，即可绑定你的账号。\u{1e}" +
+"用手机相机扫码，或在 Telegram 里私聊机器人发送这个配对码。\u{1e}" +
+"已绑定 {name}\u{1e}" +
+"在 Telegram 中打开机器人的二维码\u{1e}" +
 "Telegram 机器人\u{1e}" +
 "关闭 webhook，由这台 Station 读取机器人消息\u{1e}" +
 "机器人 Token\u{1e}" +
@@ -28412,6 +28426,7 @@ let zh_packed : String =
 "{name} 将不能再和这个机器人对话。\u{1e}" +
 "已绑定的账号\u{1e}" +
 "检查\u{1e}" +
+"等待绑定…\u{1e}" +
 "这个机器人设置了 webhook（{url}）。\u{1e}" +
 "已保存 token，正在连接\u{1e}" +
 "已保存 token，正在重新连接\u{1e}" +
@@ -33394,7 +33409,9 @@ let zh_tw_packed : String =
 "用你在 @BotFather 建立的機器人，在 Telegram 中對話\u{1e}" +
 "在 Telegram 中開啟\u{1e}" +
 "綁定帳號\u{1e}" +
-"在 Telegram 中私訊機器人並傳送這個配對碼，或開啟連結，即可綁定你的帳號。\u{1e}" +
+"用手機相機掃描，或在 Telegram 中私訊機器人傳送這個配對碼。\u{1e}" +
+"已綁定 {name}\u{1e}" +
+"在 Telegram 中開啟機器人的 QR Code\u{1e}" +
 "Telegram 機器人\u{1e}" +
 "關閉 webhook，由這台 Station 讀取機器人訊息\u{1e}" +
 "機器人 Token\u{1e}" +
@@ -33403,6 +33420,7 @@ let zh_tw_packed : String =
 "{name} 將不能再和這個機器人對話。\u{1e}" +
 "已綁定的帳號\u{1e}" +
 "檢查\u{1e}" +
+"等待綁定…\u{1e}" +
 "這個機器人設定了 webhook（{url}）。\u{1e}" +
 "已儲存 token，正在連線\u{1e}" +
 "已儲存 token，正在重新連線\u{1e}" +

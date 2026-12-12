@@ -763,20 +763,10 @@ fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg 
 }
 
 ///|
-/// The Telegram path's pairing step (`tg` as the core says it now): the code, large, with how to use it, the way to open
-/// the bot with it in Telegram, how long it holds, and the accounts paired as they pair (the connect is made already).
+/// The Telegram path's pairing step (`tg` as the core says it now): the pairing code as a scan step shows its code
+/// (`telegram_pairing_node`), and what went wrong. Who paired is the status row's (the connect page lists everyone).
 fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> Option[codec::Json], error : () -> String) -> Unit {
-  telegram_pairing_node(k, core, fn() { settings::field(tg(), "pairing") })
-  // (the accounts paired as a sheet's field says its list, as the wizard's other steps do: aligned with the words above it, each
-  // as the connect page's row says it, its name and under it who paired it)
-  sf::field_node(k, fn() { sf::t("web-pages.connect.telegram.users") }, fn(m) {
-    m.show(fn() { settings::items(tg(), "users").length() == 0 }, fn(n) {
-      sf::words_node(n, fn() { sf::t("web-pages.connect.telegram.noUsers") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-    }, loc="src/sfpages/new_connect.pion@stillfail")
-    m.each(fn() { settings::items(tg(), "users") }, fn(u) { settings::text(Some(u), "id") }, fn(r, u) {
-      sf::card_lines_node(r, fn() { settings::text(Some(u.get()), "name") }, note=fn() { settings::text(Some(u.get()), "by") }, loc="src/sfpages/new_connect.pion@stillfail")
-    }, loc="src/sfpages/new_connect.pion@stillfail")
-  }, loc="src/sfpages/new_connect.pion@stillfail")
+  telegram_pairing_node(k, core, fn() { settings::field(tg(), "pairing") }, fn() { settings::field(tg(), "qr") }, fn() { settings::items(tg(), "users") })
   nc_bad_node(k, fn() {
     match settings::opt_text(tg(), "error") {
       Some(e) => e
@@ -786,45 +776,96 @@ fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> Optio
 }
 
 ///|
-/// A Telegram pairing code (`pairing` as the core or the station says it now), in `k`: how to use it (while it holds), the code large (pressed:
-/// copied), how long it holds, and the way to open the bot with it in Telegram. Once its time is gone the code and the way
-/// to open Telegram with it are not drawn (a dead code is no code to copy), and the words say to press New code: where the
-/// page has no such button of its own, `renew` gives one.
-fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json], renew? : () -> Unit) -> Unit {
+/// The name of the account that paired since a code was drawn: the last of `users` whose id is not in `before` (the ids
+/// taken as it was drawn), else "" (none new: an account that went is no one paired).
+fn telegram_paired_name(users : Array[codec::Json], before : Array[String]) -> String {
+  let mut name = ""
+  for u in users {
+    if !before.contains(settings::text(Some(u), "id")) {
+      name = settings::text(Some(u), "name")
+    }
+  }
+  name
+}
+
+///|
+/// A Telegram pairing code (`pairing` and its link's `qr` as the core or the station says them now, `users` those paired
+/// with the connect now), in `k`, laid out as a scan step is (`nc_scan_node`): the link's QR code 196 (before there is
+/// one, or once the code is used, Telegram's mark in its place) and beside it (narrow: under it) where it stands (waiting
+/// for pairing, who paired, or that the code expired), and while it waits how to use it, the code (pressed: copied), how
+/// long it holds and the way to open Telegram with it. A used code is let go of by the station, so once an account
+/// pairs that was not paired as the code was drawn, no code, QR code or link is drawn. Once its time is gone the code and
+/// the way to open Telegram are not drawn either (a dead code is no code): New code is the page's footer button.
+fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], users : () -> Array[codec::Json]) -> Unit {
   let ends = fn() { settings::number(pairing(), "expiresAt") }
   // (the time, said again as each minute of the code's time goes)
   let now = sf::countdown_now_node(k, core.now, ends)
   let code = fn() { settings::text(pairing(), "code") }
-  let live = fn() { code() != "" && ends() - now() > 0.0 }
-  // (its own show beside the others, so the parent's gap between the intro and the code stays as it was)
-  k.show(live, fn(c) {
-    sf::words_node(c, fn() { sf::t("web-pages.connect.telegram.pairLead") }, fn() { sf::card_body }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-  }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.show(live, fn(c) {
-    // pressed, copied, as a login's device code is (sfbase::login_code_node, login_card.pion's copy and its toast)
-    sf::action_box_node(c, fn() { sf::t("web-pages.connect.telegram.copyCode") + " " + code() }, fn(_) {
-      sfbase::copy_out(code(), said=sf::t("web-pages.connect.telegram.codeCopied"))
-    }, fn(b) {
-      sf::code_display_node(b, code, groups=[4, 4], loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-    }, loc="src/sfpages/new_connect.pion@stillfail")
-    |> ignore
-    sf::words_node(c, fn() {
-      let minutes = ((ends() - now() + 59999.0) / 60000.0).floor().to_int()
-      sf::t("web-pages.connect.telegram.expires", args=[("minutes", minutes.to_string())])
-    }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-  }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.show(fn() { code() != "" && !live() }, fn(c) {
-    sf::words_node(c, fn() { sf::t("web-pages.connect.telegram.expired") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-  }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.show(fn() { settings::text(pairing(), "link") != "" && live() }, fn(l) {
-    sf::link_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(settings::text(pairing(), "link")) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-  }, loc="src/sfpages/new_connect.pion@stillfail")
-  match renew {
-    Some(again) => {
-      sf::button_node(k, fn() { sf::t("web-pages.connect.telegram.newCode") }, again, tone=.Ghost, icon="refresh", loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+  // (who was paired as the code now shown was first drawn: taken again with each new code, never as it goes)
+  let before : signals::Signal[Array[String]] = signals::signal(telegram_user_ids(signals::untracked(users)))
+  k.reacts(at_start=false, code, fn(now_code) {
+    if now_code != "" {
+      before.set(telegram_user_ids(signals::untracked(users)))
     }
-    None => ()
+  })
+  let paired = fn() { telegram_paired_name(users(), before.get()) }
+  let live = fn() { code() != "" && ends() - now() > 0.0 && paired() == "" }
+  let expired = fn() { code() != "" && ends() - now() <= 0.0 && paired() == "" }
+  sf::figure_words_node(k, fn(g) {
+    g.pick(fn() { live() && qr() is Some(codec::Json::Object(_)) }, fn(p, code) {
+      if code {
+        sf::qr_code_node(p, qr, nc_qr_size, fn() { sf::t("web-pages.connect.telegram.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
+        return
+      }
+      p.box(fn(place) {
+        sf::style_node(place, fn() { nc_qr_place() }, loc="src/sfpages/new_connect.pion@stillfail")
+        sf::drawable_node(place, "telegram", nc_feishu_size, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+      }, loc="src/sfpages/new_connect.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_connect.pion@stillfail")
+  }, fn(w) {
+    w.pick(fn() { if paired() != "" { 2 } else if live() { 1 } else if expired() { 3 } else { 0 } }, fn(p, how) {
+      match how {
+        0 => ()
+        2 => sf::verify_ok_node(p, fn() { sf::t("web-pages.connect.telegram.paired", args=[("name", paired())]) }, loc="src/sfpages/new_connect.pion@stillfail")
+        _ =>
+        p.box(fn(l) {
+          sf::style_node(l, fn() { desk_said_line }, loc="src/sfpages/new_connect.pion@stillfail")
+          if how == 1 {
+            sf::spinner_node(l, size=cd_icon, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+            sf::words_node(l, fn() { sf::t("web-pages.connect.telegram.waiting") }, fn() { sf::card_body }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+          } else {
+            sf::words_node(l, fn() { sf::t("web-pages.connect.telegram.expired") }, fn() { nc_scan_bad }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/new_connect.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/new_connect.pion@stillfail")
+    w.show(live, fn(s) {
+      sf::style_node(s, fn() { nc_scan_waits() }, loc="src/sfpages/new_connect.pion@stillfail")
+      sf::words_node(s, fn() { sf::t("web-pages.connect.telegram.pairLead") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+      // pressed, copied, as a login's device code is (login_card.pion's copy and its toast)
+      sfbase::login_code_node(s, code, fn(c) { sfbase::copy_out(c, said=sf::t("web-pages.connect.telegram.codeCopied")) })
+      sf::words_node(s, fn() {
+        let minutes = ((ends() - now() + 59999.0) / 60000.0).floor().to_int()
+        sf::t("web-pages.connect.telegram.expires", args=[("minutes", minutes.to_string())])
+      }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+      s.show(fn() { settings::text(pairing(), "link") != "" }, fn(l) {
+        sf::button_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(settings::text(pairing(), "link")) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_connect.pion@stillfail")
+    }, loc="src/sfpages/new_connect.pion@stillfail")
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+}
+
+///|
+/// The ids of `users`, as they are now.
+fn telegram_user_ids(users : Array[codec::Json]) -> Array[String] {
+  let ids : Array[String] = []
+  for u in users {
+    ids.push(settings::text(Some(u), "id"))
   }
+  ids
 }
 
 ///|
