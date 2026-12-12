@@ -133,15 +133,16 @@ pub struct HistoryState {
   station_epochs : Map[String, Int64]
   // what was asked of the stations this run, in order (for the tests: `ClientCore::history_asked_log`)
   asked_log : Array[String]
-  // 256-slot LRU cache of `(min, max, count)` entry spans per `(station, thread)` (`cc_history_span.pion`)
   active_suffixes : Map[String, EntrySuffix]
   suffixes : Map[String, EntrySuffix]
-  entry_spans : Map[String, EntrySpanCache]
+  entry_spans : Map[String, Option[(Int, Int, Int)]]
+  mut entry_span_db_id : Int
+  mut entry_span_gen : Int64
   mut entry_span_clock : Int64
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_clock: 0L }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
