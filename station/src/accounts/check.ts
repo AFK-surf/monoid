@@ -148,6 +148,7 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       throw new Error("invalid type: expected a sequence of strings");
     }
 
+    if (p.runtime === "mar") throw new Error(`profile ${p.id}: mar requires an existing account`);
     if (p.runtime === "acp") {
       if (!validAcpProfileId(p.id)) throw new Error(`invalid ACP profile id ${JSON.stringify(p.id)}`);
     } else if (!idOk(p.id)) throw new Error(`profile id ${JSON.stringify(p.id)}: use lowercase letters, digits and dashes`);

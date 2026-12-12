@@ -236,6 +236,8 @@ fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_s
           }
           None => ()
         }
+      } else if runtime == "mar" {
+        out.push("mar-id:" + id)
       } else if runtime == "codex" {
         out.push("codex-id:" + id)
         for name in [id + ".jsonl",id + ".jsonl.zst"] { out.push(files.join([data,"transcripts","codex",name])) }

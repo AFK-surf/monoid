@@ -1,0 +1,14 @@
+test "MAR reads only complete batches, checks both event digits and refuses corrupt sealed tails" {
+  let id = "01M9MM82A0MM7RNDKB8F4FM54C"
+  let first = "0000000000000148"
+  let start = "{\"event_id\":\"0000000000000148\",\"schema_version\":1,\"batch_index\":0,\"batch_count\":1,\"event\":{\"type\":\"SessionCreated\",\"session_id\":\"01M9MM82A0MM7RNDKB8F4FM54C\"}}\n"
+  let next = "{\"event_id\":\"0000000000000229\",\"schema_version\":1,\"batch_index\":0,\"batch_count\":2,\"event\":{\"type\":\"InputAppended\"}}\n"
+  let end = "{\"event_id\":\"0000000000000339\",\"schema_version\":1,\"batch_index\":1,\"batch_count\":2,\"event\":{\"type\":\"TurnStarted\"}}\n"
+  let input = (start+next).to_bytes()
+  debug_assert(mar_committed(id,first,input,false).unwrap_or(Bytes::new(0)).to_string() == start)
+  debug_assert(mar_committed(id,first,input,true).is_err())
+  debug_assert(mar_committed(id,first,(start+next+end).to_bytes(),true).is_ok())
+  debug_assert(mar_committed(id,first,(start+end).to_bytes(),true).is_err())
+  debug_assert(!mar_file(id,"segments",first+".jsonl.zst.tmp"))
+  debug_assert(mar_sequence(id,first.slice(0,15)+"9").is_none())
+}

@@ -27,6 +27,7 @@ import { log } from "../ops/log.ts";
 import { within } from "../ops/paths.ts";
 import { walkBounded, yieldLoop } from "../ops/walk.ts";
 import { homesFirst, sessionPlaces } from "../read/transcript.ts";
+import { marFiles } from "../read/mar-files.ts";
 import { transcriptPathsSoon } from "../read/transcript-soon.ts";
 import { packed } from "../sessions/archive.ts";
 import { sessionUploadsDir } from "../sessions/uploads-dir.ts";
@@ -628,6 +629,10 @@ export class CloudArchive {
         const runtime = runtimeNamed(source.runtime);
         if (!runtime) continue;
         const homes = homesFirst(profiles, source.profile);
+        if (runtime === "mar") {
+          for (const path of await marFiles(realData, source.id)) await add(m.key, path);
+          continue;
+        }
         const found = (await transcriptPathsSoon(runtime, dataDir, homes, [source.id], sessionPlaces(row))).paths[0];
         if (found !== undefined) {
           const logical = found.endsWith(".zst") ? found.slice(0, -4) : found;

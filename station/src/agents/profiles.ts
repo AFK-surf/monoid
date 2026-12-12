@@ -252,28 +252,29 @@ export const servedAt = <P extends Profile>(p: P, address: string): P => ({ ...p
 /// Claude Code, DeepSeek Harness and Pi, a provider's what it speaks; a subscription (and custom variables) the runtime
 /// it was made for (Pi's: the Google AI Ultra plan).
 export function profileRuntimes(p: Profile): Runtime[] {
+  if (p.runtime === "mar") return []; // Execution target only.
   if (p.runtime === "acp") return acpLocal(p) ? ["acp"] : [];
   const kind = accessKind(p);
   if (kind === "service") return [];
   if (kind === "api-provider") {
     const found = apiSource(profileVia(p));
     if (!found) return [];
-    // xAI's key runs Grok Build too (its own API, not one of the protocols). A Kimi sign-in runs Claude Code alone: only
-    // it reads its key again as the token is renewed (`keyFile`).
-    if (kimiSignedIn(p)) return ["claude"];
-    // A server the station starts runs Claude Code alone where only Anthropic is declared (Portato, Ollama, llama.cpp,
+    // Both reload the Kimi sign-in on each request.
+    if (kimiSignedIn(p)) return ["claude", "mar"];
+    // Servers speaking just Anthropic run through Claude Code and MAR (Portato, Ollama, llama.cpp,
     // LM Studio); one speaking all protocols (Splash) runs every runtime its endpoints support.
-    if (found[0].served && found[0].protocols.length === 1 && found[0].protocols[0] === "anthropic") return ["claude"];
+    if (found[0].served && found[0].protocols.length === 1 && found[0].protocols[0] === "anthropic") return ["claude", "mar"];
     // A Google Vertex AI service account runs the Antigravity CLI alone; a Gemini key runs it too.
     if (found[0].id === "google-vertex") return ["agy"];
-    return found[0].id === "xai" ? [...runtimesOf(found[1]), "grok"] : found[0].id === "google" ? [...runtimesOf(found[1]), "agy"] : runtimesOf(found[1]);
+    return runtimesOf(found[1], found[0].id === "xai" ? ["grok"] : found[0].id === "google" ? ["agy"] : []);
   }
-  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi"];
-  if (kind === "anthropic-api") return ["claude", "dsh", "pi"];
+  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi", "mar"];
+  if (kind === "anthropic-api") return ["claude", "dsh", "pi", "mar"];
   const own = runtimeKind(p.runtime);
   // DeepSeek Harness has no subscription to sign in to here: its own account is set up by variables. (Pi's is the
   // Google AI Ultra plan, its own sign-in: pi.ts.)
   if (own === "dsh" && kind === "subscription") return [];
+  if (kind === "subscription" && own === "codex") return [own, "mar"];
   return own ? [own] : [];
 }
 

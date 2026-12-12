@@ -275,7 +275,7 @@ pub fn resolve_endpoints(source : Source, endpoint : Option[String], protocol : 
   }
 }
 
-pub fn runtimes_of_endpoints(at : Endpoints) -> Array[RuntimeKind] {
+pub fn runtimes_of_endpoints(at : Endpoints, extra~ : Array[RuntimeKind] = []) -> Array[RuntimeKind] {
   let out : Array[RuntimeKind] = []
   if opt_str_is_some(at.anthropic) {
     out.push(RuntimeKind::Claude)
@@ -286,6 +286,8 @@ pub fn runtimes_of_endpoints(at : Endpoints) -> Array[RuntimeKind] {
   if opt_str_is_some(at.chat) || opt_str_is_some(at.anthropic) || opt_str_is_some(at.responses) {
     out.push(RuntimeKind::Dsh)
     out.push(RuntimeKind::Pi)
+    for r in extra { out.push(r) }
+    out.push(RuntimeKind::Mar)
   }
   out
 }
@@ -466,6 +468,7 @@ pub fn served_at(p : Profile, address : String) -> Profile {
 }
 
 pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
+  if p.runtime is Some(RuntimeKind::Mar) { return [] }
   if p.runtime is Some(RuntimeKind::Acp) {
     return if p.acp.is_some() && p.access_kind is AccessKind::Env && !p.borrowed && !p.machine { [RuntimeKind::Acp] } else { [] }
   }
@@ -477,28 +480,24 @@ pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
         None => return []
       }
       if kimi_signed_in(p) {
-        return [RuntimeKind::Claude]
+        return [RuntimeKind::Claude, RuntimeKind::Mar]
       }
-      // A server the station starts runs Claude Code alone where only Anthropic is declared; Splash speaks all three.
+      // A server the station starts runs Claude Code and MAR where only Anthropic is declared; Splash speaks all three.
       if src.served && src.protocols.length() == 1 && has_protocol(src.protocols, Protocol::Anthropic) {
-        return [RuntimeKind::Claude]
+        return [RuntimeKind::Claude, RuntimeKind::Mar]
       }
       if src.id == "google-vertex" {
         return [RuntimeKind::Agy]
       }
-      let out = runtimes_of_endpoints(at)
-      if src.id == "xai" {
-        out.push(RuntimeKind::Grok)
-      } else if src.id == "google" {
-        out.push(RuntimeKind::Agy)
-      }
-      out
+      let extra = if src.id == "xai" { [RuntimeKind::Grok] } else if src.id == "google" { [RuntimeKind::Agy] } else { [] }
+      runtimes_of_endpoints(at, extra=extra)
     }
-    AccessKind::OpencodeGo => [RuntimeKind::Claude, RuntimeKind::Codex, RuntimeKind::Dsh, RuntimeKind::Pi]
-    AccessKind::AnthropicApi => [RuntimeKind::Claude, RuntimeKind::Dsh, RuntimeKind::Pi]
+    AccessKind::OpencodeGo => [RuntimeKind::Claude, RuntimeKind::Codex, RuntimeKind::Dsh, RuntimeKind::Pi, RuntimeKind::Mar]
+    AccessKind::AnthropicApi => [RuntimeKind::Claude, RuntimeKind::Dsh, RuntimeKind::Pi, RuntimeKind::Mar]
     _ => {
       match p.runtime {
         Some(r) => {
+          if p.access_kind is AccessKind::Subscription && r is Codex { return [r, RuntimeKind::Mar] }
           // (a subscription of DeepSeek Harness's or Pi's is none but the Google AI Ultra plan's: ultra.pion)
           if access_kind_eq(p.access_kind, AccessKind::Subscription) &&
           (runtime_kind_eq(r, RuntimeKind::Dsh) || runtime_kind_eq(r, RuntimeKind::Pi)) &&

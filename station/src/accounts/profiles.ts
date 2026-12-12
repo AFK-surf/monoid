@@ -177,6 +177,7 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
 }
 
 function ownAccessKinds(runtime: Runtime): AccessKind[] {
+  if (runtime === "mar") return ["subscription", "opencode-go", "anthropic-api", "api-provider"];
   if (runtime === "hermes" || runtime === "acp") return ["env"];
   // fx: a Gateway or Gemini key, or its own variables (its Google AI Ultra plan sign-in aside, ultra.ts).
   if (runtime === "fx") return ["env"];
@@ -208,10 +209,12 @@ export const needsKey = (kind: AccessKind, provider: string | undefined): boolea
 /// The runtimes an access kind runs without its provider: a provider's follow from where it
 /// speaks (`runtimesFor`).
 export function runtimesOf(kind: AccessKind, runtime: Runtime | undefined): Runtime[] {
-  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi"];
-  if (kind === "anthropic-api") return ["claude", "dsh", "pi"];
+  if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi", "mar"];
+  if (kind === "anthropic-api") return ["claude", "dsh", "pi", "mar"];
   if (kind === "api-provider") return [];
   if (kind === "subscription" && runtime === "dsh") return [];
+  if (runtime === "mar") return [];
+  if (kind === "subscription" && runtime === "codex") return [runtime, "mar"];
   return runtime ? [runtime] : [];
 }
 

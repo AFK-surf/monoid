@@ -102,6 +102,7 @@ fn item_of(seen : Seen) -> Item {
 enum Work {
   StationRead(StationSeen)
   RuntimeRead(String, Int, Seen)
+  MarRead(Option[String])
   // A check ended (`read`'s end).
   Checked
   // The station's update was planned and is now downloading its delta/starting the installer.
@@ -267,7 +268,10 @@ fn Updates::station_offer(self : Updates, version : Option[String], latest : Opt
 fn Updates::lines(self : Updates, w : World) -> Array[host_upkeep::SoftwareLine] {
   let channel = self.channel(w)
   let out : Array[host_upkeep::SoftwareLine] = []
-  for kind in self.kinds {
+  let visible : Array[String] = []
+  for k in self.kinds { visible.push(k) }
+  if self.items.get("mar") is Some(mar) && mar.installed { visible.push("mar") }
+  for kind in visible {
     let item = self.items.get(kind).unwrap_or(empty_item())
     let station = kind == "station"
     let latest = if station && item.channel != Some(channel) { None } else { item.latest }

@@ -173,6 +173,13 @@ fn Counter::read_switched_sessions(
     for j in 0..<srcs.length() {
       let source = srcs[j]
       let runtime = source.runtime
+      // MAR stores one source per session, with one cursor per segment.
+      if runtime == "mar" {
+        for part in self.finder.mar_segments(data,source.id) {
+          added += self.read_file_once(known,seen_files,data,[],part,runtime,false,s,since)?
+        }
+        continue
+      }
       if !locate::runtime_kind(runtime) || runtime == s.runtime {
         continue
       }

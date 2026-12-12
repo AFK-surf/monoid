@@ -243,7 +243,9 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
   // (and which chats' tasks hold its Colab profiles' machines, each told only to a viewer of that chat's workspace)
   await roundCached(round, "st:colabHeld", () => d.accounts?.colabHeldSoon?.());
   const profileBundle = roundCached(round, `ws:profiles:${wsScope}`, () => {
-    const profiles = d.accounts?.profilesView(viewer) ?? [];
+    const visible = d.accounts?.profilesView(viewer) ?? [];
+    const profiles = d.updates?.marVersion ? visible : visible.map((p) =>
+      Array.isArray(p.runtimes) && p.runtimes.includes("mar") ? { ...p, runtimes: p.runtimes.filter((r: unknown) => r !== "mar") } : p);
     return {
       profiles,
       // Who made each model its profiles run, and its series, as the model catalog says (accounts/catalog.ts): the
@@ -310,7 +312,14 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     profileModelPolicy: d.accounts !== undefined,
     // An owned profile can be disabled per workspace (`PUT /profiles/:id` `withheld`), including the home workspace.
     profileWithheld: d.accounts !== undefined,
-    updates: roundCached(round, `lang:updates:${lang}`, () => [...(d.updates?.get(lang) ?? []), { id: "acp", name: "ACP", installed: true, version: null, latest: null, newer: false, updatable: false, uninstallable: false, state: "idle" }]),
+    updates: roundCached(round, `lang:updates:${lang}`, () => {
+      const native = { installed: true, latest: null, newer: false, updatable: false, uninstallable: false, state: "idle" } as const;
+      return [
+        ...(d.updates?.get(lang) ?? []),
+        { ...native, id: "acp", name: "ACP", version: null },
+        ...(d.updates?.marVersion ? [{ ...native, id: "mar", name: "Monoid Agent Runtime", version: d.updates.marVersion }] : []),
+      ];
+    }),
     // The folders pinned in its drive (drive/drive.ts), each with whether it can be browsed now; a member who may write
     // browses every folder from the home (`anywhere`).
     // Those of a joined workspace browse only its pinned folders, never the whole machine.

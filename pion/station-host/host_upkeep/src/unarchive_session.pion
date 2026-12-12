@@ -232,6 +232,7 @@ fn session_history_files_via(
   let files : Array[String] = []
   for found in paths {
     let (path, runtime) = found
+    if runtime == "mar" { continue } // The runtime owns segment sealing and recovery.
     let parent = match real(parent_of(path)) { Some(p) => p; None => continue }
     if !within(parent, root) { continue }
     let name = seg_basename(path)

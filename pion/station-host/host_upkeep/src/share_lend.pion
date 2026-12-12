@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "station_sys"
 
 // A shared subscription's login lent for each process a borrower starts on it (index.ts `lend`, `lendCodex`,
 // `lendClaude`, `lendAgy`): its host lends a short-lived access token, never the refresh token; a Codex login with less
@@ -31,7 +32,16 @@ struct PendingLend {
   bounded : Bool
 }
 
+struct MarRenewal {
+  id : String
+  reply : host_mesh::Reply
+  deadline : Int64
+}
+
 struct Lending {
+  mar : Array[MarRenewal]
+  mut mar_due : Int64
+  mar_retry : Map[String,Int64]
   waiting : Array[PendingLend]
   // The profiles whose login is being renewed here, since when.
   renewing : Map[String,Int64]
@@ -41,10 +51,14 @@ struct Lending {
   mut keep_at : Int64
 }
 
-fn Lending::new() -> Lending { Lending::{waiting:[],renewing:Map::new(),events:None,keep_at:-1L} }
+fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],renewing:Map::new(),events:None,keep_at:-1L} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
-  let mut best = -1L
+  let mut best = if self.mar_due < 0L { -1L } else if self.mar_due > now { self.mar_due-now } else { 0L }
+  for pending in self.mar {
+    let left = if pending.deadline > now { pending.deadline-now } else { 0L }
+    if best < 0L || left < best { best = left }
+  }
   for pl in self.waiting {
     let left = if pl.deadline > now { pl.deadline - now } else { 0L }
     if best < 0L || left < best { best = left }
@@ -183,6 +197,7 @@ fn Sharing::lend_checked(self : Sharing, w : Option[World], pl : PendingLend, p 
 
 fn Sharing::renewed(self : Sharing, w : Option[World], id : String, why : String) -> Unit {
   let _ = self.lending.renewing.remove(id)
+  self.mar_renewed(w,id,sh_now(w))
   if why != "" { sh_log(w,"share: a shared login was not renewed here: " + id + ": " + why) }
   let permanent = over_here(why)
   let left : Array[PendingLend] = []
@@ -213,6 +228,8 @@ fn over_here(why : String) -> Bool {
 }
 
 fn Sharing::lends_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
+  if self.lending.mar_due >= 0L && now >= self.lending.mar_due { self.mar_keep(w,now) }
+  if self.lending.mar.length() > 0 { self.mar_renewed(w,"",now) }
   if self.lending.waiting.length() == 0 { return }
   let left : Array[PendingLend] = []
   for pl in self.lending.waiting {
@@ -266,9 +283,10 @@ extern "C" fn upkeep_remove_file(path : Ptr) -> Int
 
 // What a lent login was left in a copy's home: taken away (true: gone, or never there).
 fn unlent(home : String) -> Bool {
+  let mar = upkeep_remove_file((home + "/mar-codex.token").as_cstr()) == 1
   let codex = upkeep_remove_file((home + "/auth.json").as_cstr()) == 1
   let agy = upkeep_remove_file(agy_token_file(home).as_cstr()) == 1
-  codex && agy
+  codex && agy && mar
 }
 
 // Asks the host of borrowed profile `id` for its login, for a process starting here, in a workspace both are in.
@@ -311,6 +329,9 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
           base_codec::json_obj_set(tokens,"refresh_token",base_codec::json_str("lent-by-another-station"))
           let auth = base_codec::json_obj([("auth_mode",base_codec::json_str("chatgpt")),("OPENAI_API_KEY",base_codec::json_null()),("tokens",base_codec::json_obj(tokens)),("last_refresh",base_codec::json_str(iso_ms(now)))])
           let _ = sh_mkdir_p(w,home)
+          if read_mar_file(home) {
+            if write_private(home+"/mar-codex.token",jstr(jget(got,"tokens"),"access_token")).is_err() { to.tell(Err("Cannot update MAR login")); return }
+          }
           match write_private(home + "/auth.json",base_codec::json_stringify(auth) + "\n") {
             Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
             Err(e) => to.tell(Err(e))
@@ -387,4 +408,115 @@ fn iso_ms(ms : Int64) -> String {
   let y = yoe + era * 400L + (if m <= 2L { 1L } else { 0L })
   let pad = fn(n : Int64, width : Int) -> String { let s = n.to_string(); let sb = StringBuilder(); for _ in s.length()..<width { sb.write_char('0') }; sb.write_string(s); sb.to_string() }
   pad(y,4) + "-" + pad(m,2) + "-" + pad(d,2) + "T" + pad(rem / 3600000L,2) + ":" + pad(rem / 60000L % 60L,2) + ":" + pad(rem / 1000L % 60L,2) + "." + pad(rem % 1000L,3) + "Z"
+}
+
+// Called after admission and, for a copy, after the host's lend has been
+// placed. Keep the login file and any renewal material inside this package.
+pub fn codex_execution_grant(w : World, data : String, profile : base_codec::Json) -> Result[String,String] {
+  let (auth,expires) = codex_auth(Some(w),codex_file(Some(w),data,profile))
+  let home = home_of(data,profile)
+  let _ = sh_mkdir_p(Some(w),home)
+  mar_execution_file(home,jget(auth,"tokens"),expires,sh_now(Some(w)))
+}
+
+fn mar_execution_file(home : String,tokens : base_codec::Json,expires : Int64,now : Int64) -> Result[String,String] {
+  let access = jstr(tokens,"access_token")
+  if access == "" || access.contains("\n") || access.contains("\r") || expires <= now { return Err("Renew the Codex login to run MAR") }
+  write_private(home+"/mar-codex.token",access)?
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("expiresAt",base_codec::json_int64(expires)),("account",jget(tokens,"account_id")),
+  ])))
+}
+
+fn read_mar_file(home : String) -> Bool {
+  station_sys::realpath(home+"/mar-codex.token").is_some()
+}
+
+pub fn mar_codex_needs_renewal(w : World,data : String,p : base_codec::Json) -> Bool {
+  if !subscription(p) || jstr(p,"runtime") != "codex" || borrowed_profile(p) { return false }
+  let (_,expires) = codex_auth(Some(w),codex_file(Some(w),data,p))
+  expires-sh_now(Some(w)) < CODEX_LEND_MS
+}
+
+fn Sharing::mar_codex(self : Sharing,w : Option[World],id : String,to : host_mesh::Reply) -> Unit {
+  let now = sh_now(w)
+  match profile_by_id_read(w,self.data,id) {
+    Ok(Some(p)) if subscription(p) && !borrowed_profile(p) && jstr(p,"runtime") == "codex" => {
+      let (_,expires) = codex_auth(w,codex_file(w,self.data,p))
+      let bound = if expires-now >= CODEX_MIN_MS { LEND_BOUND_MS } else { LEND_MOST_MS }
+      self.lending.mar.push(MarRenewal::{id,reply:to,deadline:now+bound})
+      if expires-now >= CODEX_LEND_MS || !self.renew_once(w,id) { self.mar_renewed(w,id,now) }
+    }
+    _ => to.tell(Err("Codex subscription unavailable"))
+  }
+}
+
+fn Sharing::mar_renewed(self : Sharing,w : Option[World],id : String,now : Int64) -> Unit {
+  let left : Array[MarRenewal] = []
+  for item in self.lending.mar {
+    if item.id != id && item.deadline > now { left.push(item); continue }
+    match profile_by_id_read(w,self.data,item.id) {
+      Ok(Some(p)) if subscription(p) && !borrowed_profile(p) && jstr(p,"runtime") == "codex" => {
+        let (_,expires) = codex_auth(w,codex_file(w,self.data,p))
+        if expires-now >= CODEX_MIN_MS {
+          item.reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",base_codec::json_int64(expires))]),None)))
+        } else { item.reply.tell(Err("Codex login could not be renewed")) }
+      }
+      _ => item.reply.tell(Err("Codex subscription unavailable"))
+    }
+  }
+  self.lending.mar.clear()
+  for item in left { self.lending.mar.push(item) }
+  if id == "" { return }
+  if profile_by_id_read(w,self.data,id) is Ok(Some(p)) {
+    let home = home_of(self.data,p)
+    if jstr(p,"runtime") == "codex" && subscription(p) && read_mar_file(home) {
+      let (auth,expires) = codex_auth(w,codex_file(w,self.data,p))
+      let access = jstr(jget(auth,"tokens"),"access_token")
+      if expires > now && access != "" { let _ = write_private(home+"/mar-codex.token",access) }
+    }
+  }
+}
+
+// An active-set change or another profile's earlier deadline must not
+// trigger another lend for a grant which is still short.
+fn Lending::mar_ready(self : Lending, id : String, expires : Int64, now : Int64) -> Bool {
+  let target = expires - CODEX_MIN_MS
+  let retry = self.mar_retry.get(id).unwrap_or(0L)
+  let ready = target <= now && retry <= now
+  let due = if target > now { target } else if ready { now + 300000L } else { retry }
+  if ready { self.mar_retry.set(id,due) }
+  if self.mar_due < 0L || due < self.mar_due { self.mar_due = due }
+  ready
+}
+
+// The same owner refreshes a long turn, including one taken over from Node.
+// No timer remains once there are no active Codex execution files.
+fn Sharing::mar_keep(self : Sharing,w : Option[World],now : Int64) -> Unit {
+  self.lending.mar_due = -1L
+  let ids : Array[String] = []
+  let active = self.local_active.lock()
+  for id in active.keys() { if active[id] > 0 { ids.push(id) } }
+  self.local_active.unlock()
+  for id in self.lending.mar_retry.keys() {
+    if !ids.contains(id) { let _ = self.lending.mar_retry.remove(id) }
+  }
+  if ids.length() == 0 { return }
+  for p in config_profiles_disk(self.data) {
+    let id = jstr(p,"id")
+    if !ids.contains(id) || !subscription(p) || jstr(p,"runtime") != "codex" ||
+    jtrue(p,"disabled") || jget(p,"enabled") is Bool(false) || !read_mar_file(home_of(self.data,p)) { continue }
+    let (auth,expires) = codex_auth(w,codex_file(w,self.data,p))
+    if !self.lending.mar_ready(id,expires,now) {
+      if expires-now > CODEX_MIN_MS {
+        let token = jstr(jget(auth,"tokens"),"access_token")
+        if token != "" { let _ = write_private(home_of(self.data,p)+"/mar-codex.token",token) }
+      }
+      continue
+    }
+    if borrowed_profile(p) {
+      self.next += 1L
+      self.borrow_lend(w,id,"","",host_mesh::Reply::{queue:self.answers,token:self.next,wake:0L})
+    } else { let _ = self.renew_once(w,id) }
+  }
 }

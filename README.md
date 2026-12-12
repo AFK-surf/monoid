@@ -35,7 +35,7 @@ Use each runtime's own subscription login, a provider API key, or a local model 
 
 | Category | Supported |
 | --- | --- |
-| **Agent runtimes (11)** | Claude Code, Codex, Cursor, GitHub Copilot, Kiro, Devin, Grok Build, DeepSeek Harness, Hermes Agent, Antigravity CLI, Pi |
+| **Agent runtimes (14)** | Claude Code, Codex, Cursor, GitHub Copilot, Kiro, Devin, Grok Build, DeepSeek Harness, Hermes Agent, Antigravity CLI, Pi, fx, ACP, Monoid Agent Runtime (separate installation) |
 | **Model providers and gateways** | OpenAI, Anthropic, Google Gemini, Google Vertex AI, xAI, Mistral, DeepSeek, Qwen, Kimi / Kimi Code, Z.ai, MiniMax, Xiaomi MiMo, Ant Ling, OpenRouter, Vercel AI Gateway, OpenCode Zen / Go, Command Code, Open Design, Cloudflare AI Gateway, Azure OpenAI, Cloudflare Workers AI, Groq, Together AI, Fireworks, Cerebras, Hugging Face, NVIDIA, Baseten (plus China endpoints for Qwen, Kimi, Z.ai, and MiniMax) |
 | **Local and custom endpoints** | Ollama, custom OpenAI-compatible or Anthropic-compatible HTTP endpoints |
 | **GPU sandboxes** | Google Colab (G4, L4, T4) via your own Google Colab accounts |

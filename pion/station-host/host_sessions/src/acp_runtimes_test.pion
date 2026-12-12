@@ -342,7 +342,7 @@ fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bo
     events: events,
     stop: host_runtime::CancelToken::new(),
   }
-  WarmTurn::{ input: input, prompt: if warm_only { "" } else { "hello" }, warm_only: warm_only }
+  WarmTurn::{mar: None, input: input, prompt: if warm_only { "" } else { "hello" }, warm_only: warm_only }
 }
 
 test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only turns, fresh stateDir/log per attempt, and leave cancellation" {
@@ -696,7 +696,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
       events: events,
       stop: host_runtime::CancelToken::new(),
     }
-    WarmTurn::{ input: input, prompt: if warm_only { "" } else { "hi" }, warm_only: warm_only }
+    WarmTurn::{mar: None, input: input, prompt: if warm_only { "" } else { "hi" }, warm_only: warm_only }
   }
   let drain_ended = fn() -> Array[(String, Option[String])] {
     let out : Array[(String, Option[String])] = []

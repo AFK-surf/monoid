@@ -15,7 +15,7 @@ pub struct FormProfile {
 }
 
 /// The runtimes a station runs only where its overview's `updates` lists them (`LISTED`).
-let FM_LISTED : Array[String] = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
+let FM_LISTED : Array[String] = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
 
 /// The runtimes whose account is their plan, and the only way they run (`PLAN_ALONE`).
 let FM_PLAN_ALONE : Array[String] = ["cursor", "devin", "copilot", "kiro"]
@@ -208,6 +208,7 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
     if group == "local" {
       for i in 0..<runtimes.length() {
         let runtime = runtimes[i]
+        if runtime == "mar" { continue }
         if runtime == "acp" {
           if can_manage_acp {
             tiles.push(base_codec::json_obj([
@@ -799,12 +800,15 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
       set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", fm_uses_text(no_decision, lang))])))
       return base_codec::json_obj(fields)
     }
+    let plan_uses = fn(id : String) {
+      if id == "codex" && ch_has(runtimes, "mar") { fm_uses_text([id, "mar"], lang) } else { runtime_label(id) }
+    }
     if kimi {
       set("signIn", fm_sign_in_for(Some("claude"), access=Some("kimi-code")))
-      set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label("claude"))])))
+      set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", if ch_has(runtimes, "mar") { fm_uses_text(["claude", "mar"], lang) } else { runtime_label("claude") })])))
       return base_codec::json_obj(fields)
     }
-    set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label(runtime))])))
+    set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", plan_uses(runtime))])))
     install_or_sign_in(None)
     return base_codec::json_obj(fields)
   }

@@ -1,6 +1,6 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 13 runtimes:
-//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx.
+// Pure Pion CLI argv / environment / config / bridge builders for all 14 runtimes:
+//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx, mar.
 //
 // Security invariant:
 // - Never writes third-party managed MCP configs or secrets into any runtime driver's
@@ -2052,10 +2052,10 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   })
 }
 
-/// Unified dispatcher across all 12 concrete runtime kinds (+ shared ACP layer).
+/// Unified dispatcher across all 13 concrete runtime kinds (+ shared ACP layer).
 pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
-  // (an external user's chat runs only where no shell or file tool can be turned off for certain: Claude Code)
-  if opts.no_local_tools && runtime != RuntimeKind::Claude {
+  // (an external user's chat runs only where shell and file tools can be turned off)
+  if opts.no_local_tools && runtime != RuntimeKind::Claude && runtime != RuntimeKind::Mar {
     return Err(NO_LOCAL_TOOLS_REFUSAL)
   }
   match runtime {
@@ -2072,5 +2072,6 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Kiro => build_kiro_launch(opts)
     RuntimeKind::Fx => build_fx_launch(opts)
     RuntimeKind::Acp => build_generic_acp_launch(opts)
+    RuntimeKind::Mar => build_mar_launch(opts)
   }
 }

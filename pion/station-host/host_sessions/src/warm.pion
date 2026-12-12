@@ -11,6 +11,8 @@ import "station_sys"
 
 // A turn for a warm process: its input, and the prompt written to it ("" for one under way on it already, followed).
 struct WarmTurn {
+  // In-memory only. Rebuilt on each admitted turn, including a retune.
+  mar : Option[String]
   input : RunnerInput
   prompt : String
   // No turn: its process started ahead of a message (hub.ts `warm`), waiting for its first.
@@ -799,7 +801,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
 fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false) -> String {
   let fields : Array[base_codec::Json] = []
-  let own = if kind is Agy || kind is Devin || kind is Grok { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
+  let own = if kind is Mar { ["profile","runtime","cwd"] } else if kind is Agy || kind is Devin || kind is Grok { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
   if kind is Claude && !claude_artifacts { fields.push(base_codec::json_bool(false)) }
   if kind is Agy && agy_proxied { fields.push(base_codec::json_bool(true)) }

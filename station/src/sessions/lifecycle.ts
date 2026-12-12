@@ -26,6 +26,7 @@ import { checkContext } from "./context-cap.ts";
 import { type MachineSession, type Roots, ROLLOUT_DEPTH, ROLLOUT_ENTRIES, extension, rolloutOf } from "../read/machine.ts";
 import { usageNow } from "../read/usage.ts";
 import { homesFirst, sessionPlaces, sharedTranscripts } from "../read/transcript.ts";
+import { removeMarSession } from "../read/mar-files.ts";
 import { transcriptPathsSoon, transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { forgetMarksSoon, marksDir } from "../read/transcripts.ts";
 import { walkBounded, yieldLoop } from "../ops/walk.ts";
@@ -1564,6 +1565,7 @@ export async function deleteSession(hub: Hub, key: string) {
   // Collect exclusive transcript files and Claude session directories under `<data>` before removing the session row.
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
+  const mar = new Set<string>();
   const acpAliases = new Set<string>();
   const exclusiveDirs: string[] = [];
   const fxStores: { home: string; id: string }[] = [];
@@ -1579,6 +1581,7 @@ export async function deleteSession(hub: Hub, key: string) {
       if (hub.store.transcriptReferenced(source.runtime, source.id, key)) continue;
       const runtime = runtimeNamed(source.runtime);
       if (!runtime) continue;
+      if (runtime === "mar") { mar.add(source.id); continue; }
       if (runtime === "acp") {
         const parsed = parseAcpSessionId(source.id);
         if (parsed === null) continue;
@@ -1653,6 +1656,9 @@ export async function deleteSession(hub: Hub, key: string) {
         await rm(candidate, { force: true }).catch((error) => log.warn("hub", "exclusive transcript not removed", { session: key, path: candidate, error: (error as Error).message }));
       }
     };
+    for (const id of mar) {
+      await removeMarSession(realData, id, () => hub.store.transcriptReferenced("mar", id, key));
+    }
     for (const logical of new Set(exclusiveFiles)) {
       await removeExclusive(logical);
     }
