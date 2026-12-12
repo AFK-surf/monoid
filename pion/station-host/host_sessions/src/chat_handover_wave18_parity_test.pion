@@ -44,6 +44,7 @@ fn w18s_dummy_move_handle(data : String) -> MoveHandle {
     once: host_mesh::OnceBook::new(data=data),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
 }
 

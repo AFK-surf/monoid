@@ -306,7 +306,8 @@ fn build_overview_fields(
       None => host_connects::DriveViewer::local_home()
     }, drive_state=match connects { Some(c) => Some(c.drive); None => None }, cfg=Some(cfg))),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
-    ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
+    // (whether it takes moves; the chats handing over from here, each a device's page shuts the composer of)
+    ("move", move_overview(db, data, field(cloud, "workspace"), owner.moves, viewer)),
   ]
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)

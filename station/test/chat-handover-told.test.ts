@@ -188,7 +188,10 @@ test("a chat in a turn moved, its turn waited for: the move page's row and the m
     return ended;
   };
   const moving = a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  assert.deepEqual(a.moves.movingChats(WS), [{ sessions: [key], to: B, toName: "B", held: false, stage: "begin" }]);
+  assert.deepEqual(a.moves.movingChats("other"), []);
   await waiting.promise;
+  assert.deepEqual(a.moves.movingChats(WS), [{ sessions: [key], to: B, toName: "B", held: false, stage: "turn" }]);
   const name = (id: string) => ({ [A]: "A", [B]: "B" })[id] ?? id;
   const view = async () => moveView(await a.moves.scheduler.plan(WS, B), a.moves.modules.map((m) => m.id), a.moves.scheduler.stopped(), { limit: 50 }, null, false, name);
   const during = await view();
@@ -459,6 +462,8 @@ test("a device is told a chat moved only once the station it went to shows it: u
     const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
     await w.quiet();
     assert.equal(out.failed, null, `${how}: ${JSON.stringify(out)}`);
+    const unshown = [{ sessions: [key], to: B, toName: "B", held: true, stage: "show" }];
+    assert.deepEqual(a.moves.movingChats(WS), unshown, how);
     // (a device told it moved reads it there at once: what that would be answered)
     for (const t of told) assert.equal(t, "session seen | thread seen", `${how}: told it moved while there it is not to be read`);
     assert.deepEqual(told, [], `${how}: no device told it moved before it is shown there`);
@@ -473,6 +478,7 @@ test("a device is told a chat moved only once the station it went to shows it: u
       await a.moves.start();
       await w.quiet();
       assert.deepEqual(told, [], `${how}: still not told`);
+      assert.deepEqual(a.moves.movingChats(WS), unshown, "still moving after restart");
       assert.notEqual(a.rig.hub.chatHeld(key), null, `${how}: still held here`);
       assert.deepEqual(await pageReads(a, key, thread), ok, `${how}: its page here still`);
       b.up = true;
@@ -487,6 +493,7 @@ test("a device is told a chat moved only once the station it went to shows it: u
     await w.t.adjust(RETRY_MS * 4);
     await w.quiet();
     off();
+    assert.deepEqual(a.moves.movingChats(WS), [], "shown there");
     assert.equal(told.length, 1, `${how}: told once: ${JSON.stringify(told)}`);
     assert.equal(told[0], "session seen | thread seen", `${how}: read there from the first ask`);
     const there = homeThread(b, key);
@@ -563,8 +570,11 @@ test("a chat asked to move by any of its sessions (a chat's menu names its own) 
   assert.deepEqual(a.moves.handover.moving(), [], "nothing moves yet");
   // (what moves, as each step of it is held: the first pass's files, then the hold)
   const seen: Json[] = [];
+  const said: Json[] = [];
+  const changes: Json[] = [];
+  a.onOverview = () => changes.push(a.moves.movingChats(WS));
   const hold = a.rig.hub.holdChat.bind(a.rig.hub);
-  a.rig.hub.holdChat = ((k: string, why: string, n?: () => NoticeCode) => (seen.push(a.moves.handover.moving()), hold(k, why, n))) as typeof a.rig.hub.holdChat;
+  a.rig.hub.holdChat = ((k: string, why: string, n?: () => NoticeCode) => (seen.push(a.moves.handover.moving()), said.push(a.moves.movingChats(WS)), hold(k, why, n))) as typeof a.rig.hub.holdChat;
   // (asked by the one of its sessions the plan does not list it by)
   const asked = both[1]!;
   const started = await a.ask("POST", "/move", { to: B, module: "chats", item: asked });
@@ -575,6 +585,15 @@ test("a chat asked to move by any of its sessions (a chat's menu names its own) 
   assert.equal(a.rig.store.handedTo(gpt)?.station, B);
   assert.ok(b.rig.store.getSession(asked) !== null, "there");
   assert.ok(seen.length > 0, "held on its way");
-  assert.deepEqual(seen[0], [{ sessions: both, ws: WS, to: B, toName: "B", held: false }], "said as it is held: its sessions, where it goes");
+  assert.deepEqual(changes[0], [{ sessions: both, to: B, toName: "B", held: false, stage: "begin" }], "accepted by a secondary session");
+  assert.deepEqual(changes.at(-1), [], "completion pushed");
+  const stages = changes.flat().map((chat) => chat.stage);
+  assert.ok(changes.every((xs) => xs.length <= 1));
+  assert.ok(changes.flat().some((chat) => chat.held && chat.stage === "gather" && !chat.progress));
+  for (const stage of ["gather", "place", "rows", "prune", "counts", "show"]) assert.ok(stages.includes(stage), stage);
+  assert.ok(!stages.includes("turn") && !stages.slice(stages.indexOf("gather")).includes("begin"));
+  assert.deepEqual(seen[0], [{ sessions: both, ws: WS, to: B, toName: "B", held: false, stage: "place" }], "said as it is held: its sessions, where it goes, the stage its first pass ended at");
+  assert.deepEqual(said[0], [{ sessions: both, to: B, toName: "B", held: false, stage: "place" }], "the overview says it once, its hand-over standing for the chat asked");
   assert.deepEqual(a.moves.handover.moving(), [], "nothing once it is there");
+  assert.deepEqual(a.moves.movingChats(WS), [], "nor once its turn ended");
 });

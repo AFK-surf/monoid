@@ -2134,8 +2134,13 @@ export class Data {
     this.#tellQuery({ topic: "$overview-settings", station });
   }
 
-  /// The steps an overview of the station has gone past (or that it no longer has where they were): let go.
+  /// What hears each station's overview as it is written (views/moving-gate.ts: the moves asked here it settles).
+  readonly overviewHeard: ((station: string, overview: unknown) => void)[] = [];
+
+  /// The steps an overview of the station has gone past (or that it no longer has where they were): let go; and what
+  /// hears the overview told of it (`overviewHeard`).
   #loginsMoved(station: string, overview: unknown): void {
+    for (const heard of this.overviewHeard) heard(station, overview);
     for (const [key, step] of [...this.#loginSteps]) if (key.startsWith(station + SEP) && loginAt(overview, step.id) !== step.from) this.#loginSteps.delete(key);
   }
 

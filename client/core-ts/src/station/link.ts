@@ -343,6 +343,8 @@ export class Link {
   sharedReadSeq = 0;
   /// Monotonic dirty counters for in-flight conditional GET (`304`) race protection.
   overviewDirtyGen = 0;
+  // Keep the lower bound after confirmation too. Older answers must never replace the new overview.
+  moveReadAfter = 0;
   marksDirtyGen = 0;
   sharedDirtyGen = 0;
   /// Conditional validators staged until `#made` commits `shared_meta` / `shared_mark` in one SQLite transaction.
@@ -901,7 +903,7 @@ export class Links {
     );
   }
 
-  setLink(address: string, value: Record<string, unknown>): void {
+  setLink(address: string, value: Record<string, unknown>, opening = false): void {
     const link = this.#links.get(address);
     if (!link) return;
     const state = value.state;
@@ -915,6 +917,14 @@ export class Links {
     // Gone as its update takes it down: said so from the moment it goes, not only once it is taken for offline.
     if (state !== "online" && value.cause !== "lock" && value.cause !== "network" && this.#updating(address)) value = { ...value, cause: "updating" };
     link.state = value;
+    if ((state === "online") !== (was === "online") && this.#core.views?.anyMoving(address)) {
+      link.moveReadAfter = this.#core.views.local.checkMoves(address);
+      // An open stream can recover from missed pings without going through snapshot or resume.
+      if (state === "online" && !opening) this.#core.runner.fork(Effect.ignore(this.#core.stations.overviewNow(address)), link.scoped);
+    } else if (state === "online" && was !== "online") {
+      // The last move may have finished while down. Keep the lower bound for late answers.
+      this.#core.views?.local.movesCurrent(address);
+    }
     // Not reached: nothing is being caught up on (its stream says so again once it opens).
     if (state !== "online") link.catching = null;
     this.#told.changed(address, "link");
@@ -1157,7 +1167,7 @@ export class Links {
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
             if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);
-            self.setLink(address, { state: "online" });
+            self.setLink(address, { state: "online" }, !handing);
             // What it is wanted for changed while it opened: taken over once by one asking as it is wanted now.
             link.openedGeneration = generation;
             if (link.events && link.generation === generation && !covers(link.events.wants, self.#wants(address))) {

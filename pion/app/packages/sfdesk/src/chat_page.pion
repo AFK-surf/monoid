@@ -220,6 +220,12 @@ fn agents_working(v : sfbase::ChatView) -> Bool {
 ///|
 /// ⌘.: the chat's agents at work stopped.
 fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
+  // (going to another station: its turn left as it is, read only till it is there)
+  if v.moving is Some(_) {
+    sfbase::moving_refused_said()
+    return
+  }
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   for a in v.agents {
     if a.status == "running" || a.status == "queued" {
       sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(a.key))])), done=sf::t("web-pages.chat.stopAsked"))
@@ -230,6 +236,11 @@ fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) 
 ///|
 /// Into the archive, asked first where the chat keeps watch (in the core's words).
 fn archive_asked(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView, chat : Option[codec::Json]) -> Unit {
+  if v.moving is Some(_) {
+    sfbase::moving_refused_said()
+    return
+  }
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   if settings::field(chat, "watch") is Some(codec::Json::Object(_)) {
     sf::confirm(sf::t("web-pages.chat.archiveConfirm"), settings::text(settings::field(chat, "watch"), "ask"), sf::t("web-pages.chat.archive"), fn() { archive(src, w, r, v) }, danger=true, facts=[(sf::t("common.confirmFact.chat"), v.title)])
   } else {
@@ -241,6 +252,7 @@ fn archive_asked(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
 /// The chat into the archive: on to the chat below it in the list (or above, at the end), so
 /// the keys go on working, the list if none; said at once, or why not.
 fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   let here = fn() {
     match sfbase::app.nav.top() {
       .Chat(t) => t.station == r.station && t.session == r.session
@@ -299,7 +311,7 @@ fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool
   let chat = sfbase::chat_head_json(src, r)
   let jobs = src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
   (top, (sf::native_on(), column_short.get(), sfpages::find_chat() == sfpages::chat_key(r)), collections::opt_map(view, fn(v) {
-    (v.title, v.thread, v.archivable, v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), sfpages::led_subchats(v.opened).length(), sfpages::opened_summary_tone(v.opened))
+    (v.title, v.thread, v.archivable && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session), v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), sfpages::led_subchats(v.opened).length(), sfpages::opened_summary_tone(v.opened))
   }), (chat, whole.value, jobs))
 }
 
@@ -315,7 +327,7 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
     // (a chat's ⌘F bar in place of the buttons: nothing of them handed)
     Some(view) if sfpages::find_chat() == sfpages::chat_key(r) && view.thread is Some(_) => ()
     Some(view) => {
-      let archivable = view.archivable && !view.archived
+      let archivable = view.archivable && !view.archived && view.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session)
       let archive = fn() { archive_asked(src, w, r, view, chat) }
       let info = fn() { own_.info_open.set(!own_.info_open.untracked()) }
       let extra = sfpages::chat_extra_items(src, r, chat)

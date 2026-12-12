@@ -70,6 +70,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["projectLocked", opt("bool"), { doc: "True when a member explicitly set or resolved this chat's project (agents cannot overwrite)." }],
   ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
   ["moveFailed", opt("ChatMoveFailed"), { doc: "The chat's latest move to another station failed or was refused (overview `move.failed`), until dismissed locally or retried. Absent otherwise." }],
+  ["moving", opt("ChatMoving"), { doc: "It is going to another station now (its station's overview `move.chats`, or a move of it asked here and taken):\nread-only, its menu, swipes and cards offering no change (each refused `chat_moving` if asked). As the chat's page\nsays it (ChatView::moving) but how far (`progress`), which only the page says. Absent otherwise." }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
@@ -77,7 +78,7 @@ export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
-  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed",
+  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
 ];
 
 export const CHAT_SHAPES: Record<string, Shape> = {
@@ -425,7 +426,15 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["to", "String", { said: true, doc: "The station it goes to, by its name." }],
     ["text", "String", { said: true, doc: "What its composer says in its place: where it goes, and that nothing is sent till it is there." }],
     ["held", "bool", { doc: "Its agent stopped for the last of it to go (the pause of seconds): before, the chat still works there." }],
-  ], { doc: "A chat going to another station (ChatView::moving)." }),
+    ["detail", opt("String"), { said: true, doc: "The current stage or reason for the wait. If the station is offline, the core says it must confirm the move.\nAbsent for an unknown stage." }],
+    ["progress", opt("ChatMoveProgress"), { doc: "How far the stage under way is, as its station measured it. Only on the chat's page, only of a stage known\nand going on (none while stopping or being confirmed); never guessed." }],
+  ], { doc: "A chat going to another station (ChatView::moving, ChatItem::moving): read-only till it is there or stayed." }),
+  ChatMoveProgress: struct([
+    ["done", "i64", { client: "I54", doc: "How much of the stage is done (bytes or files)." }],
+    ["total", "i64", { client: "I54", doc: "How much the stage has in all (above none)." }],
+    ["unit", "String", { doc: "bytes | files" }],
+    ["text", "String", { said: true, doc: "Both in words (12 MB / 40 MB, 120 / 300 files)." }],
+  ], { doc: "How far a chat's move's stage is (ChatMoving::progress)." }),
   ChatMoveFailed: struct([
     ["to", "String", { doc: "The target station id, for retrying `move.start`." }],
     ["toName", "String", { said: true, doc: "The target station's name." }],

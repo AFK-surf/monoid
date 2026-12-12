@@ -186,10 +186,7 @@ pub fn ClientCore::answer_chats_topic(
     let part = self.overview_part(brief.address, "part").unwrap_or(base_codec::Json::Null)
     parts.set(brief.address, part)
     row_parts.push((brief.address, part))
-    match base_codec::json_get(part, "move") {
-      Some(moving) if !(moving is base_codec::Json::Null) => moves.push((brief.address, moving))
-      _ => ()
-    }
+    self.add_chat_move_key(moves, brief.address, part)
     let running = match present::cj_num(part, "running") { Some(n) => n.to_int(); None => brief.running }
     briefs.push(views::StationBrief::{ ..brief, running })
   }
@@ -1235,10 +1232,16 @@ fn ClientCore::chat_whole_row_shown(
       shown = with_row_origin_links(shown, raw, part)
       if from_record {
         let mv = present::cj_get(part, "move").unwrap_or(base_codec::Json::Null)
-        if present::cj_arr(mv, "failed").length() > 0 {
+        if present::cj_arr(mv, "failed").length() > 0 || present::cj_arr(mv, "chats").length() > 0 || self.any_move_asked(final_st) {
           let dismissed = self.move_failed_dismissed(final_st)
           let named = fn(id : String) -> String { self.chat_station_name(dest_ws + "/" + id) }
-          shown = views::move_failed_row(shown, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) })
+          let confirming = self.move_unconfirmed(final_st)
+          shown = views::move_failed_row(shown, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) }, lang=self.lang, offline=confirming == "offline", checking=confirming == "checking", asked=Some(fn(session : String) -> Option[base_codec::Json] {
+            match self.move_asked_of(final_st, [session]) {
+              Some(a) => self.moving_asked_shown(final_st, mv, [session], a, confirming, self.lang)
+              None => None
+            }
+          }))
         }
       }
       // (its times in words, as `output.ts` says each: its record's `lastActiveAt` the whole row keeps, `#wholeOf`;

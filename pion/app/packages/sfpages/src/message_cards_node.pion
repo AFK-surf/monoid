@@ -53,7 +53,9 @@ fn in_place_of(m : sfbase::Message) -> InPlace {
 // mbt-attr: #warnings("-unused_value")
 
 fn message_card_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
-  v.pick(fn() { in_place_of(m()) }, fn(p, k) {
+  v.pick(fn() { (in_place_of(m()), here_moving(here)) }, fn(p, state) {
+    let (k, locked) = state
+    let core = if locked { Option::None } else { core }
     match k {
       InPlace::Phone => phone_ask_node(p, here, core, m)
       .Rig => rig_ask_node(p, here, core, m)

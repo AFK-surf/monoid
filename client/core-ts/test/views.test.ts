@@ -5542,6 +5542,9 @@ test("a_chat_going_to_another_station_shuts_its_composer_saying_where_till_it_is
   assert.equal(u.value.moving, undefined, "another goes");
   t.set(overview("ws/a"), { ...overviewOf([], []), move: { offered: true, chats: [{ sessions: ["k"], to: "b", toName: "beta", held: true }] } });
   await t.read(u, 1);
+  assert.deepEqual(u.value.moving, { to: "beta", text: "正在迁移到「beta」，迁完前暂不能发送", held: true, detail: "连不上原 station，正在确认迁移状态" });
+  t.set(link("ws/a"), { state: "online" });
+  await t.read(u, 1);
   assert.deepEqual(u.value.moving, { to: "beta", text: "正在迁移到「beta」，迁完前暂不能发送", held: true });
   t.set(overview("ws/a"), { ...overviewOf([], []), move: { offered: true, chats: [] } });
   await t.read(u, 1);

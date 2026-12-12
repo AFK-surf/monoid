@@ -198,7 +198,8 @@ fn StationEvents::overview_auth(self : StationEvents) -> Int {
 
 fn OverviewRead::stands(self : OverviewRead, events : StationEvents) -> Bool {
   !events.stopped && self.epoch == events.stream_epoch && self.auth == events.overview_auth() &&
-  self.account == events.current_account_epoch()
+  self.account == events.current_account_epoch() &&
+  (match events.overview_fetch { Some(active) => active.seq == self.seq; None => false })
 }
 
 fn StationEvents::retell_overview(self : StationEvents, events : Array[(String, base_codec::Json)]) -> Unit {

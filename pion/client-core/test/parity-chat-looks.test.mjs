@@ -1,6 +1,6 @@
 // What a chat's page says of its station, the pure Pion core (`views`' `chat_looks.pion`, `store`'s `features.pion`)
 // against the live TypeScript core (`client/core-ts/src/looks.ts` `linkShown`, `stationUpdate`, `outboxWaits`,
-// `outboxShown`, `outboxHeld`, `offlineNote`, `movingOf`, `moveFailedOf`; `client/core-ts/src/features.ts`; the chats'
+// `outboxShown`, `outboxHeld`, `offlineNote`, `movingOf`, `movingAsked`, `moveListed`, `moveFailedOf`; `client/core-ts/src/features.ts`; the chats'
 // list's `views.ts` `#moveFailedRow` and, where `client/core-ts`'s packages are installed, `rowWords`), through
 // `parity_cli`'s `looks.*` and `features.prefs` handlers: seeded cases in each of the five languages must come out the
 // same, as `conform.ts` sends them (a field the shape leaves out, `stationUpdate`'s `dismissible`, and nulls dropped).
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import * as looks from "../../../client/core-ts/src/looks.ts";
 import { codeWords, errorSaid, keptCode } from "../../../client/core-ts/src/notice-code.ts";
 import * as features from "../../../client/core-ts/src/features.ts";
-import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
+import { holdLanguage, setCurrent, t } from "../../../client/core-ts/src/i18n.ts";
 
 holdLanguage();
 
@@ -249,6 +249,28 @@ for (const lang of LANGS) {
     assert.equal(p3.failed, "boom");
   });
 
+  test(`chat looks: checking hides progress and offline takes precedence (${lang})`, async () => {
+    setCurrent(lang);
+    const keys = ["s1"];
+    const chats = [{ sessions: keys, to: "b", stage: "put", progress: { done: 3, total: 9, unit: "files" } }];
+    const row = { session: "s1" };
+    const named = (id) => NAMES[id] ?? id;
+    for (const offline of [false, true]) {
+      const options = { offline, checking: true };
+      const args = { lang, names: NAMES, ...options };
+      const detail = offline ? t("core-logic.looks.moving.confirming") : t("core-logic.looks.moving.checking");
+      const moving = looks.movingOf(chats, keys, named, options);
+      assert.equal(moving.detail, detail);
+      assert.equal(moving.progress, undefined);
+      assert.deepEqual(await rpc.call("looks.moving", { ...args, chats, keys }), sent(moving));
+      const asked = looks.movingAsked("Pine", offline, true);
+      assert.equal(asked.detail, detail);
+      assert.deepEqual(await rpc.call("looks.movingAsked", { ...args, to: "Pine" }), sent(asked));
+      const shown = await rpc.call("looks.moveFailedRow", { ...args, row, move: { chats }, dismissed: {} });
+      assert.deepEqual(shown, sent({ ...row, moving: looks.movingOf(chats, keys, named, { ...options, brief: true }) }));
+    }
+  });
+
   test(`chat looks: movingOf and moveFailedOf as looks.ts says them (${lang})`, async () => {
     setCurrent(lang);
     const r = makeRng(0xbeef ^ lang.length);
@@ -261,6 +283,9 @@ for (const lang of LANGS) {
         if (r.chance(0.8)) c.to = r.pick(IDS);
         if (r.chance(0.4)) c.toName = r.pick(["Pine", ""]);
         if (r.chance(0.5)) c.held = r.chance(0.5);
+        if (r.chance(0.7)) c.stage = r.pick(["begin", "gather", "lacking", "put", "place", "turn", "rows", "prune", "counts", "show", "later"]);
+        if (r.chance(0.5)) c.progress = r.pick([{ done: 5, total: 10, unit: "files" }, { done: 1536, total: 1048576 * 12.5, unit: "bytes" }, { done: 3, total: 0, unit: "files" }, { done: 11, total: 10, unit: "files" }, { done: 1.5, total: 10, unit: "bytes" }, { done: 1, total: 2, unit: "parts" }, null]);
+        if (r.chance(0.2)) c.stopping = true;
         chats.push(c);
       }
       const failed = [];
@@ -275,21 +300,27 @@ for (const lang of LANGS) {
       const dismissed = {};
       for (const s of ["s1", "s2", "s3"]) if (r.chance(0.3)) dismissed[s] = r.pick([500, 2000, 5000]);
       const chatsArg = r.chance(0.1) ? null : chats;
-      assert.deepEqual(await rpc.call("looks.moving", { lang, chats: chatsArg, keys, names: NAMES }), sent(looks.movingOf(chatsArg, keys, named)), `movingOf ${JSON.stringify(chats)} ${keys}`);
+      const offline = r.chance(0.2);
+      const brief = r.chance(0.3);
+      assert.deepEqual(await rpc.call("looks.moving", { lang, chats: chatsArg, keys, names: NAMES, offline, brief }), sent(looks.movingOf(chatsArg, keys, named, { offline, brief })), `movingOf ${JSON.stringify(chats)} ${keys} ${offline} ${brief}`);
+      const part = { offered: true, chats: chatsArg, failed };
+      assert.deepEqual(await rpc.call("looks.moveListed", { lang, move: part }), looks.moveListed(part), `moveListed ${JSON.stringify(part)}`);
+      assert.deepEqual(await rpc.call("looks.movingAsked", { lang, to: "Pine", offline }), sent(looks.movingAsked("Pine", offline)), `movingAsked ${offline}`);
       const ts = looks.moveFailedOf(failed, keys, named, (k) => dismissed[k] ?? 0);
       assert.deepEqual(await rpc.call("looks.moveFailed", { lang, failed, keys, names: NAMES, dismissed }), sent(ts), `moveFailedOf ${JSON.stringify(failed)} ${keys} ${JSON.stringify(dismissed)}`);
     }
   });
 }
 
-/// `views.ts` `#moveFailedRow` (a private method of `Views`, made of `looks.ts` alone): a row with its chat's latest
-/// failed move where one is not let be and it is not moving now.
+/// `views.ts` `#moveFailedRow` (a private method of `Views`, made of `looks.ts` alone, no move asked here): a row with
+/// its chat going now as a list says it, else its chat's latest failed move where one is not let be.
 function moveFailedRow(row, move, named, dismissed) {
-  const failed = move === null || typeof move !== "object" ? undefined : move.failed;
-  if (!Array.isArray(failed) || failed.length === 0) return row;
   const session = typeof row.session === "string" ? row.session : null;
   if (session === null || session === "") return row;
-  if (looks.movingOf(move.chats, [session], named) !== null) return row;
+  const moving = looks.movingOf(move?.chats, [session], named, { brief: true });
+  if (moving !== null) return { ...row, moving };
+  const failed = move === null || typeof move !== "object" ? undefined : move.failed;
+  if (!Array.isArray(failed) || failed.length === 0) return row;
   const mf = looks.moveFailedOf(failed, [session], named, (k) => dismissed[k] ?? 0);
   if (mf === null) return row;
   return { ...row, moveFailed: mf };
@@ -322,7 +353,7 @@ for (const lang of LANGS) {
           move.failed.push(f);
         }
       }
-      if (r.chance(0.4)) move.chats = [{ sessions: [r.pick(sessions)], to: r.pick(IDS) }];
+      if (r.chance(0.4)) move.chats = [{ sessions: [r.pick(sessions)], to: r.pick(IDS), ...(r.chance(0.5) ? { stage: r.pick(["put", "turn", "show"]), held: r.chance(0.5), progress: { done: 1, total: 4, unit: "files" } } : {}) }];
       const row = { id: "c-1", title: "T", ...(r.chance(0.9) ? { session: r.pick(sessions) } : {}) };
       const dismissed = {};
       for (const s of ["s1", "s2", "s3"]) if (r.chance(0.3)) dismissed[s] = r.pick([500, 2000, 5000]);

@@ -274,6 +274,17 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   let came_back = seen.state == "online" && (match was { Some(w) => w.state != "online"; None => true })
   let was_down = match was { Some(w) => views::link_down(w.state, w.last, w.cause); None => !self.link_up(st) }
   self.station_links.set(st, seen)
+  if came_back && self.any_moving(st) {
+    self.check_moves_on_return(st)
+  } else if seen.state != "online" {
+    match self.station_events(st) {
+      Some(ev) if ev.move_read_after.is_some() || (ev.overview_fetch.is_some() && self.any_moving(st)) => {
+        ev.move_read_after = None
+        ev.overview_fetch = None
+      }
+      _ => ()
+    }
+  }
   if was_down != views::link_down(seen.state, seen.last, seen.cause) {
     self.pc_link_moved(st)
   }
@@ -330,7 +341,10 @@ fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit
 pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array[(String, (protocol::Topic) -> Bool)] {
   let st_ws = self.resolve_station_workspace(st)
   let out : Array[(String, (protocol::Topic) -> Bool)] = []
-  for tname in ["chat", "chatRow", "station", "stationDiag"] {
+  for tname in ["chat", "chatRow", "chatWatch"] {
+    out.push((tname, fn(t : protocol::Topic) -> Bool { self.chat_topic_at(t, st) }))
+  }
+  for tname in ["station", "stationDiag"] {
     out.push((tname, fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == st }))
   }
   for tname in [

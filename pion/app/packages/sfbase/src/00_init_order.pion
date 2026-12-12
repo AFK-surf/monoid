@@ -25,7 +25,7 @@ pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json
 })
 
 // origin: act.mbt:15:5:27:27
-pub let acting : Acting = Acting::{ doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
+pub let acting : Acting = Acting::{ moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
 
 // origin: act.mbt:134:1:26:26
 let failed_ms : Double = 6000.0
@@ -475,7 +475,7 @@ let opening_looks : signals::Ref[Int] = signals::ref_new(0)
 let opening_indexed : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: chat_move_watch.mbt:6:1:52:71
-let chat_move_watchers : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
+let chat_move_watchers : collections::OrderedMap[String, ChatMoveWatcher] = collections::ordered_map_new()
 
 // origin: chat_screens.mbt:9:5:50:62
 pub let terminals_capable_fn : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
@@ -6548,8 +6548,10 @@ let words_keys : String =
 "web-main.chat.moveFailedDismiss\u{1e}" +
 "web-main.chat.moveFailedTitle\u{1e}" +
 "web-main.chat.moveFailedToast\u{1e}" +
+"web-main.chat.moveRequesting\u{1e}" +
 "web-main.chat.moveRetry\u{1e}" +
 "web-main.chat.moveStarted\u{1e}" +
+"web-main.chat.movingReadOnly\u{1e}" +
 "web-main.chat.movingTo\u{1e}" +
 "web-main.chat.mute\u{1e}" +
 "web-main.chat.mutedMark\u{1e}" +
@@ -6635,6 +6637,7 @@ let words_keys : String =
 "web-main.composer.pastedText\u{1e}" +
 "web-main.composer.placeholder\u{1e}" +
 "web-main.composer.placeholderArchived\u{1e}" +
+"web-main.composer.placeholderMoving\u{1e}" +
 "web-main.composer.placeholderOffline\u{1e}" +
 "web-main.composer.placeholderUpdating\u{1e}" +
 "web-main.composer.pressToTypeCjk\u{1e}" +
@@ -11485,8 +11488,10 @@ let en_packed : String =
 "Dismiss migration failure\u{1e}" +
 "Failed to move to “{station}”\u{1e}" +
 "Failed to move to “{station}”: {error}\u{1e}" +
+"Requesting a move\u{1e}" +
 "Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
+"Read-only while moving\u{1e}" +
 "Moving to {station}\u{1e}" +
 "Mute\u{1e}" +
 "Muted\u{1e}" +
@@ -11572,6 +11577,7 @@ let en_packed : String =
 "Pasted text\u{1e}" +
 "Message\u{1e}" +
 "Archived · Send to restore\u{1e}" +
+"Read-only until the move is done\u{1e}" +
 "Offline · Sends when back\u{1e}" +
 "Updating · Sends when back\u{1e}" +
 "Press {key} to type\u{1e}" +
@@ -16410,8 +16416,10 @@ let ja_packed : String =
 "移行失敗の通知を閉じる\u{1e}" +
 "「{station}」へ移行できませんでした\u{1e}" +
 "「{station}」へ移行できませんでした：{error}\u{1e}" +
+"移行をリクエストしています\u{1e}" +
 "再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
+"移行中は閲覧のみ\u{1e}" +
 "{station} へ移行中\u{1e}" +
 "ミュート\u{1e}" +
 "ミュート中\u{1e}" +
@@ -16497,6 +16505,7 @@ let ja_packed : String =
 "貼り付けたテキスト\u{1e}" +
 "メッセージを入力\u{1e}" +
 "アーカイブ済み · 送信すると復元します\u{1e}" +
+"移行が完了するまで閲覧のみ\u{1e}" +
 "オフライン · 再接続後に送信されます\u{1e}" +
 "アップデート中 · 復帰後に送信されます\u{1e}" +
 "{key} を押して入力\u{1e}" +
@@ -21335,8 +21344,10 @@ let ko_packed : String =
 "이전 실패 알림 닫기\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다: {error}\u{1e}" +
+"이전 요청 중\u{1e}" +
 "다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
+"이전 중 읽기 전용\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
 "음소거\u{1e}" +
 "알림 꺼짐\u{1e}" +
@@ -21422,6 +21433,7 @@ let ko_packed : String =
 "붙여넣은 텍스트\u{1e}" +
 "메시지 입력\u{1e}" +
 "보관됨 · 메시지를 보내면 복원됩니다\u{1e}" +
+"이전이 끝날 때까지 읽기만 가능\u{1e}" +
 "오프라인 · 연결되면 전송됩니다\u{1e}" +
 "업데이트 중 · 복구되면 전송됩니다\u{1e}" +
 "{key} 키를 눌러 입력\u{1e}" +
@@ -26260,8 +26272,10 @@ let zh_packed : String =
 "关闭迁移失败提示\u{1e}" +
 "未能迁移到「{station}」\u{1e}" +
 "未能迁移到「{station}」：{error}\u{1e}" +
+"正在请求迁移\u{1e}" +
 "重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
+"迁移期间只读\u{1e}" +
 "迁移到 {station}\u{1e}" +
 "静音\u{1e}" +
 "已静音\u{1e}" +
@@ -26347,6 +26361,7 @@ let zh_packed : String =
 "粘贴的文字\u{1e}" +
 "发消息\u{1e}" +
 "已归档，发消息自动还原\u{1e}" +
+"迁移完成前只能浏览\u{1e}" +
 "离线，消息连上后送达\u{1e}" +
 "更新中，恢复后送达\u{1e}" +
 "按{key}输入\u{1e}" +
@@ -31185,8 +31200,10 @@ let zh_tw_packed : String =
 "關閉遷移失敗提示\u{1e}" +
 "未能遷移到「{station}」\u{1e}" +
 "未能遷移到「{station}」：{error}\u{1e}" +
+"正在請求遷移\u{1e}" +
 "重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
+"遷移期間唯讀\u{1e}" +
 "遷移到 {station}\u{1e}" +
 "靜音\u{1e}" +
 "已靜音\u{1e}" +
@@ -31272,6 +31289,7 @@ let zh_tw_packed : String =
 "貼上的文字\u{1e}" +
 "傳送訊息\u{1e}" +
 "已封存，傳送訊息自動還原\u{1e}" +
+"遷移完成前只能瀏覽\u{1e}" +
 "離線，訊息連上後送達\u{1e}" +
 "更新中，恢復後送達\u{1e}" +
 "按{key}輸入\u{1e}" +
@@ -35660,6 +35678,14 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
+
+// A request and its watch belong to the account that picked the destination.
+let init_chat_moves : Unit = {
+  on_account_revoked(fn(owner) { chat_moves_revoke(fn(account, _) { account == owner }) })
+  on_workspace_owner_change(fn(ws, old, _) {
+    chat_moves_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
+  })
+}
 
 // origin: viewer_tab.mbt:250:1:9:42
 let init_viewer_tab : Unit = {

@@ -175,7 +175,7 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let key = fn() { settings::text(s(), "key") }
   let has_stop = fn() { sfpages::history_working(agent()) }
   let has_evict = fn() { settings::text(s(), "process") == "warm" }
-  v.show(at_once=true, fn() { has_stop() || has_evict() }, fn(row) {
+  v.show(at_once=true, fn() { (has_stop() || has_evict()) && !sfbase::chat_moving(src, r) }, fn(row) {
     sf::style_node(row, fn() { sf::keys_row(size=28.0) }, loc="src/sfapp/history_node.pion@stillfail")
     row.shrink(.Is(0.0), loc="src/sfapp/history_node.pion@stillfail") |> ignore
     let one = fn(when : () -> Bool, icon : String, done : String, call : String) {
@@ -183,7 +183,7 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         let dkey = fn() { call + "/" + r.station + "/" + key() }
         sf::disc_key_node(o, fn() { done }, fn() {
           let dkey = signals::untracked(dkey)
-          if !sfbase::doing(dkey) {
+          if !sfbase::doing(dkey) && !sfbase::chat_moving_refused(src, r) {
             sfbase::act(src, done, dkey, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key()))])), done=done)
           }
         }, side=28.0, ground=fn() { sf::theme().p.chip }, fn(k) {
