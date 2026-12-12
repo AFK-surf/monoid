@@ -410,7 +410,8 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       }
       return shell::AskResult::Ok(base_codec::json_arr(out))
     }
-    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN ") {
+    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each")
+    if last_only || stmt == store::sql_history_entries_batch() {
       let st = p_str(p, 1)
       let out : Array[base_codec::Json] = []
       match base_codec::json_parse(p_str(p, 0)) {
@@ -422,6 +423,10 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
                 let last_n = match trows.get(st + ":" + tid.to_string()) {
                   Some(tr) => match tr.last { Some(l) => l; None => 0 }
                   None => 0
+                }
+                if last_only {
+                  out.push(base_codec::json_arr([base_codec::json_int(tid), base_codec::json_int(last_n)]))
+                  continue
                 }
                 let mut cnt = 0
                 let mut min_n = 0
@@ -440,7 +445,7 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
                 out.push(base_codec::json_arr([
                   base_codec::json_int(tid),
                   base_codec::json_int(last_n),
-                  base_codec::json_int(cnt),
+                  base_codec::json_int(if max_n > store::HISTORY_COUNTED_MOST || min_n < 0 { -1 } else { cnt }),
                   base_codec::json_int(min_n),
                   base_codec::json_int(max_n),
                 ]))
