@@ -1467,6 +1467,7 @@ export class AccountDb {
   // ── kept media, markdown cache & cache usage ──
 
   keptFile(station: string, session: string, name: string, kind: string, at: number): { type: string; bytes: string } | null { return this.#keptCache.keptFile(station, session, name, kind, at); }
+  dropKeptFile(station: string, session: string, name: string, kind: string): void { this.#keptCache.dropKeptFile(station, session, name, kind); }
   hasKeptFile(station: string, session: string, name: string, kind: string): boolean { return this.#keptCache.hasKeptFile(station, session, name, kind); }
   keepFile(station: string, session: string, name: string, kind: string, type: string, bytes: string, at: number): void { this.#keptCache.keepFile(station, session, name, kind, type, bytes, at); }
   hasMd(station: string, key: string): boolean { return this.#keptCache.hasMd(station, key); }

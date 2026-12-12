@@ -206,13 +206,14 @@ fn i18n_params_invalid(lang : String, what : String) -> String {
   i18n::tr(lang, "core-misc.params.invalid", [("error", what)])
 }
 
-/// `station.poster {station, key, name}`: a video's poster, kept on the device as a thumbnail is; of its station
-/// (`GET /sessions/<key>/poster?name=`) where none is kept, kept once it came; null where the station has none.
+/// `station.poster {station, key, name, refresh?}`: a video's poster, kept on the device as a thumbnail is; of its station
+/// (`GET /sessions/<key>/poster?name=`) on refresh or where none is kept; null where the station has none.
 fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [
     param("station", ParamKind::Str, ParamMode::Req),
     param("key", ParamKind::Str, ParamMode::Req),
     param("name", ParamKind::Str, ParamMode::Req),
+    param("refresh", ParamKind::Bool, ParamMode::Default),
   ]) {
     Ok(p) => p
     Err(e) => return client_params_err(id, e)
@@ -224,7 +225,13 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
     Some(e) => return client_params_err(id, e)
     None => ()
   }
-  match self.kept_file(st, key, name, "poster") {
+  let kept = if param_bool(p, "refresh") {
+    self.drop_kept_file(st, key, name, "poster")
+    None
+  } else {
+    self.kept_file(st, key, name, "poster")
+  }
+  match kept {
     Some((type_, b64)) => {
       let w = kept_beside(type_, b64)
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str(w.type_)), ("held", base_codec::json_bool(true))]), Some(w.bytes)))

@@ -4548,6 +4548,10 @@ export class Data {
     return this.of(station)?.keptFile(station, session, name, kind, this.#host.nowMs()) ?? null;
   }
 
+  dropKeptFile(station: string, session: string, name: string, kind: string): void {
+    this.of(station)?.dropKeptFile(station, session, name, kind);
+  }
+
   /// Whether what a chat shows small is kept on the device (AccountDb.hasKeptFile).
   hasKeptFile(station: string, session: string, name: string, kind: string): boolean {
     return this.of(station)?.hasKeptFile(station, session, name, kind) ?? false;

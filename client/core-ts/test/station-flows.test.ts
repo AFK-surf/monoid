@@ -4137,9 +4137,13 @@ test("what_a_chat_shows_small_is_read_once_and_kept_on_the_device", async () => 
   const s = await ui({
     ...base(),
     "GET /sessions/k/files?name=a.png&thumb=1": "small",
+    "GET /sessions/k/files?name=v.mp4&thumb=1": "video thumb",
     "GET /sessions/k/files?name=a.png": "whole",
-    "GET /sessions/k/poster?name=v.mp4": "jpeg",
   });
+  let body = "broken";
+  stationReplies(s.host, (req) => req.url.endsWith("/sessions/k/poster?name=v.mp4")
+    ? new Raw({ status: body === "" ? 404 : 200, headers: [["content-type", "image/jpeg"]], body: new TextEncoder().encode(body) })
+    : undefined);
   const asked = async (c: { core: J; ui: number }, id: number, name: string, params: J) => {
     call(c.core, c.ui, id, name, params);
     await s.host.settle();
@@ -4154,9 +4158,24 @@ test("what_a_chat_shows_small_is_read_once_and_kept_on_the_device", async () => 
   // (what the device had says so: what shows it shows it as it is)
   const held = (a: { ok: J; bytes: string | undefined }) => ({ ...a, ok: { ...a.ok, held: true } });
   assert.deepEqual(await asked(s, 2, "station.file", thumb), held(small), "shown again: from the device");
-  const jpeg = await asked(s, 3, "station.poster", poster);
-  assert.deepEqual(await asked(s, 4, "station.poster", poster), held(jpeg));
+  const broken = await asked(s, 3, "station.poster", poster);
+  assert.equal(broken.bytes, "broken");
+  body = "jpeg";
+  assert.deepEqual(await asked(s, 4, "station.poster", poster), held(broken));
   assert.deepEqual([gets(s.host, "/sessions/k/files?name=a.png&thumb=1"), gets(s.host, "/sessions/k/poster?name=v.mp4")], [1, 1]);
+  const jpeg = await asked(s, 9, "station.poster", { ...poster, refresh: true });
+  assert.deepEqual(jpeg, { ok: { type: "image/jpeg" }, bytes: "jpeg" });
+  assert.deepEqual(await asked(s, 10, "station.poster", { ...poster, refresh: false }), held(jpeg));
+  const sameName = { ...poster, thumb: true };
+  const videoThumb = await asked(s, 11, "station.file", sameName);
+  assert.equal(videoThumb.bytes, JSON.stringify("video thumb"));
+  body = "";
+  assert.deepEqual(await asked(s, 12, "station.poster", { ...poster, refresh: true }), { ok: null, bytes: undefined });
+  assert.deepEqual(await asked(s, 13, "station.file", sameName), held(videoThumb));
+  body = "recovered";
+  const recovered = await asked(s, 14, "station.poster", poster);
+  assert.deepEqual(recovered, { ok: { type: "image/jpeg" }, bytes: "recovered" });
+  assert.deepEqual(await asked(s, 15, "station.poster", poster), held(recovered));
   // The whole file is read as it is opened: not kept.
   await asked(s, 5, "station.file", { ...thumb, thumb: false });
   await asked(s, 6, "station.file", { ...thumb, thumb: false });
@@ -4164,8 +4183,8 @@ test("what_a_chat_shows_small_is_read_once_and_kept_on_the_device", async () => 
   // The app started anew: still there.
   const later = await reopen(s);
   assert.deepEqual(await asked(later, 7, "station.file", thumb), held(small));
-  assert.deepEqual(await asked(later, 8, "station.poster", poster), held(jpeg));
-  assert.deepEqual([gets(s.host, "/sessions/k/files?name=a.png&thumb=1"), gets(s.host, "/sessions/k/poster?name=v.mp4")], [1, 1]);
+  assert.deepEqual(await asked(later, 8, "station.poster", poster), held(recovered));
+  assert.deepEqual([gets(s.host, "/sessions/k/files?name=a.png&thumb=1"), gets(s.host, "/sessions/k/poster?name=v.mp4")], [1, 4]);
   later.core.close();
 });
 
