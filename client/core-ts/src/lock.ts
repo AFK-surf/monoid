@@ -82,8 +82,9 @@ export class Signer {
   static readonly #cleaned = new WeakSet<Host>();
   static readonly #cleaning = new WeakSet<Host>();
   static readonly #runners = new WeakMap<Host, Runner>();
-  /// One turn per host: `load`, `make` and `recover` each run whole in it, so none reads or writes the key between
-  /// another's read and write.
+  /// One turn per host for what writes the key (`make`, `recover`): each reads the key kept again in it and writes
+  /// only by what that read found, so neither writes over a key the other wrote. A read alone (`load`) takes no turn,
+  /// and neither does what is read before: one that hangs never holds a person's action back.
   static readonly #turns = new WeakMap<Host, ReturnType<typeof Semaphore.makeUnsafe>>();
 
   static #turn<A, E>(host: Host, body: Effect.Effect<A, E>): Effect.Effect<A, E> {
@@ -107,10 +108,6 @@ export class Signer {
 
   /// The kept one; null when there is none (or this is no app).
   static load(host: Host): Effect.Effect<Signer | null, CoreError> {
-    return Signer.#turn(host, Signer.#load(host));
-  }
-
-  static #load(host: Host): Effect.Effect<Signer | null, CoreError> {
     if (!host.appKeys) return Effect.succeed(null);
     const seedOf = (v: Uint8Array | null) => (v !== null && v.length === 32 ? v : null);
     const plain = Effect.map(Effect.mapError(host.storageGet(Signer.KEY), asCoreError), seedOf);
@@ -151,41 +148,54 @@ export class Signer {
 
   /// The one an earlier install kept whose id is `id` (`Host.securePast`), kept again as this one: null when none is
   /// (settled), "unsettled" when `may` said no, before the read or before the write, or the key kept now is not `held`
-  /// (the one the caller knew: what it was asked for changed meanwhile, nothing is written, and it may be asked again).
-  /// Run in the turn of `load` and `make`, so a key they keep meanwhile is never written over; the key is read back
-  /// after it is sealed.
+  /// (the one the caller knew: what it was asked for changed meanwhile, nothing is written, and it may be asked again);
+  /// the key kept now, where that is `id` already (a recovery before wrote it, and its read back failed). Written in the turn
+  /// `make` writes in, so a key it keeps meanwhile is never written over; the key is read back after it is sealed.
   static recover(host: Host, id: string, held: string | null, may: () => boolean = () => true): Effect.Effect<Signer | null | "unsettled", CoreError> {
-    return Signer.#turn(host, Effect.gen(function* () {
+    return Effect.gen(function* () {
       const { securePast, secureSet, secureGet } = host;
       if (!host.appKeys || !securePast || !secureSet) return null;
       if (!may()) return "unsettled";
       const past = yield* Effect.mapError(securePast.call(host, Signer.KEY), asCoreError);
       const seed = past.find((v) => v.length === 32 && new Signer(v).id === id);
       if (!may()) return "unsettled";
+      console.error("DBG recover past read, seed", !!seed, "may", may());
       if (!seed) return null;
-      // (what is kept now, read in this turn: one a person's action made since the caller looked is not written over)
-      if (((yield* Signer.#load(host))?.id ?? null) !== held) return "unsettled";
-      yield* Effect.mapError(secureSet.call(host, Signer.KEY, seed, { user: false }), asCoreError);
-      if (secureGet) {
-        const back = yield* Effect.mapError(secureGet.call(host, Signer.KEY, { user: false }), asCoreError);
-        if (!back || hex(back) !== hex(seed)) return yield* Effect.fail(new CoreError("host", "the lock's signing key did not read back as it was sealed"));
-      }
-      return new Signer(seed);
-    }));
+      return yield* Signer.#turn(host, Effect.gen(function* () {
+        // (what is kept now, read in this turn: one a person's action made since the caller looked is not written over)
+        const kept = yield* Signer.load(host);
+        console.error("DBG recover turn kept", kept?.id, "held", held, "may", may());
+        if (!may()) return "unsettled";
+        if (kept?.id === id) return kept;
+        if ((kept?.id ?? null) !== held) return "unsettled";
+        yield* Effect.mapError(secureSet.call(host, Signer.KEY, seed, { user: false }), asCoreError);
+        if (secureGet) {
+          const back = yield* Effect.mapError(secureGet.call(host, Signer.KEY, { user: false }), asCoreError);
+          if (!back || hex(back) !== hex(seed)) return yield* Effect.fail(new CoreError("host", "the lock's signing key did not read back as it was sealed"));
+        }
+        return new Signer(seed);
+      }));
+    });
   }
 
-  /// The kept one, made the first time (sealed where the host seals).
+  /// The kept one, made the first time (sealed where the host seals): made only where none is kept, as read again in
+  /// the turn `recover` writes in.
   static make(host: Host): Effect.Effect<Signer, CoreError> {
-    return Signer.#turn(host, Effect.gen(function* () {
+    return Effect.gen(function* () {
       if (!host.appKeys) return yield* Effect.fail(new CoreError("lock_no_signer", "a web page signs nothing for the lock: use the desktop or Android app, or a passkey"));
-      const had = yield* Signer.#load(host);
+      const had = yield* Signer.load(host);
       if (had) return had;
-      const seed = new Uint8Array(32);
-      host.randomBytes(seed);
-      const kept = host.secureSet ? host.secureSet(Signer.KEY, seed, { user: false }) : host.storageSet(Signer.KEY, seed);
-      yield* Effect.mapError(kept, asCoreError);
-      return new Signer(seed);
-    }));
+      return yield* Signer.#turn(host, Effect.gen(function* () {
+        const now = yield* Signer.load(host);
+        console.error("DBG make turn now", now?.id);
+        if (now) return now;
+        const seed = new Uint8Array(32);
+        host.randomBytes(seed);
+        const kept = host.secureSet ? host.secureSet(Signer.KEY, seed, { user: false }) : host.storageSet(Signer.KEY, seed);
+        yield* Effect.mapError(kept, asCoreError);
+        return new Signer(seed);
+      }));
+    });
   }
 
   /// An entry, signed.

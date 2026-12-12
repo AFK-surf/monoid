@@ -168,17 +168,24 @@ async function heldRecovery() {
   return { r, lock, release: () => release.resolve() };
 }
 
-test("a key made while a recovery waits on the earlier installs' keys is the one kept, and the one the view signs with", async () => {
+test("a key made while a recovery waits on the earlier installs' keys is not written over by that recovery, and what is kept and what signs agree", async () => {
   const { r, lock, release } = await heldRecovery();
   const inner = r.core.inner;
-  // A person's action meanwhile: its key made (it takes its turn after the recovery's) and put forward.
-  const made = Effect.runPromise(Effect.map(Signer.make(inner.host), (s) => (signerKnown(inner, s.id), s.id)));
+  let wrote = 0;
+  const set = inner.host.secureSet!;
+  // A person's action meanwhile: its key made and put forward, while the recovery's read of the earlier keys is out.
+  const id = await Effect.runPromise(Effect.map(Signer.make(inner.host), (s) => (signerKnown(inner, s.id), s.id)));
+  inner.host.secureSet = (key, value, opts) => Effect.andThen(set(key, value, opts), Effect.sync(() => void (key === Signer.KEY && (wrote += 1))));
+  assert.equal(Effect.runSync(Signer.load(inner.host))!.id, id);
   release();
-  const id = await made;
   await r.host.time.pass(1_000);
   await lock();
-  assert.equal(Effect.runSync(Signer.load(inner.host))!.id, id, "the key a person's action was given is the one kept");
-  assert.equal(signerOf(inner), id, "and the one the view signs with");
+  // (that recovery was asked under no key: it writes nothing over the one made. The lock names the earlier one, so a
+  // later view recovers it over the one made, as the Pion core does, in one turn: what is kept is what signs)
+  const kept = Effect.runSync(Signer.load(inner.host))!.id;
+  assert.equal(signerOf(inner), kept, "what the view signs with is what is kept");
+  assert.equal(kept, signerOfLock(r));
+  assert.ok(wrote <= 1, "written at most once, by the later recovery");
 });
 
 test("a recovery whose key changed while it waited writes nothing", async () => {
@@ -204,6 +211,31 @@ test("a recovery whose lock no longer names that key by the time it is found wri
   await lock();
   assert.equal(r.host.secure.has(Signer.KEY), false, "nothing written for a lock that no longer names the key");
   assert.equal(signerOf(inner), null);
+});
+
+test("a key a recovery wrote whose read back failed is taken as it is by the next, not held back for ever", async () => {
+  const back = { fails: true };
+  const r = await rig((me) => ({ ws: genesis("ws", me, true) }), (host) => {
+    host.securePastValues.set(Signer.KEY, [host.secure.get(Signer.KEY)!.value]);
+    host.secure.set(Signer.KEY, { value: new Uint8Array(32).fill(9), user: false });
+  });
+  const inner = r.core.inner;
+  let writes = 0;
+  const set = inner.host.secureSet!;
+  inner.host.secureSet = (key, value, opts) => Effect.andThen(set(key, value, opts), Effect.sync(() => {
+    if (key === Signer.KEY) writes += 1;
+  }));
+  // (the first read after the key is written, its read back, fails once)
+  const get = inner.host.secureGet!;
+  inner.host.secureGet = (key, opts) => (key === Signer.KEY && back.fails && writes > 0 ? ((back.fails = false), Effect.fail(new HostError("secure.get: Keychain -25308"))) : get(key, opts));
+  const lock = await r.watch({ topic: "lock", workspace: "ws" });
+  await r.host.time.pass(1_000);
+  assert.equal(writes, 1, "written once, its read back failed");
+  lockSeen(inner).touch("lock ws");
+  await r.host.time.pass(1_000);
+  assert.equal((await lock()).signs, true);
+  assert.equal(signerOf(inner), signerOfLock(r));
+  assert.equal(writes, 1, "the key kept already is taken, not written again");
 });
 
 test("a recovery that found none is not asked again by a later view", async () => {
