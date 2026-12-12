@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
+import type { Inner } from "../src/core.ts";
 import { hooks } from "../src/core/execute.ts";
+import type { Host } from "../src/host.ts";
 import { CoreError, HostError } from "../src/error.ts";
 import { t } from "../src/i18n.ts";
 import { type Entry, Signer, entryHash, next, shortCode } from "../src/lock.ts";
@@ -150,7 +152,7 @@ test("a read of the earlier installs' keys that failed is tried again by a later
 });
 
 /// A rig keeping no key, whose lock names one an earlier install kept, with the read of the earlier installs' keys held.
-async function heldRecovery() {
+async function heldRecovery(spy?: (host: Host) => void) {
   const r = await rig((me) => ({ ws: genesis("ws", me, true) }), (host) => {
     host.securePastValues.set(Signer.KEY, [host.secure.get(Signer.KEY)!.value]);
     host.secure.delete(Signer.KEY);
@@ -163,29 +165,82 @@ async function heldRecovery() {
     asked.resolve();
     return Effect.andThen(Effect.promise(() => release.promise), past(key));
   };
+  // (what a test watches of the core's host, before the recovery begins: it takes the host's calls as it starts)
+  spy?.(r.core.inner.host);
   const lock = await r.watch({ topic: "lock", workspace: "ws" });
   await asked.promise;
   return { r, lock, release: () => release.resolve() };
 }
 
 test("a key made while a recovery waits on the earlier installs' keys is not written over by that recovery, and what is kept and what signs agree", async () => {
-  const { r, lock, release } = await heldRecovery();
+  let pasts = 0;
+  const writesAt: number[] = [];
+  const { r, lock, release } = await heldRecovery((host) => {
+    const past = host.securePast!;
+    host.securePast = (key) => ((pasts += 1), past(key));
+    const set = host.secureSet!;
+    host.secureSet = (key, value, opts) => Effect.andThen(set(key, value, opts), Effect.sync(() => void (key === Signer.KEY && writesAt.push(pasts))));
+  });
   const inner = r.core.inner;
-  let wrote = 0;
-  const set = inner.host.secureSet!;
   // A person's action meanwhile: its key made and put forward, while the recovery's read of the earlier keys is out.
   const id = await Effect.runPromise(Effect.map(Signer.make(inner.host), (s) => (signerKnown(inner, s.id), s.id)));
-  inner.host.secureSet = (key, value, opts) => Effect.andThen(set(key, value, opts), Effect.sync(() => void (key === Signer.KEY && (wrote += 1))));
-  assert.equal(Effect.runSync(Signer.load(inner.host))!.id, id);
+  writesAt.length = 0;
   release();
   await r.host.time.pass(1_000);
   await lock();
-  // (that recovery was asked under no key: it writes nothing over the one made. The lock names the earlier one, so a
-  // later view recovers it over the one made, as the Pion core does, in one turn: what is kept is what signs)
+  // (the recovery asked under no key writes nothing over the one made; the lock names the earlier one, so a later view
+  // recovers it over the one made, as the Pion core does, in one turn: what is kept is what signs)
+  assert.ok(pasts >= 1 && writesAt.every((n) => n >= 2), `written only by a later recovery: ${pasts} ${JSON.stringify(writesAt)}`);
   const kept = Effect.runSync(Signer.load(inner.host))!.id;
   assert.equal(signerOf(inner), kept, "what the view signs with is what is kept");
   assert.equal(kept, signerOfLock(r));
-  assert.ok(wrote <= 1, "written at most once, by the later recovery");
+  assert.notEqual(id, kept);
+});
+
+test("a recovery that finds a key kept since its caller looked, not yet put forward, writes nothing over it", async () => {
+  let wrote = 0;
+  const { r, lock, release } = await heldRecovery((host) => {
+    const set = host.secureSet!;
+    host.secureSet = (key, value, opts) => Effect.andThen(set(key, value, opts), Effect.sync(() => void (key === Signer.KEY && (wrote += 1))));
+  });
+  const inner = r.core.inner;
+  // (a key made, its maker not yet having said so: what the recovery's caller knew, no key, is no longer so)
+  const made = Effect.runSync(Signer.make(inner.host)).id;
+  wrote = 0;
+  release();
+  await r.host.time.pass(1_000);
+  await lock();
+  assert.equal(wrote, 0, "nothing written over the key kept since");
+  assert.equal(Effect.runSync(Signer.load(inner.host))!.id, made);
+});
+
+test("a recovery whose caller's key changes as it reads the key kept, in its turn, writes nothing", async () => {
+  let wrote = 0;
+  let armed = false;
+  let fired = false;
+  const holder: { inner?: Inner } = {};
+  const { r, lock, release } = await heldRecovery((host) => {
+    const set = host.secureSet!;
+    host.secureSet = (key, value, opts) => Effect.andThen(set(key, value, opts), Effect.sync(() => void (key === Signer.KEY && (wrote += 1))));
+    const past = host.securePast!;
+    host.securePast = (key) => Effect.tap(past(key), () => Effect.sync(() => void (armed = true)));
+    const get = host.secureGet!;
+    // (the first read of the key after the earlier keys came is the recovery's in its turn: a key put forward as it reads)
+    host.secureGet = (key, opts) => {
+      if (key === Signer.KEY && armed && holder.inner) {
+        armed = false;
+        fired = true;
+        signerKnown(holder.inner, `ed25519:${"ab".repeat(32)}`);
+      }
+      return get(key, opts);
+    };
+  });
+  holder.inner = r.core.inner;
+  release();
+  await r.host.time.pass(1_000);
+  await lock();
+  assert.ok(fired, "the key changed as the recovery read the key kept in its turn");
+  assert.equal(wrote, 0, "nothing written once its caller's key changed");
 });
 
 test("a recovery whose key changed while it waited writes nothing", async () => {

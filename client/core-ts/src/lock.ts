@@ -82,9 +82,9 @@ export class Signer {
   static readonly #cleaned = new WeakSet<Host>();
   static readonly #cleaning = new WeakSet<Host>();
   static readonly #runners = new WeakMap<Host, Runner>();
-  /// One turn per host for what writes the key (`make`, `recover`): each reads the key kept again in it and writes
-  /// only by what that read found, so neither writes over a key the other wrote. A read alone (`load`) takes no turn,
-  /// and neither does what is read before: one that hangs never holds a person's action back.
+  /// One turn per host for what writes the key (`make`, `recover`, `load` sealing a plain file from before): each reads
+  /// the key kept again in it and writes only by what that read found, so none writes over a key another wrote. A read
+  /// alone takes no turn, and neither does what is read before: one that hangs never holds a person's action back.
   static readonly #turns = new WeakMap<Host, ReturnType<typeof Semaphore.makeUnsafe>>();
 
   static #turn<A, E>(host: Host, body: Effect.Effect<A, E>): Effect.Effect<A, E> {
@@ -108,6 +108,12 @@ export class Signer {
 
   /// The kept one; null when there is none (or this is no app).
   static load(host: Host): Effect.Effect<Signer | null, CoreError> {
+    return Signer.#load(host, false);
+  }
+
+  /// `load`, in the turn already (`inTurn`, from `make` and `recover`) or not: a plain file from before is sealed in the
+  /// turn, after the sealed key is read again there, so it never writes over a key `make` or `recover` wrote.
+  static #load(host: Host, inTurn: boolean): Effect.Effect<Signer | null, CoreError> {
     if (!host.appKeys) return Effect.succeed(null);
     const seedOf = (v: Uint8Array | null) => (v !== null && v.length === 32 ? v : null);
     const plain = Effect.map(Effect.mapError(host.storageGet(Signer.KEY), asCoreError), seedOf);
@@ -137,12 +143,17 @@ export class Signer {
       }
       const old = yield* plain;
       if (!old) return null;
-      // Sealed, and read back the same, before the file goes: a failure on the way leaves the file as it was.
-      yield* Effect.mapError(secureSet.call(host, Signer.KEY, old, { user: false }), asCoreError);
-      const back = yield* sealed;
-      if (!back || hex(back) !== hex(old)) return yield* Effect.fail(new CoreError("host", "the lock's signing key did not read back as it was sealed"));
-      yield* Effect.mapError(host.storageDelete(Signer.KEY), asCoreError);
-      return new Signer(old);
+      const seal = Effect.gen(function* () {
+        const now = yield* sealed;
+        if (now) return new Signer(now);
+        // Sealed, and read back the same, before the file goes: a failure on the way leaves the file as it was.
+        yield* Effect.mapError(secureSet.call(host, Signer.KEY, old, { user: false }), asCoreError);
+        const back = yield* sealed;
+        if (!back || hex(back) !== hex(old)) return yield* Effect.fail(new CoreError("host", "the lock's signing key did not read back as it was sealed"));
+        yield* Effect.mapError(host.storageDelete(Signer.KEY), asCoreError);
+        return new Signer(old);
+      });
+      return yield* (inTurn ? seal : Signer.#turn(host, seal));
     });
   }
 
@@ -159,12 +170,10 @@ export class Signer {
       const past = yield* Effect.mapError(securePast.call(host, Signer.KEY), asCoreError);
       const seed = past.find((v) => v.length === 32 && new Signer(v).id === id);
       if (!may()) return "unsettled";
-      console.error("DBG recover past read, seed", !!seed, "may", may());
       if (!seed) return null;
       return yield* Signer.#turn(host, Effect.gen(function* () {
         // (what is kept now, read in this turn: one a person's action made since the caller looked is not written over)
-        const kept = yield* Signer.load(host);
-        console.error("DBG recover turn kept", kept?.id, "held", held, "may", may());
+        const kept = yield* Signer.#load(host, true);
         if (!may()) return "unsettled";
         if (kept?.id === id) return kept;
         if ((kept?.id ?? null) !== held) return "unsettled";
@@ -186,8 +195,7 @@ export class Signer {
       const had = yield* Signer.load(host);
       if (had) return had;
       return yield* Signer.#turn(host, Effect.gen(function* () {
-        const now = yield* Signer.load(host);
-        console.error("DBG make turn now", now?.id);
+        const now = yield* Signer.#load(host, true);
         if (now) return now;
         const seed = new Uint8Array(32);
         host.randomBytes(seed);
