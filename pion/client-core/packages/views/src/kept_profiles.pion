@@ -297,9 +297,38 @@ fn profile_rows_key(lang : String) -> String {
   "pion/1/" + lang + "/accounts-v3"
 }
 
-fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : base_codec::Json,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> (Array[base_codec::Json], sql::SqlResult[Int]) {
+/// Only immutable input objects from the same station and language can share a prepared row.
+pub struct PreparedProfiles {
+  db_id : Int
+  address : String
+  key : String
+  profiles : Array[base_codec::Json]
+  items : Array[base_codec::Json]
+}
+
+pub fn rewrite_kept_profiles_parsed(
+  db : sql::Sql, address : String, key : String, lang : String,
+  profiles : Array[base_codec::Json], revision : Int64, previous : Option[PreparedProfiles],
+  served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json,
+) -> sql::SqlResult[Option[PreparedProfiles]] {
+  if key != profile_rows_key(lang) || profiles.length() == 0 { return sql::SqlResult::Ok(None) }
+  let (items, written) = keep_prepared_profiles(db,address,profiles,lang,key,base_codec::json_int64(revision),served,decorate,previous=previous)
+  match written {
+    sql::SqlResult::Ok(n) if n > 0 => sql::SqlResult::Ok(Some(PreparedProfiles::{ db_id: db.id,address,key,profiles,items }))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : base_codec::Json,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json,previous : Option[PreparedProfiles] = None) -> (Array[base_codec::Json], sql::SqlResult[Int]) {
   let items : Array[base_codec::Json] = []
-  for p in profs { items.push(prepare_profile(address,decorate(p),lang,served)) }
+  for i in 0..<profs.length() {
+    let p = profs[i]
+    match previous {
+      Some(old) if old.db_id == db.id && old.address == address && old.key == key && i < old.profiles.length() && physical_equal(old.profiles[i], p) => items.push(old.items[i])
+      _ => items.push(prepare_profile(address, decorate(p), lang, served))
+    }
+  }
   if db.is_read_only() { return (items, sql::SqlResult::Ok(0)) }
   let rows_json = base_codec::json_stringify(base_codec::json_arr(items))
   let digest = crypto::sha256_hex(rows_json.to_bytes())

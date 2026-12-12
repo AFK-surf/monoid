@@ -921,19 +921,17 @@ fn StationEvents::write_overview(
     }
   } else { "" }
   // The trigger also protects other writers. Only undo a mark created by this patch.
-  let clear_mark = match edited {
-    Some(ed) if b.db.verified_tables.contains("pc_dirty") && !edits_touch_any(ed, store::PC_OVERVIEW_FIELDS) => {
-      match b.begin() {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-      match b.all("SELECT 1 FROM pc_dirty WHERE address = ? LIMIT 1", params=[base_codec::json_str(self.station)]) {
-        sql::SqlResult::Ok(rows) => rows.length() == 0
-        _ => false
-      }
+  let pc_edit = match edited { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
+  let clear_mark = if b.db.verified_tables.contains("pc_dirty") && !pc_edit {
+    match b.begin() {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
-    _ => false
-  }
+    match b.all("SELECT 1 FROM pc_dirty WHERE address = ? LIMIT 1", params=[base_codec::json_str(self.station)]) {
+      sql::SqlResult::Ok(rows) => rows.length() == 0
+      _ => false
+    }
+  } else { false }
   let st_gen_before = b.db.table_generation("station")
   let rows_before = rows_tables_of(b.db)
   // A full event has no patch base. Reuse a warm one only while this station's generation still matches.
@@ -974,7 +972,7 @@ fn StationEvents::write_overview(
       let mut fit_changed = false
       if b.db.verified_tables.contains("station_fit") {
         let profiled_unchanged = before.get("profiled").is_some() && before.get("profiled") == after.get("profiled")
-        let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prev_fields, edited)
+        let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prior_fields, edited)
         match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok((readable, fchg)) => {
@@ -985,12 +983,11 @@ fn StationEvents::write_overview(
         }
       }
       self.burst_rows_writes.push((rows_before, rows_tables_of(b.db)))
+      if pc_edit || clear_mark { self.rd.pc_reloaded = false }
       if prior != "" && before.get("profiled") != after.get("profiled") {
-        let parts = prior.split("/")
-        if parts.length() == 4 {
-          let lang = parts[2]
-          match views::rewrite_kept_profiles(b.db,self.station,prior,lang,present::fm_served,
-            fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled")) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
         }
       }
       let check_model = match edited {
@@ -1223,6 +1220,7 @@ fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst) -> 
     _ => ()
   }
   self.rd.kept = None
+  self.rd.pc_reloaded = true
   match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) =>
