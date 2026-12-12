@@ -654,9 +654,9 @@ export const CAUSES: Record<string, Cause> = {
   login: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "login")) },
   archiving: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "archiving")) },
   off: { run: ({ t, base }) => t.set(overview(station), overviewMoved(base, t.host.nowMs(), "off")) },
-  // Willow's Telegram connect: a new pairing code for it, and the code used by a second person (its users, the code gone).
-  telegramCode: { run: ({ t, base }) => t.set(overview("ws/willow"), telegramMoved(base, t.host.nowMs(), "code")) },
-  telegramPaired: { run: ({ t, base }) => t.set(overview("ws/willow"), telegramMoved(base, t.host.nowMs(), "paired")) },
+  // Willow's Telegram connect: the code used by a second person (its users). A new code for it reaches no topic asked
+  // here: only the wizard's `connectFlow` (a form's, in NOT_MEASURED) carries the overview's pairing.
+  telegramPaired: { run: ({ t, base }) => t.set(overview("ws/willow"), telegramMoved(base)) },
   // A preset of Maple's changed on another device (its `presets` event, read again).
   preset: { run: ({ t, base }) => t.set({ topic: "presets", station }, presetsChanged(base, t.host.nowMs())) },
   // One of the person's presets changed on another device of theirs, carried here as a station told it
