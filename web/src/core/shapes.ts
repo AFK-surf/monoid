@@ -1410,6 +1410,8 @@ export interface McpServer {
 	status: string;
 	toolCount: number;
 	tools?: string[];
+	/** Whether the server's tool list was truncated at the per-server limit (false from older stations). */
+	toolsTruncated?: boolean;
 	error?: string;
 }
 
