@@ -108,3 +108,19 @@ test "pool browser opens tabs behind in their own window and brings one forward 
   debug_assert(tab_string(created,"browserContextId") == "pool-context" && tab_string(created,"url") == "about:blank")
   debug_assert(tab_string(base_codec::json_obj(pool_tab_activate_args("tab-2")),"targetId") == "tab-2")
 }
+
+test "pool browser selects the primary tab before it sends the close command for the active child" {
+  let browser = match PoolBrowserHandle::new() { Ok(handle) => handle; Err(error) => panic(error) }
+  let chrome = PoolChrome::new(0L,-1,browser,LoginPageLife::new(),None)
+  for id in ["primary","child"] {
+    chrome.tabs.set(id,PoolTab::{id,session:id,url:"",title:"",loading:false,auth:""})
+  }
+  chrome.primary = "primary"
+  chrome.active = "child"
+  debug_assert(chrome.action(PoolBrowserAction::Close("primary")).is_ok())
+  debug_assert(chrome.active == "child" && chrome.next == 0)
+  // A missing socket makes the CDP send fail before any target event can arrive.
+  debug_assert(chrome.action(PoolBrowserAction::Close("child")).is_err())
+  debug_assert(chrome.active == "primary" && chrome.next == 1)
+  browser.commands.stop()
+}

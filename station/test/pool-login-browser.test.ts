@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { duplexPair } from "node:stream";
 import { test } from "node:test";
 import { statusServer } from "../src/api/status.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -11,6 +12,7 @@ import { PoolBrowserKind as Kind, poolBrowserAction, poolBrowserFrame, poolBrows
 import { poolCallbackPort, poolRequestAllowed, poolTabUrl } from "../src/browser/pool-navigation.ts";
 
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
+import { servePoolBrowser } from "../src/browser/pool-browser-stream.ts";
 import { PoolBrowser } from "../src/browser/pool-browser.ts";
 import { Tabs } from "../src/browser/tabs.ts";
 import { makeScreens } from "../src/screens/source.ts";
@@ -155,6 +157,14 @@ test("only the pool browser sees its tabs and all tab requests are checked", asy
     assert.equal(cdp.sent.some((call) => call.method === "Target.closeTarget"), false);
     browser.switchTab("popup");
     assert.equal(browser.tabs().active, "popup");
+    const selections: string[] = [];
+    browser.watch({ changed: () => selections.push(browser.tabs().active), ended() {} });
+    cdp.respond = (method, params) => {
+      if (method === "Target.closeTarget" && params.targetId === "popup") {
+        assert.equal(browser.tabs().active, primary);
+        assert.deepEqual(selections, [primary]);
+      }
+    };
     await browser.closeTab("popup");
     assert.equal(browser.tabs().active, primary);
     for (let i = 0; i < 6; i++) cdp.page(`popup-${i}`, "pool-context");
@@ -164,6 +174,85 @@ test("only the pool browser sees its tabs and all tab requests are checked", asy
     assert.equal(browser.open, false);
     assert.equal(disposed(), 1);
   } finally {
+    browser.close("cancelled");
+    browser.detach();
+    tabs.close();
+  }
+});
+
+test("a self-closing pool tab can lose its view before the browser sees the target close", { timeout: 5000 }, async () => {
+  const childView = new BrowserFixture();
+  const primaryView = new BrowserFixture();
+  const childPicture = Buffer.from([255, 216, 1, 255, 217]);
+  const primaryPicture = Buffer.from([255, 216, 2, 255, 217]);
+  for (const [view, sessionId, picture] of [[childView, "child-view", childPicture], [primaryView, "primary-view", primaryPicture]] as const) {
+    view.respond = (method) => {
+      if (method === "Target.attachToTarget") return Promise.resolve({ sessionId });
+      if (method === "Page.startScreencast") {
+        view.emit("Page.screencastFrame", { sessionId: 1, data: picture.toString("base64") }, sessionId);
+      }
+    };
+  }
+  let views = 0;
+  const { cdp, browser, tabs, primary } = await poolFixture(() => views++ === 0 ? childView : primaryView);
+  cdp.page("popup", "pool-context");
+  browser.switchTab("popup");
+  const [client, server] = duplexPair();
+  const serving = servePoolBrowser(server, Buffer.alloc(0), browser, () => true);
+  const chunks = client[Symbol.asyncIterator]();
+  const frames = poolBrowserRead(async () => {
+    const next = await chunks.next();
+    return next.done ? null : Buffer.from(next.value);
+  }, Buffer.alloc(0));
+  try {
+    let frame = false;
+    let state = false;
+    while (!frame || !state) {
+      const next = await frames.next();
+      assert.ok(next);
+      assert.notEqual(next.kind, Kind.ended, next.payload.toString());
+      if (next.kind === Kind.frame) {
+        assert.deepEqual(next.payload, childPicture);
+        frame = true;
+        client.write(poolBrowserFrame(Kind.ack, Buffer.alloc(0)));
+      }
+      if (next.kind === Kind.state) {
+        assert.equal(JSON.parse(next.payload.toString()).tabId, "popup");
+        state = true;
+      }
+    }
+    cdp.respond = (method) => {
+      if (method === "Page.getNavigationHistory" && browser.tabs().active === "popup") {
+        cdp.emit("Target.targetDestroyed", { targetId: "popup" });
+        return Promise.reject(new Error("the popup session is gone"));
+      }
+    };
+    childView.emit("Target.detachedFromTarget", { sessionId: "child-view" });
+    assert.equal(browser.tabs().active, "popup");
+
+    let switched = false;
+    for (;;) {
+      const next = await frames.next();
+      assert.ok(next);
+      assert.notEqual(next.kind, Kind.ended, next.payload.toString());
+      if (next.kind === Kind.tabs) {
+        const snapshot = JSON.parse(next.payload.toString());
+        assert.equal(snapshot.active, primary);
+        assert.deepEqual(snapshot.tabs.map((tab: { id: string }) => tab.id), [primary]);
+        switched = true;
+      }
+      if (next.kind === Kind.frame) {
+        assert.equal(switched, true);
+        assert.deepEqual(next.payload, primaryPicture);
+        assert.equal(views, 2);
+        break;
+      }
+    }
+  } finally {
+    client.destroy();
+    server.destroy();
+    await serving;
+    childView.close();
     browser.close("cancelled");
     browser.detach();
     tabs.close();

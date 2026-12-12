@@ -164,6 +164,10 @@ export class PoolBrowser {
 
   async closeTab(id: string): Promise<void> {
     if (this.open && id !== this.#primary && this.#pages.has(id)) {
+      if (this.#active === id) {
+        this.#active = this.#primary;
+        this.#changed();
+      }
       await this.#p.cdp.send("Target.closeTarget", { targetId: id });
     }
   }

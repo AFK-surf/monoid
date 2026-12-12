@@ -1,4 +1,4 @@
-// A second pool tab gives frames on real headless Chromium, and so does the first again after switching back.
+// Pool tabs give frames on real headless Chromium after a switch or a close.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
@@ -11,10 +11,14 @@ import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { duplexPair } from "node:stream";
 import { mock, test } from "node:test";
 import { promisify } from "node:util";
 import { connectCdp, type Cdp } from "../src/browser/cdp.ts";
+import { servePoolBrowser } from "../src/browser/pool-browser-stream.ts";
+import { PoolBrowserKind as Kind, type PoolBrowserTabs, poolBrowserFrame, poolBrowserRead } from "../src/browser/pool-browser-wire.ts";
 import { PoolBrowser } from "../src/browser/pool-browser.ts";
+import { jpegSize } from "../src/browser/view.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { platform } from "../src/platform/index.ts";
 
@@ -113,6 +117,54 @@ test("a second pool tab and the first one again both give JPEG frames on real Ch
     assert.deepEqual(browser.tabs().tabs.map((tab) => tab.id), [primary]);
     const { product } = await connection.send("Browser.getVersion");
     t.diagnostic(`${product}; JPEG frames: first tab ${first} B, second tab ${second} B, first tab again ${back} B; tabs after close 1`);
+
+    const pool = browser;
+    await t.test("closing the active second tab keeps the stream open and gives primary JPEG frames", async (t) => {
+      const [client, server] = duplexPair();
+      const serving = servePoolBrowser(server, Buffer.alloc(0), pool, () => true);
+      const chunks = client[Symbol.asyncIterator]();
+      const frames = poolBrowserRead(async () => {
+        const next = await chunks.next();
+        return next.done ? null : Buffer.from(next.value);
+      }, Buffer.alloc(0));
+      let snapshot: PoolBrowserTabs | undefined;
+      const receive = async (what: string) => {
+        const next = await wall.within(8000, frames.next(), `${what}: no stream frame`);
+        assert.ok(next, `${what}: the stream closed`);
+        assert.notEqual(next.kind, Kind.ended, next.payload.toString());
+        if (next.kind === Kind.tabs) snapshot = JSON.parse(next.payload.toString());
+        if (next.kind === Kind.frame) client.write(poolBrowserFrame(Kind.ack, Buffer.alloc(0)));
+        return next;
+      };
+      const nextFrame = async (what: string, active: (tabs: PoolBrowserTabs) => boolean) => {
+        for (;;) {
+          const next = await receive(what);
+          if (next.kind !== Kind.frame || !snapshot || !active(snapshot)) continue;
+          assert.ok(jpegSize(next.payload), `${what}: expected a JPEG with dimensions`);
+          return next.payload.length;
+        }
+      };
+      const tabAction = (action: { action: "open"; url: string } | { action: "close"; tabId: string }) => {
+        client.write(poolBrowserFrame(Kind.tab, Buffer.from(JSON.stringify(action))));
+      };
+      try {
+        await nextFrame("primary tab", (tabs) => tabs.active === primary);
+        tabAction({ action: "open", url: `https://${SITE}:${sitePort}/` });
+        const childJpeg = await nextFrame("active second tab", (tabs) => tabs.tabs.length === 2 && tabs.active !== primary);
+        const child = snapshot!.active;
+        tabAction({ action: "close", tabId: child });
+        const primaryJpeg = await nextFrame("primary tab after close", (tabs) => tabs.active === primary);
+        while (snapshot?.tabs.length !== 1) await receive("one tab after close");
+        assert.deepEqual(snapshot.tabs.map((tab) => tab.id), [primary]);
+        assert.equal(snapshot.active, primary);
+        assert.equal(client.destroyed, false);
+        t.diagnostic(`${product}; active tab 2 JPEG ${childJpeg} B; close(tab 2); primary JPEG ${primaryJpeg} B; tabs 1; stream open`);
+      } finally {
+        client.destroy();
+        server.destroy();
+        await serving;
+      }
+    });
   } finally {
     browser?.close("cancelled");
     browser?.detach();
