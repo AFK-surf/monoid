@@ -256,7 +256,7 @@ fn handle_connect_inbound_in_db(
           if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
           let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
           if run.runtime == "acp" && (picked.is_none() || !run.pinned || run.profile == "") {
-            return Err(reject("The ACP connect must bind one enabled profile that serves its model in the home workspace"))
+            return Err(reject(ACP_REFUSED))
           }
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
@@ -530,7 +530,9 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       v
     }
     Err(e) => {
-      match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      // (a Telegram message whose new chat is refused for good is acked, so the bot's offset moves on and no update waits
+      // behind it for ever; its thread is told below. Any other error is not: the update comes again)
+      match ack { Some(ch) => { let _ = ch.send(ev.kind == "telegram" && inbound_refused_for_good(e)) }; None => () }
       match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
       match refusal {
         Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
