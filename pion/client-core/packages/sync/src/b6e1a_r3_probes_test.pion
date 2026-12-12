@@ -598,7 +598,14 @@ fn review_r13_send(finish : Bool) -> Unit {
     }
   }
   let active : Array[String] = []
-  for key in core.local_outbox.delivering_threads.keys() { active.push(core.local_outbox.delivering_threads.get(key).unwrap_or("")) }
+  let posts = core.local_outbox.delivering_threads.buckets
+  for station in posts.keys() {
+    if posts.get(station) is Some(bucket) {
+      for key in bucket.keys() {
+        if bucket.get(key) is Some(delivery) { active.push(delivery.key) }
+      }
+    }
+  }
   let first_still_delivering = active.join(",").contains("r13-first")
   b6e1a_cc_must(!first_still_delivering, "first message still delivering after 420s: " + active.join(",") + " posts=" + reads[0].to_string() + " pongs=" + pongs.to_string())
 }
