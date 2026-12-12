@@ -37,7 +37,7 @@ test "a chat whose station is away offers 在其他 station 接着做; Maple pic
   t.click(.MenuItem, label="Maple")
   t.run_for(ui::move_most_ms)
   for words in [
-    "切换 Station", "Willow", "Maple", "从备份开启新对话，与原对话各自继续、不再同步。",
+    "切换 Station", "Willow", "Maple", "从备份或本地缓存开启新对话，可能缺少未同步的最新消息，且与原对话各自继续、不再同步。",
     "仅保留聊天记录，原工作目录的文件和未推送提交不会带过去。",
   ] {
     if !(t.find(words) is Some(_)) { panic("assertion failed at chat_handoff_wbtest.mbt:39: \{words}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
@@ -86,9 +86,9 @@ test "a refused 接着做 says the station's words in its dialog; asked again, t
 }
 
 ///|
-test "a chat whose station answers offers no 在其他 station 接着做" {
+test "a chat whose station answers also offers 在其他 station 接着做" {
   let calls : Array[Made] = []
   let t = handoff_tester(calls, "chat-actions")
   if !(t.find("分享") is Some(_) || t.find("重命名") is Some(_)) { panic("assertion failed at chat_handoff_wbtest.mbt:88: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
-  if !(t.find("在其他 station 接着做") is Option::None) { panic("assertion failed at chat_handoff_wbtest.mbt:89: expected true") }
+  if !(t.find("在其他 station 接着做") is Some(_)) { panic("assertion failed at chat_handoff_wbtest.mbt:89: expected 在其他 station 接着做 while station answers") }
 }

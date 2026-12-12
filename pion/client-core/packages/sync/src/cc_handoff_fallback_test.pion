@@ -1,0 +1,56 @@
+// Real-SQLite unit test for `ClientCore::build_handoff_fallback` and `enrich_handoff_req` (1:1 with `handoff-fallback.ts`).
+
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+
+test "build_handoff_fallback reads cached thread, entries, outbox, and agents from SQLite" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, sh)
+  let origin_st = OPS_WS + "/origin-1"
+  let target_st = OPS_WS + "/target-2"
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO thread (station, id, listed, last, sort_at, created_at, json) VALUES (?, ?, 1, 2, 2000, 1000, ?)",
+    params=[
+      base_codec::json_str(origin_st),
+      base_codec::json_int(7),
+      base_codec::json_str("{\"id\":7,\"title\":\"A100 calc\"}"),
+    ],
+  )
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, last_active, json) VALUES (?, ?, 0, 1, 7, ?, 2000, ?)",
+    params=[
+      base_codec::json_str(origin_st),
+      base_codec::json_str("chat:1"),
+      base_codec::json_str("chat:1"),
+      base_codec::json_str("{\"id\":\"chat:1\",\"thread\":7,\"session\":\"chat:1\",\"title\":\"A100 calc\",\"agents\":[{\"key\":\"chat:1\",\"runtime\":\"claude\",\"model\":\"opus\"}]}"),
+    ],
+  )
+  let _ = store::log_put(core.db, "entry", origin_st, 7, [
+    (1, "{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"u@x\",\"authorName\":\"Alice\",\"text\":\"first\",\"at\":1000,\"attachments\":[{\"name\":\"a.png\"}]}"),
+    (2, "{\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"chat:1\",\"text\":\"reply\",\"at\":2000}"),
+  ])
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, ?, ?)",
+    params=[
+      base_codec::json_str(origin_st),
+      base_codec::json_int(7),
+      base_codec::json_str("[{\"text\":\"unsent question\",\"createdAt\":3000,\"state\":\"sending\"}]"),
+    ],
+  )
+  let fb = match core.build_handoff_fallback(target_st, "origin-1", 7L) {
+    Some(v) => v
+    None => panic("expected fallback snapshot")
+  }
+  let s = base_codec::json_stringify(fb)
+  ch_must(s.contains("\"title\":\"A100 calc\""), "title: " + s)
+  ch_must(s.contains("\"made\":3000"), "made includes outbox: " + s)
+  ch_must(s.contains("\"text\":\"first\""), "first entry: " + s)
+  ch_must(s.contains("\"a.png\""), "attachment name: " + s)
+  ch_must(s.contains("\"text\":\"unsent question\""), "outbox message: " + s)
+  ch_must(s.contains("\"runtime\":\"claude\""), "agent runtime: " + s)
+  ch_must(core.build_handoff_fallback(target_st, "origin-1", 999L).is_none(), "missing thread returns None")
+  sh.dispose()
+}

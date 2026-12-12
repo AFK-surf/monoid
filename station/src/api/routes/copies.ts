@@ -206,11 +206,11 @@ export const routes = ({
       }
     },
   },
-  // Chat `thread` of station `origin` (one of the asker's workspace that does not answer) gone on with in a new chat of
-  // the asker's here, its first message a handoff prompt read from the copy a station keeps of it: `{session, thread}`
-  // of the chat opened; asked again with the same `key`, the same chat. Refused in words where that station answers (the chat goes on there), where no station keeps a
-  // copy of it, or where the copy does not hold the chat. Refused too while this station hands the asker's workspace's
-  // chats to another, as POST /sessions is.
+  // Chat `thread` of station `origin` gone on with in a new chat of the asker's here, its first message a handoff
+  // prompt read from the copy a station keeps of it or from the bounded cached snapshot (`fallback`) the client sent:
+  // `{session, thread}` of the chat opened; asked again with the same `key`, the same chat. Refused in words where no
+  // station keeps a copy of it (or the copy does not hold the chat) and no fallback was given. Refused too while this
+  // station hands the asker's workspace's chats to another, as POST /sessions is.
   {
     method: "POST",
     pattern: /^\/copies\/handoff$/,
@@ -221,7 +221,7 @@ export const routes = ({
       if (typeof b?.origin !== "string" || typeof b?.thread !== "number") return error(400, "origin (the station's id) and thread (its chat's id) are needed");
       const named = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim().slice(0, 200) : null);
       try {
-        const done = await handoff({ ws: r.viewer.workspace, origin: b.origin, thread: b.thread, by: r.viewer.email, lang: r.lang, runtime: named(b.runtime), model: named(b.model), key: named(b.key) });
+        const done = await handoff({ ws: r.viewer.workspace, origin: b.origin, thread: b.thread, by: r.viewer.email, lang: r.lang, runtime: named(b.runtime), model: named(b.model), key: named(b.key), ...(b.fallback !== undefined ? { fallback: b.fallback } : {}) });
         return json(200, JSON.stringify(done));
       } catch (e) {
         return error(e instanceof HandoffRefused ? e.status : 500, (e as Error).message);

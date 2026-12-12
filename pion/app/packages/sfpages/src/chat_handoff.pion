@@ -17,16 +17,32 @@ import "view"
 // refusal said in the station's own words in the dialog, to try again or let go of.
 
 ///|
-/// The 在其他 station 接着做 of chat `r`'s menu, opened from `from`: where its station does not answer (its page's view
-/// `offline`), its thread is known and its workspace has another station; else none.
-fn chat_handoff_item(src : sfbase::Source, r : sfbase::ChatRef, from~ : () -> sf::Beside) -> Option[sf::MenuItem] {
-  guard sfbase::chat_view_now(src, r) is Some(cv) && cv.offline else { return Option::None }
-  guard cv.thread is Some(thread) else { return Option::None }
+/// The 在其他 station 接着做 of chat `r` (thread `thread`), opened from `from`: offered whenever its workspace has
+/// another station, whether its own station answers or not (so a stalled or offline station never blocks switching).
+fn chat_handoff_for(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : () -> sf::Beside) -> Option[sf::MenuItem] {
   let others = handoff_stations(src, r)
   guard !others.is_empty() else { return Option::None }
   Some(sf::menu_item_of(sf::t("web-pages.chat.handoff.menu"), icon="move", further=true, fn() {
     open_chat_handoff(src, r, thread, from=from())
   }),)
+}
+
+///|
+/// The 在其他 station 接着做 of chat `r`'s page menu, opened from `from`: where its thread is known and its workspace
+/// has another station; else none.
+fn chat_handoff_item(src : sfbase::Source, r : sfbase::ChatRef, from~ : () -> sf::Beside) -> Option[sf::MenuItem] {
+  guard sfbase::chat_view_now(src, r) is Some(cv) else { return Option::None }
+  guard cv.thread is Some(thread) else { return Option::None }
+  chat_handoff_for(src, r, thread, from=from)
+}
+
+///|
+/// The 在其他 station 接着做 of chat row `item`'s menu, opened from `from`: where its thread is known and its
+/// workspace has another station; else none.
+fn chat_row_handoff_item(src : sfbase::Source, item : sfbase::ChatItem, from~ : () -> sf::Beside) -> Option[sf::MenuItem] {
+  guard !item.pending else { return Option::None }
+  guard item.thread is Some(thread) else { return Option::None }
+  chat_handoff_for(src, row_ref(item), thread, from=from)
 }
 
 ///|

@@ -132,7 +132,7 @@ async function workspace(bKeeps: boolean) {
   const thread = made.store.sessionThreads("chat:a")[0]!.thread.id;
   const deps: HandoffDeps = { here: () => B, attached: () => true, roster: () => mesh.roster.map((s) => ({ id: s, name: s.slice(0, 4) })), ask: (s, r) => b.bus.ask(s, r), copies: b.copies, open: (o) => openHandoffChat(rig.hub, o) };
   const handoffs = new Handoffs(deps);
-  const ask = (origin: string, t: number, key: string | null = null, by = handoffs) => by.ask({ ws: HOME, origin, thread: t, by: "q@x", lang: "en", runtime: null, model: null, key });
+  const ask = (origin: string, t: number, key: string | null = null, by = handoffs, fallback?: unknown) => by.ask({ ws: HOME, origin, thread: t, by: "q@x", lang: "en", runtime: null, model: null, key, ...(fallback !== undefined ? { fallback } : {}) });
   return { mesh, A, B, E, a, b, rig, made, thread, keptBy, ask, deps, before: opened(rig, 0).threads };
 }
 
@@ -160,19 +160,41 @@ function opened(rig: Rig, thread: number) {
   }
 }
 
-test("an away station's chat goes on on another station from the copy a keeper holds, in a new chat with a handoff prompt", { skip }, async () => {
+test("an away or answering station's chat goes on on another station from the copy a keeper holds or cached fallback, in a new chat with a handoff prompt", { skip }, async () => {
   const w = await workspace(false);
-  // (A answers: the chat goes on there, nothing read of its copy)
-  const up = await refused(w.ask(w.A, w.thread));
-  assert.equal(up.status, 409);
-  assert.match(up.message, /aaaa answers, so the chat goes on there: open it on aaaa, or move it to this station/);
-  assert.equal(opened(w.rig, 0).threads, w.before, "no chat opened while A answers");
-  assert.equal([...w.mesh.asked.values()].some((m) => m.has("replica.chat")), false);
+  // (A still answers: handoff is allowed anytime, reading from the keeper copy without blocking on A)
+  const whileUp = await w.ask(w.A, w.thread, "while-up");
+  await settle();
+  assert.equal(whileUp.keptBy, w.keptBy.find((s) => s !== w.B));
+  assert.equal(whileUp.source, "backup");
+  assert.equal(opened(w.rig, 0).threads, w.before + 1, "chat opened even while A answers");
 
   // A station whose copy no station keeps (every station that could keep one answers that it keeps none)
   const none = await refused(w.ask(w.E, 1));
   assert.equal(none.status, 404);
   assert.match(none.message, /No station keeps a backup of eeeeeeee's chats, so this chat cannot go on from one: open it on eeeeeeee once it is back/);
+
+  // Same station with client-cached fallback: opens from local cache when no station backup exists
+  const fromCache = await w.ask(w.E, 1, "cache-fallback", undefined, {
+    title: "Cached chat",
+    made: 1_700_000_005_000,
+    entries: [
+      { n: 1, kind: "message", author_kind: "person", author: "q@x", text: "cached question", at: 1_700_000_000_000, files: ["doc.md"] },
+      { n: 2, kind: "message", author_kind: "agent", author: "chat:e", text: "cached answer", at: 1_700_000_005_000, files: [] },
+    ],
+    sessions: [{ key: "chat:e", runtime: "claude", model: null, left_at: null }],
+  });
+  await settle();
+  assert.equal(fromCache.keptBy, "");
+  assert.equal(fromCache.source, "cache");
+  assert.equal(fromCache.title, "Cached chat");
+  const cachedOpened = opened(w.rig, fromCache.thread);
+  assert.equal(cachedOpened.t.title, "Cached chat");
+  const cachedText = cachedOpened.entries[0]!.text as string;
+  assert.ok(cachedText.includes("from the messages cached on the member's device"), cachedText);
+  assert.ok(cachedText.includes("Unsynced or newer messages and edits"), cachedText);
+  assert.ok(cachedText.includes("cached question"), cachedText);
+  assert.ok(cachedText.includes("cached answer"), cachedText);
 
   // A goes away; B keeps no copy of it, and asks the station that keeps it first
   w.a.up = false;
@@ -180,10 +202,11 @@ test("an away station's chat goes on on another station from the copy a keeper h
   const done = await w.ask(w.A, w.thread);
   await settle();
   assert.equal(done.keptBy, w.keptBy.find((s) => s !== w.B), "read where the copy is kept, in the order of its keepers");
+  assert.equal(done.source, "backup");
   assert.equal(w.mesh.asked.get(done.keptBy)?.get("replica.chat"), 1);
   assert.equal(done.title, "Chat chat:a");
   const { t, entries, threads } = opened(w.rig, done.thread);
-  assert.equal(threads, w.before + 1, "one chat more on B: the new one, none of A's rows");
+  assert.equal(threads, w.before + 3, "three chats opened on B: whileUp, cache fallback, and away backup");
   assert.equal(t.title, "Chat chat:a");
   assert.equal(t.surface, "chat");
   assert.equal(entries.length, 1, "its first message, the prompt");
@@ -192,7 +215,7 @@ test("an away station's chat goes on on another station from the copy a keeper h
   assert.equal(first.author, "q@x", "said as the member who asked");
   const text = first.text as string;
   for (const said of [
-    `This chat continues the chat "Chat chat:a" of station aaaa (chat ${w.thread} there). Station aaaa does not answer now`,
+    `This chat continues the chat "Chat chat:a" of station aaaa (chat ${w.thread} there) on station `,
     "from the backup of it that station",
     "Station aaaa may still be running. This chat and that one go on apart from here",
     "The working directory stayed on station aaaa: its files, its branches and the commits it did not push are not on this station.",
@@ -207,6 +230,19 @@ test("an away station's chat goes on on another station from the copy a keeper h
   assert.ok(text.indexOf("chat:a says 1") < text.indexOf("chat:a says 29"), "oldest first");
   // (another workspace's chat, the deleted one and the archived one are not in it)
   for (const not of ["chat:o says", "chat:gone says", "chat:b says"]) assert.equal(text.includes(not), false, not);
+
+  // When device cache has strictly newer entries than the keeper backup, prefer the newer cache while preserving title/sessions
+  const newerCache = await w.ask(w.A, w.thread, "newer-cache", undefined, {
+    entries: [
+      { n: 999, kind: "message", author_kind: "person", author: "q@x", text: "sent after last backup", at: 1_700_000_099_000, files: [] },
+    ],
+  });
+  await settle();
+  assert.equal(newerCache.source, "cache");
+  assert.equal(newerCache.keptBy, "");
+  assert.equal(newerCache.title, "Chat chat:a", "inherits title from backup when fallback omitted it");
+  const newerText = opened(w.rig, newerCache.thread).entries[0]!.text as string;
+  assert.ok(newerText.includes("sent after last backup"), newerText);
 
   // A chat A's copy does not hold
   const noChat = await refused(w.ask(w.A, 987_654));

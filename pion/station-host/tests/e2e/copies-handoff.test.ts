@@ -50,13 +50,11 @@ test("a chat of a station gone on with on another from its copy, over the member
     // answered in Chinese, Node's langOfCore, held below)
     const handoff = (o: object, lang: Record<string, string> = { "stillfail-lang": "en" }) => adminRaw(member.conn, "POST", "/copies/handoff", { "content-type": "application/json", ...lang }, Buffer.from(JSON.stringify(o)));
 
-    // (refused before anything is read: alpha answers; a chat of beta's own; what the body lacks)
-    const up = await handoff({ origin: a.id, thread: one.thread, key: "k1" });
-    assert.equal(up.status, 409, up.body.toString());
-    assert.equal(json(up.body).error, "alpha answers, so the chat goes on there: open it on alpha, or move it to this station");
-    const unsaid = await handoff({ origin: a.id, thread: one.thread, key: "k1" }, {});
-    assert.equal(unsaid.status, 409, unsaid.body.toString());
-    assert.equal(json(unsaid.body).error, "alpha 还在回应，这个对话在那里继续：去 alpha 上打开它，或者把它迁移到这台 station");
+    // (allowed even while alpha answers; still refused for a chat of beta's own or malformed body)
+    const up = await handoff({ origin: a.id, thread: one.thread, key: "k-up" });
+    assert.equal(up.status, 200, up.body.toString() + "\n" + both());
+    assert.equal(json(up.body).keptBy, b.id);
+    assert.equal(json(up.body).source, "backup");
     const own = await handoff({ origin: b.id, thread: 1 });
     assert.equal(own.status, 400);
     assert.equal(json(own.body).error, "This chat is on this station: open it here");
@@ -71,11 +69,12 @@ test("a chat of a station gone on with on another from its copy, over the member
     assert.equal(done.status, 200, done.body.toString() + "\n" + both());
     const opened = json(done.body);
     assert.equal(opened.keptBy, b.id, "beta keeps the copy: read here");
+    assert.equal(opened.source, "backup");
     assert.match(opened.session, /^chat:c-[0-9a-f]{32}$/);
     assert.equal(typeof opened.until, "number");
     const said = await texts(beta.door, opened.thread);
     assert.ok(said[0]?.startsWith(`This chat continues the chat "`), JSON.stringify(said));
-    assert.ok(said[0]!.includes(`of station alpha (chat ${one.thread} there). Station alpha does not answer now, so the chat goes on here, on station beta, from the backup of it that station beta keeps.`), said[0]);
+    assert.ok(said[0]!.includes(`of station alpha (chat ${one.thread} there) on station beta, from the backup of it that station beta keeps.`), said[0]);
     assert.ok(said[0]!.includes("the chat to go on with elsewhere"), "its messages: " + said[0]);
     assert.ok(said[0]!.endsWith("Read these messages. Then say in this chat where the work stands and what you will do next."));
     // (asked again with the same key: the same chat, nothing said twice)
@@ -87,6 +86,23 @@ test("a chat of a station gone on with on another from its copy, over the member
     const noChat = await handoff({ origin: a.id, thread: 999999 });
     assert.equal(noChat.status, 404, noChat.body.toString());
     assert.equal(json(noChat.body).error, "alpha's backup does not hold this chat (it may have begun after the last backup): open it on alpha once it is back");
+    // (a station whose copy no one keeps, with client cached fallback: opens from cache)
+    const fromCache = await handoff({
+      origin: "9".repeat(64),
+      thread: 1,
+      key: "k-cache",
+      fallback: {
+        title: "Cached offline chat",
+        made: 1700000001000,
+        entries: [{ n: 1, kind: "message", author_kind: "person", author: "member", text: "from local cache", at: 1700000001000, files: [] }],
+      },
+    });
+    assert.equal(fromCache.status, 200, fromCache.body.toString() + "\n" + both());
+    assert.equal(json(fromCache.body).keptBy, "");
+    assert.equal(json(fromCache.body).source, "cache");
+    const cacheSaid = await texts(beta.door, json(fromCache.body).thread);
+    assert.ok(cacheSaid[0]!.includes("from the messages cached on the member's device"), cacheSaid[0]);
+    assert.ok(cacheSaid[0]!.includes("from local cache"), cacheSaid[0]);
     // (a station whose copy may be on one that does not answer, alpha now: not taken for one that keeps none)
     const nobody = await handoff({ origin: "9".repeat(64), thread: 1 });
     assert.equal(nobody.status, 503, nobody.body.toString());

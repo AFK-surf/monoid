@@ -445,6 +445,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             }
             return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id))
           }
+          let req = if call_name == "copies.handoff" { self.enrich_handoff_req(st_target, req) } else { req }
           return Some(self.call_station_read(id, call_name, req, st_target))
         }
       }
