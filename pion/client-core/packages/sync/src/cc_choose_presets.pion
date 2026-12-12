@@ -74,7 +74,9 @@ fn own_preset_cmp(a : OwnPresetKey, b : OwnPresetKey) -> Int {
 /// (those used first, by how much and how lately, else as made), then those a station from before up now lists that
 /// they made and the device holds nothing of; each with its station's address and name.
 fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online : Array[base_codec::Json], usage : Map[String, (Double, Double)]) -> Array[(base_codec::Json, String, String)] {
-  let (records, before) = self.choose_presets_held(scope_ws)
+  // (read once a text: the records not deleted listed apart, so deletions are never walked again)
+  let held = self.choose_presets_kept(scope_ws)
+  let before = match held { Some(h) => h.before; None => [] }
   let names : Map[String, String] = Map::new()
   let listed = self.choose_listed(scope_ws)
   for i in 0..<listed.length() {
@@ -82,12 +84,11 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
   }
   // (each record's order read once, then a stable merge sort: as the insertion it was, ties kept as found)
   let live : Array[OwnPresetKey] = []
-  for i in 0..<records.length() {
+  let (records, live_at) = match held { Some(h) => (h.records, h.live); None => ([], []) }
+  for i in live_at {
     let r = records[i].1
-    if !preset_gone(r) {
-      let id = match cj_string(r, "id") { Some(x) => x; None => "" }
-      live.push(OwnPresetKey::{ p: r, id: id, usage: usage.get(id), created: match present::cj_num(r, "createdAt") { Some(x) => x; None => 0.0 } })
-    }
+    let id = match cj_string(r, "id") { Some(x) => x; None => "" }
+    live.push(OwnPresetKey::{ p: r, id: id, usage: usage.get(id), created: match present::cj_num(r, "createdAt") { Some(x) => x; None => 0.0 } })
   }
   let sorted = views::js_sort(live, own_preset_cmp)
   let out : Array[(base_codec::Json, String, String)] = []
@@ -99,9 +100,6 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
   if email.length() == 0 || before.length() == 0 {
     return out
   }
-  // (the ids the device holds a record of, deletions too, read once where a station from before lists any)
-  let held : Map[String, Bool] = Map::new()
-  let mut held_read = false
   for i in 0..<online.length() {
     let s = online[i]
     let at = match cj_string(s, "station") {
@@ -115,13 +113,9 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
         Some(x) => x
         None => continue
       }
-      if !held_read {
-        held_read = true
-        for k in 0..<records.length() {
-          held.set(records[k].0, true)
-        }
-      }
-      if held.contains(id) || present::mn_lower(match present::cj_text(p, "createdBy") { Some(x) => x; None => "" }) != email {
+      // (the device holds a record of it, a deletion too)
+      let kept = match held { Some(h) => h.first.contains(id); None => false }
+      if kept || present::mn_lower(match present::cj_text(p, "createdBy") { Some(x) => x; None => "" }) != email {
         continue
       }
       out.push((p, at, match cj_string(s, "name") { Some(n) => n; None => "" }))

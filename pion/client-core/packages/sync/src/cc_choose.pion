@@ -82,6 +82,28 @@ struct ChooseState {
   mut online : Option[(String) -> Bool]
   /// The wall clock where the host has one (else the core's).
   wall_now : ChooseClock
+  /// The last `presetRecords` read and parsed (`choose_presets_kept`), one workspace's of one database at a time.
+  mut presets_held : Option[ChoosePresetsHeld]
+}
+
+/// `heldOf` of one text of `workspace_pref(ws, "presetRecords")`, parsed once: its records in the order kept (deletions
+/// and an id kept twice too), the first of each id, those not deleted, and its stations from before. Shared: read only.
+struct ChoosePresetsHeld {
+  db_id : Int
+  ws : String
+  text : String
+  records : Array[(String, base_codec::Json)]
+  first : Map[String, Int]
+  live : Array[Int]
+  before : Array[String]
+}
+
+/// The device's record of preset `id`, the first kept of that id (a deletion too).
+fn ChoosePresetsHeld::get(self : ChoosePresetsHeld, id : String) -> Option[base_codec::Json] {
+  match self.first.get(id) {
+    Some(i) => Some(self.records[i].1)
+    None => None
+  }
 }
 
 /// A station's models as made of one overview (`stationModels`' `stationMade`): the overview as written, the minute and
@@ -125,6 +147,7 @@ fn ChooseState::new() -> ChooseState {
     usual_cache_db_id: -1,
     usual_cache_gen: -1L,
     usual_cache: Map::new(),
+    presets_held: None,
     models_runs: 0,
     touched: false,
     record_reads: None,
@@ -165,6 +188,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.usual_cache.clear()
   self.usual_cache_db_id = -1
   self.usual_cache_gen = -1L
+  self.presets_held = None
   self.touched = true
 }
 
@@ -182,6 +206,10 @@ fn choose_keys_where[V](m : Map[String, V], pred : (String) -> Bool) -> Array[St
 
 /// What is held of workspace `ws` and its stations let go of (it was taken from the account).
 fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array[String]) -> Unit {
+  match self.presets_held {
+    Some(h) => if h.ws == ws { self.presets_held = None }
+    None => ()
+  }
   let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || present::ch_has(stations, st) }
   // (a pick's key names its station: `pick\u{1}<station>\u{1}<of>`)
   let pick_of = fn(k : String) -> Bool {
@@ -879,6 +907,51 @@ fn ClientCore::choose_presets_held(self : ClientCore, ws : String) -> (Array[(St
   (records, present::ch_strings(present::cj_arr(raw, "before")))
 }
 
+/// `heldOf` as `choose_presets_held` reads it, for the new chat's page, its stamp and what is picked there (writes and
+/// the other pages read it whole each time), parsed once a text: read again each time (the workspace readable, the
+/// text as the store has it now), the last parse taken only for the same database, workspace and text. `None` where
+/// nothing is read; nothing kept of a read refused, failed or empty.
+fn ClientCore::choose_presets_kept(self : ClientCore, ws : String) -> Option[ChoosePresetsHeld] {
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    match self.choose.presets_held {
+      Some(h) => if h.ws == ws { self.choose.presets_held = None }
+      None => ()
+    }
+    return None
+  }
+  let text = match store::get_workspace_pref(self.db, ws, "presetRecords") {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => return None
+  }
+  match self.choose.presets_held {
+    Some(h) => if h.db_id == self.db.id && h.ws == ws && (physical_equal(h.text, text) || h.text == text) { return Some(h) }
+    None => ()
+  }
+  let raw = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  if !present::cj_is_obj(raw) {
+    return None
+  }
+  let records = if present::cj_is_obj(present::cj_at(raw, "records")) { present::cj_fields(present::cj_at(raw, "records")) } else { [] }
+  let first : Map[String, Int] = Map::new()
+  let live : Array[Int] = []
+  for i in 0..<records.length() {
+    if !first.contains(records[i].0) {
+      first.set(records[i].0, i)
+    }
+    if !preset_gone(records[i].1) {
+      live.push(i)
+    }
+  }
+  let held = ChoosePresetsHeld::{ db_id: self.db.id, ws: ws, text: text, records: records, first: first, live: live, before: present::ch_strings(present::cj_arr(raw, "before")) }
+  if records.length() > 0 || held.before.length() > 0 {
+    self.choose.presets_held = Some(held)
+  }
+  Some(held)
+}
+
 /// `isGone`: a deletion kept.
 fn preset_gone(r : base_codec::Json) -> Bool {
   present::cj_true(r, "gone")
@@ -985,8 +1058,10 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
     Some(s) => s
     None => ""
   }
-  let (records, before) = self.choose_presets_held(scope_ws)
-  match held_record(records, id) {
+  let held = self.choose_presets_kept(scope_ws)
+  let before = match held { Some(h) => h.before; None => [] }
+  let own_held = match held { Some(h) => h.get(id); None => None }
+  match own_held {
     Some(own) =>
     return if preset_gone(own) {
       None
