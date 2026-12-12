@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Data, dbName } from "../src/data.ts";
 import { CHAT_COUNTS_REMAKE, countsBeforeDerive } from "../src/db/chat-counts.ts";
+import { ENTRY_THING_PRED } from "../src/db/entry-things.ts";
 import { CHAT_READS } from "../src/db/chat-reads.ts";
 import { CHAT_REMAKE, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY } from "../src/db/schema.ts";
 import { Bridge, BridgeHost, type Native } from "../src/hosts/bridge.ts";
@@ -47,7 +48,43 @@ async function openData(sql: NodeSql) {
   return { data, runner, host };
 }
 
-test("entry_things is deferred on nonempty databases and optional on a future read-only schema", async () => {
+test("an optional entry_thing install rolls back on FULL, reads through entry and retries on reopen", async () => {
+  const raw = new DatabaseSync(":memory:");
+  const sql = new NodeSql(raw, true);
+  const seed = await openData(sql);
+  seed.data.putItems("entry", ST, "7", [[1, { kind: "edit" }]]);
+  await run(seed.data.written);
+  seed.runner.shutdown();
+  sql.exec("DROP TRIGGER entry_thing_put; DROP TABLE entry_thing");
+  const exec = sql.exec.bind(sql);
+  let failed = false;
+  sql.exec = q => {
+    if (q.startsWith("CREATE TRIGGER entry_thing_put")) { failed = true; throw Error("SQLITE_FULL"); }
+    exec(q);
+  };
+  const unavailable = await openData(sql);
+  assert.ok(failed);
+  assert.equal(unavailable.data.logThings(ST, "7", 1).size, 1);
+  await run(unavailable.data.logNumbersEnsured);
+  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name='entry_thing'"), []);
+  unavailable.runner.shutdown();
+  sql.exec = exec;
+  const resumed = await openData(sql);
+  await run(resumed.data.logNumbersEnsured);
+  assert.deepEqual(sql.all("SELECT n FROM entry_thing WHERE station=? AND thread=7", [ST]), [[1]]);
+  resumed.runner.shutdown();
+  // An older writer recreated the partial index on this ready database.
+  sql.exec(`CREATE INDEX entry_things ON entry(station,thread,n) WHERE ${ENTRY_THING_PRED}`);
+  const reopened = await openData(sql);
+  assert.equal(sql.all("SELECT name FROM sqlite_master WHERE name='entry_things'").length, 1);
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key='entry_thing_fill'"), []);
+  await run(reopened.data.logNumbersEnsured);
+  assert.equal(sql.all("SELECT name FROM sqlite_master WHERE name='entry_things'").length, 0);
+  reopened.runner.shutdown();
+  raw.close();
+});
+
+test("entry_thing backfill is deferred on nonempty databases and optional on a future read-only schema", async () => {
   const raw = new DatabaseSync(":memory:");
   const sql = new NodeSql(raw, true);
   const first = await openData(sql);
@@ -55,7 +92,7 @@ test("entry_things is deferred on nonempty databases and optional on a future re
   await run(first.data.written);
   await run(first.data.logNumbersEnsured);
   first.runner.shutdown();
-  sql.exec("DROP INDEX entry_things");
+  sql.exec("DROP TABLE entry_thing");
   const queries: string[] = [];
   const all = sql.all.bind(sql);
   sql.all = (q, params) => {
@@ -63,18 +100,17 @@ test("entry_things is deferred on nonempty databases and optional on a future re
     return all(q, params);
   };
   const changes = () => JSON.stringify(all("SELECT total_changes(), (SELECT schema_version FROM pragma_schema_version)"));
-  const before = changes();
   const old = await openData(sql);
-  assert.equal(changes(), before, "no DDL or DML on open");
+  assert.equal(all("SELECT n FROM entry_thing").length, 0, "no entries copied on open");
   assert.equal(old.data.logThings(ST, "7", 1).size, 1);
   assert.doesNotMatch(queries.find(q => q.includes("json_array_length"))!, /INDEXED BY entry_things/);
   await run(old.data.logNumbersEnsured);
-  assert.equal(all("SELECT 1 FROM sqlite_master WHERE name = 'entry_things'").length, 1, "maintenance committed the index");
+  assert.deepEqual(all("SELECT n FROM entry_thing"), [[1]]);
   queries.length = 0;
   old.data.logThings(ST, "7", 2);
-  assert.match(queries.find(q => q.includes("json_array_length"))!, /INDEXED BY entry_things/);
+  assert.match(queries.find(q => q.includes("json_array_length"))!, /FROM entry_thing AS t/);
   old.runner.shutdown();
-  sql.exec("DROP INDEX entry_things; PRAGMA user_version = 99");
+  sql.exec("DROP TRIGGER entry_thing_put; PRAGMA user_version = 99");
   const newer = changes();
   queries.length = 0;
   const ro = await openData(sql);
@@ -82,6 +118,14 @@ test("entry_things is deferred on nonempty databases and optional on a future re
   assert.doesNotMatch(queries.find(q => q.includes("json_array_length"))!, /INDEXED BY entry_things/);
   assert.equal(changes(), newer);
   ro.runner.shutdown();
+  sql.exec(`CREATE INDEX entry_things ON entry (station, thread, n) WHERE ${ENTRY_THING_PRED}`);
+  const indexed = changes();
+  queries.length = 0;
+  const oldIndex = await openData(sql);
+  assert.equal(oldIndex.data.logThings(ST, "7", 1).size, 1);
+  assert.match(queries.find(q => q.startsWith("SELECT n, json FROM entry"))!, /INDEXED BY entry_things/);
+  assert.equal(changes(), indexed);
+  oldIndex.runner.shutdown();
   raw.close();
 });
 

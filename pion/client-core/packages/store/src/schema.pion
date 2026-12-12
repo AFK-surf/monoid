@@ -633,6 +633,18 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
       _ => ()
     }
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = entry_thing_open(db, defs, false, false)
+      }
+      _ => ()
+    }
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'") {
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => db.indexes_later.set("chat_recent", true)
+      _ => ()
+    }
     // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
       sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }

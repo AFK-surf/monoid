@@ -68,7 +68,7 @@ test "the register is maintenance.json's and its kept counts read back" {
   for s in maint_specs() {
     names.push(s.name)
   }
-  maint_must(names == ["jobs.prune", "index", "chat.derive", "chat.counts", "chat.remake", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  maint_must(names == ["jobs.prune", "index", "chat.derive", "chat.counts", "chat.remake", "entry.things", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
   maint_must(spec_or_panic("room.vacuum").whole && spec_or_panic("room.vacuum").never, "vacuum: whole, never forced")
   maint_must(spec_or_panic("index:entry_n").whole && !spec_or_panic("index:entry_n").never, "an index: whole, readers wait")
   maint_must(maint_kept_of(Some(maint_kept_json(2, 3))) == (2, 3), "kept read back")

@@ -1,3 +1,4 @@
+import { ENTRY_THING_PRED, ENTRY_THING_ROWS } from "./entry-things.ts";
 // Thread entries, letters, session transcripts, log caches/spans/revisions, room eviction, and message search (account.ts).
 import type { SqlValue } from "../host.ts";
 import { lowerBound, upperBound } from "../ordered.ts";
@@ -5,7 +6,7 @@ import { get } from "../util.ts";
 import { work } from "../work.ts";
 import { Cache, type DbEnv, type J, K, type LogTable, frozen, like, logColumns, logId, parse } from "./collection.ts";
 import { LogIndex, LogIndices } from "./log-index.ts";
-import { type SchemaSnapshot, ENTRY_THINGS, asBuilt, ensureKept, ensureSaidOnOpen } from "./schema.ts";
+import { type SchemaSnapshot, asBuilt, ensureKept, ensureSaidOnOpen } from "./schema.ts";
 import type { SlackSaidStore } from "./slack-said.ts";
 
 /// One count and two endpoint seeks in the same snapshot (Pion store's entry_coverage).
@@ -86,6 +87,7 @@ export class LogsStore {
   readonly #probing = new Map<string, UnbrokenState>();
   readonly #unbrokenLow = new Map<string, UnbrokenState>();
   #hasEntryThings = false;
+  #entryThingsReady = false;
   #entryGeneration: number | undefined;
   /// Each chat's things last read (`logThings`), up to which entry, let go of as its log changes (as `#logSpans`).
   readonly #thingsRead = new Map<string, { to: number; rev: number; rows: [number, J][]; snapshot: ThingsSnapshot; ordered: boolean }>();
@@ -129,27 +131,15 @@ export class LogsStore {
     const sql = this.#env.sql;
     this.#hasEntryThings = snapshot ? snapshot.indexes.has("entry_things") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'").length > 0;
     if (!readOnly) {
-      const pending: string[] = [];
-      if (!this.#hasEntryThings) {
-        try {
-          if (!sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length) {
-            sql.exec(ENTRY_THINGS);
-            this.#hasEntryThings = true;
-          }
-        } catch {
-          // The register retries after the first views.
-        }
-        if (!this.#hasEntryThings) pending.push("entry_things");
-      }
       try {
         const deferred = ensureSaidOnOpen(sql, snapshot);
         this.#said = true;
         this.#hasEntryPerson = !deferred.includes("entry_person") || (snapshot !== undefined && snapshot.indexes.has("entry_person"));
-        return [...pending, ...deferred];
+        return deferred;
       } catch {
         // No room to make it: messages are not found by their words this time.
         this.#hasEntryPerson = snapshot ? snapshot.indexes.has("entry_person") : true;
-        return pending;
+        return [];
       }
     }
     if (snapshot ? snapshot.tables.has("said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'").length > 0) {
@@ -159,8 +149,8 @@ export class LogsStore {
     return [];
   }
 
-  /// The maintenance step committed the index.
-  markEntryThingsReady(): void { this.#hasEntryThings = true; }
+  /// The migration committed its final page.
+  markEntryThingsReady(): void { this.#entryThingsReady = true; }
 
   markEntryPersonReady(): void {
     this.#hasEntryPerson = true;
@@ -720,7 +710,7 @@ export class LogsStore {
     const prefix = kept?.ordered && put && kept.to + put.length === to && put.every((n, i) => n === kept.to + i + 1) ? kept : undefined;
     const out = new Map<number, J>();
     const rows = this.#env.sql.all(
-      `SELECT n, json FROM entry${this.#hasEntryThings ? " INDEXED BY entry_things" : ""} WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND (json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit') ORDER BY n`,
+      this.#entryThingsReady ? ENTRY_THING_ROWS : `SELECT n, json FROM entry${this.#hasEntryThings ? " INDEXED BY entry_things" : ""} WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? AND (${ENTRY_THING_PRED}) ORDER BY n`,
       [station, thread, (prefix?.to ?? 0) + 1, to],
     );
     work.logRows += rows.length;

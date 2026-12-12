@@ -3,7 +3,7 @@ import "sql"
 // Check names together. Data-derived tables still check the stored trigger definitions
 // and their backfill markers when all objects are present.
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('entry_person','chat_row','station_fit','profile_row','usage_rollup','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept pc_accounts','kept chat_find','chat_made')"
+  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_person','chat_row','station_fit','profile_row','usage_rollup','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept pc_accounts','kept chat_find','chat_made')"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
@@ -31,12 +31,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   if names.contains("entry_things") {
     db.verified_tables.set(ENTRY_THINGS_SEEN, true)
-  } else if table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
-    match db.exec(ENTRY_THINGS) {
-      sql::SqlResult::Ok(_) => db.verified_tables.set(ENTRY_THINGS_SEEN, true)
-      _ => ()
-    }
   }
+  // An optional table that could not be installed this open is retried on the next.
+  let _ = entry_thing_open(db, station_triggers, names.contains(ENTRY_THING_FILL_KEY), true)
   let entry_person_ok = match station_triggers.get("entry_person") {
     Some(s) => sql_entry_person_current(s)
     None => false
