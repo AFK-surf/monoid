@@ -12,15 +12,9 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { conform } from "../../../client/core-ts/src/conform.ts";
 import { experimentalItemsOf, experimentalOf, featuresOf, stationHasCapability } from "../../../client/core-ts/src/features.ts";
-import { holdLanguage } from "../../../client/core-ts/src/i18n.ts";
 import { pictureRelay, relayedPicture } from "../../../client/core-ts/src/picture-relay.ts";
-import { parseTopic } from "../../../client/core-ts/src/protocol.ts";
-import { TOPIC_SHAPES } from "../../../client/core-ts/src/shapes/schema.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "../../../client/core-ts/src/station/usage-part.ts";
-import { failureOf } from "../../../client/core-ts/src/views/marks.ts";
-import { link as rigLink, prefs as rigPrefs, rows as rigRows, setup as rigSetup, ui as rigUi } from "../../../client/core-ts/test/views-rig.ts";
 import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -368,7 +362,24 @@ test("behavioral differential: parity_cli new:<key> topics, stationUpdate manage
   }
 });
 
-test("workspaceMarks summary and full modes match field-for-field between Pion and TypeScript cores", async () => {
+test("workspaceMarks summary and full modes match field-for-field between Pion and TypeScript cores", async (ctx) => {
+  // The Pion-only checkout has no TS test rig or its runtime dependencies. Keep the other view tests runnable.
+  let modules;
+  try {
+    modules = await Promise.all([
+      import("../../../client/core-ts/src/conform.ts"),
+      import("../../../client/core-ts/src/i18n.ts"),
+      import("../../../client/core-ts/src/protocol.ts"),
+      import("../../../client/core-ts/src/shapes/schema.ts"),
+      import("../../../client/core-ts/src/views/marks.ts"),
+      import("../../../client/core-ts/test/views-rig.ts"),
+    ]);
+  } catch (e) {
+    if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+    return ctx.skip(`client/core-ts packages not installed: ${e.message.split("\n")[0]}`);
+  }
+  const [{ conform }, { holdLanguage }, { parseTopic }, { TOPIC_SHAPES }, { failureOf }, rig] = modules;
+  const { link: rigLink, prefs: rigPrefs, rows: rigRows, setup: rigSetup, ui: rigUi } = rig;
   holdLanguage();
   const EMAIL = "me@x.com";
   const baseRow = (id, thread, at) => ({
