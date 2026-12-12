@@ -55,7 +55,9 @@ fn ClientCore::wire_station_hooks(
   let db = self.db
   let history = self.history
   events.on_entry_numbers = fn(before, after, numbers) -> Unit {
-    if !db.is_read_only() { history.entry_suffix_committed(db.id, station, before, after, numbers) }
+    if db.is_read_only() { return }
+    history.entry_suffix_committed(db.id, station, before, after, numbers)
+    history.entry_span_committed_pairs(db, station, before, after, numbers)
   }
   events.on_entries_committed = fn(before, after, threads) -> Unit {
     if db.is_read_only() || reads.things_kept.length() == 0 { return }
@@ -488,7 +490,7 @@ fn ClientCore::wire_station_hooks(
     let delta = self.station_overview_delta(st)
     self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
     for p in events.burst_rows_writes {
-      self.rows_account_step(p.0, p.1)
+      self.rows_account_step(st, p.0, p.1)
     }
     events.burst_rows_writes.clear()
     self.forget_drawn_stations(ws)

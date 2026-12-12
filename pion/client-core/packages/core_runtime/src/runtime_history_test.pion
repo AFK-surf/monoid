@@ -8,6 +8,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "store"
 import "sync"
 
 fn rh_must(cond : Bool, msg : String) -> Unit {
@@ -175,7 +176,8 @@ fn rh_db(h : Harness) -> RhDb {
       }
       return Some(ints(d.first))
     }
-    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN ") {
+    let last_only = stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each")
+    if last_only || stmt == store::sql_history_entries_batch() {
       let station = param_text(p, 1)
       let rows : Array[base_codec::Json] = []
       match base_codec::json_parse(param_text(p, 0)) {
@@ -184,6 +186,10 @@ fn rh_db(h : Harness) -> RhDb {
             match x {
               base_codec::Json::Num(v, _) => {
                 let tid = v.to_int()
+                if last_only {
+                  rows.push(base_codec::json_arr([base_codec::json_int(tid), base_codec::json_int(d.last)]))
+                  continue
+                }
                 let ns = held(station, tid)
                 let cnt = ns.length()
                 let min_n = if cnt > 0 { ns[0] } else { 0 }
@@ -191,7 +197,7 @@ fn rh_db(h : Harness) -> RhDb {
                 rows.push(base_codec::json_arr([
                   base_codec::json_int(tid),
                   base_codec::json_int(d.last),
-                  base_codec::json_int(cnt),
+                  base_codec::json_int(if max_n > store::HISTORY_COUNTED_MOST || min_n < 0 { -1 } else { cnt }),
                   base_codec::json_int(min_n),
                   base_codec::json_int(max_n),
                 ]))

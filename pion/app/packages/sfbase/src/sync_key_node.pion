@@ -72,11 +72,12 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
           waited.set(true)
           seen.set(true)
         } else {
-          off_wait.v = host.at_moment(at + wait_ms, fn() {
+          // Reading sync state while the page sleeps would subscribe to its chats again.
+          off_wait.v = host.at_moment_active(at + wait_ms, fn() {
             said.set(signals::untracked(syncing).unwrap_or(""))
             waited.set(true)
             seen.set(true)
-          }, later=true, loc="src/sfbase/sync_key_node.pion@stillfail")
+          }, later=true, while_covered=true, loc="src/sfbase/sync_key_node.pion@stillfail")
         }
       } else {
         waited.set(false)

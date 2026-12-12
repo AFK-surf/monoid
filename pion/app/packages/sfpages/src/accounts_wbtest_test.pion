@@ -49,6 +49,157 @@ test "checking a Claude account does not ask for confirmation" {
 }
 
 ///|
+/// Measure the visible glyphs and the mark beside them, including the spinner's rotated strokes.
+fn recheck_edges(t : ui::Tester, y : Double, busy : Bool) -> (Double, Double) {
+  let mut right = -1.0
+  for g in t.glyphs_shown() {
+    if g.1 <= y && g.3 >= y { right = dmath::max(right, g.2) }
+  }
+  let mut left = 1.0e6
+  if busy {
+    for l in t.drawn_lines() {
+      if (l.1 - y).abs() < pf_spin && (l.3 - y).abs() < pf_spin {
+        left = dmath::min(left, dmath::min(l.0, l.2) - l.4 / 2.0)
+      }
+    }
+  } else {
+    let (x, _, w, _) = t.get(.Button, label="重新检查").rect
+    for shape in t.drawn_shapes() {
+      let center = shape.0 + shape.2 / 2.0
+      if center >= x && center <= x + w && shape.1 <= y && shape.1 + shape.3 >= y { left = dmath::min(left, shape.0) }
+    }
+  }
+  if right < 0.0 || left == 1.0e6 { panic("missing status glyphs or mark at y=\{y}, right=\{right}, left=\{left}, busy=\{busy}") }
+  (right, left)
+}
+
+///|
+test "profile recheck keeps the status row steady and the mark clear of its words" {
+  for screen in [(1280.0, 0, 1.0), (390.0, 2, 1.0), (320.0, 2, 1.0), (320.0, 2, 1.3)] {
+    let (width, platform, scale) = screen
+    let both = ["profile.check", "profile.quota"]
+    let scenarios = [(both, false, false), (["profile.quota", "profile.check"], false, false), (["profile.check"], false, false), (both, true, false)]
+    if scale > 1.0 { scenarios.push((both, false, true)) }
+    for scenario in scenarios {
+      let (order, fails, off_here) = scenario
+      let red = signals::signal(false)
+      let quota = order.length() == 2
+      let at = "\{width} at \{scale}, fails=\{fails}, off_here=\{off_here}, quota=\{quota}, \{order[0]} first"
+      let result = if fails || off_here { "Logged in using ChatGPT" } else if quota { "订阅有效" } else { "已登录 · 下次登录 12月18日 16:42" }
+      let calls : Array[String] = []
+      let pending : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+      let doing : signals::Signal[Array[codec::Json]] = signals::signal([])
+      let publish = fn() {
+        doing.set(collections::arr_map(pending, fn(p) { settings::obj([("call", settings::str(p.0)), ("params", p.1)]) }))
+      }
+      let t = setting_tester(.Profile("ws1/st1", "cc"), width, platform=platform, host=fn(t) { t.set_font_scale(scale) }, over_pages=fn(s) {
+        sfbase::Source::{ ..s, topic_read: fn(name, params) {
+          if name == "doing" {
+            return sfbase::Topic::{ value: Some(settings::obj([("doing", codec::Json::Array(doing.get()))])), version: 1, error: Option::None }
+          }
+          let r = (s.topic_read)(name, params)
+          if name == "profileDetail" && (fails || off_here) && r.value is Some(codec::Json::Object(page)) && page.get("profile") is Some(codec::Json::Object(profile)) {
+            let changed = profile.copy()
+            changed.set("checkLine", settings::str(result))
+            if red.get() {
+              changed.set("checkTone", settings::str("red"))
+              changed.set("checkText", settings::str("需要登录"))
+            }
+            if off_here {
+              changed.set("enabled", codec::Json::True)
+              changed.set("serves", codec::Json::False)
+            }
+            let out = page.copy()
+            out.set("profile", codec::Json::Object(changed))
+            return sfbase::Topic::{ ..r, version: r.version + (if red.get() { 1 } else { 0 }), value: Some(codec::Json::Object(out)) }
+          }
+          if quota { r } else { sfbase::Topic::{ ..r, value: collections::opt_map(r.value, accounts_shaped_ultra) } }
+        }, call: fn(name, params, done) {
+          if name == "profile.check" || name == "profile.quota" {
+            calls.push(name)
+            pending.push((name, params, done))
+          } else {
+            (s.call)(name, params, done)
+          }
+        } }
+      })
+      let idle = result + " · 5 分钟前检查"
+      let label = "重新检查"
+      let button = t.get(.Button, label=label).rect
+      let y = button.1 + button.3 / 2.0
+      let baseline = collections::arr_filter(t.words(), fn(w) { w.0 == idle })[0]
+      let below = collections::arr_filter(t.words(), fn(w) { w.2 > button.1 + button.3 && w.5 > 0.0 })[0]
+      let expected = if quota { ["profile.check", "profile.quota"] } else { ["profile.check"] }
+      let status = signals::ref_new(idle)
+      let moved = signals::ref_new(0.0)
+      let overlap = signals::ref_new(0.0)
+      let icon = signals::ref_new(0.0)
+      t.each_frame(Some(fn() {
+        let words = t.words()
+        let rows = collections::arr_filter(words, fn(w) { w.0 == status.v && w.5 > 0.0 })
+        if rows.length() != 1 { panic("\{at}: missing status \{status.v}") }
+        let row = rows[0]
+        moved.v = dmath::max(moved.v, (row.2 - baseline.2).abs())
+        let next = collections::arr_filter(words, fn(w) { w.0 == below.0 && w.5 > 0.0 })
+        if next.is_empty() || (next[0].2 - below.2).abs() > 0.01 { panic("\{at}: the row below the status moved") }
+        let busy = !pending.is_empty() && status.v != idle
+        if busy && t.lines_of(status.v) != [status.v] { panic("\{at}: progress cut short: \{status.v}") }
+        if off_here {
+          let pill = if busy { "此处已停用" } else { "对此 workspace 停用" }
+          if t.lines_of(pill) != [pill] { panic("\{at}: missing or cut pill \{pill}") }
+        }
+        if busy || red.get() {
+          let has = fn(s : String) { collections::arr_iter(words).any(fn(w) { w.0 == s && (w.2 + w.4 / 2.0 - y).abs() < 1.0 && w.5 > 0.0 }) }
+          let tagged = red.get() || off_here
+          if has(result) == tagged || has("需要登录") != red.get() || has("此处已停用") != off_here { panic("\{at}: wrong result beside \{status.v}") }
+          if tagged && !collections::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= y && g.3 >= y && g.2 <= row.1 }) { panic("\{at}: missing visible pill text") }
+        }
+        if busy == (t.query(.Button, label=label) is Some(_)) { panic("\{at}: wrong recheck action") }
+        let (right, left) = recheck_edges(t, row.2 + row.4 / 2.0, busy)
+        overlap.v = dmath::max(overlap.v, right - left)
+        icon.v = left
+      }))
+      t.click(.Button, label=label)
+      t.run_shown(ui::move_least_ms)
+      if calls != expected { panic("\{at}: wrong requests") }
+      let audit = fn() {
+        let faults = t.audit()
+        if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+      }
+      let settle = fn() {
+        t.frame()
+        audit()
+        t.run_shown(ui::move_most_ms)
+        audit()
+      }
+      status.v = if off_here { "正在检查" } else { " · 正在检查" }
+      publish()
+      settle()
+      t.tap(icon.v + pf_spin / 2.0, y)
+      if calls != expected { panic("\{at}: a second tap sent another request") }
+      for name in order {
+        let (_, _, done) = collections::arr_remove(pending, if pending[0].0 == name { 0 } else { 1 })
+        if fails && name == "profile.check" { red.set(true) }
+        status.v = if pending.is_empty() {
+          if red.get() { "5 分钟前检查" } else { idle }
+        } else if red.get() || off_here {
+          "正在查询"
+        } else if name == "profile.check" { " · 正在查询" } else { " · 正在检查" }
+        publish()
+        done(Ok(settings::obj([])))
+        settle()
+      }
+      t.each_frame(Option::None)
+      if moved.v > 0.01 || overlap.v > 0.0 { panic("\{at}: status moved \{moved.v} pt, glyphs crossed the mark by \{overlap.v} pt") }
+      calls.clear()
+      t.click(.Button, label=label)
+      t.frame()
+      if calls != expected { panic("\{at}: cannot recheck after completion") }
+    }
+  }
+}
+
+///|
 test "returning to a Claude account's open login page does not ask again" {
   for pair in page_cases { let (w, platform) = pair;
     let calls : Array[String] = []

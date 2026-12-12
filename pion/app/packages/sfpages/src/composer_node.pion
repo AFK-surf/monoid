@@ -856,7 +856,9 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       w.field.focus()
     }
     match (own, spec.send) {
-      (None, Some(send)) => composer_submit(src, w, r.station, locked=signals::untracked(locked), send, arm_take=spec.chat) |> ignore
+      // Saving a board draft shares nothing. Its dispatch checks the saved title.
+      (None, Some(send)) if !spec.chat => if composer_ready(w, locked=signals::untracked(locked)) { send(w) }
+      (None, Some(send)) => composer_submit(src, w, r.station, locked=signals::untracked(locked), send) |> ignore
       _ => composer_node_submit(src, w, r.station, locked, send)
     }
   }

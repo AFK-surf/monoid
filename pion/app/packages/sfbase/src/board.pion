@@ -145,6 +145,7 @@ pub fn board_reset() -> Unit {
   board_drafts_here.clear()
   board_writing_here.clear()
   board_writing_failed.clear()
+  board_edit_failed.clear()
   board_titles_here.clear()
   board_seen_here.clear()
   board_written.v = 0
@@ -405,7 +406,10 @@ fn board_drafts_put(
           board_drafts_here.remove(ws)
         }
         match on_failed {
-          Some(f) => f(settings::text(Some(e), "message"))
+          Some(f) => {
+            let why = settings::text(Some(e), "message")
+            f(if why == "" { sf::t("web-main.projects.save_failed") } else { why })
+          }
           None => ()
         }
       }
@@ -546,30 +550,52 @@ pub fn board_draft_display_title(title : String, encoding : Int) -> String {
 }
 
 ///|
+/// Serialized title and station left behind by a panel whose save was refused.
+pub fn board_unsaved_edit(ws : String, id : String) -> Option[(String, String)] {
+  collections::ordered_map_get_mapkey(board_edit_failed, board_file_key(ws, id))
+}
+
+///|
 /// Draft `id` changed in place (its panel's): its words and the station it goes to (`station`, named `station_name`),
 /// keeping its key, order and files. Words left empty keep the words it had where it carries no file.
-pub fn board_draft_set(src : Source, ws : String, id : String, title : String, station : String, station_name : String) -> Unit {
+pub fn board_draft_set(src : Source, ws : String, id : String, title : String, station : String, station_name : String, on_saved? : () -> Unit, on_failed? : (String) -> Unit) -> Unit {
+  let key = board_file_key(ws, id)
+  let saved = fn() {
+    board_edit_failed.remove(key)
+    if on_saved is Some(done) { done() }
+  }
+  let edit_title = title
   let words = words::js_space_trim(title)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
-  guard collections::arr_iter(was).find_first(fn(d) { d.id == id }) is Some(d) else { return }
+  guard collections::arr_iter(was).find_first(fn(d) { d.id == id }) is Some(d) else {
+    if on_failed is Some(failed) { failed(sf::t("web-main.projects.save_failed")) }
+    return
+  }
   let title = if words == "" && d.files.is_empty() { d.title } else { words }
   let station_name = if station == "" { d.station_name } else { station_name }
   let station = if station == "" { d.station } else { station }
-  guard d.title != title || d.station != station || d.station_name != station_name else { return }
+  guard d.title != title || d.station != station || d.station_name != station_name else {
+    saved()
+    return
+  }
   // Preserve legacy expansion across station changes and edits around an unresolved @[title].
-  let changed = words::js_space_trim(d.title) != title
-  let encoding = if d.encoding >= 1 || (changed && (!title.contains("@[") || !words::parse_mentions(title, origin=cloud_origin()).mentions.is_empty())) {
-    1
+  let encoding = if d.encoding == 0 && d.title.contains("@[") && title.contains("@[") &&
+  words::parse_mentions(title, origin=cloud_origin()).mentions.is_empty() {
+    0
   } else {
-    d.encoding
+    1
   }
   let updated = BoardDraft::{ ..d, title, station, station_name, encoding }
-  board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } }), changed=[updated])
+  board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } }), changed=[updated], on_saved=saved, on_failed=fn(err) {
+    board_edit_failed.set(key, (edit_title, station))
+    if on_failed is Some(failed) { failed(err) }
+  })
 }
 
 ///|
 /// Draft `id` of workspace `ws` let go of (deleted, or its chat made).
 pub fn board_draft_remove(src : Source, ws : String, id : String, discard_files? : Bool) -> Unit {
+  board_edit_failed.remove(board_file_key(ws, id))
   let discard_files = match discard_files { Some(v) => v, None => true }
 
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
