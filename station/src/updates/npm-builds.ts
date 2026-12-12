@@ -1,5 +1,3 @@
-import { access } from "node:fs/promises";
-
 /// What an npm install of a runtime downloads that is worth measuring: the package at its latest and, where it has one
 /// for this machine, its build (an optional dependency named for the platform: `<pkg>-linux-x64`, or Codex's own
 /// `npm:@openai/codex@<version>-linux-x64`), fetched by the station so how much is in can be said, then put in npm's
@@ -57,13 +55,6 @@ export function buildSpecs(pkg: string, optional: unknown, platform: string, mus
 }
 
 const exact = (name: string, version: string) => (/^\d+\.\d+\.\d+[-+.\w]*$/.test(version) ? { name, version } : null);
-
-/// Whether this machine's libc is musl (as npm and the runtimes' installers tell it: by its loader's file).
-export async function muslSoon(): Promise<boolean> {
-  if (process.platform !== "linux") return false;
-  const there = (f: string) => access(f).then(() => true, () => false);
-  return (await there("/lib/libc.musl-x86_64.so.1")) || (await there("/lib/libc.musl-aarch64.so.1"));
-}
 
 /// The registry npm installs `pkg` from, as `npm config get registry [<scope>:registry]` said it: the scope's where it
 /// has one; null where it said none.

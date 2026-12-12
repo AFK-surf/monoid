@@ -190,7 +190,7 @@ fn content_length(w : World, stop : host_runtime::CancelToken, url : String) -> 
 extern "C" fn hn_http_full(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_len : Ptr, body_out_len : Ptr) -> Ptr
 
 /// What a GET of `url`'s first byte says of the whole (0: nothing). A server ignoring the range (200) is let go of at
-/// its second byte: what it sends is never read whole only to be thrown away.
+/// the first piece that takes its body past one byte: what it sends is never read whole only to be thrown away.
 fn first_byte_total(w : World, stop : host_runtime::CancelToken, url : String) -> Int64 {
   if host_runtime::cancelled(stop) { return 0L }
   let wake = host_runtime::subscribe(stop)

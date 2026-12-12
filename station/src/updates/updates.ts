@@ -58,7 +58,7 @@ import { platform as machine } from "../platform/index.ts";
 import { holding, onLetGo } from "./holds.ts";
 import { AGY_MANIFESTS, watchAgyDownload } from "./agy-download.ts";
 import { KIRO_MANIFEST, kiroPlaces, kiroStagingNow, watchKiroDownload } from "./kiro-download.ts";
-import { muslSoon, npmBuildsOf, registryAsk, registryIn } from "./npm-builds.ts";
+import { npmBuildsOf, registryAsk, registryIn } from "./npm-builds.ts";
 import { pipeline } from "node:stream/promises";
 import { type Back, applyApart, backTo, earlierIn, planBack, planUpdate, readFeed, readIncluded, takeArchive, takeDelta, verifiedOrNull, type Plan } from "./release.ts";
 import { allowed, type Release } from "../../../shared/release-signed.ts";
@@ -1528,7 +1528,7 @@ export class Updates {
       // (none said: npm installs it as it would, unmeasured, rather than from a registry it might not use)
       const registry = registryIn(config, pkg);
       if (registry === null) return null;
-      builds = await npmBuildsOf(registry, pkg, platform(), await muslSoon(), (url) => fetchJson(url));
+      builds = await npmBuildsOf(registry, pkg, platform(), await machine.muslSoon(), (url) => fetchJson(url));
     } catch {
       return null;
     }
@@ -1638,18 +1638,15 @@ export class Updates {
   /// release's manifest; the zstd one when the machine has zstd), until it sets it up. Its installer is another
   /// program writing a file: looked at twice a second while it runs. Gives what stops it.
   private watchClaudeDownload(installing: { now: boolean }): () => void {
-    // (as its installers name them: on Windows under %USERPROFILE%, an .exe; on musl Linux its own build)
-    const windows = process.platform === "win32";
-    const home = windows ? this.env.USERPROFILE : this.env.HOME;
     const build = platform();
-    if (!home || build === null) return () => {};
+    if (build === null) return () => {};
     let stopped = false;
     let next: (() => void) | null = null;
     void (async () => {
       let version: string;
       let plain: number | null = null;
       let zst: number | null = null;
-      const p = (await muslSoon()) ? `${build}-musl` : build;
+      const p = (await machine.muslSoon()) ? `${build}-musl` : build;
       try {
         version = (await fetchText(`${this.claudeReleases}/latest`)).trim();
         const size = (m: any) => (typeof m?.platforms?.[p]?.size === "number" ? m.platforms[p].size : null);
@@ -1659,7 +1656,8 @@ export class Updates {
       } catch {
         return;
       }
-      const file = join(home, ".claude", "downloads", `claude-${version}-${p}${windows ? ".exe" : ""}`);
+      const file = machine.claudeDownload(this.env, version, p);
+      if (file === null) return;
       const len = (f: string) => stat(f).then((s) => s.size, () => null);
       // One look at a time: the next is set going once this one has read the sizes.
       const look = async () => {
