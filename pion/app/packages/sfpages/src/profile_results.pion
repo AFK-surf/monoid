@@ -134,6 +134,30 @@ enum ProfileStep {
   Skipped(String)
 }
 
+// The result list already shows the batch in progress. Waiting for a core
+// notification must not hold presentation of this or any other view.
+fn pb_wait(v : view::View, ready : () -> Bool, resume : () -> Unit) -> Unit {
+  let expired = signals::signal(false)
+  let cancel = v.at_moment(v.cause_at() + 5000.0, fn() { expired.set(true) })
+  let leave = v.on_leaving_while(fn() { expired.set(true) })
+  let done = signals::ref_new(false)
+  let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() {})
+  let owner = signals::set_owner(None)
+  let off = signals::effect(fn() {
+    guard !done.v && (expired.get() || ready()) else { return }
+    done.v = true
+    signals::after_flush(fn() {
+      (stop.v)()
+      stop.v = fn() {}
+      cancel()
+      leave()
+      signals::untracked(resume)
+    })
+  })
+  signals::set_owner(owner) |> ignore
+  if done.v { off() } else { stop.v = off }
+}
+
 // Each lane sends one call at a time. Synchronous replies advance the loop
 // without recursing, asynchronous replies resume at the next unsent request.
 fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], first : Int, check : (String, String, codec::Json) -> ProfileCheck, started : (String) -> Unit, record : (String, String, ProfileStep) -> Unit, root : Option[view::View], waited~ : Bool = false) -> Unit {
@@ -145,11 +169,10 @@ fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], f
         // An overview refresh can temporarily mark every sibling stale.
         // Wait on the same subscriptions, with one deadline and no polling.
         if !waited || i != first {
-          if root is Some(v) {
-            let gate = view::HoldGate::new()
-            let resume = fn() { pb_send(core, lane, i, check, started, record, root, waited=true) }
-            gate.open_when(v, most=5000.0, fn() { !(check(key, op, params) is ProfileCheck::Wait) },
-              while_still=fn() { true }, on_give_up=resume, resume)
+          if root is Some(v) && v.alive() {
+            pb_wait(v, fn() { !(check(key, op, params) is ProfileCheck::Wait) }, fn() {
+              pb_send(core, lane, i, check, started, record, root, waited=true)
+            })
             return
           }
         }

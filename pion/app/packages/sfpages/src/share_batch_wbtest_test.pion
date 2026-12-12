@@ -138,7 +138,8 @@ test "批量管理 a delayed lane waits for fresh settings and releases reads af
   if !reads.watched() || replies.length() != 3 { panic("the queue must hold its own reads") }
   stale.set(true)
   (replies[0])(Ok(input))
-  t.run_for(100.0)
+  t.run_for(650.0)
+  if !t.hold_faults().is_empty() { panic("a background refresh held the UI: " + t.hold_faults().join(", ")) }
   if replies.length() != 3 { panic("never send stale settings or skip ahead") }
   stale.set(false)
   t.run_for(100.0)
@@ -176,6 +177,25 @@ test "批量管理 a failed check remains a failure after stopping quota even if
   if signals::untracked(fn() { next.rows[0].status.get() != sf::t("web-pages.signIn.again") || next.rows[0].error.get() != "" }) { panic("a successful quota read cannot hide the sign-in prompt") }
   reset()
   if signals::untracked(fn() { pb_reports.get("ws1") }) is Some(_) { panic("reset kept a report") }
+  settings::reset()
+  sffixture::fixture_reset()
+}
+
+test "批量管理 a background wait releases its reader on the deadline and resumes only once" {
+  let t = setting_tester(.ProfilesManage(""), 1100.0)
+  t.run_for(ui::move_most_ms)
+  guard ui::view_tree() is Some(tree) else { panic("expected a view tree") }
+  let fresh = signals::signal(false)
+  let ready = signals::computed(fn(_) { fresh.get() })
+  let count = signals::ref_new(0)
+  pb_wait(tree.root(), fn() { ready.get() }, fn() { count.v += 1 })
+  t.run_for(4800.0)
+  if !ready.watched() || count.v != 0 { panic("must wait for the data until the deadline") }
+  t.run_for(300.0)
+  fresh.set(true)
+  t.run_for(100.0)
+  if ready.watched() || count.v != 1 || !t.hold_faults().is_empty() { panic("no second attempt or hold after timeout") }
+  reset()
   settings::reset()
   sffixture::fixture_reset()
 }
