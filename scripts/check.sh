@@ -451,6 +451,9 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main|macos-pion-cache)\.yml$|^\.github/actions/pion-cas/'; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
   fi
+  if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^pion/station-host/tests/ci-tap-suites\.(json|mjs)$|^test/pion-station-main-suites\.test\.ts$|^\.github/workflows/pion-station-main\.yml$'; then
+    step "CI: Pion station test suites" node --test test/pion-station-main-suites.test.ts
+  fi
   if touches '^scripts/pion-station-e2e-gate\.mjs$|^test/pion-station-e2e-gate-cleanup\.test\.mjs$'; then
     step "CI: Pion station real-binary E2E gate teardown" node --test test/pion-station-e2e-gate-cleanup.test.mjs
   fi

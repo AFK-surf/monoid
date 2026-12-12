@@ -1231,7 +1231,7 @@ const API_CREDITS: Record<string, Record<string, [string, number]>> = {
   codex: { "pro 100": ["openai", 100], "pro 200": ["openai", 200], "pro 500": ["openai", 500] },
 };
 const API_CREDITS_AT: Record<string, string> = {
-  gemini: "https://aistudio.google.com/",
+  gemini: "https://me.developers.google.com/benefits",
   claude: "https://claude.ai/settings/billing",
   openai: "https://chatgpt.com/settings/billing",
 };

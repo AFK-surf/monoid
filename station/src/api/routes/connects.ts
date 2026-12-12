@@ -4,7 +4,7 @@
 // What is a kind's own (its platform's part of a connect: Slack's tokens, Feishu's app) is said by that kind's part
 // (connects/connections.ts `ConnectKind`). Config edits go through config.json (ConfigFile.update); what answers with
 // the overview is given it (`overview`).
-import { type Answer, type Request, error, Refused, input, ok, segment } from "../request.ts";
+import { type Answer, type Request, codedRefusal, error, Refused, input, ok, refusedAnswer, segment, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -89,8 +89,7 @@ export function connectEdits(deps: ConnectEditDeps) {
     try {
       await config.updateSoon(f);
     } catch (e) {
-      if (e instanceof Refused) throw e;
-      throw new Refused(400, (e as Error).message);
+      throw thrownRefusal(e, 400);
     }
     log.info("admin", "config changed from the admin page", { what, by: idOf(r.viewer) });
   };
@@ -180,7 +179,8 @@ export function connectEdits(deps: ConnectEditDeps) {
       const available = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime));
       if (available.length === 0) throw new Error(tr(lang, "station.session.noProfileHere", { runtime: runtimeTitle(runtime) }));
       if (!available.some((p) => serves(p, model))) {
-        throw new Error(model !== null ? tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }) : `no profile has any model enabled for ${runtimeTitle(runtime)}`);
+        if (model === null) throw codedRefusal(400, `no profile has any model enabled for ${runtimeTitle(runtime)}`, "station.refused.profile.noModelEnabled", { runtime: runtimeTitle(runtime) });
+        throw new Error(tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }));
       }
     }
     // The profile(s) its sessions keep to (null: the pool's pick), each running its runtime and model. Only a bind this
@@ -430,7 +430,7 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }

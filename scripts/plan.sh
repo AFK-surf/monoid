@@ -44,13 +44,13 @@ decide() {
   # in pion/app's pion.toml and pion.lock, every app's too) and the pionc it is built with (pion/app/TOOLCHAIN) are
   # what it is made of)
   if has '^(web/|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|pack-web\.ts|wrangler\.web-beta\.jsonc|src/(web|web-assets|compat)\.ts)$|pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$)' && [ ${#static[@]} = 0 ]; then static+=(web-beta); fi
-  if has '^(web/|client/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc)$)'; then static+=(admin); fi
+  if has '^(web/|client/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|admin-web)\.ts)$)'; then static+=(admin); fi
   if has '^cloud/(src/preview\.ts|build-static\.ts|wrangler\.preview\.jsonc)$'; then static+=(preview); fi
   # (the official site, website/, with the legal pages it serves from web/public)
   if has '^website/' || has '^(web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
   if has '^cloud/(status/|wrangler\.status\.jsonc$)'; then static+=(status); fi
   api=false
-  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview)\.ts$'; then api=true; fi
+  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web)\.ts$'; then api=true; fi
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
@@ -126,7 +126,7 @@ decide() {
   # for it to hold back (that the rig still makes the corpus is check.sh's "the checked-in real-size corpus made again",
   # the core's typecheck of real-size-corpus-names.ts, and main's scale-corpus.yml).
   pion_scale=false
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(pion/client-core/(packages/|pion\.(toml|lock)$|scripts/real-size-corpus\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$)|pion/(base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/|client/core-ts/test/(real-size(-asked)?|views-rig)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|\.github/workflows/(pipeline|scale-corpus)\.yml$)'; then pion_scale=true; fi
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(pion/client-core/(packages/|pion\.(toml|lock)$|scripts/real-size-corpus\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$)|pion/(base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/|client/core-ts/(pnpm-lock\.yaml|package\.json|src/hosts/(sql-meter|wasm-sql)\.ts)$|client/core-ts/test/(real-size(-asked)?|views-rig)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|\.github/workflows/(pipeline|scale-corpus)\.yml$)'; then pion_scale=true; fi
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
@@ -175,12 +175,25 @@ decide() {
   # Keep mac-build on macOS when macOS-specific station startup or bundle layout inputs change.
   mac_build_macos=false
   if has '^(station/src/platform/|scripts/station-bundle\.sh$|bin/stillfail$|pion/cli/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|station/native/helper/|station/test/station-bundle-builders\.test\.ts$)'; then mac_build_macos=true; fi
-  # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
-  station_host_macos=false
-  if has '^(pion/station-host/|pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/native\.ts$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_macos=true; fi
-  # Linux x64 host_sessions unit test shard (100% superset of pion-station-main.yml's host_unit paths, incl. main pushes and range=all).
+  # Linux also tests changes to the host even when the PR skips all Mac jobs.
+  local station_host_inputs=false
+  if has '^(pion/station-host/(host_[^/]+/|pion\.(toml|lock)$|scripts/build\.sh$|tests/(hub_rig|runtime|streams)/)|pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/(native\.ts|station-host-macos-cleanup\.sh)$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_inputs=true; fi
+  station_host_macos=$station_host_inputs
   station_host_sessions=false
-  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || [ "$station_host_macos" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions=true; fi
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || [ "$station_host_inputs" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions=true; fi
+  if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+    station_host_macos=false
+    check_mac=false
+    mac_build_macos=false
+    release_smoke=false
+    windows_natives=false
+    launcher_windows=false
+    station_windows_test=false
+    win_installer_test=false
+  elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+    station_host_macos=false
+    station_host_sessions=false
+  fi
 }
 
 print() {

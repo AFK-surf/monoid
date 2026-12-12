@@ -41,6 +41,7 @@ import { writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
+import { byChatBuckets } from "./chat-counts-scale.ts";
 import type { Found, Measured } from "./topic-work-measure.ts";
 import { ASKED, CAUSES, UNTOLD } from "./real-size-asked.ts";
 import type { Size } from "./real-size.ts";
@@ -556,7 +557,7 @@ test("what answering each way and each change runs follows what it gives out: st
           );
           r3.sql = { ...r3.sql, [ROLLUP_BATCH_FP]: [s3[0], Math.ceil(s3[1] / FACTOR), s3[2], s3[3], s3[4], Math.ceil(s3[5] / FACTOR)] };
         }
-        violations.push(...judge(name, knob, r1, r3));
+        violations.push(...judge(name, knob, r1, byChatBuckets(name, r1, r3, m1.buckets!, m3.buckets!)));
       }
     }
   }

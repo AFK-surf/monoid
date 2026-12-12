@@ -10,6 +10,7 @@ import type { Copies, RestoreFrom } from "../../replica/copies.ts";
 import type { Retire } from "../../replica/retire.ts";
 import { type HandedOff, type HandoffAsk, HandoffRefused } from "../../replica/handoff.ts";
 import { applyBackupUpdate, normalizeS3Target, readBackupConfig, targetsMoved } from "../../replica/backup-config.ts";
+import { backupRefusalCode, restoreRefusalCode, retireRefusalCode } from "../../replica/refusal-codes.ts";
 import { S3Client } from "../../replica/s3.ts";
 import { Refused } from "../../mesh/bus.ts";
 import { tr } from "../../ops/i18n.ts";
@@ -57,7 +58,7 @@ export const routes = ({
     method: "POST",
     pattern: /^\/retire$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins retire a station", "station.refused.retire.managersOnly");
       if (!starts) return error(409, tr(r.lang, "station.retire.off"));
       const b = body(r);
       if (typeof b?.to !== "string") return error(400, "to is needed: the station the chats go to");
@@ -74,7 +75,7 @@ export const routes = ({
     method: "GET",
     pattern: /^\/retire\/preview$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins retire a station", "station.refused.retire.managersOnly");
       try {
         return json(200, JSON.stringify(await retire.preview(r.viewer.workspace)));
       } catch (e) {
@@ -86,7 +87,7 @@ export const routes = ({
     method: "DELETE",
     pattern: /^\/retire$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins retire a station", "station.refused.retire.managersOnly");
       try {
         await retire.cancel(r.viewer.workspace);
       } catch (e) {
@@ -99,11 +100,12 @@ export const routes = ({
     method: "POST",
     pattern: /^\/retire\/again$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins retire a station", "station.refused.retire.managersOnly");
       try {
         await retire.again(r.viewer.workspace);
       } catch (e) {
-        return error(e instanceof Refused ? 409 : 500, (e as Error).message);
+        if (e instanceof Refused) return error(409, (e as Error).message, retireRefusalCode((e as Error).message));
+        return error(500, (e as Error).message);
       }
       return json(202, JSON.stringify({ ok: true }));
     },
@@ -122,7 +124,7 @@ export const routes = ({
     method: "GET",
     pattern: /^\/copies\/settings$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins manage backup settings");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins manage backup settings", "station.refused.copies.settingsManagersOnly");
       return json(200, JSON.stringify(copies.backupView(r.viewer.workspace)));
     },
   },
@@ -130,7 +132,7 @@ export const routes = ({
     method: "PUT",
     pattern: /^\/copies\/settings$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins manage backup settings");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins manage backup settings", "station.refused.copies.settingsManagersOnly");
       if (config === undefined) return error(500, "config is not available");
       const b = body(r);
       if (b === null || typeof b !== "object" || Array.isArray(b)) return error(400, "invalid JSON");
@@ -138,7 +140,7 @@ export const routes = ({
       try {
         updated = applyBackupUpdate(config.raw(), b);
       } catch (e) {
-        return error(400, (e as Error).message);
+        return error(400, (e as Error).message, backupRefusalCode((e as Error).message));
       }
       let stranded = 0;
       let pendingDeletes = 0;
@@ -169,7 +171,7 @@ export const routes = ({
     method: "POST",
     pattern: /^\/copies\/s3\/test$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins test backup targets");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins test backup targets", "station.refused.copies.testManagersOnly");
       const b = body(r);
       if (b === null || typeof b !== "object" || Array.isArray(b)) return error(400, "invalid JSON");
       const saved = config === undefined ? [] : readBackupConfig(config.raw()).s3;
@@ -194,7 +196,7 @@ export const routes = ({
           0,
         );
       } catch (e) {
-        return error(400, (e as Error).message);
+        return error(400, (e as Error).message, backupRefusalCode((e as Error).message));
       }
       try {
         await new S3Client(target).testConnection();
@@ -230,7 +232,7 @@ export const routes = ({
     method: "POST",
     pattern: /^\/copies\/restore$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins restore a lost station's chats");
+      if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins restore a lost station's chats", "station.refused.copies.restoreManagersOnly");
       const b = body(r);
       const from = b?.from;
       let restoreFrom: RestoreFrom | null = null;
@@ -243,7 +245,7 @@ export const routes = ({
         // (it goes on as the copy is brought; how far it is, the station's settings show)
         copies.restore(r.viewer.workspace, b.station, b.gen, restoreFrom).catch(() => {});
       } catch (e) {
-        return error(409, (e as Error).message);
+        return error(409, (e as Error).message, restoreRefusalCode((e as Error).message));
       }
       return json(202, JSON.stringify({ restoring: true }));
     },

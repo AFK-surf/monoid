@@ -473,9 +473,17 @@ fn ur_opt_num(v : base_codec::Json, k : String) -> Option[Double] {
   }
 }
 
-fn ur_i64(v : base_codec::Json, k : String) -> Int64 {
-  match base_codec::json_get(v, k) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+fn ur_row_string(v : base_codec::Json) -> Option[String] {
+  match v { base_codec::Json::Str(s) => Some(s); _ => None }
+}
+
+fn ur_row_cost(v : base_codec::Json) -> Option[Double] {
+  match v { base_codec::Json::Num(n, _) => Some(n); _ => None }
+}
+
+fn ur_i64(v : base_codec::Json) -> Int64 {
+  match v {
+    base_codec::Json::Num(n, _) => n.to_int64()
     _ => 0L
   }
 }
@@ -531,7 +539,6 @@ pub fn build_usage_rollup(doc : base_codec::Json, offset_min : Int) -> Option[ba
     Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
     _ => None
   }
-  let station_threads = base_codec::json_get(doc, "threads")
   let station_people = base_codec::json_get(doc, "people")
 
   // P1-6: Retain ALL people object entries (sorted by key) for 100% cross-station identity merge parity.
@@ -573,13 +580,40 @@ pub fn build_usage_rollup(doc : base_codec::Json, offset_min : Int) -> Option[ba
   let mut max_day : Option[String] = None
   let day_totals : Map[String, UrSum] = Map::new()
   let day_total_keys : Array[String] = []
+  // Keep the day so the second pass can skip older rows without reading their fields again.
+  let row_days : Array[Option[String]] = []
   if !details_preparing {
     for i in 0..<rows_list.length() {
-      let r = rows_list[i]
-      let day = match ur_opt_str(r, "day") {
-        Some(d) => d
-        None => continue
+      let mut row_day : Option[String] = None
+      let mut row_cost : Option[Double] = None
+      let mut row_calls = 0L
+      let mut row_input = 0L
+      let mut row_cache_read = 0L
+      let mut row_cache_write = 0L
+      let mut row_output = 0L
+      // Read fields in reverse so the first value wins even when it has the wrong type.
+      match rows_list[i] {
+        base_codec::Json::Obj(fields) => {
+          let mut j = fields.length()
+          while j > 0 {
+            j -= 1
+            let (key, v) = fields[j]
+            match key {
+              "day" => row_day = ur_row_string(v)
+              "cost" => row_cost = ur_row_cost(v)
+              "calls" => row_calls = ur_i64(v)
+              "input" => row_input = ur_i64(v)
+              "cacheRead" => row_cache_read = ur_i64(v)
+              "cacheWrite" => row_cache_write = ur_i64(v)
+              "output" => row_output = ur_i64(v)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
       }
+      row_days.push(row_day)
+      let day = match row_day { Some(d) => d; None => continue }
       match first_detail_day {
         Some(fd) if day < fd => continue
         _ => ()
@@ -589,12 +623,6 @@ pub fn build_usage_rollup(doc : base_codec::Json, offset_min : Int) -> Option[ba
         Some(cur) if day > cur => max_day = Some(day)
         _ => ()
       }
-      let row_cost = ur_opt_num(r, "cost")
-      let row_calls = ur_i64(r, "calls")
-      let row_input = ur_i64(r, "input")
-      let row_cache_read = ur_i64(r, "cacheRead")
-      let row_cache_write = ur_i64(r, "cacheWrite")
-      let row_output = ur_i64(r, "output")
       let dt = match day_totals.get(day) {
         Some(s) => s
         None => {
@@ -626,40 +654,58 @@ pub fn build_usage_rollup(doc : base_codec::Json, offset_min : Int) -> Option[ba
         Some(fd) if fd > win_start => fd
         _ => win_start
       }
+      let owners_map = uv_json_obj_to_owners_map(station_owners.unwrap_or(base_codec::Json::Null))
+      let threads_map = uv_json_obj_to_map(cj_at(doc, "threads"))
       for i in 0..<rows_list.length() {
-        let r = rows_list[i]
-        let day = match ur_opt_str(r, "day") {
+        let day = match row_days[i] {
           Some(d) if d >= eff_start && d <= md => d
           _ => continue
         }
-        let row_cost = ur_opt_num(r, "cost")
-        let row_calls = ur_i64(r, "calls")
-        let row_input = ur_i64(r, "input")
-        let row_cache_read = ur_i64(r, "cacheRead")
-        let row_cache_write = ur_i64(r, "cacheWrite")
-        let row_output = ur_i64(r, "output")
-        let raw_person = ur_opt_str(r, "person")
-        let session = ur_opt_str(r, "session").unwrap_or("")
+        let fields = match rows_list[i] { base_codec::Json::Obj(fs) => fs; _ => continue }
+        let mut row_cost : Option[Double] = None
+        let mut row_calls = 0L
+        let mut row_input = 0L
+        let mut row_cache_read = 0L
+        let mut row_cache_write = 0L
+        let mut row_output = 0L
+        let mut raw_person : Option[String] = None
+        let mut session = ""
+        let mut profile = ""
+        let mut raw_model : Option[String] = None
+        let mut billing : Option[String] = None
+        let mut thread_id : Option[String] = None
+        let mut j = fields.length()
+        while j > 0 {
+          j -= 1
+          let (key, v) = fields[j]
+          match key {
+            "cost" => row_cost = ur_row_cost(v)
+            "calls" => row_calls = ur_i64(v)
+            "input" => row_input = ur_i64(v)
+            "cacheRead" => row_cache_read = ur_i64(v)
+            "cacheWrite" => row_cache_write = ur_i64(v)
+            "output" => row_output = ur_i64(v)
+            "person" => raw_person = ur_row_string(v)
+            "session" => session = ur_row_string(v).unwrap_or("")
+            "profile" => profile = ur_row_string(v).unwrap_or("")
+            "model" => raw_model = ur_row_string(v)
+            "billing" => billing = match v {
+              base_codec::Json::Str(b) if b == "api" || b == "subscription" || b == "other" => Some(b)
+              _ => None
+            }
+            "thread" => thread_id = match v {
+              base_codec::Json::Num(n, _) if n >= 0.0 && n == n.to_int64().to_double() => Some(n.to_int64().to_string())
+              _ => None
+            }
+            _ => ()
+          }
+        }
         let managed = session.starts_with(UR_CMFT_SESSION)
         let raw_automated = raw_person == Some(UR_AUTOMATED)
         let resolved_owner : Option[String] = if raw_automated && !managed && session != "" {
-          match station_owners {
-            Some(owners_obj) => match ur_opt_str(owners_obj, session) {
-              Some(o) if o != "" && o != UR_AUTOMATED => Some(o)
-              _ => None
-            }
-            None => None
-          }
+          owners_map.get(session)
         } else {
           None
-        }
-        let profile = ur_opt_str(r, "profile").unwrap_or("")
-        let raw_model = ur_opt_str(r, "model")
-        let billing : Option[String] = match ur_opt_str(r, "billing") {
-          Some("api") => Some("api")
-          Some("subscription") => Some("subscription")
-          Some("other") => Some("other")
-          _ => None
         }
         let priced = row_cost.is_some()
         let cost = row_cost.unwrap_or(0.0)
@@ -690,13 +736,9 @@ pub fn build_usage_rollup(doc : base_codec::Json, offset_min : Int) -> Option[ba
         }
         ur_sum_add(r_entry.sum, row_cost, row_calls, row_input, row_cache_read, row_cache_write, row_output)
 
-        let thread_id : Option[String] = match base_codec::json_get(r, "thread") {
-          Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n.to_int64().to_double() => Some(n.to_int64().to_string())
-          _ => None
-        }
-        let known_opt : Option[base_codec::Json] = match (thread_id, station_threads) {
-          (Some(tid), Some(st_th)) => base_codec::json_get(st_th, tid)
-          _ => None
+        let known_opt = match thread_id {
+          Some(tid) => threads_map.get(tid)
+          None => None
         }
         let known_title : Option[String] = match known_opt {
           Some(k) => ur_opt_str(k, "title")

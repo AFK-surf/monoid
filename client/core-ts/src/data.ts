@@ -2837,6 +2837,39 @@ export class Data {
     return this.#chatRead(read, p).flatMap(([, rows]) => rows);
   }
 
+  /// Batch cold stations per account. Keep the existing keys so a change on one station reads only that station.
+  chatCountsByStation<P extends { station: string }>(read: ChatRead<P>, stations: readonly string[], make: (station: string) => P): Map<string, readonly SqlRow[]> {
+    const out = new Map<string, readonly SqlRow[]>();
+    const watch = tracking();
+    for (const [db, addresses] of this.#stationsByDb(stations)) {
+      const missing: string[] = [];
+      const save = new Map<string, { key: string; at: string }>();
+      for (const station of addresses) {
+        if (watch) {
+          const p = make(station);
+          const refs = read.keys(p).map((k) => this.#trackKey(readKeyStr(read.name, k)));
+          refs.push(this.#trackKey(stationResetKey(station)));
+          const hit = this.#chatAnswer(db, read, read.params(p), refs);
+          if (hit.rows !== undefined) {
+            out.set(station, hit.rows);
+            continue;
+          }
+          save.set(station, hit);
+        }
+        missing.push(station);
+      }
+      if (!missing.length) continue;
+      const byStation = db.countStations(read, make(missing[0]!), missing);
+      for (const station of missing) {
+        const rows = byStation.get(station)!;
+        const entry = save.get(station);
+        if (entry) this.#keepChatAnswer(entry.key, entry.at, rows);
+        out.set(station, rows);
+      }
+    }
+    return out;
+  }
+
   /// Cached per-station archived project & tag counts (`stationArchivedProjects` + `stationArchivedTags`), shared
   /// between the reactive `archive` topic and non-reactive `archive.filters` calls so live typing and pagination
   /// execute 0 repeated `GROUP BY` queries while tracking invalidation accurately.
@@ -3086,6 +3119,14 @@ export class Data {
   /// resets) are what they were, else read and kept. Only in a computed, whose reading made those keys' revisions.
   #chatRows<P>(db: AccountDb, read: ChatRead<P>, p: P, reads: readonly { revision: number }[]): readonly SqlRow[] {
     const params = read.params(p);
+    const hit = this.#chatAnswer(db, read, params, reads);
+    if (hit.rows !== undefined) return hit.rows;
+    const rows = db.chatCounted(read, p, params);
+    this.#keepChatAnswer(hit.key, hit.at, rows);
+    return rows;
+  }
+
+  #chatAnswer<P>(db: AccountDb, read: ChatRead<P>, params: readonly SqlValue[], reads: readonly { revision: number }[]) {
     const revs = new Array<number>(reads.length);
     for (let i = 0; i < reads.length; i++) revs[i] = reads[i]!.revision;
     const at = revs.join(",");
@@ -3095,13 +3136,15 @@ export class Data {
       // Refresh LRU recency so active quiet stations' counts/groupSummary answers are not evicted by unrelated queries.
       this.#chatAnswers.delete(key);
       this.#chatAnswers.set(key, kept);
-      return kept.rows;
+      return { key, at, rows: kept.rows };
     }
-    const rows = db.chatCounted(read, p, params);
+    return { key, at, rows: undefined };
+  }
+
+  #keepChatAnswer(key: string, at: string, rows: readonly SqlRow[]): void {
     this.#chatAnswers.delete(key);
     this.#chatAnswers.set(key, { at, rows });
     if (this.#chatAnswers.size > CHAT_ANSWERS_KEPT) this.#chatAnswers.delete(this.#chatAnswers.keys().next().value!);
-    return rows;
   }
 
   /// A listed chat's record where it is held in memory now (read or written this run), else undefined: nothing read.
@@ -4228,9 +4271,9 @@ export class Data {
   }
 
   /// Resolves once what the opens left to after the first views is made in every open database: the chat indexes,
-  /// `chat_agent` and `chat_tag` made again, the large tables' indexes, the `slack_said` backfill.
+  /// `chat_agent`, `chat_tag` and `chat_counts` made again, the large tables' indexes, the `slack_said` backfill.
   get logNumbersEnsured(): Effect.Effect<void> {
-    return this.#maintUntil(["index", "chat.remake", "slack.bot"]);
+    return this.#maintUntil(["index", "chat.remake", "chat.counts", "slack.bot"]);
   }
 
   /// Resolves once the room every open database no longer uses is given back to the device (`room.vacuum`,
@@ -4485,9 +4528,9 @@ export class Data {
   }
 
   /// People's `(seq, at, author)` metadata in chat `thread` up to `upTo` from covering index `entry_person`.
-  peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] {
+  peopleOutline(station: string, thread: number, upTo: number, low = 1): { seq: number; at: number | null; author: string }[] {
     this.#readQuery({ topic: "$log", table: "entry", station, id: String(thread) });
-    return this.of(station)?.peopleOutline(station, thread, upTo) ?? [];
+    return this.of(station)?.peopleOutline(station, thread, upTo, low) ?? [];
   }
 
   /// Targeted person messages and their edits for `seqs` up to `upTo` (`chat.outline.rows`, batched `chat.said.mine`).
@@ -4499,6 +4542,11 @@ export class Data {
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, unknown> {
     this.#readQuery({ topic: "$log", table, station, id });
     return this.of(station)?.logRange(table, station, id, from, to) ?? new Map();
+  }
+
+  thingsSnapshot(station: string, id: string, to: number): ReturnType<AccountDb["thingsSnapshot"]> | undefined {
+    this.#readQuery({ topic: "$log", table: "entry", station, id });
+    return this.of(station)?.thingsSnapshot(station, Number(id), to);
   }
 
   /// A chat's entries that may say something besides words (AccountDb.logThings), read as its log is.
@@ -4547,6 +4595,11 @@ export class Data {
   /// A log's span as kept, undefined where none is (`logs.ts` `logSpanKept`): no SQL.
   logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined {
     return this.of(station)?.logSpanKept(table, station, id);
+  }
+
+  entryPresent(station: string, id: string, from: number, to: number): boolean {
+    this.#readQuery({ topic: "$log", table: "entry", station, id });
+    return this.of(station)?.entryPresent(station, id, from, to) ?? false;
   }
 
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {

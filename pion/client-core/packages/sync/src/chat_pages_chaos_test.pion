@@ -439,7 +439,7 @@ fn PgRun::settle(self : PgRun) -> Option[prop::PropFailure] {
   chaos_pages_pump(core, rt, 70000, step=500)
   for _ in 0..<4 {
     let failed : Array[String] = []
-    for m in core.local_outbox.queued_messages {
+    for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push(m.client_key) }
     }
     for ck in failed {

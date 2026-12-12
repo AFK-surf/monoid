@@ -58,6 +58,7 @@ int32_t sth_write_stdout(const uint8_t *data, int64_t len);
 int32_t sth_write_stderr(const uint8_t *data, int64_t len);
 
 // Async & sync calls into Rust `libstillfail_shell.a`.
+// The host reserves [2^61, 2^62) for sth_shell_call_wait.
 void sth_shell_call(
     int64_t id,
     const char *op,
@@ -66,6 +67,17 @@ void sth_shell_call(
     const uint8_t *bytes,
     int64_t bytes_len,
     int32_t has_bytes);
+// In the sessions host a worker must never take the actor's events. Its
+// own completion uses the same frame as sth_wait, or NULL on shutdown.
+int32_t sth_shared_queue(void);
+void *sth_shell_call_wait(
+    const char *op,
+    const uint8_t *json,
+    int64_t json_len,
+    const uint8_t *bytes,
+    int64_t bytes_len,
+    int32_t has_bytes,
+    int64_t *out_len);
 void *sth_shell_sync(
     const char *op,
     const uint8_t *json,

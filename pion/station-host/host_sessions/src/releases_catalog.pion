@@ -457,6 +457,8 @@ fn cold_catalog_models(data : String) -> Option[base_codec::Json] {
   }
   COLD_CATALOG.unlock()
   let models = catalog_models_in(data)
+  // A transient read failure must not hide an unchanged catalog forever.
+  if models.is_none() { return None }
   let next = COLD_CATALOG.lock()
   // Keep the identity read before the file: a replacement during the read will invalidate it next time.
   next.clear()
@@ -584,19 +586,23 @@ fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {
 }
 
 fn catalog_entry_for(models : base_codec::Json, model : String) -> Option[base_codec::Json] {
+  catalog_lookup(fn(id : String) -> Option[base_codec::Json] { base_codec::json_get(models, id) }, model)
+}
+
+fn catalog_lookup(find : (String) -> Option[base_codec::Json], model : String) -> Option[base_codec::Json] {
   let bare = station_sessions::base_model_key(model)
   if bare == "" { return None }
-  match base_codec::json_get(models, model) {
+  match find(model) {
     Some(entry) => return Some(entry)
     None => ()
   }
-  match base_codec::json_get(models, bare) {
+  match find(bare) {
     Some(entry) => return Some(entry)
     None => ()
   }
   let (agy_base, agy_tier) = station_sessions::agy_base_model(bare)
   if agy_tier.is_some() {
-    match base_codec::json_get(models, agy_base) {
+    match find(agy_base) {
       Some(entry) => return Some(entry)
       None => ()
     }
@@ -605,6 +611,13 @@ fn catalog_entry_for(models : base_codec::Json, model : String) -> Option[base_c
 }
 
 fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  // json_get scans the catalog. Index it once for all the models this viewer may see.
+  let by_id : Map[String, base_codec::Json] = Map::new()
+  match models {
+    Obj(fields) => { for pair in fields { if !by_id.contains(pair.0) { by_id.set(pair.0, pair.1) } } }
+    _ => return base_codec::json_obj([])
+  }
+  let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let out : Array[(String, base_codec::Json)] = []
   let seen : Map[String, Bool] = Map::new()
   for p in profiles {
@@ -614,7 +627,7 @@ fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_co
           match item {
             Str(m) if !seen.contains(m) => {
               seen.set(m, true)
-              match catalog_entry_for(models, m) {
+              match catalog_lookup(find, m) {
                 Some(entry) => {
                   let maker = station_common::json_str_field(entry, "maker").unwrap_or("").trim()
                   if maker != "" {
@@ -640,7 +653,7 @@ fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_co
 }
 
 fn catalog_model_makers(data : String, profiles : Array[base_codec::Json]) -> base_codec::Json {
-  match catalog_models_in(data) {
+  match cold_catalog_models(data) {
     Some(models) => catalog_model_makers_from(models, profiles)
     None => base_codec::json_obj([])
   }

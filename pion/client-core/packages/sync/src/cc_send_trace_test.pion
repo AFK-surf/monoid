@@ -306,3 +306,162 @@ test "core-flows: discarding an offline first message ends its send trace before
   ch_must(traced_sends(core).length() == 0, "the discarded first message emits no timeout span")
   core.stop()
 }
+
+/// A wall clock far from the runtime's, as the host's trace clock is.
+let SEND_TRACE_SKEW_MS : Int64 = 1700000000000L
+
+fn send_trace_skewed(core : ClientCore, rt : effect::Runtime) -> Unit {
+  rt.advance(1234)
+  core.client_reports.trace_clock = Some(fn() -> Int64 { rt.now() + SEND_TRACE_SKEW_MS })
+}
+
+fn send_trace_at(rt : effect::Runtime) -> Int64 {
+  rt.now() + SEND_TRACE_SKEW_MS
+}
+
+/// A span's start and end, in ms of the trace clock.
+fn send_trace_times(span : base_codec::Json) -> (Int64, Int64) {
+  let start = j_str(span, "startTimeUnixNano")
+  let end = j_str(span, "endTimeUnixNano")
+  ch_must(start.ends_with("000000") && end.ends_with("000000"), base_codec::json_stringify(span))
+  (
+    base_codec::parse_int64_str(start.slice(0, start.length() - 6)).unwrap_or(-1L),
+    base_codec::parse_int64_str(end.slice(0, end.length() - 6)).unwrap_or(-1L),
+  )
+}
+
+/// The one span said, begun at `began` and `ms` long, an internal root saying nothing of words, keys or paths.
+fn send_trace_one(core : ClientCore, outcome : String, began : Int64, ms : Int64) -> base_codec::Json {
+  let spans = traced_sends(core)
+  ch_must(spans.length() == 1, "one " + outcome + " span, got " + spans.length().to_string())
+  let span = spans[0]
+  let (start, end) = send_trace_times(span)
+  ch_must(start == began && end == began + ms && end - start == ms,
+    outcome + " runs " + ms.to_string() + " ms from " + began.to_string() + ": " + base_codec::json_stringify(span))
+  ch_must(j_str(span_attrs(span), "stillfail.outcome") == outcome, base_codec::json_stringify(span))
+  ch_must(present::hw_num(span, "kind") == Some(1.0) && base_codec::json_get(span, "parentSpanId").is_none(), "an internal root span")
+  let said = base_codec::json_stringify(span)
+  ch_must(!said.contains("private words") && !said.contains("session-") && !said.contains("msg-") && !said.contains("/threads"), "no words, keys or paths: " + said)
+  match base_codec::json_get(span, "attrs") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for f in fields {
+        ch_must(f.0 == "stillfail.station" || f.0 == "stillfail.outcome" || f.0 == "stillfail.ack_ms" || f.0 == "stillfail.first_live_ms", "attribute " + f.0)
+      }
+    }
+    _ => ch_must(false, "attrs: " + said)
+  }
+  span
+}
+
+test "chat.send.e2e spans run from the send to where it settles, on the trace clock" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  core.attach_station_transport(st, station.transport())
+  send_trace_skewed(core, rt)
+
+  // acknowledged, then the first assistant activity
+  let began = send_trace_at(rt)
+  send_trace_call(core, st, 1, 7, "session-a")
+  rt.advance(120)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  rt.advance(380)
+  send_trace_live(core, st, "session-a")
+  let live = span_attrs(send_trace_one(core, "live", began, 500L))
+  ch_must(present::hw_num(live, "stillfail.ack_ms") == Some(120.0) && present::hw_num(live, "stillfail.first_live_ms") == Some(500.0), base_codec::json_stringify(live))
+
+  // the assistant heard before the station's answer: no acknowledgement is made up
+  let early = send_trace_at(rt)
+  send_trace_call(core, st, 2, 8, "session-b")
+  rt.advance(70)
+  send_trace_live(core, st, "session-b")
+  let first = span_attrs(send_trace_one(core, "live", early, 70L))
+  ch_must(present::hw_num(first, "stillfail.ack_ms") == None && present::hw_num(first, "stillfail.first_live_ms") == Some(70.0), base_codec::json_stringify(first))
+  station.answer("POST", "/threads/8/messages", 200, "{\"n\":4}")
+  ch_must(traced_sends(core).length() == 0, "the late answer says nothing more")
+
+  // refused
+  let refused = send_trace_at(rt)
+  send_trace_call(core, st, 3, 9, "session-c")
+  rt.advance(40)
+  station.answer("POST", "/threads/9/messages", 503, "{}")
+  let failed = send_trace_one(core, "failed", refused, 40L)
+  ch_must(present::hw_num(failed, "status_code") == Some(2.0), base_codec::json_stringify(failed))
+
+  // superseded by a newer send to the same chat, which then times out
+  let older = send_trace_at(rt)
+  send_trace_call(core, st, 4, 10, "session-d")
+  station.answer("POST", "/threads/10/messages", 200, "{\"n\":1}")
+  rt.advance(60)
+  let newer = send_trace_at(rt)
+  send_trace_call(core, st, 5, 10, "session-d")
+  let replaced = send_trace_one(core, "superseded", older, 60L)
+  ch_must(present::hw_num(replaced, "status_code") == None, "superseded is no failure")
+  rt.advance(15)
+  station.answer("POST", "/threads/10/messages", 200, "{\"n\":2}")
+  rt.advance(SEND_TRACE_TIMEOUT_MS - 16)
+  ch_must(traced_sends(core).length() == 0, "still waiting a ms before the deadline")
+  rt.advance(1)
+  let timed = span_attrs(send_trace_one(core, "timeout", newer, SEND_TRACE_TIMEOUT_MS.to_int64()))
+  ch_must(present::hw_num(timed, "stillfail.ack_ms") == Some(15.0), base_codec::json_stringify(timed))
+
+  // ended once: what comes after says nothing
+  send_trace_live(core, st, "session-d")
+  rt.advance(SEND_TRACE_TIMEOUT_MS)
+  ch_must(traced_sends(core).length() == 0, "each send is said once")
+  core.stop()
+}
+
+test "chat.send.e2e said after a reporting boundary or with reporting off says nothing" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  core.attach_station_transport(st, station.transport())
+  send_trace_skewed(core, rt)
+
+  // a boundary (an account switched, spans cleared) while one is in flight
+  send_trace_call(core, st, 1, 7, "session-a")
+  rt.advance(50)
+  core.clear_client_spans()
+  rt.advance(50)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  send_trace_live(core, st, "session-a")
+  ch_must(traced_sends(core).length() == 0, "a send begun before the boundary is not said after it")
+
+  // one begun after the boundary is, with its own start; one superseded across it is not
+  send_trace_call(core, st, 2, 8, "session-b")
+  core.clear_client_spans()
+  rt.advance(10)
+  let after = send_trace_at(rt)
+  send_trace_call(core, st, 3, 8, "session-b")
+  ch_must(traced_sends(core).length() == 0, "the send it supersedes is of the old generation")
+  rt.advance(30)
+  send_trace_live(core, st, "session-b")
+  let _ = send_trace_one(core, "live", after, 30L)
+
+  // reporting turned off while one is in flight, then on again before it would end
+  send_trace_call(core, st, 4, 9, "session-c")
+  rt.advance(20)
+  let _ = ch_ok(core, 5, "client.reports", "{\"on\":false}")
+  let _ = ch_ok(core, 6, "client.reports", "{\"on\":true}")
+  station.answer("POST", "/threads/9/messages", 200, "{\"n\":4}")
+  send_trace_live(core, st, "session-c")
+  rt.advance(SEND_TRACE_TIMEOUT_MS)
+  ch_must(traced_sends(core).length() == 0, "nothing of a send begun before reporting went off")
+
+  // off: nothing begins
+  let _ = ch_ok(core, 7, "client.reports", "{\"on\":false}")
+  send_trace_call(core, st, 8, 10, "session-d")
+  rt.advance(SEND_TRACE_TIMEOUT_MS)
+  ch_must(traced_sends(core).length() == 0, "nothing while off")
+
+  // on again: a new send runs as long as it does
+  let _ = ch_ok(core, 9, "client.reports", "{\"on\":true}")
+  let again = send_trace_at(rt)
+  send_trace_call(core, st, 10, 11, "session-e")
+  rt.advance(SEND_TRACE_TIMEOUT_MS)
+  let _ = send_trace_one(core, "timeout", again, SEND_TRACE_TIMEOUT_MS.to_int64())
+  core.stop()
+}

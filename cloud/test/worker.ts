@@ -1,4 +1,6 @@
 // Only the test bundler imports this entry. Production exports no fixture routes.
+import { DirectoryDb } from "../src/directory/db";
+import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
 import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
@@ -198,10 +200,18 @@ export class Directory extends ProductionDirectory {
       for (const r of rows) this.ctx.storage.sql.exec("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, r.seq, r.hash, r.entry);
     });
   }
-  /** How many rows `workspace`'s lock keeps on its chain and aside. */
-  lockRowsFor(workspace: string) {
-    const count = (table: string) => Number(this.ctx.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace = ?`, workspace).one().n);
-    return { chain: count("lock_entries"), aside: count("lock_aside") };
+  /** Run the startup migration over a directory with the old lock storage. */
+  migrateOldLock() {
+    const db = new DirectoryDb(this.ctx, this.env);
+    db.run("ALTER TABLE workspaces ADD COLUMN lock_strict INTEGER");
+    db.run("CREATE TABLE lock_aside (workspace TEXT, hash TEXT, entry TEXT)");
+    db.run("INSERT INTO lock_aside VALUES ('ws', 'hash', '{}')");
+    initSchema(db, {
+      freePlan: () => this.migrateFreePlan(),
+      stationMembers: () => this.migrateStationMembers(),
+      stationCapFloor: () => this.migrateStationCapFloor(),
+    });
+    return db.rows("SELECT name FROM sqlite_master WHERE name = 'lock_aside'");
   }
   /** A member left while the Directory still kept their unused rig enrollment tokens. */
   leaveWithRigTokenFromBefore(workspace: string, sub: string) {
@@ -569,10 +579,6 @@ export class Directory extends ProductionDirectory {
   toldOf(workspace: string): { rev: number; view: string } | null {
     const row = this.ctx.storage.sql.exec("SELECT rev, view FROM told WHERE workspace = ?", workspace).toArray()[0];
     return row ? { rev: row.rev as number, view: row.view as string } : null;
-  }
-  /** The hashes of the entries kept off a workspace lock's chain (lock_aside), in the order kept. */
-  lockAside(workspace: string): string[] {
-    return this.ctx.storage.sql.exec("SELECT hash FROM lock_aside WHERE workspace = ? ORDER BY rowid", workspace).toArray().map((r) => r.hash as string);
   }
   /** An account as members were before invite codes: in a workspace, admitted by nothing on record. */
   forgetAdmission(sub: string) {

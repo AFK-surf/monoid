@@ -14,8 +14,7 @@ pub fn Burst::new(db : Sql) -> Burst {
   Burst::{ db: db, open: false, begun_count: 0, committed_count: 0 }
 }
 
-/// A burst of a step the host opened (`within_step`): its writes go in that step's transaction, which it neither
-/// begins nor commits (never `in_tx` or `commit` it: the host's `sql.end` does).
+/// Borrow a transaction from a host step or in_soon_tx. Only the owner may end it.
 pub fn Burst::in_step(db : Sql) -> Burst {
   Burst::{ db: db, open: true, begun_count: 0, committed_count: 0 }
 }
@@ -50,6 +49,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
 pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
+    SqlResult::Ok(_) if self.db.soon_open => self.db.exec_now(sql)
     SqlResult::Ok(_) => self.db.exec(sql)
   }
 }
@@ -57,6 +57,7 @@ pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
 pub fn Burst::run(self : Burst, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Int] {
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
+    SqlResult::Ok(_) if self.db.soon_open => self.db.run_now(sql, params)
     SqlResult::Ok(_) => self.db.run(sql, params=params)
   }
 }

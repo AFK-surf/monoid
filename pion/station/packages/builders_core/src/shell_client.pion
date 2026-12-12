@@ -706,6 +706,12 @@ fn is_transient_rename_error(msg : String) -> Bool {
 }
 
 fn ShellClient::sleep_draining_stdin(self : ShellClient, ms : Int) -> Unit {
+  if self.held.is_none() && host_shim::shared_queue() {
+    // The Windows rename backoff must not consume the sessions actor's events either.
+    let delay : Channel[Bool] = Channel::new(1)
+    let _ = delay.recv_timeout(ms.to_int64())
+    return
+  }
   let deadline = host_shim::now_ms() + ms.to_int64()
   while true {
     let rem = deadline - host_shim::now_ms()

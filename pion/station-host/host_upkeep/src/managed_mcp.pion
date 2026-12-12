@@ -223,7 +223,43 @@ pub fn ManagedMcp::reload(self : ManagedMcp, w : World, name : String) -> Unit {
   let _ = self.input.send(McpTold::Reload(name))
 }
 
+// Reserve each (workspace, peer) before it enters the queue. Roster bursts and tool
+// listings share the same workers and never wait for a digest reply on the actor.
+struct DigestAsk {
+  ws : String
+  peer : String
+  name : String
+}
+
+fn ManagedMcp::queue_digest(self : ManagedMcp, queue : Channel[DigestAsk], ws : String, peer : String, name : String) -> Unit {
+  let key = peer_sync_key(ws, peer)
+  let held = self.peer_inflight.lock()
+  if !held.contains(key) && self.running.load() != 0 {
+    held.set(key, true)
+    if !queue.send(DigestAsk::{ws, peer, name}) { let _ = held.remove(key) }
+  }
+  self.peer_inflight.unlock()
+}
+
+fn ManagedMcp::digest_worker(self : ManagedMcp, w : World, queue : Channel[DigestAsk]) -> Unit {
+  while true {
+    match queue.recv() {
+      None => break
+      Some(q) => {
+        self.sync_peer(q.ws, q.peer, q.name, clock_now_ms(w))
+        let held = self.peer_inflight.lock()
+        let _ = held.remove(peer_sync_key(q.ws, q.peer))
+        self.peer_inflight.unlock()
+      }
+    }
+  }
+}
+
 fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+  let queue : Channel[DigestAsk] = Channel::new(0)
+  if self.plane.is_some() {
+    for _i in 0..<8 { spawn(workers, fn() -> Unit { self.digest_worker(w, queue) }) }
+  }
   while true {
     let wait = self.next_retry(clock_now_ms(w))
     let got = if wait < 0L { match self.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { self.input.recv_timeout(wait) }
@@ -233,16 +269,14 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
       Ok(Some(Sync)) => {
         self.reconcile(w, workers)
         self.broadcast_changed(w, workers)
-        self.spawn_sync_all(w, workers)
+        self.queue_sync_all(w, queue)
       }
       Ok(Some(PeersSync)) => {
-        self.spawn_sync_all(w, workers)
+        self.queue_sync_all(w, queue)
         self.broadcast_changed(w, workers)
       }
       Ok(Some(PeersSyncPeer(ws, pid, pname))) => {
-        let m = self
-        let now = clock_now_ms(w)
-        spawn(workers, fn() -> Unit { m.sync_peer(ws, pid, pname, now) })
+        self.queue_digest(queue, ws, pid, pname)
       }
       Ok(Some(Reload(name))) => {
         self.reconnect(w, workers, name)
@@ -283,6 +317,7 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
     }
     self.retry_due(w, workers)
   }
+  queue.close()
   let closing : Array[HttpMcp] = []
   let held = self.slots.lock()
   for name in held.keys() { match held.get(name) { Some(slot) => { let _ = self.teardown(slot, closing) }; None => () } }

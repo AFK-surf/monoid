@@ -76,6 +76,7 @@ fn keep_person_lock(sess : RuntimeSession, sub : String, entries : Array[base_co
   }
   emit_topic_refresh(sess, "lock")
   emit_topic_refresh(sess, "vaults")
+  emit_topic_refresh(sess, "rigs")
   let key = sync::person_lock_storage_key(sub)
   if entries.length() == 0 {
     storage_put_json_k(sess.sh, key, None, fn(r : Result[Unit, String]) -> Unit {

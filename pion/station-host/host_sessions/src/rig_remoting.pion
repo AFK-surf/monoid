@@ -209,6 +209,8 @@ fn Remoting::has_active_rig_jobs(self : Remoting) -> Bool {
 fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
   let checked : Map[String, Bool] = Map::new()
+  // Keep the workspace role for this pass only. Each session still needs its own grant.
+  let roles : Map[String, WorkspaceRole] = Map::new()
   for j in self.jobs.list(None) {
     if !(j.state is Running || j.state is Queued) { continue }
     let (ws, peer, session) = match parse_remote_job_owner(j.session) {
@@ -218,7 +220,11 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
     let still_ok = match checked.get(j.session) {
       Some(v) => v
       None => {
-        let ok = match rig_workspace_role(self.data, ws) {
+        let role = match roles.get(ws) {
+          Some(r) => r
+          None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
+        }
+        let ok = match role {
           WorkspaceRole::Full(_) => true
           WorkspaceRole::Unknown(_) => false
           WorkspaceRole::Rig(station_id) =>

@@ -95,9 +95,6 @@ struct PersonalRead {
   /// The last answer of each station to a read of the person's lock, and the station's stream it was sent on
   /// (`personLanded`, `streamOf`).
   landed : Map[String, (Int, PersonAsked)]
-  /// What is pending brought now (`#delivering`), and asked again meanwhile.
-  mut delivering : Bool
-  mut deliver_again : Bool
 }
 
 fn PersonalRead::new() -> PersonalRead {
@@ -134,8 +131,6 @@ fn PersonalRead::new() -> PersonalRead {
     asks: Map::new(),
     tags: Map::new(),
     landed: Map::new(),
-    delivering: false,
-    deliver_again: false,
   }
 }
 
@@ -807,23 +802,32 @@ fn ClientCore::personal_read_cloud_k(
     let pinned = self.personal_pinned()
     if pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) != personal_root_of(pinned) {
       let pinned_root = personal_root_of(pinned)
-      // (the cloud's root is another: the pinned root's own history read too, so its removals and recovery retire reach this device)
-      let path = PERSONAL_LOCK_PATH + "?root=" + pinned_root
-      self.cloud_lock_req_k(sub, "GET", path, None, LOCK_ASKED_MS, may, fn(old : CloudLockStep) -> Unit {
-        let olds = match old {
-          CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-            Some(xs) => xs
-            None => []
+      self.personal_cloud_join_k(fence, pinned_root, entries, fn() {
+        // (the cloud's root is another: the pinned root's own history read too, so its removals and recovery retire reach this device)
+        let path = PERSONAL_LOCK_PATH + "?root=" + pinned_root
+        self.cloud_lock_req_k(sub, "GET", path, None, LOCK_ASKED_MS, may, fn(old : CloudLockStep) -> Unit {
+          let olds = match old {
+            CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
+              Some(xs) => xs
+              None => []
+            }
+            _ => []
           }
-          _ => []
+          if may() && self.personal_root() == Some(pinned_root) && self.lock_writes.personal.beginning.is_none() {
+            self.personal_eval_cloud_root_diff(sub, self.personal_pinned(), entries, olds)
+          }
+          if olds.length() > 0 && personal_root_of(olds) == pinned_root {
+            heard(olds, true)
+          } else {
+            heard(entries, entries_explicit)
+          }
+        })
+      }, fn(r) {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => heard(entries, entries_explicit)
         }
-        self.personal_eval_cloud_root_diff(sub, pinned, entries, olds)
-        if olds.length() > 0 && personal_root_of(olds) == pinned_root {
-          heard(olds, true)
-        } else {
-          heard(entries, entries_explicit)
-        }
-      })
+      }, on_taking=on_taking)
       return
     } else if pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) == personal_root_of(pinned) {
       if self.personal_clear_non_cas_head(sub) {
@@ -1263,12 +1267,12 @@ pub fn personal_read_wanted(
   !carried || local_work || safe || grant || pairing || shown
 }
 
-/// Whether this device holds lock work of the person's not yet sent out (`hasLocalLockWork`): entries set aside or
-/// waiting, a first set-up under way. A lock pinned here is not such work: its stations are read as something tells it
+/// Whether this device holds lock work of the person's not yet sent out (`hasLocalLockWork`): entries set aside
+/// or a first set-up under way. A lock pinned here is not such work: its stations are read as something tells it
 /// moved on, as the person acts on it or shows it, never for a stream opening or going on again.
 fn ClientCore::personal_local_work(self : ClientCore) -> Bool {
   let st = self.lock_writes.personal
-  self.personal_aside().length() > 0 || st.pending.length() > 0 || st.tofu_wal.is_some()
+  self.personal_aside().length() > 0 || st.tofu_wal.is_some()
 }
 
 /// The stations of a background read (`backgroundRead`): None where every station it would ask is wanted (the read as

@@ -1,6 +1,6 @@
 import { nowSeconds } from "../auth";
 import { verifyKeySignature } from "../grants";
-import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
+import { apply, asEntry, extendLock, fold, genesis, LockAppendRefused, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { PushRegistration } from "../directory";
@@ -184,81 +184,37 @@ export class DirectoryLocks {
     return { head: this.lockHead(workspace), entries: this.lockAfter(workspace, after) };
   }
 
-  /** Whether this workspace's lock has latched into strict linear CAS mode (`cas: true`). */
-  #isLockStrict(workspace: string): boolean {
-    return this.#db.one("SELECT lock_strict FROM workspaces WHERE id = ?", workspace)?.lock_strict === 1;
-  }
-
-  /**
-   * Entries that follow the kept chain (those it has are skipped; one that disagrees is refused, with the rest). A
-   * genesis starts a chain where there is none, or where the last one was turned off. Stations and members' devices
-   * bring them; each is checked as a station checks it (signed by whom it may be), and one a station would refuse is
-   * refused here, with the rest: kept, it would leave every entry after it refused at the stations. Once latched into
-   * strict linear CAS (`cas: true` or `workspaces.lock_strict = 1`), `fork` is ignored so conflicting forks always
-   * return 409 instead of storing aside branches. Otherwise (`fork: true` from legacy pre-CAS stations/clients),
-   * `keepLockAt` keeps forks by rules fork choice (`lock_aside`). A `moved` not kept already is refused 403
-   * `handover_disabled` (below).
-   */
-  async appendLockInternal(workspace: string, raw: unknown, fork = false, cas = false, capStations = false): Promise<LockHead | null> {
+  /** Stations and devices can only extend the verified chain or repeat entries already on it. */
+  async appendLockInternal(workspace: string, raw: unknown, capStations = false): Promise<LockHead | null> {
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
     if (entries.length === 0 || entries.length > 256 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
     // Nothing else runs on this object between the reads and the writes below (no await between them), so they are
     // one step. What is refused throws before anything is written.
-    this.#lockChecked(workspace);
-    const wasStrict = this.#isLockStrict(workspace);
-    const strict = cas || wasStrict;
-    const parse = (r: Record<string, unknown>) => JSON.parse(r.entry as string) as LockEntry;
-    const kept = {
-      entries: this.#db.rows("SELECT entry FROM lock_entries WHERE workspace = ? ORDER BY seq", workspace).map(parse),
-      aside: this.#db.rows("SELECT entry FROM lock_aside WHERE workspace = ? ORDER BY rowid", workspace).map(parse),
-    };
-    let plan: ReturnType<typeof keepLockAt>;
+    const kept = this.lockAfter(workspace, -1) as LockEntry[];
+    let plan: ReturnType<typeof extendLock>;
     try {
-      plan = keepLockAt(kept, entries as LockEntry[], nowSeconds(), strict ? false : fork);
+      plan = extendLock(kept, entries as LockEntry[], nowSeconds());
     } catch (e) {
       if (e instanceof LockAppendRefused) fail(e.status, e.code);
       throw e;
     }
-    const { restart, changed, moved, kept: now, states } = plan!;
-    // No chain is handed over to its people's logs any more: a `moved` this cloud does not keep already (on the chain
-    // or aside) is refused before anything is written, whoever brings it (a device, a station's presence `lock.put`, a
-    // fork choice that would put one on the chain). A chain that moved before stays as it is, its entries given again
-    // taken as kept and its reset by receipts unchanged, for its compat window. `ALLOW_MOVED_FOR_TESTS=1` (the tests'
-    // cloud alone, never a deployed one) takes one, so the moved rounds still run against workspaces that did.
-    if (changed && this.#db.env.ALLOW_MOVED_FOR_TESTS !== "1") {
-      const isMoved = (e: LockEntry) => e.kind === "moved";
-      const had = new Set([...kept.entries, ...kept.aside].filter(isMoved).map(entryHash));
-      if ([...now.entries, ...now.aside].some((e) => isMoved(e) && !had.has(entryHash(e)))) fail(403, "handover_disabled");
-    }
-    if (changed && capStations) {
-      this.#withinStationCap(
-        workspace,
-        states?.after ?? fold(now.entries as Entry[], null),
-        () => (states ? states.before : restart || kept.entries.length === 0 ? null : fold(kept.entries as Entry[], null)),
-      );
-    }
-    if (changed || (cas && !wasStrict)) {
+    const { restart, adding, states } = plan!;
+    if (states) {
+      // Replays of an existing moved entry add nothing. Only test clouds can accept a new one.
+      if (this.#db.env.ALLOW_MOVED_FOR_TESTS !== "1" && adding.some(({ e }) => e.kind === "moved")) fail(403, "handover_disabled");
+      if (capStations) this.#withinStationCap(workspace, states.after, states.before);
       this.#db.ctx.storage.transactionSync(() => {
-        if (cas && !wasStrict) this.#db.run("UPDATE workspaces SET lock_strict = 1 WHERE id = ?", workspace);
-        if (!changed) return;
         if (restart) {
           // A chain turned off, kept for the stations that missed its end (lockTurnedOff).
           const genesisHash = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace)?.hash;
           if (typeof genesisHash === "string") this.#db.run("INSERT OR IGNORE INTO lock_turned_off (workspace, genesis, seq, entry) SELECT workspace, ?, seq, entry FROM lock_entries WHERE workspace = ?", genesisHash, workspace);
+          this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
         }
-        // (from where the chain now parts from the one kept: a branch that won replaces it from there)
-        const hashes = kept.entries.map(entryHash);
-        let from = 0;
-        while (!restart && from < now.entries.length && from < hashes.length && entryHash(now.entries[from]!) === hashes[from]) from++;
-        this.#db.run("DELETE FROM lock_entries WHERE workspace = ? AND seq >= ?", workspace, from);
-        for (const e of now.entries.slice(from)) this.#db.run("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, e.seq, entryHash(e), JSON.stringify(e));
-        const aside = new Set(now.aside.map(entryHash));
-        const had = new Set(kept.aside.map(entryHash));
-        for (const h of had) if (!aside.has(h)) this.#db.run("DELETE FROM lock_aside WHERE workspace = ? AND hash = ?", workspace, h);
-        for (const e of now.aside) if (!had.has(entryHash(e))) this.#db.run("INSERT INTO lock_aside (workspace, hash, entry) VALUES (?, ?, ?)", workspace, entryHash(e), JSON.stringify(e));
+        for (const { e, hash } of adding) {
+          this.#db.run("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, e.seq, hash, JSON.stringify(e));
+        }
       });
-      // (its lock alone moved on: said in the event, so the members' devices need not ask for the workspace again)
-      if (moved) this.#host.changed(workspace, false, [], "lock");
+      this.#host.changed(workspace, false, [], "lock");
     }
     return this.lockHead(workspace);
   }
@@ -266,11 +222,7 @@ export class DirectoryLocks {
   /**
    * Refuses (429 `too_many_stations`, before anything is written) a device's write that leaves the workspace's lock
    * holding a station it did not hold past its station cap. The rules' own states of the chain before and after
-   * (`keepLockAt`'s, already folded; a fork choice's folded here) say which stations it holds, so an entry the rules
-   * let change nothing (signed by a key put in under another's name) counts as nothing. What a lock held before its
-   * cap fell stays: past the cap, writes that add no station (members, devices, a station removed or renamed,
-   * `disable`) are taken. Counted on every change, since a fork choice (`keep`) can move the chain onto a branch kept
-   * aside that added stations.
+   * come from extendLock. After a cap falls, writes that add no station can still proceed.
    *
    * Defense in depth only: the hard cap on a workspace's stations is enrollment's and joining's
    * (`directory/stations.ts`). A station's presence `lock.put` is never refused by it (a chain the stations already
@@ -278,10 +230,10 @@ export class DirectoryLocks {
    * stations stop passing locks to each other and `moved` is retired, a station reached directly, or a moved lock,
    * is not held to it. The cloud makes and changes no entry; it only declines to order one.
    */
-  #withinStationCap(workspace: string, after: LockState, before: () => LockState | null): void {
+  #withinStationCap(workspace: string, after: LockState, before: LockState | null): void {
     const next = after.stations;
     if (next.size <= this.#host.stationCap(workspace)) return;
-    const prev = before()?.stations;
+    const prev = before?.stations;
     // (a chain holding only stations it held is no larger; one that holds a new one past the cap is refused)
     for (const k of next.keys()) if (!prev?.has(k)) fail(429, "too_many_stations");
   }
@@ -294,12 +246,10 @@ export class DirectoryLocks {
     sub: string,
     workspace: string,
     entries: unknown,
-    keep = false,
-    cas = false,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
     try {
-      return { head: await this.appendLockInternal(workspace, entries, keep && !cas, cas, true) };
+      return { head: await this.appendLockInternal(workspace, entries, true) };
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       if (CONFLICT_CODES.has(code)) {
@@ -450,7 +400,6 @@ export class DirectoryLocks {
         }
       }
       this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
-      this.#db.run("DELETE FROM lock_aside WHERE workspace = ?", workspace);
     });
     if (mismatch) return conflict();
     // Tell lock-only: `appendLockInternal` updates no `told` row, so a full view diff sees `lock: null` against a stale

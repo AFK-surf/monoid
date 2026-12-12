@@ -383,6 +383,22 @@ ACP.push(
   answer("steer:b2", { stopReason: "end_turn", usage: { inputTokens: 80, outputTokens: 20 } }),
 );
 
+// A tool finishing in the background and a prompt taking over both split consecutive text chunks.
+ACP.push(
+  { $new: { flavor: "agy", kept: true } },
+  { $session: "s-text" },
+  { $opened: { resumed: false } },
+  { $prompt: { owner: "prompt:t1", text: "run" } },
+  update("s-text", text("agent_message_chunk", "starting")),
+  update("s-text", { sessionUpdate: "tool_call", toolCallId: "bg", title: "read", status: "in_progress", rawInput: {} }),
+  update("s-text", text("agent_message_chunk", "running")),
+  update("s-text", { sessionUpdate: "tool_call_update", toolCallId: "bg", status: "completed" }),
+  update("s-text", text("agent_message_chunk", "finished")),
+  { $inject: { id: "steer:t2", takeOver: true, text: "continue" } },
+  update("s-text", text("agent_message_chunk", "continuing")),
+  answer("steer:t2", { stopReason: "end_turn" }),
+);
+
 /// What a crash reads again of an output: the lines, and what the session it read is new with.
 export const DSH_REPLAYS: Json[][] = [
   [{ id: "open", session: "s1" }, { ev: "event", type: "turn/start" }, chunk("a", { type: "block-start", index: 0, blockType: "text" }), chunk("a", { type: "text-delta", index: 0, text: "hi" })],

@@ -483,9 +483,8 @@ fn CrowdCloud::wire(self : CrowdCloud, core : ClientCore) -> Unit {
       None => ""
     }
     if m == "POST" && p == "/v1/workspaces/" + LW_WS + "/lock" {
-      if raw.contains("\"cas\":true") {
-        self.cas_posts += 1
-      }
+      ho_must(!raw.contains("\"cas\""), "no workspace CAS flag")
+      self.cas_posts += 1
       let posted = lw_posted_entries(raw)
       if self.chain.length() == 0 {
         if posted.length() > 0 {

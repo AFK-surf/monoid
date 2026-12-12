@@ -152,6 +152,122 @@ permissions:
 
 env:
   PIPELINE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+  # The workflow comes from the merge commit. Keep this fallback fixed for heads that predate the manifest.
+  # Add suites and change counts only in the checked-out tree.
+  TAP_SUITES: |
+    helper=pion/station-host/tests/ci-tap-suites.mjs
+    load_suite() {
+      local name=$1 arg f dir=pion/station-host/tests/e2e
+      suite_args=()
+      if [ -f "$helper" ]; then
+        # Check the producer's status before reading. Process substitution would lose it.
+        node "$helper" node-args "$name" > "$RUNNER_TEMP/$name.args" || return 1
+        while IFS= read -r -d '' arg; do suite_args+=("$arg"); done < "$RUNNER_TEMP/$name.args"
+        return
+      fi
+
+      local files=()
+      case "$name" in
+        station-host:host)
+          files=(station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts $dir/live-hooks-parity.test.ts
+            $dir/builders-carry-permit-parity.test.ts $dir/launcher-install-guards-parity.test.ts) ;;
+        station-host:live-peers)
+          suite_args=(--test-skip-pattern='Comma.s socket refused')
+          files=($dir/live-accounts-handover.test.ts $dir/live-p5-3.test.ts
+            pion/station-host/tests/r2-regressions.test.ts) ;;
+        e2e:faults-0)
+          suite_args=(--test-skip-pattern='Comma.s socket refused')
+          files=($dir/awake-holder-ends.test.ts $dir/colab-mesh-and-credential-lease.test.ts
+            $dir/comma-control-plane.test.ts $dir/connect-directory.test.ts $dir/copies-named-data.test.ts
+            $dir/dirsync-legacy-v1.test.ts $dir/drive-transfers-stations.test.ts
+            $dir/fault-replica-retire-faults.test.ts $dir/fault-replica-retire-move.test.ts
+            $dir/group-worker.test.ts $dir/member-parity-final.test.ts station/test/mb-fault-lock-and-mesh.test.ts) ;;
+        e2e:faults-1)
+          suite_args=(--test-skip-pattern='Comma.s socket refused')
+          files=($dir/connects-relay.test.ts $dir/copies-handoff.test.ts $dir/dirsync-remote-task.test.ts
+            $dir/fault-move-and-connects.test.ts $dir/hub-streams.test.ts $dir/managed-mcp.test.ts
+            $dir/mesh-directory.test.ts $dir/multi-account-live.test.ts $dir/multi-workspace-agents-live.test.ts
+            $dir/plugins-hub-sync.test.ts $dir/rescue.test.ts) ;;
+        e2e:moves-0)
+          suite_args=(--test-skip-pattern='Comma.s socket refused')
+          files=($dir/cmft-auto-tiers.test.ts $dir/cmft-dispatch.test.ts $dir/comma-relay.test.ts
+            $dir/comma-worker.test.ts $dir/connect-peer-platform.test.ts $dir/connect-peer-rpcs.test.ts
+            $dir/connects-routes.test.ts $dir/fault-replica-retire.test.ts $dir/fault-runtimes-and-lend.test.ts
+            $dir/hub-fanout-sleep.test.ts $dir/memory-sync.test.ts $dir/peer-pool-live.test.ts
+            $dir/plugins-install-sched.test.ts $dir/ways-told.test.ts $dir/xshare-workspaces.test.ts) ;;
+        e2e:moves-1)
+          suite_args=(--test-skip-pattern='Comma.s socket refused')
+          files=($dir/chat-handover-live.test.ts $dir/cmft-v2-lifecycle.test.ts $dir/scheduling-policy-stations.test.ts
+            $dir/vault-plain.test.ts $dir/whole-move.test.ts $dir/xshare-caller-transport.test.ts
+            station/test/mb-fault-net-and-backpressure.test.ts) ;;
+        token:rows-compare) files=($dir/rows-parity-compare.test.ts) ;;
+        token:claude-token) files=(station/side/claude-token-e2e.ts) ;;
+        token:workspaces)
+          files=($dir/overview-workspaces.test.ts $dir/drive-members.test.ts $dir/members-copies-move-drive.test.ts
+            $dir/member-reads.test.ts $dir/passwords.test.ts $dir/settings-members.test.ts
+            $dir/member-workspaces.test.ts $dir/member-archive-infer.test.ts $dir/hub-actions.test.ts
+            $dir/projects-members.test.ts $dir/ops-members.test.ts $dir/machine-sessions.test.ts) ;;
+        token:core-station) files=($dir/core-station.test.ts) ;;
+        engines:hops)
+          suite_args=(--test-name-pattern='Node → Pion|a mesh bind')
+          files=($dir/cross-engine-handover.test.ts) ;;
+        engines:retired)
+          suite_args=(--test-skip-pattern='Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed|when this host crashed')
+          files=($dir/cross-engine-handover.test.ts) ;;
+        engines:turns)
+          suite_args=(--test-name-pattern='a turn under way|a wait handed over|when Node crashed|when this host crashed')
+          files=($dir/cross-engine-handover.test.ts) ;;
+        engines:moves) files=($dir/cross-engine-move.test.ts) ;;
+        engines:items) files=($dir/cross-engine-move-items.test.ts) ;;
+        engines:workspaces) files=($dir/whole-move-workspaces.test.ts) ;;
+        engines:waiting) files=($dir/waiting-timers-handover.test.ts) ;;
+        engines:warm) files=($dir/warm-runners-handover.test.ts) ;;
+        engines:all-runtimes) files=($dir/all-runtimes-handover.test.ts) ;;
+        engines:front) files=($dir/cross-engine-front.test.ts) ;;
+        engines:stall-0)
+          suite_args=(--test-name-pattern='keeps neither')
+          files=($dir/cross-engine-front-stall.test.ts) ;;
+        engines:stall-1)
+          suite_args=(--test-name-pattern='stands still is gone')
+          files=($dir/cross-engine-front-stall.test.ts) ;;
+        engines:stall-2)
+          suite_args=(--test-name-pattern='startup recovery')
+          files=($dir/cross-engine-front-stall.test.ts) ;;
+        engines:stall-3)
+          suite_args=(--test-name-pattern='worker join hangs')
+          files=($dir/cross-engine-front-stall.test.ts) ;;
+        rows-parity:side-by-side) files=($dir/rows-parity.test.ts) ;;
+        rows-parity:handover) files=($dir/rows-parity-handover.test.ts) ;;
+        *) echo "Unknown legacy suite $name" >&2; return 1 ;;
+      esac
+      local found=0
+      for f in "${files[@]}"; do
+        if [ -f "$f" ]; then suite_args+=("$f"); found=1; fi
+      done
+      if [ "$found" = 0 ]; then echo "No files for $name" >&2; return 1; fi
+    }
+
+    verify_suite() {
+      if [ -f "$helper" ]; then
+        node "$helper" verify "$1" "$2"
+        return
+      fi
+      awk -v suite="$1" '
+        /^PASS / { passes++ }
+        /^FAIL / { failures++ }
+        /^# tests / { delete count }
+        /^# (tests|pass|fail|cancelled|skipped|todo) [0-9]+$/ { count[$2] = $3 }
+        END {
+          if (suite == "token:claude-token") exit !(passes > 0 && !failures)
+          for (key in count) fields++
+          if (fields != 6 || count["fail"] + 0 || count["cancelled"] + 0 || count["todo"] + 0) exit 1
+          pass = count["pass"] + 0
+          skipped = count["skipped"] + 0
+          if (pass < 1 || pass + skipped != count["tests"]) exit 1
+          if (suite !~ /^engines:/ && skipped > (suite == "station-host:live-peers" ? 1 : 0)) exit 1
+        }
+      ' "$2" || { echo "Invalid legacy results for $1" >&2; tail -n 30 "$2" >&2; return 1; }
+    }
 
 jobs:
   station-host:
@@ -174,6 +290,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host, seed: station-host-engines }
@@ -306,16 +423,14 @@ jobs:
             # `pion-reader:linux-x64` with Zig inside this 3-minute job whenever `client/shell` or reader sources change.
             reader_bin="$RUNNER_TEMP/stillfail-pion"
             ln -sf "$binary" "$reader_bin"
-            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly.
+            source /dev/stdin <<< "$TAP_SUITES"
+            load_suite station-host:host
             (
               set -o pipefail
               rc_cli=0
               env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
                 STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_PION_READER="$reader_bin" node --test --test-reporter=tap --test-concurrency=2 \
-                station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
-                pion/station-host/tests/e2e/live-hooks-parity.test.ts \
-                pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts \
-                pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
+                "${suite_args[@]}" > "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
               if [ "$rc_cli" -eq 0 ]; then
                 acv_dir="$RUNNER_TEMP/admin-cli-vault-contract"
                 rm -rf "$acv_dir"
@@ -324,13 +439,11 @@ jobs:
               fi
               exit "$rc_cli"
             ) & p_cli=$!
+            load_suite station-host:live-peers
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
               node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
-              --test-skip-pattern='Comma.s socket refused' \
-              pion/station-host/tests/e2e/live-accounts-handover.test.ts \
-              pion/station-host/tests/e2e/live-p5-3.test.ts \
-              pion/station-host/tests/r2-regressions.test.ts > "$RUNNER_TEMP/live-peers.tap" 2>&1 & p_live=$!
+              "${suite_args[@]}" > "$RUNNER_TEMP/live-peers.tap" 2>&1 & p_live=$!
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
               node pion/station-host/tests/rig_tunnel.mjs "$binary" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
@@ -360,12 +473,8 @@ jobs:
             cat "$RUNNER_TEMP/rig_tunnel.log"
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          grep -Fx '# pass 24' "$RUNNER_TEMP/host.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
-          grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
-          grep -Fx '# fail 0' "$RUNNER_TEMP/live-peers.tap"
-          grep -Fx '# pass 26' "$RUNNER_TEMP/live-peers.tap"
-          grep -Fx '# skipped 1' "$RUNNER_TEMP/live-peers.tap"
+          verify_suite station-host:host "$RUNNER_TEMP/host.tap"
+          verify_suite station-host:live-peers "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -659,50 +768,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Non-blackbox E2E shards: 45 files (100 passes) balanced across 4 shards for Node's alphabetical
-          # `--test-concurrency=3` scheduler (4-vCPU runner) so test phases stay ~75-85s (total job ~125-145s,
-          # 35-55s below the 3m cap; `faults-0` has 0 skipped tests; `rescue.test.ts` stays in `faults-1`).
+          # Node runs the files from the checked-out shard with --test-concurrency=3.
           - shard: faults-0
-            pass: 22
-            files: >-
-              pion/station-host/tests/e2e/awake-holder-ends.test.ts
-              pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts
-              pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts
-              pion/station-host/tests/e2e/drive-transfers-stations.test.ts
-              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts
-              pion/station-host/tests/e2e/fault-replica-retire-move.test.ts pion/station-host/tests/e2e/group-worker.test.ts
-              pion/station-host/tests/e2e/member-parity-final.test.ts station/test/mb-fault-lock-and-mesh.test.ts
           - shard: faults-1
-            pass: 20
-            files: >-
-              pion/station-host/tests/e2e/connects-relay.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
-              pion/station-host/tests/e2e/dirsync-remote-task.test.ts
-              pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
-              pion/station-host/tests/e2e/managed-mcp.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts
-              pion/station-host/tests/e2e/multi-account-live.test.ts
-              pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts
-              pion/station-host/tests/e2e/plugins-hub-sync.test.ts pion/station-host/tests/e2e/rescue.test.ts
           - shard: moves-0
-            pass: 25
-            files: >-
-              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts pion/station-host/tests/e2e/cmft-dispatch.test.ts
-              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
-              pion/station-host/tests/e2e/connect-peer-platform.test.ts
-              pion/station-host/tests/e2e/connect-peer-rpcs.test.ts pion/station-host/tests/e2e/connects-routes.test.ts
-              pion/station-host/tests/e2e/fault-replica-retire.test.ts
-              pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts
-              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
-              pion/station-host/tests/e2e/peer-pool-live.test.ts pion/station-host/tests/e2e/plugins-install-sched.test.ts
-              pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
           - shard: moves-1
-            pass: 33
-            files: >-
-              pion/station-host/tests/e2e/chat-handover-live.test.ts
-              pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts
-              pion/station-host/tests/e2e/scheduling-policy-stations.test.ts pion/station-host/tests/e2e/vault-plain.test.ts
-              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-caller-transport.test.ts
-              station/test/mb-fault-net-and-backpressure.test.ts
           # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
           # (`selectBlackboxShard` in `pion/station-host/tests/run-node-http-blackbox.mjs`).
           # (what each shard must pass is the black-box manifest's, `--gate` below: never a count of cases written here,
@@ -730,6 +800,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-e2e-faults-0, seed: station-host-engines }
@@ -748,14 +819,19 @@ jobs:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/station-host-e2e-node
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          FILES: ${{ matrix.files }}
-          PASS: ${{ matrix.pass }}
+          SHARD: ${{ matrix.shard }}
           MODE: ${{ matrix.mode }}
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
           set -euo pipefail
           NEED_RESCUE=false
-          case " ${FILES:-} " in *" rescue.test.ts "*|*"/rescue.test.ts "*) NEED_RESCUE=true ;; esac
+          if [ "${MODE:-}" != blackbox ]; then
+            source /dev/stdin <<< "$TAP_SUITES"
+            load_suite "e2e:$SHARD"
+            for f in "${suite_args[@]}"; do
+              if [ "${f##*/}" = rescue.test.ts ]; then NEED_RESCUE=true; fi
+            done
+          fi
           NEED_CLI=false
           if [ "${MODE:-}" = "blackbox" ]; then NEED_CLI=true; fi
           p_pnpm=""
@@ -819,31 +895,28 @@ jobs:
               git status --porcelain --untracked-files=normal | head -20
               rc=1
             fi
-          elif [ -n "${FILES:-}" ]; then
+          else
             rescue_bin=""
             if [ "$NEED_RESCUE" = "true" ]; then
               rescue_bin="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue"
             fi
             reader_bin="$RUNNER_TEMP/stillfail-pion"
             ln -sf "$host_bin" "$reader_bin"
-            # shellcheck disable=SC2086 # (the shard's files, one word each)
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
               STILLFAIL_PION_READER="$reader_bin" \
               STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
               STILLFAIL_RESCUE_BIN="$rescue_bin" \
               node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=3 \
-              --test-skip-pattern='Comma.s socket refused' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1; then
+              "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" 2>&1; then
               cat "$RUNNER_TEMP/e2e.tap"
               rc=1
             fi
           fi
           at "suites ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          if [ -n "${FILES:-}" ]; then
-            grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
-            grep -Fx "# pass $PASS" "$RUNNER_TEMP/e2e.tap"
-            grep -Fx '# skipped 0' "$RUNNER_TEMP/e2e.tap"
+          if [ "${MODE:-}" != blackbox ]; then
+            verify_suite "e2e:$SHARD" "$RUNNER_TEMP/e2e.tap"
           fi
       - name: Keep the shard's black-box evidence for people to read (the gate above decided)
         if: always() && !cancelled() && matrix.mode == 'blackbox'
@@ -952,41 +1025,39 @@ jobs:
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           # (rows_parity's comparer held to what it must find, no station started: its tests/e2e/AGENTS.md says whose
           # a red one is)
-          node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/rows-parity-compare.test.ts > "$RUNNER_TEMP/rows-compare.tap" 2>&1 || { cat "$RUNNER_TEMP/rows-compare.tap"; echo "rows_parity's comparer failed: the PR that turned it red mends it (pion/station-host/tests/e2e/AGENTS.md)"; exit 1; }
-          grep -Fx '# pass 19' "$RUNNER_TEMP/rows-compare.tap"
-          grep -Fx '# fail 0' "$RUNNER_TEMP/rows-compare.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/rows-compare.tap"
+          source /dev/stdin <<< "$TAP_SUITES"
+          load_suite token:rows-compare
+          node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/rows-compare.tap" 2>&1 || { cat "$RUNNER_TEMP/rows-compare.tap"; echo "rows_parity's comparer failed: the PR that turned it red mends it (pion/station-host/tests/e2e/AGENTS.md)"; exit 1; }
+          verify_suite token:rows-compare "$RUNNER_TEMP/rows-compare.tap"
           at "rows_parity's comparer ended"
           # (the real client core against this host, from here on beside the checks below: it builds the core itself,
           # `core-station-harness.ts` `buildCore`, with the host's compiler, its runtime and the core's shell)
+          load_suite token:core-station
           PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
             STILLFAIL_IROH_RELAY_DIR="$(node scripts/native.ts path iroh-relay linux-x64)" \
             STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_PION_READER="$reader_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/core-station.test.ts > "$RUNNER_TEMP/core-station.tap" 2>&1 & p_core=$!
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/core-station.tap" 2>&1 & p_core=$!
           # (a short WORK: a runner's socket path is at most 108 bytes)
-          STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
+          load_suite token:claude-token
+          STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK=/tmp/ct node "${suite_args[@]}" > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
           at "checks ended"
-          grep -c '^PASS ' "$RUNNER_TEMP/token.log" | grep -Fx 24
-          ! grep -q '^FAIL ' "$RUNNER_TEMP/token.log"
+          verify_suite token:claude-token "$RUNNER_TEMP/token.log"
           # (each member's overview of their own workspace alone, through the real core's shape: the same host)
+          load_suite token:workspaces
           STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_PION_READER="$reader_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/members-copies-move-drive.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts pion/station-host/tests/e2e/ops-members.test.ts pion/station-host/tests/e2e/machine-sessions.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
           at "workspaces ended"
-          grep -Fx '# pass 36' "$RUNNER_TEMP/workspaces.tap"
-          grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/workspaces.tap"
+          verify_suite token:workspaces "$RUNNER_TEMP/workspaces.tap"
           wait "$p_core" || { cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
           at "core and station ended"
           # (each case ran: a core it could not build, a relay or a host not found skips them, never a green)
-          grep -Fx '# pass 4' "$RUNNER_TEMP/core-station.tap" || { cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
-          grep -Fx '# fail 0' "$RUNNER_TEMP/core-station.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/core-station.tap"
+          verify_suite token:core-station "$RUNNER_TEMP/core-station.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -1186,6 +1257,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-engines }
@@ -1248,55 +1320,35 @@ jobs:
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
           export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
-          engines() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
-          engines --test-name-pattern='Node → Pion|a mesh bind' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/hops.tap" 2>&1 & p_hops=$!
-          engines --test-skip-pattern='Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed|when this host crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/retired.tap" 2>&1 & p_ret=$!
-          engines --test-name-pattern='a turn under way|a wait handed over|when Node crashed|when this host crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/turns.tap" 2>&1 & p_turn=$!
-          engines pion/station-host/tests/e2e/cross-engine-move.test.ts > "$RUNNER_TEMP/moves.tap" 2>&1 & p_mov=$!
-          engines pion/station-host/tests/e2e/cross-engine-move-items.test.ts > "$RUNNER_TEMP/items.tap" 2>&1 & p_items=$!
-          engines pion/station-host/tests/e2e/whole-move-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_ws=$!
-          engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
-          engines pion/station-host/tests/e2e/warm-runners-handover.test.ts > "$RUNNER_TEMP/warm.tap" 2>&1 & p_warm=$!
-          engines pion/station-host/tests/e2e/all-runtimes-handover.test.ts > "$RUNNER_TEMP/all-runtimes.tap" 2>&1 & p_all=$!
-          engines pion/station-host/tests/e2e/cross-engine-front.test.ts > "$RUNNER_TEMP/front.tap" 2>&1 & p_front=$!
-          # The deliberate stalls have separate deadlines. Run the four cases at the same time.
-          stall_cases=('keeps neither' 'stands still is gone' 'startup recovery' 'worker join hangs')
-          p_stalls=()
-          for i in "${!stall_cases[@]}"; do
-            engines --test-name-pattern="${stall_cases[i]}" pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall-$i.tap" 2>&1 &
-            p_stalls+=("$!")
+          source /dev/stdin <<< "$TAP_SUITES"
+          # Each deliberate stall has its own deadline. Start them alongside the other cases.
+          if [ -f "$helper" ]; then
+            engines=()
+            node "$helper" list engines: > "$RUNNER_TEMP/engines"
+            while IFS= read -r suite; do engines+=("$suite"); done < "$RUNNER_TEMP/engines"
+          else
+            engines=(engines:hops engines:retired engines:turns engines:moves engines:items engines:workspaces
+                     engines:waiting engines:warm engines:all-runtimes engines:front engines:stall-{0..3})
+          fi
+          pids=()
+          for suite in "${engines[@]}"; do
+            load_suite "$suite"
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/${suite#*:}.tap" 2>&1 &
+            pids+=("$!")
           done
           rc=0
-          wait "$p_hops" || { cat "$RUNNER_TEMP/hops.tap"; rc=1; }
-          wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
-          wait "$p_turn" || { cat "$RUNNER_TEMP/turns.tap"; rc=1; }
-          wait "$p_mov" || { cat "$RUNNER_TEMP/moves.tap"; rc=1; }
-          wait "$p_items" || { cat "$RUNNER_TEMP/items.tap"; rc=1; }
-          wait "$p_ws" || { cat "$RUNNER_TEMP/workspaces.tap"; rc=1; }
-          wait "$p_wait" || { cat "$RUNNER_TEMP/waiting.tap"; rc=1; }
-          wait "$p_warm" || { cat "$RUNNER_TEMP/warm.tap"; rc=1; }
-          wait "$p_all" || { cat "$RUNNER_TEMP/all-runtimes.tap"; rc=1; }
-          wait "$p_front" || { cat "$RUNNER_TEMP/front.tap"; rc=1; }
-          for i in "${!p_stalls[@]}"; do
-            wait "${p_stalls[i]}" || { cat "$RUNNER_TEMP/stall-$i.tap"; rc=1; }
+          for i in "${!engines[@]}"; do
+            suite=${engines[i]}
+            log="$RUNNER_TEMP/${suite#*:}.tap"
+            if wait "${pids[i]}"; then
+              verify_suite "$suite" "$log" || rc=1
+            else
+              cat "$log"
+              rc=1
+            fi
           done
           at "engines ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
-          grep -Fx '# pass 2' "$RUNNER_TEMP/retired.tap"
-          grep -Fx '# pass 4' "$RUNNER_TEMP/turns.tap"
-          grep -Fx '# pass 1' "$RUNNER_TEMP/moves.tap"
-          grep -Fx '# pass 1' "$RUNNER_TEMP/items.tap"
-          grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
-          grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
-          grep -Fx '# pass 6' "$RUNNER_TEMP/warm.tap"
-          grep -Fx '# pass 1' "$RUNNER_TEMP/all-runtimes.tap"
-          grep -Fx '# pass 1' "$RUNNER_TEMP/front.tap"
-          for i in "${!stall_cases[@]}"; do
-            grep -Fx '# pass 1' "$RUNNER_TEMP/stall-$i.tap"
-            grep -Fx '# fail 0' "$RUNNER_TEMP/stall-$i.tap"
-          done
-          for f in hops retired turns moves workspaces waiting warm all-runtimes front; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -1331,6 +1383,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/pion-cas
         with: { mode: restore, slot: station-host-engines }
       - name: Restore pinned host compiler
@@ -1386,8 +1439,11 @@ jobs:
           export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
           parity() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
-          parity pion/station-host/tests/e2e/rows-parity.test.ts > "$RUNNER_TEMP/side-by-side.tap" 2>&1 & p_side=$!
-          parity pion/station-host/tests/e2e/rows-parity-handover.test.ts > "$RUNNER_TEMP/handover.tap" 2>&1 & p_hand=$!
+          source /dev/stdin <<< "$TAP_SUITES"
+          load_suite rows-parity:side-by-side
+          parity "${suite_args[@]}" > "$RUNNER_TEMP/side-by-side.tap" 2>&1 & p_side=$!
+          load_suite rows-parity:handover
+          parity "${suite_args[@]}" > "$RUNNER_TEMP/handover.tap" 2>&1 & p_hand=$!
           rc=0
           wait "$p_side" || { cat "$RUNNER_TEMP/side-by-side.tap"; rc=1; }
           wait "$p_hand" || { cat "$RUNNER_TEMP/handover.tap"; rc=1; }
@@ -1396,12 +1452,8 @@ jobs:
             echo "rows_parity failed: a red rows_parity belongs to the PR that turned it red. For existing events/scenarios the baseline only shrinks (never add an entry to turn a test green; only a PR adding new events/scenarios to rows_parity may add entries for those new scenarios, each with reason and tier, reviewed by the cutover owners). Note: Node-only PRs touching only station/src/** do not trigger this workflow (#10484) and are caught on the daily schedule or the next run that selects station-host-rows-parity (host_engines). If you believe the other engine's old behavior is the bug, take it to the Pion station's cutover owners — do not merge until they rule. See pion/station-host/tests/e2e/AGENTS.md."
             exit "$rc"
           fi
-          grep -Fx '# pass 1' "$RUNNER_TEMP/side-by-side.tap"
-          grep -Fx '# fail 0' "$RUNNER_TEMP/side-by-side.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/side-by-side.tap"
-          grep -Fx '# pass 3' "$RUNNER_TEMP/handover.tap"
-          grep -Fx '# fail 0' "$RUNNER_TEMP/handover.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/handover.tap"
+          verify_suite rows-parity:side-by-side "$RUNNER_TEMP/side-by-side.tap"
+          verify_suite rows-parity:handover "$RUNNER_TEMP/handover.tap"
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -1750,6 +1802,7 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
 
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
 
       - name: Cache pinned Pion toolchain
         if: env.RUN_HARNESS == 'true'

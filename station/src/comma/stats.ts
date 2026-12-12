@@ -63,8 +63,28 @@ export type Moved = { threads: Set<number>; sessions: Set<string>; whole: boolea
 /// `usage`: that station's spending changed too (its `comma.changed` said so), read of it alone.
 export type MovedSaid = { station?: string; threads?: readonly number[]; sessions?: readonly string[]; usage?: boolean };
 
-/// The chats a chats-only build asks by key, at most: past them it reads every station whole.
+/// The most keys asked of one station. Past that, only this station is read whole.
 export const MOVED_MOST = 64;
+
+function readWhole(m: Moved): void {
+  m.whole = true;
+  m.threads.clear();
+  m.sessions.clear();
+}
+
+/// Keep a station's distinct keys until its next read or notification must cover every chat.
+export function noteMoved(m: Moved, keys?: MovedSaid): void {
+  if (m.whole) return;
+  if (keys?.threads === undefined && keys?.sessions === undefined) return readWhole(m);
+  for (const t of keys.threads ?? []) {
+    if (Number.isSafeInteger(t) && t > 0) m.threads.add(t);
+    if (m.threads.size + m.sessions.size > MOVED_MOST) return readWhole(m);
+  }
+  for (const k of keys.sessions ?? []) {
+    if (typeof k === "string") m.sessions.add(k);
+    if (m.threads.size + m.sessions.size > MOVED_MOST) return readWhole(m);
+  }
+}
 
 /// Whether a build reads 31-day usage (`outflowUsage`) of every station in addition to chats (`outflowChats`). Fast
 /// chat/read nudges only refresh chats so active workspaces do not trigger full 31-day usage scans every second across
@@ -847,9 +867,7 @@ export class CommaStats {
     if (moved.usage === true) this.#spent.add(at);
     let m = this.#moved.get(at);
     if (m === undefined) { m = { threads: new Set(), sessions: new Set(), whole: false }; this.#moved.set(at, m); }
-    if (moved.threads === undefined && moved.sessions === undefined) { m.whole = true; return; }
-    for (const t of moved.threads ?? []) if (Number.isSafeInteger(t) && t > 0) m.threads.add(t);
-    for (const k of moved.sessions ?? []) if (typeof k === "string") m.sessions.add(k);
+    noteMoved(m, moved);
   }
 
   /// What moved since it was last taken, now taken.
@@ -908,9 +926,7 @@ export class CommaStats {
     }
     const now = wall.now();
     const from = buildFrom(now);
-    // A chats-only build reads only what moved (outflow.ts `ChatKeys`) while that is known and few, and the spending of
-    // the stations said to have spent; a build with usage, one after a change said without what moved, or past
-    // MOVED_MOST reads every station's chats whole.
+    // Unknown changes and full usage builds cover all stations. Otherwise each station has its own key limit.
     const taken = this.#takeMoved();
     let moved: Map<string, Moved> | undefined;
     const usageOf = includeUsage || taken.spent.size === 0 ? undefined : taken.spent;
@@ -919,9 +935,7 @@ export class CommaStats {
       // nothing is built. One never noted (a retry, `rebuildIfUnread`) is read whole.
       const by = new Map([...taken.by].filter(([, m]) => m.whole || m.threads.size + m.sessions.size > 0));
       if (by.size === 0 && usageOf === undefined) return;
-      let count = 0;
-      for (const m of by.values()) count += m.threads.size + m.sessions.size;
-      if (count <= MOVED_MOST) moved = by;
+      moved = by;
     }
     this.#building = this.#read(from, now, { usage: includeUsage, ...(moved === undefined ? {} : { moved }), ...(usageOf === undefined ? {} : { usageOf }) })
       .then(async ({ stations, unread, valid }) => {

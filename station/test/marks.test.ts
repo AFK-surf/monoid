@@ -6,6 +6,7 @@ import { Admin, readOnlyMay } from "../src/api/admin.ts";
 import type { Request } from "../src/api/request.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { StationParts } from "../src/parts.ts";
+import { CodedRefusal, code } from "../src/ops/notice-code.ts";
 import { choiceConfirms, matchCloseCardOption } from "../src/store/card-choice.ts";
 
 const viewer = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "w", device: "d" };
@@ -86,7 +87,7 @@ test("a card is closed by its option's id when it gives ids, keeping its own lab
   const chat = store.openThread("ember", "CHAT", "1.1", null, "a@x");
   store.insertMessage(newMessage(chat.id, "1.2", "person", "a@x", "hi"));
   const told: [string, string | undefined][] = [];
-  let refused: string | null = null;
+  let refused: string | CodedRefusal | null = null;
   const parts = new StationParts();
   parts.cardChoice("mcpServer", { may: () => refused, chosen: (_v, _c, option, _at, optionId) => void told.push([option, optionId]) });
   const admin = new Admin(readers, { store, parts });
@@ -116,6 +117,10 @@ test("a card is closed by its option's id when it gives ids, keeping its own lab
   // Who may choose is asked first: refused, the card stays.
   refused = "Only workspace owners or admins can approve MCP server changes.";
   assert.deepEqual(await ask({ n, option: "Approve and apply", optionId: "confirm" }), [403, { error: refused }]);
+  assert.equal(closed(n), false);
+  // A coded refusal of the part says its code beside the same words.
+  refused = new CodedRefusal(refused, { errorCode: code("station.refused.mcp.askGone") });
+  assert.deepEqual(await ask({ n, option: "Approve and apply", optionId: "confirm" }), [403, { error: refused.message, errorCode: { key: "station.refused.mcp.askGone" } }]);
   assert.equal(closed(n), false);
   refused = null;
   // A wrong id closes nothing, even with a label of the card's beside it.

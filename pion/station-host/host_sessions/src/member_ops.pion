@@ -334,11 +334,19 @@ fn lower_hex64(s : String) -> Bool {
   true
 }
 
+let NOT_WHOLE_STATION : String = "this station is not a whole station in this workspace"
+
+// POST /mode refused (409) for a station that is no whole station in the workspace: the plane says it by these words
+// (`rig_store.pion` `persist_rig_pending_in_store`), as does a station with no plane.
+fn not_whole_station() -> host_http::Reply {
+  coded(409, NOT_WHOLE_STATION, "station.refused.rig.notWholeStation")
+}
+
 fn post_mode(w : World, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ask : host_mesh::MemberAsk) -> Option[Option[host_http::Reply]] {
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(Some(said(400, "invalid JSON"))) }
   let person = match base_codec::json_get(body, "person") { Some(Str(p)) if lower_hex64(p) => p; _ => return Some(Some(said(400, "mode tasks, with its person's own lock"))) }
   if !(base_codec::json_get(body, "mode") is Some(Str("tasks"))) { return Some(Some(said(400, "mode tasks, with its person's own lock"))) }
-  let p = match plane { Some(p) => p; None => return Some(Some(said(409, "this station is not a whole station in this workspace"))) }
+  let p = match plane { Some(p) => p; None => return Some(Some(not_whole_station())) }
   let v = ask.viewer
   let rig = station_cloud::RigSelf::{ owner: v.sub, owner_email: v.email, owner_name: v.name, person: person }
   submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: SetMode(p, v.workspace, rig, clock_now_ms(w) / 1000L) })
@@ -411,6 +419,7 @@ fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
     UpdatesAsked(door, path) => updates_asked(w, self.data, door, self.ask, path)
     SetMode(p, ws, rig, now_s) => match p.persist_rig_pending(ws, rig, now_s) {
       Ok(_) => reply(200, "{\"ok\":true}")
+      Err((409, e)) if e == NOT_WHOLE_STATION => not_whole_station()
       Err((status, e)) => said(status, e)
     }
     RefreshDecisions(profiles, box, share) => {
@@ -577,6 +586,12 @@ fn process_ended(w : World, watch : host_upkeep::ProcessWatchHandle, pid : Int, 
       io_eprintln(w, "resources: a chat's process ended from its station's page pid=" + pid.to_string() + " session=" + session)
       reply(200, base_codec::json_stringify(base_codec::json_obj([("pid", base_codec::json_int(pid)), ("name", base_codec::json_str(name))])))
     }
-    Err(e) => if e == "gone" || e == "not a chat's" { said(409, e) } else { said(503, e) }
+    Err(e) => if e == "gone" {
+      coded(409, e, "station.refused.usage.processGone")
+    } else if e == "not a chat's" {
+      coded(409, e, "station.refused.usage.processNotChats")
+    } else {
+      said(503, e)
+    }
   }
 }

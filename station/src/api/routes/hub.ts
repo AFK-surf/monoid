@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal, codedError, codedRefusal, saidRefusal, genericError } from "../request.ts";
-import { validCode } from "../../ops/notice-code.ts";
+import { errorCodeOf, validCode } from "../../ops/notice-code.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -539,7 +539,7 @@ export const routes = (tools: Tools): Route[] => {
                                 try {
                                   return normalizeProject(i.project);
                                 } catch (e) {
-                                  throw new Refused(400, (e as Error).message);
+                                  throw new Refused(400, (e as Error).message, { errorCode: errorCodeOf(e) });
                                 }
                               })()
                             : (() => { throw new Refused(400, "project must be a string or null"); })(),

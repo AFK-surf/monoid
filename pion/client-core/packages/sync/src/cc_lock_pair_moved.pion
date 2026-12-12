@@ -207,11 +207,6 @@ fn ClientCore::pair_admit_of(self : ClientCore, ws : String, account : String, c
   if c.sub == account || (!later && c.email.length() == 0) {
     return None
   }
-  // (worked out on this person's log as what is signed after it: the chain pinned, nothing an app from before left
-  // waiting after it, which holds every statement back as `personal_say_k` does: no code shown that could not be said)
-  if self.personal_waiting_err().is_some() {
-    return None
-  }
   let f = match self.moved_state_with_own(ws, self.personal_pinned()) {
     Some(s) => s
     None => return None

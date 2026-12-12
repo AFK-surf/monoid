@@ -139,8 +139,14 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
     Ok(log) => {
       ev.log = log
       match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" { ev.handed.set(k,v) } } }; _ => () }
-      ev.shared.told = load_handed_shared(handed, now)
       load_handed_names(handed, ev.shared.names)
+      match load_handed_shared(handed, now) {
+        Some((rows, current)) => {
+          ev.shared.told = Some(rows)
+          if !current { ev.queue_shared_dirty([], [], true) }
+        }
+        None => ()
+      }
       ev.listened = at
       ev.local_listened = match base_codec::json_get(handed,"local_listened") { Some(Bool(b)) => b; _ => true }
     }
@@ -177,6 +183,7 @@ fn http_decode(s : String) -> String { http::url_decode(s.replace("+"," ")) }
 // A member's stream opened (events.ts `open`): when the shared baseline is not yet ready, defers the open until
 // the off-actor `SharedOfJob` completes on `WaitPool` (failing closed with 503 when the pool is unavailable/full or read fails).
 fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
+  if host_runtime::cancelled(ask.cancel) { return }
   if self.shared.told.is_some() {
     if self.open_ready(ask, true, overview_of, live_host=live_host) { on_opened(ask.token()) }
     return
@@ -191,6 +198,7 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
 }
 
 fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
+  if host_runtime::cancelled(ask.cancel) { return false }
   let headers_in = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_null() }
   let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))
   let since = query_param(ask.path,"since")
@@ -427,9 +435,8 @@ fn overview_key(viewer : host_mesh::Viewer, lang : String) -> String {
 // Whether any stream follows what the station tells (accounts/index.ts `following`).
 fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() > 0 || self.local_clients.length() > 0 }
 
-// Each member stream told its viewer's overview where it changed for them (events.ts `overviewTold`, full overviews:
-// what a stream that asks `overviewPatch` would be told as a patch it is told whole): `of` makes a viewer's, once a
-// device, language and role however many streams it has.
+// The contents depend on the viewer, not on their device. Keep each device's
+// baseline, event number, wire compatibility and patch capabilities separate.
 fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
   self.overviews.told_at = events_now()
   self.overviews.due = -1L
@@ -441,12 +448,18 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     "id: " + self.log.run + "." + n.to_string() + "\n" + body
   }
   let made : Map[String,Option[String]] = Map::new()
+  let views : Map[String, Option[String]] = Map::new()
+  let changes : Map[String, Map[String, OverviewChange]] = Map::new()
   let key_needs_full : Map[String, Bool] = Map::new()
   let key_has_non_profile_patch : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
-    if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
+    if !made.contains(key) {
+      let view = member_overview_projection(c.ask.viewer, c.lang)
+      if !views.contains(view) { views.set(view, of(c.ask.viewer)) }
+      made.set(key, views[view])
+    }
     if !c.overview_patch { key_needs_full.set(key, true) }
     if !c.overview_patch || !c.profile_patch { key_has_non_profile_patch.set(key, true) }
   }
@@ -456,15 +469,16 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if overviews_comparable_equal(before, payload, now=now) => ()
+        Some(before) if before == payload || overview_change(changes, before, payload, now).equal => ()
         Some(before) if c.overview_patch => {
           let has_full = key_needs_full.get(key).unwrap_or(false)
           let allow_profile_patch = c.profile_patch && !key_has_non_profile_patch.get(key).unwrap_or(false)
-          match compute_overview_patch(before, payload, profile_patch=allow_profile_patch, now=now, sync_raw_profiles=has_full) {
-            Some(patch_json) => {
+          let change = overview_change(changes, before, payload, now)
+          match change.patch(allow_profile_patch, has_full) {
+            Some((patch_json, applied)) => {
               let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n"))
               let _ = c.ask.more(frame, false)
-              next_baseline.set(key, apply_overview_patch_json(before, patch_json).unwrap_or(payload))
+              next_baseline.set(key, applied)
             }
             None => ()
           }
@@ -704,7 +718,8 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   let file = self.data + "/run/events.json"
   // (a session's summary being read or waiting to be: its `session` not in the log yet, so none is written)
   let shared_reading = self.shared.reading
-  let shared_pending = self.shared_has_work()
+  // A second handover may precede the reader pool. Never stamp unchecked rows with the current version.
+  let shared_pending = self.shared.told.is_some() && self.shared_has_pending()
   let sessions_reading = self.shared.sessions.reading
   let sessions_pending = self.shared.sessions.pending.length()
   let dirty_shared = shared_reading || shared_pending || sessions_reading || sessions_pending > 0

@@ -12,7 +12,7 @@
 // `cc_pc_accounts.pion`). A workspace's view is whole only once its `pc_view_gen` row is written and none of its
 // stations is marked: until then what is kept is said to be stale or not ready, never taken as whole.
 //
-// Every read here is by a primary key or a named index, at most `PC_PAGE_MOST` rows.
+// Page reads use at most `PC_PAGE_MOST` rows plus a lookahead. Settlement groups its indexed reads by input key.
 
 import "base_codec"
 import "sql"
@@ -273,20 +273,108 @@ pub fn pc_account_same(db : sql::Sql, ws : String, a : PcAccount) -> sql::SqlRes
       if rows.length() == 0 {
         return sql::SqlResult::Ok(false)
       }
-      let r = rows[0]
-      // (each of its host's columns as it would be written: a row with one of them alone is written again)
-      let (ha, hp) = match a.host {
-        Some((x, y)) => (Some(x), Some(y))
-        None => (None, None)
-      }
-      sql::SqlResult::Ok(
-        sql::col_int(r, 0) == a.members && sql::col_int(r, 1) == a.owners && sql::col_text(r, 2) == a.rep_address && sql::col_text(r, 3) == a.rep_pid &&
-        sql::col_opt_text(r, 4) == ha && sql::col_opt_text(r, 5) == hp &&
-        sql::col_int(r, 6) == a.order.rank && sql::col_double(r, 7) == a.order.mid && sql::col_text(r, 8) == a.order.title16 && sql::col_int(r, 9) == a.order.first &&
-        sql::col_bool(r, 10) == a.look && sql::col_text(r, 11) == a.seed,
-      )
+      sql::SqlResult::Ok(pc_account_matches_row(a, rows[0]))
     }
   }
+}
+
+/// Both readers select the same twelve columns. Check each host column separately to repair a partial pair.
+pub fn pc_account_matches_row(a : PcAccount, r : Array[base_codec::Json]) -> Bool {
+  let (ha, hp) = match a.host {
+    Some((x, y)) => (Some(x), Some(y))
+    None => (None, None)
+  }
+  sql::col_int(r, 0) == a.members && sql::col_int(r, 1) == a.owners && sql::col_text(r, 2) == a.rep_address && sql::col_text(r, 3) == a.rep_pid &&
+  sql::col_opt_text(r, 4) == ha && sql::col_opt_text(r, 5) == hp &&
+  sql::col_int(r, 6) == a.order.rank && sql::col_double(r, 7) == a.order.mid && sql::col_text(r, 8) == a.order.title16 && sql::col_int(r, 9) == a.order.first &&
+  sql::col_bool(r, 10) == a.look && sql::col_text(r, 11) == a.seed
+}
+
+// Bind each slice as one parameter. A key in two slices must not contribute its members twice.
+fn pc_key_batches(keys : Array[String], size : Int) -> Array[base_codec::Json] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[base_codec::Json] = []
+  let mut batch : Array[String] = []
+  for key in keys {
+    if seen.contains(key) { continue }
+    seen.set(key, true)
+    batch.push(key)
+    if batch.length() == size {
+      out.push(base_codec::json_str(json_str_array(batch)))
+      batch = []
+    }
+  }
+  if batch.length() > 0 { out.push(base_codec::json_str(json_str_array(batch))) }
+  out
+}
+
+pub fn pc_accounts_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql::SqlResult[Map[String, Array[base_codec::Json]]] {
+  let out : Map[String, Array[base_codec::Json]] = Map::new()
+  let q = "SELECT members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look, seed, key FROM pc_account WHERE ws = ? AND key IN (SELECT value FROM json_each(?))"
+  for batch in pc_key_batches(keys, 256) {
+    match db.all(q, params=[base_codec::json_str(ws), batch]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => { for r in rows { out.set(sql::col_text(r, 12), r) } }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Each key has its own ordered members and one corresponding profile sum per member.
+pub struct PcMembers {
+  pub members : Array[PcMember]
+  pub sums : Array[Option[String]]
+}
+
+pub fn pc_members_sums_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql::SqlResult[Map[String, PcMembers]] {
+  let out : Map[String, PcMembers] = Map::new()
+  // The index orders members within each key. The caller visits the groups in the original key order.
+  let q = "SELECT m.key, m.address, m.pid, m.ord, m.owns, m.twin, (SELECT p.sum FROM pc_profile p WHERE p.address = m.address AND p.pid = m.pid) " +
+  "FROM pc_account_member m WHERE m.ws = ? AND m.key IN (SELECT value FROM json_each(?)) ORDER BY m.key, m.ord, m.address, m.pid"
+  for batch in pc_key_batches(keys, 64) {
+    let rows = match db.all(q, params=[base_codec::json_str(ws), batch]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for r in rows {
+      let key = sql::col_text(r, 0)
+      let group = match out.get(key) {
+        Some(g) => g
+        None => {
+          let g = PcMembers::{ members: [], sums: [] }
+          out.set(key, g)
+          g
+        }
+      }
+      group.members.push(PcMember::{ address: sql::col_text(r, 1), pid: sql::col_text(r, 2), ord: sql::col_int(r, 3), owns: sql::col_bool(r, 4), twin: sql::col_int(r, 5) })
+      group.sums.push(sql::col_opt_text(r, 6))
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+pub fn pc_members_by_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Array[(String, PcMember)]] {
+  let out : Array[(String, PcMember)] = []
+  let q = "SELECT m.address, m.pid, m.key, m.ord, m.owns, m.twin FROM json_each(?) AS j CROSS JOIN pc_account_member AS m " +
+  "WHERE m.address = json_extract(j.value, '$[0]') AND m.pid = json_extract(j.value, '$[1]')"
+  let mut i = 0
+  while i < pairs.length() {
+    let batch : Array[base_codec::Json] = []
+    while i < pairs.length() && batch.length() < 256 {
+      let (a, p) = pairs[i]
+      batch.push(base_codec::json_arr([base_codec::json_str(a), base_codec::json_str(p)]))
+      i += 1
+    }
+    let rows = match db.all(q, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for r in rows {
+      let m = PcMember::{ address: sql::col_text(r, 0), pid: sql::col_text(r, 1), ord: sql::col_int(r, 3), owns: sql::col_bool(r, 4), twin: sql::col_int(r, 5) }
+      out.push((sql::col_text(r, 2), m))
+    }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// Read the previous account and position of a profile in one lookup.
@@ -388,6 +476,27 @@ pub fn pc_profiles_of_share(db : sql::Sql, ws : String, share : String) -> sql::
   pc_rows_of(db.all("SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_id = ?", params=[base_codec::json_str(ws), base_codec::json_str(share)]))
 }
 
+pub fn pc_profiles_of_shares(db : sql::Sql, ws : String, shares : Array[String]) -> sql::SqlResult[Map[String, Array[PcProfileRow]]] {
+  let out : Map[String, Array[PcProfileRow]] = Map::new()
+  let q = "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_id IN (SELECT value FROM json_each(?))"
+  for batch in pc_key_batches(shares, 256) {
+    let rows = match pc_rows_of(db.all(q, params=[base_codec::json_str(ws), batch])) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for r in rows {
+      match r.share_id {
+        Some(id) => match out.get(id) {
+          Some(group) => group.push(r)
+          None => out.set(id, [r])
+        }
+        None => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
 /// The workspace's kept profiles of shares station `host` (its id) hosts.
 pub fn pc_profiles_hosted_by(db : sql::Sql, ws : String, host : String) -> sql::SqlResult[Array[PcProfileRow]] {
   pc_rows_of(db.all("SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host = ?", params=[base_codec::json_str(ws), base_codec::json_str(host)]))
@@ -421,8 +530,8 @@ pub fn pc_put_allow(b : sql::Burst, address : String, pid : String, stations : A
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
-  for st in stations {
-    match b.run("INSERT OR IGNORE INTO pc_share_allow (address, pid, station) VALUES (?, ?, ?)", params=[base_codec::json_str(address), base_codec::json_str(pid), base_codec::json_str(st)]) {
+  for batch in pc_key_batches(stations, 256) {
+    match b.run("INSERT OR IGNORE INTO pc_share_allow (address, pid, station) SELECT ?, ?, value FROM json_each(?)", params=[base_codec::json_str(address), base_codec::json_str(pid), batch]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }

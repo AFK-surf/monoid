@@ -12,6 +12,7 @@ import { digest } from "../../client/core-ts/src/digest.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
+import { SAID_BATCH_SIZE, SAID_INFORMATIONAL } from "../src/store/said-state.ts";
 import { repairMergedEditLookup } from "../src/store/schema.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
@@ -21,12 +22,13 @@ const binary = pionBinary();
 const here = dirname(fileURLToPath(import.meta.url));
 const sharedSqlPath = join(here, "..", "..", "pion", "station", "packages", "readops_core", "src", "shared_sql.pion");
 
-function parseSharedSqlConst(name: string): string {
-  const src = readFileSync(sharedSqlPath, "utf8");
-  const header = `pub let ${name.toUpperCase()} : String = `;
+function parseSharedSqlConst(name: string, path = sharedSqlPath): string {
+  const src = readFileSync(path, "utf8").replace(/^pub let /gm, "let ");
+  const header = `let ${name.toUpperCase()} : String = `;
   const line = src.split(/\r?\n/).find((l) => l.startsWith(header));
-  assert.ok(line !== undefined, `could not find ${name.toUpperCase()} in shared_sql.pion`);
-  const sql = JSON.parse(line.slice(header.length)) as string;
+  assert.ok(line !== undefined, `could not find ${name.toUpperCase()} in ${path}`);
+  const sql = line.slice(header.length).split(/\s+\+\s+/)
+    .map((part) => part.startsWith('"') ? JSON.parse(part) : parseSharedSqlConst(part, path)).join("");
   assert.ok(sql.length > 0, `empty SQL body for ${name}`);
   return sql;
 }
@@ -297,16 +299,24 @@ test("D68 bulk readops matches TS reference 0-diff across all edge cases", { ski
   }
 });
 
-test("the sidebar seeks the latest queued letter and its timestamp by primary key", () => {
-  const data = mkdtempSync(join(tmpdir(), "mb-reader-letter-plan-"));
+test("the sidebar seeks backward from the latest message with or without entries_said", () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-sidebar-plan-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   try {
-    const sql = parseSharedSqlConst("latest_letter_task_at_sql");
-    const plan = store.db.prepare(`EXPLAIN QUERY PLAN SELECT ${sql} FROM threads t WHERE id = 1`).all()
-      .map((row) => row.detail).join("\n");
-    assert.match(plan, /SEARCH d USING COVERING INDEX sqlite_autoindex_letter_deliveries_1 \(thread=\?\)/);
-    assert.match(plan, /SEARCH l USING INDEX sqlite_autoindex_letters_1 \(thread=\? AND n=\?\)/);
-    assert.doesNotMatch(plan, /TEMP B-TREE/);
+    const path = join(dirname(sharedSqlPath), "../../builders_requested/src/sidebar_said.pion");
+    assert.equal(parseSharedSqlConst("said_informational_sql", path), SAID_INFORMATIONAL);
+    const check = (name: string) => {
+      for (const bound of ["<=", "<"]) {
+        const sql = parseSharedSqlConst(name, path) + bound + "?2 ORDER BY n DESC LIMIT ?3";
+        const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(1, 100, SAID_BATCH_SIZE)
+          .map((row) => row.detail).join("\n");
+        assert.match(plan, /SEARCH entries USING INDEX (entries_said|sqlite_autoindex_entries_1) \(thread=\? AND n<\?\)/);
+        assert.doesNotMatch(plan, /SCAN entries|TEMP B-TREE/);
+      }
+    };
+    check("sidebar_page");
+    store.db.exec("DROP INDEX entries_said");
+    check("legacy_sidebar_page");
   } finally {
     store.close();
     rmSync(data, { recursive: true, force: true });
@@ -318,6 +328,7 @@ test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on st
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
   const queries: [string, string, unknown[]][] = [
+    ["listed_last_said_at_sql", parseSharedSqlConst("listed_last_said_at_sql"), [1, 2]],
     ["listed_last_said_all_sql", parseSharedSqlConst("listed_last_said_all_sql"), []],
     ["listed_last_said_of_sql", parseSharedSqlConst("listed_last_said_of_sql"), ["[1,2]"]],
     ["listed_first_text_all_sql", parseSharedSqlConst("listed_first_text_all_sql"), []],
@@ -329,6 +340,9 @@ test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on st
       const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as [])) as { detail: string }[];
       const details = rows.map((r) => r.detail).join("\n");
       assert.ok(!/\bSCAN\s+entries\b/i.test(details), `[${label}] ${name} must not full-scan entries:\n${details}`);
+      if (name === "said_batch_sql") {
+        assert.match(details, /SEARCH o USING INDEX sqlite_autoindex_entries_1 \(thread=\? AND n=\?\)/);
+      }
       if (label === "standard") {
         assert.ok(
           !/\bSEARCH\s+\S+\s+USING\s+(?:COVERING\s+)?INDEX\s+sqlite_autoindex_entries_1\s*\(thread=\?\)/i.test(details),

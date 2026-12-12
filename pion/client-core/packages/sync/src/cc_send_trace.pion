@@ -1,4 +1,9 @@
-// chat.send.e2e follows the live stream after the station POST. Request keys identify the write locally.
+// chat.send.e2e follows the live stream after the station POST. A write's send is found where it goes (its thread, or
+// its session while it has none: `send_at`) and is it only if its key is the write's too: a key the page says may be
+// said again in another chat, so no index is kept by key alone. Its span is
+// opened as the send is asked (a root of its own, under that reporting generation) and ended where it settles, so its
+// start and end are the send's own; a boundary between them (`clear_client_spans`) keeps it from being said.
+// The POST that carries it goes as a child of it (`send_post_headers`), never one of another send's or generation's.
 import "base_codec"
 import "effect"
 import "shell"
@@ -12,6 +17,7 @@ struct ChatSendTrace {
   mut session : Option[String]
   mut thread : Option[Int]
   began : Int64
+  span : ClientSpan
   mut ack : Option[Int64]
   mut deadline : Option[effect::Fiber[Unit]]
 }
@@ -29,7 +35,7 @@ fn ClientCore::start_send_trace(self : ClientCore, st : String, key : String, th
   reports.supersede_sends(st, session, thread, rt.now())
   reports.send_seq += 1
   let id = reports.send_seq
-  let trace = ChatSendTrace::{ key, station: st, session, thread, began: rt.now(), ack: None, deadline: None }
+  let trace = ChatSendTrace::{ key, station: st, session, thread, began: rt.now(), span: reports.start_span("chat.send.e2e", 1), ack: None, deadline: None }
   reports.sends.set(id, trace)
   reports.index_send(id, trace)
   trace.deadline = Some(rt.fork_quiet_named("chat-send-trace", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -63,18 +69,18 @@ fn ClientReports::finish_send(self : ClientReports, id : Int, outcome : String, 
   self.sends.remove(id)
   self.detach_send(id, trace)
   trace.cancel()
-  let attrs = [
-    ("stillfail.station", base_codec::json_str(send_station_id(trace.station))),
-    ("stillfail.outcome", base_codec::json_str(outcome)),
-  ]
+  let span = trace.span
+  span.put("stillfail.station", base_codec::json_str(send_station_id(trace.station)))
+  span.put("stillfail.outcome", base_codec::json_str(outcome))
   match trace.ack {
-    Some(ms) => attrs.push(("stillfail.ack_ms", base_codec::json_int64(ms)))
+    Some(ms) => span.put("stillfail.ack_ms", base_codec::json_int64(ms))
     None => ()
   }
   if outcome == "live" {
-    attrs.push(("stillfail.first_live_ms", base_codec::json_int64(now - trace.began)))
+    span.put("stillfail.first_live_ms", base_codec::json_int64(now - trace.began))
   }
-  self.record("chat.send.e2e", attrs, status_code=if outcome == "failed" { 2 } else { 1 })
+  span.failed = outcome == "failed"
+  self.end_span(span)
 }
 
 fn send_target_keys(st : String, session : Option[String], thread : Option[Int]) -> Array[String] {
@@ -85,9 +91,7 @@ fn send_target_keys(st : String, session : Option[String], thread : Option[Int])
 }
 
 fn ChatSendTrace::keys(self : ChatSendTrace) -> Array[String] {
-  let keys = send_target_keys(self.station, self.session, self.thread)
-  keys.push(self.station + "\nk:" + self.key)
-  keys
+  send_target_keys(self.station, self.session, self.thread)
 }
 
 fn ClientReports::index_send(self : ClientReports, id : Int, trace : ChatSendTrace) -> Unit {
@@ -139,15 +143,26 @@ fn ClientReports::send_moved(self : ClientReports, from : String, session : Stri
   }
 }
 
-fn ClientReports::send_id(self : ClientReports, st : String, key : String) -> Option[Int] {
-  self.send_targets.get(st + "\nk:" + key)
+/// The send still out for a write of key `key` to `st`: the one its thread's index names (or, for a write with no thread
+/// yet, its session's), and only where that send is to that same thread (or session) with that same key. None where
+/// the write names neither, or the send there is another's: never one found by its key alone.
+fn ClientReports::send_at(self : ClientReports, st : String, thread : Option[Int], session : Option[String], key : String) -> Option[Int] {
+  let index = match (thread, session) {
+    (Some(n), _) => st + "\nt:" + n.to_string()
+    (None, Some(s)) => st + "\ns:" + s
+    (None, None) => return None
+  }
+  let id = match self.send_targets.get(index) { Some(i) => i; None => return None }
+  match self.sends.get(id) {
+    Some(t) if t.station == st && t.key == key && (match thread { Some(_) => t.thread == thread; None => t.session == session }) => Some(id)
+    _ => None
+  }
 }
 
 fn ClientReports::pending_discarded(self : ClientReports, st : String, session : String, key : String) -> Unit {
-  let id = match self.send_id(st, key) { Some(i) => i; None => return }
-  match self.sends.get(id) {
-    Some(t) if t.session == Some(session) => self.finish_send(id, "failed", self.clock.now())
-    _ => ()
+  match self.send_at(st, None, Some(session), key) {
+    Some(id) => self.finish_send(id, "failed", self.clock.now())
+    None => ()
   }
 }
 
@@ -165,13 +180,34 @@ fn ClientReports::send_ack(self : ClientReports, id : Option[Int], now : Int64) 
   }
 }
 
-fn LocalOutbox::send_trace_id(self : LocalOutbox, st : String, key : String) -> Option[Int] {
-  match self.send_reports { Some(r) => r.send_id(st, key); None => None }
+fn LocalOutbox::send_trace_id(self : LocalOutbox, st : String, thread : Option[Int], session : Option[String], key : String) -> Option[Int] {
+  match self.send_reports { Some(r) => r.send_at(st, thread, session, key); None => None }
 }
 
-fn LocalOutbox::send_failed(self : LocalOutbox, st : String, key : String) -> Unit {
+/// The head of the POST that carries a send (`dispatch_message`): its `traceparent` names the send's own span, so the
+/// traced transport's HTTP span (`with_client_trace`, `request_parent`) is its child and that child's alone goes on.
+/// Only for the send `send` was taken for that is still out: the one `send_at` finds for this station, thread and key,
+/// not ended, of this reporting generation, reporting not off, on the transport `traced` says was taken with the
+/// request's `req_fn` (one entry of `station_transports`, read together); otherwise the head as it was.
+fn LocalOutbox::send_post_headers(
+  self : LocalOutbox, st : String, thread : Int, key : String, send : Option[Int], traced : Bool,
+  headers : Array[(String, String)],
+) -> Array[(String, String)] {
+  let r = match self.send_reports { Some(reports) => reports; None => return headers }
+  let id = match send { Some(i) => i; None => return headers }
+  if !traced || !r.enabled || r.on == Some(false) || r.send_at(st, Some(thread), None, key) != Some(id) {
+    return headers
+  }
+  match r.sends.get(id) {
+    Some(t) if !t.span.ended && t.span.generation == r.generation =>
+    station_trace_headers(headers, t.span, live=r.may_send_sampled(t.span.generation))
+    _ => headers
+  }
+}
+
+fn LocalOutbox::send_failed(self : LocalOutbox, st : String, thread : Option[Int], session : Option[String], key : String) -> Unit {
   match self.send_reports {
-    Some(r) => r.send_failed(r.send_id(st, key), r.clock.now())
+    Some(r) => r.send_failed(r.send_at(st, thread, session, key), r.clock.now())
     None => ()
   }
 }

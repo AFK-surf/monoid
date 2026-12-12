@@ -299,7 +299,7 @@ function parseDetailCursor(cursor: unknown): { kind: "note" | "refs"; offset: nu
 
 type StationListed = { address: string };
 
-/// Aggregates workspace projects from SQLite `chat_listed` covering index (`CHAT_READS.projectSummary`)
+/// Aggregates workspace projects from SQLite `chat_counts` (`CHAT_READS.projectSummary`)
 /// merged with cached `PROJECTS.jsonl` metadata, paginated by bounded snapshot cursor within `PAGE_BYTE_BUDGET` (<= 32 KiB)
 /// so live reorders during pagination produce zero duplicates and zero omissions.
 export function projectsView(
@@ -313,9 +313,10 @@ export function projectsView(
   let unclassifiedCount = 0;
   let crossCount = 0;
   const agg = new Map<string, { chatCount: number; runningCount: number; waitingCount: number; alertCount: number; askingCount: number; unreadCount: number; latestActiveAt: number }>();
-  for (const s of stations) {
-    if (!data.listed(s.address, "chats")) continue;
-    for (const row of data.chatCounted(CHAT_READS.projectSummary, { station: s.address })) {
+  const listed = stations.filter((s) => data.listed(s.address, "chats")).map((s) => s.address);
+  const summaries = data.chatCountsByStation(CHAT_READS.projectSummary, listed, (station) => ({ station }));
+  for (const station of listed) {
+    for (const row of summaries.get(station) ?? []) {
       const proj = row[0];
       const count = Number(row[1] ?? 0);
       const running = Number(row[2] ?? 0);
@@ -438,9 +439,10 @@ export function projectDetailView(
   let runningCount = 0;
   let waitingCount = 0;
   let latestActiveAt = 0;
-  for (const s of stations) {
-    if (!data.listed(s.address, "chats")) continue;
-    for (const row of data.chatCounted(CHAT_READS.projectSummary, { station: s.address })) {
+  const listed = stations.filter((s) => data.listed(s.address, "chats")).map((s) => s.address);
+  const summaries = data.chatCountsByStation(CHAT_READS.projectSummary, listed, (station) => ({ station }));
+  for (const station of listed) {
+    for (const row of summaries.get(station) ?? []) {
       if (row[0] !== name) continue;
       chatCount += Number(row[1] ?? 0);
       runningCount += Number(row[2] ?? 0);
@@ -781,7 +783,8 @@ function askWorkspace(
       if (r._tag === "Success") return { station, res: r.success };
       lastErr = r.failure;
       // Fall back to another full station when caller did not pin a station and the station lacks the route (404) or is a tasks/rig station (403).
-      const isTasksRefusal = r.failure.status === 403 && /rig|tasks/i.test(r.failure.message);
+      // By its code (the message is in the person's language); only a station from before codes by its text.
+      const isTasksRefusal = r.failure.status === 403 && (r.failure.coded !== undefined ? r.failure.coded.key === "station.refused.rig.tasksOnly" : /rig|tasks/i.test(r.failure.message));
       if (preferred === undefined && (fromBeforeRoute(r.failure) || isTasksRefusal)) continue;
       return yield* Effect.fail(r.failure);
     }

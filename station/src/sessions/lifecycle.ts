@@ -43,7 +43,7 @@ import { isExternalWorkspace, isStationUploadName, sessionUploadSearchDirs, sess
 import { dir as thumbsDir, idOf as thumbIdOf } from "../drive/thumbs.ts";
 import { hash as remoteHash } from "../jobs/remote.ts";
 import { noProfileHereCode, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
-import { serves } from "./pool.ts";
+import { NO_MODEL_ENABLED, serves } from "./pool.ts";
 import { billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 import { migratePresetProjectsByRenames, parsePresetProjectsMeta } from "../api/routes/preset-projects.ts";
 import { ensureProjectRegistered } from "../projects/info.ts";
@@ -323,11 +323,19 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (refused !== null) throw new Error(refused);
   // (one that names no preset of its workspace makes no chat, nor its directory)
   if (!options.presetCopy && preset !== null && bound === null) throw new NoPreset(preset);
+  const pick = (pool: Profile[]) => {
+    try {
+      return hub.accounts.pick(pool, model, true);
+    } catch (e) {
+      if ((e as Error)?.message === NO_MODEL_ENABLED) throw withCode(NO_MODEL_ENABLED, code("station.refused.profile.noModelEnabled", { runtime: runtimeTitle(runtime) }));
+      throw e;
+    }
+  };
   const pickAccount = (candidates: Profile[]) => {
-    if (options.speed !== "ultrafast") return hub.accounts.pick(candidates, model, true);
+    if (options.speed !== "ultrafast") return pick(candidates);
     const eligible = candidates.filter((p) => hub.accounts.supportsUltrafast(p, model));
     checkSpeed(runtime, options.speed, eligible.length > 0, lang);
-    return hub.accounts.pick(eligible, model, true);
+    return pick(eligible);
   };
   let profile;
   let candidatePool: Profile[] = profiles;

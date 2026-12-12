@@ -701,12 +701,12 @@ test "b6c1b moved: archive in flight follows the event and a refusal removes the
   let _ = rt.run_ready()
   b6b_event(core, "chat-moved", b6b_moved_row("chat", "st2", 7, 42))
   let _ = rt.run_ready()
-  let overlays = core.local_outbox.queued_overlays
+  let overlays = core.local_outbox.queued_overlays.values()
   ch_must(overlays.length() == 1 && overlays[0].station == there && overlays[0].http_path == "/threads/42/archive", "the optimistic archive now applies to the destination")
   ch_must(target.count("POST", "/threads/42/archive") == 0, "the outstanding write was sent once")
   source.answer("POST", "/threads/7/archive", 403, "{\"code\":\"forbidden\"}")
   let _ = rt.run_ready()
-  ch_must(overlays.length() == 0, "the source's refusal removes the destination overlay")
+  ch_must(core.local_outbox.queued_overlays.length() == 0, "the source's refusal removes the destination overlay")
   core.stop()
 }
 

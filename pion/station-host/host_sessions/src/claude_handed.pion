@@ -71,27 +71,42 @@ struct HandedLogin {
 
 let HANDED_FALLBACK_MS : Int64 = 60000L
 
+// The pool can read a token before renewal is due and deliver it after. Only a call to
+// claude_oauth_token_detailed counts as an attempt, even if it returns the old token.
+pub struct HandedToken {
+  token : Option[String]
+  renews : Bool
+  expires_at : Int64
+  attempted : Bool
+}
+
 // The token to hand a process of the login in `dir` (None: none to give, the process signs in by itself), whether it
 // is renewed as the process runs and when it runs out (0: not said), or why it cannot start, in the station's words.
 // One kept after its renewal was refused is handed as it is and not renewed (agents/claude.ts `open`, `renews =
 // false`): Claude Code is not told the station renews it.
-fn claude_handed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool) -> Result[(Option[String], Bool, Int64), String] {
+fn claude_handed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool) -> Result[HandedToken, String] {
   let expiry = fn() -> Int64 {
     match claude_creds_read(w, stop, dir, machine) { Ok(c) => match claude_access(c) { Some((_, at)) => at; None => 0L }; Err(_) => 0L }
   }
   match claude_creds_read(w, stop, dir, machine) {
-    Ok(c) => match claude_usable(c, "", clock_now_ms(w), HANDED_MARGIN_MS) { Some(t) => return Ok((Some(t), true, expiry())); None => () }
+    Ok(c) => match claude_access(c) {
+      Some((t, at)) if at == 0L || at - clock_now_ms(w) > HANDED_MARGIN_MS => return Ok(HandedToken::{ token: Some(t), renews: true, expires_at: at, attempted: false })
+      _ => ()
+    }
     Err(_) => ()
   }
   let version = installed_claude_version(w, stop, if machine { env_get(w, "HOME").unwrap_or(dir) } else { dir })
   match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, "", version, data=data, margin=HANDED_MARGIN_MS) {
-    Ok(t) => Ok((Some(t), true, expiry()))
+    Ok(t) => Ok(HandedToken::{ token: Some(t), renews: true, expires_at: expiry(), attempted: true })
     Err(e) => {
       // (a profile's own: the access token kept handed whatever came of its renewal, agents/claude.ts `open`)
       if !machine {
         let renews = !(e is RenewRefused(_, _))
         match claude_creds_read(w, stop, dir, false) {
-          Ok(c) => match claude_access(c) { Some((t, at)) => return Ok((Some(t), renews, at)); None => return Ok((None, false, 0L)) }
+          Ok(c) => match claude_access(c) {
+            Some((t, at)) => return Ok(HandedToken::{ token: Some(t), renews, expires_at: at, attempted: true })
+            None => return Ok(HandedToken::{ token: None, renews: false, expires_at: 0L, attempted: true })
+          }
           Err(_) => ()
         }
       }
@@ -189,14 +204,22 @@ fn Borrowing::claude_login_at(self : Borrowing, now : Int64, pool : Option[WaitP
 // What the wait pool read of `profile`'s login under `generation`, kept for the starts after (none: the station
 // stopping, or a sign-in meanwhile: read again by the next start).
 // Whether it was read (false: not, the pool refusing it, or under a generation gone: what waits on it waits on).
-fn Borrowing::claude_read(self : Borrowing, profile : String, generation : Int64, got : Result[(Option[String], Bool, Int64), String], now : Int64) -> Bool {
+fn Borrowing::claude_read(self : Borrowing, profile : String, generation : Int64, got : Result[HandedToken, String], now : Int64) -> Bool {
   if self.handing.get(profile) == Some(generation) { let _ = self.handing.remove(profile) }
   if generation != self.login_gens.get(profile).unwrap_or(1L) { return false }
   match got { Err(e) if e == CLAUDE_LOGIN_UNREAD => return false; _ => () }
   let l = match got {
-    Ok((t, renews, at)) => {
-      let until = if renews && at != 0L && at - now > HANDED_MARGIN_MS { at - HANDED_MARGIN_MS } else if renews && at == 0L { now + HANDED_MARGIN_MS } else { now + HANDED_FALLBACK_MS }
-      HandedLogin::{ token: t, renews, refused: "", until, generation }
+    Ok(h) => {
+      let until = if h.renews && h.expires_at != 0L {
+        let due = h.expires_at - HANDED_MARGIN_MS
+        // A start that resumes at or after due must ask the pool to renew once before it backs off.
+        if due > now || !h.attempted { due } else { now + HANDED_FALLBACK_MS }
+      } else if h.renews && h.expires_at == 0L {
+        now + HANDED_MARGIN_MS
+      } else {
+        now + HANDED_FALLBACK_MS
+      }
+      HandedLogin::{ token: h.token, renews: h.renews, refused: "", until, generation }
     }
     Err(e) => HandedLogin::{ token: None, renews: false, refused: e, until: now + HANDED_FALLBACK_MS, generation }
   }
@@ -215,7 +238,7 @@ fn without_renewal_env(spec : station_drivers::DriverLaunchSpec) -> station_driv
 // generation, and what waits on it gone on with (`read`: the starts held, what was kept), else asked again by the round
 // (`unread`, what waits on it kept); the messages held for it given either way (`deliver`). What was stopped meanwhile
 // is let go of first (`drain`: the round's own `drain_waiting_login_starts`), never gone on with.
-fn claude_handed_arrived(owner : TurnOwner, profile : String, generation : Int64, got : Result[(Option[String], Bool, Int64), String], now : Int64, drain : () -> Unit, read : () -> Unit, unread : () -> Unit, deliver : () -> Unit) -> Unit {
+fn claude_handed_arrived(owner : TurnOwner, profile : String, generation : Int64, got : Result[HandedToken, String], now : Int64, drain : () -> Unit, read : () -> Unit, unread : () -> Unit, deliver : () -> Unit) -> Unit {
   drain()
   if owner.borrow.claude_read(profile, generation, got, now) { read() } else { unread() }
   deliver()
@@ -306,7 +329,7 @@ fn park_for_login(owner : TurnOwner, profile : String, key : String, turn : Stri
 }
 
 // `park_for_login`, its place made by `hold`.
-fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn : String, p : Parked, hold : () -> Result[Running,String]) -> Bool {
+fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn : String, p : Parked, hold : () -> Result[Running,String], wait_key~ : Option[String] = None) -> Bool {
   if !owner.active.contains(key) {
     match hold() {
       Ok(run) => {
@@ -317,7 +340,7 @@ fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn :
       Err(_) => return false
     }
   }
-  owner.borrow.park(profile, p)
+  owner.borrow.park(wait_key.unwrap_or(profile), p)
   true
 }
 
@@ -366,14 +389,27 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
   }
 }
 
+// A local read wakes one profile. A loan wakes only starts whose workspace has a reply.
+// Each start checks again when it runs, as another start may just have taken the reply.
+fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String] {
+  let keys : Array[String] = []
+  for k in owner.failover.login_starts.keys() {
+    let row = owner.failover.login_starts[k].row
+    let profile = text_column(row, "profile")
+    match local {
+      Some(id) => if profile == id { keys.push(k) }
+      None => if owner.borrow.lent.contains(lend_key(profile, text_column(row, "ws"))) { keys.push(k) }
+    }
+  }
+  keys
+}
+
 // The starts held for `profile`'s login, gone on with now it was read: each whose opening run is still its own and not
 // stopped, from its login on; one failing (its login refused, its launch not made) ends as a launch failing ends
 // (`settle`, as runner_copies.pion `handle_runner_ready`'s).
-fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String, settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
-  let keys : Array[String] = []
-  for k in owner.failover.login_starts.keys() { if text_column(owner.failover.login_starts[k].row, "profile") == profile { keys.push(k) } }
-  for key in keys {
-    let st = owner.failover.login_starts[key]
+fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : Option[String], settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  for key in ready_login_starts(owner, profile) {
+    let st = match owner.failover.login_starts.get(key) { Some(start) => start; None => continue }
     let _ = owner.failover.login_starts.remove(key)
     let cur = match owner.active.get(key) { Some(r) if r.turn == st.turn && r.opening => r; _ => continue }
     if host_runtime::cancelled(cur.stop) { cur.input.release(w); settle(key, st.turn, None, TurnFailKind::Other); continue }

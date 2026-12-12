@@ -144,3 +144,32 @@ test "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDis
     panic("empty profiles should defer to S13 noneForRuntime")
   }
 }
+
+test "login_refused codes the seven machine-login refusals by their words, and nothing else" {
+  rr_same(login_refused(409, "this login has no code-pasting login to switch to").body, "{\"error\":\"this login has no code-pasting login to switch to\",\"errorCode\":{\"key\":\"station.refused.login.noCodeLogin\"}}")
+  rr_same(login_refused(409, "this login does not wait for a browser to come back").body, "{\"error\":\"this login does not wait for a browser to come back\",\"errorCode\":{\"key\":\"station.refused.login.noCallback\"}}")
+  rr_same(login_refused(409, "this login's callback was relayed already").body, "{\"error\":\"this login's callback was relayed already\",\"errorCode\":{\"key\":\"station.refused.login.callbackDone\"}}")
+  rr_same(login_refused(409, "this login does not wait for a code from its page").body, "{\"error\":\"this login does not wait for a code from its page\",\"errorCode\":{\"key\":\"station.refused.login.noCodeWait\"}}")
+  rr_same(login_refused(409, "its code was entered: it is being checked").body, "{\"error\":\"its code was entered: it is being checked\",\"errorCode\":{\"key\":\"station.refused.login.codeChecking\"}}")
+  let one = login_refused(400, "one line of text")
+  rr_same(one.body, "{\"error\":\"one line of text\",\"errorCode\":{\"key\":\"station.refused.login.oneLine\"}}")
+  if one.status != 400 {
+    panic("status kept")
+  }
+  rr_same(login_refused(409, "the login command does not listen on port 4242").body, "{\"error\":\"the login command does not listen on port 4242\",\"errorCode\":{\"key\":\"station.refused.login.notListening\",\"args\":{\"port\":4242}}}")
+  rr_same(login_refused(409, "the login command does not listen on port 4242 (it has ended)").body, "{\"error\":\"the login command does not listen on port 4242 (it has ended)\",\"errorCode\":{\"key\":\"station.refused.login.notListening\",\"args\":{\"port\":4242}}}")
+  rr_same(login_refused(409, "this login has ended").body, "{\"error\":\"this login has ended\"}")
+  rr_same(login_refused(409, "the login command does not listen on a loopback address").body, "{\"error\":\"the login command does not listen on a loopback address\"}")
+  rr_same(login_refused(400, "text").body, "{\"error\":\"text\"}")
+}
+
+test "the agents' variables and device tools refusals carry their code after the words" {
+  rr_same(
+    coded(400, "invalid environment variable name A-B", "station.refused.env.badName", args=[("name", base_codec::json_str("A-B"))]).body,
+    "{\"error\":\"invalid environment variable name A-B\",\"errorCode\":{\"key\":\"station.refused.env.badName\",\"args\":{\"name\":\"A-B\"}}}",
+  )
+  rr_same(
+    coded(403, "only the workspace's owners and admins set the device tools' access", "station.refused.tool.managersOnly").body,
+    "{\"error\":\"only the workspace's owners and admins set the device tools' access\",\"errorCode\":{\"key\":\"station.refused.tool.managersOnly\"}}",
+  )
+}

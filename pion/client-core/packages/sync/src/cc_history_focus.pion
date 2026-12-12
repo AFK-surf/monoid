@@ -335,12 +335,14 @@ fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : History
 /// Threads batched per cooperative slice during history prepare (`history_entries_batch`).
 let HISTORY_SLICE_THREADS : Int = 64
 
-/// Read the current position of each cached thread. Only misses need entry summaries.
-/// Wait for both queries before planning in input order. Long threads share one probe window.
-fn ClientCore::history_threads_slice(self : ClientCore, st : String, ids : Array[Int], reads : Array[HistoryRead], probes : HoleProbes) -> Bool {
-  if ids.length() == 0 {
-    return true
-  }
+/// Both the tally and the history planner need the same entry spans and current thread positions.
+/// Publish new spans only after both reads succeed under the same entry generation.
+fn ClientCore::history_slice_summaries(
+  self : ClientCore,
+  st : String,
+  ids : Array[Int],
+  sums : Map[Int, store::EntryFillSummary],
+) -> Bool {
   let gen = self.db.table_generation("entry")
   let cached : Array[Int] = []
   let missing : Array[Int] = []
@@ -358,7 +360,6 @@ fn ClientCore::history_threads_slice(self : ClientCore, st : String, ids : Array
       }
     }
   }
-  let sums : Map[Int, store::EntryFillSummary] = Map::new()
   if cached.length() > 0 {
     let rows = match store::history_threads_last_batch(self.db, st, cached) {
       sql::SqlResult::Ok(rs) => rs
@@ -390,6 +391,14 @@ fn ClientCore::history_threads_slice(self : ClientCore, st : String, ids : Array
       None => return false
     }
   }
+  true
+}
+
+/// Plan in input order. Long threads share one probe window.
+fn ClientCore::history_threads_slice(self : ClientCore, st : String, ids : Array[Int], reads : Array[HistoryRead], probes : HoleProbes) -> Bool {
+  if ids.length() == 0 { return true }
+  let sums : Map[Int, store::EntryFillSummary] = Map::new()
+  if !self.history_slice_summaries(st, ids, sums) { return false }
   let window = [false]
   for id in ids {
     match sums.get(id) {
@@ -401,6 +410,135 @@ fn ClientCore::history_threads_slice(self : ClientCore, st : String, ids : Array
     }
   }
   true
+}
+
+fn ClientCore::history_link_busy(self : ClientCore, st : String, link : HistoryLink) -> Bool {
+  link.queued > 0 || (match self.station_sync(st) { Some(sy) => sy.lane.busy(); None => false })
+}
+
+fn ClientCore::history_tally_end(self : ClientCore, st : String, link : HistoryLink, result : Option[HistoryCatching]) -> Unit {
+  link.catching = result
+  self.fresh_link(st)
+  self.history_told(station=st)
+}
+
+fn ClientCore::history_tally_slice(self : ClientCore, st : String, ids : Array[Int], behind : Map[Int, Bool]) -> Bool {
+  let sums : Map[Int, store::EntryFillSummary] = Map::new()
+  if !self.history_slice_summaries(st, ids, sums) { return false }
+  for id in ids {
+    let s = match sums.get(id) { Some(s) => s; None => return false }
+    // Empty spans have max_n = 0. Uncounted spans still have an exact, possibly negative, maximum.
+    if s.last > s.max_n { behind.set(id, true) }
+  }
+  true
+}
+
+/// Only priority IDs can recur. Unread pages use a strictly decreasing key.
+struct HistoryTally {
+  run_epoch : Int64
+  fence : HistoryFence
+  priority : Map[Int, Bool]
+  behind : Map[Int, Bool]
+  mut before : Option[Int64]
+  mut ids : Array[Int]
+  mut at : Int
+}
+
+fn ClientCore::history_tally_start(self : ClientCore, st : String, link : HistoryLink, c : HistoryCatching) -> Unit {
+  let ids = store::history_priority_threads(self.db, st, PRIORITY_THREADS)
+  // Every nonempty listed set has a latest thread. This read also returns [] on failure.
+  if ids.length() == 0 {
+    self.history_tally_end(st, link, None)
+    return
+  }
+  let priority : Map[Int, Bool] = Map::new()
+  for id in ids { priority.set(id, true) }
+  let t = HistoryTally::{ run_epoch: self.run_epoch, fence: self.history_fence(st, link.sweep), priority, behind: Map::new(), before: Some(2147483648L), ids, at: 0 }
+  if !self.history_tally_turn(st, link, c, t) { return }
+  // The stream callback can finish now. Only the continuation owns this fiber.
+  let _ = self.rt.fork_quiet_named("history-tally", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.history_tally_k(st, link, c, t, done)
+  })
+}
+
+/// A short unread page can finish in this turn if the combined IDs fit in two batches.
+/// Otherwise yield between batches, even when most threads are pinned.
+fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : HistoryLink, c : HistoryCatching, t : HistoryTally) -> Bool {
+  match t.before {
+    Some(before) if t.at == 0 => {
+      let page = match store::history_unread_page(self.db, st, before, HISTORY_SLICE_THREADS) {
+        sql::SqlResult::Ok(ids) => ids
+        sql::SqlResult::Err(_) => { self.history_tally_end(st, link, None); return false }
+      }
+      for id in page { if !t.priority.contains(id) { t.ids.push(id) } }
+      t.before = if page.length() == HISTORY_SLICE_THREADS { Some(page[page.length() - 1].to_int64()) } else { None }
+    }
+    _ => ()
+  }
+  while t.at < t.ids.length() {
+    let slice : Array[Int] = []
+    while t.at < t.ids.length() && slice.length() < HISTORY_SLICE_THREADS {
+      slice.push(t.ids[t.at])
+      t.at += 1
+    }
+    if !self.history_tally_slice(st, slice, t.behind) {
+      self.history_tally_end(st, link, None)
+      return false
+    }
+    if (t.before.is_some() || t.ids.length() > 2 * HISTORY_SLICE_THREADS) && t.at < t.ids.length() { return true }
+  }
+  if t.before.is_some() {
+    t.at = 0
+    t.ids = []
+    return true
+  }
+  for id in c.caught.keys() { t.behind.remove(id) }
+  let result = if t.behind.length() == 0 || !self.history_link_busy(st, link) {
+    None
+  } else {
+    Some(HistoryCatching::{ epoch: c.epoch, tallied: true, tallying: false, caught: Map::new(), behind: t.behind, boosted: c.boosted })
+  }
+  self.history_tally_end(st, link, result)
+  false
+}
+
+/// A newer sweep can still belong to this catch. The catch epoch, not the sweep, owns the tally.
+fn ClientCore::history_tally_current(self : ClientCore, st : String, link : HistoryLink, c : HistoryCatching, t : HistoryTally) -> Bool {
+  let f = t.fence
+  self.run_epoch == t.run_epoch && self.account_epoch == f.acct && self.history.epoch == f.epoch &&
+  self.history.station_epochs.get(st).unwrap_or(0L) == f.station_epoch &&
+  (match link.catching { Some(cur) => cur.epoch == c.epoch && !cur.tallied; None => false })
+}
+
+fn ClientCore::history_tally_k(
+  self : ClientCore,
+  st : String,
+  link : HistoryLink,
+  c : HistoryCatching,
+  t : HistoryTally,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if !self.history_tally_current(st, link, c, t) {
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  if !self.history_link_busy(st, link) || !self.history_read_permitted(st, t.fence) {
+    self.history_tally_end(st, link, None)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  if !self.history_tally_turn(st, link, c, t) {
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      self.history_tally_k(st, link, c, t, done)
+    } else {
+      if self.history_tally_current(st, link, c, t) { self.history_tally_end(st, link, None) }
+      done(ex)
+    }
+  })
 }
 
 /// Cooperatively inspect `ids` in `HISTORY_SLICE_THREADS` batches, then long threads' holes a

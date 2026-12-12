@@ -61,7 +61,7 @@ fn cctu_parse_or_null(raw : String) -> base_codec::Json {
 fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool) -> UsageDocCached {
   if can_trust_gen {
     match self.usage_memo.get_doc(st) {
-      Some(hit) => return hit
+      Some(hit) => return usage_doc_ensure_index(hit)
       None => ()
     }
   }
@@ -69,7 +69,7 @@ fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trus
     sql::SqlResult::Ok(Some(row)) => {
       if !can_trust_gen {
         match self.usage_memo.get_doc(st) {
-          Some(hit) if hit.raw_json == Some(row.json) => return hit
+          Some(hit) if hit.raw_json == Some(row.json) => return usage_doc_ensure_index(hit)
           _ => ()
         }
       }
@@ -101,7 +101,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
   let ad_gen = self.db.table_generation("account_doc")
   if can_trust_gen {
     match self.usage_memo.ws_usage_doc {
-      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(cached)
+      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(usage_doc_ensure_index(cached))
       _ => ()
     }
   }
@@ -109,7 +109,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
     sql::SqlResult::Ok(Some(raw)) => {
       if !can_trust_gen {
         match self.usage_memo.ws_usage_doc {
-          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(cached)
+          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(usage_doc_ensure_index(cached))
           _ => ()
         }
       }

@@ -2,6 +2,7 @@
 """Unit tests for pion/station-main/scripts/ci_plan_pion_station_main.py."""
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import unittest
@@ -422,13 +423,34 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             r"(?:pion/station-host/(?:tests|host_upkeep/tests)/[A-Za-z0-9_./-]+\.(?:test\.ts|mjs)"
             r"|station/(?:test|side)/[A-Za-z0-9_./-]+\.(?:test\.ts|ts))"
         )
+        manifest = "pion/station-host/tests/ci-tap-suites"
+        for ext in (".json", ".mjs"):
+            plan = planner.plan_paths([manifest + ext])
+            self.assertEqual(
+                {key for key, enabled in plan.items() if enabled},
+                {"host_unit", "host_e2e", "host_token", "host_engines"},
+                manifest + ext,
+            )
+        suites = json.loads((REPO_ROOT / (manifest + ".json")).read_text(encoding="utf-8"))
+        used = set()
         for job_name, expected_key in job_to_key.items():
             block = job_blocks[job_name]
             # Strip YAML comments before scanning referenced test files.
             code_lines = [ln.split("#", 1)[0] for ln in block.splitlines()]
-            found = sorted(set(path_re.findall("\n".join(code_lines))))
+            code = "\n".join(code_lines)
+            found = set(path_re.findall(code))
+            # Expand the suite references in this job, including the matrix and the engine loops.
+            names = re.findall(r"load_suite ([\w-]+:[\w-]+)", code)
+            if 'load_suite "e2e:$SHARD"' in code:
+                names.extend("e2e:" + shard for shard in re.findall(r"- shard: (\S+)", code)
+                             if not shard.startswith("blackbox-"))
+            if 'node "$helper" list engines: > "$RUNNER_TEMP/engines"' in code:
+                names.extend(name for name in suites if name.startswith("engines:"))
+            for name in names:
+                found.update(suites[name]["files"])
+            used.update(names)
             self.assertTrue(found, f"expected referenced test files in {job_name}")
-            for ref in found:
+            for ref in sorted(found):
                 if ref == "station/test/setup-env.mjs":
                     continue
                 res = planner.plan_paths([ref])
@@ -436,6 +458,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                     res[expected_key],
                     f"{job_name} runs {ref!r}, but planner did not enable {expected_key}: {res}",
                 )
+
+        self.assertEqual(used, set(suites))
 
         # Every file in scripts/pion-station-e2e-gate.mjs SUITES must enable host_portable_x64.
         gate_text = (REPO_ROOT / "scripts/pion-station-e2e-gate.mjs").read_text(encoding="utf-8")
@@ -450,6 +474,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             )
 
     def test_host_sessions_unit_test_triggers_host_unit_and_pipeline_gate_shard(self) -> None:
+        import os
         import subprocess
 
         # Editing only a host_sessions unit test must enable host_unit (not host_engines).
@@ -471,23 +496,22 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 cwd=REPO_ROOT,
                 input=f"{path}\n",
                 text=True,
+                env={**os.environ, "GITHUB_REF": "refs/pull/1/merge", "GITHUB_EVENT_NAME": "pull_request"},
             )
             self.assertIn("station_host_sessions=true", out.splitlines(), f"plan.sh missed {path}")
 
-        # On push to refs/heads/main, --main enables host_unit=true for any path; plan.sh must match.
-        import os
-
-        main_env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}
+        # The standalone planner enables host_unit on main. Pipeline only repeats the tests on dispatch.
         for path in ("station/native/launcher/src/main.rs", "scripts/check.sh"):
             self.assertTrue(planner.plan_paths([path], main_mode=True)["host_unit"], f"expected main host_unit for {path}")
-            out = subprocess.check_output(
-                ["bash", "scripts/plan.sh"],
-                cwd=REPO_ROOT,
-                input=f"{path}\n",
-                text=True,
-                env=main_env,
-            )
-            self.assertIn("station_host_sessions=true", out.splitlines(), f"main push plan.sh missed {path}")
+            for event, expected in (("push", "false"), ("workflow_dispatch", "true")):
+                out = subprocess.check_output(
+                    ["bash", "scripts/plan.sh"],
+                    cwd=REPO_ROOT,
+                    input=f"{path}\n",
+                    text=True,
+                    env={**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event},
+                )
+                self.assertIn(f"station_host_sessions={expected}", out.splitlines(), f"main {event}: {path}")
 
         # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
         # and pion-station-main.yml's station-host-sessions runs hub_rig and host_mesh/host_connects only: Linux

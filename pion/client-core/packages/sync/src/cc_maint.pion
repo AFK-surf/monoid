@@ -15,6 +15,7 @@ pub enum MaintJob {
   ChatIndex(String)
   LogIndex(String)
   ChatDerive
+  ChatCounts
   Remake
   SaidFill
   SlackFill
@@ -161,6 +162,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_chat_derive_needed(db) {
     self.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  }
+  if !db.verified_tables.contains("chat_counts") {
+    self.maint_add(maint_task("chat.counts", MaintJob::ChatCounts))
   }
   if store::maint_remake_marked(db) {
     self.maint_add(maint_task("chat.remake", MaintJob::Remake))
@@ -628,6 +632,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       }
       s
     }
+    MaintJob::ChatCounts => store::maint_chat_counts(db, b)
     MaintJob::Remake => {
       let s = store::maint_remake(db, b, n)
       match s {

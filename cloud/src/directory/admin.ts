@@ -98,7 +98,12 @@ export class DirectoryAdmin {
   moveExport(): Record<string, Row[]> {
     this.#host.flushDevices(true);
     const tables = this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%'").map((r) => r.name as string);
-    return Object.fromEntries(tables.filter((t) => !MOVE_SKIPPED.has(t)).map((t) => [t, this.#db.rows(`SELECT * FROM "${t}"`)]));
+    return Object.fromEntries(tables.filter((t) => !MOVE_SKIPPED.has(t)).map((t) => {
+      const rows = this.#db.rows(`SELECT * FROM "${t}"`);
+      // New directories have no such column. Old directories leave it unused.
+      if (t === "workspaces") for (const row of rows) delete row.lock_strict;
+      return [t, rows];
+    }));
   }
 
   /** Each of `tables` made what another cloud's moveExport said, in one transaction (its rows taken out first); what
@@ -111,11 +116,12 @@ export class DirectoryAdmin {
     return this.#db.ctx.storage.transactionSync(() => {
       const counts: Record<string, number> = {};
       for (const [table, rows] of Object.entries(tables)) {
+        if (table === "lock_aside") continue;
         if (MOVE_SKIPPED.has(table) || !here.has(table) || !/^[a-z_]+$/.test(table)) throw new Error(`move: no table ${table}`);
         const columns = new Set(this.#db.rows(`PRAGMA table_info("${table}")`).map((r) => r.name as string));
         this.#db.run(`DELETE FROM "${table}"`);
         for (const row of rows) {
-          const names = Object.keys(row);
+          const names = Object.keys(row).filter((name) => table !== "workspaces" || name !== "lock_strict");
           if (names.some((n) => !columns.has(n))) throw new Error(`move: ${table} has no column of ${names.join(",")}`);
           this.#db.run(`INSERT INTO "${table}" (${names.map((n) => `"${n}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...names.map((n) => row[n] as SqlStorageValue));
         }

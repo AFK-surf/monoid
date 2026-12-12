@@ -321,8 +321,8 @@ test "b6b1b2 R2: a failed first browser approval is distinct from a renewal" {
     let hash = lw_hash(entry)
     w.core.note_asked_lock_entry(LW_WS, hash)
     w.core.show_failed_lock_replay(LW_WS, hash, entry, None)
-    match w.core.lock_pending_read_pair_checked(LW_WS) {
-      Ok((items, _)) =>
+    match w.core.lock_pending_read_checked(LW_WS) {
+      Ok(items) =>
       b6b1b2_cloud_must(items[items.length() - 1].act == Some(item.1), "a browser approval requires an existing device to be a renewal")
       Err(_) => panic("failed row was not persisted")
     }

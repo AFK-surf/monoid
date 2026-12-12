@@ -1713,6 +1713,7 @@ pub struct DriveAt {
 pub fn reset() -> Unit {
   // (the first window's shell in place, no other's: window_shell.pion)
   window_shells_reset()
+  security_return.set(None)
   back_hold_reset()
   restart_interrupted_gone.clear(loc="src/sfbase/pages.pion@stillfail")
   workspace_stations_known.clear()
@@ -2178,4 +2179,25 @@ pub fn configure_narrow_kept_left() -> Unit {
   app.nav.set_kept_left_limits()
   app.nav.set_kept_left_guard(Option::None)
   app.nav.evict_kept_left(fn(_key, kind) { kind != chat_page_kind() })
+}
+
+/// A way back to a chat, never a capability to answer the request.
+pub struct SecurityReturn {
+  pub kind : String
+  pub chat : ChatRef
+  pub request : String
+  pub title : String
+  pub station : String
+  pub ws : String
+  pub sub : String
+}
+
+fn forget_security_return(sub : String, ws : String) -> Unit {
+  let _ = any_live_shell(fn() {
+    match security_return.untracked() {
+      Some(r) if r.sub == sub || (ws != "" && r.ws == ws) => security_return.set(None)
+      _ => ()
+    }
+    false
+  })
 }

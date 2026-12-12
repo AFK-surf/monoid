@@ -49,7 +49,6 @@ struct StationSearches {
   moved_table_gen : ChatGenCell
   workspace_table_gen : ChatGenCell
   transcript_table_gen : ChatGenCell
-  entry_table_gen : ChatGenCell
   /// Each workspace's kept record as read last (`workspace_doc`): its text, parsed once while the text stays the same.
   workspace_docs : Map[String, KeptWorkspace]
   /// Workspace records parsed (`workspace_kept`): each one's revision, and what the gates count.
@@ -101,7 +100,6 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     moved_table_gen: ChatGenCell::{ gen: 0L },
     workspace_table_gen: ChatGenCell::{ gen: 0L },
     transcript_table_gen: ChatGenCell::{ gen: 0L },
-    entry_table_gen: ChatGenCell::{ gen: 0L },
     workspace_docs: Map::new(),
     workspace_parses: 0L,
     workspace_docs_held: 0,

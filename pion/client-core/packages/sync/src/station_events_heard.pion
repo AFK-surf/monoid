@@ -9,7 +9,7 @@ import "effect"
 import "sql"
 import "store"
 
-// data.ts HEARD_FLUSH_MS. The first write sets the deadline for the whole account.
+// data.ts HEARD_FLUSH_MS. A shorter account deadline takes precedence.
 let HEARD_FLUSH_MS : Int = 5000
 
 pub fn heard_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) {
@@ -182,7 +182,7 @@ fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Un
 fn StationEvents::heard_store(self : StationEvents, id : String) -> sql::SqlResult[Unit] {
   match self.heard_commit_timer {
     None => store::heard_put(self.db, self.workspace, self.heard_address(), id)
-    Some(timer) => match store::heard_put_soon(self.db, self.workspace, self.heard_address(), id, timer) {
+    Some(timer) => match store::heard_put_soon(self.db, self.workspace, self.heard_address(), id, timer, deadline_ms=Some(self.db.shell.rt.now() + HEARD_FLUSH_MS.to_int64())) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         self.heard_soon_losses = self.db.soon_rollback_count()

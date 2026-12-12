@@ -145,6 +145,7 @@ pub fn board_reset() -> Unit {
   board_drafts_here.clear()
   board_writing_here.clear()
   board_writing_failed.clear()
+  board_edit_pending.clear()
   board_edit_failed.clear()
   board_titles_here.clear()
   board_seen_here.clear()
@@ -540,7 +541,7 @@ pub fn board_draft_add(src : Source, ws : String, title : String, station : Stri
   // (newest first, as the board's chats are: where it was written, at 待派发's top)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
   let added = BoardDraft::{ id: id, title: words, station: station, station_name: station_name, files: files, encoding: 1 }
-  board_drafts_put(src, ws, collections::arr_concat([added], was), changed=[added], on_saved?=on_saved, on_failed?=on_failed)
+  board_save(src, ws, added, collections::arr_concat([added], was), None, on_saved, on_failed)
   Some(id)
 }
 
@@ -555,15 +556,69 @@ pub fn board_unsaved_edit(ws : String, id : String) -> Option[(String, String)] 
   collections::ordered_map_get_mapkey(board_edit_failed, board_file_key(ws, id))
 }
 
+// A panel can start another save from the first reply. Wait for both and use the newest result.
+struct BoardSave {
+  mut pending : Int
+  mut latest : Int
+  mut ok : Bool
+  mut waiter : Option[(Bool) -> Unit]
+}
+
+pub fn board_saving(ws : String, id : String) -> Bool {
+  collections::ordered_map_contains_mapkey(board_edit_pending, board_file_key(ws, id))
+}
+
+pub fn board_wait_save(ws : String, id : String, done : (Bool) -> Unit) -> Bool {
+  guard collections::ordered_map_get_mapkey(board_edit_pending, board_file_key(ws, id)) is Some(save) else { return false }
+  save.waiter = Some(done)
+  true
+}
+
+fn board_save(src : Source, ws : String, draft : BoardDraft, shown : Array[BoardDraft], edit : Option[(String, String)], on_saved : Option[() -> Unit], on_failed : Option[(String) -> Unit]) -> Unit {
+  let key = board_file_key(ws, draft.id)
+  let save = match collections::ordered_map_get_mapkey(board_edit_pending, key) {
+    Some(s) => s
+    None => {
+      let s = BoardSave::{ pending: 0, latest: 0, ok: false, waiter: None }
+      board_edit_pending.set(key, s)
+      s
+    }
+  }
+  save.pending += 1
+  save.latest += 1
+  let seq = save.latest
+  let current = fn() {
+    match collections::ordered_map_get_mapkey(board_edit_pending, key) {
+      Some(s) => physical_equal(s, save)
+      None => false
+    }
+  }
+  let finish = fn(failure : Option[String]) {
+    if !current() { return }
+    if seq == save.latest {
+      save.ok = failure.is_none()
+      if failure is Some(err) {
+        if edit is Some(value) { board_edit_failed.set(key, value) }
+        if on_failed is Some(failed) { failed(err) }
+      } else {
+        board_edit_failed.remove(key)
+        if on_saved is Some(done) { done() }
+      }
+    }
+    save.pending -= 1
+    if save.pending == 0 && current() {
+      board_edit_pending.remove(key)
+      if save.waiter is Some(done) { done(save.ok) }
+    }
+  }
+  board_drafts_put(src, ws, shown, changed=[draft], on_saved=fn() { finish(None) }, on_failed=fn(err) { finish(Some(err)) })
+}
+
 ///|
 /// Draft `id` changed in place (its panel's): its words and the station it goes to (`station`, named `station_name`),
 /// keeping its key, order and files. Words left empty keep the words it had where it carries no file.
 pub fn board_draft_set(src : Source, ws : String, id : String, title : String, station : String, station_name : String, on_saved? : () -> Unit, on_failed? : (String) -> Unit) -> Unit {
   let key = board_file_key(ws, id)
-  let saved = fn() {
-    board_edit_failed.remove(key)
-    if on_saved is Some(done) { done() }
-  }
   let edit_title = title
   let words = words::js_space_trim(title)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
@@ -575,27 +630,26 @@ pub fn board_draft_set(src : Source, ws : String, id : String, title : String, s
   let station_name = if station == "" { d.station_name } else { station_name }
   let station = if station == "" { d.station } else { station }
   guard d.title != title || d.station != station || d.station_name != station_name else {
-    saved()
+    board_edit_failed.remove(key)
+    // A failed save can call back here after the user restored the original text.
+    if collections::ordered_map_get_mapkey(board_edit_pending, key) is Some(s) { s.ok = true }
+    if on_saved is Some(done) { done() }
     return
   }
-  // Preserve legacy expansion across station changes and edits around an unresolved @[title].
-  let encoding = if d.encoding == 0 && d.title.contains("@[") && title.contains("@[") &&
-  words::parse_mentions(title, origin=cloud_origin()).mentions.is_empty() {
-    0
-  } else {
-    1
-  }
+  // Keep the old encoding only when the title stays the same. An edit serializes
+  // explicit links and must never expand typed @[...] through the legacy table.
+  let encoding = if title == d.title { d.encoding } else { 1 }
   let updated = BoardDraft::{ ..d, title, station, station_name, encoding }
-  board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } }), changed=[updated], on_saved=saved, on_failed=fn(err) {
-    board_edit_failed.set(key, (edit_title, station))
-    if on_failed is Some(failed) { failed(err) }
-  })
+  let shown = collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } })
+  board_save(src, ws, updated, shown, Some((edit_title, station)), on_saved, on_failed)
 }
 
 ///|
 /// Draft `id` of workspace `ws` let go of (deleted, or its chat made).
 pub fn board_draft_remove(src : Source, ws : String, id : String, discard_files? : Bool) -> Unit {
-  board_edit_failed.remove(board_file_key(ws, id))
+  let key = board_file_key(ws, id)
+  board_edit_pending.remove(key)
+  board_edit_failed.remove(key)
   let discard_files = match discard_files { Some(v) => v, None => true }
 
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })

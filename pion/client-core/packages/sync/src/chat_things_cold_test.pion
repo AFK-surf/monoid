@@ -95,7 +95,7 @@ test "chat things cold: 2,000 entries read only the 13 that may say something, n
   let core = tcc_open(rt, s, asked)
   tcc_seed(core.db)
   let from = s.ran.length()
-  let (summary, latest, whole) = match core.page_entries_ask(TCC_ST, 7) {
+  let (summary, latest, whole, _) = match core.page_entries_ask(TCC_ST, 7) {
     Some(h) => h
     None => panic("no summary")
   }
@@ -138,7 +138,7 @@ test "chat things cold: 2,000 entries read only the 13 that may say something, n
   // Shown again: nothing read of its entries.
   let again = s.ran.length()
   let reads = core.chat_page_reads.things_sql_reads
-  let (summary2, latest2, _) = match core.page_entries_ask(TCC_ST, 7) {
+  let (summary2, latest2, _, _) = match core.page_entries_ask(TCC_ST, 7) {
     Some(h) => h
     None => panic("no summary again")
   }
@@ -151,7 +151,7 @@ test "chat things cold: 2,000 entries read only the 13 that may say something, n
   }
   // An entry put: read again, the new picture among them.
   let _ = core.db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(TCC_ST), base_codec::json_int(TCC_N + 1), base_codec::json_str(tcc_entry(2400).replace("\"n\":2400", "\"n\":2001"))])
-  let (summary3, latest3, whole3) = match core.page_entries_ask(TCC_ST, 7) {
+  let (summary3, latest3, whole3, _) = match core.page_entries_ask(TCC_ST, 7) {
     Some(h) => h
     None => panic("no summary after")
   }
@@ -247,7 +247,7 @@ fn tcc_turns(core : ClientCore, s : sqlite_shell::SqliteShell, size : Int, expec
     }
   }
   tcc_must(pass != "", "indexed read")
-  let plan = match core.db.all("EXPLAIN QUERY PLAN " + pass, params=[base_codec::json_str(TCC_ST), base_codec::json_int(7), base_codec::json_int(size)]) {
+  let plan = match core.db.all("EXPLAIN QUERY PLAN " + pass, params=[base_codec::json_str(TCC_ST), base_codec::json_int(7), base_codec::json_int(1), base_codec::json_int(size)]) {
     sql::SqlResult::Ok(rows) => sql::col_text(rows[0], 3)
     sql::SqlResult::Err(e) => panic(e.message)
   }

@@ -213,7 +213,7 @@ fn cu_replay(cmds : Array[CuCmd]) -> Option[prop::PropFailure] {
   chaos_pages_pump(core, rt, 70000, step=500)
   for _ in 0..<5 {
     let failed : Array[String] = []
-    for m in core.local_outbox.queued_messages {
+    for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push(m.client_key) }
     }
     for ck in failed {
@@ -230,7 +230,7 @@ fn cu_replay(cmds : Array[CuCmd]) -> Option[prop::PropFailure] {
     for e in server { if e.1 == s.0 { c += 1 } }
     if c != 1 {
       let mut ob = "not in the outbox"
-      for m in core.local_outbox.queued_messages { if m.client_key == s.0 { ob = m.state + " unreached=" + m.unreached.to_string() + " final=" + m.final_failed.to_string() + " error=" + m.error.unwrap_or("-") } }
+      for m in core.local_outbox.queued_messages.values() { if m.client_key == s.0 { ob = m.state + " unreached=" + m.unreached.to_string() + " final=" + m.final_failed.to_string() + " error=" + m.error.unwrap_or("-") } }
       return Some(prop::failure(CU_LANDED_ONCE, s.0 + " landed " + c.to_string() + " times (" + ob + "; part posts " + seen.parts.to_string() + ", faults " + seen.part_faults.to_string() + ")"))
     }
     match seen.bodies.get(s.0) {
@@ -252,7 +252,7 @@ fn cu_replay(cmds : Array[CuCmd]) -> Option[prop::PropFailure] {
       return Some(prop::failure(CU_ORDER, "order broken at " + i.to_string() + ": sent " + order[i] + ", station has " + got[i]))
     }
   }
-  for m in core.local_outbox.queued_messages {
+  for m in core.local_outbox.queued_messages.values() {
     let mut n = -1
     for e in server { if e.1 == m.client_key { n = e.0 } }
     return Some(prop::failure(CU_OUTBOX, "outbox still holds " + m.client_key + " " + m.state + " seq=" + m.seq.unwrap_or(-1).to_string() + " (station n=" + n.to_string() + ", entries kept here for thread 7: " + (match store::log_max_n(core.db, "entry", "ws/s1", 7) { sql::SqlResult::Ok(x) => x.to_string(); _ => "?" }) + ") raw=" + base_codec::json_stringify(m.raw_json)))
