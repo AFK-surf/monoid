@@ -16,7 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
-import { RunnerConnection, type RunnerInfo } from "../../../../station/src/agents/runner.ts";
+import type { RunnerInfo } from "../../../../station/src/agents/runner.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 import type { Store } from "../../../../station/src/store/store.ts";
 
@@ -95,6 +95,7 @@ async function endAgent(data: string, file: string) {
     socket = join(short, hash + ".sock");
   }
   if (!lstatSync(socket).isSocket() || realpathSync(info.socket) !== realpathSync(socket)) return;
+  const { RunnerConnection } = await import("../../../../station/src/agents/runner.ts");
   const conn = new RunnerConnection({ ...info, socket }, () => {});
   if (!(await conn.opened)) return;
   conn.signal("KILL", false);
