@@ -74,7 +74,14 @@ export class TelegramState {
   #took(v: any) {
     if (v !== null && typeof v === "object" && !Array.isArray(v) && v.v === 1) {
       const bots = v.bots !== null && typeof v.bots === "object" ? v.bots : {};
-      this.kept = { v: 1, bots: { ...bots, ...this.kept.bots }, pairings: Array.isArray(v.pairings) ? v.pairings : [], tails: Array.isArray(v.tails) ? v.tails.filter(tailShaped) : [] };
+      // (the later offset of each bot, the file's and the one held while it could not be read: an offset is never taken back,
+      // as the Pion station's `telegram_ask_offset` takes the larger)
+      const merged: Record<string, { offset: number }> = { ...bots };
+      for (const [key, held] of Object.entries(this.kept.bots)) {
+        const there = merged[key]?.offset;
+        if (typeof there !== "number" || held.offset > there) merged[key] = held;
+      }
+      this.kept = { v: 1, bots: merged, pairings: Array.isArray(v.pairings) ? v.pairings : [], tails: Array.isArray(v.tails) ? v.tails.filter(tailShaped) : [] };
       this.#blocked = false;
     } else {
       if (!this.#blocked) log.warn("telegram", "telegram state file is not this version's; left as it is", { path: this.path });

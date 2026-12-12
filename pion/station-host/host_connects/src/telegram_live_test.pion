@@ -414,3 +414,15 @@ test "telegram card end: a card ends as its message was sent: as plain words, as
   debug_assert(!tg_card_end_plan("Key?", text_card, "text", "", "(reply)", "No longer waiting").clear_keyboard, "a text card has no keyboard")
   debug_assert(tg_how_of(false, false) == "" && tg_how_of(true, false) == "plain" && tg_how_of(false, true) == "fallback" && tg_how_of(true, true) == "fallback-plain", "how a message went")
 }
+
+test "after a rate limit, a batch that still fails says the station cannot keep messages again" {
+  // (three batches failed and it was said; then Telegram rate limited the poll, and its words took the status's place)
+  let said = TgTold::{ unwritable: false, not_kept: true }
+  let after = telegram_told_after_error(said, true)
+  debug_assert(!after.not_kept, "the words are no longer in the status")
+  debug_assert(telegram_not_kept(3, after.not_kept), "the next batch that fails says it again")
+  // a failure whose words are not said (a quiet backoff) leaves what stands, and what the state file said goes either way
+  let quiet = telegram_told_after_error(TgTold::{ unwritable: true, not_kept: true }, false)
+  debug_assert(quiet.not_kept && !quiet.unwritable, "a quiet failure changes nothing of what a batch said, the state file's words go")
+  debug_assert(!telegram_not_kept(3, quiet.not_kept), "and it is not said twice")
+}

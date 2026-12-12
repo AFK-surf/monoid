@@ -86,6 +86,19 @@ pub fn telegram_not_kept(failed : Int, told : Bool) -> Bool {
   failed >= TG_QUIET_FAILURES && !told
 }
 
+/// What the connect's status says now of what was told: the state file cannot be kept, or a batch's messages are not.
+pub struct TgTold {
+  pub unwritable : Bool
+  pub not_kept : Bool
+}
+
+/// What stands told after a poll failed: the state file's words never (the status is the poll's now), and a batch's
+/// `not_kept` only where the failure's own words were not put in the status (`said`): a rate limit's words replace it as
+/// a backoff's do, so a batch that still fails says it again (Node's `notKept` on every failed batch).
+pub fn telegram_told_after_error(t : TgTold, said : Bool) -> TgTold {
+  TgTold::{ unwritable: false, not_kept: if said { false } else { t.not_kept } }
+}
+
 /// The offset the worker keeps in memory beside the file's: a state file that is there but cannot be read or written is
 /// never written over, so without this the same updates would be asked for again at once, for ever.
 pub struct TgOffsetMem {
@@ -435,7 +448,9 @@ pub fn run_telegram_worker(
           }
           StepWait(ms) => {
             connected = false
-            told_unwritable = false
+            let told = telegram_told_after_error(TgTold::{ unwritable: told_unwritable, not_kept: told_not_kept }, true)
+            told_unwritable = told.unwritable
+            told_not_kept = told.not_kept
             let secs = (ms + 999L) / 1000L
             status(SocketEvent::TransientError(host_upkeep::config_lang(w, data).tr("station.telegram.rateLimited", [("seconds", secs.to_string())])))
             // timer: wait as Telegram's retry_after says; its Bot API has no push to an outbound client
@@ -444,9 +459,10 @@ pub fn run_telegram_worker(
           StepBackoff(report) => {
             failures = failures + 1
             connected = false
-            told_unwritable = false
+            let told = telegram_told_after_error(TgTold::{ unwritable: told_unwritable, not_kept: told_not_kept }, report)
+            told_unwritable = told.unwritable
+            told_not_kept = told.not_kept
             if report {
-              told_not_kept = false
               status(SocketEvent::TransientError(err.text()))
             }
             // timer: retry after a failure; Telegram's Bot API has no push to an outbound client

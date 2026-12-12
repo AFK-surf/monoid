@@ -1500,6 +1500,26 @@ describe("telegram state and addresses", () => {
     assert.equal(JSON.parse(readFileSync(path, "utf8")).pairings.length, 1);
   });
 
+  it("a state file mended with a later offset than the one held is asked from the later one, and an earlier one never takes it back", async () => {
+    const dir = makeTemp();
+    const path = join(dir, "telegram-state.json");
+    writeFileSync(path, "{garbage");
+    const state = new TelegramState(path);
+    state.setOffset("k", 50);
+    await state.written();
+    assert.equal(state.unwritable(), true);
+    // the file is put right, and says a later offset (another reader took its updates meanwhile)
+    writeFileSync(path, '{"v":1,"bots":{"k":{"offset":80},"j":{"offset":7}},"pairings":[]}');
+    state.setOffset("other", 1);
+    await state.written();
+    assert.equal(state.offset("k"), 80, "asked from the later offset, as the Pion station does");
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).bots.k.offset, 80);
+    // and where the file's is the earlier, the one held stays
+    state.setOffset("j", 9);
+    await state.written();
+    assert.equal(state.offset("j"), 9);
+  });
+
   it("leaves no pairing code past its time in the file, whatever writes it", async () => {
     const dir = makeTemp();
     const path = join(dir, "telegram-state.json");
