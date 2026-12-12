@@ -1050,9 +1050,27 @@ describe("telegram routes", () => {
       assert.equal(again.status, 200);
       assert.equal(again.body.id, first.body.id);
       assert.notEqual(again.body.pairing.code, first.body.pairing.code);
-      // a create of the same bot that begins in two workspaces at once: the second is refused where it writes
-      const racing = await call(route(w.parts, w, { place: () => ({ origin: "https://cloud.example", workspace: "wsHome", station: "Mac" }) }), "POST", "/telegram/connects", { ...body, telegram: { botToken: TOKEN } }, b);
+    });
+  });
+
+  it("refuses a create of a bot another workspace connects while this one is being made, where it writes", async () => {
+    await withWorld({ connects: false }, async (w) => {
+      const b = { ...viewer, email: "bob@example.com", sub: "u2", workspace: "wsB" };
+      const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+      // (wsA's connect appears after the first look at the bot's holders, while the station asks who else holds it: only the
+      // check where the connect is written can see it)
+      const heldBy = async () => {
+        w.config.update((doc) => {
+          doc.connects = [{ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "claude" }, workspace: "wsA", telegram: { botToken: TOKEN, botId: "123456", username: "my_bot", botName: "My Bot", users: [] } }];
+        });
+        return null;
+      };
+      const routes = route(w.parts, w, { heldBy, place: () => ({ origin: "https://cloud.example", workspace: "wsHome", station: "Mac" }) });
+      assert.equal(w.config.raw().connects.length, 0);
+      const racing = await call(routes, "POST", "/telegram/connects", body, b);
       assert.equal(racing.status, 409);
+      assert.equal(racing.body.error, tr("en", "station.telegram.botInUse"));
+      assert.deepEqual(w.config.raw().connects.map((c: Json) => c.workspace), ["wsA"], "wsB's connect was not written beside it");
     });
   });
 
