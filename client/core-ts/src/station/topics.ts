@@ -6,6 +6,7 @@ import { Deferred, Effect, Fiber } from "effect";
 import type { Inner } from "../core.ts";
 import { membersOf } from "../db/account.ts";
 import { CoreError } from "../error.ts";
+import { sentHead } from "../sent-from.ts";
 import { nOf } from "../entries.ts";
 import { beginsItem } from "../history.ts";
 import { t } from "../i18n.ts";
@@ -85,6 +86,8 @@ export function placeKey(station: string, thread: number): string {
 /// The station topics made from how its link is (up, down, why): made again as it changes.
 const LINKED = new Set(["link", "live", "stationRates", "stationWorkload", "screens", "terminals", "screenCard", "terminalCard", "drive", "presets", "profilePace", "memory", "stationMove", "linkPreview", "filePeek", "messagePeek", "chatPeek", "job", "machineLogins", "machineLogin"]);
 
+type LegacyEntries = { rev: number; to: number; count: number; entries: unknown[]; candidates: Set<number> };
+
 export class StationTopics implements Owner {
   readonly #core: Inner;
   readonly #sync: StationsSync;
@@ -102,6 +105,8 @@ export class StationTopics implements Owner {
   readonly #thingsProbes = new Map<string, symbol>();
   /// Each open `letters` topic: how far its chat went when all of it was last asked for.
   readonly #wholes = new Map<string, number>();
+  // A retained source must not keep a closed account database or its messages alive.
+  readonly #legacy = new Map<string, { topic: Topic; byDb: WeakMap<object, LegacyEntries> }>();
   /// What each topic shown makes urgent in the sync now (`#urgent`), as it was last said to the scheduler.
   readonly #raised = new Map<string, string>();
   /// Where chats were left (`chat.place`), as told this run or read from the database.
@@ -129,6 +134,11 @@ export class StationTopics implements Owner {
   constructor(core: Inner, sync: StationsSync) {
     this.#core = core;
     this.#sync = sync;
+    core.store.authGen.onBoundary((event) => {
+      for (const [key, page] of this.#legacy) {
+        if (core.store.authGen.matches(page.topic, event)) this.#legacy.delete(key);
+      }
+    });
     sync.wanted = (address) => this.#wanted(address);
     sync.onTouched = (address, what) => {
       if (what === "screens") screensChanged(core, address);
@@ -343,6 +353,7 @@ export class StationTopics implements Owner {
     if (topic.topic === "thread") this.#core.data.opened("entry", station, String(topic.thread), false);
     this.#wholes.delete(key);
     this.#thingsProbes.delete(key);
+    this.#legacy.delete(key);
     if (topic.topic === "live") this.#core.data.opened("transcript", station, topic.key as string, false);
     if (topic.topic === "stationSearch") this.#sync.searchHidden(topic);
     if (topic.topic === "stationUsage") this.#sync.usageHidden(station);
@@ -1031,6 +1042,49 @@ export class StationTopics implements Owner {
     return undefined;
   }
 
+  /// The private chatLetters source. Keep a marked letter even without a link,
+  /// and a heading whatever the current membership. An edit may introduce a
+  /// heading on an older message we did not retain, so rebuild in that case.
+  #legacyEntries(topic: Topic, station: string, id: string, to: number): { entries: unknown[]; count: number } {
+    const data = this.#core.data;
+    const db = data.of(station);
+    const key = topicKey(topic);
+    const kept = db && this.#legacy.get(key)?.byDb.get(db);
+    this.#legacy.delete(key);
+    const { rev, put } = data.logPutSince("entry", station, id, kept?.rev ?? 0);
+    const prefix = kept && put &&
+      kept.to + put.length === to && put.every((n, i) => n === kept.to + i + 1) ? kept : undefined;
+    const from = (prefix?.to ?? 0) + 1;
+    const rows = from > to ? new Map<number, unknown>() : data.logRange("entry", station, id, from, to);
+    const candidates = prefix?.candidates ?? new Set<number>();
+    const noMembers = new Set<string>();
+    let ordered = true;
+    for (const [seq, e] of rows) {
+      if (!isObject(e)) continue;
+      const n = nOf(e);
+      if (n === null) continue;
+      if (n !== seq) ordered = false;
+      if (e.kind === "message" && isLetter(e, noMembers)) candidates.add(n);
+      if (e.kind === "edit" && typeof e.target === "number" && typeof e.text === "string" && sentHead(e.text)?.opened === false) {
+        // An ordered log starts at one. Only a prior message can receive this edit.
+        if (ordered && !(e.target > 0 && e.target < n)) continue;
+        if (prefix && e.target < from && !candidates.has(e.target)) return this.#legacyEntries(topic, station, id, to);
+        candidates.add(e.target);
+      }
+    }
+    // A malformed sequence may replace a previous message in merge(). Preserve
+    // the public log's ordering and do not extend a prefix across such a row.
+    if (!ordered && prefix) return this.#legacyEntries(topic, station, id, to);
+    const added = [...rows.values()].filter((e) => isObject(e) && candidates.has(e.kind === "edit" ? e.target as number : e.n as number));
+    const entries = prefix ? (added.length ? prefix.entries.concat(added) : prefix.entries) : added;
+    const result = { rev, to, entries, candidates, count: (prefix?.count ?? 0) + rows.size };
+    if (db && ordered) {
+      this.#legacy.set(key, { topic, byDb: new WeakMap([[db, result]]) });
+      if (this.#legacy.size > 16) this.#legacy.delete(this.#legacy.keys().next().value!);
+    }
+    return result;
+  }
+
   /// What two chats' agents wrote each other in a chat (`letters`): all of its entries held, from its first; those not
   /// held yet asked for once each time it goes further (a chat's page holds only a window of it). `whole` once all are
   /// here. With `things`, only its entries that may say something besides words (`logThings`), never its letters.
@@ -1043,15 +1097,22 @@ export class StationTopics implements Owner {
     const last = data.logEnds("entry", station, String(id))?.max ?? 0;
     const latest = Math.max(u64(get(summary, "last")) ?? 0, last);
     const things = topic.things === true;
-    const held = things ? data.logThings(station, String(id), latest) : data.logRange("entry", station, String(id), 1, latest);
-    const whole = things ? this.#thingsWhole(topic, station, String(id), latest, last) : held.size >= latest;
+    const legacy = !things && topic.legacy === true ? this.#legacyEntries(topic, station, String(id), last) : undefined;
+    const held = things || legacy ? undefined : data.logRange("entry", station, String(id), 1, latest);
+    const whole = things ? this.#thingsWhole(topic, station, String(id), latest, last) : (legacy?.count ?? held!.size) >= latest;
     const tk = topicKey(topic);
     if (whole === false && (this.#wholes.get(tk) ?? 0) < latest) {
       this.#wholes.set(tk, latest);
       this.#core.runner.fork(Effect.ignore(this.#sync.ask(station, `range/${id}/1`, this.#sync.channels.range(entriesOf(station, id), 1, latest, { quiet: false })), { log: "Unhandled", message: "range read" }));
     }
-    const entries = [...held.keys()].sort((a, b) => a - b).map((n) => held.get(n));
-    if (things) return { ok: { entries, letters: [], whole: whole === true, thread: summary } };
+    if (things) {
+      // Private source for the views only. Keep its data outside the shared
+      // topic object, including its recursive freeze and equality walk.
+      // A summary may lead the log by several entries. Only a held row advances the snapshot.
+      const page = data.thingsSnapshot(station, String(id), last);
+      return { ok: { entries: page?.read ?? [], letters: [], whole: whole === true, thread: summary } };
+    }
+    const entries = legacy?.entries ?? [...held!.keys()].sort((a, b) => a - b).map((n) => held!.get(n));
     // Its letters' own log (channel-kinds.ts LETTERS; those from before it are among its entries): all of it, read as
     // its entries are.
     const lettersLast = u64(get(this.summary(station, id), "lettersLast")) ?? 0;
@@ -1065,7 +1126,7 @@ export class StationTopics implements Owner {
       ok: {
         entries,
         letters: [...letters.keys()].sort((a, b) => a - b).map((n) => letters.get(n)),
-        whole: held.size >= latest && letters.size >= lettersLast,
+        whole: whole === true && letters.size >= lettersLast,
         thread: this.summary(station, id),
       },
     };
@@ -1250,9 +1311,9 @@ export class StationTopics implements Owner {
   /// How much of a chat is on the device: `held` of its `of` entries, `whole` once all of it is (nothing left to read
   /// of it, none let go for room).
   held(station: string, id: number): { held: number; of: number; whole: boolean } {
-    const data = this.#core.data;
-    const whole = !data.evicted("entry", station, String(id)) && this.#sync.channels.next(entriesOf(station, id)) === null;
-    return { held: data.logSpan("entry", station, String(id))?.count ?? 0, of: this.#latest(station, id), whole };
+    const { count, max, whole } = this.#sync.channels.coverage(entriesOf(station, id));
+    const of = Math.max(u64(get(this.summary(station, id), "last")) ?? 0, max);
+    return { held: count, of, whole };
   }
 
   /// What of a chat is not on the device read onto it (`chat.bring`), while its station answers; how much of it is then.
@@ -1262,9 +1323,8 @@ export class StationTopics implements Owner {
     const reading = Effect.gen({ self: this }, function* () {
       const channel = entriesOf(station, id);
       if (this.#sync.link(station) && this.#sync.reachable(station)) {
-        for (let read = this.#sync.channels.next(channel); read !== null; read = this.#sync.channels.next(channel)) {
-          const came = yield* Effect.result(this.#sync.channels.read(channel, read, { quiet: true }));
-          if (came._tag === "Failure" || came.success === 0) break;
+        while (yield* Effect.orElseSucceed(this.#sync.channels.readNext(channel), () => false)) {
+          // Each page must fill part of the gap it was asked for.
         }
       }
       return this.held(station, id);
@@ -1283,10 +1343,7 @@ export class StationTopics implements Owner {
     const reading = Effect.gen({ self: this }, function* () {
       const channel = entriesOf(station, id);
       if (!this.#sync.link(station) || !this.#sync.reachable(station)) return false;
-      const read = this.#sync.channels.next(channel);
-      if (read === null) return false;
-      const came = yield* Effect.result(this.#sync.channels.read(channel, read, { quiet: true }));
-      return came._tag === "Success" && came.success > 0;
+      return yield* Effect.orElseSucceed(this.#sync.channels.readNext(channel), () => false);
     });
     return Effect.acquireUseRelease(
       Effect.sync(() => this.#core.scheduler.foregroundBegin(station)),

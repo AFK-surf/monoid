@@ -1,5 +1,5 @@
 // Top-level production parity tests for:
-// - station/test/notice-code-e2e.test.ts (turns.pion::finish_turn_core -> turn_notice_at -> entries.notice -> answer_read_at_with_cancel("entries") noticeCode)
+// - station/test/notice-code-e2e.test.ts (turn_finish.pion::finish_turn_core -> turn_notice_at -> entries.notice -> answer_read_at_with_cancel("entries") noticeCode)
 // - station/test/notice-code.test.ts (station notice emission sites preserving valid noticeCode payloads in entries.notice and reader output)
 
 import "base_codec"
@@ -151,6 +151,7 @@ test "parity(notice-code): entries.notice column upgrade, invalid JSON drop, fai
   // Drop entries.notice column to simulate pre-notice DB; reopening adds it idempotently and reads none.
   st.db.close()
   let raw_db = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(raw_db.exec("DROP TRIGGER sidebar_said_insert; DROP TRIGGER sidebar_said_append; DROP TRIGGER sidebar_said_delete; DROP TRIGGER sidebar_said_update; DROP TABLE sidebar_said;").is_ok(), "restore the schema before sidebar notices")
   debug_assert(raw_db.exec("ALTER TABLE entries DROP COLUMN notice").is_ok(), "drop notice col")
   raw_db.close()
   let st2 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("reopen1: " + e.message) }

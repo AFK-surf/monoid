@@ -283,7 +283,6 @@ pub struct ClientCore {
   mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_session_invalidated : Option[(String) -> Unit]
   mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
-  pub lock_pending : views::LockPendingQueue
   lock_writes : LockWrites
   pub auth_store : views::AccountStore
   pub account_sessions : Map[String, String]
@@ -700,7 +699,6 @@ pub fn ClientCore::new(
     on_accounts_persisted: None,
     on_session_invalidated: None,
     cloud_op_exec: None,
-    lock_pending: views::LockPendingQueue::new(),
     lock_writes: LockWrites::new(),
     auth_store: views::AccountStore::new(),
     account_sessions: Map::new(),

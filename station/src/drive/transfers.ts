@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { platform } from "../platform/index.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
+import { type NoticeCode, code, errorCodeOf, quote } from "../ops/notice-code.ts";
 import { type Drive, DriveError, type Entry, MAX_READ } from "./drive.ts";
 
 type Json = any;
@@ -64,6 +65,8 @@ export type Transfer = {
   /// The names as they are where they go (a name kept beside another: its own).
   placed: Record<string, string>;
   error?: string;
+  /// The code of `error`, for a client to say it in its own language (none: its words alone).
+  errorCode?: NoticeCode;
   createdAt: number;
   endedAt?: number;
 };
@@ -101,12 +104,12 @@ export function shown(t: Transfer): Json {
 export async function walkDrive(drive: Drive, root: string, path: string, names: string[], anywhere: boolean): Promise<Item[]> {
   const items: Item[] = [];
   const add = (item: Item) => {
-    if (items.length >= MOST_ITEMS) throw new DriveError("too_large", `more than ${MOST_ITEMS} files and folders`);
+    if (items.length >= MOST_ITEMS) throw new DriveError("too_large", `more than ${MOST_ITEMS} files and folders`, undefined, code("station.refused.drive.tooManyItems", { limit: MOST_ITEMS }));
     items.push(item);
   };
   const into = async (rel: string): Promise<void> => {
     const listed = await drive.list(root, join2(path, rel), anywhere);
-    if (listed.truncated) throw new DriveError("too_large", `${rel}: too many entries to list; select fewer files or smaller folders`);
+    if (listed.truncated) throw new DriveError("too_large", `${rel}: too many entries to list; select fewer files or smaller folders`, undefined, code("station.refused.drive.tooManyEntries", { path: quote(rel) }));
     for (const e of listed.entries) await one(join2(rel, e.name), e);
   };
   const one = async (rel: string, e: Entry): Promise<void> => {
@@ -232,6 +235,7 @@ export class Transfers {
     if (t.state !== "failed") return t;
     t.state = t.items.length > 0 ? "copying" : "queued";
     delete t.error;
+    delete t.errorCode;
     delete t.endedAt;
     this.#save(t, true);
     this.#kick();
@@ -272,9 +276,10 @@ export class Transfers {
     if (tell) this.#deps.changed(t);
   }
 
-  #end(t: Transfer, state: "done" | "failed" | "cancelled", error?: string): void {
+  #end(t: Transfer, state: "done" | "failed" | "cancelled", error?: string, errorCode?: NoticeCode): void {
     t.state = state;
     if (error !== undefined) t.error = error;
+    if (errorCode !== undefined) t.errorCode = errorCode;
     t.endedAt = this.#deps.now();
     this.#save(t, true);
   }
@@ -329,7 +334,7 @@ export class Transfers {
       if (stopped()) return;
       const message = e instanceof Error ? e.message : String(e);
       log.warn("drive", "a transfer failed", { id: t.id, error: message });
-      this.#end(t, "failed", message);
+      this.#end(t, "failed", message, errorCodeOf(e));
     }
   }
 
@@ -342,14 +347,14 @@ export class Transfers {
     const names = t.from.names.filter((name) => t.conflicts[name] !== "skip");
     const sources = await Promise.all(names.map((name) => drive.locate(t.from.root, join2(t.from.path, name), t.anywhere)));
     if (sources.some((from) => inside(into.found, from.found))) {
-      throw new DriveError("invalid_request", "choose a different destination folder: a folder cannot go into itself");
+      throw new DriveError("invalid_request", "choose a different destination folder: a folder cannot go into itself", undefined, code("station.refused.drive.intoItself"));
     }
     for (const name of names) {
       // Keeping both chooses a fresh name in #place; a resumed copy already knows that name.
       if (t.conflicts[name] === "keep" && t.placed[name] === undefined) continue;
       const to = await drive.locate(t.to.root, join2(t.to.path, t.placed[name] ?? name), t.anywhere);
       if (sources.some((from) => inside(from.entry, to.entry) || inside(from.found, to.entry))) {
-        throw new DriveError("invalid_request", "choose a different destination or keep both: replacing it would remove a source");
+        throw new DriveError("invalid_request", "choose a different destination or keep both: replacing it would remove a source", undefined, code("station.refused.drive.wouldRemoveSource"));
       }
     }
   }
@@ -369,7 +374,7 @@ export class Transfers {
         continue;
       }
       if (there.has(key(name)) && answer === "replace") await removeOrTrash(drive, t.to.root, join2(t.to.path, name), t.anywhere);
-      else if (there.has(key(name))) throw new DriveError("exists", `${name}: there is already one by that name`);
+      else if (there.has(key(name))) throw new DriveError("exists", `${name}: there is already one by that name`, undefined, code("station.refused.drive.nameTaken", { name: quote(name) }));
       t.placed[name] = name;
     }
   }

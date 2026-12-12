@@ -220,7 +220,7 @@ test("overflow routes to legacy account when available; when only capped account
   }
 });
 
-test("a session the account's cap queued says no status while woken into a full account, and says it once its turn runs (FB-149)", async () => {
+test("a session the account's cap queued says no status, neither as it first meets the cap nor woken into a full account, and says it once its turn runs (FB-149, FB-145)", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   try {
@@ -232,13 +232,15 @@ test("a session the account's cap queued says no status while woken into a full 
     await settle();
     const a1 = r.claude.sessions[0]!;
     const statusOf = (thread: string) => r.chat.statuses.filter(([t, , status]) => t === `C1/${thread}` && status !== "").length;
-    // A person's message in another thread: said at once, as any; the account is full, so it is queued and told so.
+    // A person's message in another thread: the account is full, so it is queued and told so, and nothing of working is
+    // said before it has a process: a Feishu card opened for that try would be left saying the turn was done.
     await r.accept(message({ ts: "2.0", threadTs: "2000.1", text: "task 2" }));
     await settle();
     assert.equal(r.claude.sessions.length, 1, "queued, not started");
     assert.equal(r.chat.posts.filter(([t]) => t.threadTs === "2000.1").length, 1, "told it is queued");
     const first = statusOf("2000.1");
-    // Woken again and again (turns ending elsewhere) while the account stays full: nothing said, nothing taken back.
+    assert.equal(first, 0, "the try that met the cap says no status");
+    // Woken again and again (turns ending elsewhere) while the account stays full: nothing said.
     for (let i = 0; i < 5; i++) {
       r.hub.drainCapQueue();
       await settle();

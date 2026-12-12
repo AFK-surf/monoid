@@ -65,13 +65,14 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   if !bluedot_labels(items).contains(read) || bluedot_labels(items).contains(dismiss) {
     panic("an unread chat offers 标为已读 alone: \{bluedot_labels(items).join(", ")}")
   }
-  // (the chat's own group first, its line after it)
-  if !(bluedot_labels(items)[0] == read) {
-    panic("标为已读 leads the menu: \{bluedot_labels(items).join(", ")}")
-  }
-  match items[1] {
-    Option::None => ()
-    Some(_) => panic("a line follows what the dot says")
+  // This row has no pin or mute capability. Archive, status, and title are separate groups.
+  let keep = sf::t("web-main.chat.keep")
+  let rename = sf::t("web-main.chat.rename")
+  if !(items[0] is Some(a) && a.label == sf::t("web-main.chat.archive") &&
+    items[1] is None && items[2] is Some(b) && b.label == read &&
+    items[3] is Some(c) && c.label == keep && items[4] is None &&
+    items[5] is Some(d) && d.label == rename) {
+    panic("expected top-level read and keep together before rename")
   }
   bluedot_press(items, read)
   if !(calls.length() == 1 && calls[0].0 == "chat.read" && calls[0].1.stringify() == "{\"station\":\"ws1/st1\",\"thread\":7,\"seq\":41}") {
@@ -90,8 +91,20 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   }
   // both unread and waiting: both, apart
   let both = bluedot_row(",\"unread\":true,\"tone\":\"wait\",\"last\":{\"seq\":41,\"preview\":\"ok\"},\"decision\":{\"seq\":39,\"options\":[],\"text\":\"待处理 · 选一个\"}")
-  if !(bluedot_labels(menu(both)).contains(read) && bluedot_labels(menu(both)).contains(dismiss)) {
+  let all = menu(both)
+  if !(all[2] is Some(a) && a.label == dismiss && all[3] is Some(b) && b.label == read && all[4] is Some(c) && c.label == keep) {
     panic("unread and waiting offers both")
+  }
+  // Keep visibility beside retention, after both status actions and before the title group.
+  for on in [false, true] {
+    let rows = menu(sfbase::ChatItem::{ ..both, kept: on, hidden: Some(on) })
+    let retention = sf::t(if on { "web-main.chat.unkeep" } else { "web-main.chat.keep" })
+    let visibility = sf::t(if on { "web-main.chat.unhide" } else { "web-main.chat.hide" })
+    if !(rows[2] is Some(a) && a.label == dismiss && rows[3] is Some(b) && b.label == read &&
+      rows[4] is Some(c) && c.label == retention && rows[5] is Some(d) && d.label == visibility &&
+      rows[6] is None && rows[7] is Some(e) && e.label == rename) {
+      panic("expected Keep and Hide together before the title group")
+    }
   }
   // what an agent needs, no card (the row's askSeq): 忽略待处理 lets it go; askSeq said over a card's seq
   calls.clear()
@@ -120,7 +133,7 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   // in every language, its own words (no key shown)
   for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
     sf::set_language(Some(lang))
-    for k in ["web-main.chat.markRead", "web-main.chat.dismissAsk"] {
+    for k in ["web-main.chat.markRead", "web-main.chat.dismissAsk", "web-main.chat.title", "web-main.chat.organize"] {
       if sf::t(k) == k || sf::t(k) == "" {
         sf::set_language(Option::None)
         panic("\{k} has no words in \{lang}")

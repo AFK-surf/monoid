@@ -40,13 +40,13 @@ let NDJSON : String = "application/x-ndjson"
 
 /// One read of a station's history: a page of a thread's entries, or a session's detail.
 pub enum HistoryRead {
-  Entries(Int, String)
+  Entries(Int, TRead)
   Detail(String, String)
 }
 
 pub fn HistoryRead::path(self : HistoryRead) -> String {
   match self {
-    HistoryRead::Entries(_, p) => p
+    HistoryRead::Entries(id, read) => entries_path(id, read)
     HistoryRead::Detail(_, p) => p
   }
 }
@@ -133,21 +133,25 @@ pub struct HistoryState {
   station_epochs : Map[String, Int64]
   // what was asked of the stations this run, in order (for the tests: `ClientCore::history_asked_log`)
   asked_log : Array[String]
-  // 256-slot LRU cache of `(min, max, count)` entry spans per `(station, thread)` (`cc_history_span.pion`)
+  // Known upserts in one database, independent of suffix eviction.
+  mut entry_upserts : Option[(Int, Int64, Int64)]
   active_suffixes : Map[String, EntrySuffix]
   suffixes : Map[String, EntrySuffix]
-  entry_spans : Map[String, EntrySpanCache]
+  entry_spans : Map[String, Option[(Int, Int, Int)]]
+  mut entry_span_db_id : Int
+  mut entry_span_gen : Int64
   mut entry_span_clock : Int64
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_clock: 0L }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], entry_upserts: None, suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
   self.links.clear()
   self.station_epochs.clear()
   self.entry_spans.clear()
+  self.entry_upserts = None
   self.suffixes.clear()
   self.active_suffixes.clear()
   self.epoch += 1L
@@ -597,10 +601,10 @@ pub fn ClientCore::history_entries_read_summary(
     return self.history_long_read(st, sum, probes, window)
   }
   if sum.cnt == 0 {
-    return Some(HistoryRead::Entries(sum.id, entries_path(sum.id, TRead::Latest)))
+    return Some(HistoryRead::Entries(sum.id, TRead::Latest))
   }
   if sum.last > sum.max_n {
-    return Some(HistoryRead::Entries(sum.id, entries_path(sum.id, TRead::After(sum.max_n))))
+    return Some(HistoryRead::Entries(sum.id, TRead::After(sum.max_n)))
   }
   if sum.min_n >= 1 && (sum.max_n.to_int64() - sum.min_n.to_int64() + 1L) == sum.cnt.to_int64() {
     if sum.min_n == 1 {
@@ -608,11 +612,11 @@ pub fn ClientCore::history_entries_read_summary(
     }
     let hole = sum.min_n - 1
     let a = hole - ENTRIES_PAGE + 1
-    return Some(HistoryRead::Entries(sum.id, entries_path(sum.id, TRead::Range(if a > 1 { a } else { 1 }, hole, false))))
+    return Some(HistoryRead::Entries(sum.id, TRead::Range(if a > 1 { a } else { 1 }, hole, false)))
   }
   let held = self.entry_numbers(st, sum.id)
   match fill_next(held, sum.last, ENTRIES_PAGE) {
-    Some(read) => Some(HistoryRead::Entries(sum.id, entries_path(sum.id, read)))
+    Some(read) => Some(HistoryRead::Entries(sum.id, read))
     None => None
   }
 }
@@ -647,17 +651,6 @@ fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int, wi
       self.history_entries_read_summary(st, s, link.hole_probes, window)
     }
     _ => None
-  }
-}
-
-/// `channel-kinds.ts` `ENTRIES.path`.
-pub fn entries_path(id : Int, read : TRead) -> String {
-  let entries = "/threads/" + id.to_string() + "/entries"
-  match read {
-    TRead::Latest => entries + "?limit=" + ENTRIES_PAGE.to_string()
-    TRead::After(a) => entries + "?after=" + a.to_string() + "&limit=" + ENTRIES_PAGE.to_string()
-    TRead::Before(b) => entries + "?before=" + b.to_string() + "&limit=" + ENTRIES_PAGE.to_string()
-    TRead::Range(f, t, _) => entries + "?from=" + f.to_string() + "&to=" + t.to_string()
   }
 }
 
@@ -726,7 +719,7 @@ fn ClientCore::history_finish_entries_page(
   self : ClientCore,
   st : String,
   id : Int,
-  path : String,
+  read : TRead,
   entries : Array[base_codec::Json],
   idle : Bool,
   window : Array[Bool],
@@ -779,7 +772,7 @@ fn ClientCore::history_finish_entries_page(
         sql::SqlResult::Ok(m) => m
         sql::SqlResult::Err(_) => 0
       }
-      let is_ranged = path.contains("from=") || path.contains("before=")
+      let is_ranged = match read { TRead::Range(_, _, _) | TRead::Before(_) => true; _ => false }
       let should_warm = if !is_ranged {
         local_max > 0
       } else {
@@ -817,6 +810,8 @@ fn ClientCore::history_finish_entries_page(
         self.md_ahead_thread(st, id, max_n_hint=Some(local_max), entries_hint=Some(entries))
       }
     }
+  }
+  if self.entry_progress(st, id, read) {
     self.history_entries_read(st, id, window=window)
   } else {
     None
@@ -828,7 +823,7 @@ fn ClientCore::history_finish_entries_page(
 fn ClientCore::history_apply_entries_group(
   self : ClientCore,
   st : String,
-  group : Array[(Int, String, base_codec::Json)],
+  group : Array[(Int, TRead, base_codec::Json)],
   idle : Bool,
   window : Array[Bool] = [false],
 ) -> Array[HistoryRead] {
@@ -848,7 +843,7 @@ fn ClientCore::history_apply_entries_group(
   let before = self.db.write_generation()
   let before_entry_gen = self.db.table_generation("entry")
   let burst = sql::Burst::new(self.db)
-  let committed_entries : Array[(Int, String, Array[base_codec::Json])] = []
+  let committed_entries : Array[(Int, TRead, Array[base_codec::Json])] = []
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for g in group {
       let (id, path, body) = g
@@ -1070,7 +1065,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
   let take_many = fn(items : Array[base_codec::Json]) -> Unit {
-    let pending_entries : Array[(Int, String, base_codec::Json)] = []
+    let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
     let flush_entries = fn() -> Unit {
       if pending_entries.length() == 0 {
         return

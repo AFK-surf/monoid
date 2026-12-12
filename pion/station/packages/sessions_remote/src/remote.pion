@@ -1127,31 +1127,57 @@ fn RemoteCtx::finish_again_kind(self : RemoteCtx, kind : AgainKind) -> Unit {
   }
 }
 
-/// The target's sweep, now and hourly on `#remote`'s clock (`remote.mbt:314-327`).
+// A handover starts a new timer, but does not make another sweep due.
+fn sweep_remaining(now : Double, last : Option[Double]) -> Double {
+  match last {
+    Some(at) if at >= 0.0 && at <= now && now - at < SWEEP_EVERY_MS => SWEEP_EVERY_MS - (now - at)
+    _ => 0.0
+  }
+}
+
 pub fn RemoteCtx::sweep_hourly(self : RemoteCtx) -> Unit {
   self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let finish = fn(delay : Double) -> Unit {
+      if !self.state.stopped && !self.gen.counters.sealed {
+        let _ = self.rafter_action(delay, RemoteTimerAction::SweepHourly)
+      }
+      fk(effect::Exit::Succeeded(()))
+    }
     if self.state.stopped || self.gen.counters.sealed {
       fk(effect::Exit::Succeeded(()))
       return
     }
+    let path = self.rjoin([self.state.root, "last-sweep.json"])
     self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
       match nex {
         effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-        effect::Exit::Failed(_) => {
-          let _ = self.rafter_action(SWEEP_EVERY_MS, RemoteTimerAction::SweepHourly)
-          fk(effect::Exit::Succeeded(()))
-        }
-        effect::Exit::Succeeded(now) => {
+        effect::Exit::Failed(_) => finish(SWEEP_EVERY_MS)
+        effect::Exit::Succeeded(now) => self.read_json_k(path, fn(rex : effect::Exit[base_codec::Json]) -> Unit {
+          let last = match rex {
+            effect::Exit::Interrupted => { fk(effect::Exit::Interrupted); return }
+            effect::Exit::Succeeded(v) => sessions_core::num_of(Some(v))
+            _ => None
+          }
+          let left = sweep_remaining(now, last)
+          if left > 0.0 || self.state.stopped || self.gen.counters.sealed {
+            finish(left)
+            return
+          }
           self.sweep_k(now, fn(sex : effect::Exit[Unit]) -> Unit {
             match sex {
               effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-              _ => {
-                let _ = self.rafter_action(SWEEP_EVERY_MS, RemoteTimerAction::SweepHourly)
-                fk(effect::Exit::Succeeded(()))
+              effect::Exit::Succeeded(_) if !self.state.stopped && !self.gen.counters.sealed => {
+                self.write_json_k(path, sessions_core::jnum(now), fn(wex : effect::Exit[Unit]) -> Unit {
+                  match wex {
+                    effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+                    _ => finish(SWEEP_EVERY_MS)
+                  }
+                })
               }
+              _ => finish(SWEEP_EVERY_MS)
             }
           })
-        }
+        })
       }
     })
   })

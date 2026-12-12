@@ -19,6 +19,7 @@ import { registerCoreTests } from "./b6d1b2a-core-tests.mjs";
 import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { buildUsageRollup, usageRollupKey } from "../../../client/core-ts/src/views/usage-rollup.ts";
+import { countRows, listCounts, projectCounts } from "../../../client/core-ts/src/db/chat-counts.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
 import { CHAT_FIND_FILL, ensureChatFind } from "../../../client/core-ts/src/db/chat-find.ts";
@@ -164,6 +165,7 @@ const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
   "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_station_archive_project", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_counts", "chat_counts_put", "chat_counts_set", "chat_counts_drop",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -1933,5 +1935,92 @@ test("P2-7: sync_tag table and usage invalidation triggers are byte-identical be
   } finally {
     ts.close();
     pn.close();
+  }
+});
+
+test("chat_counts tracks mixed writers on both schemas and deducts overlapping overlays once", async () => {
+  for (const core of ["ts", "pion"]) {
+    const db = nodeSql(":memory:");
+    if (core === "ts") {
+      migrate(db);
+      ensureChatColumns(db, derive);
+    } else await pion.open(db);
+    db.exec("PRAGMA recursive_triggers = OFF");
+    const query = (statement, args) => {
+      const params = [];
+      const q = statement.replace(/\?(\d+)/g, (_, i) => (params.push(args[i - 1]), "?"));
+      return db.all(q, params);
+    };
+    const check = (step) => {
+      const expected = db.all("SELECT station, ifnull(project,''), project IS NULL, mine=1, ifnull(hidden,0)=1," +
+        " ifnull(watched,0)=1, ifnull(unread,0)=1, count(*), sum(state IS 'run'), sum(ifnull(state='run',running=1))," +
+        " sum(asks=1), sum(tone IS 'done'), sum(tone IS 'alert'), sum(ifnull(waiting,0)=1)" +
+        " FROM chat NOT INDEXED WHERE archived=0 AND ifnull(led,0)=0 GROUP BY 1,2,3,4,5,6,7 ORDER BY 1,2,3,4,5,6,7");
+      assert.deepEqual(db.all("SELECT * FROM chat_counts ORDER BY 1,2,3,4,5,6,7"), expected, core + " step " + step);
+      assert.deepEqual(db.all("SELECT n FROM chat_counts WHERE n<=0"), []);
+    };
+    const compare = (p) => {
+      for (const [key, read] of Object.entries(CHAT_READS)) {
+        if (!read.counted) continue;
+        const before = query(read.sql, read.params(p));
+        const rows = countRows(query, ...read.counted(p, ["empty", "s"])).map(([station, ...row]) => {
+          assert.equal(station, "s");
+          return row;
+        });
+        if (!rows.length && read.emptyCount) rows.push([0, null, null]);
+        assert.deepEqual(rows, before, core + " " + key + " " + JSON.stringify(p));
+      }
+      const runs = "sum(CASE WHEN c.state IS NULL THEN c.running=1 ELSE c.state IS 'run' END)";
+      // The Pion store handles its overlay in memory (cc_prb_o1_test.pion). Compare its SQL before subtraction.
+      p = { ...p, threads: [], sessions: [] };
+      const nullFirst = (a, b) => (a === null ? -1 : b === null ? 1 : 0);
+      const args = [JSON.stringify(["s"]), +p.mine, p.hidden, +p.watching, p.projectMode, p.project, 0];
+      for (const unread of [false, true]) {
+        args[6] = +unread;
+        const read = unread ? CHAT_READS.groupSummaryUnread : CHAT_READS.groupSummary;
+        const q = read.sql.replace("sum(c.state IS 'run')", runs).replace("sum(c.tone IS 'done'),", "sum(c.tone IS 'done')," + (unread ? "" : " max(c.last_active),"));
+        const expected = query(q, read.params(p)).map((row) => ["s", ...row]);
+        assert.deepEqual(JSON.parse(query(listCounts(true, true, true), args)[0][0]).sort((a, b) => nullFirst(a[1], b[1])), expected);
+        const count = unread ? CHAT_READS.countsUnread : p.projectMode ? CHAT_READS.countsProject : CHAT_READS.counts;
+        const [[n, , running]] = query(count.sql, count.params(p));
+        const got = query(listCounts(true, false, false), args);
+        assert.deepEqual(got[0] ?? ["s", 0, 0], ["s", n, running ?? 0]);
+      }
+      const q = CHAT_READS.projectSummary.sql.replace("sum(c.state IS 'run')", runs);
+      assert.deepEqual(query(projectCounts(true), [args[0]]).sort((a, b) => nullFirst(a[0], b[0])), query(q, ["s"]).map((row) => [...row, "s"]));
+    };
+    const p = { station: "s", mine: false, watching: false, hidden: 2, projectMode: 0, project: "A", threads: ["s\u00017"], sessions: ["s\u0001k"] };
+    db.exec("INSERT INTO chat(station,id,archived,ord,thread,session,unread,running,json,made) VALUES ('s','seed',0,0,7,'k',1,1,'{}',5)");
+    compare(p);
+    for (const set of ["json='{\"project\":\"A\"}'", "state='run',project='B',json='{\"project\":\"C\"}'",
+      "state='idle',json=json", "json='{}',made=5,project=NULL", "project='',json='{\"hidden\":true}'"]) {
+      db.exec("UPDATE chat SET " + set);
+      check(set);
+    }
+    for (const seed of [7991, 121, 3731]) {
+      const { int, pick } = makeRng(seed);
+      const bit = () => int(0, 1);
+      const flag = () => pick([null, 0, 1]);
+      for (let i = 0; i < 160; i++) {
+        const id = "c" + int(0, 23);
+        const project = pick([null, "", "A", "B"]);
+        if (i % 9 === 0) db.run("DELETE FROM chat WHERE id=?", [id]);
+        else if (i % 5 === 0) db.run("UPDATE chat SET json=?, project=?, mine=? WHERE id=?", [JSON.stringify({ project, hidden: !!bit() }), "B", bit(), id]);
+        else {
+          db.run("INSERT OR IGNORE INTO chat(station,id,archived,ord,thread,session,json,made) SELECT 's',?,0,?,7,'k','{}',5 WHERE NOT EXISTS (SELECT 1 FROM chat WHERE id=?)", [id, i, id]);
+          db.run("UPDATE chat SET archived=?, led=?, project=?, mine=?, hidden=?, watched=?, unread=?, state=?, running=?, asks=?, tone=?, waiting=?, last_active=? WHERE id=?",
+            [bit(), flag(), project, bit(), flag(), flag(), flag(), pick(["run", "idle", null]), bit(), bit(), pick(["done", "alert", null]), flag(), i, id]);
+        }
+        check(i);
+        if (i % 7 === 0) compare({ ...p, threads: [], sessions: [], projectMode: int(0, 2), mine: !!bit(), watching: !!bit(), hidden: int(0, 2) });
+        if (i % 13 === 0) compare(p);
+      }
+    }
+    for (const op of ["INSERT", "UPDATE", "DELETE"]) {
+      db.exec("CREATE TEMP TRIGGER forbid_" + op + " BEFORE " + op + " ON chat_counts BEGIN SELECT RAISE(ABORT,'stream touched counts'); END");
+    }
+    db.exec("UPDATE chat SET last_active=last_active+1, ord=ord+1, pinned_at=12, state=state");
+    check("stream");
+    db.close();
   }
 });

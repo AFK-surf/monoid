@@ -183,14 +183,14 @@ pub fn history_threads_behind(db : sql::Sql, st : String, first : Int) -> Array[
 
 /// How far a thread goes as its summary says (0 when none is held) (`threadLast`).
 pub fn history_thread_last(db : sql::Sql, st : String, thread : Int) -> Int {
+  history_thread_last_read(db, st, thread).unwrap_or(0)
+}
+
+/// A missing thread or a NULL last gives Some(0). Only a failed read gives None.
+pub fn history_thread_last_read(db : sql::Sql, st : String, thread : Int) -> Option[Int] {
   match db.all("SELECT last FROM thread WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(thread)]) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match sql::col_opt_int64(rows[0], 0) { Some(v) => v.to_int(); None => 0 }
-    } else {
-      0
-    }
-    sql::SqlResult::Err(_) => 0
+    sql::SqlResult::Ok(rows) => Some(if rows.length() > 0 { sql::col_opt_int64(rows[0], 0).unwrap_or(0L).to_int() } else { 0 })
+    sql::SqlResult::Err(_) => None
   }
 }
 
@@ -206,6 +206,26 @@ pub struct EntryFillSummary {
   pub cnt : Int
   pub min_n : Int
   pub max_n : Int
+}
+
+fn history_ids_json(ids : Array[Int]) -> String {
+  let arr : Array[base_codec::Json] = []
+  for id in ids { arr.push(base_codec::json_int(id)) }
+  base_codec::json_stringify(base_codec::json_arr(arr))
+}
+
+/// Read the latest thread positions in input order, including repeated and missing IDs.
+pub fn history_threads_last_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sql::SqlResult[Array[(Int, Int)]] {
+  let out : Array[(Int, Int)] = []
+  if ids.length() == 0 { return sql::SqlResult::Ok(out) }
+  let q = "SELECT k.value, COALESCE(t.last, 0) FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid"
+  match db.all(q, params=[base_codec::json_str(history_ids_json(ids)), base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows { out.push((sql::col_int(r, 0), sql::col_int(r, 1))) }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 /// The most entries a thread may hold, numbered from 0 up, for `history_entries_batch` to count them (`Q1_bounded`): past
@@ -231,11 +251,7 @@ pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sq
   if ids.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let arr : Array[base_codec::Json] = []
-  for id in ids {
-    arr.push(base_codec::json_int(id))
-  }
-  let ids_json = base_codec::json_stringify(base_codec::json_arr(arr))
+  let ids_json = history_ids_json(ids)
   match db.all(sql_history_entries_batch(), params=[base_codec::json_str(ids_json), base_codec::json_str(st)]) {
     sql::SqlResult::Ok(rows) => {
       for r in rows {

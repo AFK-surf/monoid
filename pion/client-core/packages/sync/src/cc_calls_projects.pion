@@ -184,6 +184,22 @@ struct ProjectsAsk {
   mut last : Option[protocol::CoreError]
 }
 
+/// A tasks-only refusal's body: by its valid code (`station.refused.rig.tasksOnly`; the `error` is in the station's
+/// words), a station from before codes by its `error` text (`views/projects.ts` `askWorkspace`).
+fn projects_tasks_refusal(said : base_codec::Json) -> Bool {
+  match valid_error_code(said) {
+    Some(code) =>
+    match base_codec::json_get(code, "key") {
+      Some(base_codec::Json::Str(k)) => k == "station.refused.rig.tasksOnly"
+      _ => false
+    }
+    None => {
+      let words = match base_codec::json_get(said, "error") { Some(base_codec::Json::Str(w)) => ascii_lower(w); _ => "" }
+      words.contains("rig") || words.contains("tasks")
+    }
+  }
+}
+
 /// The next station picked not tried yet asked; none left, the last refusal said.
 fn ClientCore::projects_ask_step(self : ClientCore, a : ProjectsAsk) -> Unit {
   let candidates = match self.projects_pick(a.ws, a.preferred) {
@@ -209,8 +225,7 @@ fn ClientCore::projects_ask_step(self : ClientCore, a : ProjectsAsk) -> Unit {
       Ok(res) => (a.k)(Ok((station, res)))
       Err((e, status, said)) => {
         a.last = Some(e)
-        let words = match base_codec::json_get(said, "error") { Some(base_codec::Json::Str(w)) => ascii_lower(w); _ => "" }
-        let tasks = status == 403 && (words.contains("rig") || words.contains("tasks"))
+        let tasks = status == 403 && projects_tasks_refusal(said)
         if a.preferred.is_none() && (projects_before_route(status, said) || tasks) {
           self.projects_ask_step(a)
         } else {

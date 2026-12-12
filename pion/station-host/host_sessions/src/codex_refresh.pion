@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
-import "pieces"
 import "proc"
 import "sql_db"
 import "station_common"
@@ -39,19 +38,23 @@ pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv :
     proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, clear_env: true },
     fn(child : proc::Child) -> Result[Unit, String] {
       write_line(w, child, rpc(1, "initialize", base_codec::json_obj([("clientInfo", base_codec::json_obj([("name", base_codec::json_str("stillfail")), ("version", base_codec::json_str("1"))]))])))?
-      let parts = pieces::Pieces::new()
+      let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
       let deadline = clock_monotonic_us() + 25000000L
       while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline {
         let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
         match proc::child_read_stdout_timeout(w, child, 16384, 50)? {
           Data(bytes) => {
-            for raw in parts.lines(bytes) {
-              let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; Err(_) => continue }
-              let fid = match prop(frame, "id") { Num(n, _) => n.to_int(); _ => -1 }
+            let (lines,_) = scanner.push(bytes)
+            for item in lines {
+              let (frame,oversized) = match item.rpc_frame() { Some(pair) => pair; None => continue }
+              let fid = rpc_int_id(frame).unwrap_or(-1)
               if field(frame, "method") != "" && fid >= 0 {
-                let fail = base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", prop(frame, "id")), ("error", base_codec::json_obj([("code", base_codec::json_int(-32601)), ("message", base_codec::json_str("unsupported app-server request"))]))])
-                write_line(w, child, base_codec::json_stringify(fail) + "\n")?
+                write_line(w, child, unsupported_rpc(prop(frame,"id")))?
               } else if fid == 1 || fid == 2 {
+                if oversized {
+                  answer = Err(CodexCallErr::Gone("oversized Codex reply"))
+                  return Ok(())
+                }
                 if !matches_null(prop(frame, "error")) {
                   answer = Err(CodexCallErr::Refused(field(prop(frame, "error"), "message")))
                   return Ok(())
@@ -146,10 +149,14 @@ fn codex_home_login_refusal_with(dst : String, look : (String) -> Result[String,
 // (codex.pion, codex_runner.pion): an allowance read on a pool's thread knows by it not to start another beside it.
 let CODEX_SERVING : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
-fn codex_serving_key(data : String, key : String) -> String {
+fn codex_account_profile(key : String) -> String {
   // (a draining one's key is its profile's, `codex_drain_key`)
   let at = key.index_of("\u{0}")
-  data + "\u{0}" + (if at >= 0 { key.slice(0, at) } else { key })
+  if at >= 0 { key.slice(0, at) } else { key }
+}
+
+fn codex_serving_key(data : String, key : String) -> String {
+  data + "\u{0}" + codex_account_profile(key)
 }
 
 fn codex_serving_told(data : String, key : String, running : Bool) -> Unit {

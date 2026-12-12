@@ -964,6 +964,7 @@ fn StationEvents::drain_sse_burst_k(
 
 /// Start consuming `GET /events` on a scoped fiber of `rt`.
 pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit {
+  if self.heard_commit_timer.is_none() { self.set_heard_commit_timer(heard_commit_timer(rt)) }
   match self.stream_fiber {
     Some(_) => return
     None => ()
@@ -983,18 +984,19 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 
 /// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
-pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
+pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true) -> Unit {
   self.stream_epoch += 1L
   self.woke.reads_confirmed.clear()
   self.woke.reads_asked.clear()
   self.overview_refused = None
-  self.clear_overview_baselines()
+  self.clear_overview_baselines(clear_disk=clear_disk)
   self.clear_handover()
   self.heard_at = -1L
   self.hub_live = false
   self.heard_wall_at = -1L
   self.drop_wait()
   self.last_event_id = None
+  self.heard_pending_commit = false
   self.cursor = store::EventCursor::new(None)
   self.heard_readings.clear()
   self.clear_shared_reconciliation()

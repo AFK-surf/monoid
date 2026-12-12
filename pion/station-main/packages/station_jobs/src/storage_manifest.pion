@@ -40,6 +40,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("stillfail.log.1", StorageClass::BoundedEphemeral, "the station's log before its last cut", max_bytes=Some(STATION_LOG_CAP), reclaim=Some("Upkeep rotateInPlace")),
     manifest_entry("stillfail.log.1.tmp", StorageClass::BoundedEphemeral, "a cut of the log being written", max_bytes=Some(STATION_LOG_CAP), reclaim=Some("Upkeep rotateInPlace")),
     manifest_entry("config.json", StorageClass::Authoritative, "the station's settings"),
+    manifest_entry("bootstrap.json", StorageClass::Authoritative, "one-shot local station bootstrap state (host_upkeep/bootstrap.pion)"),
     manifest_entry("config.json.bak-*", StorageClass::BoundedEphemeral, "settings as they were before a change", reclaim=Some("Upkeep: the newest 3 kept")),
     manifest_entry("presence.json", StorageClass::BoundedEphemeral, "whether the station is online (older stations)", max_bytes=Some(MIB)),
     manifest_entry("model-catalog.json", StorageClass::BoundedEphemeral, "the models' catalog as last read", max_bytes=Some(16L * MIB)),

@@ -2016,7 +2016,8 @@
           "a read-only member opens none and only looks",
           "a workspace's terminals are its own",
           "a station keeps so many terminals at most",
-          "ending one kills its program; it leaves the list once it ended and none looks"
+          "ending one kills its program; it leaves the list once it ended and none looks",
+          "a terminal that could not start says its words alone, and other refusals of the stream keep their bytes"
         ],
         "blackbox HTTP: a terminal opened in its chat's folder; one view types, the others look; 接管 and in-band control; resizes only from the typing view; what a view asks checked; OSC 7 and 9;9 folders; ending one": [
           "a new terminal is given its screen first, then only what came after it",
@@ -2027,7 +2028,19 @@
           "what a view asks is checked",
           "shell OSC 7 and OSC 9;9 keep a terminal's folder live across chunks"
         ]
-      }
+      },
+      "node_internal": [
+        {
+          "assertion": "injected 503 terminal start failure stays uncoded text alone (403 read-only uncoded body and 429 terminal.limit errorCode are asserted on the binary in blackbox-http-terminals.test.ts)",
+          "why": "injects a failing runner binary into Node's in-process Terminals hub to force a 503 start refusal",
+          "pion_refs": [
+            "pion/station-host/host_connects/src/terminal_refusal_test.pion::a terminal that is gone and the most terminals open carry their codes beside the hub's words"
+          ],
+          "node_tests": [
+            "a terminal that could not start says its words alone, and other refusals of the stream keep their bytes"
+          ]
+        }
+      ]
     },
     {
       "ts_file": "station/test/updates-routes.test.ts",

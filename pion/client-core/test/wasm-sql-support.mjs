@@ -33,6 +33,7 @@ export function wasmSql(file, meter = new SqlMeter()) {
       get isTransaction() {
         return !capi.autocommit(db.pointer);
       },
+      selectValue: (s, ids) => db.selectValue(s, [ids]),
       serialize: () => sqlite3.capi.sqlite3_js_db_export(db.pointer),
     },
     exec: (s) => { extState.dirty = true; return sql.exec(s); },

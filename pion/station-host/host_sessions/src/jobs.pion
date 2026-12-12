@@ -340,14 +340,11 @@ fn rust_lines(text : String) -> Array[String] {
 // Advance past leading UTF-8 continuation bytes (`10xxxxxx`) when a tail slice starts mid-character
 // so 64 KiB truncation never emits orphaned continuation bytes (e.g. `0xB8`).
 fn decode_utf8_tail_bytes(chunk : Bytes, sliced : Bool) -> String {
-  if !sliced || chunk.length() == 0 { return chunk.to_string() }
   let mut start = 0
-  while start < chunk.length() && (chunk[start].to_int() & 0xC0) == 0x80 {
+  while sliced && start < chunk.length() && (chunk[start].to_int() & 0xC0) == 0x80 {
     start += 1
   }
-  if start == 0 { return chunk.to_string() }
-  if start >= chunk.length() { return "" }
-  chunk.slice(start, chunk.length()).to_string()
+  host_shim::decode_utf8_lossy_bytes(if start == 0 { chunk } else { chunk.slice(start, chunk.length()) })
 }
 
 // Pure read-only tail reader for off-actor `WaitPool` log reads (never constructs `JobManager`

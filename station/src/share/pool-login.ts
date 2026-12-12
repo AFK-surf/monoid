@@ -86,12 +86,12 @@ export function poolLoginWord(v: unknown, fallback: string = POOL_LOGIN_WORDS.fa
 type ParamRule = "any" | "redirect" | "user_code" | readonly string[];
 const BOOL = ["true", "false"] as const;
 const OAUTH: Record<string, ParamRule> = { client_id: "any", response_type: ["code"], redirect_uri: "redirect", scope: "any", state: "any", code_challenge: "any", code_challenge_method: ["S256"] };
-const CLAUDE_PAGE: Record<string, ParamRule> = { ...OAUTH, code: ["true"], organization: "any", login_hint: "any", email: "any" };
+const CLAUDE_PAGE: Record<string, ParamRule> = { ...OAUTH, code: ["true"], organization: "any", login_hint: "any", login_method: "any", email: "any" };
 const DEVICE_PAGE: Record<string, ParamRule> = { user_code: "user_code" };
 /// Where each runtime's sign-in sends a person (its host and path exactly: what the station's sign-ins print), and the
 /// parameters each page's link may carry, every one public.
 export const POOL_LOGIN_PAGES: Record<PoolLoginRuntime, Record<string, Record<string, ParamRule>>> = {
-  claude: { "claude.com/cai/oauth/authorize": CLAUDE_PAGE, "claude.ai/oauth/authorize": CLAUDE_PAGE, "console.anthropic.com/oauth/authorize": CLAUDE_PAGE },
+  claude: { "claude.com/cai/oauth/authorize": CLAUDE_PAGE, "claude.ai/oauth/authorize": CLAUDE_PAGE, "platform.claude.com/oauth/authorize": CLAUDE_PAGE, "console.anthropic.com/oauth/authorize": CLAUDE_PAGE },
   codex: {
     "auth.openai.com/codex/device": DEVICE_PAGE,
     "auth.openai.com/oauth/authorize": { ...OAUTH, id_token_add_organizations: BOOL, codex_cli_simplified_flow: BOOL, originator: "any", audience: "any", organization: "any", prompt: "any", login_hint: "any" },
@@ -111,6 +111,8 @@ const LOOPBACK = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?
 /// What a parameter's value may hold: unreserved characters, percent escapes, and the sub-delimiters a browser reads in
 /// a query as they are (no `'`, which it would escape; no `&`, `#`, `\` or space).
 const PARAM_VALUE = /^(?:[A-Za-z0-9\-._~!$()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
+/// Claude Code compact OAuth query segment: 1+ base64url scope bitmask chars + 43-char PKCE code_challenge.
+const COMPACT_CLAUDE_QUERY = /^[A-Za-z0-9_-]{44,128}$/;
 
 /// A request refused: its status and what is said (`login`: the sign-in it is about, where there is one).
 export class PoolLoginRefused extends Error {
@@ -146,8 +148,11 @@ export function saidUrl(u: unknown, runtime: PoolLoginRuntime): string | null {
   if (q >= 0) {
     const query = rest.slice(q + 1);
     const seen = new Set<string>();
-    for (const part of query === "" ? [] : query.split("&")) {
+    const parts = query === "" ? [] : query.split("&");
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
       const eq = part.indexOf("=");
+      if (i === 0 && eq < 0 && runtime === "claude" && page === "claude.ai/oauth/authorize" && COMPACT_CLAUDE_QUERY.test(part)) continue;
       const name = paramName(eq < 0 ? part : part.slice(0, eq));
       const rule = name === null || !Object.hasOwn(rules, name) ? undefined : rules[name];
       if (name === null || rule === undefined || seen.has(name)) return null;

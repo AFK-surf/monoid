@@ -55,13 +55,39 @@ fn ClientCore::wire_station_hooks(
   let db = self.db
   let history = self.history
   events.on_entry_numbers = fn(before, after, numbers) -> Unit {
-    if !db.is_read_only() { history.entry_suffix_committed(db.id, station, before, after, numbers) }
+    if db.is_read_only() { return }
+    history.entry_suffix_committed(db.id, station, before, after, numbers)
+    history.entry_span_committed_pairs(db, station, before, after, numbers)
+    if reads.entry_runs.length() == 0 || after <= before { return }
+    // Only a complete, ordered run can carry this prefix across the commit. The
+    // following on_entries_committed also handles deletes and unnumbered writes.
+    for pair in numbers {
+      let key = station + "\u{1}" + pair.0.to_string()
+      match reads.entry_runs.get(key) {
+        Some(c) if c.db_id == db.id && (c.entry_gen == before || c.entry_gen == after) && c.through < 2147483647 && pair.1 == c.through + 1 => {
+          c.entry_gen = after
+          c.through = pair.1
+          match c.span {
+            Some((n, lo, _)) => c.span = Some((n + 1, if n == 0 { pair.1 } else { lo }, pair.1))
+            None => ()
+          }
+        }
+        Some(_) => reads.entry_runs.remove(key)
+        None => ()
+      }
+    }
   }
   events.on_entries_committed = fn(before, after, threads) -> Unit {
-    if db.is_read_only() || reads.things_kept.length() == 0 { return }
-    for th in threads { reads.things_kept.remove(station + "\u{1}" + th.to_string()) }
-    for key in reads.things_kept.keys() {
-      match reads.things_kept.get(key) {
+    if db.is_read_only() || reads.entry_runs.length() == 0 { return }
+    for th in threads {
+      let key = station + "\u{1}" + th.to_string()
+      match reads.entry_runs.get(key) {
+        Some(c) if after > before && c.db_id == db.id && c.entry_gen == after => ()
+        _ => reads.entry_runs.remove(key)
+      }
+    }
+    for key in reads.entry_runs.keys() {
+      match reads.entry_runs.get(key) {
         Some(c) if c.db_id == db.id && c.entry_gen == before => c.entry_gen = after
         _ => ()
       }
@@ -396,6 +422,7 @@ fn ClientCore::wire_station_hooks(
   self.ensure_search_chat_observer()
   let chat_gen_cell = self.station_searches.chat_table_gen
   events.chat_gen_of = Some(fn() -> Int64 { chat_gen_cell.gen })
+  events.set_heard_commit_timer(heard_commit_timer(self.rt))
   events.rd.held = self.overview_readings
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool) -> Unit {
@@ -467,11 +494,13 @@ fn ClientCore::wire_station_hooks(
       preset_threads=Some(batch_threads),
       preset_sessions=Some(batch_sessions),
       preset_drawn=Some(drawn_pages),
+      // Both the immediate and the frame refresh treat this shared set as read-only.
+      row_ids=Some(ids_set),
     )
     commit.changed = Some(sc)
     self.page_rows_changed(sc)
     self.push_dirty_pages(true)
-    self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed)
+    self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed, row_ids=sc.row_ids)
     self.refresh_chats_after_station_rows(st, changed)
     let ep = self.account_epoch
     let run_ep = self.run_epoch
@@ -488,7 +517,7 @@ fn ClientCore::wire_station_hooks(
     let delta = self.station_overview_delta(st)
     self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
     for p in events.burst_rows_writes {
-      self.rows_account_step(p.0, p.1)
+      self.rows_account_step(st, p.0, p.1)
     }
     events.burst_rows_writes.clear()
     self.forget_drawn_stations(ws)
@@ -561,9 +590,10 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
   st : String,
   all_dirty : Bool,
   changed : Array[(String, String)],
+  row_ids : Option[Map[String, Bool]] = None,
 ) -> Unit {
   self.chat_rows_moved.set(st, self.chat_rows_moved.get(st).unwrap_or(0L) + 1L)
-  let deltas = self.refresh_chat_row_topics_for(all_dirty, changed)
+  let deltas = self.refresh_indexed_chat_rows(all_dirty, changed, row_ids)
   for i in 0..<deltas.length() {
     let (t, ev) = deltas[i]
     let (j, b) = self.encode_sub_event(t, ev)
@@ -601,6 +631,8 @@ pub struct ChatsChangedScope {
   pub has_unfound_ids : Bool
   pub batch_threads : Map[Int, Bool]
   pub batch_sessions : Map[String, Bool]
+  // Exact committed ids. batch_sessions also names agents, openers and aliases.
+  row_ids : Option[Map[String, Bool]]
   pub drawn_pages : Map[String, Bool]
 }
 
@@ -611,6 +643,7 @@ pub fn ClientCore::prepare_chats_changed_scope(
   preset_threads : Option[Map[Int, Bool]] = None,
   preset_sessions : Option[Map[String, Bool]] = None,
   preset_drawn : Option[Map[String, Bool]] = None,
+  row_ids : Option[Map[String, Bool]] = None,
 ) -> ChatsChangedScope {
   let drawn_pages = match preset_drawn {
     Some(d) => d
@@ -691,6 +724,7 @@ pub fn ClientCore::prepare_chats_changed_scope(
     has_unfound_ids,
     batch_threads,
     batch_sessions,
+    row_ids,
     drawn_pages,
   }
 }

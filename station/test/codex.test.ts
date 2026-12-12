@@ -105,6 +105,27 @@ const outcome = (events: RuntimeEvent[], k = 0) => (ends(events)[k] as Extract<R
 const starts = (dump: string) => readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const stdin = (dump: string) => readFileSync(`${dump}.stdin`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
+test("Codex closes unfinished reasoning on steer, replacement and tool start", () => {
+  let live = new LiveFromCodex();
+  const ended: string[] = [];
+  const start = (type: string, id: string) => {
+    for (const event of live.feed("item/started", { item: { type, id } })) {
+      if (event.kind === "end") ended.push(event.id);
+    }
+  };
+  for (let i = 0; i < 8; i++) {
+    start("reasoning", "rs_" + i);
+    live = new LiveFromCodex(live.state());
+    if (i % 2 === 0) start("userMessage", "steer_" + i);
+  }
+  start("commandExecution", "cmd");
+  live.feed("item/completed", { item: { type: "commandExecution", id: "cmd" } });
+  assert.deepEqual(live.state(), { open: [], phase: "requesting" });
+  assert.deepEqual(ended, Array.from({ length: 8 }, (_, i) => "rs_" + i));
+  const legacy = { open: ["pending"], phase: null };
+  assert.deepEqual(new LiveFromCodex(legacy).state(), legacy);
+});
+
 // Each test has its own driver, profile and runners: they run side by side.
 describe("the Codex driver", { concurrency: true }, () => {
   test("the software page only updates the installation this profile actually runs", { skip: process.platform === "win32" }, async () => {

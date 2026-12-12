@@ -30,7 +30,7 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
 
 // A keyed message's answer (`receipt`) is kept in the store in the transaction that writes it, and in the book before it
 // is given: a retry, after a crash too, is answered as it was, nothing written, delivered or told again (member_once_store.pion).
-fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None, owner : Option[TurnOwner] = None, lang : String = "", viewer_ws : String = "", receipt : Option[host_mesh::OnceReceipt] = None) -> host_http::Reply {
+fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None, owner : Option[TurnOwner] = None, lang : String = "", viewer_ws : String = "", receipt : Option[host_mesh::OnceReceipt] = None, previews : String = "") -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
@@ -41,7 +41,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   }
   // (its files moved into the chat's uploads before its message goes in, as hub.ts `attachments` does)
   let given = base_codec::json_get(parsed,"attachments").unwrap_or(base_codec::json_null())
-  let files = match message_attachments(db,data,thread,given) {
+  let files = match message_attachments(db,data,thread,given, previews=previews) {
     Ok(f) => f
     Err(e) if e == "station.files.tooManyAttachments" => return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.files.tooManyAttachments")
     Err(e) => return reply(400,e)

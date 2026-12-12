@@ -273,14 +273,6 @@ fn ClientCore::personal_state_k(
     k(Err(self.personal_outside_err()))
     return
   }
-  // (what an app from before left waiting after the chain pinned goes first: nothing is signed after it here)
-  match self.personal_waiting_err() {
-    Some(e) => {
-      k(Err(e))
-      return
-    }
-    None => ()
-  }
   let made = match make(pinned) {
     Ok(m) => m
     Err(e) => {

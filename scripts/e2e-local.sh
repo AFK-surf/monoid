@@ -55,6 +55,7 @@
 #   scripts/e2e-local.sh reads      how far alice has read the test chat, as the station has it
 #   scripts/e2e-local.sh pins       whether alice keeps the test chat pinned (PINS 1 or 0)
 #   scripts/e2e-local.sh wait-chat WORDS   until the test station has a chat whose first words begin with WORDS
+#   scripts/e2e-local.sh wait-profile-submit LOG   until the current profile form enables its submit button
 #   scripts/e2e-local.sh freeze|thaw  the test station stopped where it is (SIGSTOP: as if its network went) or started anew
 #   scripts/e2e-local.sh cloud-freeze|cloud-thaw  the cloud stopped where it is (it answers nothing: down, or holding
 #                                   everything back) or let go on
@@ -939,6 +940,52 @@ wait_chat() {
   say "the station has the chat \"$w\""
 }
 
+# Watch before reading so an update arriving during the first read cannot be missed.
+wait_profile_submit() {
+  local log=$1
+  [ -f "$log" ] || die "no profile recording log"
+  node - "$log" <<'JS'
+const fs = require("node:fs");
+const log = process.argv[2];
+const deadline = AbortSignal.timeout(60 * 1000);
+deadline.addEventListener("abort", () => {
+  console.error("timed out waiting for the profile form to allow submission");
+  process.exit(1);
+});
+const watch = fs.watch(log, check);
+function check() {
+  let id, ready = false;
+  for (const line of fs.readFileSync(log, "utf8").split("\n")) {
+    const at = line.indexOf("CORETRACE ");
+    if (at < 0) continue;
+    let event;
+    try { event = JSON.parse(line.slice(at + 10)); } catch { continue; }
+    const out = event?.out;
+    const msg = event?.in;
+    if (out?.subscribe?.topic === "profileFlow") {
+      id = out.id;
+      ready = false;
+    }
+    if (id == null) continue;
+    if (out?.id === id && out.unsubscribe) id = undefined;
+    if (msg?.id !== id || id == null) continue;
+    if (Object.hasOwn(msg, "value")) ready = msg.value?.canSubmit === true;
+    for (const op of msg.delta ?? []) {
+      if (!Array.isArray(op.path)) continue;
+      if (!op.path.length) ready = op.set?.canSubmit === true;
+      if (op.path.length === 1 && op.path[0] === "canSubmit") ready = op.set === true;
+    }
+  }
+  if (id == null) {
+    console.error("no active profile form subscription");
+    process.exit(1);
+  }
+  if (ready) watch.close();
+}
+check();
+JS
+}
+
 # whether alice keeps the test chat pinned, as the station has it
 pins() {
   local s=$(python3 -c "import json; print(json.load(open('$WORK/peer/chat.json'))['session'])")
@@ -1001,6 +1048,7 @@ case "${1:-all}" in
   reads) reads ;;
   pins) pins ;;
   wait-chat) shift; wait_chat "$@" ;;
+  wait-profile-submit) shift; wait_profile_submit "$@" ;;
   android-ime) shift; android_ime "$@" ;;
   android-installer) android_installer ;;
   freeze) freeze ;;

@@ -1,4 +1,6 @@
-// chat.send.e2e follows the live stream after the station POST. Request keys identify the write locally.
+// chat.send.e2e follows the live stream after the station POST. Request keys identify the write locally. Its span is
+// opened as the send is asked (a root of its own, under that reporting generation) and ended where it settles, so its
+// start and end are the send's own; a boundary between them (`clear_client_spans`) keeps it from being said.
 import "base_codec"
 import "effect"
 import "shell"
@@ -12,6 +14,7 @@ struct ChatSendTrace {
   mut session : Option[String]
   mut thread : Option[Int]
   began : Int64
+  span : ClientSpan
   mut ack : Option[Int64]
   mut deadline : Option[effect::Fiber[Unit]]
 }
@@ -29,7 +32,7 @@ fn ClientCore::start_send_trace(self : ClientCore, st : String, key : String, th
   reports.supersede_sends(st, session, thread, rt.now())
   reports.send_seq += 1
   let id = reports.send_seq
-  let trace = ChatSendTrace::{ key, station: st, session, thread, began: rt.now(), ack: None, deadline: None }
+  let trace = ChatSendTrace::{ key, station: st, session, thread, began: rt.now(), span: reports.start_span("chat.send.e2e", 1), ack: None, deadline: None }
   reports.sends.set(id, trace)
   reports.index_send(id, trace)
   trace.deadline = Some(rt.fork_quiet_named("chat-send-trace", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -63,18 +66,18 @@ fn ClientReports::finish_send(self : ClientReports, id : Int, outcome : String, 
   self.sends.remove(id)
   self.detach_send(id, trace)
   trace.cancel()
-  let attrs = [
-    ("stillfail.station", base_codec::json_str(send_station_id(trace.station))),
-    ("stillfail.outcome", base_codec::json_str(outcome)),
-  ]
+  let span = trace.span
+  span.put("stillfail.station", base_codec::json_str(send_station_id(trace.station)))
+  span.put("stillfail.outcome", base_codec::json_str(outcome))
   match trace.ack {
-    Some(ms) => attrs.push(("stillfail.ack_ms", base_codec::json_int64(ms)))
+    Some(ms) => span.put("stillfail.ack_ms", base_codec::json_int64(ms))
     None => ()
   }
   if outcome == "live" {
-    attrs.push(("stillfail.first_live_ms", base_codec::json_int64(now - trace.began)))
+    span.put("stillfail.first_live_ms", base_codec::json_int64(now - trace.began))
   }
-  self.record("chat.send.e2e", attrs, status_code=if outcome == "failed" { 2 } else { 1 })
+  span.failed = outcome == "failed"
+  self.end_span(span)
 }
 
 fn send_target_keys(st : String, session : Option[String], thread : Option[Int]) -> Array[String] {

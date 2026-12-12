@@ -194,7 +194,7 @@ const RUN = {
   // already shaped that drops what came into the chat's log since (`thing`'s message); the TS sync takes the `letters`
   // event into their own log alone (`station/sync.ts:2911-2923`): the letter more, all else held as it was)
   letter: (h) => {
-    const topic = { topic: "letters", station: CHAT.station, thread: CHAT.thread };
+    const topic = { topic: "letters", station: CHAT.station, thread: CHAT.thread, legacy: true };
     const now = lettersHeld(h.base, LETTERS_COUNT + 1);
     const was = h.t.store.get(topic);
     h.t.set(topic, was === undefined ? now : { ...was, letters: now.letters, thread: { ...was.thread, lettersLast: now.thread.lettersLast } });
@@ -202,7 +202,7 @@ const RUN = {
   thing: async (h) => {
     const said = messageAdded(h.base, h.t.host.nowMs(), h.chat, thingSaid(h.t.host.nowMs()));
     await agentSaid(h, said);
-    h.t.set({ topic: "letters", station: CHAT.station, thread: CHAT.thread }, lettersHeld(h.base, undefined, [said[0][1].entries.at(-1)]));
+    h.t.set({ topic: "letters", station: CHAT.station, thread: CHAT.thread, legacy: true }, lettersHeld(h.base, undefined, [said[0][1].entries.at(-1)]));
     h.t.set({ topic: "letters", station: CHAT.station, thread: CHAT.thread, things: true }, thingsHeld(h.base, [said[0][1].entries.at(-1)]));
   },
 };
@@ -447,7 +447,7 @@ async function netSampled(h) {
   const link = { addr: station, memory: new Map(), errors: new Map() };
   const wire = { net: () => readings.findLast((r) => r.at <= host.nowMs())?.reading ?? null };
   const sync = { link: (address) => (address === station ? link : undefined), wire, seen: { read: () => {} }, openEvents: () => {} };
-  const core = { host, runner, data: h.t.data, store: { invalidate: () => {} }, scheduler: { prioritize: () => {} }, meshNow: () => null };
+  const core = { host, runner, data: h.t.data, store: { authGen: h.t.store.authGen, invalidate: () => {} }, scheduler: { prioritize: () => {} }, meshNow: () => null };
   const topics = new StationTopics(core, sync);
   const topic = { topic: "net", station };
   topics.start(topic);
@@ -527,7 +527,7 @@ function movesShown(h, step) {
     // no error, online; and a sync that hands it over, `StationTopics`' `sync.link`)
     const link = { memory: new Map([[topicKey(topic), held]]), errors: new Map(), state: { state: "online" } };
     const sync = { link: () => link, seen: { read: () => {} } };
-    const value = new StationTopics({ views: h.t.views, data: h.t.data }, sync).compute(topic);
+    const value = new StationTopics({ views: h.t.views, data: h.t.data, store: h.t.store }, sync).compute(topic);
     if (!value || !("ok" in value)) throw new Error(`stationMove ${JSON.stringify(a)}: ${JSON.stringify(value)}`);
     h.t.set(topic, value.ok);
   }

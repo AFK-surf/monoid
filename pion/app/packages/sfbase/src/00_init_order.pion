@@ -345,6 +345,8 @@ pub let board_lanes : Array[String] = ["draft", "wait", "run", "done", "watch"]
 
 // origin: board.mbt:402:1:48:67
 let board_writing_here : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let board_edit_pending : collections::OrderedMap[String, BoardSave] = collections::ordered_map_new()
+let board_edit_failed : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
 let board_writing_failed : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_new()
 
 // origin: board.mbt:607:5:42:54
@@ -5799,7 +5801,6 @@ let words_keys : String =
 "android-misc.act.failed\u{1e}" +
 "android-misc.act.unconfirmed\u{1e}" +
 "android-misc.adb.ask.first\u{1e}" +
-"android-misc.adb.ask.how\u{1e}" +
 "android-misc.adb.ask.more\u{1e}" +
 "android-misc.adb.ask.share\u{1e}" +
 "android-misc.adb.ask.sharing\u{1e}" +
@@ -6559,6 +6560,7 @@ let words_keys : String =
 "web-main.chat.offline.named\u{1e}" +
 "web-main.chat.olderFailed\u{1e}" +
 "web-main.chat.openOpener\u{1e}" +
+"web-main.chat.organize\u{1e}" +
 "web-main.chat.pin\u{1e}" +
 "web-main.chat.pinFailed\u{1e}" +
 "web-main.chat.quote\u{1e}" +
@@ -6588,6 +6590,7 @@ let words_keys : String =
 "web-main.chat.shareExcerpt.title\u{1e}" +
 "web-main.chat.shareExcerpt.truncated\u{1e}" +
 "web-main.chat.sideAsk\u{1e}" +
+"web-main.chat.title\u{1e}" +
 "web-main.chat.toLatest\u{1e}" +
 "web-main.chat.transcriptCopied\u{1e}" +
 "web-main.chat.unhiddenNotice\u{1e}" +
@@ -8076,7 +8079,7 @@ let words_keys : String =
 "web-pages.chat.subchats\u{1e}" +
 "web-pages.chat.subchatsArchived\u{1e}" +
 "web-pages.chat.subchatsDone\u{1e}" +
-"web-pages.chat.subchatsIdle\u{1e}" +
+"web-pages.chat.subchatsDoneCount\u{1e}" +
 "web-pages.chat.subchatsLess\u{1e}" +
 "web-pages.chat.subchatsMore\u{1e}" +
 "web-pages.chat.subchatsNeed\u{1e}" +
@@ -8944,6 +8947,7 @@ let words_keys : String =
 "web-pages.profiles.disableModalLead\u{1e}" +
 "web-pages.profiles.disableProfileBody\u{1e}" +
 "web-pages.profiles.disabled\u{1e}" +
+"web-pages.profiles.disabledHereShort\u{1e}" +
 "web-pages.profiles.enableAllAction\u{1e}" +
 "web-pages.profiles.enableAllModels\u{1e}" +
 "web-pages.profiles.enableModel\u{1e}" +
@@ -10734,7 +10738,6 @@ let en_packed : String =
 "Couldn't {what}: {error}\u{1e}" +
 "{what}: {error}\u{1e}" +
 "{step} first\u{1e}" +
-"See how\u{1e}" +
 "Details\u{1e}" +
 "Share\u{1e}" +
 "Debugging shared with {name}\u{1e}" +
@@ -11485,7 +11488,7 @@ let en_packed : String =
 "Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
 "Moving to {station}\u{1e}" +
-"Mute notifications\u{1e}" +
+"Mute\u{1e}" +
 "Muted\u{1e}" +
 "Muted: no notifications, and its unread and failures stay off the badge and to-dos. Requests that name you still show\u{1e}" +
 "{n} new messages\u{1f}1 new message\u{1e}" +
@@ -11494,6 +11497,7 @@ let en_packed : String =
 "Can't reach “{name}”. Messages are delivered once it's back.\u{1e}" +
 "Couldn't load earlier messages: {why}. Trying again shortly\u{1e}" +
 "Open “{title}”\u{1e}" +
+"Organize\u{1e}" +
 "Pin\u{1e}" +
 "Couldn't pin: {error}\u{1e}" +
 "Quote\u{1e}" +
@@ -11523,6 +11527,7 @@ let en_packed : String =
 "Share image\u{1e}" +
 "Excerpted to fit one card ({shown} / {total} chars)\u{1e}" +
 "Ask aside\u{1e}" +
+"Title\u{1e}" +
 "Jump to latest\u{1e}" +
 "Session file path copied\u{1e}" +
 "Chat unhidden\u{1e}" +
@@ -11530,7 +11535,7 @@ let en_packed : String =
 "Stop keeping\u{1e}" +
 "No longer kept: suggested for archiving again once done\u{1e}" +
 "stop keeping this chat\u{1e}" +
-"Unmute notifications\u{1e}" +
+"Unmute\u{1e}" +
 "Notifications unmuted\u{1e}" +
 "Unpin\u{1e}" +
 "Couldn't unpin: {error}\u{1e}" +
@@ -13011,7 +13016,7 @@ let en_packed : String =
 "Sub-chats\u{1e}" +
 "Archived\u{1e}" +
 "Done\u{1e}" +
-"None active\u{1e}" +
+"{n} done\u{1e}" +
 "Hide {n} more\u{1e}" +
 "Show {n} more\u{1e}" +
 "{n} waiting\u{1e}" +
@@ -13879,6 +13884,7 @@ let en_packed : String =
 "Turning off a workspace stops its chats from using this account. Turning off all disables it everywhere.\u{1e}" +
 "The account and its settings are kept, and can be enabled again. Sessions using it move to another Profile, or stop if none is available. Stations with shared copies sync the disabled state after they update.\u{1e}" +
 "Disabled\u{1e}" +
+"Disabled here\u{1e}" +
 "Enable all\u{1e}" +
 "enable all models\u{1e}" +
 "Enable {model}\u{1e}" +
@@ -14653,7 +14659,7 @@ let en_packed : String =
 "Move connects out\u{1e}" +
 "Move to\u{1e}" +
 "This app\u{1e}" +
-"Auto-update\u{1e}" +
+"Enable auto-update\u{1e}" +
 "Auto-update all\u{1e}" +
 "Update all\u{1e}" +
 "Agent environment variables\u{1e}" +
@@ -15657,7 +15663,6 @@ let ja_packed : String =
 "{what}できませんでした：{error}\u{1e}" +
 "{what}：{error}\u{1e}" +
 "先に{step}必要があります\u{1e}" +
-"手順を見る\u{1e}" +
 "詳細\u{1e}" +
 "共有\u{1e}" +
 "{name} にデバッグを共有中\u{1e}" +
@@ -16408,7 +16413,7 @@ let ja_packed : String =
 "再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
 "{station} へ移行中\u{1e}" +
-"通知をミュート\u{1e}" +
+"ミュート\u{1e}" +
 "ミュート中\u{1e}" +
 "ミュートしました：通知せず、未読と失敗はバッジと要対応に数えません。あなた宛ての依頼は引き続き表示されます\u{1e}" +
 "{n} 件の新着メッセージ\u{1e}" +
@@ -16417,6 +16422,7 @@ let ja_packed : String =
 "「{name}」に接続できません。接続が回復次第メッセージが送信されます。\u{1e}" +
 "過去のメッセージを読み込めませんでした：{why}。まもなく再試行します\u{1e}" +
 "「{title}」を開く\u{1e}" +
+"分類\u{1e}" +
 "ピン留め\u{1e}" +
 "ピン留めできませんでした：{error}\u{1e}" +
 "引用\u{1e}" +
@@ -16446,6 +16452,7 @@ let ja_packed : String =
 "共有画像\u{1e}" +
 "1枚の上限に合わせて抜粋（{shown} / {total} 文字）\u{1e}" +
 "横で質問\u{1e}" +
+"タイトル\u{1e}" +
 "最新へ移動\u{1e}" +
 "セッションファイルのパスをコピーしました\u{1e}" +
 "非表示を解除しました\u{1e}" +
@@ -16453,7 +16460,7 @@ let ja_packed : String =
 "保持を解除\u{1e}" +
 "保持を解除しました：完了後に再度アーカイブが提案されます\u{1e}" +
 "保持の解除\u{1e}" +
-"通知のミュートを解除\u{1e}" +
+"ミュート解除\u{1e}" +
 "このチャットの通知をオンにしました\u{1e}" +
 "ピン留めを解除\u{1e}" +
 "ピン留めを解除できませんでした：{error}\u{1e}" +
@@ -17934,7 +17941,7 @@ let ja_packed : String =
 "サブチャット\u{1e}" +
 "アーカイブ済み\u{1e}" +
 "完了\u{1e}" +
-"実行中なし\u{1e}" +
+"{n} 件完了\u{1e}" +
 "残り {n} 件を折りたたむ\u{1e}" +
 "残り {n} 件を表示\u{1e}" +
 "{n} 件対応待ち\u{1e}" +
@@ -18802,6 +18809,7 @@ let ja_packed : String =
 "ワークスペースをオフにすると、そのチャットではこのアカウントを使わなくなります。すべてオフにすると全体で停止します。\u{1e}" +
 "アカウントと設定は保持され、あとから再度有効化できます。使用中のセッションは別の Profile に切り替わり、利用可能な Profile がない場合は停止します。共有コピーを持つ station も更新後に無効状態が同期されます。\u{1e}" +
 "無効\u{1e}" +
+"ここでは無効\u{1e}" +
 "すべて有効にする\u{1e}" +
 "すべてのモデルを有効化\u{1e}" +
 "{model} を有効化\u{1e}" +
@@ -19576,7 +19584,7 @@ let ja_packed : String =
 "接続を移す\u{1e}" +
 "移動先\u{1e}" +
 "このアプリ\u{1e}" +
-"自動更新\u{1e}" +
+"自動更新をオン\u{1e}" +
 "すべて自動更新をオン\u{1e}" +
 "すべて更新\u{1e}" +
 "Agent 環境変数\u{1e}" +
@@ -20580,7 +20588,6 @@ let ko_packed : String =
 "{what} 실패: {error}\u{1e}" +
 "{what}: {error}\u{1e}" +
 "먼저 {step}\u{1e}" +
-"방법 보기\u{1e}" +
 "상세 정보\u{1e}" +
 "공유\u{1e}" +
 "{name}에 디버깅 공유 중\u{1e}" +
@@ -21331,7 +21338,7 @@ let ko_packed : String =
 "다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
-"알림 끄기\u{1e}" +
+"음소거\u{1e}" +
 "알림 꺼짐\u{1e}" +
 "알림을 껐습니다. 읽지 않음과 실패는 배지와 할 일에 포함되지 않으며, 나를 지정한 요청은 계속 표시됩니다\u{1e}" +
 "새 메시지 {n}개\u{1e}" +
@@ -21340,6 +21347,7 @@ let ko_packed : String =
 "“{name}”에 연결할 수 없습니다. 연결되면 메시지가 전달됩니다.\u{1e}" +
 "이전 메시지를 불러오지 못했습니다: {why}. 잠시 후 다시 시도합니다\u{1e}" +
 "“{title}” 열기\u{1e}" +
+"분류\u{1e}" +
 "고정\u{1e}" +
 "고정할 수 없습니다: {error}\u{1e}" +
 "인용\u{1e}" +
@@ -21369,6 +21377,7 @@ let ko_packed : String =
 "공유 이미지\u{1e}" +
 "카드 한 장 분량으로 발췌됨 ({shown} / {total}자)\u{1e}" +
 "옆에서 묻기\u{1e}" +
+"제목\u{1e}" +
 "최신 메시지로 이동\u{1e}" +
 "세션 파일 경로 복사됨\u{1e}" +
 "대화 숨기기가 해제되었습니다\u{1e}" +
@@ -21376,7 +21385,7 @@ let ko_packed : String =
 "유지 해제\u{1e}" +
 "유지 해제됨: 완료 후 다시 보관을 제안합니다\u{1e}" +
 "유지 해제\u{1e}" +
-"알림 켜기\u{1e}" +
+"음소거 해제\u{1e}" +
 "이 대화의 알림을 켰습니다\u{1e}" +
 "고정 해제\u{1e}" +
 "고정을 해제할 수 없습니다: {error}\u{1e}" +
@@ -22857,7 +22866,7 @@ let ko_packed : String =
 "하위 대화\u{1e}" +
 "보관됨\u{1e}" +
 "완료됨\u{1e}" +
-"진행 중인 항목 없음\u{1e}" +
+"{n}개 완료\u{1e}" +
 "{n}개 접기\u{1e}" +
 "{n}개 더 보기\u{1e}" +
 "{n}개 대기 중\u{1e}" +
@@ -23725,6 +23734,7 @@ let ko_packed : String =
 "워크스페이스를 끄면 해당 대화에서 이 계정을 사용하지 않습니다. 모두 끄면 전체에서 중지됩니다.\u{1e}" +
 "계정과 설정은 그대로 유지되며 나중에 다시 활성화할 수 있습니다. 사용 중인 대화는 다른 Profile로 전환되고, 사용할 수 있는 Profile이 없으면 중지됩니다. 공유 사본이 있는 station은 업데이트 후 사용 중지 상태를 동기화합니다.\u{1e}" +
 "사용 중지됨\u{1e}" +
+"여기서 사용 안 함\u{1e}" +
 "모두 사용\u{1e}" +
 "모든 모델 사용\u{1e}" +
 "{model} 사용\u{1e}" +
@@ -24499,7 +24509,7 @@ let ko_packed : String =
 "연결 옮기기\u{1e}" +
 "옮길 Station\u{1e}" +
 "현재 앱\u{1e}" +
-"자동 업데이트\u{1e}" +
+"자동 업데이트 켜기\u{1e}" +
 "모두 자동 업데이트 켜기\u{1e}" +
 "모두 업데이트\u{1e}" +
 "Agent 환경 변수\u{1e}" +
@@ -25503,7 +25513,6 @@ let zh_packed : String =
 "无法{what}：{error}\u{1e}" +
 "{what}：{error}\u{1e}" +
 "需要先{step}\u{1e}" +
-"查看步骤\u{1e}" +
 "详情\u{1e}" +
 "共享\u{1e}" +
 "正在共享调试给 {name}\u{1e}" +
@@ -26254,7 +26263,7 @@ let zh_packed : String =
 "重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
 "迁移到 {station}\u{1e}" +
-"关闭提醒\u{1e}" +
+"静音\u{1e}" +
 "已静音\u{1e}" +
 "已静音：不再通知，未读与失败不计入角标和待处理；点名要你处理的仍会显示\u{1e}" +
 "{n} 条新消息\u{1e}" +
@@ -26263,6 +26272,7 @@ let zh_packed : String =
 "无法连接「{name}」，消息将在连接后送达\u{1e}" +
 "读取更早的消息失败：{why}，稍后重试\u{1e}" +
 "打开「{title}」\u{1e}" +
+"分类\u{1e}" +
 "固定\u{1e}" +
 "无法固定：{error}\u{1e}" +
 "引用\u{1e}" +
@@ -26292,6 +26302,7 @@ let zh_packed : String =
 "分享图\u{1e}" +
 "已按单图上限节选（{shown} / {total} 字）\u{1e}" +
 "侧边问\u{1e}" +
+"标题\u{1e}" +
 "跳到最新\u{1e}" +
 "已复制 session 文件路径\u{1e}" +
 "已取消隐藏\u{1e}" +
@@ -26299,7 +26310,7 @@ let zh_packed : String =
 "取消保留\u{1e}" +
 "已取消保留，做完后会再提示归档\u{1e}" +
 "取消保留\u{1e}" +
-"开启提醒\u{1e}" +
+"取消静音\u{1e}" +
 "已开启此对话的通知\u{1e}" +
 "取消固定\u{1e}" +
 "无法取消固定：{error}\u{1e}" +
@@ -27780,7 +27791,7 @@ let zh_packed : String =
 "子会话\u{1e}" +
 "已归档\u{1e}" +
 "已完成\u{1e}" +
-"暂无进行中\u{1e}" +
+"{n} 已完成\u{1e}" +
 "收起其余 {n} 个\u{1e}" +
 "展开其余 {n} 个\u{1e}" +
 "{n} 待处理\u{1e}" +
@@ -28648,6 +28659,7 @@ let zh_packed : String =
 "关闭某个 workspace 后，那里的对话不再使用此账号；全部关闭即全局停用。\u{1e}" +
 "账号和配置会保留，以后可以重新启用。使用它的会话会切换到其他 Profile；没有可用的 Profile 时会停止。共享副本的 station 更新后会同步停用状态。\u{1e}" +
 "已停用\u{1e}" +
+"此处已停用\u{1e}" +
 "全部启用\u{1e}" +
 "全选\u{1e}" +
 "启用 {model}\u{1e}" +
@@ -29422,7 +29434,7 @@ let zh_packed : String =
 "迁出连接\u{1e}" +
 "迁到\u{1e}" +
 "当前客户端\u{1e}" +
-"自动更新\u{1e}" +
+"开启自动更新\u{1e}" +
 "全部开启自动更新\u{1e}" +
 "全部更新\u{1e}" +
 "Agent 环境变量\u{1e}" +
@@ -30426,7 +30438,6 @@ let zh_tw_packed : String =
 "無法{what}：{error}\u{1e}" +
 "{what}：{error}\u{1e}" +
 "需要先{step}\u{1e}" +
-"查看步驟\u{1e}" +
 "詳情\u{1e}" +
 "共享\u{1e}" +
 "正在共享偵錯給 {name}\u{1e}" +
@@ -31177,7 +31188,7 @@ let zh_tw_packed : String =
 "重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
 "遷移到 {station}\u{1e}" +
-"關閉提醒\u{1e}" +
+"靜音\u{1e}" +
 "已靜音\u{1e}" +
 "已靜音：不再通知，未讀與失敗不計入角標和待處理；指名要你處理的仍會顯示\u{1e}" +
 "{n} 則新訊息\u{1e}" +
@@ -31186,6 +31197,7 @@ let zh_tw_packed : String =
 "無法連線至「{name}」，訊息將在連線後送達\u{1e}" +
 "讀取較早的訊息失敗：{why}，稍後重試\u{1e}" +
 "開啟「{title}」\u{1e}" +
+"分類\u{1e}" +
 "釘選\u{1e}" +
 "無法釘選：{error}\u{1e}" +
 "引用\u{1e}" +
@@ -31215,6 +31227,7 @@ let zh_tw_packed : String =
 "分享圖\u{1e}" +
 "已按單圖上限節選（{shown} / {total} 字）\u{1e}" +
 "側邊問\u{1e}" +
+"標題\u{1e}" +
 "跳到最新\u{1e}" +
 "已複製 session 檔案路徑\u{1e}" +
 "已取消隱藏\u{1e}" +
@@ -31222,7 +31235,7 @@ let zh_tw_packed : String =
 "取消保留\u{1e}" +
 "已取消保留，做完後會再提示封存\u{1e}" +
 "取消保留\u{1e}" +
-"開啟提醒\u{1e}" +
+"取消靜音\u{1e}" +
 "已開啟此對話的通知\u{1e}" +
 "取消釘選\u{1e}" +
 "無法取消釘選：{error}\u{1e}" +
@@ -32703,7 +32716,7 @@ let zh_tw_packed : String =
 "子會話\u{1e}" +
 "已封存\u{1e}" +
 "已完成\u{1e}" +
-"目前無進行中\u{1e}" +
+"{n} 已完成\u{1e}" +
 "收起其餘 {n} 個\u{1e}" +
 "展開其餘 {n} 個\u{1e}" +
 "{n} 待處理\u{1e}" +
@@ -33571,6 +33584,7 @@ let zh_tw_packed : String =
 "關閉某個 workspace 後，那裡的對話不再使用此帳號；全部關閉即全域停用。\u{1e}" +
 "帳號和設定會保留，以後可以重新啟用。使用它的會話會切換到其他 Profile；沒有可用的 Profile 時會停止。共享副本的 station 更新後會同步停用狀態。\u{1e}" +
 "已停用\u{1e}" +
+"此處已停用\u{1e}" +
 "全部啟用\u{1e}" +
 "全選\u{1e}" +
 "啟用 {model}\u{1e}" +
@@ -34345,7 +34359,7 @@ let zh_tw_packed : String =
 "遷出連接\u{1e}" +
 "遷到\u{1e}" +
 "目前用戶端\u{1e}" +
-"自動更新\u{1e}" +
+"開啟自動更新\u{1e}" +
 "全部開啟自動更新\u{1e}" +
 "全部更新\u{1e}" +
 "Agent 環境變數\u{1e}" +
@@ -35279,6 +35293,9 @@ pub let bars_from : Double = 0.9
 // origin: review.pion (待处理 gone through one after another, each window's own)
 pub let review : ShellSignal[Option[Review]] = ShellSignal::new(signals::signal_ref(Option::None))
 
+// A request to return to belongs to the window in which it was opened.
+pub let security_return : ShellSignal[Option[SecurityReturn]] = ShellSignal::new(signals::signal_ref(Option::None))
+
 // origin: viewer.mbt:827:5:45:52
 pub let viewer : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
 
@@ -35651,6 +35668,8 @@ let init_viewer_tab : Unit = {
   })
   // (an account's pages of the open web let go of as it leaves: web_page.pion)
   on_account_revoked(web_sessions_owner_left)
+  on_account_revoked(fn(sub) { forget_security_return(sub, "") })
+  on_workspace_owner_change(fn(ws, old, _) { forget_security_return(old, ws) })
   on_workspace_owner_change(fn(ws, old_owner, _new_owner) {
     tab_viewers_revoke_matching(fn(t) { t.ws == ws && t.owner == old_owner })
     if old_owner == "\u{3}revoked" {
@@ -37913,6 +37932,7 @@ let init_window_shell : Unit = {
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
   // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
+  shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })

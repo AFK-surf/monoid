@@ -7,6 +7,9 @@ import "base_codec"
 import "sql"
 import "store"
 
+// Completed suffixes still use a linear LRU scan. Keep their original limit.
+let ENTRY_SUFFIX_CACHE_LIMIT : Int = 256
+
 /// How many of a long thread's numbers one window looks through (`UNBROKEN_PROBE_WINDOW`).
 let HISTORY_HOLE_WINDOW : Int = 512
 
@@ -73,7 +76,7 @@ fn ClientCore::history_keep_suffix(self : ClientCore, k : String, c : EntrySuffi
     return
   }
   let kept = self.history.suffixes
-  if kept.length() >= ENTRY_SPAN_CACHE_LIMIT {
+  if kept.length() >= ENTRY_SUFFIX_CACHE_LIMIT {
     let mut oldest = c.used
     let mut key = ""
     for candidate in kept.keys() {
@@ -90,14 +93,14 @@ fn ClientCore::history_keep_suffix(self : ClientCore, k : String, c : EntrySuffi
 
 /// Advance through adjacent committed numbers only. Unknown writes leave every generation stale.
 fn ClientCore::entry_suffix_committed(self : ClientCore, st : String, before : Int64, after : Int64, pages : Array[(Int, Array[base_codec::Json])]) -> Unit {
-  if self.history.suffixes.length() == 0 && self.history.active_suffixes.length() == 0 { return }
+  if self.history.suffixes.length() == 0 && self.history.active_suffixes.length() == 0 { return self.history.suffix_generation(self.db.id, before, after) }
   for page in pages {
     match self.history.suffix_for_commit(self.db.id, st, page.0, before) {
       Some(c) => {
         let seen : Map[Int, Bool] = Map::new()
         for e in page.1 { seen.set(j_int(e, "n"), true) }
         while c.low > 1 && seen.contains(c.low - 1) { c.low -= 1 }
-        while seen.contains(c.high + 1) { c.high += 1 }
+        while c.high < 2147483647 && seen.contains(c.high + 1) { c.high += 1 }
       }
       None => ()
     }
@@ -116,21 +119,54 @@ fn HistoryState::suffix_for_commit(self : HistoryState, db_id : Int, st : String
 
 /// A station event may extend either end. A skipped append fails the next high check.
 fn HistoryState::entry_suffix_committed(self : HistoryState, db_id : Int, st : String, before : Int64, after : Int64, numbers : Array[(Int, Int)]) -> Unit {
-  if self.suffixes.length() == 0 && self.active_suffixes.length() == 0 { return }
-  for item in numbers {
-    match self.suffix_for_commit(db_id, st, item.0, before) {
+  if self.suffixes.length() == 0 && self.active_suffixes.length() == 0 { return self.suffix_generation(db_id, before, after) }
+  // Ordinary appends take one pass. An older page often arrives in
+  // ascending order: revisit only the prefix that could now adjoin it.
+  let mut skipped = 2147483647
+  let mut revisit = 0
+  for i in 0..<numbers.length() {
+    let (th, n) = numbers[i]
+    match self.suffix_for_commit(db_id, st, th, before) {
       Some(c) => {
-        if item.1 == c.high + 1 { c.high += 1 }
-        if c.low > 1 && item.1 == c.low - 1 { c.low -= 1 }
+        if c.high < 2147483647 && n == c.high + 1 { c.high = n }
+        if c.low > 1 && n == c.low - 1 {
+          c.low = n
+          if skipped < n { revisit = i }
+        } else if n > 0 && n < c.low && n < skipped {
+          skipped = n
+        }
       }
       None => ()
+    }
+  }
+  while revisit > 0 {
+    revisit -= 1
+    let (th, n) = numbers[revisit]
+    match self.suffix_for_commit(db_id, st, th, before) {
+      Some(c) if c.low > 1 && n == c.low - 1 => c.low = n
+      _ => ()
     }
   }
   self.suffix_generation(db_id, before, after)
 }
 
+/// Only existing keys survive known upserts. A gap in this chain may
+/// include a deletion or rollback, even if the next commit was an upsert.
+fn HistoryState::suffix_valid(self : HistoryState, db_id : Int, stamp : Int64, gen : Int64) -> Bool {
+  if stamp == gen { return true }
+  match self.entry_upserts {
+    Some((db, start, last)) => db == db_id && start <= stamp && stamp < gen && last == gen
+    None => false
+  }
+}
+
 fn HistoryState::suffix_generation(self : HistoryState, db_id : Int, before : Int64, after : Int64) -> Unit {
   if before == after { return }
+  let start = match self.entry_upserts {
+    Some((db, first, last)) if db == db_id && last == before => first
+    _ => before
+  }
+  self.entry_upserts = Some((db_id, start, after))
   for cache in [self.suffixes, self.active_suffixes] {
     for k in cache.keys() {
       match cache.get(k) {
@@ -150,34 +186,32 @@ enum HoleStep {
 
 /// One descending window strictly below the verified suffix. Its highest number came from the indexed maximum.
 fn ClientCore::history_hole_window(self : ClientCore, st : String, id : Int, suffix : EntrySuffix) -> HoleStep {
-  let top = suffix.low - 1
-  if top < 1 {
-    return HoleStep::Found(None)
-  }
-  let win = match store::history_entry_numbers_window_desc(self.db, st, id, top, HISTORY_HOLE_WINDOW) {
-    sql::SqlResult::Ok(ns) => ns
-    sql::SqlResult::Err(_) => return HoleStep::Error
-  }
-  let mut expected = top
-  for n in win {
-    if expected < 1 || n < 1 { break }
-    if n == expected {
-      suffix.low = n
-      expected -= 1
-    } else if n < expected {
-      let a = n + 1
-      let b = expected - ENTRIES_PAGE + 1
-      return HoleStep::Found(Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(if a > b { a } else { b }, expected, false)))))
+  match self.entry_window(st, id, suffix) {
+    GapSuffix::More => HoleStep::Below
+    GapSuffix::Found(low, below) => match entry_missing(low, below, ENTRIES_PAGE, false) {
+      EntryGap::Page(read) => HoleStep::Found(Some(HistoryRead::Entries(id, read)))
+      _ => HoleStep::Found(None)
     }
+    _ => HoleStep::Error
   }
-  if expected < 1 {
-    return HoleStep::Found(None)
+}
+
+/// Share the same indexed descent with foreground reads. The actual
+/// predecessor distinguishes an internal hole from an absent prefix.
+fn ClientCore::entry_window(self : ClientCore, st : String, id : Int, suffix : EntrySuffix) -> GapSuffix {
+  if suffix.low <= 1 { return GapSuffix::Found(1, None) }
+  let win = match store::history_entry_numbers_window_desc(self.db, st, id, suffix.low - 1, HISTORY_HOLE_WINDOW) {
+    sql::SqlResult::Ok(ns) => ns
+    sql::SqlResult::Err(_) => return GapSuffix::Failed
   }
-  if win.length() < HISTORY_HOLE_WINDOW || win[win.length() - 1] < 1 {
-    let b = expected - ENTRIES_PAGE + 1
-    return HoleStep::Found(Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(if b > 1 { b } else { 1 }, expected, false)))))
+  for n in win {
+    if n != suffix.low - 1 {
+      return GapSuffix::Found(suffix.low, if n >= 0 { Some(n) } else { None })
+    }
+    suffix.low = n
+    if n == 1 { return GapSuffix::Found(1, None) }
   }
-  HoleStep::Below
+  if win.length() < HISTORY_HOLE_WINDOW { GapSuffix::Found(suffix.low, None) } else { GapSuffix::More }
 }
 
 /// A long thread's next read (`cnt` -1): what came after what is held, else its highest hole, its first window looked
@@ -190,7 +224,7 @@ fn ClientCore::history_long_read(
   window : Array[Bool],
 ) -> Option[HistoryRead] {
   if sum.last > sum.max_n {
-    return Some(HistoryRead::Entries(sum.id, entries_path(sum.id, TRead::After(sum.max_n))))
+    return Some(HistoryRead::Entries(sum.id, TRead::After(sum.max_n)))
   }
   if window[0] {
     probes.push(sum.id)

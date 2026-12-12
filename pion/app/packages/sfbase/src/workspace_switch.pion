@@ -267,6 +267,7 @@ fn switch_picked(src : Source, ws : String) -> Unit {
     // (one another window shows live since it was asked: that window to the front, nothing changed here)
     guard window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) else { return }
     // (what was open, in hand or being written on the board of the workspace left: none in the one come to)
+    security_return.set(None)
     board_transient_reset()
     nav_home()
   })

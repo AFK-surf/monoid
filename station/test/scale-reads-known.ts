@@ -131,8 +131,8 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | ipc-ask-bytes | steps": 26480,
   "chatRows | station | ipc-ask-bytes | steps": 26536,
   "chats archived | station | 040e5703f35418a2 | fullscan": 4999,
-  "chats archived | station | 2aac72e57224e212 | fullscan": 4999,
-  "chats archived | station | ab91ebe1d4ce0a4c | fullscan": 4999,
+  "chats archived | station | 7d84ac30a11bab4c | fullscan": 4999,
+  "chats archived | station | ade3d86c9f7aedc3 | fullscan": 4999,
   "chats archived | station | d1f64df17eff7e82 | fullscan": 4999,
   "chats archived | station | dbab52dbdc3b393a | fullscan": 4999,
   "chats archived | station | f90ee8e090bb0438 | fullscan": 4999,
@@ -205,8 +205,8 @@ export const FULLSCAN: Record<string, number> = {
   "changed threads | station | 5a92f3ce6b49a27b | fullscan": 1499,
   "chatMarks | station | 3151ed7eb1245907 | fullscan": 149,
   "chats archived | station | 040e5703f35418a2 | fullscan": 1499,
-  "chats archived | station | 2aac72e57224e212 | fullscan": 1499,
-  "chats archived | station | ab91ebe1d4ce0a4c | fullscan": 1499,
+  "chats archived | station | 7d84ac30a11bab4c | fullscan": 1499,
+  "chats archived | station | ade3d86c9f7aedc3 | fullscan": 1499,
   "chats archived | station | d1f64df17eff7e82 | fullscan": 1499,
   "chats archived | station | dbab52dbdc3b393a | fullscan": 1499,
   "chats archived | station | f90ee8e090bb0438 | fullscan": 1499,
@@ -236,8 +236,6 @@ export const WHY: Record<string, string> = {
     "Runs once a chat more as the station grows: an N+1 (entries). Mender: the database performance line, ordering it by what core.held shows in use.",
   "1bece64ab1029aa2":
     "Its steps a run grow with the station (chat_shares, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "2aac72e57224e212":
-    "Reads letters, letter_deliveries, threads, reads whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "2fda11798f46633f":
     "Reads recent_chat_rows whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "313294b377a5db3e":
@@ -276,8 +274,8 @@ export const WHY: Record<string, string> = {
     "Runs once a chat more as the station grows: an N+1 (kept_chats). Mender: the database performance line, ordering it by what core.held shows in use.",
   "a5616f5e4815ea8e":
     "Reads entries, page whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "ab91ebe1d4ce0a4c":
-    "Reads ? whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "ade3d86c9f7aedc3":
+    "Scans thread_state once and looks up each row in merged by thread and said_n. Mender: the database performance line, ordering it by what core.held shows in use.",
   "ae0497b08333943b":
     "Its steps a run grow with the station (archive_suggestions, json_each, archive_verdicts). Mender: the database performance line, ordering it by what core.held shows in use.",
   "b04e758181906df5":

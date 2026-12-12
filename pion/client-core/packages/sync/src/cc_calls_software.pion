@@ -163,7 +163,7 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
   }) {
     sql::SqlResult::Ok(_) => {
       self.clear_station_overview_baselines(st)
-      self.rows_account_step(rows_before, self.rows_tables())
+      self.rows_account_step(st, rows_before, self.rows_tables())
       self.outbox.tell(overview_changed(st))
     }
     sql::SqlResult::Err(_) => ()

@@ -648,3 +648,52 @@ fn register_updates_check(routes : host_http::Routes, app : String, pool : Admin
     })
   }))
 }
+
+struct BootstrapGate {
+  handover : AtomicInt
+  carries : Bool
+  took_over : AtomicInt
+  handed_over : AtomicInt
+  vault_finished : AtomicInt
+}
+
+fn BootstrapGate::blocked(self : BootstrapGate) -> Bool {
+  self.handover.load() != 0 || (self.carries && self.took_over.load() == 1 && self.handed_over.load() == 0 && self.vault_finished.load() == 0)
+}
+
+/// The local status socket's `GET /v1/bootstrap` and `PUT /v1/bootstrap` (station/src/api/status.ts).
+fn register_bootstrap_routes(
+  routes : host_http::Routes,
+  pool : AdminPool,
+  state : host_upkeep::BootstrapState,
+  gate : BootstrapGate,
+  share : host_upkeep::ShareHandle,
+  updates : host_upkeep::UpdatesDoor,
+) -> Unit {
+  routes.add("GET", "/v1/bootstrap", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    if gate.blocked() {
+      return host_http::Handler::Respond(upkeep_err(503, "the station is starting; ask again"))
+    }
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::BootstrapGet(state, updates, done), done)
+    })
+  }))
+  routes.add("PUT", "/v1/bootstrap", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    if gate.blocked() {
+      return host_http::Handler::Respond(upkeep_err(503, "the station is starting; ask again"))
+    }
+    match req.head.content_length() {
+      Some(n) if n > host_upkeep::BOOTSTRAP_BODY_MOST.to_int64() => {
+        return host_http::Handler::Respond(upkeep_err(413, "the bootstrap request is too large"))
+      }
+      _ => ()
+    }
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+      if text.to_bytes().length() > host_upkeep::BOOTSTRAP_BODY_MOST {
+        let _ = done.send(upkeep_err(413, "the bootstrap request is too large"))
+        return
+      }
+      submit_or_503(pool, AdminTask::BootstrapPut(state, text, share, updates, done), done)
+    })
+  }))
+}

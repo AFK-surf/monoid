@@ -40,7 +40,7 @@ fn crr_turn(dir : String, ev : Int64, held : String, oauth : Option[(String, Boo
   let (cp, io) = rdl_spawn_script_io(ev, dir, "fake-claude-" + ev.to_string() + ".sh", crr_script(log), stop)
   let (input, _, _) = rdl_make_input(dir, "k-cc", "t-" + ev.to_string(), "", "", "", "", false, stop)
   let cred = ActiveCredential::{ token: Some(held), known: true }
-  let res = stream_turn_with(None, rdl_prompt_json("go"), input, cred, "11111111-1111-4111-8111-111111111111", io.write, io.read, pieces::Pieces::new(), io.consumed, oauth=oauth)
+  let res = stream_turn_with(None, rdl_prompt_json("go"), input, cred, "11111111-1111-4111-8111-111111111111", io.write, io.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io.consumed, oauth=oauth)
   let _ = cp.close()
   let said = match station_sys::read_file_strict(log) { Ok(b) => b.to_string(); Err(_) => "" }
   let mut answer = ""
@@ -112,9 +112,9 @@ test "renew(claude): a setup token's login is answered its file's token as befor
 
 test "renew(claude): a login kept after its renewal was refused starts without the word that it is renewed as it runs" {
   let b = Borrowing::new(None)
-  let _ = b.claude_read("cc", 1L, Ok((Some(CRR_OLD), false, 0L)), 1L)
+  let _ = b.claude_read("cc", 1L, Ok(HandedToken::{ token: Some(CRR_OLD), renews: false, expires_at: 0L, attempted: true }), 1L)
   debug_assert(match b.logins.get("cc") { Some(l) => !l.renews && l.token == Some(CRR_OLD); None => false }, "its renewal refused: not renewed as it runs")
-  let _ = b.claude_read("cc", 1L, Ok((Some(CRR_NEW), true, 0L)), 2L)
+  let _ = b.claude_read("cc", 1L, Ok(HandedToken::{ token: Some(CRR_NEW), renews: true, expires_at: 0L, attempted: true }), 2L)
   debug_assert(match b.logins.get("cc") { Some(l) => l.renews; None => false }, "one renewed is renewed as it runs")
   let p0 = station_drivers::Profile::default("cc", Some(station_drivers::RuntimeKind::Claude), "/tmp/crr-home")
   let p = station_drivers::Profile::{ ..p0, access_kind: station_drivers::AccessKind::Subscription }

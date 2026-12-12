@@ -77,7 +77,7 @@ fn projects_route(db : sql_db::Db, events : MemberEvents, home : String, ws : St
       Ok((doc,_)) => { tell_projects(events,ws); projects_answer(public_projects(doc)) }
       Err(e) => {
         let low = station_common::ascii_lower(e)
-        said(if low.contains("corrupt") || low.contains("invalid projects.jsonl") || low.contains("exceeds") { 500 } else { 400 },e)
+        project_said(if low.contains("corrupt") || low.contains("invalid projects.jsonl") || low.contains("exceeds") { 500 } else { 400 },e)
       }
     })
   }
@@ -106,7 +106,7 @@ fn classify_thread(db : sql_db::Db, events : MemberEvents, home : String, ws : S
   let project = match base_codec::json_get(b,"project") {
     None => None
     Some(Null) => Some(None)
-    Some(Str(s)) => match station_store::normalize_project(s) { Ok(p) => Some(Some(p)); Err(e) => return said(400,e) }
+    Some(Str(s)) => match station_store::normalize_project(s) { Ok(p) => Some(Some(p)); Err(e) => return project_said(400,e) }
     Some(_) => return said(400,"project must be a string or null")
   }
   let tags = match base_codec::json_get(b,"tags") {
@@ -115,7 +115,7 @@ fn classify_thread(db : sql_db::Db, events : MemberEvents, home : String, ws : S
     Some(Arr(xs)) => {
       let given : Array[String] = []
       for x in xs { match x { Str(s) => given.push(s); _ => return said(400,"tags must be strings") } }
-      match station_store::normalize_tags(given,strict=true) { Ok(t) => Some(t); Err(e) => return said(400,e) }
+      match station_store::normalize_tags(given,strict=true) { Ok(t) => Some(t); Err(e) => return project_said(400,e) }
     }
     Some(_) => return said(400,"tags must be an array of strings or null")
   }
@@ -251,13 +251,13 @@ fn tags_bulk_route(db : sql_db::Db, events : MemberEvents, ws : String, home_ws 
   if body_ws != "" && viewer_ws != "" && body_ws != viewer_ws {
     return said(403,"workspace mismatch")
   }
-  if is_rig { return said(403,"a rig does not manage workspace tags") }
+  if is_rig { return coded(403,"a rig does not manage workspace tags","station.refused.rig.tasksOnly") }
   if is_quiet { return said(409,"this station is retiring from this workspace") }
   let eff_ws = if viewer_ws != "" { viewer_ws } else if body_ws != "" { body_ws } else { ws }
   let raw_from = match prop(b,"from") { Str(s) => s; _ => return said(400,"from must be a string") }
   let from = match station_store::normalize_tags([raw_from],strict=true) {
     Ok(xs) => if xs.length() == 0 { return said(400,"from tag is required") } else { xs[0] }
-    Err(e) => return said(400,e)
+    Err(e) => return project_said(400,e)
   }
   let to : Option[String] = if is_rename {
     let raw_to = match prop(b,"to") { Str(s) => s; _ => return said(400,"to must be a string") }
@@ -267,7 +267,7 @@ fn tags_bulk_route(db : sql_db::Db, events : MemberEvents, ws : String, home_ws 
         if xs[0] == from { return said(400,"from and to tags must differ") }
         Some(xs[0])
       }
-      Err(e) => return said(400,e)
+      Err(e) => return project_said(400,e)
     }
   } else { None }
   let viewer_home = match viewer { Some(v) => v.home; None => true }

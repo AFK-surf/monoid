@@ -75,6 +75,9 @@ struct HubRuntime {
   mut output_bytes : Int
   asks : Map[String, HubAsk]
   inbound : Map[Int64, HubPeerWork]
+  // A state.event may advance heads before the first state.sync.ok.
+  memory_loaded : Map[String, Bool]
+  memory_sync : Map[String, String]
   heads : Map[String, Int64]
   state : Map[String, Int64]
   dir_state : Map[String, base_codec::Json]
@@ -113,7 +116,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
-    asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), sched: HubSched::new(),
+    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), sched: HubSched::new(),
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, idle_ms, clock_ms,
   }
 }
@@ -216,6 +219,8 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
         h.machine = station_mesh::HubLinkMachine::new(cursor)
         h.inbound.clear()
         h.heads.clear()
+        h.memory_loaded.clear()
+        h.memory_sync.clear()
         h.state.clear()
         h.dir_state.clear()
         h.memory_state.clear()
@@ -238,6 +243,9 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
 fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) -> Unit {
   self.inbox.hub_connectors_available.store(0)
   let h = self.hub
+  if h.handle.is_some() && why != "station stopping" && why != "Hub configuration changed" && why != "asleep" && why != "reconnecting" {
+    self.emit_mesh_log("WARN", "hub disconnected", [("why", base_codec::json_str(why))])
+  }
   match h.handle { Some(id) => { let _ = self.call("ws.close", socket_arg(id)) }; None => () }
   if h.opening != 0L { h.stale_open = true }
   h.handle = None
@@ -250,6 +258,8 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.asked_nonce = ""
   h.reconfigure_by = 0L
   h.announced = []
+  h.memory_loaded.clear()
+  h.memory_sync.clear()
   h.outbox = []
   h.out_at = 0
   h.out_bytes = 0

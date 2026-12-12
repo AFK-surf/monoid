@@ -248,7 +248,7 @@ test("chat things cold VM steps per turn stay bounded with 13 candidates at 2k a
         sql.all = read;
         assert.equal(count, expected);
         assert.match(pass, /INDEXED BY entry_things/);
-        assert.match(JSON.stringify(read("EXPLAIN QUERY PLAN " + pass, [S, 7, latest])), /USING INDEX entry_things/);
+        assert.match(JSON.stringify(read("EXPLAIN QUERY PLAN " + pass, [S, 7, 1, latest])), /USING INDEX entry_things/);
         assert.ok(peak > 0 && peak <= 4500, JSON.stringify({ peak, count, size }));
         peaks.push(peak);
         windows.push(count);

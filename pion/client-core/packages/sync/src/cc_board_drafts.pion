@@ -881,6 +881,16 @@ fn ClientCore::board_drafts_value(self : ClientCore, ws : String) -> Result[base
     Some(sub) => {
       self.board_take_kept(ws)?
       let h = self.board_held_read(ws)?
+      // Change only the records decoded for this read. Keep the stored title and revision.
+      for i in 0..<h.drafts.length() {
+        let d = h.drafts[i]
+        if !d.gone && d.owner == sub && d.encoding < 1 && d.title.contains("@[") {
+          let title = self.expand_chat_refs(d.station, d.title)
+          if title != d.title {
+            h.drafts[i] = views::BoardDraftRecord::{ ..d, title, encoding: 1 }
+          }
+        }
+      }
       Ok(views::project_board_drafts(h.drafts, sub))
     }
     None => Ok(views::project_board_drafts([], ""))

@@ -1168,24 +1168,34 @@ test "vault_pending clears when vault.approve succeeds so buttons do not stay st
 }
 
 ///|
-test "a secret_save request on an untrusted device (noKey) guides to Vault authorization without secret inputs and lets 不存 call vault.deny" {
-  new_run()
-  let calls = []
-  let src = vault_src(["r1"], true, calls, save=true, set_up=false)
-  let t = ask_card(src, save=true, typed="token", answer="noKey")
-  t.draw()
-  if !(t.find("这台设备未获授权") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1066: expected true") }
-  if !(t.find("前往授权") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1067: expected true") }
-  if !(t.query(.Button, label="不存") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1068: top-right dismiss button 不存") }
-  if !(t.find("开启密钥库") is Option::None) { panic("assertion failed at vault_cards_wbtest.mbt:1069: expected true") }
-  let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
-  if !(faults.is_empty()) { panic("assertion failed at vault_cards_wbtest.mbt:1071: save noKey audit: " + faults.join(" | ")) }
-  t.click(.Button, label="不存")
-  t.draw()
-  if !(calls == ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"]) { panic("assert_eq failed at vault_cards_wbtest.mbt:1074") }
-  t.tap_text("前往授权")
-  t.draw()
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Vault)) { panic("assertion failed at vault_cards_wbtest.mbt:1077: expected true") }
+test "a secret_save request on an untrusted device (noKey) opens Security, a missing vault key opens Vault, and 不存 only denies" {
+  for outside in [true, false] {
+    new_run()
+    let calls : Array[String] = []
+    let base = vault_src(["r1"], true, calls, save=true, set_up=false)
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "lock" {
+        let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" }))])
+        let me = settings::obj([("confirmed", if outside { codec::Json::False } else { codec::Json::True })])
+        let lock = settings::obj([("locked", codec::Json::True), ("canSign", codec::Json::True), ("me", me), ("own", own)])
+        sfbase::Topic::{ value: Some(lock), error: None, version: 1 }
+      } else { (base.topic_read)(name, params) }
+    } }
+    let t = ask_card(src, save=true, typed="token", answer="noKey")
+    t.draw()
+    if t.find("这台设备未获授权") is None || t.find("开启密钥库") is Some(_) || vt_field(t) is Some(_) { panic("unexpected secret input or setup") }
+    let action = if outside { "去批准这台设备" } else { "前往授权" }
+    if t.query(.Button, label=action) is None || t.query(.Button, label="不存") is None { panic("missing noKey actions") }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+    if !faults.is_empty() { panic("save noKey audit: " + faults.join(" | ")) }
+    t.click(.Button, label="不存")
+    t.draw()
+    if !(calls == ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"]) { panic("expected one denial") }
+    t.tap_text(action)
+    t.draw()
+    let target = if outside { settings::Route::Security } else { settings::Route::Vault }
+    if sfbase::app.nav.top() != sfbase::Page::Setting(target) || calls.length() != 1 { panic("wrong noKey route or automatic approval") }
+  }
 }
 
 ///|

@@ -252,12 +252,12 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   ] as const) {
     const out = runKey(slot, parts);
     assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
-    assert.equal(out.git_prefix, "pion-station-git-host-v1-");
-    assert.equal(out.git_seed_prefix, "pion-station-git-v1-");
-    assert.equal(out.git_key, `pion-station-git-host-v1-${"4".repeat(64)}`);
+    assert.equal(out.git_prefix, "pion-station-git-host-v2-");
+    assert.equal(out.git_seed_prefix, "pion-station-git-v2-");
+    assert.equal(out.git_key, `pion-station-git-host-v2-${"4".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"2".repeat(64)}`), `${slot} uses HOST_SOURCES`);
     // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
-    assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v\d+-$/);
+    assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v2-$/);
   }
 
   for (const [slot, parts] of [
@@ -269,9 +269,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   ] as const) {
     const out = runKey(slot, parts);
     assert.equal(out.git_scope, "station", `${slot} (${parts}) scope`);
-    assert.equal(out.git_prefix, "pion-station-git-v1-");
+    assert.equal(out.git_prefix, "pion-station-git-v2-");
     assert.equal(out.git_seed_prefix, "");
-    assert.equal(out.git_key, `pion-station-git-v1-${"3".repeat(64)}`);
+    assert.equal(out.git_key, `pion-station-git-v2-${"3".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"1".repeat(64)}`), `${slot} uses SOURCES`);
   }
 
@@ -708,7 +708,7 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   const hostGitLocksLine = pionCas.split("\n").find((l) => l.includes("HOST_GIT_LOCKS:"))?.trim();
   assert.ok(hostSourcesLine && warmer.includes(hostSourcesLine), "macos-pion-cache.yml HOST_SOURCES must match pion-cas/action.yml");
   assert.ok(hostGitLocksLine && warmer.includes(hostGitLocksLine), "macos-pion-cache.yml HOST_GIT_LOCKS must match pion-cas/action.yml");
-  assert.ok(pionCas.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS"));
+  assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS"));
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
   const lookupBlocks = warmer.split(/\n(?= {6}- id: hit-)/).slice(1);
   assert.equal(lookupBlocks.length, 5, "expected 5 lookup-only cache probes in check job");

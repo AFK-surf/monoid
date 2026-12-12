@@ -1822,6 +1822,7 @@ function pushed(live: J, runtime: string): { liveSteps: { id: string; step: stri
   const flag = (e: J, k: string): boolean => e?.[k] === true;
   const liveSteps = (Array.isArray(live?.steps) ? live.steps : [])
     .filter((st: J) => !flag(st, "subagent") && s(st, "step") !== "tool")
+    .slice(-1) // Older stations can send several unfinished steps. Only the last one is current.
     .map((st: J) => ({ id: s(st, "id"), step: s(st, "step"), text: s(st, "step") === "text" ? t("core-logic.history.live.writing") : t("core-logic.history.live.thinking") }));
   const p = live?.phase;
   const phase =

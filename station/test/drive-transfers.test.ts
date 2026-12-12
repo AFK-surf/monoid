@@ -83,6 +83,12 @@ test("within a station: files and folders copied, what is there already kept bes
   await transfers.idle();
   assert.equal(transfers.get(asked.id)!.state, "failed");
   assert.match(transfers.get(asked.id)!.error!, /already/);
+  assert.deepEqual(transfers.get(asked.id)!.errorCode, { key: "station.refused.drive.nameTaken", args: { name: "a.txt" } });
+  // Kept with the transfer on disk, and cleared once it is taken up again.
+  assert.deepEqual(JSON.parse(readFileSync(join(s.data, "drive-transfers", `${asked.id}.json`), "utf8")).errorCode, { key: "station.refused.drive.nameTaken", args: { name: "a.txt" } });
+  transfers.retry("a@x", asked.id);
+  assert.equal("errorCode" in transfers.get(asked.id)!, false);
+  assert.equal("error" in transfers.get(asked.id)!, false);
 });
 
 for (const alias of [false, true]) test(`replacing a local source through ${alias ? "an aliased" : "the same"} root keeps the source`, async () => {
@@ -95,6 +101,7 @@ for (const alias of [false, true]) test(`replacing a local source through ${alia
   await transfers.idle();
   assert.equal(t.state, "failed");
   assert.equal(readFileSync(join(s.root, "note.txt"), "utf8"), "the only copy");
+  assert.deepEqual(t.errorCode, { key: "station.refused.drive.wouldRemoveSource" });
 });
 
 for (const move of [false, true]) test(`a local ${move ? "move" : "copy"} into the source's child is refused before writing`, async () => {
@@ -107,6 +114,7 @@ for (const move of [false, true]) test(`a local ${move ? "move" : "copy"} into t
   assert.equal(t.state, "failed");
   assert.equal(readFileSync(join(s.root, "project", "note.txt"), "utf8"), "original");
   assert.equal(existsSync(join(s.root, "project", "child", "project")), false);
+  assert.deepEqual(t.errorCode, { key: "station.refused.drive.intoItself" });
 });
 
 test("a replacement containing a later source is refused before replacing any destination", async () => {
@@ -122,6 +130,7 @@ test("a replacement containing a later source is refused before replacing any de
   assert.equal(readFileSync(join(s.root, "note.txt"), "utf8"), "old note", "an earlier destination was not trashed");
   assert.equal(readFileSync(join(s.root, "folder", "note.txt"), "utf8"), "new note");
   assert.equal(readFileSync(join(s.root, "folder", "folder", "only.txt"), "utf8"), "only copy");
+  assert.deepEqual(t.errorCode, { key: "station.refused.drive.wouldRemoveSource" });
 });
 
 test("keeping both can still duplicate a local file in its own folder", async () => {
@@ -185,10 +194,12 @@ for (const remote of [false, true]) for (const move of [false, true]) test(`a ${
     }, { state: "failed", sourceShown: true, sourceUnseen: true, destinationOld: true, destinationShown: false });
     assert.match(transfers.get(t.id)!.error!, /project\/deep.*too many entries/);
     assert.deepEqual(transfers.get(t.id)!.items, [], "a partial walk is not kept for retry");
+    assert.deepEqual(transfers.get(t.id)!.errorCode, remote ? undefined : { key: "station.refused.drive.tooManyEntries", args: { path: "project/deep" } }, "another station's words lose their code on the way");
     a.drive.list = list;
     transfers.retry("a@x", t.id);
     await transfers.idle();
     assert.equal(transfers.get(t.id)!.state, "done", transfers.get(t.id)!.error);
+    assert.equal("errorCode" in transfers.get(t.id)!, false);
     assert.equal(readFileSync(join(b.root, "dst", "project", "deep", "shown.txt"), "utf8"), "shown");
     assert.equal(readFileSync(join(b.root, "dst", "project", "deep", "unseen.txt"), "utf8"), "unseen");
     assert.equal(existsSync(join(a.root, "project")), !move);

@@ -5,7 +5,7 @@ import { type Bytes, bytesOf, guardBytes, withBytes } from "../mesh/bus.ts";
 import { oneBytes } from "../mesh/files.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Lang } from "../ops/i18n.ts";
-import { FAST_SETTLE_MS, MOVED_MOST, type Moved, type Read, SETTLE_MS, type StationRows } from "./stats.ts";
+import { FAST_SETTLE_MS, type Moved, noteMoved, type Read, SETTLE_MS, type StationRows } from "./stats.ts";
 
 type Json = any;
 
@@ -216,9 +216,7 @@ export function peerChangeNotifier(options: {
   const trying = new Map<string, Told>();
   const merge = (told: Told) => {
     if (told.usage) pending.usage = true;
-    if (told.keys === null) { pending.whole = true; return; }
-    for (const t of told.keys.threads) pending.threads.add(t);
-    for (const k of told.keys.sessions) pending.sessions.add(k);
+    noteMoved(pending, told.keys ?? undefined);
   };
   const clearRetries = () => {
     for (const stop of retries.values()) stop();
@@ -234,7 +232,7 @@ export function peerChangeNotifier(options: {
       // Its tries spent: the next telling says any chat moved, so the peers that did not take it read this one whole,
       // and its spending again; one that said only spending, its spending alone.
       trying.delete(ws);
-      if (told.keys === null || told.keys.threads.length > 0 || told.keys.sessions.length > 0) pending.whole = true;
+      if (told.keys === null || told.keys.threads.length > 0 || told.keys.sessions.length > 0) noteMoved(pending);
       if (told.usage) pending.usage = true;
       return;
     }
@@ -278,7 +276,7 @@ export function peerChangeNotifier(options: {
     clearRetries();
     const said = pending;
     pending = { threads: new Set(), sessions: new Set(), whole: false, usage: false };
-    const keys: ChangedKeys = said.whole || said.threads.size + said.sessions.size > MOVED_MOST
+    const keys: ChangedKeys = said.whole
       ? null : { threads: [...said.threads].sort((a, b) => a - b), sessions: [...said.sessions].sort() };
     const told: Told = { keys, usage: said.usage };
     const seen = new Set<string>();
@@ -293,11 +291,7 @@ export function peerChangeNotifier(options: {
   return {
     nudge(moved) {
       if (closed) return;
-      if (moved === undefined || (moved.threads === undefined && moved.sessions === undefined)) pending.whole = true;
-      else {
-        for (const t of moved.threads ?? []) if (Number.isSafeInteger(t) && t > 0) pending.threads.add(t);
-        for (const k of moved.sessions ?? []) if (typeof k === "string") pending.sessions.add(k);
-      }
+      noteMoved(pending, moved);
       if (settle !== null) return;
       settle = after(settleMs, () => { // timer: burst debouncing
         settle = null;

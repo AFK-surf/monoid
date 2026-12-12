@@ -22,6 +22,7 @@ import { type DraftFile, type DraftRecord, type KeptDraft, DRAFTS_MOST, DraftRef
 import { canonical } from "../preset-records.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
+import { expand as expandRefs } from "../refs.ts";
 import { StationAddr } from "../station/addr.ts";
 import type { Value } from "../store.ts";
 import { Priority } from "../sync/scheduler.ts";
@@ -99,7 +100,10 @@ export class BoardDraftViews implements Owner {
     if (who === null) return { ok: { drafts: [] } };
     const drafts = liveDrafts(heldOf(this.#inner.data, ws).drafts)
       .filter((d) => d.owner === who.sub)
-      .map((d) => ({ id: d.id, title: d.title, station: d.station, stationName: d.stationName, ...(d.encoding === 1 ? { encoding: 1 as const } : {}), ...(d.files.length > 0 ? { files: d.files.map((f) => ({ id: f.id, name: f.name })) } : {}) }));
+      .map((d) => {
+        const title = d.encoding !== 1 && d.title.includes("@[") ? expandRefs(this.#inner.data, d.station, d.title) : d.title;
+        return { id: d.id, title, station: d.station, stationName: d.stationName, ...(d.encoding === 1 || title !== d.title ? { encoding: 1 as const } : {}), ...(d.files.length > 0 ? { files: d.files.map((f) => ({ id: f.id, name: f.name })) } : {}) };
+      });
     return { ok: { drafts } };
   }
 

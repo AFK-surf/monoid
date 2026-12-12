@@ -1094,7 +1094,12 @@ pub fn usage_of(u : base_codec::Json, lang : String) -> (base_codec::Json, base_
 /// `pushed`: the steps in flight (thinking, writing) and where the turn stands with the model.
 pub fn history_pushed(live : base_codec::Json, runtime : String, lang : String) -> (Array[(String, String, String)], base_codec::Json) {
   let steps : Array[(String, String, String)] = []
-  for st in hw_arr(live, "steps") {
+  // Older stations can send several unfinished steps. Only the last one is current.
+  let all = hw_arr(live, "steps")
+  let mut i = all.length()
+  while i > 0 {
+    i -= 1
+    let st = all[i]
     if hw_flag(st, "subagent") || hw_s(st, "step") == "tool" {
       continue
     }
@@ -1106,6 +1111,7 @@ pub fn history_pushed(live : base_codec::Json, runtime : String, lang : String) 
         if step == "text" { i18n::tr(lang, "core-logic.history.live.writing") } else { i18n::tr(lang, "core-logic.history.live.thinking") },
       ),
     )
+    break
   }
   let p = hw_at(live, "phase")
   let phase = match p {

@@ -4,9 +4,7 @@ import "host_connects"
 import "host_shim"
 import "base_codec"
 import "sql_db"
-import "parse_claude"
 import "station_drivers"
-import "station_ops"
 import "station_sessions"
 import "station_store"
 import "station_tools"
@@ -193,182 +191,6 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
 fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : String, key : base_codec::Json, kind : String, by : base_codec::Json) -> Result[Unit,String] {
   self.app.gen().counters.now = now_ms.to_double()
   self.store("startTurnFor",[base_codec::json_str(id),key,base_codec::json_str(kind),by])
-}
-
-fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None) -> (String, station_store::EntryNotice) {
-  let trimmed = msg.trim()
-  let why = first_line_trimmed(trimmed)
-  let cls = parse_claude::classify_result(trimmed)
-  if trimmed == "" {
-    let code = station_ops::notice_code("station.notice.failed", failed=true)
-    return ("⚠️ The turn failed.", station_store::EntryNotice::coded(code))
-  }
-  if trimmed == "rate_limit" || trimmed.starts_with("rate_limit:") || cls == "rate_limit" {
-    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ Rate limit reached: " + why }
-    let code = station_ops::notice_code("station.notice.rateLimit", failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  if trimmed == "auth" || trimmed.starts_with("auth:") || cls == "auth" {
-    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ Authentication failed: " + why }
-    let code = station_ops::notice_code("station.notice.auth", failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  if trimmed == "model_unsupported" {
-    let w_lang = match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
-    let why_text = w_lang.tr("station.failure.modelUnsupported", [])
-    let text = "⚠️ " + w_lang.tr("station.notice.cannotStartWhy", [("why", why_text)])
-    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.failure.modelUnsupported"))], failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  if trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed == "model_unsupported" || trimmed.starts_with("model_unsupported:") || cls == "model_unsupported" || trimmed.contains("model is not supported") {
-    let clean_why = if trimmed.starts_with("model_unsupported:") {
-      first_line_trimmed(trimmed.slice(18, trimmed.length()))
-    } else if trimmed.starts_with("model:") {
-      first_line_trimmed(trimmed.slice(6, trimmed.length()))
-    } else {
-      why
-    }
-    let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ The model failed: " + clean_why }
-    let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(clean_why))], failed=true)
-    return (text, station_store::EntryNotice::coded(code))
-  }
-  let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ The turn failed: " + why }
-  let code = station_ops::notice_code("station.notice.failedWhy", args=[("why", base_codec::json_str(why))], failed=true)
-  (text, station_store::EntryNotice::coded(code))
-}
-
-fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_kind : TurnFailKind) -> (String, station_store::EntryNotice) {
-  let raw = msg.trim().replace("```", "ʼʼʼ")
-  let why_key = if station_common::ascii_lower(raw).contains("not enough messages") {
-    "station.context.tooShort"
-  } else {
-    match fail_kind {
-      TurnFailKind::Auth => "station.failure.auth"
-      TurnFailKind::RateLimit => "station.failure.rateLimit"
-      TurnFailKind::Overloaded => "station.failure.overloaded"
-      TurnFailKind::Model | TurnFailKind::ModelUnsupported => "station.failure.model"
-      TurnFailKind::Other => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
-        "auth" => "station.failure.auth"
-        "refused" => "station.failure.refused"
-        "blocked" => "station.failure.blocked"
-        "rate_limit" => "station.failure.rateLimit"
-        "overloaded" => "station.failure.overloaded"
-        "network" => "station.failure.network"
-        "context" => "station.failure.context"
-        "model" => "station.failure.model"
-        _ => "station.failure.other"
-      }
-    }
-  }
-  let head = "⚠️ " + words.tr("station.notice.compactFailed", [("why", words.tr(why_key, []))])
-  let text = if raw == "" { head } else { head + "\n\n```\n" + raw + "\n```" }
-  let code = station_ops::notice_code("station.notice.compactFailed", args=[("why", station_ops::notice_code(why_key))], failed=true)
-  (text, station_store::EntryNotice::coded(code))
-}
-
-fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "") -> Result[Option[Map[String, base_codec::Json]], String] {
-  e.app.gen().counters.now = now_ms.to_double()
-  let id = base_codec::json_str(turn)
-  let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok(None)
-    Err(err) => return Err(err.message)
-  }
-  let is_compact = text_column(row, "kind") == "compact"
-  if is_compact {
-    let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])
-    let w_lang = match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
-    match error {
-      None => {
-        let text = w_lang.tr("station.notice.compacted", [])
-        let code = station_ops::notice_code("station.notice.compacted")
-        let _ = turn_notice_at(db, key, turn, text, now_ms, bind_retry=false, notice=Some(station_store::EntryNotice::coded(code)), owner=owner, w_opt=w_opt, data=data)
-      }
-      Some(msg) => {
-        let (text, coded) = compact_failed_notice_payload(w_lang, msg, fail_kind)
-        let _ = turn_notice_at(db, key, turn, text, now_ms, bind_retry=false, notice=Some(coded), owner=owner, w_opt=w_opt, data=data)
-      }
-    }
-  } else {
-    match error {
-      Some(msg) => {
-        match fail_kind {
-          TurnFailKind::Model => {
-            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ The model failed: " + first_line_trimmed(msg) }
-            let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(first_line_trimmed(msg)))], failed=true)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=owner, w_opt=w_opt, data=data)
-          }
-          TurnFailKind::RateLimit => {
-            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Rate limit reached: " + first_line_trimmed(msg) }
-            let code = station_ops::notice_code("station.notice.rateLimit", failed=true)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=owner, w_opt=w_opt, data=data)
-          }
-          TurnFailKind::Auth => {
-            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Authentication failed: " + first_line_trimmed(msg) }
-            let code = station_ops::notice_code("station.notice.auth", failed=true)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=owner, w_opt=w_opt, data=data)
-          }
-          TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::Other => {
-            let (text, coded) = failed_turn_notice_payload(msg, words=words)
-            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded), owner=owner, w_opt=w_opt, data=data)
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  let detail = match error {
-    Some(msg) => {
-      // A compaction's failure is said by its own notice and never waits for a refill (`waiting_timers.pion`).
-      base_codec::json_str(if is_compact { msg } else { failure_detail(fail_kind, msg, ran=ran) })
-    }
-    None => base_codec::json_null()
-  }
-  e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
-  if keep_running { return Ok(None) }
-  e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
-  Ok(Some(row))
-}
-
-fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, ran : Bool = false, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None) -> Result[Unit,String] {
-  let words = match w_opt {
-    Some(w) if data != "" => Some(host_upkeep::config_lang(w, data))
-    _ => None
-  }
-  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, fail_kind=fail_kind, ran=ran, words=words, owner=owner, w_opt=w_opt, data=data)? {
-    Some(r) => r
-    None => return Ok(())
-  }
-  let turn_tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-  match (w_opt, group_bridge) {
-    (Some(w), Some(gb)) if data != "" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
-    _ => ()
-  }
-  let decl = text_column(row,"declared")
-  match (opener,opener_state(decl,error,text_column(row,"need"))) {
-    (Some(tell),Some((state,words))) => tell(turn,key,state,words)
-    _ => ()
-  }
-  if error.is_some() || decl == "" { return Ok(()) }
-  let about_tid : Option[Int64] = match sql_db::row_val(row, "about_thread") {
-    Num(d, _) if d > 0.0 => Some(d.to_int64())
-    _ => None
-  }
-  match (w_opt, comma_bridge) {
-    (Some(w), Some(cb)) if data != "" => {
-      comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
-      slack_stands_at_on_finish(w, data, db, key, about_tid, decl, text_column(row, "need"), slack_live)
-    }
-    _ => ()
-  }
-  Ok(())
-}
-
-// `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
-fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None) -> Result[Unit,String] {
-  // (the turn's end at the actor's clock: its owner's, a test's virtual one too, where no hooks are given)
-  let clock = match hooks { Some(_) => hooks; None => match owner { Some(o) => o.hooks; None => None } }
-  finish_with(Some(w), e, db, key, turn, error, hooks_wall_ms(w, clock), comma_bridge=comma_bridge, group_bridge=group_bridge, data=data, s_opt=s_opt, keep_running=keep_running, opener=opener, remote_live=remote_live, fail_kind=fail_kind, owner=owner)
 }
 
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):
@@ -595,7 +417,14 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         Some(LoginReady(t, renews)) => Ok((t, renews))
         Some(LoginRefused(why)) => Err(why)
         Some(LoginWaiting) => return wait_login_start(e, owner, st)
-        None => owner.borrow.take_login(w,owner,profile_id,text_column(row,"runtime"),text_column(row,"ws"),tui=int_column(row,"tui")==1L)
+        None => {
+          // A nudge or a restart can come straight here, without the pending input queue.
+          // Keep the opening turn until its own workspace gets an answer, including a refusal.
+          let rt = text_column(row,"runtime")
+          let ws = text_column(row,"ws")
+          if owner.borrow.waits(w, owner, profile_id, rt, ws, local=false) { return wait_login_start(e, owner, st) }
+          owner.borrow.take_login(w,owner,profile_id,rt,ws,tui=int_column(row,"tui")==1L)
+        }
       }
       let (lent, renews) = match taken {
         Ok(v) => v
@@ -735,7 +564,7 @@ fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(Strin
 
 fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
   if owner.rooms.held(key) { return Err(Held) }
-  if owner.active.get(key).is_some() || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) { return Err(Busy) }
+  if owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) { return Err(Busy) }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.archived_at IS NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
     Ok(Some(r)) => r
@@ -776,7 +605,7 @@ fn try_compact_to_cap(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
     _ => return false
   }
   if sql_db::row_val(row, "context_before") is Null { return false }
-  if owner.active.contains(key) || owner.waiting.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) {
+  if owner.active.contains(key) || owner.waiting.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return false
   }
   match compact_chat(w, s, e, db, owner, key, auto=true) {
@@ -825,7 +654,7 @@ fn retry_failed_preflight(db : sql_db::Db, owner : TurnOwner, key : String, raw_
     Ok(None) => return Err((404, "unknown session"))
     Err(err) => return Err((500, err.message))
   }
-  if owner.rooms.held(key) || owner.active.get(key).is_some() || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) {
+  if owner.rooms.held(key) || owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return Err((409, "session is busy"))
   }
   let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {

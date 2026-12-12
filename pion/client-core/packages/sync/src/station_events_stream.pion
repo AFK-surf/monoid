@@ -352,7 +352,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
 
 /// Apply a batch of pre-parsed real Station SSE events in a SINGLE `sql::Burst` transaction,
 /// matching `client/core-ts/src/station/sync.ts:1848-2164`.
-/// Advances `self.last_event_id` ONLY after the SQLite transaction commits successfully.
+/// Commit business writes before publishing events. A position alone can share a later commit.
 fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[ParsedSseEvent], already_coalesced : Bool = false) -> sql::SqlResult[Int] {
   if events.length() == 0 {
     return sql::SqlResult::Ok(0)
@@ -382,7 +382,9 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let mut pending_last_event_id : Option[String] = None
   let hold_shared = self.marks_pending || self.shared_refetch || (self.shared_viewer.is_none() && self.is_running())
   // (where the device is, as it was before this burst: put back where its writes are rolled back)
+  self.heard_sync_soon_losses()
   let cursor_was = self.cursor.copy()
+  let deferred_heard : Array[Option[String]] = [None]
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
   let unlisted : Array[Bool] = [false]
   self.rows_told_clear()
@@ -562,6 +564,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     let shared_not_saved = hold_shared && (deferred_rows.length() > 0 || self.shared_events.length() > 0)
     if !missed_flag[0] && !shared_not_saved {
       match self.cursor.to_keep() {
+        Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => deferred_heard[0] = Some(id)
         Some(id) => match store::heard_put_in_burst(b, self.workspace, self.heard_address(), id) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
@@ -577,7 +580,16 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     }
     sql::SqlResult::Ok(applied)
   })
-  match res {
+  // Only an empty burst can defer its position. A failed write must take
+  // the same rollback path before any in-memory changes are published.
+  let saved = match (res, deferred_heard[0]) {
+    (sql::SqlResult::Ok(applied), Some(id)) => match self.heard_store(id) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(applied)
+    }
+    _ => res
+  }
+  match saved {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
       self.partial_reads.clear()
@@ -591,6 +603,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
+      if burst.committed() > 0 { self.heard_pending_commit = false }
       let after_entry = self.db.table_generation("entry")
       if before_entry != after_entry {
         let threads = removed_peek_threads.copy()

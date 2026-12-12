@@ -20,6 +20,8 @@
 //   GET    /v1/pool/logins/:id      that sign-in now
 //   POST   /v1/pool/logins/:id/code a code or project the person pasted, typed in once by its `seq`
 //   DELETE /v1/pool/logins/:id      that sign-in ended, its home removed
+//   GET    /v1/bootstrap            one-shot declarative local bootstrap state (updates/bootstrap.ts)
+//   PUT    /v1/bootstrap            apply one-shot local bootstrap (acceptAutoChats + default runtimes) by revision
 //
 // `curl --unix-socket "$STILLFAIL_DATA/run/status.sock" http://station/v1/status` reads it.
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
@@ -34,6 +36,7 @@ import type { FrontLink } from "../ops/health.ts";
 import { AgentsSide, ControlPlane, MeshNative, Paths, Store } from "../services.ts";
 import { parsePoolConfig, type PoolConfig, PoolConfigError, PoolNotKept } from "../share/pool.ts";
 import { parsePoolLoginCode, parsePoolLoginStart, POOL_NOT_POOL, PoolLoginRefused, type PoolLogins } from "../share/pool-login.ts";
+import { BOOTSTRAP_BODY_MOST, BootstrapError, BootstrapManager, type BootstrapRequest, type BootstrapSide, parseBootstrapRequest } from "../updates/bootstrap.ts";
 
 /// Where the socket is.
 export const statusSocket = (data: string) => join(data, "run", "status.sock");
@@ -130,13 +133,15 @@ export function statusOf(i: StatusInput): LocalStatus {
 
 /// What a request on the socket is answered: the status, a stream of it, the account pool's state or config, or
 /// nothing.
-export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | "poolLogin" | null;
+export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | "poolLogin" | "bootstrapGet" | "bootstrapPut" | null;
 export function routeOf(method: string | undefined, url: string | undefined): StatusRoute {
   const u = new URL(url ?? "/", "http://station");
   if (method === "PUT" && u.pathname === "/v1/pool/config") return "poolConfig";
+  if (method === "PUT" && u.pathname === "/v1/bootstrap") return "bootstrapPut";
   if (poolLoginOf(method, u.pathname) !== null) return "poolLogin";
   if (method !== "GET") return null;
   if (u.pathname === "/v1/pool/state") return "poolState";
+  if (u.pathname === "/v1/bootstrap") return "bootstrapGet";
   if (u.pathname === "/healthz") return "health";
   if (u.pathname !== "/v1/status") return null;
   const watch = u.searchParams.get("watch");
@@ -252,10 +257,45 @@ async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: 
   }
 }
 
+async function answerBootstrap(route: "bootstrapGet" | "bootstrapPut", req: IncomingMessage, res: ServerResponse, bootstrap: () => BootstrapSide | null) {
+  const side = bootstrap();
+  if (side === null) return answerJson(res, 503, { error: "the station is starting; ask again" });
+  if (route === "bootstrapPut") {
+    const body = await readBody(req, BOOTSTRAP_BODY_MOST);
+    if (body === null) return answerJson(res, 413, { error: "the bootstrap request is too large" });
+    let parsed: BootstrapRequest;
+    try {
+      parsed = parseBootstrapRequest(JSON.parse(body.toString("utf8") || "null"));
+    } catch (e) {
+      return answerJson(res, 400, { error: e instanceof BootstrapError ? e.message : "the bootstrap request is not JSON" });
+    }
+    try {
+      return answerJson(res, 200, await side.put(parsed));
+    } catch (e) {
+      if (e instanceof BootstrapError) return answerJson(res, e.status, { error: e.message });
+      log.warn("status", "the bootstrap request failed", { error: (e as Error).message });
+      return answerJson(res, 500, { error: "the bootstrap request failed" });
+    }
+  }
+  try {
+    return answerJson(res, 200, await side.get());
+  } catch (e) {
+    if (e instanceof BootstrapError) return answerJson(res, e.status, { error: e.message });
+    log.warn("status", "the bootstrap state was not read", { error: (e as Error).message });
+    return answerJson(res, 500, { error: "the bootstrap state was not read" });
+  }
+}
+
 /// The socket's server: `now` makes the status; `changed` registers a listener for anything it is made of changing
 /// (the store's, the control plane's) and gives back how to take it off; `time` the debounce's clock; `pool` the
-/// account pool's side (none: 503).
-export function statusServer(now: () => LocalStatus, changed: (f: () => void) => () => void, time: Fibers, pool: () => PoolSide | null = () => null) {
+/// account pool's side (none: 503); `bootstrap` the local bootstrap side (none: 503).
+export function statusServer(
+  now: () => LocalStatus,
+  changed: (f: () => void) => () => void,
+  time: Fibers,
+  pool: () => PoolSide | null = () => null,
+  bootstrap: () => BootstrapSide | null = () => null,
+) {
   const watchers = new Set<ServerResponse>();
   let last = "";
   let pending: (() => void) | null = null;
@@ -284,6 +324,12 @@ export function statusServer(now: () => LocalStatus, changed: (f: () => void) =>
     if (route === "poolLogin") {
       void answerPoolLogin(req, res, pool).catch(() => {
         if (!res.headersSent) answerJson(res, 500, { error: "the pool login request failed" });
+      });
+      return;
+    }
+    if (route === "bootstrapGet" || route === "bootstrapPut") {
+      void answerBootstrap(route, req, res, bootstrap).catch(() => {
+        if (!res.headersSent) answerJson(res, 500, { error: "the bootstrap request failed" });
       });
       return;
     }
@@ -447,6 +493,17 @@ export const StatusLive = Layer.effectDiscard(
     const plane = yield* ControlPlane;
     const side = yield* AgentsSide;
     const mesh = yield* MeshNative;
+    let bootstrapOwner: unknown = null;
+    let bootstrapMgr: BootstrapManager | null = null;
+    const bootstrap = () => {
+      const cur = side.current;
+      if (!cur || !cur.taken()) return null;
+      if (bootstrapOwner !== cur) {
+        bootstrapOwner = cur;
+        bootstrapMgr = new BootstrapManager({ data, config: cur.config, updates: () => side.current?.updates ?? null });
+      }
+      return bootstrapMgr;
+    };
     const time = yield* Effect.acquireRelease(Effect.sync(() => new Fibers("status")), (t) => Effect.promise(() => t.close()));
     const waiting = new WaitingTracker(store);
     const now = () => statusOf({
@@ -477,7 +534,7 @@ export const StatusLive = Layer.effectDiscard(
         const s = statusServer(now, changed, time, () => {
           const sharing = side.current?.sharing;
           return sharing ? { state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c), logins: sharing.poolLogins } : null;
-        });
+        }, bootstrap);
         // Any step that fails (a full disk refuses the rename: ENOSPC) leaves the station without its local status,
         // as a listen that fails does, never ends it: a defect here failed the whole layer and the station.
         try {
