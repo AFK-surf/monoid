@@ -362,6 +362,7 @@ export function lockSeen(inner: Inner): Marks {
 export function signerKnown(inner: Inner, id: string | null, read = true): void {
   signers.set(inner, id);
   if (id !== null || read) signerUnreadable.delete(inner);
+  else signerUnreadable.add(inner);
   if (read && inner.data.record(KEYS_SHOWN, "signer") !== id) inner.data.put(KEYS_SHOWN, "signer", id);
   lockSeen(inner).touch("self");
   inner.views?.vaultChanged(null);
@@ -375,18 +376,25 @@ const recovering = new WeakMap<Inner, Set<string>>();
 /// The lock names `id` as this device's signing key and this one keeps another (or none): an iOS update moved the
 /// app's home, which the Keychain items were named by, so it is kept still where an earlier install was. Kept as this
 /// one's again, it signs as before, with no other device to approve it.
-/// While the key cannot be read, nothing is recovered over it (a later view asks again). A recovery that failed (a
-/// past read or the write) is tried again by a later view; one that found none is not.
+/// While the key cannot be read, nothing is recovered over it (a later view asks again). Recovery is held back
+/// (`Signer.recover`'s `may`) once this core's key changed meanwhile (made, paired, read, or the lock's id already
+/// held), before it reads and before it writes. One that failed or was held back is tried again by a later view; one
+/// that found none is not.
 function recover(inner: Inner, id: string): void {
   if (signerUnreadable.has(inner)) return;
   const tried = recovering.get(inner) ?? new Set<string>();
   recovering.set(inner, tried);
   if (tried.has(id)) return;
   tried.add(id);
+  const before = signers.get(inner);
+  const may = () => !signerUnreadable.has(inner) && signers.get(inner) === before && signers.get(inner) !== id;
   inner.runner.fork(
-    Effect.matchEffect(Signer.recover(inner.host, id), {
+    Effect.matchEffect(Signer.recover(inner.host, id, before ?? null, may), {
       onFailure: () => Effect.sync(() => void tried.delete(id)),
-      onSuccess: (s) => Effect.sync(() => void (s && signerKnown(inner, s.id))),
+      onSuccess: (s) => Effect.sync(() => {
+        if (s === "unsettled") tried.delete(id);
+        else if (s) signerKnown(inner, s.id);
+      }),
     }),
   );
 }
@@ -867,10 +875,7 @@ export function install(inner: Inner): void {
     Effect.map(Effect.result(Signer.load(inner.host)), (r) => {
       if (signers.has(inner)) return;
       if (r._tag === "Success") signerKnown(inner, r.success?.id ?? null);
-      else {
-        signerUnreadable.add(inner);
-        signerKnown(inner, null, false);
-      }
+      else signerKnown(inner, null, false);
     }),
     Effect.sync(() => {
       Deferred.doneUnsafe(loaded, Effect.void);

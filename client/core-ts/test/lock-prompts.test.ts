@@ -11,7 +11,7 @@ import { CoreError, HostError } from "../src/error.ts";
 import { t } from "../src/i18n.ts";
 import { type Entry, Signer, entryHash, next, shortCode } from "../src/lock.ts";
 import { utf8 } from "../src/util.ts";
-import { BEHIND_MS, BEHIND_TRIES, Lock, fold, held, lockSeen, pendingHeld, read, refusedAgain, signerKnown } from "../src/views/lock.ts";
+import { BEHIND_MS, BEHIND_TRIES, Lock, fold, held, lockSeen, pendingHeld, read, refusedAgain, signerKnown, signerOf } from "../src/views/lock.ts";
 import { jsonResponse } from "../src/testing.ts";
 import { ME, PHONE, elsewhere, genesis, rig, unhex } from "./lock-rig.ts";
 import { stationLater, stationReplies, status } from "./station-fixture.ts";
@@ -119,7 +119,7 @@ test("a signing key that cannot be read at start is never taken as none: nothing
   });
   const keyWrites: unknown[] = [];
   const set = r.host.secureSet!;
-  r.host.secureSet = (key, value, opts) => (key === Signer.KEY ? Effect.sync(() => void keyWrites.push(value)) : set(key, value, opts));
+  r.host.secureSet = (key, value, opts) => (key === Signer.KEY ? Effect.andThen(Effect.sync(() => void keyWrites.push(value)), set(key, value, opts)) : set(key, value, opts));
   const kept = r.host.secure.get(Signer.KEY)!.value.slice();
   const lock = await r.watch({ topic: "lock", workspace: "ws" });
   await r.host.time.pass(1_000);
@@ -147,6 +147,68 @@ test("a read of the earlier installs' keys that failed is tried again by a later
   await r.host.time.pass(1_000);
   assert.equal((await lock()).signs, true);
   assert.equal(Effect.runSync(Signer.load(r.host))!.id, signerOfLock(r));
+});
+
+/// A rig keeping no key, whose lock names one an earlier install kept, with the read of the earlier installs' keys held.
+async function heldRecovery() {
+  const r = await rig((me) => ({ ws: genesis("ws", me, true) }), (host) => {
+    host.securePastValues.set(Signer.KEY, [host.secure.get(Signer.KEY)!.value]);
+    host.secure.delete(Signer.KEY);
+    host.storage.delete(Signer.KEY);
+  });
+  const release = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  const past = r.host.securePast!;
+  r.host.securePast = (key) => {
+    asked.resolve();
+    return Effect.andThen(Effect.promise(() => release.promise), past(key));
+  };
+  const lock = await r.watch({ topic: "lock", workspace: "ws" });
+  await asked.promise;
+  return { r, lock, release: () => release.resolve() };
+}
+
+test("a key made while a recovery waits on the earlier installs' keys is the one kept, and the one the view signs with", async () => {
+  const { r, lock, release } = await heldRecovery();
+  const inner = r.core.inner;
+  // A person's action meanwhile: its key made (it takes its turn after the recovery's) and put forward.
+  const made = Effect.runPromise(Effect.map(Signer.make(inner.host), (s) => (signerKnown(inner, s.id), s.id)));
+  release();
+  const id = await made;
+  await r.host.time.pass(1_000);
+  await lock();
+  assert.equal(Effect.runSync(Signer.load(inner.host))!.id, id, "the key a person's action was given is the one kept");
+  assert.equal(signerOf(inner), id, "and the one the view signs with");
+});
+
+test("a recovery whose key changed while it waited writes nothing", async () => {
+  const { r, lock, release } = await heldRecovery();
+  const inner = r.core.inner;
+  // (the signer made known is the lock's already: what is found is no longer wanted)
+  signerKnown(inner, signerOfLock(r));
+  release();
+  await r.host.time.pass(1_000);
+  await lock();
+  assert.equal(r.host.secure.has(Signer.KEY), false, "nothing written over the key that came meanwhile");
+  assert.equal(signerOf(inner), signerOfLock(r));
+});
+
+test("a recovery that found none is not asked again by a later view", async () => {
+  let asks = 0;
+  const r = await rig((me) => ({ ws: genesis("ws", me, true) }), (host) => {
+    host.secure.set(Signer.KEY, { value: new Uint8Array(32).fill(9), user: false });
+    host.securePastValues.set(Signer.KEY, [new Uint8Array(32).fill(7)]);
+    const past = host.securePast!;
+    host.securePast = (key) => ((asks += 1), past(key));
+  });
+  const lock = await r.watch({ topic: "lock", workspace: "ws" });
+  await r.host.time.pass(1_000);
+  assert.equal((await lock()).signs, false);
+  assert.equal(asks, 1);
+  lockSeen(r.core.inner).touch("lock ws");
+  await r.host.time.pass(1_000);
+  await lock();
+  assert.equal(asks, 1, "settled as none: not asked again");
 });
 
 test("a station's refusal names the workspace and the code to approve, where the device is not in that workspace's lock", async () => {
