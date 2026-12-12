@@ -43,7 +43,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       match self.router.take_answered_retained() {
         Some(_) => {
           let key = protocol::topic_key(topic)
-          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key }, topic_key=Some(key))
         }
         None => ()
       }

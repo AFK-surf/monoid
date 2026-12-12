@@ -245,11 +245,7 @@ pub fn ClientCore::slack_said_read(self : ClientCore, st : String, key : String)
 pub fn ClientCore::chat_reads_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   let ident = chat_ident(topic)
   // (another subscription of the same chat still shown keeps what it reads: a split view, a compact one beside)
-  for t in self.all_active_topics() {
-    if t.name == "chat" && chat_ident(t) == ident {
-      return
-    }
-  }
+  if self.holders.reads.contains(ident) || self.extra_held(fn(t) { t.name == "chat" && chat_ident(t) == ident }) { return }
   self.transcripts.chat_agents.remove(ident)
   let was = match self.transcripts.chat_reads.get(ident) { Some(p) => p; None => return }
   self.transcripts.chat_reads.remove(ident)

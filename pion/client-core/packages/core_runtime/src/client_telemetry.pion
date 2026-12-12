@@ -296,6 +296,7 @@ fn client_startup_step(sess : RuntimeSession, key : String, spent : Int64) -> Un
 }
 
 struct ChatOpeningTrace {
+  holders : protocol::SubOrder
   span : mesh::Span
   generation : Int64
   mut computes : Int64

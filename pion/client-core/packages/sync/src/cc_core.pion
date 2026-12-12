@@ -100,6 +100,8 @@ pub struct ClientCore {
   station_admitted_epochs : Map[String, Int64]
   inflight_confirm_refresh : Map[String, Bool]
   chat_peeks : ChatPeekStore
+  peek_readers : PeekReaders
+  mut peek_db : Option[sql::Sql]
   // what searches shown found on each station (`stationSearch`, cc_station_search.pion)
   station_searches : StationSearches
   mut cloud_me_changes : CloudMeChanges
@@ -404,9 +406,9 @@ pub struct ClientCore {
   restore_check_seqs : Map[String, Int64]
   mut restore_check_next : Int64
   chat_windows : Map[String, Int]
-  /// The `chat` topics `core_runtime`'s own subscriptions hold, by id (`runtime_chat_held`): a chat window they name is
-  /// still in use (`chat_window_in_use`).
-  runtime_chats : Map[Int64, protocol::Topic]
+  holders : TopicHolders
+  runtime_holders : Map[Int64, protocol::Topic]
+  mut extra_indexed : Bool
   // windows moved by the person (`chat.older` …, cc_calls_chat_pages.pion), by `<station>:t:<thread>`
   chat_pages : Map[String, ChatPage]
   chat_places : Map[String, Option[(Int, Option[Double])]]
@@ -414,7 +416,8 @@ pub struct ClientCore {
   former_places_reading : Map[String, Array[Bool]]
   mut former_place_host : Option[FormerPlaceHost]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
-  chat_sub_targets : Map[Int64, (String, Option[Int])]
+  chat_sub_targets : ChatTargets
+  snapshot_counts : ChatCounts
   chat_row_dest_ws : Map[Int64, String]
   station_workloads : Map[String, base_codec::Json]
   station_workload_keys : Array[String]
@@ -556,7 +559,15 @@ pub fn ClientCore::new(
   }
   let md_stores = store::MdStores::new(db, station, on_stale=Some(stale))
   let md_store = md_stores.default_store
-  let router = protocol::Slice1Router::new(db, md_store, workspace=workspace, md_stores=Some(md_stores))
+  let holders = TopicHolders::new()
+  let peek_readers = PeekReaders::new()
+  let router = protocol::Slice1Router::new(db, md_store, workspace=workspace, md_stores=Some(md_stores),
+    on_sub_change=Some(fn(id : Int64, was : Option[protocol::Topic], now : Option[protocol::Topic]) {
+      holders.change(was, now)
+      holders.rows.change(id, was, now)
+      if was is Some(old) && old.name == "chatPeek" { peek_readers.drop(id) }
+      if now is Some(t) && t.name == "chatPeek" { peek_readers.add(id, t) }
+  }))
   let core = ClientCore::{
     workspace: workspace,
     station: station,
@@ -584,6 +595,8 @@ pub fn ClientCore::new(
     station_admitted_epochs: Map::new(),
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
+    peek_readers,
+    peek_db: None,
     station_searches: station_searches,
     cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
     links_recaused: [],
@@ -778,14 +791,17 @@ pub fn ClientCore::new(
     restore_check_seqs: Map::new(),
     restore_check_next: 0L,
     chat_windows: Map::new(),
-    runtime_chats: Map::new(),
+    holders,
+    runtime_holders: Map::new(),
+    extra_indexed: false,
     chat_pages: Map::new(),
     chat_places: Map::new(),
     chat_place_order: [],
     former_places_reading: Map::new(),
     former_place_host: None,
     chat_sub_snapshots: Map::new(),
-    chat_sub_targets: Map::new(),
+    chat_sub_targets: ChatTargets::new(),
+    snapshot_counts: ChatCounts::new(),
     chat_row_dest_ws: Map::new(),
     station_workloads: Map::new(),
     station_workload_keys: [],
