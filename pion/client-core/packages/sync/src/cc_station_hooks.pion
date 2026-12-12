@@ -51,6 +51,22 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  let reads = self.chat_page_reads
+  let db = self.db
+  let history = self.history
+  events.on_entry_numbers = fn(before, after, numbers) -> Unit {
+    if !db.is_read_only() { history.entry_suffix_committed(db.id, station, before, after, numbers) }
+  }
+  events.on_entries_committed = fn(before, after, threads) -> Unit {
+    if db.is_read_only() || reads.things_kept.length() == 0 { return }
+    for th in threads { reads.things_kept.remove(station + "\u{1}" + th.to_string()) }
+    for key in reads.things_kept.keys() {
+      match reads.things_kept.get(key) {
+        Some(c) if c.db_id == db.id && c.entry_gen == before => c.entry_gen = after
+        _ => ()
+      }
+    }
+  }
   let pages = self.chat_pages
   events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
   events.log_indices = Some(self.log_indices)
@@ -223,6 +239,8 @@ fn ClientCore::wire_station_hooks(
     is_removal : Bool,
   ) -> Unit {
     if is_removal {
+      // A pending detail can answer after the deletion commits but before the frame drains.
+      for key in sessions { self.transcripts.detail_reading.remove(tk(station, key)) }
       for th in threads {
         let key = chat_page_key(station, th)
         if self.chat_pages.get(key).is_some() {
@@ -430,7 +448,6 @@ fn ClientCore::wire_station_hooks(
     let drawn_pages = self.forget_drawn_chats_pages(st, ids)
     self.workspace_marks_changed(st, ids)
     self.classify_rows_changed(st)
-    self.local_outbox.settle_rows_changed(st)
     let batch_threads : Map[Int, Bool] = Map::new()
     for th in staged_row_threads.keys() { batch_threads.set(th, true) }
     staged_row_threads.clear()
@@ -438,10 +455,13 @@ fn ClientCore::wire_station_hooks(
     for sk in staged_row_sessions.keys() { batch_sessions.set(sk, true) }
     staged_row_sessions.clear()
     let changed : Array[(String, String)] = []
+    let ids_set : Map[String, Bool] = Map::new()
     for i in 0..<ids.length() {
       changed.push((st, ids[i]))
       batch_sessions.set(ids[i], true)
+      ids_set.set(ids[i], true)
     }
+    self.local_outbox.settle_rows_changed(st, changed_ids=Some(ids_set), changed_threads=Some(batch_threads), changed_sessions=Some(batch_sessions))
     let sc = self.prepare_chats_changed_scope(
       st, ids,
       preset_threads=Some(batch_threads),
@@ -474,7 +494,12 @@ fn ClientCore::wire_station_hooks(
     self.forget_drawn_stations(ws)
     self.choose_overview_came(st, changed=Some(changed), delta=delta)
     self.forms_station_changed(st)
-    self.pc_station_written(ws)
+    match delta {
+      Some(d) if !d.pc_changed => ()
+      _ => self.pc_station_written(ws)
+    }
+    let refresh_updates = overview_changes_updates(changed, delta)
+    let refresh_settings = overview_changes_settings_page(changed, delta)
     self.puts_known(st)
     if changed.contains("origin") {
       self.station_origin_noted(st)
@@ -482,7 +507,7 @@ fn ClientCore::wire_station_hooks(
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }
-    if changed.contains("software") || overview_changes_model(changed, delta=delta) {
+    if refresh_updates {
       self.arm_station_updates_stale_wake()
     }
     if overview_changes_chats(changed) { self.refresh_chats_after_overview(ws) }
@@ -507,6 +532,8 @@ fn ClientCore::wire_station_hooks(
         let eff = if sc.length() > 0 { sc } else { self.workspace }
         (ws.length() == 0 || eff == ws) && (changed.contains("profiles") || overview_changes_profiled(changed, delta=delta))
       } else if t.name == "stationUpdates" || t.name == "fleet" || t.name == "settings" {
+        if t.name == "stationUpdates" && !refresh_updates { return false }
+        if t.name == "settings" && !refresh_settings { return false }
         // (the workspace's settings count the stations whose overviews say their automatic decisions and archiving,
         // `views.ts` `settings`)
         let sc = topic_text(t, "scope")
@@ -645,6 +672,10 @@ pub fn ClientCore::prepare_chats_changed_scope(
               }
               let rs = j_str(doc, "session")
               if rs.length() > 0 { batch_sessions.set(rs, true) }
+              for agent in present::cj_arr(doc, "agents") {
+                let key = j_str(agent, "key")
+                if key.length() > 0 { batch_sessions.set(key, true) }
+              }
             }
             base_codec::JsonParseResult::Err(_) => ()
           }

@@ -103,6 +103,36 @@ test("a signed-in client's spans go on to Google Cloud as still.fail cloud's ser
   }
 });
 
+const otherError = { key: "error.type", value: { stringValue: "_OTHER" } };
+
+test("Cloud Trace gets an error type only for failed spans that lack one, across resources and scopes", async (t) => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  t.after(() => h.close());
+  const tokens = await h.login("alice");
+  const expected = JSON.parse(batch("mesh.connect"));
+  const [first] = expected.resourceSpans;
+  const [root] = first.scopeSpans[0].spans;
+  root.status = { code: 2, message: "detail stays in status" };
+  const child = { ...root, parentSpanId: root.spanId, spanId: "00f067aa0ba902b8", status: { code: "2" }, attributes: [
+    { key: "stillfail.hedged", value: { boolValue: true } },
+  ] };
+  first.scopeSpans.push({ spans: [child, { status: { code: 1 } }, { status: { code: 0 } }, {}, { status: { code: "ERROR" } }] });
+  const named = { status: { code: "STATUS_CODE_ERROR" }, attributes: [null] as unknown[] };
+  const empty = { status: { code: 2 }, attributes: [{ key: "error.type", value: { stringValue: "" } }] };
+  expected.resourceSpans.push({ resource: { attributes: [] }, scopeSpans: [{ spans: [
+    { status: { code: 2 }, attributes: [{ key: "error.type", value: { stringValue: "timeout" } }] },
+    null, 42, { status: { code: 2 }, attributes: {} }, named, empty,
+  ] }] });
+  const response = await post(h, JSON.stringify(expected), { authorization: `Bearer ${tokens.access_token}` });
+  assert.equal(response.status, 202);
+  root.attributes = [otherError];
+  child.attributes.push(otherError);
+  named.attributes.push(otherError);
+  empty.attributes = [otherError];
+  assert.deepEqual(sent(google.got[0]!.body), expected);
+});
+
 // A device's ways through the relays are compared network by network (mesh.speed): its spans carry the carrier and the
 // province Cloudflare saw them come from, never the address; what the sender said of its network itself is not kept.
 test("a client's spans carry the network they came from", async () => {
@@ -163,9 +193,14 @@ test("a station's spans are signed with its key, over the body", async () => {
   const h = await harness({ telemetry: google.answer });
   try {
     const station = await enrolled(h);
-    const body = batch("GET /admin/api/threads");
+    const expected = JSON.parse(batch("station.task"));
+    const root = expected.resourceSpans[0].scopeSpans[0].spans[0];
+    root.status = { code: 2 };
+    const body = JSON.stringify(expected);
     assert.equal((await post(h, body, await signed(h, station, body))).status, 202);
     assert.equal(google.got.length, 1);
+    root.attributes = [otherError];
+    assert.deepEqual(sent(google.got[0]!.body), expected);
     // Another body under the same signature, an old signature, or a key that is not enrolled: refused.
     assert.equal((await post(h, batch("forged"), await signed(h, station, body))).status, 401);
     assert.equal((await post(h, body, await signed(h, station, body, h.now() - 600))).status, 401);
@@ -466,9 +501,11 @@ test("each scheduled task is a trace of its own: done, slow (a WARN line too) or
     await cron();
     const failed = (await ofModels(3))[2]!;
     assert.equal(failed.at["stillfail.cron.ok"], false);
+    assert.equal(failed.at["error.type"], "_OTHER");
     assert.deepEqual(failed.status, { code: 2 });
     const line = await google.until((got) => ownLines(got, "checkModels failed")[0]);
     assert.equal(line.severityText, "ERROR");
+    assert.equal(line.at["error.type"], undefined);
     assert.equal(line.at["log.target"], "cron");
     assert.equal(line.at["log.task"], "checkModels");
     assert.match(line.at["log.error"], /models\.dev/);
@@ -502,7 +539,7 @@ test("a call nobody traced is a trace of its own when slow, refused for its rate
     assert.equal(failed.kind, 2);
     assert.equal(failed.parentSpanId, undefined);
     assert.deepEqual(failed.status, { code: 2 });
-    assert.deepEqual(failed.at, { "http.request.method": "GET", "http.route": "/v1/models", "http.response.status_code": 502, "stillfail.sampled_reason": "5xx" });
+    assert.deepEqual(failed.at, { "http.request.method": "GET", "http.route": "/v1/models", "http.response.status_code": 502, "stillfail.sampled_reason": "5xx", "error.type": "_OTHER" });
 
     // Slow: 2 s of the cloud's clock waiting for models.dev.
     models = "slow";

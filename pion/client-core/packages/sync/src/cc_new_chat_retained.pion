@@ -97,10 +97,10 @@ fn ClientCore::new_chat_stamp(self : ClientCore, topic : protocol::Topic, value 
     None => present::choose_station_id(addr)
   }
   let scope_ws = self.new_chat_scope(topic)
-  Some(self.new_chat_read_once(fn() -> String { self.new_chat_stamp_of(scope_ws, addr, id) }))
+  self.new_chat_read_once(fn() -> Option[String] { self.new_chat_stamp_of(scope_ws, addr, id) })
 }
 
-fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : String, id : String) -> String {
+fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : String, id : String) -> Option[String] {
   let or_null = fn(v : Option[base_codec::Json]) -> base_codec::Json {
     match v {
       Some(x) => x
@@ -117,43 +117,26 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
     match picked { Some((p, at, _)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
     or_null(self.choose_lent_for(addr, "new")),
   ]
-  // whether its chats are assigned across the workspace's stations now (`choose_is_auto_mode`, which reads the
-  // stations up only where none is kept), and among which: a station taking automatic assignment, up or down, moves it
-  let ups : Array[Array[base_codec::Json]] = []
-  let online = fn() -> Array[base_codec::Json] {
-    if ups.length() == 0 {
-      ups.push(match self.choose_online(scope_ws) { Ok((up, _)) => up; Err(_) => [] })
+  // Only automatic assignment depends on the pool. With a fixed station the background
+  // refresh updates the displayed count without reading every online station on reopen.
+  if choose_can_assign(kept, picked) {
+    let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
+    let candidates = self.choose_auto_pool(up, choose_allowlisted(up))
+    let auto = self.choose_is_auto_mode(scope_ws, up, picked, pool=candidates, kept=kept)
+    chosen.push(base_codec::json_bool(auto))
+    chosen.push(base_codec::json_int(candidates.length()))
+    if auto {
+      let pool : Array[base_codec::Json] = []
+      for s in candidates { pool.push(or_null(present::cj_get(s, "station"))) }
+      chosen.push(base_codec::json_arr(pool))
+    } else {
+      // With no choice and no automatic assignment the first online station wins.
+      chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
     }
-    ups[0]
-  }
-  // (as `choose_is_auto_mode` decides it, the station kept read once: a preset binding its stations, never; automatic
-  // assignment kept, always; a station kept, never; none kept, by the stations up)
-  let binds_stations = match picked {
-    Some((p, _, _)) => present::preset_binds(p).1.is_some()
-    None => false
-  }
-  let auto = if binds_stations {
-    false
-  } else if kept == present::AUTO_STATION {
-    true
-  } else if kept.length() > 0 {
-    false
-  } else {
-    self.choose_is_auto_mode(scope_ws, online(), picked)
-  }
-  let pool : Array[base_codec::Json] = []
-  if auto {
-    for s in self.choose_auto_pool(online(), choose_allowlisted(online())) {
-      pool.push(or_null(present::cj_get(s, "station")))
-    }
-  }
-  chosen.push(base_codec::json_bool(auto))
-  chosen.push(base_codec::json_arr(pool))
-  // (where none kept is listed and none is assigned: the station it starts on is the first up, `choose_new_chat`'s
-  // `online[0]`, or none, which another coming up moves)
-  if !auto && kept != id {
-    let up = online()
-    chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
+  } else if kept != id {
+    // A fixed choice that no longer resolves falls back to the first online station.
+    // Do not reuse that fallback without checking the current order.
+    return None
   }
   // (the words `problem` is said in)
   chosen.push(base_codec::json_str(self.lang))
@@ -209,7 +192,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       }
     }
   }
-  base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(chosen), base_codec::json_arr(block)]))
+  Some(base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(chosen), base_codec::json_arr(block)])))
 }
 
 /// Page `value` kept of `topic`, as it is to be answered now: `None` where what it asks before it is made does not

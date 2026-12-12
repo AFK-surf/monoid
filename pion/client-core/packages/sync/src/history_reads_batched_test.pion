@@ -35,7 +35,7 @@ fn hrb_count_entry_numbers(ran : Array[String]) -> Int {
 fn hrb_count_batch_queries(ran : Array[String]) -> Int {
   let mut n = 0
   for s in ran {
-    if s.starts_with("SELECT k.value, COALESCE(t.last, 0), COUNT(e.n)") {
+    if s == store::sql_history_entries_batch() {
       n += 1
     }
   }
@@ -192,19 +192,19 @@ test "history_entries_batch covers all 6 cases, preserves unordered ids, and avo
     sql::SqlResult::Err(_) => panic("batch failed")
   }
   hrb_must(sums.length() == 6, "expected 6 summaries")
-  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[0])) == "/threads/1/entries?limit=50", "case 1 empty")
-  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[1])) == "/threads/2/entries?after=3&limit=50", "case 2 behind")
-  hrb_must(core.history_entries_read_summary(station, sums[2]).is_none(), "case 3 complete")
-  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[3])) == "/threads/4/entries?from=1&to=50", "case 4 contiguous suffix")
-  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[4])) == "/threads/6/entries?limit=50", "case 6a last=0 empty")
-  hrb_must(core.history_entries_read_summary(station, sums[5]).is_none(), "case 6b last=0 contiguous")
+  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[0], HoleProbes::new(), [false])) == "/threads/1/entries?limit=50", "case 1 empty")
+  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[1], HoleProbes::new(), [false])) == "/threads/2/entries?after=3&limit=50", "case 2 behind")
+  hrb_must(core.history_entries_read_summary(station, sums[2], HoleProbes::new(), [false]).is_none(), "case 3 complete")
+  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[3], HoleProbes::new(), [false])) == "/threads/4/entries?from=1&to=50", "case 4 contiguous suffix")
+  hrb_must(hrb_path(core.history_entries_read_summary(station, sums[4], HoleProbes::new(), [false])) == "/threads/6/entries?limit=50", "case 6a last=0 empty")
+  hrb_must(core.history_entries_read_summary(station, sums[5], HoleProbes::new(), [false]).is_none(), "case 6b last=0 contiguous")
   hrb_must(hrb_count_entry_numbers(sh.ran) == 0, "zero entry_numbers scans for cases 1-4 and 6")
 
   let hole_sums = match store::history_entries_batch(core.db, station, [5]) {
     sql::SqlResult::Ok(xs) => xs
     sql::SqlResult::Err(_) => panic("hole batch failed")
   }
-  hrb_must(hrb_path(core.history_entries_read_summary(station, hole_sums[0])) == "/threads/5/entries?from=3&to=4", "case 5 internal hole")
+  hrb_must(hrb_path(core.history_entries_read_summary(station, hole_sums[0], HoleProbes::new(), [false])) == "/threads/5/entries?from=3&to=4", "case 5 internal hole")
   hrb_must(hrb_count_entry_numbers(sh.ran) == 1, "exactly 1 entry_numbers scan for internal hole")
 
   // Unordered ids strictly preserve input order via `ORDER BY k.rowid`.
@@ -231,7 +231,7 @@ test "history_start deterministic barrier cancels stale sweep after slice 1 with
         batches_before_sweep2_ids[0] = total_batches[0]
       }
     }
-    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), COUNT(e.n)") {
+    if stmt == store::sql_history_entries_batch() {
       total_batches[0] = total_batches[0] + 1
       match core_box[0] {
         Some(c) if !triggered[0] => {
@@ -271,14 +271,12 @@ test "history_start deterministic barrier cancels stale sweep after slice 1 with
 
   sh.ran.clear()
   core.history_start(DL_ST)
-  for _ in 0..<24 {
-    let _ = rt.run_ready()
-  }
+  rt.advance(0)
   hrb_must(triggered[0], "barrier fired on slice 1")
-  // Exact accounting: sweep 1 slice 1 (1) + sweep 2 first (3: 64+64+2) + sweep 2 idle first (3: 64+64+2, older=0) = 7.
-  // If sweep 1 failed to cancel, batches_before_sweep2_ids would be 3 and total_batches would be 9.
+  // Exact accounting: sweep 1 slice 1 (1) + sweep 2 first (20 + 44 + 64 + 2) + sweep 2 idle (20 + 44 + 64 + 2) = 9.
+  // If sweep 1 failed to cancel, batches_before_sweep2_ids would be 4 and total_batches would be 12.
   hrb_must(batches_before_sweep2_ids[0] == 1, "expected exactly 1 batch before sweep 2 started, got " + batches_before_sweep2_ids[0].to_string())
-  hrb_must(total_batches[0] == 7, "expected exact total_batches == 7, got " + total_batches[0].to_string())
+  hrb_must(total_batches[0] == 9, "expected exact total_batches == 9, got " + total_batches[0].to_string())
   hrb_must(core.history_link(DL_ST).sweep == 2, "sweep 2 active")
   hrb_must(core.history_link(DL_ST).first_done == 2, "sweep 2 completed")
   hrb_must(hrb_count_entry_numbers(sh.ran) == 0, "zero entry_numbers scans")
@@ -290,7 +288,7 @@ test "history_idle_on releases station lane on Preempt so focused task runs befo
   let order : Array[String] = []
   let idle_slices : Array[Int] = [0]
   let (core, _sh) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
-    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), COUNT(e.n)") {
+    if stmt == store::sql_history_entries_batch() {
       match core_box[0] {
         Some(c) if c.history_link(DL_ST).first_done == 1 => {
           idle_slices[0] = idle_slices[0] + 1
@@ -344,9 +342,7 @@ test "history_idle_on releases station lane on Preempt so focused task runs befo
   let _ = core.db.exec("COMMIT")
 
   core.history_start(DL_ST)
-  for _ in 0..<32 {
-    let _ = rt.run_ready()
-  }
+  rt.advance(0)
   hrb_must(!core.history_link(DL_ST).rest_owed, "idle prepare resumed and finished after preemption")
   hrb_must(order.length() >= 3, "expected idle-1, focused, idle-2..., got " + order.join(","))
   hrb_must(order[0] == "idle-1" && order[1] == "focused" && order[2] == "idle-2", "focused must preempt before idle slice 2: " + order.join(","))
@@ -397,7 +393,7 @@ test "history_entries_batch SQL error during history_idle_on fails closed and ke
   let core_box : Array[Option[ClientCore]] = [None]
   let fail_idle_batch : Array[Bool] = [true]
   let (core, _sh) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
-    if fail_idle_batch[0] && stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), COUNT(e.n)") {
+    if fail_idle_batch[0] && stmt == store::sql_history_entries_batch() {
       match core_box[0] {
         Some(c) if c.history_link(DL_ST).first_done == 1 => {
           return Some(shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }))
@@ -433,11 +429,14 @@ test "history_entries_batch SQL error during history_idle_on fails closed and ke
   let _ = core.db.exec("COMMIT")
 
   core.history_start(DL_ST)
-  for _ in 0..<24 {
-    let _ = rt.run_ready()
-  }
+  rt.advance(0)
   hrb_must(core.history_link(DL_ST).first_done == 1, "first layer completed")
-  hrb_must(core.history_link(DL_ST).rest_owed, "SQL error during idle prepare must leave rest_owed = true")
+  let link = core.history_link(DL_ST)
+  hrb_must(link.rest_owed && !link.probing, "SQL error must release the wake and preserve the cursor")
+  fail_idle_batch[0] = false
+  core.history_idle_on(DL_ST)
+  rt.advance(0)
+  hrb_must(!link.probing && !link.rest_owed, "resumed after the error")
 }
 
 test "entry_span_committed does not advance cached span when database is read-only" {
@@ -524,9 +523,7 @@ test "legacy pre-batch history_each resumes rest via per-GET when workspace leav
   // Focus another workspace so `OPS_WS` is out of view when `POST /batch` returns 404 no route -> `history_each`.
   core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
   core.history_start(DL_ST)
-  for _ in 0..<24 {
-    let _ = rt.run_ready()
-  }
+  rt.advance(0)
   let link = core.history_link(DL_ST)
   hrb_must(link.each_sweep == 1 && link.first_done == 1, "legacy history_each recorded each_sweep and first_done")
   hrb_must(link.rest_owed, "rest remains owed while workspace is out of view")
@@ -535,9 +532,7 @@ test "legacy pre-batch history_each resumes rest via per-GET when workspace leav
 
   // Switch focus back to `OPS_WS`: `history_idle_on` must resume in `each_mode = true` and fetch older threads via GET.
   core.history_focus(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
-  for _ in 0..<32 {
-    let _ = rt.run_ready()
-  }
+  rt.advance(0)
   hrb_must(!link.rest_owed, "rest_owed cleared after legacy each_mode idle prepare completed")
   let after_log = core.history_asked_log()
   for oid in 1..=5 {

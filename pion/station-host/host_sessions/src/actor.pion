@@ -102,7 +102,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     prepare_actor_startup(w, owner, data, connects)
-    match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
+    // (the kept sends' table made, the process before's file in it, what it keeps within its time read: before any member)
+    match owner.once.recover(db, clock_now_ms(w)) { Some(e) => io_eprintln(w,e); None => () }
     reconcile_claimed_handover(db, handed)
     match take_up_left(w,db,owner,grace,handed.agents,runtimes=handed.runtimes,handed_turns=if handed.has_snapshot { Some(handed.turns) } else { None }) {
       Ok(_) => match status_procs { Some(sp) => { sp.sync_runners(owner.active, owner.warm, owner.left); sp.mark_taken_up() }; None => () }
@@ -577,6 +578,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
         if serving && (wait_ms < 0L || system_cards.delay(now_tick) < wait_ms) { wait_ms = system_cards.delay(now_tick) }
+        // (a deadline: the earliest kept send's end, those past it swept from the store a few at a time)
+        let once_ms = owner.once.sweep(db, clock_now_ms(w))
+        if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
         watch.at(STEP_WAITING)
         let ev = engine.wait(wait_ms)
@@ -1229,6 +1233,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let settled = host_upkeep::stop_step(w, "sessions settle", stopping_since)
       // Flush coalesced transcript lengths before handover and before `remoting.close()` closes the shared store handle.
       lengths.reader.drain_undelivered_into(lengths, db, owner.mono_ms()); lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))
+      // (the kept sends for the next process, once, as Node's: taking no more, before handover.json, before it holds the store)
+      owner.once.stopping()
       hand_over(w,data,db,owner,left_turns,told)
       profile_logins.close()
       match cards_roster { Some(l) => l.close(); None => () }
@@ -1270,7 +1276,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       drain_mcp_traces(traces, mcp_trace_done)
       traces.close()
       trace_tx.close()
-      owner.once.stopping(); schedule.stop_pending_replies(); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
+      schedule.stop_pending_replies(); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       // Wait for any active archive/restore/command room leases to finish writing and release before returning.
       while owner.rooms.has_active_leases() {

@@ -156,6 +156,47 @@ pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, 
   }
 }
 
+/// Pass 1 of a chat's things read cold (`logThings`, `#thingsMade`): of entries `1..to`, only those that may say
+/// something besides words or change what another says (a web address, files, an edit), in order; the rest (a long
+/// chat's plain words) never leave SQLite nor are parsed. A superset: what is drawn is filtered again once merged.
+pub fn entry_things_rows(db : sql::Sql, station : String, thread : Int, to : Int) -> sql::SqlResult[Array[(Int, String)]] {
+  let idx = if db.verified_tables.contains(ENTRY_THINGS_SEEN) { " INDEXED BY entry_things" } else { "" }
+  let q = "SELECT n, json FROM entry" + idx + " WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND (json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit') ORDER BY n"
+  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(to)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[(Int, String)] = []
+      for r in rows {
+        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Pass 2 of a chat's things read cold (`logAt`): the entries numbered `ns` held (the messages edits of pass 1 change
+/// that pass 1 did not bring), in order, by the table's key.
+pub fn entry_rows_at(db : sql::Sql, station : String, thread : Int, ns : Array[Int]) -> sql::SqlResult[Array[(Int, String)]] {
+  if ns.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let ids : Array[base_codec::Json] = []
+  for n in ns {
+    ids.push(base_codec::json_int(n))
+  }
+  let params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]
+  match db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n", params=params) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[(Int, String)] = []
+      for r in rows {
+        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
 /// How many of a log's items are held and the last (`logSpan`'s `count`, `max`): `(0, 0)` for none.
 pub fn log_span(db : sql::Sql, table : String, station : String, thread : Int) -> sql::SqlResult[(Int, Int)] {
   let q = if table == "letter" {

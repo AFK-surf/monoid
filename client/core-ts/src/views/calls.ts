@@ -774,7 +774,7 @@ export class ViewCalls {
         if (picked.closes) {
           // (the card's own label and its id: the station keeps and decides by those, not by the words shown here)
           const op = yield* request("decision.close", { station: c.station, thread: c.thread, seq: c.seq, option: picked.label, ...(picked.id !== undefined ? { optionId: picked.id } : {}) });
-          const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null);
+          const change = local.changing(c.station, c.thread, "", { card: null, decision: null }, null, c.seq);
           const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op }, progress, at, ctx));
           local.changed(change, result._tag === "Success", inner.data.rowsRev(c.station));
           return yield* settle(result);

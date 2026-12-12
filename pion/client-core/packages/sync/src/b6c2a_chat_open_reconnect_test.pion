@@ -410,7 +410,7 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       }
       return shell::AskResult::Ok(base_codec::json_arr(out))
     }
-    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM json_each") {
+    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN ") {
       let st = p_str(p, 1)
       let out : Array[base_codec::Json] = []
       match base_codec::json_parse(p_str(p, 0)) {

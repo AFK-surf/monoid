@@ -187,22 +187,26 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
   const compiler = pionc();
   if (!fs.existsSync(bin)) {
     // The station fixture can feed the running session, with no test entry point in the shipped ABI.
-    // Keep the fixture path deterministic when `PION_COLD_RUNTIME_FIXTURE_ROOT` is set so `--release`
-    // reuses the workspace's CAS dependency objects instead of recompiling them in debug mode.
-    const packages = path.join(repoRoot, "pion/client-core/packages");
-    const fixtureBase = process.env.PION_COLD_RUNTIME_FIXTURE_ROOT || path.join(dir, "fixture");
-    const fixtureRoot = path.join(fixtureBase, "pion");
-    const peers = path.join(fixtureRoot, "client-core/packages");
-    if (process.env.PION_COLD_RUNTIME_FIXTURE_ROOT) fs.rmSync(fixtureBase, { recursive: true, force: true });
-    fs.mkdirSync(peers, { recursive: true });
-    for (const name of ["base", "rules", "plugin_registry", "plugin_sdk"]) fs.symlinkSync(path.join(repoRoot, "pion", name), path.join(fixtureRoot, name), "dir");
-    for (const name of fs.readdirSync(packages)) {
-      if (name !== "core_runtime") fs.symlinkSync(path.join(packages, name), path.join(peers, name), "dir");
+    // (CI: `PION_COLD_RUNTIME_WORKSPACE` is a copy of the job's test workspace, core_runtime a member of it, so every
+    // package is built from the same place in it as parity_cli's and takes its `--release` objects from the CAS.)
+    const workspace = process.env.PION_COLD_RUNTIME_WORKSPACE;
+    let runtime;
+    if (workspace) {
+      runtime = path.join(workspace, "pion/client-core/packages/core_runtime");
+    } else {
+      const packages = path.join(repoRoot, "pion/client-core/packages");
+      const fixtureRoot = path.join(dir, "fixture", "pion");
+      const peers = path.join(fixtureRoot, "client-core/packages");
+      fs.mkdirSync(peers, { recursive: true });
+      for (const name of ["base", "rules", "plugin_registry", "plugin_sdk"]) fs.symlinkSync(path.join(repoRoot, "pion", name), path.join(fixtureRoot, name), "dir");
+      for (const name of fs.readdirSync(packages)) {
+        if (name !== "core_runtime") fs.symlinkSync(path.join(packages, name), path.join(peers, name), "dir");
+      }
+      runtime = path.join(peers, "core_runtime");
+      fs.cpSync(path.join(packages, "core_runtime"), runtime, { recursive: true });
     }
-    const runtime = path.join(peers, "core_runtime");
-    fs.cpSync(path.join(packages, "core_runtime"), runtime, { recursive: true });
-    fs.copyFileSync(path.join(packages, "../test/b6d1b1b_runtime_entries_test.pion"), path.join(runtime, "src/budget_station_event.pion"));
-    execFileSync(compiler, ["build", "--release", "--no-main", "--emit-staticlib", lib, runtime], { cwd: repoRoot });
+    fs.copyFileSync(path.join(repoRoot, "pion/client-core/test/b6d1b1b_runtime_entries_test.pion"), path.join(runtime, "src/budget_station_event.pion"));
+    execFileSync(compiler, ["build", "--release", "--no-main", "--init-symbol", "budget_runtime_init", "--emit-staticlib", lib, workspace ? path.relative(workspace, runtime) : runtime], { cwd: workspace || repoRoot });
     const rt = process.env.PION_RT_LIB || path.resolve(path.dirname(fs.realpathSync(compiler)), "../lib/libpionrt.a");
     execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-Werror",
       "pion/client-core/test/parity-b6d2-budgets-host.c", "pion/client-core/packages/core_runtime/native/core_runtime_test_host.c",

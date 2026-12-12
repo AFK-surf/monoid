@@ -81,16 +81,17 @@ test("the app's scripts go as their build brotlied them, and what a build names 
       // (brotlied once, by the build and not again by the Worker: the client undoes it once and has the file; what the
       // answer says of its encoding Miniflare keeps to itself, test/web.test.ts reads it)
       assert.equal(await br.text(), "// the app, as mbui-web built it", at);
-      assert.equal(br.headers.get("cache-control"), "public, max-age=31536000, immutable", at);
+      assert.equal(br.headers.get("cache-control"), "public, max-age=31536000, immutable, no-transform", at);
       assert.equal(br.headers.get("x-content-type-options"), "nosniff", at);
       const plain = await fetch("/mbui/app.js?b=123", { headers: { "accept-encoding": "gzip" } });
       assert.notEqual(plain.headers.get("content-encoding"), "br", at);
+      assert.doesNotMatch(plain.headers.get("cache-control") ?? "", /no-transform/, at);
       assert.equal(await plain.text(), "// the app, as mbui-web built it", at);
       const host = await fetch("/mbui/host.js?b=123", { headers: { "accept-encoding": "br" } });
       assert.notEqual(host.headers.get("content-encoding"), "br", `host.js has no .br${at}`);
       assert.equal(await host.text(), "// mbui's web host", at);
       // without its build's name it is asked after as before; the page itself is kept by nothing
-      assert.notEqual((await fetch("/mbui/app.js")).headers.get("cache-control"), "public, max-age=31536000, immutable", at);
+      assert.doesNotMatch((await fetch("/mbui/app.js")).headers.get("cache-control") ?? "", /immutable/, at);
       assert.equal((await fetch("/mbui/missing.js?b=123")).headers.get("cache-control"), "no-store", `a missing file is the page${at}`);
     }
   } finally {

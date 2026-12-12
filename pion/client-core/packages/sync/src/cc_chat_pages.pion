@@ -20,6 +20,12 @@ import "views"
 pub struct ChatPagesState {
   wholes : Map[String, Int]
   things_cards : Map[Int64, Map[String, (Int, Option[base_codec::Json])]]
+  things_probes : Map[String, Int]
+  // each chat's things merged (`#thingsKept`), a few chats' at most (`THINGS_KEPT`)
+  things_kept : Map[String, ThingsKept]
+  mut things_tick : Int
+  // how many times a chat's things were read of SQLite (`entry_things_rows`), for tests that count them
+  pub mut things_sql_reads : Int
   outline_people : Map[String, (Int64, Int, Array[present::PersonMeta], Int)]
   mut outline_lru_tick : Int
   mut outline_sql_reads : Int
@@ -33,6 +39,10 @@ pub fn ChatPagesState::new() -> ChatPagesState {
   ChatPagesState::{
     wholes: Map::new(),
     things_cards: Map::new(),
+    things_probes: Map::new(),
+    things_kept: Map::new(),
+    things_tick: 0,
+    things_sql_reads: 0,
     outline_people: Map::new(),
     outline_lru_tick: 0,
     outline_sql_reads: 0,
@@ -47,6 +57,8 @@ fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.deps = PageDependencies::new()
   self.wholes.clear()
   self.things_cards.clear()
+  self.things_probes.clear()
+  self.things_kept.clear()
   self.outline_people.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1
@@ -136,6 +148,23 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
   }
   for k in gone_outline {
     self.outline_people.remove(k)
+  }
+  for key in self.things_probes.keys() {
+    for st in stations {
+      if key.starts_with(st + "\u{1}") { self.things_probes.remove(key) }
+    }
+  }
+  let gone_things : Array[String] = []
+  for k in self.things_kept.keys() {
+    for st in stations {
+      if k.starts_with(st + "\u{1}") {
+        gone_things.push(k)
+        break
+      }
+    }
+  }
+  for k in gone_things {
+    self.things_kept.remove(k)
   }
   for id in self.things_cards.keys() {
     match self.things_cards.get(id) {
@@ -247,31 +276,14 @@ fn page_items(db : sql::Sql, table : String, st : String, th : Int, to : Int, co
 }
 
 /// All of a chat's entries and letters held (`#letters`): those not held asked for once each time it goes further;
-/// none until its summary is.
+/// none until its summary is. Its entries are `page_entries_held`'s; only this reads the `letter` table.
 fn ClientCore::page_letters_held(self : ClientCore, st : String, th : Int) -> Option[(base_codec::Json, Array[(Int, base_codec::Json)], Array[(Int, base_codec::Json)], Bool)] {
-  let (summary, last) = match self.page_summary(st, th) {
-    Some(s) => s
+  let (summary, entries, entries_whole) = match self.page_entries_held(st, th) {
+    Some(h) => h
     None => return None
   }
-  let held_last = match store::log_max_n(self.db, "entry", st, th) {
-    sql::SqlResult::Ok(n) => n
-    _ => 0
-  }
-  let listed_last = last.unwrap_or(0)
-  let latest = if listed_last > held_last { listed_last } else { held_last }
-  let entries = page_items(self.db, "entry", st, th, latest, counted=Some(self.chat_page_reads))
-  let tk = st + "\u{1}" + th.to_string()
-  if entries.length() < latest && (match self.chat_page_reads.wholes.get(tk) { Some(w) => w; None => 0 }) < latest {
-    self.chat_page_reads.wholes.set(tk, latest)
-    self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=1&to=" + latest.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      match r {
-        Ok(_) => self.page_thread_changed(st, th)
-        // (not read: asked again as it is shown again or goes further)
-        Err(_) => self.page_whole_failed(tk, latest)
-      }
-    })
-  }
   // (its letters' own log, as far as its summary or what is held of it says: `channel-kinds.ts` `lettersHead`)
+  let tk = st + "\u{1}" + th.to_string()
   let said = match cj_num_opt(summary, "lettersLast") { Some(n) => n; None => 0 }
   let (_, held_max) = page_span(self.db, "letter", st, th)
   let letters_last = if held_max > said { held_max } else { said }
@@ -281,7 +293,7 @@ fn ClientCore::page_letters_held(self : ClientCore, st : String, th : Int) -> Op
     self.chat_page_reads.wholes.set(lk, letters_last)
     self.read_letters_k(st, th, letters_last, lk)
   }
-  Some((summary, entries, letters, entries.length() >= latest && letters.length() >= letters_last))
+  Some((summary, entries, letters, entries_whole && letters.length() >= letters_last))
 }
 
 fn cj_num_opt(v : base_codec::Json, k : String) -> Option[Int] {
@@ -632,18 +644,23 @@ fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : Stri
 }
 
 /// A chat's messages that say something besides words, as its page draws them (`#things`), with its title and whether
-/// all of it is here; none until its chat and its entries are.
+/// all of it is here; none until its chat and its entries are. Of its entries alone (`page_things_merged`), never its
+/// letters.
 fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int) -> Option[(base_codec::Json, Array[base_codec::Json], Bool, base_codec::Json)] {
   let view = match self.page_chat_view(id, st, th) {
     Some(v) => v
     None => return None
   }
-  let (summary, entries, _, whole) = match self.page_letters_held(st, th) {
+  let (summary, latest, whole) = match self.page_entries_ask(st, th) {
     Some(h) => h
     None => return None
   }
+  let some = match self.page_things_merged(st, th, summary, latest) {
+    Some(ms) => ms
+    None => return None
+  }
   let agents = present::cj_arr(view, "agents")
-  let messages = present::things_messages(summary, agents, entries, self.page_people(st, agents, summary), self.page_md(st, th), self.lang, self.cloud_origin)
+  let messages = present::things_shown(some, agents, self.page_people(st, agents, summary), self.page_md(st, th), self.lang, self.cloud_origin)
   Some((match base_codec::json_get(view, "title") { Some(t) => t; None => base_codec::json_str("") }, messages, whole, view))
 }
 
@@ -808,6 +825,7 @@ pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic)
     }
   }
   let tk = st + "\u{1}" + th.to_string()
+  self.chat_page_reads.things_probes.remove(tk)
   self.chat_page_reads.wholes.remove(tk)
   self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
 }

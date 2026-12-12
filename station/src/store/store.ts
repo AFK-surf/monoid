@@ -835,6 +835,15 @@ export class MessageWriteBusy extends Error {}
 export const WAITING_SYSTEM_CARDS = `SELECT s.thread, s.n, e.ts, e.author, e.at, e.card FROM pending_system_cards s
   JOIN entries e ON e.thread = s.thread AND e.n = s.n AND e.kind = 'message' AND e.author_kind = 'agent'`;
 
+/// A kept message as Node's file carries it (api/admin.ts \`KeptSend\`).
+export type KeptSendRow = { viewer: string; thread: number; key: string; at: number; status: number; headers: Record<string, string>; body: string; workspace?: string };
+/// How long a keyed message's answer is kept (api/admin.ts \`ONCE_KEEP_MS\`, host_mesh \`ONCE_KEEP_MS\`).
+export const KEPT_SEND_MS = 10 * 60_000;
+export const KEPT_SENDS_PAGE = "SELECT rowid AS r, viewer, workspace, thread, key, at, status, headers, body FROM kept_sends INDEXED BY kept_sends_at WHERE at >= ? AND (at > ? OR rowid > ?) ORDER BY at, rowid LIMIT ?";
+export const KEPT_SENDS_PAGE_MOST = 512;
+export const KEPT_SENDS_DROP = "DELETE FROM kept_sends WHERE rowid IN (SELECT rowid FROM kept_sends INDEXED BY kept_sends_at WHERE at <= ? ORDER BY at LIMIT ?)";
+export const KEPT_SENDS_DROP_MOST = 4096;
+
 export class Store {
   readonly db: DatabaseSync;
   readonly backfillPriority: SharedArrayBuffer;
@@ -5285,6 +5294,43 @@ export class Store {
         home ? 1 : 0,
       ) !== undefined
     );
+  }
+
+  /// What a Pion station kept of members' keyed messages with them (`kept_sends`, host_mesh member_once_store.pion)
+  /// still within their ten minutes at `now`, oldest first, read a page at a time by the `at` index: as Node's file
+  /// carries them (`KeptSend`, the body in base64; no workspace for one kept with none). An older store without the
+  /// table has none; any other read error throws so keyed sends wait rather than write twice.
+  keptSendsWithin(now: number): KeptSendRow[] {
+    const out: KeptSendRow[] = [];
+    let lo = now - KEPT_SEND_MS + 1;
+    let after = -1;
+    try {
+      for (;;) {
+        const rows = this.#all(KEPT_SENDS_PAGE, lo, lo, after, KEPT_SENDS_PAGE_MOST);
+        for (const r of rows) {
+          lo = r.at;
+          after = r.r;
+          let headers: Record<string, string> = { "content-type": "application/json" };
+          try { headers = JSON.parse(r.headers); } catch {}
+          out.push({ viewer: r.viewer, thread: r.thread, key: r.key, at: r.at, status: r.status, headers, body: Buffer.from(r.body, "utf8").toString("base64"), ...(r.workspace ? { workspace: r.workspace } : {}) });
+        }
+        if (rows.length < KEPT_SENDS_PAGE_MOST) return out;
+      }
+    } catch (error) {
+      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return [];
+      throw error;
+    }
+  }
+
+  /// Kept messages past their ten minutes at `now` let go, at most `KEPT_SENDS_DROP_MOST` by the `at` index: with
+  /// the hub's archive upkeep, so a store a Pion station handed over keeps none for ever. How many.
+  dropKeptSendsPast(now: number): number {
+    try {
+      return this.#run(KEPT_SENDS_DROP, now - KEPT_SEND_MS, KEPT_SENDS_DROP_MOST);
+    } catch (error) {
+      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return 0;
+      throw error;
+    }
   }
 
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.

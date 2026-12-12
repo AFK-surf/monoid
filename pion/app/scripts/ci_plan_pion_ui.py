@@ -24,17 +24,14 @@ Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
 the workflow file or shared Pion toolchain bootstrap scripts also sets all
 outputs to `true`.
 
-A push to `main` (`--main`) runs a group only where it may end otherwise than it last did: it diffs the commit
-against the last push of `main` this workflow ran (`baseline`: only a run cancelled before any job of it began, as
-the next push replaces one waiting, is passed over) and keeps a group's last result only where that run's every job of the group
-(each matrix entry, and each step of it the group gates) passed there and nothing the group reads changed since. A
-group that run skipped, failed, was cancelled in or ran in part runs again: what it showed was never seen, so no
-result is carried past a run that did not show it. Main maps what changed as a branch does and also by
-`MAIN_INPUTS` (what the jobs read that a branch's plan leaves out); what that maps to no group but a job's sparse
-checkout holds runs that job's groups. A change to this workflow or the toolchain, a repeated attempt (this run's or the
-baseline's), HEAD other than GITHUB_SHA, and anything this cannot read or finds missing (the API, a field, git, a
-deadline) run everything. Each group's reason is logged. `vars.PION_UI_MAIN_PLAN`: `off` skips this (all run),
-`shadow` logs it and runs all.
+On a push to main, the baseline is the last main push that started jobs. A group can reuse a pass
+only if every job, matrix entry and gated step passed and none of its inputs changed. If the baseline
+skipped the group as planned, we can use a pass from the push immediately before it. Both runs must
+have succeeded on the first attempt. Check each diff separately and never follow a second skip.
+
+Main also checks MAIN_INPUTS and unmapped paths in each job's checkout. A workflow or toolchain change,
+a repeat attempt of this run or the baseline, or an unverified baseline commit runs all groups.
+Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shadow`, log the plan and run all.
 """
 from __future__ import annotations
 
@@ -311,6 +308,7 @@ WORKFLOW = ".github/workflows/pion-ui.yml"
 MAIN_RUNS_LOOKED_AT = 5
 MAIN_DEADLINE_S = 45.0
 
+PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
 SMOKE_UI_STEPS = (
     "Run stillfail (20) + sfstorybook (32, 0 upstream-red sig gate)",
     "Run sfapp smoke + core UI craftsmanship suites (1/1)",
@@ -392,6 +390,26 @@ def visible(path: str, sparse: list[str] | None) -> bool:
     return False
 
 
+def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: tuple[str, ...] = ()) -> str | None:
+    if len(found) != 1:
+        return f"{run}: {len(found)} jobs of that name"
+    a = found[0]
+    steps = a.get("steps")
+    if a.get("status") != "completed" or a.get("conclusion") != "success":
+        return f"{run}: {a.get('conclusion') or a.get('status')}"
+    if not isinstance(steps, list) or not steps:
+        return f"{run}: no steps listed"
+    if any(not isinstance(st, dict) or st.get("conclusion") not in ("success", "skipped") for st in steps):
+        return f"{run}: a step did not pass"
+    for name in gated + skipped:
+        hits = [st for st in steps if st.get("name") == name]
+        if len(hits) != 1:
+            return f"{run}: step {name!r} not found once"
+        if hits[0]["conclusion"] != ("skipped" if name in skipped else "success"):
+            return f"{run}: step {name!r} {hits[0]['conclusion']}"
+    return None
+
+
 def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
     """For each group: None where the run's every job of it (each matrix entry, each step of it the group gates)
     shows it passed, else why not. Anything missing is not a pass."""
@@ -400,58 +418,64 @@ def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
         by_name.setdefault(str(a.get("name")), []).append(a)
     out: dict[str, str | None] = {}
     for g in ALL_KEYS:
-        why = None
         for run, gated in GROUP_RUNS[g].items():
-            found = by_name.get(run, [])
-            if len(found) != 1:
-                why = f"{run}: {len(found)} jobs of that name"
+            out[g] = _job_problem(by_name.get(run, []), run, gated)
+            if out[g]:
                 break
-            a = found[0]
-            steps = a.get("steps")
-            if a.get("status") != "completed" or a.get("conclusion") != "success":
-                why = f"{run}: {a.get('conclusion') or a.get('status')}"
-            elif not isinstance(steps, list) or not steps:
-                why = f"{run}: no steps listed"
-            elif any(not isinstance(st, dict) or st.get("conclusion") not in ("success", "skipped") for st in steps):
-                why = f"{run}: a step did not pass"
-            else:
-                for sname in gated:
-                    hits = [st for st in steps if st.get("name") == sname]
-                    if len(hits) != 1 or hits[0].get("conclusion") != "success":
-                        why = f"{run}: step {sname!r} " + (str(hits[0].get("conclusion")) if len(hits) == 1 else "not found once")
-                        break
-            if why:
-                break
-        out[g] = why
     return out
 
 
-def plan_main(paths: list[str], sparse: dict[str, list[str] | None],
-              evidence: dict[str, str | None]) -> tuple[dict[str, bool], dict[str, str]]:
-    """A push to main: what changed since the baseline run, what that run showed passing, and what no rule maps but a
-    job's checkout holds (that job's groups run)."""
+def _planned_skip(group: str, jobs: list[dict]) -> bool:
+    # GitHub skips a matrix before expansion. Require one empty job and no individual entries.
+    for name, gated in {job_of(r): steps for r, steps in GROUP_RUNS[group].items()}.items():
+        found = [j for j in jobs if job_of(j["name"]) == name]
+        if len(found) != 1 or found[0]["name"] != name or found[0].get("status") != "completed":
+            return False
+        if found[0].get("conclusion") == "skipped" and found[0].get("steps") == []:
+            continue
+        # The other group can run the shared smoke job.
+        other = SMOKE_FULLSTACK_STEPS if gated == SMOKE_UI_STEPS else SMOKE_UI_STEPS
+        if not gated or _job_problem(found, name, other, gated):
+            return False
+    return True
+
+
+def _input_changes(paths: list[str], sparse: dict[str, list[str] | None]) -> dict[str, str]:
+    """The first changed input for each affected group."""
     for p in paths:
         if p in ALL_TRIGGER_EXACT:
-            return {k: True for k in ALL_KEYS}, {k: f"changed {ascii(p)}" for k in ALL_KEYS}
+            return {k: f"changed {ascii(p)}" for k in ALL_KEYS}
     groups_of: dict[str, set[str]] = {}
     for g, runs in GROUP_RUNS.items():
         for run in runs:
             groups_of.setdefault(job_of(run), set()).add(g)
-    out = {k: False for k in ALL_KEYS}
     why: dict[str, str] = {}
     for p in paths:
         if not p:
             continue
         mapped = plan_paths([p], main=True)
         for k, v in mapped.items():
-            if v and not out[k]:
-                out[k], why[k] = True, f"changed {ascii(p)}"
+            if v and k not in why:
+                why[k] = f"changed {ascii(p)}"
         if not any(mapped.values()):
             for job, groups in groups_of.items():
                 if visible(p, sparse.get(job)):
                     for k in sorted(groups):
-                        if not out[k]:
-                            out[k], why[k] = True, f"{job}'s checkout holds {ascii(p)}, which no rule maps"
+                        if k not in why:
+                            why[k] = f"{job}'s checkout holds {ascii(p)}, which no rule maps"
+    return why
+
+
+def plan_main(paths: list[str], sparse: dict[str, list[str] | None],
+              evidence: dict[str, str | None]) -> tuple[dict[str, bool], dict[str, str]]:
+    """A push to main: what changed since the baseline run, what that run showed passing, and what no rule maps but a
+    job's checkout holds (that job's groups run)."""
+    return _apply_evidence(_input_changes(paths, sparse), evidence)
+
+
+def _apply_evidence(changed: dict[str, str], evidence: dict[str, str | None]) -> tuple[dict[str, bool], dict[str, str]]:
+    why = changed.copy()
+    out = {k: k in why for k in ALL_KEYS}
     for k in ALL_KEYS:
         if not out[k]:
             if evidence.get(k, "no evidence"):
@@ -478,8 +502,9 @@ def _git(*args: str) -> bytes:
     return subprocess.run(["git", *args], check=True, capture_output=True, timeout=30).stdout
 
 
-def choose_baseline(runs: list[dict], jobs_of, repo: str, run_id: int, run_number: int) -> tuple[dict | None, list[dict], list[str]]:
-    """The newest earlier push of main this workflow ran that was given its jobs, with them; and those passed over.
+def choose_baseline(runs: list[dict], jobs_of, repo: str, run_id: int,
+                    run_number: int) -> tuple[dict | None, list[dict], list[str], dict | None]:
+    """Return the baseline, its jobs, cancellations passed over and the preceding push if the pair is unambiguous.
     Only a run cancelled with no job begun (one a newer push replaced while it waited) is passed over: any other
     run is the baseline, whatever it shows (a run that failed as it started shows nothing passed, so all run). A run
     the listing says too little of to tell whether it is one raises (all run), never lets an older one stand."""
@@ -507,8 +532,54 @@ def choose_baseline(runs: list[dict], jobs_of, repo: str, run_id: int, run_numbe
         if r["conclusion"] == "cancelled" and not any(a.get("steps") or a.get("started_at") for a in api_jobs):
             passed.append(f"run {r['id']}: cancelled before any job began")
             continue
-        return r, api_jobs, passed
-    return None, [], passed
+        # Only the first two main pushes can form a pair. A cancellation or a tie breaks it.
+        prior = None
+        if (not passed and len(cands) >= 2 and cands[0]["run_number"] > cands[1]["run_number"]
+                and (len(cands) == 2 or cands[1]["run_number"] > cands[2]["run_number"])):
+            prior = cands[1]
+        return r, api_jobs, passed, prior
+    return None, [], passed, None
+
+
+def _changes(start: str, end: str) -> list[str]:
+    raw = _git("diff", "--no-renames", "--name-only", "-z", start, end)
+    return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
+
+
+def _plan_passed(jobs: list[dict]) -> bool:
+    return (_job_problem([j for j in jobs if j["name"] == "plan"], "plan", (PLAN_STEP,)) is None
+            and all(j.get("run_attempt") == 1 and j.get("status") == "completed"
+                    and j.get("conclusion") in ("success", "skipped") for j in jobs))
+
+
+def _reuse_skips(prior, base, jobs, jobs_of, head, changed, sparse, deadline) -> set[str]:
+    if any(r["conclusion"] != "success" or r.get("run_attempt") != 1 for r in (prior, base)):
+        return set()
+    start, end = prior["head_sha"], base["head_sha"]
+    if prior["id"] == base["id"] or not re.fullmatch(r"[0-9a-f]{40}", start) or start in (end, head):
+        return set()
+    if not _plan_passed(jobs):
+        return set()
+    skipped = {k for k in ALL_KEYS if k not in changed and _planned_skip(k, jobs)}
+    if not skipped or time.monotonic() >= deadline:
+        return set()
+    _git("merge-base", "--is-ancestor", start, end)
+    # Replay the baseline's plan separately. HEAD may have restored an input to its original value.
+    previous = _input_changes(_changes(start, end), sparse)
+    if skipped.issubset(previous) or time.monotonic() >= deadline:
+        return set()
+    earlier = jobs_of(prior["id"])
+    if time.monotonic() >= deadline or not _plan_passed(earlier):
+        return set()
+    run, _ = _apply_evidence(previous, group_evidence(earlier))
+    return {k for k in skipped if not run[k] and _exact_runs(k, earlier)}
+
+
+def _exact_runs(group: str, jobs: list[dict]) -> bool:
+    # group_evidence checks every expected entry. Reject extra entries or a stray matrix placeholder too.
+    runs = GROUP_RUNS[group]
+    names = {job_of(run) for run in runs}
+    return all(j["name"] in runs for j in jobs if job_of(j["name"]) in names)
 
 
 def main_push(workflow_path: str, log) -> dict[str, bool]:
@@ -538,7 +609,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
             raise ValueError(f"run {rid}: its jobs are not listed whole")
         return jobs
 
-    base, api_jobs, passed = choose_baseline(listing.get("workflow_runs") or [], jobs_of, repo, run_id, run_number)
+    base, api_jobs, passed, prior = choose_baseline(listing.get("workflow_runs") or [], jobs_of, repo, run_id, run_number)
     for x in passed:
         log(f"passed over {x}")
     if base is None:
@@ -555,14 +626,23 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     except subprocess.CalledProcessError:
         log("baseline's commit is not an ancestor of this one: all")
         return all_true
-    raw = _git("diff", "--no-renames", "--name-only", "-z", sha, "HEAD")
-    paths = [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
+    paths = _changes(sha, "HEAD")
     log(f"{len(paths)} files changed since the baseline")
     if base.get("run_attempt") != 1:
         evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_KEYS}
     else:
         evidence = group_evidence(api_jobs)
-    out, why = plan_main(paths, sparse, evidence)
+    if not prior:
+        out, why = plan_main(paths, sparse, evidence)
+    else:
+        changed = _input_changes(paths, sparse)
+        out, why = _apply_evidence(changed, evidence)
+        try:
+            for k in _reuse_skips(prior, base, api_jobs, jobs_of, head, changed, sparse, deadline):
+                out[k] = False
+                why[k] = f"passed in run {prior['id']}, skipped as planned in run {base['id']}, no input changed"
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+            log(f"cannot verify the earlier run ({e}), using the baseline alone")
     for k in ALL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
     return out

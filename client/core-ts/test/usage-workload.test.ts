@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import { Core } from "../src/core.ts";
-import type { Sql } from "../src/host.ts";
+import { AccountDb } from "../src/db/account.ts";
+import { migrate } from "../src/db/schema.ts";
+import { type Sql, SqlError } from "../src/host.ts";
+import { NodeSql } from "../src/hosts/node-sql.ts";
+import { Runner } from "../src/runtime.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
+import { workloadKey } from "../src/station/link.ts";
 import { HostWire } from "../src/station/wire.ts";
-import type { FakeHost } from "../src/testing.ts";
+import { FakeHost } from "../src/testing.ts";
 import { usageWorkloadView, workloadWindow } from "../src/views/usage-workload.ts";
+import { chatDerive } from "../src/views/views.ts";
 import { apply, subscribe, v } from "./helpers.ts";
 import { base, session, started, stationReplies, status } from "./station-fixture.ts";
 import { link, setup, ui, workspace } from "./views-rig.ts";
@@ -645,6 +652,8 @@ function accountSqlOf(s: { host: FakeHost }): () => Sql {
 const workloadOf = (win: { from: number; to: number; stepMs: number }, now: number, agentMilli = 1000): J =>
   makeStationWorkload(win, now, { cpus: 8, memGb: 32, agentMilli, jobMilli: 0, taskMilli: 0, peak: 1, cpuMilli: 2000, memGbUsed: 8, complete: true });
 
+const stationWindowSql = "SELECT address, json FROM station WHERE kind = ? AND kind >= 'memory' AND kind < 'memorz' AND address >= ? AND address < ?";
+
 for (const kept of [true, false]) {
   test(`usageWorkload over 20 stations answering apart reads the workspace's kept windows once, and a kept curve waits for its station's cold /usage (kept=${kept})`, async () => {
     let accountSql: () => Sql = () => { throw new Error("no account db"); };
@@ -660,7 +669,7 @@ for (const kept of [true, false]) {
     db.all = (q: string, ...args: unknown[]) => {
       // deno-lint-ignore no-explicit-any
       const rows = (all as any)(q, ...args);
-      if (q.startsWith("SELECT s.address, s.json FROM json_each(?) AS k CROSS JOIN station AS s")) {
+      if (q === stationWindowSql) {
         batchReads++;
         batchRows += rows.length;
       }
@@ -837,6 +846,99 @@ test("usageWorkload reads a kept curve's window once its station's cold /usage h
   }
 });
 
+async function reconnectUsage(mode: "snapshot" | "resume" | "replace") {
+  const resume = mode === "resume";
+  const overlap = mode === "replace";
+  const s = await started(base(), 0, undefined, ({ gate }) => {
+    gate.marks = true;
+    gate.resumes = resume;
+  });
+  const { host, core } = s;
+  const { stations, data } = core.inner;
+  const station = "ws/st";
+  const win = workloadWindow(7, undefined, host.nowMs(), (ms) => host.utcOffsetMin(ms));
+  const log: string[] = [];
+  const oldDone = Deferred.makeUnsafe<void>();
+  const answer = Deferred.makeUnsafe<void>();
+  const stream = stations.requests.stream.bind(stations.requests);
+  let initial = true;
+  stations.requests.stream = (...args) => {
+    const request = stream(...args);
+    if (!args[1].startsWith("/usage?")) return request;
+    log.push("usage");
+    if (!initial) return Effect.andThen(Deferred.await(answer), request);
+    if (!overlap) return request;
+    // Hold the interrupted request's cleanup until its replacement has started.
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.andThen(Deferred.await(oldDone), Effect.sync(() => { log.push("old closed"); })));
+      const reply = yield* request;
+      return { ...reply, body: { take: Effect.never } };
+    });
+  };
+  stationReplies(host, (req) => {
+    if (req.url.includes("/usage/workload?")) {
+      log.push("workload");
+      return workloadOf(win, host.nowMs());
+    }
+    // A refusal leaves usage due when the stream resumes.
+    if (req.url.includes("/usage?")) return initial && !overlap ? status(404, {}) : { rows: [] };
+    return undefined;
+  });
+  try {
+    const ui = core.connect();
+    subscribe(core, ui, 1, { topic: "stationWorkload", station, from: win.from, to: win.to, stepMs: win.stepMs });
+    await host.settle();
+    assert.ok(data.stationMemory(station, workloadKey(win.from, win.to, win.stepMs)), "window persisted");
+    subscribe(core, ui, 2, { topic: "stationUsage", station });
+    await host.settle();
+    assert.deepEqual(log, ["workload", "usage"]);
+    initial = false;
+    log.length = 0;
+    const old = stations.link(station)!;
+    const streams = s.streams.length;
+    if (overlap) {
+      const topic = { topic: "workspace", workspace: "ws" } as const;
+      const workspace = data.shared(topic);
+      data.update(topic, (w) => ({ ...(w as object), stations: [] }));
+      stations.reconcile();
+      await host.settle();
+      assert.equal(stations.link(station), undefined);
+      data.set(topic, workspace);
+      stations.reconcile();
+      await host.settle();
+      assert.notEqual(stations.link(station), old);
+    } else {
+      assert.equal(old.usageCurrent, false);
+      s.end();
+      await host.time.pass(3_000, 50);
+    }
+    assert.ok(s.streams.length > streams, "station stream reopened");
+    if (resume) assert.ok(s.streams.at(-1)!.path.includes("since="), "stream resumed");
+    assert.deepEqual(log, ["usage"]);
+    if (overlap) {
+      Deferred.doneUnsafe(oldDone, Effect.void);
+      await host.settle();
+      assert.deepEqual(log, ["usage", "old closed"]);
+    }
+    Deferred.doneUnsafe(answer, Effect.void);
+    await host.settle();
+    assert.deepEqual(log, overlap ? ["usage", "old closed", "workload"] : ["usage", "workload"]);
+  } finally {
+    Deferred.doneUnsafe(oldDone, Effect.void);
+    Deferred.doneUnsafe(answer, Effect.void);
+    core.close();
+  }
+}
+
+test("usageWorkload waits for usage on snapshot and resume even when subscribed first", async () => {
+  await reconnectUsage("snapshot");
+  await reconnectUsage("resume");
+});
+
+test("usageWorkload stays behind the replacement usage read when the old link finishes closing", async () => {
+  await reconnectUsage("replace");
+});
+
 for (const apart of [0, 5]) {
   test(`usageWorkload shows the new curve of all five windows one station's pages show at once, its answers ${apart} ms apart, and keeps the latest 4 on disk`, async () => {
     let accountSql: () => Sql = () => { throw new Error("no account db"); };
@@ -946,7 +1048,7 @@ test("usageWorkload reads the kept windows of 80 stations in one statement", asy
   db.all = (q: string, ...args: unknown[]) => {
     // deno-lint-ignore no-explicit-any
     const got = (all as any)(q, ...args);
-    if (q.startsWith("SELECT s.address, s.json FROM json_each(?) AS k CROSS JOIN station AS s")) {
+    if (q === stationWindowSql) {
       reads++;
       rows += got.length;
     }
@@ -960,5 +1062,116 @@ test("usageWorkload reads the kept windows of 80 stations in one statement", asy
     assert.equal(rows, 40);
   } finally {
     core.close();
+  }
+});
+
+test("an upgraded account seeks an empty workload window in the same steps at 5 and 50 stations", async (t) => {
+  const { printOf, SqlMeter } = await import("../src/hosts/sql-meter.ts");
+  const { WasmSql, wasmCapiOf } = await import("../src/hosts/wasm-sql.ts");
+  const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
+  const measure = (count: number) => {
+    const meter = new SqlMeter();
+    const sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as never, wasmCapiOf(sqlite3), meter);
+    const kind = "memory\nworkload\n1";
+    const stations = Array.from({ length: count }, (_, i) => "ws/st" + i);
+    migrate(sql);
+    sql.exec("DROP INDEX station_memory_kind_address");
+    for (const station of stations) {
+      sql.run("INSERT INTO station (address, kind, json) VALUES (?, ?, '{}')", [station, kind + "0"]);
+      sql.run("INSERT INTO station (address, kind, json) VALUES (?, ?, '{}')", [station.replace("ws/", "ws0/"), kind]);
+    }
+    const runner = new Runner(new FakeHost().time.clock);
+    const db = new AccountDb("sub", "test", sql, runner, chatDerive);
+    try {
+      const plan = sql.all("EXPLAIN QUERY PLAN " + stationWindowSql, [kind, "ws/", "ws0"]);
+      assert.match(String(plan), /SEARCH station USING INDEX station_memory_kind_address/);
+      const usagePlan = sql.all("EXPLAIN QUERY PLAN SELECT address FROM station WHERE kind = 'usage' AND address IN (SELECT value FROM json_each(?))", [JSON.stringify(stations)]);
+      assert.match(String(usagePlan), /USING COVERING INDEX sqlite_autoindex_station_1/);
+      meter.table(true);
+      db.preloadWorkspaceStationDocs("ws", kind, stations);
+      const { entries } = meter.table(true);
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].fp, printOf(stationWindowSql).fp);
+      assert.equal(entries[0].calls, 1);
+      assert.equal(entries[0].fullscan, 0);
+      assert.ok(entries[0].steps > 0);
+      db.preloadWorkspaceStationDocs("ws", kind, stations);
+      for (const station of stations) assert.equal(db.stationDoc(station, kind), undefined);
+      assert.deepEqual(meter.table(true).entries, []);
+      return entries[0].steps;
+    } finally {
+      db.close();
+      runner.shutdown();
+    }
+  };
+  const small = measure(5);
+  const large = measure(50);
+  t.diagnostic("empty workload window VM steps at 5 and 50 stations: " + small + ", " + large);
+  assert.equal(large, small);
+});
+
+test("workload windows survive LRU eviction and track writes, pruning, station removal and rollback", () => {
+  const sql = new NodeSql(new DatabaseSync(":memory:"));
+  const runner = new Runner(new FakeHost().time.clock);
+  const db = new AccountDb("sub", "test", sql, runner, chatDerive);
+  const prefix = "memory\nworkload\n";
+  const kind = prefix + "1";
+  const put = (station: string, n: number) => db.putStationDoc(station, kind, { n }, n, null, false);
+  const all = sql.all.bind(sql);
+  let reads = 0;
+  sql.all = (q, params) => {
+    reads++;
+    return all(q, params);
+  };
+  try {
+    put("ws/a", 1);
+    put("ws0/a", 2);
+    const preload = () => db.preloadWorkspaceStationDocs("ws", kind, ["ws/a", "ws/b"]);
+    preload();
+    db.preloadWorkspaceStationDocs("ws0", kind, ["ws0/a"]);
+    const saved = db.stationDoc("ws/a", kind);
+    assert.deepEqual(saved, { n: 1 });
+    for (let i = 0; i < 4200; i++) db.putAccountDoc("noise" + i, { i }, null, null);
+    reads = 0;
+    preload();
+    assert.equal(db.stationDoc("ws/a", kind), saved);
+    assert.equal(db.stationDoc("ws/b", kind), undefined);
+    assert.deepEqual(db.stationDoc("ws0/a", kind), { n: 2 });
+    assert.equal(reads, 0);
+    db.preloadWorkspaceStationDocs("", kind, []);
+    put("ws/a", 3);
+    put("ws/b", 4);
+    put("ws/new", 5);
+    db.commitNow();
+    reads = 0;
+    assert.deepEqual(db.stationDoc("ws/a", kind), { n: 3 });
+    assert.deepEqual(db.stationDoc("ws/b", kind), { n: 4 });
+    assert.deepEqual(db.stationDoc("ws/new", kind), { n: 5 });
+    assert.equal(reads, 0);
+    db.putStationDoc("ws/a", prefix + "2", {}, 6, null, false);
+    db.boundStationDocs("ws/a", prefix, 1);
+    db.dropStationDoc("ws/b", kind, null);
+    db.forgetStation("ws/new");
+    reads = 0;
+    for (const addr of ["ws/a", "ws/b", "ws/new"]) assert.equal(db.stationDoc(addr, kind), undefined);
+    assert.deepEqual(db.stationDoc("ws0/a", kind), { n: 2 });
+    assert.equal(reads, 0);
+    db.commitNow();
+    put("ws/a", 7);
+    db.dropWorkspaceStationDocs("ws0", prefix);
+    assert.deepEqual(db.stationDoc("ws/a", kind), { n: 7 });
+    assert.equal(db.stationDoc("ws0/a", kind), undefined);
+    const exec = sql.exec.bind(sql);
+    sql.exec = (q) => {
+      if (q === "COMMIT") throw new SqlError("disk full", "full");
+      exec(q);
+    };
+    db.commitNow();
+    sql.exec = exec;
+    assert.equal(db.stationDoc("ws/a", kind), undefined);
+    assert.deepEqual(db.stationDoc("ws0/a", kind), { n: 2 });
+  } finally {
+    db.close();
+    runner.shutdown();
   }
 });

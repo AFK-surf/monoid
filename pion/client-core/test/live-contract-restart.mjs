@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
 import { formerAccountCases } from "./former-account-cases.mjs";
 
-export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD }) {
+export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD }) {
   test("offline restart shows the kept workspace list and station roster", { timeout: 30_000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-offline-workspaces-"));
     const cloud = await new Loopback().listen();
@@ -26,12 +26,11 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       return core;
     };
     const first = await start();
+    first.send({ id: 4, subscribe: { topic: "workspaces" } });
+    await first.waitFor(m => m.id === 4 && Array.isArray(viewOf(first, 4)) && viewOf(first, 4).find(group => group.account?.sub === "u-live")?.loaded === true);
     await settle(first, cloud);
     const synced = await first.call(1, "cloud.sync", { workspace: WS });
     assert.equal(synced.ok?.stations, 1, JSON.stringify(synced));
-    first.send({ id: 4, subscribe: { topic: "workspaces" } });
-    const online = (await first.waitFor(m => m.id === 4 && m.value)).value;
-    assert.equal(online.find(group => group.account.sub === "u-live")?.loaded, true);
     first.proc.stdin.end();
     await first.exited;
     cloud.cloudDown = true;
@@ -129,6 +128,8 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
     const core = new Core(dir,cloud.origin);
     t.after(async () => { await core.stop(); await cloud.close(); fs.rmSync(dir,{recursive:true,force:true}); });
     assert.ok((await core.waitFor(m => m.auth || m.fatal)).auth);
+    core.send({ id: 4, subscribe: { topic: "workspaces" } });
+    await core.waitFor(m => m.id === 4 && Array.isArray(viewOf(core, 4)) && viewOf(core, 4).find(group => group.account?.sub === "u-live")?.loaded === true);
     await settle(core, cloud);
     assert.equal((await core.call(1, "cloud.sync")).ok?.email, "lin@example.com");
     const name = encodeURIComponent("credential/u-live/" + WS);

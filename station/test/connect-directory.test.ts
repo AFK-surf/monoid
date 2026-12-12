@@ -852,3 +852,26 @@ test("weixin connect directory claim matches Pion fingerprint vector, strips sec
   );
   await close();
 });
+
+test("connect directory allowlist accepts up to 512 unique stations and truncates past 512", () => {
+  const list512 = Array.from({ length: 512 }, (_, i) => `st-${i}`);
+  const list513 = [...list512, "st-512"];
+  const base = { known: { id: "cl", origin: H }, workspace: "ws", kind: "slack", fingerprint: "f0e1", name: "cl", botImage: null, team: null, mode: "multi-session", holder: H, epoch: 1, removed: false };
+
+  const c512 = claimIn(sealed({ ...base, allowlist: list512 }));
+  assert.ok(c512 !== null);
+  assert.equal(c512.allowlist.length, 512);
+  assert.equal(c512.allowlist[0], "st-0");
+  assert.equal(c512.allowlist[511], "st-511");
+
+  const c513 = claimIn(sealed({ ...base, allowlist: list513 }));
+  assert.ok(c513 !== null);
+  assert.equal(c513.allowlist.length, 512);
+  assert.equal(c513.allowlist[511], "st-511");
+
+  const ce512 = claimOfEntry({ id: "cl", kind: "slack", stations: list512 }, { id: "cl", origin: H }, "ws", H, 1, null);
+  assert.equal(ce512.allowlist.length, 512);
+  const ce513 = claimOfEntry({ id: "cl", kind: "slack", stations: list513 }, { id: "cl", origin: H }, "ws", H, 1, null);
+  assert.equal(ce513.allowlist.length, 512);
+  assert.equal(ce513.allowlist[511], "st-511");
+});

@@ -454,6 +454,7 @@ function read(text: string, marks: boolean, origin?: string): { runs: WordsRun[]
   const linked = (part: string, base: number) => {
     for (const { at, part: each } of cut(part, base, REF_LINK)) {
       if (typeof each === "string") plain(each, at);
+      else if (isEscapedAt(text, base, at)) placed.push({ run: { text: each[0] }, at, len: each[0].length });
       else {
         const to = linkTo(each[2]!, origin);
         if (!to) plain(each[0], at);

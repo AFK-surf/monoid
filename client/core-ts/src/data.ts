@@ -519,6 +519,8 @@ class Watched implements Sql {
   readonly #inner: Sql;
   readonly #onDamaged: (error: SqlError) => void;
 
+  get entryGeneration(): number | undefined { return this.#inner.entryGeneration; }
+
   /// The host's budgets, carried where it has them (host-of.ts `Sql.allWithin`, `runWithin`, `step`): what the
   /// database keeps up runs under them (db/maintenance.ts), damage found by them told as by any statement.
   readonly allWithin?: Sql["allWithin"];
@@ -3542,6 +3544,7 @@ export class Data {
     if (targets.length === 0) return out;
     if (opts?.columnsOnly === true) {
       const linked = this.chatLinkedMany(targets);
+      if (opts.includeAgent !== true) return linked;
       for (const [k, v] of linked) out.set(k, v);
     } else {
       const named = this.chatNamedMany(targets, { archivedRecords: opts?.archivedRecords ?? false });
@@ -4360,6 +4363,23 @@ export class Data {
     return this.of(station)?.entriesFillBatch(station, ids) ?? [];
   }
 
+  /// Of a thread's entries at or below `top`, the highest `most` numbers (`sessions-threads.ts` `numbersBelow`).
+  numbersBelow(station: string, id: number, top: number, most: number): number[] {
+    return this.of(station)?.numbersBelow(station, id, top, most) ?? [];
+  }
+
+  /// A page of a station's threads by their key, `[id, listed]` (`sessions-threads.ts` `threadPage`).
+  priorityThreads(station: string, first: number): number[] { return this.of(station)?.priorityThreads(station, first) ?? []; }
+  unreadPage(station: string, before: number, most: number): number[] { return this.of(station)?.unreadPage(station, before, most) ?? []; }
+  threadPage(station: string, before: number | null, most: number): [number, number][] {
+    return this.of(station)?.threadPage(station, before, most) ?? [];
+  }
+
+  /// A page of a station's sessions by their key, `[key, listed]` (`sessions-threads.ts` `sessionPage`).
+  sessionPage(station: string, after: string | null, most: number): [string, number][] {
+    return this.of(station)?.sessionPage(station, after, most) ?? [];
+  }
+
   /// Of those, the ones the device has yet to bring the latest of (db/sessions-threads.ts `threadsBehind`).
   threadsBehind(station: string, first: number): number[] {
     return this.of(station)?.threadsBehind(station, first) ?? [];
@@ -4426,6 +4446,25 @@ export class Data {
     return this.of(station)?.logNumbers(table, station, id) ?? [];
   }
 
+  logEnds(table: LogTable, station: string, id: string): { min: number; max: number } | null {
+    this.#readQuery({ topic: "$log", table, station, id });
+    return this.of(station)?.logEnds(table, station, id) ?? null;
+  }
+
+  logNumbersBetween(table: LogTable, station: string, id: string, from: number, to: number, desc = false): number[] {
+    this.#readQuery({ topic: "$log", table, station, id });
+    return this.of(station)?.logNumbersBetween(table, station, id, from, to, desc) ?? [];
+  }
+
+  logGrown(table: LogTable, station: string, id: string): number {
+    return this.of(station)?.logGrown(table, station, id) ?? 0;
+  }
+
+  logUnbrokenLowStep(table: LogTable, station: string, id: string): { done: true; low: number } | { done: false } {
+    this.#readQuery({ topic: "$log", table, station, id });
+    return this.of(station)?.logUnbrokenLowStep(table, station, id) ?? { done: true, low: 0 };
+  }
+
   /// The numbers put in a log since change `since`, and the change it is at now (AccountDb.logPutSince); `put` null:
   /// not known, all of it to be read again.
   logPutSince(table: LogTable, station: string, id: string, since: number): { rev: number; put: number[] | null } {
@@ -4460,6 +4499,12 @@ export class Data {
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, unknown> {
     this.#readQuery({ topic: "$log", table, station, id });
     return this.of(station)?.logRange(table, station, id, from, to) ?? new Map();
+  }
+
+  /// A chat's entries that may say something besides words (AccountDb.logThings), read as its log is.
+  logThings(station: string, id: string, to: number): Map<number, unknown> {
+    this.#readQuery({ topic: "$log", table: "entry", station, id });
+    return this.of(station)?.logThings(station, Number(id), to) ?? new Map();
   }
 
   /// What a session said in Slack and heard from it, as read from its transcript when it was written (elsewhere.ts).
@@ -4497,6 +4542,11 @@ export class Data {
   /// Seed the cached log span from a batched read when uncached (`logs.ts` `primeLogSpan`).
   primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void {
     this.of(station)?.primeLogSpan(table, station, id, span);
+  }
+
+  /// A log's span as kept, undefined where none is (`logs.ts` `logSpanKept`): no SQL.
+  logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined {
+    return this.of(station)?.logSpanKept(table, station, id);
   }
 
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {

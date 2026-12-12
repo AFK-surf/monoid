@@ -268,7 +268,7 @@ export const TOPICS = {
   changelog: { news: ["bool", "skipFalse"], part: ["string", "skip"], limit: ["u32", "skip"] },
   releases: {},
   fonts: {},
-  workspaceMarks: {},
+  workspaceMarks: { summary: ["bool", "skipFalse"] },
   workspaceWays: { workspace: S },
   lock: { workspace: S },
   joinable: { workspace: S },

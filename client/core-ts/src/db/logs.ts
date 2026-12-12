@@ -5,7 +5,7 @@ import { get } from "../util.ts";
 import { work } from "../work.ts";
 import { Cache, type DbEnv, type J, K, type LogTable, frozen, like, logColumns, logId, parse } from "./collection.ts";
 import { LogIndex, LogIndices } from "./log-index.ts";
-import { type SchemaSnapshot, asBuilt, ensureKept, ensureSaidOnOpen } from "./schema.ts";
+import { type SchemaSnapshot, ENTRY_THINGS, asBuilt, ensureKept, ensureSaidOnOpen } from "./schema.ts";
 import type { SlackSaidStore } from "./slack-said.ts";
 
 /// How many items of a log a read takes from SQLite one by one, beside those parsed already; more, it reads the range.
@@ -22,6 +22,14 @@ const saidKey = (stations: string[], terms: string[], limit: number) => JSON.str
 /// How many changes of a log are kept said (`logPutSince`), and of how many logs.
 const LOG_PUTS_KEPT = 64;
 const LOG_PUTS_LOGS = 512;
+/// Bounded descending probe window for `logUnbrokenLowStep` (at most 1 window per turn).
+const UNBROKEN_PROBE_WINDOW = 512;
+const UNBROKEN_CACHE_LIMIT = 256;
+
+type UnbrokenState =
+  | { kind: "empty" }
+  | { kind: "resolved"; lo: number; hi: number; low: number }
+  | { kind: "probing"; lo: number; hi: number; cursor: number };
 
 /// Lightweight per-message metadata for a chat's outline (`peopleOutline`): read solely from covering `entry_person`
 /// without touching `entry.json`, edits, or JSON.parse.
@@ -44,6 +52,15 @@ export class LogsStore {
   /// Each log's span (`logSpan`) as read, kept as items are put in it (putLog), let go as anything else changes it:
   /// a long chat's count was read from SQLite again on every view of it (four times to open one, 2026-11-08).
   readonly #logSpans = new Map<string, { min: number; max: number; count: number } | null>();
+  /// An active cursor survives eviction from the 256-slot LRU of completed probes.
+  readonly #probing = new Map<string, UnbrokenState>();
+  readonly #unbrokenLow = new Map<string, UnbrokenState>();
+  #hasEntryThings = false;
+  #entryGeneration: number | undefined;
+  /// Each chat's things last read (`logThings`), up to which entry, let go of as its log changes (as `#logSpans`).
+  readonly #thingsRead = new Map<string, { to: number; items: Map<number, J> }>();
+  /// Net rows added to each log this run (`putLog` added minus cut), avoiding O(N) `logSpan` count checks.
+  readonly #logGrown = new Map<string, number>();
   /// What was put in each log lately (`logPutSince`), so what is made of a long log reads again only what changed: by
   /// the log, each change's number (`#logRev`, one count for every log) and the numbers it put (null: another change,
   /// a cut or a delete). Of the changes before `from` (a log's, else `#logPutsFrom`) nothing is known.
@@ -59,20 +76,49 @@ export class LogsStore {
   constructor(env: DbEnv, slack: SlackSaidStore) {
     this.#env = env;
     this.#slack = slack;
+    this.#entryGeneration = env.sql.entryGeneration;
+  }
+
+  // Core writes advance the generation together with their incremental cache updates.
+  // An unaccounted write has no such proof, even if it left the maximum unchanged.
+  #checkEntries(): void {
+    const gen = this.#env.sql.entryGeneration;
+    if (gen === this.#entryGeneration) return;
+    this.#entryGeneration = gen;
+    this.#thingsRead.clear();
+    this.#logSpans.clear();
+    this.#logIndices.clear();
+    this.#logCache.clear();
+    for (const map of [this.#unbrokenLow, this.#probing]) {
+      for (const k of map.keys()) if (k.startsWith("entry\u0001")) map.delete(k);
+    }
   }
 
   openSaid(readOnly: boolean, snapshot?: SchemaSnapshot): string[] {
     const sql = this.#env.sql;
+    this.#hasEntryThings = snapshot ? snapshot.indexes.has("entry_things") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'").length > 0;
     if (!readOnly) {
+      const pending: string[] = [];
+      if (!this.#hasEntryThings) {
+        try {
+          if (!sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length) {
+            sql.exec(ENTRY_THINGS);
+            this.#hasEntryThings = true;
+          }
+        } catch {
+          // The register retries after the first views.
+        }
+        if (!this.#hasEntryThings) pending.push("entry_things");
+      }
       try {
         const deferred = ensureSaidOnOpen(sql, snapshot);
         this.#said = true;
         this.#hasEntryPerson = !deferred.includes("entry_person") || (snapshot !== undefined && snapshot.indexes.has("entry_person"));
-        return deferred;
+        return [...pending, ...deferred];
       } catch {
         // No room to make it: messages are not found by their words this time.
         this.#hasEntryPerson = snapshot ? snapshot.indexes.has("entry_person") : true;
-        return [];
+        return pending;
       }
     }
     if (snapshot ? snapshot.tables.has("said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'").length > 0) {
@@ -82,7 +128,9 @@ export class LogsStore {
     return [];
   }
 
-  /// Marks `entry_person` available after its deferred background creation finishes.
+  /// The maintenance step committed the index.
+  markEntryThingsReady(): void { this.#hasEntryThings = true; }
+
   markEntryPersonReady(): void {
     this.#hasEntryPerson = true;
   }
@@ -110,6 +158,9 @@ export class LogsStore {
     this.#logCache.clear();
     this.#logIndices.clear();
     this.#logSpans.clear();
+    this.#thingsRead.clear();
+    this.#unbrokenLow.clear();
+    this.#probing.clear();
     this.logPutsForgotten();
   }
 
@@ -128,6 +179,10 @@ export class LogsStore {
     this.#logCache.clear();
     this.#logIndices.clear();
     this.#logSpans.clear();
+    this.#thingsRead.clear();
+    this.#unbrokenLow.clear();
+    this.#probing.clear();
+    for (const key of [...this.#logGrown.keys()]) if (key.split("\u0001")[1] === station) this.#logGrown.delete(key);
   }
 
   /// A log changed: `put` the numbers put in it, null for anything else.
@@ -135,6 +190,9 @@ export class LogsStore {
     if (table === "entry") this.#saidRev++;
     this.#logIndices.delete(K(table, station, id));
     this.#logSpans.delete(K(table, station, id));
+    this.#thingsRead.delete(K(table, station, id));
+    this.#unbrokenLow.delete(K(table, station, id));
+    this.#probing.delete(K(table, station, id));
     this.#env.tellLogChange(K(table, station, id), [table, station, id]);
     if (table === "slack") this.#slack.onSlackTold(station);
     const key = K(table, station, id);
@@ -534,6 +592,7 @@ export class LogsStore {
 
   /// The numbers of a log's items held, in order.
   logNumbers(table: LogTable, station: string, id: string): readonly number[] {
+    if (table === "entry") this.#checkEntries();
     const cacheKey = K(table, station, id);
     const hit = this.#logIndices.get(cacheKey);
     if (hit?.whole) return hit.numbers;
@@ -546,6 +605,7 @@ export class LogsStore {
 
   /// A log's items `from ..= to` held, by number.
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, J> {
+    if (table === "entry") this.#checkEntries();
     const [key, col] = logColumns(table);
     const out = new Map<number, J>();
     // Which numbers it holds there: from its index where one is kept that says them, else asked of SQLite (the numbers
@@ -558,7 +618,7 @@ export class LogsStore {
     let numbers: readonly number[];
     if (kept?.covers(from)) numbers = kept.numbers;
     else {
-      const tail = kept !== undefined ? to >= kept.from - 1 : to >= (this.logSpan(table, station, id)?.max ?? -Infinity);
+      const tail = kept !== undefined ? to >= kept.from - 1 : to >= (this.logEnds(table, station, id)?.max ?? -Infinity);
       const upTo = kept !== undefined && tail ? kept.from - 1 : to;
       const read = this.#env.sql.all(`SELECT ${col} FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} >= ?${tail && kept === undefined ? "" : ` AND ${col} <= ?`} ORDER BY ${col}`, tail && kept === undefined ? [station, logId(table, id), from] : [station, logId(table, id), from, upTo]).map((r) => r[0] as number);
       work.logNumbers += read.length;
@@ -602,6 +662,43 @@ export class LogsStore {
       out.set(n, this.#logItem(table, station, id, n, r[1]));
     }
     return out;
+  }
+
+  /// A chat's entries `1..to` that may say something besides words or change what another says (a web address, files,
+  /// an edit), then the messages those edits change that were not among them, in order (pion `entry_things_rows`,
+  /// `entry_rows_at`): a long chat's plain words never leave SQLite nor are parsed. A superset of what `#thingsMade`
+  /// keeps once merged.
+  logThings(station: string, thread: number, to: number): Map<number, J> {
+    this.#checkEntries();
+    const out = new Map<number, J>();
+    if (to <= 0) return out;
+    const cacheKey = K("entry", station, String(thread));
+    const kept = this.#thingsRead.get(cacheKey);
+    this.#thingsRead.delete(cacheKey);
+    const keep = (items: Map<number, J>) => {
+      this.#thingsRead.set(cacheKey, { to, items });
+      if (this.#thingsRead.size > 6) this.#thingsRead.delete(this.#thingsRead.keys().next().value!);
+      return items;
+    };
+    if (kept !== undefined && kept.to === to) return keep(kept.items);
+    const rows = this.#env.sql.all(
+      `SELECT n, json FROM entry${this.#hasEntryThings ? " INDEXED BY entry_things" : ""} WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND (json_array_length(json, '$.attachments') > 0 OR instr(COALESCE(json_extract(json, '$.text'), ''), '://') > 0 OR json_extract(json, '$.kind') = 'edit') ORDER BY n`,
+      [station, thread, to],
+    );
+    work.logRows += rows.length;
+    for (const r of rows) out.set(r[0] as number, this.#logItem("entry", station, String(thread), r[0] as number, r[1]));
+    const missing = new Set<number>();
+    for (const item of out.values()) {
+      if (get(item, "kind") !== "edit") continue;
+      const n = get(item, "target");
+      if (typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= to && !out.has(n)) missing.add(n);
+    }
+    if (missing.size === 0) return keep(out);
+    const more = this.#env.sql.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n", [station, thread, JSON.stringify([...missing])]);
+    work.logRows += more.length;
+    for (const r of more) out.set(r[0] as number, this.#logItem("entry", station, String(thread), r[0] as number, r[1]));
+    const items = new Map([...out.entries()].sort((a, b) => a[0] - b[0]));
+    return keep(items);
   }
 
   /// People's messages in a chat up to entry `upTo`, returning only `(seq, at, author)` from covering index
@@ -748,8 +845,113 @@ export class LogsStore {
     return v;
   }
 
+  /// The lowest and highest numbers a log holds (null when empty), O(log N) via two PK/index seeks without `count(*)`.
+  logEnds(table: LogTable, station: string, id: string): { min: number; max: number } | null {
+    if (table === "entry") this.#checkEntries();
+    const cacheKey = K(table, station, id);
+    const index = this.#logIndices.get(cacheKey);
+    if (index?.whole) return index.span === null ? null : { min: index.span.min, max: index.span.max };
+    const kept = this.#logSpans.get(cacheKey);
+    if (kept !== undefined) return kept === null ? null : { min: kept.min, max: kept.max };
+    const [key, col] = logColumns(table);
+    const r = this.#env.sql.all(
+      `SELECT (SELECT ${col} FROM ${table} WHERE station = ?1 AND ${key} = ?2 ORDER BY ${col} LIMIT 1), (SELECT ${col} FROM ${table} WHERE station = ?1 AND ${key} = ?2 ORDER BY ${col} DESC LIMIT 1)`,
+      [station, logId(table, id)],
+    )[0];
+    if (!r || r[0] === null || r[1] === null) return null;
+    return { min: r[0] as number, max: r[1] as number };
+  }
+
+  /// Bounded window of held item numbers in `[from ..= to]` (ASC or DESC), never scanning the full log.
+  logNumbersBetween(table: LogTable, station: string, id: string, from: number, to: number, desc = false): number[] {
+    if (to < from) return [];
+    const [key, col] = logColumns(table);
+    const rows = this.#env.sql.all(
+      `SELECT ${col} FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ? ORDER BY ${col}${desc ? " DESC" : ""}`,
+      [station, logId(table, id), from, to],
+    );
+    work.logNumbers += rows.length;
+    return rows.map((r) => r[0] as number);
+  }
+
+  /// Net rows added to this log in the current run.
+  logGrown(table: LogTable, station: string, id: string): number {
+    return this.#logGrown.get(K(table, station, id)) ?? 0;
+  }
+
+  #putUnbroken(cacheKey: string, state: UnbrokenState): void {
+    this.#unbrokenLow.delete(cacheKey);
+    if (state.kind === "probing") {
+      this.#probing.set(cacheKey, state);
+      return;
+    }
+    this.#probing.delete(cacheKey);
+    this.#unbrokenLow.set(cacheKey, state);
+    while (this.#unbrokenLow.size > UNBROKEN_CACHE_LIMIT) {
+      const oldest = this.#unbrokenLow.keys().next().value;
+      if (oldest === undefined) break;
+      this.#unbrokenLow.delete(oldest);
+    }
+  }
+
+  /// One bounded O(1) step toward the lowest index of the unbroken stretch ending at the log's highest held item.
+  /// Scans at most 1 descending 512-row window per call, returning `{ done: false }` with a saved cursor when
+  /// contiguous rows continue past `from > lo`.
+  logUnbrokenLowStep(table: LogTable, station: string, id: string): { done: true; low: number } | { done: false } {
+    if (table === "entry") this.#checkEntries();
+    const cacheKey = K(table, station, id);
+    const hit = this.#probing.get(cacheKey) ?? this.#unbrokenLow.get(cacheKey);
+    let probe: { lo: number; hi: number; cursor: number } | null = null;
+    if (hit !== undefined) {
+      this.#putUnbroken(cacheKey, hit);
+      if (hit.kind === "empty") return { done: true, low: 0 };
+      if (hit.kind === "resolved") return { done: true, low: hit.low };
+      probe = { lo: hit.lo, hi: hit.hi, cursor: hit.cursor };
+    }
+    if (probe === null) {
+      const ends = this.logEnds(table, station, id);
+      if (ends === null) {
+        this.#putUnbroken(cacheKey, { kind: "empty" });
+        return { done: true, low: 0 };
+      }
+      probe = { lo: table === "entry" || table === "letter" ? Math.max(1, ends.min) : ends.min, hi: ends.max, cursor: ends.max };
+    }
+    const { lo, hi, cursor: top } = probe;
+    const from = Math.max(lo, top - UNBROKEN_PROBE_WINDOW + 1);
+    const nums = this.logNumbersBetween(table, station, id, from, top, true);
+    if (nums.length === 0 || nums[0] !== top) {
+      if (top < hi) {
+        const low = top + 1;
+        this.#putUnbroken(cacheKey, { kind: "resolved", lo, hi, low });
+        return { done: true, low };
+      }
+      return { done: true, low: 0 };
+    }
+    let expected = top;
+    for (const n of nums) {
+      if (n === expected) expected--;
+      else if (n < expected) {
+        const low = expected + 1;
+        this.#putUnbroken(cacheKey, { kind: "resolved", lo, hi, low });
+        return { done: true, low };
+      }
+    }
+    if (expected >= from) {
+      const low = expected + 1;
+      this.#putUnbroken(cacheKey, { kind: "resolved", lo, hi, low });
+      return { done: true, low };
+    }
+    if (from <= lo) {
+      this.#putUnbroken(cacheKey, { kind: "resolved", lo, hi, low: lo });
+      return { done: true, low: lo };
+    }
+    this.#putUnbroken(cacheKey, { kind: "probing", lo, hi, cursor: from - 1 });
+    return { done: false };
+  }
+
   /// The highest and lowest numbers a log holds, and how many (null when it holds none).
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null {
+    if (table === "entry") this.#checkEntries();
     const cacheKey = K(table, station, id);
     const index = this.#logIndices.get(cacheKey);
     if (index?.whole) return index.span;
@@ -763,8 +965,18 @@ export class LogsStore {
     return span === null ? null : { ...span };
   }
 
+  /// A log's span as kept (`#logSpans`, a whole index), undefined where none is: no SQL.
+  logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined {
+    if (table === "entry") this.#checkEntries();
+    const cacheKey = K(table, station, id);
+    const index = this.#logIndices.get(cacheKey);
+    if (index?.whole) return index.span;
+    return this.#logSpans.get(cacheKey);
+  }
+
   /// Seed `#logSpans` from a batched summary read when neither a whole index nor a span is cached yet.
   primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void {
+    if (table === "entry") this.#checkEntries();
     const cacheKey = K(table, station, id);
     const index = this.#logIndices.get(cacheKey);
     if (index?.whole || this.#logSpans.has(cacheKey)) return;
@@ -773,6 +985,7 @@ export class LogsStore {
 
   /// How many of `from ..= to` a log holds.
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {
+    if (table === "entry") this.#checkEntries();
     const index = this.#logIndices.get(K(table, station, id));
     if (index?.covers(from)) return index.count(from, to);
     const [key, col] = logColumns(table);
@@ -782,15 +995,21 @@ export class LogsStore {
   /// Items into a log, by number; those it holds the same are not written. `cutAfter`: nothing past it is kept.
   /// `keep`: what is held stays (an import: what the sync brought is newer).
   putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void {
+    if (table === "entry") this.#checkEntries();
     if (items.length === 0 && cutAfter === null) return;
     this.#env.write(() => {
       const cacheKey = K(table, station, id);
       const index = this.#logIndices.get(cacheKey);
       const span = this.#logSpans.get(cacheKey);
+      const unbroken = this.#probing.get(cacheKey) ?? this.#unbrokenLow.get(cacheKey);
       // A failed SQL write must never leave a cached index (or span) of a different transaction state.
       this.#logIndices.delete(cacheKey);
       this.#logSpans.delete(cacheKey);
+      this.#thingsRead.delete(cacheKey);
+      this.#unbrokenLow.delete(cacheKey);
+      this.#probing.delete(cacheKey);
       const added: number[] = [];
+      let cutCount = 0;
       const [key, col] = logColumns(table);
       const k: SqlValue = logId(table, id);
       let changed = false;
@@ -826,8 +1045,10 @@ export class LogsStore {
       }
       if (cutAfter !== null) {
         for (const r of this.#env.sql.all(`SELECT ${col} FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} > ?`, [station, k, cutAfter])) this.#logCache.delete(K(table, station, id, r[0] as number));
-        if (this.#env.sql.run(`DELETE FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} > ?`, [station, k, cutAfter]) > 0) changed = true;
+        cutCount = this.#env.sql.run(`DELETE FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} > ?`, [station, k, cutAfter]);
+        if (cutCount > 0) changed = true;
       }
+      if (table === "entry") this.#entryGeneration = this.#env.sql.entryGeneration;
       if (table === "transcript" && this.#slack.hasSlackSaid()) {
         let said = false;
         if (cutAfter !== null && this.#slack.forgetSaid(station, "session = ? AND i > ?", [id, cutAfter])) said = true;
@@ -841,11 +1062,43 @@ export class LogsStore {
         index.put(written.map(([n]) => n), cutAfter);
         this.#logIndices.set(cacheKey, index);
       }
+      const uniqueAdded = [...new Set(added)];
+      const moved = uniqueAdded.length - cutCount;
+      if (moved !== 0) this.#logGrown.set(cacheKey, (this.#logGrown.get(cacheKey) ?? 0) + moved);
       // (only what was put in: a cut is read again)
       if (span !== undefined && cutAfter === null) {
         let next = span === null ? null : { ...span };
-        for (const n of new Set(added)) next = next === null ? { min: n, max: n, count: 1 } : { min: Math.min(next.min, n), max: Math.max(next.max, n), count: next.count + 1 };
+        for (const n of uniqueAdded) next = next === null ? { min: n, max: n, count: 1 } : { min: Math.min(next.min, n), max: Math.max(next.max, n), count: next.count + 1 };
         this.#logSpans.set(cacheKey, next);
+      }
+      if (unbroken !== undefined && cutAfter === null) {
+        const numbers = table === "entry" || table === "letter" ? uniqueAdded.filter(n => n > 0) : uniqueAdded;
+        if (numbers.length === 0) {
+          this.#putUnbroken(cacheKey, unbroken);
+        } else {
+          let fMin = numbers[0]!;
+          let fMax = numbers[0]!;
+          for (let i = 1; i < numbers.length; i++) {
+            const n = numbers[i]!;
+            if (n < fMin) fMin = n;
+            if (n > fMax) fMax = n;
+          }
+          const fContig = fMax - fMin + 1 === numbers.length;
+          if (unbroken.kind === "empty") {
+            if (fContig) this.#putUnbroken(cacheKey, { kind: "resolved", lo: fMin, hi: fMax, low: fMin });
+          } else if (unbroken.kind === "resolved") {
+            if (fContig && fMin === unbroken.hi + 1) {
+              this.#putUnbroken(cacheKey, { kind: "resolved", lo: unbroken.lo, hi: fMax, low: unbroken.low });
+            } else if (fContig && fMax === unbroken.low - 1) {
+              if (fMin <= unbroken.lo) this.#putUnbroken(cacheKey, { kind: "resolved", lo: fMin, hi: unbroken.hi, low: fMin });
+              else this.#putUnbroken(cacheKey, { kind: "probing", lo: unbroken.lo, hi: unbroken.hi, cursor: fMin - 1 });
+            } else if (fMax < unbroken.low - 1) {
+              this.#putUnbroken(cacheKey, { kind: "resolved", lo: Math.min(unbroken.lo, fMin), hi: unbroken.hi, low: unbroken.low });
+            }
+          } else if (fContig && fMin === unbroken.hi + 1) {
+            this.#putUnbroken(cacheKey, { kind: "probing", lo: unbroken.lo, hi: fMax, cursor: unbroken.cursor });
+          }
+        }
       }
     });
   }

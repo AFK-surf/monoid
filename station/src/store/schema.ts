@@ -399,6 +399,11 @@ CREATE TABLE IF NOT EXISTS kept_chats (
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
 );
+-- A member's keyed message's answer, kept by a Pion station with the message (host_mesh member_once_store.pion,
+-- station_store KEPT_SENDS_DDL: the same text), read here as the station is taken up (sessions/hub.ts
+-- \`takeUpKeptSends\`) and let go past its ten minutes (\`dropKeptSendsPast\`): never written here.
+CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));
+CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);
 -- A card closed by its viewer or withdrawn by its author.
 CREATE TABLE IF NOT EXISTS closed_cards (
   thread INTEGER NOT NULL,

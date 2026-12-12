@@ -559,7 +559,7 @@ fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths :
             |> ignore
             // its words (as a message's, in pieces, a press on a link where it leads, made as it first has one:
             // words_links_node)
-            let words_box = fn(cell : view::View) {
+            let words_box = fn(w : view::View) {
               // (its pieces worked out once as its words change, what draws them and what presses their links reading that)
               let runs_now = signals::computed(fn(_) { cell_runs(words(), head) }, loc="src/controls/table_node.pion@ui")
               let runs = fn() { runs_now.get() }
@@ -580,37 +580,35 @@ fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths :
                 }
                 table_runs_look(code_scale=ty.code_scale, cjk=ty.text_cjk, code_cjk=ty.code_cjk)
               }
-              let w = cell.box(fn(w) {
-                // (its pieces first: saying them says the words' look and ink plain, what follows says them)
-                w.words_runs(.By(runs), loc="src/controls/table_node.pion@ui") |> ignore
-                // (its look said once where it is drawn at 1 on lines of its own; how its pieces are set and in what
-                // ink, all from the theme: one binding for both; on the message's lines as they change, one binding for
-                // the three, as a message's words have them: md_words_node)
-                if line_share is Some(_) {
-                  w.sets_together(fn() { (look(), runs_look_now(), if head { web().muted } else { theme().p.text }) }, fn(s) {
-                    w.words_look(.Is(s.0), loc="src/controls/table_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/table_node.pion@ui").ink(.Is(s.2), loc="src/controls/table_node.pion@ui") |> ignore
-                  })
-                  |> ignore
+              // (its pieces first: saying them says the words' look and ink plain, what follows says them)
+              w.words_runs(.By(runs), loc="src/controls/table_node.pion@ui") |> ignore
+              // (its look said once where it is drawn at 1 on lines of its own; how its pieces are set and in what
+              // ink, all from the theme: one binding for both; on the message's lines as they change, one binding for
+              // the three, as a message's words have them: md_words_node)
+              if line_share is Some(_) {
+                w.sets_together(fn() { (look(), runs_look_now(), if head { web().muted } else { theme().p.text }) }, fn(s) {
+                  w.words_look(.Is(s.0), loc="src/controls/table_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/table_node.pion@ui").ink(.Is(s.2), loc="src/controls/table_node.pion@ui") |> ignore
+                })
+                |> ignore
+              } else {
+                if scale_by is Option::None && typography is Option::None {
+                  w.words_look(.Is(look()), loc="src/controls/table_node.pion@ui") |> ignore
                 } else {
-                  if scale_by is Option::None && typography is Option::None {
-                    w.words_look(.Is(look()), loc="src/controls/table_node.pion@ui") |> ignore
-                  } else {
-                    w.words_look(.By(look), loc="src/controls/table_node.pion@ui") |> ignore
-                  }
-                  w.sets_together(fn() { (runs_look_now(), if head { web().muted } else { theme().p.text }) }, fn(s) {
-                    w.runs_look(.Is(s.0), loc="src/controls/table_node.pion@ui").ink(.Is(s.1), loc="src/controls/table_node.pion@ui") |> ignore
-                  })
-                  |> ignore
+                  w.words_look(.By(look), loc="src/controls/table_node.pion@ui") |> ignore
                 }
-                match cell_marks {
-                  Some(mk) => {
-                    let marks_now = fn() { mk(r, k, runs()) }
-                    w.runs_marks(.By(marks_now), loc="src/controls/table_node.pion@ui") |> ignore
-                    w.sought(fn() { collections::opt_map(sought_part(runs(), marks_now(), ""), fn(rg) { ui::runs_piece(w, rg.0, rg.1) }) }) |> ignore
-                  }
-                  Option::None => ()
+                w.sets_together(fn() { (runs_look_now(), if head { web().muted } else { theme().p.text }) }, fn(s) {
+                  w.runs_look(.Is(s.0), loc="src/controls/table_node.pion@ui").ink(.Is(s.1), loc="src/controls/table_node.pion@ui") |> ignore
+                })
+                |> ignore
+              }
+              match cell_marks {
+                Some(mk) => {
+                  let marks_now = fn() { mk(r, k, runs()) }
+                  w.runs_marks(.By(marks_now), loc="src/controls/table_node.pion@ui") |> ignore
+                  w.sought(fn() { collections::opt_map(sought_part(runs(), marks_now(), ""), fn(rg) { ui::runs_piece(w, rg.0, rg.1) }) }) |> ignore
                 }
-              }, loc="src/controls/table_node.pion@ui")
+                Option::None => ()
+              }
               // (its links pressed and their cards, told as they are shown, as a message's words: md_words_node)
               let told = on_link_shown is Some(_) || link_cards is Some(_)
               words_links_node(cell, w, runs, on_link, hold=on_link_hold, cards=link_cards, shown=if told {
@@ -629,31 +627,29 @@ fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths :
             // it is given no images (`cell_images` none: every table but one of a message that places its files), its
             // words alone, nothing made for the choice
             match cell_images {
-              Option::None => words_box(cell)
+              Option::None => cell.box(words_box, loc="src/controls/table_node.pion@ui") |> ignore
               Some(of_cell) => {
                 let images = fn() { of_cell(words()) }
                 // (made again only as it comes to hold images or no longer does; its images each a row of the row's
                 // own, by their place, made and let go as their number changes)
-                cell.pick(at_once=true, fn() { collections::opt_map_or(images(), 0, fn(ims) { ims.length() }) > 0 }, fn(cell, held) {
-                  if held {
-                    cell.box(fn(row) {
-                      row.row(.Is(true), loc="src/controls/table_node.pion@ui").gap(.By(fn() { 6.0 * scale() }), loc="src/controls/table_node.pion@ui").padding(.By(fn() { (0.0, 4.0 * scale(), 0.0, 4.0 * scale()) }), loc="src/controls/table_node.pion@ui") |> ignore
-                      row.each(fn() { collections::arr_makei(collections::opt_map_or(images(), 0, fn(ims) { ims.length() }), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(im, i) {
-                        let i = i.untracked()
-                        let width = fn() {
-                          cell_image_width(collections::opt_map_or(collections::opt_bind(images(), fn(ims) { collections::arr_get(ims, i) }), 1.0, fn(x) { x.0 })) * scale()
-                        }
-                        im.width(.By(fn() { Some(width()) }), loc="src/controls/table_node.pion@ui") |> ignore
-                        match signals::untracked(fn() { collections::opt_bind(images(), fn(ims) { collections::arr_get(ims, i) }) }) {
-                          Some((_, draw)) => draw(im, width)
-                          None => ()
-                        }
-                      }, loc="src/controls/table_node.pion@ui")
-                    }, loc="src/controls/table_node.pion@ui")
-                    |> ignore
+                // Use the branch itself as the text leaf or image row. The padded cell stays in place across swaps.
+                cell.pick(at_once=true, fn() { collections::opt_map_or(images(), 0, fn(ims) { ims.length() }) > 0 }, fn(row, held) {
+                  if !held {
+                    words_box(row)
                     return
                   }
-                  words_box(cell)
+                  row.row(.Is(true), loc="src/controls/table_node.pion@ui").gap(.By(fn() { 6.0 * scale() }), loc="src/controls/table_node.pion@ui").padding(.By(fn() { (0.0, 4.0 * scale(), 0.0, 4.0 * scale()) }), loc="src/controls/table_node.pion@ui") |> ignore
+                  row.each(fn() { collections::arr_makei(collections::opt_map_or(images(), 0, fn(ims) { ims.length() }), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(im, i) {
+                    let i = i.untracked()
+                    let width = fn() {
+                      cell_image_width(collections::opt_map_or(collections::opt_bind(images(), fn(ims) { collections::arr_get(ims, i) }), 1.0, fn(x) { x.0 })) * scale()
+                    }
+                    im.width(.By(fn() { Some(width()) }), loc="src/controls/table_node.pion@ui") |> ignore
+                    match signals::untracked(fn() { collections::opt_bind(images(), fn(ims) { collections::arr_get(ims, i) }) }) {
+                      Some((_, draw)) => draw(im, width)
+                      None => ()
+                    }
+                  }, loc="src/controls/table_node.pion@ui")
                 }, loc="src/controls/table_node.pion@ui")
                 |> ignore
               }
