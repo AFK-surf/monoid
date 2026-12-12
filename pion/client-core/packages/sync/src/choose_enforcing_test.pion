@@ -127,7 +127,7 @@ fn ce_workspace(n : Int) -> Unit {
           ce_send(core, other, "overview-patch", if on { "{\"set\":{\"schedulingEnforced\":true}}" } else { "{\"set\":{\"schedulingEnforced\":false}}" })
         }
         ch_must(ce_refreshes(core, topic) == 1, "policy refresh")
-        ch_must(core.new_chat_retained_answer(topic, held, stamp).is_none(), "old pool rejected")
+        ch_must(core.new_chat_retained_answer(topic, held, stamp).is_some() == manual, "only a fixed station can reuse the page")
         held = ce_page(core, topic)
         ch_must(ch_s(held, "autoPoolCount") == (if on { n.to_string() } else { "0" }), "pool count: " + ch_s(held, "autoPoolCount"))
         ch_must(present::cj_true(held, "autoStation") == (on && !manual), "automatic assignment")

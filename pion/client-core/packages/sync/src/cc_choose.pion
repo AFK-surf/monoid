@@ -815,14 +815,14 @@ fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : St
 }
 
 /// `#held`: the station the scope's new chats last started on, as listed, up or not.
-fn ClientCore::choose_held(self : ClientCore, scope_ws : String) -> Option[base_codec::Json] {
-  let kept = self.choose_kept(scope_ws)
-  if kept.length() == 0 || kept == present::AUTO_STATION {
+fn ClientCore::choose_held(self : ClientCore, scope_ws : String, kept? : String) -> Option[base_codec::Json] {
+  let last = match kept { Some(id) => id; None => self.choose_kept(scope_ws) }
+  if last.length() == 0 || last == present::AUTO_STATION {
     return None
   }
   let listed = self.choose_listed(scope_ws)
   for i in 0..<listed.length() {
-    if cj_string(listed[i], "id") == Some(kept) {
+    if cj_string(listed[i], "id") == Some(last) {
       return Some(listed[i])
     }
   }

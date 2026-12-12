@@ -224,25 +224,33 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
   }
 }
 
-/// `#isAutoMode`: whether `scope`'s new chats are assigned across the workspace's allowlisted stations now.
-fn ClientCore::choose_is_auto_mode(self : ClientCore, scope_ws : String, online : Array[base_codec::Json], picked : Option[(base_codec::Json, String, Option[String])], pool? : Array[base_codec::Json]) -> Bool {
+/// A fixed station or a preset that names stations rules out automatic assignment.
+fn choose_can_assign(kept : String, picked : Option[(base_codec::Json, String, Option[String])]) -> Bool {
+  if kept.length() > 0 && kept != present::AUTO_STATION { return false }
   match picked {
-    Some((p, _, _)) =>
-    match present::preset_binds(p) {
-      (_, Some(_)) => return false
-      _ => ()
-    }
-    None => ()
+    Some((p, _, _)) => present::preset_binds(p).1.is_none()
+    None => true
   }
-  let kept = self.choose_kept(scope_ws)
-  if kept == present::AUTO_STATION {
+}
+
+/// `#isAutoMode`: whether the workspace assigns new chats automatically.
+fn ClientCore::choose_is_auto_mode(
+  self : ClientCore,
+  scope_ws : String,
+  online : Array[base_codec::Json],
+  picked : Option[(base_codec::Json, String, Option[String])],
+  pool? : Array[base_codec::Json],
+  kept? : String,
+) -> Bool {
+  let last = match kept { Some(id) => id; None => self.choose_kept(scope_ws) }
+  if !choose_can_assign(last, picked) { return false }
+  if last == present::AUTO_STATION {
     return true
   }
   let preset_auto = match picked {
     Some((p, _, _)) => present::cj_true(p, "autoStation")
     None => false
   }
-  if kept.length() > 0 { return false }
   let candidates = match pool {
     Some(rows) => rows
     None => self.choose_auto_pool(online, choose_allowlisted(online))
@@ -412,7 +420,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
     None => (None, None)
   }
   let has_binds = picked.is_some()
-  let auto_mode = self.choose_is_auto_mode(scope_ws, online, picked, pool=auto_pool)
+  let auto_mode = self.choose_is_auto_mode(scope_ws, online, picked, pool=auto_pool, kept=raw_kept)
   set("autoStation", base_codec::json_bool(auto_mode))
   let mut station : Option[base_codec::Json] = None
   let mut stations_shown : Array[base_codec::Json] = []
@@ -424,7 +432,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   } else {
     // The station a person picked stays picked while it is down; only one never picked, or no longer the workspace's,
     // gives way to the first up.
-    let held = self.choose_held(scope_ws)
+    let held = self.choose_held(scope_ws, kept=raw_kept)
     station = match held {
       Some(h) => Some(h)
       None => if online.length() > 0 { Some(online[0]) } else { None }
@@ -775,11 +783,13 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
     Err(_) => return Err(i18n::tr(self.lang, "core-logic.choose.error.no_stations_yet"))
   }
   let picked = self.choose_picked_one(scope_ws)
-  let auto = self.choose_is_auto_mode(scope_ws, online, picked)
+  let kept = self.choose_kept(scope_ws)
+  let pool = if choose_can_assign(kept, picked) { self.choose_auto_pool(online, choose_allowlisted(online)) } else { [] }
+  let auto = self.choose_is_auto_mode(scope_ws, online, picked, pool=pool, kept=kept)
   let current = if auto {
-    self.choose_pick_auto(self.choose_auto_pool(online, choose_allowlisted(online)), scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
+    self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
   } else {
-    match self.choose_held(scope_ws) {
+    match self.choose_held(scope_ws, kept=kept) {
       Some(h) => Some(h)
       None => if online.length() > 0 { Some(online[0]) } else { None }
     }
