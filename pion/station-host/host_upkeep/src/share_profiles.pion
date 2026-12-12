@@ -146,24 +146,38 @@ fn remove_key(fields : Array[(String,base_codec::Json)], key : String) -> Unit {
   for kv in kept { fields.push(kv) }
 }
 
+// The key that names a share refusal's words (none: no key says them).
+pub enum ShareKey {
+  NoKey
+  NotYet(String)
+  ServedStays
+  ServiceStays
+}
+
 // Why profile `p`'s login cannot be shared with other stations (index.ts `shareRefusal`).
 pub fn share_refusal(p : base_codec::Json) -> Option[String] {
-  if nonportable_acp(p) { return Some("station.share.acpLocalOnly") }
-  if borrowed_profile(p) { return Some("this profile is another station's") }
+  match share_why(p) { Some((why, _)) => Some(why); None => None }
+}
+
+// `share_refusal` with what names its words (index.ts `whyNotShared`). A service profile is `ServiceStays` here: these
+// words name no service (Node's `serviceNamedStays` has no twin).
+pub fn share_why(p : base_codec::Json) -> Option[(String, ShareKey)] {
+  if nonportable_acp(p) { return Some(("station.share.acpLocalOnly", ShareKey::NoKey)) }
+  if borrowed_profile(p) { return Some(("this profile is another station's", ShareKey::NoKey)) }
   let access = jget(p,"access")
-  if jstr(access,"kind") == "service" { return Some("a service profile cannot be shared with other stations yet") }
+  if jstr(access,"kind") == "service" { return Some(("a service profile cannot be shared with other stations yet", ShareKey::ServiceStays)) }
   let runtime = jstr(p,"runtime")
-  if subscription(p) && runtime == "grok" { return Some("a SuperGrok subscription cannot be shared with other stations yet") }
-  if subscription(p) && runtime == "cursor" { return Some("a Cursor account cannot be shared with other stations yet") }
-  if subscription(p) && runtime == "devin" { return Some("a Devin account cannot be shared with other stations yet") }
-  if subscription(p) && runtime == "kiro" { return Some("a Kiro account cannot be shared with other stations yet") }
-  if station_drivers::ultra_plan_of(runtime, jstr(access,"kind"), jstr(access,"plan")) is Some(_) { return Some("a Google AI Ultra sign-in cannot be shared with other stations yet") }
-  if jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { return Some("a Kimi Code sign-in cannot be shared with other stations yet") }
+  if subscription(p) && runtime == "grok" { return Some(("a SuperGrok subscription cannot be shared with other stations yet", ShareKey::NotYet("SuperGrok"))) }
+  if subscription(p) && runtime == "cursor" { return Some(("a Cursor account cannot be shared with other stations yet", ShareKey::NotYet("Cursor"))) }
+  if subscription(p) && runtime == "devin" { return Some(("a Devin account cannot be shared with other stations yet", ShareKey::NotYet("Devin"))) }
+  if subscription(p) && runtime == "kiro" { return Some(("a Kiro account cannot be shared with other stations yet", ShareKey::NotYet("Kiro"))) }
+  if station_drivers::ultra_plan_of(runtime, jstr(access,"kind"), jstr(access,"plan")) is Some(_) { return Some(("a Google AI Ultra sign-in cannot be shared with other stations yet", ShareKey::NotYet("Google AI Ultra"))) }
+  if jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { return Some(("a Kimi Code sign-in cannot be shared with other stations yet", ShareKey::NotYet("Kimi Code"))) }
   if jstr(access,"kind") == "api-provider" {
     let prov = jstr(access,"provider")
     if prov != "" {
       match station_drivers::find_source(prov) {
-        Some(src) if src.served => return Some("a model server this station runs serves this station's sessions alone")
+        Some(src) if src.served => return Some(("a model server this station runs serves this station's sessions alone", ShareKey::ServedStays))
         _ => ()
       }
     }

@@ -520,6 +520,29 @@ pub fn maint_slack_identity(db : sql::Sql, b : Option[sql::Budget], n : Int) -> 
   )
 }
 
+// The transaction commits the buckets and removes the marker together. Publish readiness only after commit.
+fn rebuild_chat_counts(db : sql::Sql) -> sql::SqlResult[Unit] {
+  for stmt in ["DELETE FROM chat_counts", CHAT_COUNTS_REFILL] {
+    match db.exec(stmt) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  match db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+pub fn maint_chat_counts(db : sql::Sql, b : Option[sql::Budget]) -> MaintStepped {
+  let result = maint_stepped_of(maint_within(db, b, rebuild_chat_counts), fn(_ : Unit) -> Bool { false })
+  match result {
+    MaintStepped::More(false) => db.verified_tables.set("chat_counts", true)
+    _ => ()
+  }
+  result
+}
+
 /// Whether `chat_agent` and `chat_tag` are marked to be made again (`CHAT_REMAKE` in `meta`).
 pub fn maint_remake_marked(db : sql::Sql) -> Bool {
   match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {

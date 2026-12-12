@@ -5029,6 +5029,7 @@ export function vaultsView(inner: Inner, ws: string): J {
   const refusedRows = Object.entries(h.refused).filter(([id]) => stationName.has(id)).map(([id, code]) => ({ station: id, name: stationName.get(id) ?? "", code: !safe && code === "vault_needs_lock" ? "station_old" : code }));
   // (`locked`: whether the workspace is in safe mode, as the `lock` topic says it; the vault is encrypted either way)
   const base = {
+    ...(sub !== null && personalLock.standing?.(sub) === "member" ? { ownDeviceCount: personalLock.chain?.(sub)?.devices.size } : {}),
     available: able(inner), locked: safe && !(lock instanceof CoreError), canSign: false, setUp: false, vaults: [] as J[], requests: [] as J[], refused: refusedRows,
     ...(baseCode ? { thisDeviceCode: baseCode } : {}),
     thisDeviceText,

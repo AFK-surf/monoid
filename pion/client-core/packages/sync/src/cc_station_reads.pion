@@ -327,6 +327,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     let w = topic_text(topic, "workspace")
     let ws = if w.length() > 0 { w } else { self.workspace }
     if !self.lock_quiet(ws) {
+      self.read_personal_shown(ws)
       self.read_seen_k(ws, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
       // (and the asks to be let in, of an owner or admin, as `readShown` reads them: `cc_lock_newcomers.pion`)
       self.newcomers_read(ws)

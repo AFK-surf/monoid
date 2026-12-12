@@ -376,30 +376,8 @@ fn handle_open_failure_failover(
       Some(pair) => pair
       None => return false
     }
-    owner.borrow.release_slot(key)
-    if failover_needs_borrowed_handoff(w_opt, owner, key, next.id, text_column(updated, "runtime"), text_column(updated, "ws")) {
-      return false
-    }
-    let res = match on_start {
-      Some(cb) => cb(updated, turn, prompt, tried)
-      None => match (w_opt, s_opt) {
-        (Some(w), Some(s)) => start_runner(w, s, engine, db, owner, updated, key, turn, prompt, false, tried)
-        _ => Ok(())
-      }
-    }
-    match res {
-      Ok(_) => {
-        if owner.active.contains(key) {
-          owner.active[key].pending = pending
-          owner.active[key].thread_id = tid_live
-          owner.active[key].trigger_ts = trigger_ts
-        }
-        return true
-      }
-      Err(next_err) => {
-        return handle_open_failure_failover(w_opt, s_opt, engine, db, owner, updated, key, turn, prompt, next_err, pending, tid_live, trigger_ts, now_ms, on_start=on_start, prior_tried=tried)
-      }
-    }
+    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported: false }
+    return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
   if is_open_auth_error(err) {
     let dummy_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)

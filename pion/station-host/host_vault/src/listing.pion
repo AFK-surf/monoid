@@ -174,7 +174,7 @@ pub fn VaultDoor::list(self : VaultDoor,w : World,caller : Caller,home : String,
     }
     return match page { Ok(s) => Ok(s); Err(e) => Err(grant_error(e)) }
   }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let result = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] { list_plain(db,caller,home,person,now) })
   db.close()
   if !plain_library(w,self.data,caller.workspace) { return Err("vault authorization changed") }

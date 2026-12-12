@@ -82,7 +82,10 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
         out
       }
       Option::None => {
-        let out = vault_library_keys(shown.get())
+        let library = vault_library_keys(shown.get())
+        let out = if settings::flag(view().value, "setUp") && settings::suggest_second_device(here().sub, settings::number(view().value, "ownDeviceCount").to_int()) {
+          collections::arr_concat(["second-device"], library)
+        } else { library }
         if settings::flag(pw_view(), "enabled") {
           out.push("external-providers")
         }
@@ -99,6 +102,10 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
     lock_live(core, ws())
     keys.get()
   }, fn(b, key) {
+    if key == "second-device" {
+      settings::second_device_node(b, core, fn() { here().sub })
+      return
+    }
     if vault_first_node(b, core, here, view, named_by, key, fn(s, quiet, sample) {
       let sample_by = s.keyed_by(fn() { settings::items(sample, "vaults") }, vault_id)
       s.each(fn() { vault_library_keys(sample) }, fn(k) { k }, fn(sb, k) {

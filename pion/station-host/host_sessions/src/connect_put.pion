@@ -23,7 +23,7 @@ struct Refusal {
 fn refusal(status : Int, words : String) -> Refusal { Refusal::{status:status,words:words,code:None} }
 
 // (with the catalog key a client words it by: the words stay the site's own)
-fn refusal_coded(status : Int, words : String, key : String) -> Refusal { Refusal::{status:status,words:words,code:Some(station_ops::notice_code(key))} }
+fn refusal_coded(status : Int, words : String, key : String, args~ : Array[(String, base_codec::Json)] = []) -> Refusal { Refusal::{status:status,words:words,code:Some(station_ops::notice_code(key,args=args))} }
 
 // Who asks and in which words: the viewer, their words, the station's home workspace ("" where it has none).
 struct Asker {
@@ -538,7 +538,10 @@ fn bind_of(cfg : base_codec::Json, words : host_upkeep::Words, bind : base_codec
     let mut any = false
     for p in available { if profile_serves(p,runtime,model,profile_checks) { any = true } }
     if !any {
-      return Err(bad(match model { Some(m) => words.tr("station.session.noProfileForModel",[("model",m),("runtime",title)]); None => "no profile has any model enabled for " + title }))
+      return Err(match model {
+        Some(m) => bad(words.tr("station.session.noProfileForModel",[("model",m),("runtime",title)]))
+        None => refusal_coded(400,"no profile has any model enabled for " + title,"station.refused.profile.noModelEnabled",args=[("runtime",base_codec::json_str(title))])
+      })
     }
   }
   // (only a bind this edit gives is checked: one left as it was stands as kept)

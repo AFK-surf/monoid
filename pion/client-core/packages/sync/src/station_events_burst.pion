@@ -638,11 +638,9 @@ fn StationEvents::put_summary_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
   }
-  let list_known = match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=[
-    base_codec::json_str(self.station),
-  ]) {
+  let list_known = match store::sessions_list_known_in_burst(b, self.station) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Ok(k) => k
   }
   let shown = j_is_null_or_absent(summary, "archivedAt")
   let old_listed = match existing { Some(r) => sql::col_int(r, 2); None => 0 }

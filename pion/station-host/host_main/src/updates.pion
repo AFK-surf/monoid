@@ -46,6 +46,7 @@ struct Item {
   mut unremovable : Option[host_upkeep::Said]
   mut at : Option[String]
   mut repairable : Bool
+  mut unusable : Bool
   mut note : Option[host_upkeep::Said]
   mut updating : Option[Int64]
   mut progress : Option[host_upkeep::Said]
@@ -58,7 +59,7 @@ struct Item {
 }
 
 fn empty_item() -> Item {
-  Item::{installed:false,version:None,latest:None,how:None,uninstall:None,unremovable:None,at:None,repairable:false,note:None,updating:None,progress:None,step:None,percent:None,done:None,failed:None,channel:None,earlier:[]}
+  Item::{installed:false,version:None,latest:None,how:None,uninstall:None,unremovable:None,at:None,repairable:false,unusable:false,note:None,updating:None,progress:None,step:None,percent:None,done:None,failed:None,channel:None,earlier:[]}
 }
 
 /// What the included manifest of a release says (override.ts `ReleaseIncluded`): the PRs, fixes and commits in it.
@@ -78,6 +79,7 @@ struct Seen {
   unremovable : Option[host_upkeep::Said]
   at : Option[String]
   repairable : Bool
+  unusable : Bool
   note : Option[host_upkeep::Said]
 }
 
@@ -91,6 +93,7 @@ fn item_of(seen : Seen) -> Item {
   i.unremovable = seen.unremovable
   i.at = seen.at
   i.repairable = seen.repairable
+  i.unusable = seen.unusable
   i.note = seen.note
   i
 }
@@ -280,7 +283,7 @@ fn Updates::lines(self : Updates, w : World) -> Array[host_upkeep::SoftwareLine]
       override_kind: if station { match self.override_meta { Some(o) => Some(o.kind); None => None } } else { None },
       override_note: if station { match self.override_meta { Some(o) => o.note; None => None } } else { None },
       auto_when: auto_when.to_imm(), auto_held: held, updatable: item.how is Some(_) || here,
-      uninstallable: !station && item.installed && item.uninstall is Some(_), repairable: item.repairable, note: item.note,
+      uninstallable: !station && item.installed && item.uninstall is Some(_), repairable: item.repairable, unusable: item.unusable, note: item.note,
       state: if item.updating is Some(_) { "updating" } else if item.failed is Some(_) { "failed" } else { "idle" },
       progress: progress, percent: if item.updating is Some(_) { item.percent } else { None }, done: item.done, message: item.failed,
       checked_at: self.checked_at,

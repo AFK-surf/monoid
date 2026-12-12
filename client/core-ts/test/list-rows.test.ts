@@ -13,6 +13,7 @@ import { dbName, holds } from "../src/data.ts";
 import { holdLanguage, setCurrent, t as words } from "../src/i18n.ts";
 import type { Topic } from "../src/protocol.ts";
 import type { FakeHost } from "../src/testing.ts";
+import { listCounts } from "../src/db/chat-counts.ts";
 import { CHAT_READS } from "../src/db/chat-reads.ts";
 import { KEPT } from "../src/db/kept.ts";
 import { work, workSince, type Work } from "../src/work.ts";
@@ -371,6 +372,7 @@ test("a_change_of_one_chat_with_the_list_shown_reads_no_rows_text_but_that_chats
 function statementsOf(host: FakeHost): { kinds: () => Record<string, number>; done: () => void } {
   const sql = sqlOf(host) as J;
   const names = new Map(Object.entries(CHAT_READS).map(([name, read]) => [read.sql, name]));
+  names.set(listCounts(false, false, false), "counts");
   let kinds: Record<string, number> = {};
   const count = (q: string) => {
     const kind = names.get(q) ?? q.replace(/\s+/g, " ").slice(0, 60);

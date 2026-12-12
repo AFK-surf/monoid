@@ -69,3 +69,16 @@ test("the web beta includes changes to the static build, the packer and its file
   assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
   assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta");
 });
+
+test("changes to the SQLite WASM build or its hosts run the Pion scale gate on branches", () => {
+  for (const file of [
+    "client/core-ts/pnpm-lock.yaml",
+    "client/core-ts/package.json",
+    "client/core-ts/src/hosts/sql-meter.ts",
+    "client/core-ts/src/hosts/wasm-sql.ts",
+  ]) {
+    assert.equal(plan(file).pion_scale, "true", file);
+    assert.equal(plan(file, { GITHUB_REF: "refs/heads/main" }).pion_scale, "false", file);
+  }
+  assert.equal(plan("client/core-ts/src/core.ts").pion_scale, "false");
+});

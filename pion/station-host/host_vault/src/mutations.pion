@@ -778,14 +778,14 @@ pub fn request_delete_in_db(
 pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "") -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen))
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
 
 pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : String, person : String) -> Result[String,String] {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
   let listed = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
     let session = authenticate(db,caller,home)?
     listing_owner(db,session,person)
@@ -801,7 +801,7 @@ pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : Strin
 pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
@@ -810,7 +810,7 @@ pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : 
 pub fn VaultDoor::delete(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }

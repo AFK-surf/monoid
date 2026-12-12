@@ -498,9 +498,23 @@ test "a vault item's request for a time asked, made once as nodes: how long acro
 }
 
 ///|
+fn vault_no_key_src(calls : Array[(String, codec::Json)], locked : Bool, outside : Bool) -> sfbase::Source {
+  let base = vault_src(None, calls=calls)
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "lock" {
+      let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" }))])
+      let me = settings::obj([("confirmed", if locked && !outside { codec::Json::True } else { codec::Json::False })])
+      let lock = settings::obj([("locked", if locked { codec::Json::True } else { codec::Json::False }),
+        ("canSign", codec::Json::True), ("own", own), ("me", me)])
+      sfbase::Topic::{ value: Some(lock), error: None, version: 1 }
+    } else { (base.topic_read)(name, params) }
+  } }
+}
+
+///|
 test "a vault item's request on a chat card when this device has no key: 前往授权 opens Vault without approving, 拒绝 calls vault.deny" {
   let calls : Array[(String, codec::Json)] = []
-  let t = card_new(760.0, vault_src(Option::None, calls=calls), fn() { vault_card_post(vault_use(more=({ let pairs : Array[(String, codec::Json)] = [("answer", codec::Json::String("noKey"))]; collections::ordered_map_from_array(pairs) }))) })
+  let t = card_new(760.0, vault_no_key_src(calls, true, false), fn() { vault_card_post(vault_use(more=({ let pairs : Array[(String, codec::Json)] = [("answer", codec::Json::String("noKey"))]; collections::ordered_map_from_array(pairs) }))) })
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label="允许") is Option::None) { panic("assertion failed at message_vault_node_wbtest.mbt:569: expected true") }
   if !(t.query(.Button, label="本对话内") is Option::None) { panic("assertion failed at message_vault_node_wbtest.mbt:570: expected true") }
@@ -510,7 +524,7 @@ test "a vault item's request on a chat card when this device has no key: 前往�
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Vault)) { panic("assertion failed at message_vault_node_wbtest.mbt:574: expected true") }
   (match card_audit(t, "noKey authorize", 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   let calls : Array[(String, codec::Json)] = []
-  let t = card_new(390.0, vault_src(Option::None, calls=calls), fn() { vault_card_post(vault_use(more=({ let pairs : Array[(String, codec::Json)] = [("answer", codec::Json::String("noKey"))]; collections::ordered_map_from_array(pairs) }))) })
+  let t = card_new(390.0, vault_no_key_src(calls, true, false), fn() { vault_card_post(vault_use(more=({ let pairs : Array[(String, codec::Json)] = [("answer", codec::Json::String("noKey"))]; collections::ordered_map_from_array(pairs) }))) })
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="拒绝")
   t.run_for(ui::move_most_ms)
@@ -555,4 +569,19 @@ test "a vault item to keep sealed before this device's vault was on (notHere): r
   m.set(post(false))
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label=dismiss) is Option::None) { panic("not asked: nothing under it") }
+}
+
+test "trusted devices: missing membership opens Security, missing key alone opens Vault" {
+  for outside in [true, false] {
+    sfbase::reset()
+    let calls : Array[(String, codec::Json)] = []
+    let src = vault_no_key_src(calls, false, outside)
+    let m = vault_card_post(vault_use(more=collections::ordered_map_from_array([("answer", settings::str("noKey"))])))
+    let t = card_new(390.0, src, fn() { m })
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=if outside { "去批准这台设备" } else { sf::t("web-pages.vault.approve.authorize") })
+    t.run_for(ui::move_most_ms)
+    if outside { check_security_link("vault", "r1") } else if sfbase::app.nav.top() != sfbase::Page::Setting(.Vault) { panic("missing key") }
+    for call in calls { if call.0 == "vault.approve" { panic("approved during navigation") } }
+  }
 }

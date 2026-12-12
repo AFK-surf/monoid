@@ -24,6 +24,7 @@ Every channel ships it: the betas, the previews and stable (`stable.yml`, each a
 
 ## Rules
 
+- `SecurityReturn` is navigation only. It carries no decision capability and never calls `rig.decide`, `adb.decide` or `vault.approve`. Admitting this device must never implicitly approve the original request.
 - Keep `packages/app_state` strictly headless and visual-skin agnostic (no `lg` or custom visual chrome).
 - Never call `paint::Glass::liquid` directly in `pion/app/packages/`.
 - Never turn on Invar's frame work budget for the app (`ui::set_frame_work_budget` with a positive time or cap): it leaves part of an update that already shows (rows not made yet, the messages after) for later frames, and the frames between draw neither what was nor what comes (a row come at a chat's foot, counted at its estimate, put what was read 38 px off its place, then back). A replay turns the budget off, so it shows none of this. Put work off only where nothing of it shows yet (past the viewport, a prefetch), or a whole update at once.

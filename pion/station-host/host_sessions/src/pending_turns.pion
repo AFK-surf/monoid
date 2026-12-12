@@ -831,7 +831,7 @@ fn deliver_pending_with(
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
-    if owner.rooms.held(key) || owner.tiers.holds(key) || has_auth_recheck_waiter(owner, key) || !on_cmft_ready(key) { continue }
+    if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)

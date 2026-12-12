@@ -92,6 +92,7 @@ struct PreStagedPost {
 /// runs `Places::file` (for explicit `files` and protected Markdown links) + `prepare_local_links` +
 /// `copy_attachments` once on a `WaitPool` worker, creating `uploads` lazily only when a file needs staging/copying.
 struct PostFilesJob {
+  flight : PosterFlight
   data : String
   session : String
   ws_dir : String
@@ -172,6 +173,7 @@ fn prepare_post_payload_with(
   text : String,
   places : host_connects::Places,
   session_key : String = "",
+  previews : Option[PosterWork] = None,
 ) -> Result[(String, String), String] {
   let sep = peer_path_sep()
   let cached_up : Array[String] = []
@@ -275,7 +277,10 @@ fn prepare_post_payload_with(
         match ensure_post_uploads(data, session_key, ws_dir, cached_up) {
           Err(e) => Err(e)
           Ok(real) => match copy_attachments(ws_dir, real, final_paths, host_shim::wall_ms(), places) {
-            Ok(made) => Ok((final_text, base_codec::json_stringify(base_codec::json_arr(made))))
+            Ok(made) => {
+              prepare_video_posts(data, made, previews, true)
+              Ok((final_text, base_codec::json_stringify(base_codec::json_arr(made))))
+            }
             Err(e) => Err(e)
           }
         }
@@ -296,11 +301,18 @@ fn PostFilesJob::run(self : PostFilesJob, w : World, stop : host_runtime::Cancel
       return
     }
   }
+  let token = match self.done.cancel_token() { Some(c) => host_runtime::CancelToken::any(stop, c); None => stop }
+  let work = poster_work(w, token, self.flight, clock_monotonic_us() + POST_VIDEO_US)
   let res : Result[(String, String), String] = match letter_paths(args) {
     Err(e) => Err(e)
-    Ok(raw_paths) => prepare_post_payload_with(self.data, self.ws_dir, raw_paths, field(args, "text"), places, session_key=self.session)
+    Ok(raw_paths) => prepare_post_payload_with(self.data, self.ws_dir, raw_paths, field(args, "text"), places, session_key=self.session, previews=Some(work))
   }
   let (staged_text, staged_json, why) = match res {
+    Ok((_, m)) if host_runtime::cancelled(token) || self.done.is_gone() => {
+      let_copies_go(m, data=self.data)
+      answer(self.rid, Err("post cancelled"), self.done)
+      return
+    }
     Ok((t, m)) => (t, m, "")
     Err(e) => ("", "", e)
   }
@@ -318,7 +330,7 @@ fn PostFilesJob::run(self : PostFilesJob, w : World, stop : host_runtime::Cancel
   if self.box.try_send(Request::PostFiled(pf)) {
     wake()
   } else {
-    let_copies_go(staged_json)
+    let_copies_go(staged_json, data=self.data)
     answer(pf.rid, Err("the station is busy or stopping; try again shortly"), pf.done)
   }
 }
@@ -391,6 +403,7 @@ fn try_stage_post_files(
     Err(e) => return Some(Some(text_result(e.message, true)))
   }
   let job = PostFilesJob::{
+    flight: waits.poster_flight,
     data: owner.data,
     session,
     ws_dir,
@@ -410,6 +423,7 @@ fn finish_post_filed(w : World, db : sql_db::Db, owner : TurnOwner, pf : PostFil
 }
 
 fn finish_post_filed_at(db : sql_db::Db, owner : TurnOwner, pf : PostFiled, now_ms : Int64, now_mono_ms : Int64 = -1L) -> Unit {
+  if pf.done.is_gone() { let_copies_go(pf.staged_json, data=owner.data); return }
   if pf.why != "" {
     answer(pf.rid, Err(pf.why), pf.done)
     return
@@ -418,14 +432,14 @@ fn finish_post_filed_at(db : sql_db::Db, owner : TurnOwner, pf : PostFiled, now_
     Ok(Some(r)) => TurnExpectation::ActiveTurn(text_column(r, "id"))
     Ok(None) => TurnExpectation::NoActiveTurn
     Err(e) => {
-      let_copies_go(pf.staged_json)
+      let_copies_go(pf.staged_json, data=owner.data)
       answer(pf.rid, Err(e.message), pf.done)
       return
     }
   }
   let args = match base_codec::json_parse(pf.args_json) {
     Ok(v) => v
-    Err(_) => { let_copies_go(pf.staged_json); answer(pf.rid, Err("invalid post arguments"), pf.done); return }
+    Err(_) => { let_copies_go(pf.staged_json, data=owner.data); answer(pf.rid, Err("invalid post arguments"), pf.done); return }
   }
   // Verify originating turn state BEFORE touching `run.held`, posting a message, or updating turn state.
   // Reject both ended/replaced turns AND requests accepted under `NoActiveTurn` if a new turn started meanwhile.
@@ -433,18 +447,18 @@ fn finish_post_filed_at(db : sql_db::Db, owner : TurnOwner, pf : PostFiled, now_
     (TurnExpectation::ActiveTurn(exp), TurnExpectation::ActiveTurn(cur)) if cur == exp => ()
     (TurnExpectation::NoActiveTurn, TurnExpectation::NoActiveTurn) => {
       if pf.send_id != "" {
-        let_copies_go(pf.staged_json)
+        let_copies_go(pf.staged_json, data=owner.data)
         answer(pf.rid, Err("unknown held post"), pf.done)
         return
       }
       if field(args, "kind") != "" {
-        let_copies_go(pf.staged_json)
+        let_copies_go(pf.staged_json, data=owner.data)
         answer(pf.rid, Err("no active turn"), pf.done)
         return
       }
     }
     _ => {
-      let_copies_go(pf.staged_json)
+      let_copies_go(pf.staged_json, data=owner.data)
       answer(pf.rid, Err("turn already ended"), pf.done)
       return
     }
@@ -458,7 +472,7 @@ fn finish_post_filed_at(db : sql_db::Db, owner : TurnOwner, pf : PostFiled, now_
   let res = guarded_post_at(db, owner, pf.session, args, now_ms, now_mono_ms=now_mono_ms, pre_staged=Some(pre))
   let failed = prop(res, "isError") is Bool(true)
   let held = match prop(res, "content") { Arr(xs) if xs.length() > 0 => field(xs[0], "text").starts_with("Not posted:"); _ => false }
-  if failed || held { let_copies_go(pf.staged_json) }
+  if failed || held { let_copies_go(pf.staged_json, data=owner.data) }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(pf.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: res }
   let _ = pf.done.send(reply(200, rpc.to_json()))
 }

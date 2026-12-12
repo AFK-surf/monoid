@@ -1723,7 +1723,8 @@ fn ManagedMcpAsks::find_ask_at(
   None
 }
 
-/// Check whether a viewer may decide an MCP confirmation card (`managed-mcp-tool.ts:209-214`).
+/// Check whether a viewer may decide an MCP confirmation card (`managed-mcp-tool.ts:209-214`): None, or why not (the
+/// words, and the `station.refused.mcp.*` key the door writes in its `coded` call).
 pub fn ManagedMcpAsks::may_decide(
   self : ManagedMcpAsks,
   role : String,
@@ -1731,14 +1732,14 @@ pub fn ManagedMcpAsks::may_decide(
   ask_id : String,
   thread : Int,
   ts : String,
-) -> Option[String] {
+) -> Option[(String, String)] {
   let ask = match self.find_ask_at(ask_id, thread, ts) {
     Some(a) => a
-    None => return Some("This MCP confirmation card is no longer pending.")
+    None => return Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone"))
   }
   match ask.state {
     McpAskState::Asked => ()
-    _ => return Some("This MCP confirmation card is no longer pending.")
+    _ => return Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone"))
   }
   let is_manager = role == "owner" || role == "admin"
   let ws_ok = match viewer_ws {
@@ -1746,7 +1747,7 @@ pub fn ManagedMcpAsks::may_decide(
     None => false
   }
   if !is_manager || !ws_ok {
-    return Some("Only workspace owners or admins can approve MCP server changes.")
+    return Some(("Only workspace owners or admins can approve MCP server changes.", "station.refused.mcp.approveManagersOnly"))
   }
   None
 }

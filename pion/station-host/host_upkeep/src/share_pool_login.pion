@@ -173,7 +173,7 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
 // Where each runtime's sign-in sends a person, its host and path exactly (pool-login.ts `POOL_LOGIN_PAGES`).
 fn pl_pages(runtime : String) -> Array[String] {
   match runtime {
-    "claude" => ["claude.com/cai/oauth/authorize", "claude.ai/oauth/authorize", "console.anthropic.com/oauth/authorize"]
+    "claude" => ["claude.com/cai/oauth/authorize", "claude.ai/oauth/authorize", "platform.claude.com/oauth/authorize", "console.anthropic.com/oauth/authorize"]
     "codex" => ["auth.openai.com/codex/device", "auth.openai.com/oauth/authorize"]
     "agy" => ["accounts.google.com/o/oauth2/auth", "accounts.google.com/o/oauth2/v2/auth"]
     "copilot" => ["github.com/login/device"]
@@ -209,7 +209,7 @@ fn pl_page_rule(runtime : String, page : String, name : String) -> Option[PlRule
   match pl_oauth(name) { Some(r) => return Some(r); None => () }
   let bools = ["true", "false"]
   match runtime {
-    "claude" => if name == "code" { Some(PlRule::OneOf(["true"])) } else if ["organization", "login_hint", "email"].contains(name) { Some(PlRule::Any) } else { None }
+    "claude" => if name == "code" { Some(PlRule::OneOf(["true"])) } else if ["organization", "login_hint", "login_method", "email"].contains(name) { Some(PlRule::Any) } else { None }
     "codex" =>
     if name == "id_token_add_organizations" || name == "codex_cli_simplified_flow" {
       Some(PlRule::OneOf(bools))
@@ -353,6 +353,17 @@ fn pl_param_value(v : String) -> Bool {
   true
 }
 
+// Claude Code compact OAuth query segment: 44..=128 chars of `[A-Za-z0-9_-]` (scope bitmask + 43-char PKCE challenge).
+fn pl_compact_claude_query(s : String) -> Bool {
+  if s.length() < 44 || s.length() > 128 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
 // A link said only where it is `runtime`'s own sign-in page read as a browser reads it (pool-login.ts `saidUrl`):
 // `https://`, the page's host and path exactly, then that page's own public parameters alone, each once, each value as
 // its rule says (`code=true`, `S256`, a callback of its runtime's, a device code), never a fragment.
@@ -367,8 +378,11 @@ pub fn pool_said_url(u : Option[String], runtime : String) -> Option[String] {
     let query = rest.slice(q + 1, rest.length())
     if query != "" {
       let seen : Array[String] = []
-      for part in query.split("&") {
+      let parts = query.split("&")
+      for i in 0..<parts.length() {
+        let part = parts[i]
         let eq = part.index_of("=")
+        if i == 0 && eq < 0 && runtime == "claude" && page == "claude.ai/oauth/authorize" && pl_compact_claude_query(part) { continue }
         let name = match pl_param_name(if eq < 0 { part } else { part.slice(0, eq) }) { Some(n) => n; None => return None }
         let rule = match pl_page_rule(runtime, page, name) { Some(r) => r; None => return None }
         if seen.contains(name) { return None }

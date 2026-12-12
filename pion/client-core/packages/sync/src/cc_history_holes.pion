@@ -7,6 +7,9 @@ import "base_codec"
 import "sql"
 import "store"
 
+// Completed suffixes still use a linear LRU scan. Keep their original limit.
+let ENTRY_SUFFIX_CACHE_LIMIT : Int = 256
+
 /// How many of a long thread's numbers one window looks through (`UNBROKEN_PROBE_WINDOW`).
 let HISTORY_HOLE_WINDOW : Int = 512
 
@@ -73,7 +76,7 @@ fn ClientCore::history_keep_suffix(self : ClientCore, k : String, c : EntrySuffi
     return
   }
   let kept = self.history.suffixes
-  if kept.length() >= ENTRY_SPAN_CACHE_LIMIT {
+  if kept.length() >= ENTRY_SUFFIX_CACHE_LIMIT {
     let mut oldest = c.used
     let mut key = ""
     for candidate in kept.keys() {

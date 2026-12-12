@@ -1756,7 +1756,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   let notice_many = f.mode == "chat-notice-many"
   // (chat-file-alone: its last message a file of its agent's, no words with it)
   let file_alone = f.mode == "chat-file-alone"
-  let vault = f.mode == "chat-vault" || f.mode == "chat-vault-off" || f.mode == "chat-vault-typed" || f.mode == "chat-vault-oauth" || f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key" || f.mode == "chat-vault-describe" || f.mode == "chat-vault-remove"
+  let vault = f.mode == "chat-vault-outside" || f.mode == "chat-vault" || f.mode == "chat-vault-off" || f.mode == "chat-vault-typed" || f.mode == "chat-vault-oauth" || f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key" || f.mode == "chat-vault-describe" || f.mode == "chat-vault-remove"
   let vault_browse = f.mode == "chat-vault-browse"
   let linked = f.mode.starts_with("chat-phone-linked-")
   let signin = f.mode.starts_with("chat-signin")
@@ -1856,7 +1856,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       // chat-vault's request to keep a password, last
       if vault {
-        all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere", not_here=f.mode == "chat-vault-file-nothere", use_secret=f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
+        all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file" || f.mode == "chat-vault-file-nothere", not_here=f.mode == "chat-vault-file-nothere", use_secret=f.mode == "chat-vault-outside" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=(f.mode == "chat-vault-outside" && !f.device_approved) || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
       }
       // chat-vault-browse: settled browse outcome + cross-workspace secret_use card + pending browse card
       if vault_browse {
@@ -2015,7 +2015,12 @@ pub fn fixture_card_call(f : Fixture, name : String, params : codec::Json) -> Op
     }
     // chat-phone-multi's device asking to be approved on its account's lock: a trusted device of theirs shows the code
     // chat-phone-multi's device asking to be approved on its account's lock: a trusted device of theirs shows the code
-    "adb.personalJoin" if f.mode == "chat-phone-multi" => {
+    "adb.personalCode" if approval_chat(f.mode) && fix_phone_join.v && settings::text(p, "code") == "123456" => {
+      f.device_approved = true
+      f.changed()
+      Some(Ok(codec::Json::Null))
+    }
+    "adb.personalJoin" if f.mode == "chat-phone-multi" || approval_chat(f.mode) => {
       fix_phone_join.v = true
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
@@ -3160,4 +3165,45 @@ pub fn fixture_signin_bitwarden(mode : String, params : codec::Json) -> Result[c
   }
   // (of the plugin as the fixture's `passwords` view says it, as the core says what it read them of)
   Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("Willow")), ("stationAddress", codec::Json::String("ws1/st1")), ("serverUrl", codec::Json::String("https://vault.bitwarden.com")), ("email", codec::Json::String("lin@example.com")), ("folderName", codec::Json::String("")), ("unlockEpoch", codec::Json::Number(0.0, Option::None)), ("choices", codec::Json::Array(choices))])))
+}
+
+/// One chat, still pending when its device returns from face-to-face approval.
+fn approval_chat(mode : String) -> Bool {
+  ["chat-phone-outside", "chat-rig-outside", "chat-vault-outside"].contains(mode)
+}
+
+fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
+  let joined = f.device_approved
+  let standing = settings::str(if joined { "member" } else { "outside" })
+  let request = fn(id : String) {
+    settings::obj([("id", settings::str(id)), ("station", settings::str("ws1/st1")), ("session", settings::str("s-c1")),
+      ("status", settings::str("pending")), ("sub", settings::str("u1")), ("join", if joined { codec::Json::False } else { codec::Json::True })])
+  }
+  match name {
+    "lock" => {
+      let device = settings::obj([("id", settings::str("d1")), ("key", settings::str("k1")), ("mine", codec::Json::True),
+        ("kind", settings::str("app")), ("machine", settings::str("phone")), ("signs", codec::Json::True),
+        ("nameText", settings::str("Pixel 9")), ("noteText", settings::str("still.fail Android"))])
+      let approver = settings::obj([("id", settings::str("d2")), ("key", settings::str("k2")), ("mine", codec::Json::False),
+        ("kind", settings::str("app")), ("machine", settings::str("computer")), ("signs", codec::Json::True),
+        ("nameText", settings::str("MacBook Pro")), ("fullText", settings::str("MacBook Pro")),
+        ("noteText", settings::str("still.fail macOS")), ("removable", codec::Json::True)])
+      let own = settings::obj([("standing", standing), ("devices", codec::Json::Array(if joined { [device, approver] } else { [] }))])
+      Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True),
+        ("me", settings::obj([("ownStep", if joined { codec::Json::False } else { codec::Json::True })])), ("own", own)]))
+    }
+    "adbShare" => {
+      let pair = if fix_phone_join.v && !joined {
+        settings::obj([("state", settings::str("code")), ("showing", codec::Json::Array([settings::str("MacBook Pro")])), ("untilText", settings::str("14:05 前有效"))])
+      } else { codec::Json::Null }
+      let account = settings::obj([("sub", settings::str("u1")), ("standing", standing), ("pair", pair)])
+      Some(settings::obj([("personal", codec::Json::Array([account])), ("on", codec::Json::True),
+        ("grants", codec::Json::Array(if f.mode == "chat-phone-outside" { [request("p-1")] } else { [] }))]))
+    }
+    "rigs" => {
+      let rig = settings::obj([("requests", codec::Json::Array([request("r-1")])), ("reached", codec::Json::True)])
+      Some(settings::obj([("locked", codec::Json::False), ("app", codec::Json::True), ("personal", standing), ("rigs", codec::Json::Array([rig]))]))
+    }
+    _ => Some(settings::obj([("setUp", codec::Json::True), ("locked", if joined { codec::Json::False } else { codec::Json::True }), ("requests", codec::Json::Array(if f.mode == "chat-vault-outside" { [request("r-demo")] } else { [] }))]))
+  }
 }

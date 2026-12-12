@@ -317,6 +317,32 @@ describe("the accounts routes", { concurrency: true }, () => {
     } finally { await t.close(); }
   });
 
+  test("DELETE /profiles/:id of a copy of another station's profile says it cannot be deleted here, its words as they were", async () => {
+    const data = temp("routes");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [{ id: "sh-cue", runtime: "claude", access: { kind: "subscription" }, home: "homes/sh-cue", share: { id: "sh-cue", borrowed: true, host: "6".repeat(64), email: "cue@example.com", workspaces: ["W1"] } }],
+      connects: [],
+    }));
+    const t = await rig({ data, workspaces: ["W1"] });
+    try {
+      const [status, body] = await t.call("DELETE", "/profiles/sh-cue");
+      assert.equal(status, 409);
+      assert.deepEqual(body, { error: tr(stationLang(), "station.share.borrowedEdit"), errorCode: { key: "station.refused.profile.borrowedDelete" } });
+      // (an edit of it keeps the same words and says no key: it is edited on its host)
+      const edit = await t.call("PUT", "/profiles/sh-cue", { name: "x" });
+      assert.equal(edit[0], 409);
+      assert.deepEqual(edit[1], { error: tr(stationLang(), "station.share.borrowedEdit") });
+    } finally { await t.close(); }
+  });
+
+  test("PUT /profiles/:id with a bad environment variable name says which, by its code", async () => {
+    const t = await rig();
+    try {
+      const refused = await t.call("PUT", "/profiles/cc", { env: { "A-B": "x" } });
+      assert.deepEqual(refused, [400, { error: "invalid environment variable name A-B", errorCode: { key: "station.refused.env.badName", args: { name: "A-B" } } }]);
+    } finally { await t.close(); }
+  });
+
   test("PUT /profiles/:id enabled is the managers' alone, so a member cannot clear a manager's withheld by turning it off and on", async () => {
     const data = temp("routes");
     writeFileSync(join(data, "config.json"), JSON.stringify({
@@ -326,7 +352,9 @@ describe("the accounts routes", { concurrency: true }, () => {
     const t = await rig({ data, workspaces: ["W1", "W2"] });
     try {
       const joinedMember = { ...viewer("mem@example.com", "member"), workspace: "W2", home: false };
-      assert.equal((await t.call("PUT", "/profiles/cc", { enabled: false }, joinedMember))[0], 403);
+      const refused = await t.call("PUT", "/profiles/cc", { enabled: false }, joinedMember);
+      assert.equal(refused[0], 403);
+      assert.deepEqual(refused[1], { error: tr(stationLang(), "station.context.managersOnly"), errorCode: { key: "station.refused.profile.managersOnly" } });
       assert.equal((await t.call("PUT", "/profiles/cc", { enabled: true }, joinedMember))[0], 403);
       assert.equal(t.profile("cc")?.enabled, true);
       assert.deepEqual(t.profile("cc")?.withheld, ["W2"]);
@@ -888,6 +916,8 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.equal((await s.call("PUT", "/profiles/machine-claude", { name: "renamed", models: ["claude-x"], access: { kind: "opencode-go", key: "k" } }))[0], 200);
     assert.deepEqual([profile().name, profile().models, (profile().access as any).kind, profile().machine], ["b@x.com", ["claude-x"], "subscription", true]);
     assert.equal(s.view("machine-claude")!.machine, true);
+    // It is not paused here: the refusal says so by its code, its words as they were.
+    assert.deepEqual((await s.call("PUT", "/profiles/machine-claude", { enabled: false })), [400, { error: "a machine login cannot be paused here", errorCode: { key: "station.refused.account.machineNoPause" } }]);
     await s.call("POST", "/profiles/machine-claude/check");
     assert.equal(s.view("machine-claude")!.check.plan, "pro", "the machine's login supplies a tier missing from the check");
     // Its account, as the same one signed in on another station is: the workspace's list makes them one row.

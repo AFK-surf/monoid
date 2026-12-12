@@ -116,8 +116,11 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     const refused = await put(member.conn, { s3: [target] });
     assert.equal(refused.status, 403, refused.body.toString());
     assert.equal(json(refused.body).error, "only the workspace's owners and admins manage backup settings");
+    assert.equal(json(refused.body).errorCode.key, "station.refused.copies.settingsManagersOnly");
     assert.equal((await put(owner.conn, "{not json")).status, 400);
     const badMode = await put(owner.conn, { mode: "sometimes" });
+    // (words no table knows say text alone)
+    assert.equal(json(badMode.body).errorCode, undefined, badMode.body.toString());
     assert.equal(badMode.status, 400);
     assert.equal(json(badMode.body).error, 'mode must be "auto" or "manual"');
     const saved = await put(owner.conn, { s3: [target], acceptOthers: false, uploadMbps: 4 });
@@ -151,6 +154,7 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     const notTested = await test(member.conn, { id: "r2" });
     assert.equal(notTested.status, 403);
     assert.equal(json(notTested.body).error, "only the workspace's owners and admins test backup targets");
+    assert.equal(json(notTested.body).errorCode.key, "station.refused.copies.testManagersOnly");
     const ok = await test(owner.conn, { id: "r2" });
     assert.equal(ok.status, 200, ok.body.toString());
     assert.deepEqual(json(ok.body), { ok: true });
@@ -165,12 +169,14 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     const notOff = await adminRaw(member.conn, "DELETE", "/retire");
     assert.equal(notOff.status, 403);
     assert.equal(json(notOff.body).error, "only the workspace's owners and admins retire a station");
+    assert.equal(json(notOff.body).errorCode.key, "station.refused.retire.managersOnly");
     const off = await adminRaw(owner.conn, "DELETE", "/retire");
     assert.equal(off.status, 200, off.body.toString());
     assert.deepEqual(json(off.body), { ok: true });
     const tried = await adminRaw(owner.conn, "POST", "/retire/again");
     assert.equal(tried.status, 409);
     assert.equal(json(tried.body).error, "this station is not being retired from this workspace");
+    assert.equal(json(tried.body).errorCode.key, "station.refused.retire.notUnderway");
     assert.equal((await adminRaw(member.conn, "POST", "/retire/again")).status, 403);
 
     // ── no move to stop ──

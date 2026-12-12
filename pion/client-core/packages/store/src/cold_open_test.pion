@@ -706,3 +706,28 @@ test "open_chat answers every tree of its page by key, those this run read befor
     cold_open_must(opt_str_same(again.trees.get(k), first.trees.get(k)), "the same tree of " + k)
   }
 }
+
+test "station parts: accepting DDL without reporting columns keeps the original overview writer" {
+  let ran : Array[String] = []
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(stmt)) => ran.push(stmt)
+        _ => ()
+      }
+      match op {
+        "sql.open" => shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+        "sql.all" => shell::AskResult::Ok(base_codec::json_arr([]))
+        _ => shell::AskResult::Ok(base_codec::json_null())
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_s(sql::Sql::open(sh, "acct"))
+  unwrap_s(ensure_station_parts(db, Map::new(), Map::new()))
+  cold_open_must(ran.contains("PRAGMA table_info(station)"), "asked for station columns")
+  cold_open_must(!ran.contains("ALTER TABLE station ADD COLUMN made INTEGER"), "no station to alter")
+  cold_open_must(!db.verified_tables.contains("station_part_made"), "no verified native writer")
+}

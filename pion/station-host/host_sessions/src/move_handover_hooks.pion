@@ -25,7 +25,7 @@ pub enum HoldOutcome {
 
 fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, keys : Array[String], ch : Channel[HoldOutcome]) -> Unit {
   for key in keys {
-    if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) {
+    if owner.active.contains(key) || has_suspended_turn(owner, key) {
       let wid = owner.rooms.turn_waiter_seq.fetch_add(1).to_int64() + 1L
       let wch : Channel[Bool] = Channel::new(1)
       let m = owner.rooms.turn_waiters.lock()

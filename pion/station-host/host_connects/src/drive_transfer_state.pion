@@ -52,6 +52,9 @@ pub struct DriveTransfer {
   // The names as they are where they go (a name kept beside another: its own), in the order placed.
   pub placed : Array[(String, String)]
   pub mut error : Option[String]
+  // The station's catalog code of `error` (`station.refused.drive.*`), kept right after it as Node's `errorCode`; cleared
+  // with it as the transfer is retried.
+  pub mut error_code : Option[base_codec::Json]
   pub created_at : Int64
   pub mut ended_at : Option[Int64]
 }
@@ -124,6 +127,7 @@ fn transfer_fields(t : DriveTransfer, whole : Bool) -> Array[(String, base_codec
   fs.push(("copied", base_codec::json_int64(t.copied)))
   if whole { fs.push(("placed", pairs(t.placed))) }
   match t.error { Some(e) => fs.push(("error", base_codec::json_str(e))); None => () }
+  match t.error_code { Some(c) => fs.push(("errorCode", c)); None => () }
   fs.push(("createdAt", base_codec::json_int64(t.created_at)))
   match t.ended_at { Some(e) => fs.push(("endedAt", base_codec::json_int64(e))); None => () }
   fs
@@ -200,6 +204,7 @@ pub fn transfer_parse(text : String) -> Option[DriveTransfer] {
     copied: station_common::json_int64_field(j, "copied").unwrap_or(0L),
     placed: str_pairs(j, "placed"),
     error: station_common::json_str_field(j, "error"),
+    error_code: match base_codec::json_get(j, "errorCode") { Some(Obj(fields)) => Some(base_codec::json_obj(fields)); _ => None },
     created_at: station_common::json_int64_field(j, "createdAt").unwrap_or(0L),
     ended_at: station_common::json_int64_field(j, "endedAt"),
   })
@@ -387,7 +392,7 @@ pub fn DriveTransfers::start(self : DriveTransfers, spec : TransferSpec, now : I
     from_station: spec.from_station, from_station_name: spec.from_station_name, from_grant: spec.from_grant,
     from_root: spec.from_root, from_path: spec.from_path, from_names: spec.from_names, to_root: spec.to_root,
     to_path: spec.to_path, conflicts: spec.conflicts, state: "queued", items: [], done: 0, at: 0L, total: 0L, copied: 0L,
-    placed: [], error: None, created_at: now, ended_at: None,
+    placed: [], error: None, error_code: None, created_at: now, ended_at: None,
   }
   let _ = self.keep(t, false)
   self.kick()
@@ -435,6 +440,7 @@ pub fn DriveTransfers::retry(self : DriveTransfers, by : String, id : String) ->
   if t.state != "failed" { return Ok(t) }
   t.state = if t.items.length() > 0 { "copying" } else { "queued" }
   t.error = None
+  t.error_code = None
   t.ended_at = None
   let _ = self.keep(t, false)
   self.kick()

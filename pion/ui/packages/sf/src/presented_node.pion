@@ -50,6 +50,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       checkbox: false,
       heading: false,
       further: false,
+      quick: false,
       select: fn() { choose(x.key) },
       submenu: Option::None,
     })

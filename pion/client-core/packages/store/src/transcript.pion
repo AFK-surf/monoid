@@ -138,10 +138,20 @@ pub fn transcript_range(db : sql::Sql, st : String, key : String, from : Int, to
   out
 }
 
+/// A stream can skip the suffix without writing when the stored log ends before it.
+pub fn transcript_has_from(db : sql::Sql, st : String, key : String, start : Int) -> sql::SqlResult[Bool] {
+  let params = tr_params(st, key)
+  params.push(base_codec::json_int(start))
+  match db.all("SELECT 1 FROM transcript WHERE station = ? AND session = ? AND i >= ? LIMIT 1", params=params) {
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 /// Items into a transcript by number, in place of those held under the same numbers (those held the same not
 /// written); `cut_after`: nothing past it is kept (`putLog`). Whether anything changed; an error leaves it as it was.
 /// `slack`: given in the same transaction what was written (and the cut), as `putLog` keeps `slack_said` with it.
-/// `added`: given the numbers it held none of before, and `cut`: how many rows the cut took, once it is committed
+/// `added`: given the numbers it held none of before, and `cut`: how many rows the cut took, once the write succeeds
 /// (`putLog`'s `added`; what is held grew by their difference).
 pub fn transcript_put(
   db : sql::Sql,
@@ -152,6 +162,7 @@ pub fn transcript_put(
   slack : Option[(sql::Burst, Array[(Int, base_codec::Json)], Option[Int]) -> sql::SqlResult[Bool]] = None,
   added : Array[Int] = [],
   cut : Array[Int] = [],
+  soon : Option[(Option[Int64], (() -> Unit) -> (() -> Unit))] = None,
 ) -> sql::SqlResult[Bool] {
   let fresh : Array[Int] = []
   let fresh_seen : Map[Int, Bool] = Map::new()
@@ -159,8 +170,7 @@ pub fn transcript_put(
   if items.length() == 0 && cut_after.is_none() {
     return sql::SqlResult::Ok(false)
   }
-  let b = sql::Burst::new(db)
-  let r = b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+  let put = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut changed = false
     let written : Array[(Int, base_codec::Json)] = []
     if items.length() > 0 {
@@ -233,30 +243,19 @@ pub fn transcript_put(
       None => ()
     }
     sql::SqlResult::Ok(changed)
-  })
-  match r {
-    sql::SqlResult::Ok(v) =>
-    match b.commit() {
-      sql::SqlResult::Ok(_) => {
-        // (a database read only took none of it)
-        if !db.is_read_only() {
-          for n in fresh {
-            added.push(n)
-          }
-          cut.push(cut_n)
-        }
-        sql::SqlResult::Ok(v)
-      }
-      sql::SqlResult::Err(e) => {
-        b.rollback()
-        sql::SqlResult::Err(e)
-      }
-    }
-    sql::SqlResult::Err(e) => {
-      b.rollback()
-      sql::SqlResult::Err(e)
-    }
   }
+  let result = match soon {
+    Some((deadline, schedule)) => db.in_soon_tx(schedule, put, deadline_ms=deadline)
+    None => sql::Burst::new(db).in_tx(put)
+  }
+  match result {
+    sql::SqlResult::Ok(_) if !db.is_read_only() => {
+      for n in fresh { added.push(n) }
+      cut.push(cut_n)
+    }
+    _ => ()
+  }
+  result
 }
 
 /// A transcript known no more (`forgetLog`).
@@ -582,7 +581,44 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     }
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  sql::SqlResult::Ok(())
+  // (its sessions now known, an empty list too, as `db/account.ts` `markListed` keeps it: what a later summary told is
+  // listed by, `station_events_burst.pion`, and what says it known after a restart, `sessions_is_listed`)
+  match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// `data.listed(station, "sessions")`: whether a station's sessions were ever listed, as its `list` row keeps it (one
+/// written before that row was kept says it by a session it listed); a read that fails is an error, never a no.
+pub fn sessions_is_listed(db : sql::Sql, st : String) -> sql::SqlResult[Bool] {
+  let p = [base_codec::json_str(st)]
+  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=p) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match db.all("SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", params=p) {
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// `sessions_is_listed` as a write reads it, in its transaction: a database from before the `list` row was kept that
+/// says it by a session it listed has the row written then, so what reads and what writes never part on it.
+pub fn sessions_list_known_in_burst(b : sql::Burst, st : String) -> sql::SqlResult[Bool] {
+  let p = [base_codec::json_str(st)]
+  match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=p) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match b.all("SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", params=p) {
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { return sql::SqlResult::Ok(false) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=p) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 /// Whether a session's row is kept (one its station took away is not).

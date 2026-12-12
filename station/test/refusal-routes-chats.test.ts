@@ -28,9 +28,9 @@ const scenario = (name: string): Scenario => scenarios.find((s) => s.name === na
 const member = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "w", device: "d" };
 const LANGS: Lang[] = ["zh", "zh-TW", "en", "ja", "ko"];
 
-function rig(raw: Record<string, unknown>) {
+function rig(raw: Record<string, unknown>, catalog?: (id: string) => readonly string[] | null) {
   const data = mkdtempSync(join(tmpdir(), "rc-"));
-  const config = hubConfig(raw, data);
+  const config = hubConfig(raw, data, catalog);
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const hub = new Hub({ config: () => config, store, chats: () => undefined, drivers: [new FakeDriver("claude"), new FakeDriver("codex")], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat(), runners: () => [] });
   const jobs = new Jobs({ store, data, notify: () => {}, link: () => null });
@@ -144,4 +144,13 @@ test("noProfileHere is the rendered noProfileHereCode, lent or not, in every lan
   }
   assert.equal(render(noProfileHereCode("claude", [lent]), "en"), tr("en", "station.session.noProfileLent", { runtime: "Claude Code", profiles: "lent@x" }));
   assert.equal(render(noProfileHereCode("claude", [own]), "ja"), tr("ja", "station.session.noProfileHere", { runtime: "Claude Code" }));
+});
+
+test("a chat started where every model of every profile is off says it by the code of noModelEnabled, its words as they were", async () => {
+  const r = rig({ profiles: [{ id: "off", runtime: "claude", home: "homes/off", access: { kind: "subscription" }, disabledModels: ["claude-opus-5-5"] }] }, () => ["claude-opus-5-5"]);
+  try {
+    const a = await r.ask("POST", "/sessions", { runtime: "claude" });
+    assert.equal(a.status, 400);
+    assert.equal(a.body, '{"error":"no profile has any model enabled; enable a model on a profile first","errorCode":{"key":"station.refused.profile.noModelEnabled","args":{"runtime":"Claude Code"}}}');
+  } finally { await r.close(); }
 });

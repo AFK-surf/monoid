@@ -29,7 +29,7 @@ pub fn sql_project_summary() -> String {
   "        sum(c.tone IS 'alert'),\n" +
   "        sum(c.asks = 1),\n" +
   "        sum(c.tone IS 'done'),\n" +
-  "        sum(c.waiting = 1)\n" +
+  "        sum(coalesce(c.waiting = 1, 0))\n" +
   "      FROM chat AS c INDEXED BY chat_group\n" +
   "      WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0\n" +
   "      GROUP BY c.project"
@@ -371,48 +371,76 @@ fn num_int(row : Array[base_codec::Json], i : Int) -> Int {
   }
 }
 
-/// `projectSummary` of each station: by project, and the chats of none (`unclassifiedCount`).
-pub fn project_counts(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[(Map[String, ProjectCounts], Int)] {
-  let agg : Map[String, ProjectCounts] = Map::new()
-  let mut unclassified = 0
-  for s in 0..<stations.length() {
-    let rows = match db.all(sql_project_summary(), params=[base_codec::json_str(stations[s])]) {
+/// Read all requested stations in one statement when the buckets are ready. Empty arrays mean a successful read.
+pub fn project_counts_by_station(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Map[String, Array[(String, ProjectCounts)]]] {
+  let out : Map[String, Array[(String, ProjectCounts)]] = Map::new()
+  if stations.length() == 0 { return sql::SqlResult::Ok(out) }
+  let args : Array[base_codec::Json] = []
+  let unique_stations : Array[String] = []
+  for st in stations {
+    if out.contains(st) { continue }
+    unique_stations.push(st)
+    args.push(base_codec::json_str(st))
+    out.set(st, [])
+  }
+  let batch = db.verified_tables.contains("chat_counts")
+  let stmt = if batch { store::CHAT_COUNTS_PROJECTS } else { sql_project_summary() }
+  let queries = if batch { [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(args)))] } else { args }
+  for i in 0..<queries.length() {
+    let rows = match db.all(stmt, params=[queries[i]]) {
       sql::SqlResult::Ok(r) => r
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    for i in 0..<rows.length() {
-      let row = rows[i]
-      let proj = sql::col_text(row, 0)
-      let count = num_int(row, 1)
-      if proj.length() == 0 {
-        unclassified += count
-        continue
+    for row in rows {
+      let st = if batch { sql::col_text(row, 8) } else { unique_stations[i] }
+      let counts = ProjectCounts::{
+        chat_count: num_int(row, 1),
+        running_count: num_int(row, 2),
+        waiting_count: num_int(row, 7),
+        alert_count: num_int(row, 4),
+        asking_count: num_int(row, 5),
+        unread_count: num_int(row, 6),
+        latest_active_at: sql::col_opt_int64(row, 3).unwrap_or(0L),
       }
-      let latest = match sql::col_opt_int64(row, 3) {
-        Some(v) => v
-        None => 0L
+      match out.get(st) {
+        Some(items) => items.push((sql::col_text(row, 0), counts))
+        None => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// `projectSummary` of each station: by project, and the chats of none (`unclassifiedCount`).
+pub fn project_counts(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[(Map[String, ProjectCounts], Int)] {
+  let by_station = match project_counts_by_station(db, stations) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(r) => r
+  }
+  let agg : Map[String, ProjectCounts] = Map::new()
+  let mut unclassified = 0
+  for st in stations {
+    for item in by_station.get(st).unwrap_or([]) {
+      let (proj, part) = item
+      if proj.length() == 0 {
+        unclassified += part.chat_count
+        continue
       }
       match agg.get(proj) {
         Some(c) => {
-          c.chat_count += count
-          c.running_count += num_int(row, 2)
-          c.waiting_count += num_int(row, 7)
-          c.alert_count += num_int(row, 4)
-          c.asking_count += num_int(row, 5)
-          c.unread_count += num_int(row, 6)
-          if latest > c.latest_active_at {
-            c.latest_active_at = latest
-          }
+          c.chat_count += part.chat_count
+          c.running_count += part.running_count
+          c.waiting_count += part.waiting_count
+          c.alert_count += part.alert_count
+          c.asking_count += part.asking_count
+          c.unread_count += part.unread_count
+          if part.latest_active_at > c.latest_active_at { c.latest_active_at = part.latest_active_at }
         }
-        None =>
-        agg.set(proj, ProjectCounts::{
-          chat_count: count,
-          running_count: num_int(row, 2),
-          waiting_count: num_int(row, 7),
-          alert_count: num_int(row, 4),
-          asking_count: num_int(row, 5),
-          unread_count: num_int(row, 6),
-          latest_active_at: latest,
+        // The same station can occur again. Keep the aggregate independent of its source.
+        None => agg.set(proj, ProjectCounts::{
+          chat_count: part.chat_count, running_count: part.running_count, waiting_count: part.waiting_count,
+          alert_count: part.alert_count, asking_count: part.asking_count, unread_count: part.unread_count,
+          latest_active_at: part.latest_active_at,
         })
       }
     }

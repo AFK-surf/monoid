@@ -106,7 +106,7 @@ fn ChatImages::trim(self : ChatImages, kept : String) -> Unit {
 
 ///|
 /// Picture `id` let go of (ChatImages::trim): its image, and all that is kept of it, as if never asked for.
-fn ChatImages::let_go(self : ChatImages, id : String) -> Unit {
+fn ChatImages::let_go(self : ChatImages, id : String, keep_readers? : Bool) -> Unit {
   match collections::ordered_map_get_mapkey(self.keys, id) {
     Some(k) if is_preview_image_key(k) => {
       let n = collections::ordered_map_get_mapkey(whole_given, k).unwrap_or(0) - 1
@@ -128,7 +128,9 @@ fn ChatImages::let_go(self : ChatImages, id : String) -> Unit {
   self.total.v -= collections::ordered_map_get_mapkey(self.bytes, id).unwrap_or(0)
   self.bytes.remove(id)
   self.used.remove(id)
-  self.told.remove(id)
+  if !(keep_readers is Some(true)) {
+    self.told.remove(id)
+  }
 }
 
 ///|
@@ -194,13 +196,13 @@ pub fn ChatImages::track(self : ChatImages, id : String) -> Unit {
 /// first time or again, told how far it has come as it comes and then its answer), "!" when it could not be had.
 pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : String, ask : ((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Unit) -> String {
   match collections::ordered_map_get_mapkey(self.keys, id) {
-    Some(k) => {
+    Some(k) if k != "?" => {
       if k != "" && k != "!" {
         self.touch(id)
       }
       k
     }
-    Option::None => {
+    _ => {
       self.keys.set(id, "")
       ask(fn(v) {
         match settings::field(Some(v), "loaded") {
@@ -354,6 +356,34 @@ pub fn ChatImages::again(self : ChatImages, station : String) -> Unit {
     self.since.remove(id)
     self.tell(id)
   }
+}
+
+///|
+/// A manual retry bypasses the device copy once. Only the failed station poster
+/// can be discarded, never a new request, a ready decode or the viewer's frame.
+pub fn ChatImages::retry_poster(self : ChatImages, id : String) -> Unit {
+  guard self.keys.get(id) is Some(k) && k != "" && k != "?" else { return }
+  if k != "!" && (is_preview_image_key(k) || ui::image_any_ready(k) || ui::image_decoding(k)) {
+    return
+  }
+  self.let_go(id, keep_readers=true)
+  self.keys.set(id, "?")
+  self.tell(id)
+}
+
+///|
+/// Shared by the live source and replay. "?" is consumed by get when it starts
+/// the request, before any other reader of this poster can ask for it.
+pub fn ChatImages::poster(self : ChatImages, station : String, key : String, name : String, ask : (codec::Json, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Unit) -> String {
+  let id = poster_image_id(station, key, name)
+  let refresh = self.keys.get(id) == Some("?")
+  self.get(station, id, "mem:chat-poster/\{ui::stable_hash(id)}/\{utf16::len(id)}/\{name}", fn(_, done) {
+    let params = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name))])
+    if refresh {
+      params.set("refresh", codec::Json::True)
+    }
+    ask(codec::Json::Object(params), done)
+  })
 }
 
 ///|

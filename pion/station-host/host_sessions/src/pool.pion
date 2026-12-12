@@ -242,7 +242,7 @@ enum Job {
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
-  PrepareCardPosts(CardPostsPrepJob)
+  PrepareMessage(MessagePrepJob)
   CarrySubagents(CarrySubagentsJob)
   // A Claude login renewed before a turn starts on it (claude_handed.pion).
   ClaudeHanded(ClaudeHandedJob)
@@ -329,7 +329,7 @@ fn MemberMove::run(self : MemberMove) -> Unit {
     ("POST","/connects/drain") => self.moves.drain_later(ws,self.ask.body,done)
     // (nothing is retiring here, retire.ts `cancel` and `again`: called off answers at once, tried again is refused)
     ("DELETE","/retire") => { let _ = done.send(reply(200,"{\"ok\":true}")) }
-    ("POST","/retire/again") => { let _ = done.send(said(409,NOT_RETIRING)) }
+    ("POST","/retire/again") => { let _ = done.send(coded(409,NOT_RETIRING,"station.refused.retire.notUnderway")) }
     _ => { let _ = done.send(reply(405,"{\"error\":\"method not allowed\"}")) }
   }
   match ch.recv() { Some(r) => self.ask.answer(r.status,"application/json",r.body); None => self.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}") }
@@ -602,7 +602,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminJobStat(job)) => job.run(w)
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
-          Some(PrepareCardPosts(job)) => job.run()
+          Some(PrepareMessage(job)) => job.run(w)
           Some(CarrySubagents(job)) => job.run()
           Some(ClaudeHanded(job)) => job.run(w)
           Some(DeleteSessionFiles(job)) => job.run()
@@ -620,9 +620,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
 fn WaitPool::has_room(self : WaitPool) -> Bool { self.stopped.load() == 0 && self.held.load() < self.most }
 
 // Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
-fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false) -> Bool {
   if self.stopped.load() != 0 { return false }
-  if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
+  let limit = if immediate && self.threads < self.most { self.threads } else { self.most }
+  if self.held.fetch_add(1) >= limit { let _ = self.held.fetch_add(-1); return false }
   if self.queue.send(move job) { return true }
   let _ = self.held.fetch_add(-1)
   false
@@ -747,15 +748,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
-    PrepareCardPosts(j) => {
-      if j.box.send(Request::CardPostsPrepared(j.req_id, Err("station stopping"))) {
-        wake()
-      } else {
-        let m = CARD_POSTS_WAITERS.lock()
-        let _ = m.remove(j.req_id)
-        CARD_POSTS_WAITERS.unlock()
-      }
-    }
+    PrepareMessage(j) => j.complete(Err("station stopping"))
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
     DeleteSessionFiles(j) => j.refuse()
