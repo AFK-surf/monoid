@@ -425,7 +425,14 @@ function connectsOf(station: number): J[] {
     group: { server: "3f9a1c0e7d2b4a6f8e1c3b5a7d9f2e4c6b8a0d1f3e5c7b9a2d4f6e8c0a1b8b0d", relays: ["https://relay-tokyo.group.example"], botName: "Claude", memberId: `m-${station}`, device: "7c1e9a3f5b2d4c6e8a0f1b3d5c7e9a2f4b6d8c0e1a3f5b7d9c2e4a6f8b0d1c3e", joining: false },
     connection: { state: "connected" }, createdBy: { id: pick(PEOPLE, station + 5).email, name: pick(PEOPLE, station + 5).name }, sessions: 4 + station, session: null,
   };
-  return station === 0 ? [slack(1), slack(2), slack(3), feishu, group] : station % 2 === 0 ? [slack(1), slack(2), slack(3), feishu] : [slack(1), slack(2), feishu];
+  const telegram: J = {
+    id: "c-telegram-1", name: "Telegram 助手", team: null, enabled: true, kind: "telegram", mode: "multi-session", requireMention: true, bind: { runtime: "claude", model: null, effort: null, profile: null },
+    slack: { appToken: "", botToken: "" },
+    telegram: { botId: "7012345678", username: "still_fail_bot", botName: "still.fail", hasToken: true, link: "https://t.me/still_fail_bot", users: [{ id: "555000111", name: "Alice", by: PEOPLE[0].email }] },
+    connection: { state: "connected" }, createdBy: { id: PEOPLE[0].email, name: PEOPLE[0].name }, sessions: 3 + station, session: null,
+  };
+  // Telegram sits on station 1, not 0: station 0's `station` topic has ~95 B left under the 32 KB bar, and a sixth connect row there tips it.
+  return station === 0 ? [slack(1), slack(2), slack(3), feishu, group] : station % 2 === 0 ? [slack(1), slack(2), slack(3), feishu] : station === 1 ? [slack(1), slack(2), feishu, telegram] : [slack(1), slack(2), feishu];
 }
 
 function decisionsOf(now: number, station: number, profiles: J[]): J {

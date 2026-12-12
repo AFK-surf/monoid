@@ -408,6 +408,27 @@ test("pi_is_named_pi_everywhere_and_thinks_up_to_max_its_model_clamping_it", () 
   assert.deepEqual(available("pi", "deepseek-v4", { pi: { "deepseek-v4": ["low", "high"] } }), ["low", "high"]);
 });
 
+test("telegram_thread_addresses_parse_consistently", () => {
+  assert.equal(f.isTelegramChat("tg_987654321"), true);
+  assert.equal(f.isTelegramChat("tg_-1001234567890"), true);
+  assert.equal(f.isTelegramChat("tg_abc"), false);
+  assert.equal(f.isTelegramChat("tg_"), false);
+  assert.equal(f.isTelegramChat("tg_12.t3"), false);
+  assert.deepEqual(f.splitThread("tg_987654321/tg_987654321"), ["tg_987654321", "tg_987654321"]);
+  assert.deepEqual(f.splitThread("tg_-1001234567890/tg_-1001234567890.t42"), ["tg_-1001234567890", "tg_-1001234567890.t42"]);
+  assert.equal(f.splitThread("tg_1/tg_2"), null);
+  assert.equal(f.splitThread("tg_1/tg_1.tx"), null);
+  assert.equal(f.splitThread("tg_1/tg_1.t"), null);
+  assert.equal(f.splitThread("tg_1/1727.0001"), null);
+  // The mark an app draws it with: by the connect's surface, else by the chat's id (never Slack's).
+  assert.equal(f.placeKind("telegram:mybot", ""), "telegram");
+  assert.equal(f.placeKind("", "tg_-1001234567890"), "telegram");
+  assert.equal(f.placeKind("slack", "C0OPS"), "slack");
+  assert.equal(f.placeName("telegram:mybot", "tg_5", "Ops group"), "Ops group");
+  assert.equal(typeof f.placeName("telegram:mybot", "tg_5", ""), "string");
+  assert.equal(f.connection({ state: "disconnected" }, "telegram")[1], "offline");
+});
+
 test("weixin_thread_addresses_parse_consistently", () => {
   assert.equal(f.isWeixinChat("o9cq80_abc@im.wechat"), true);
   assert.equal(f.isWeixinChat("wxid_abc123"), true);

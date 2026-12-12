@@ -697,6 +697,49 @@ test("weixin_rebind_does_not_report_done_until_connectId_is_saved", () => {
   assert.equal(v.weixin.connect, "wc1");
 });
 
+test("telegram_is_offered_only_where_its_station_says_so_and_its_ops_name_the_stations_routes", () => {
+  const s = store();
+  const flows = new ConnectFlows(s, () => undefined, () => {});
+  const topic: Topic = { topic: "connectFlow", station: "ws/st", form: "tg" };
+  const setOv = (extra: J) => s.set(overview, { ok: { profiles: [{ id: "p1", name: "Work", runtimes: ["claude"], models: ["claude-opus-5-5"], access: { kind: "subscription" }, check: { state: "ok" } }], ...extra } });
+  // A station from before the Telegram connect says no `telegram`: Slack's steps, and no way into Telegram's.
+  setOv({});
+  flows.open(topic, 1, {});
+  let v = flows.value(topic);
+  assert.deepEqual([v.step, v.platforms], ["team", ["slack"]]);
+  assert.throws(() => flows.go(topic, 1, "telegramBind"));
+  // `telegram: true` (even with the switch off: the app's to judge) offers it as a platform, after WeChat.
+  setOv({ telegram: true, weixin: true });
+  v = flows.value(topic);
+  assert.deepEqual([v.step, v.platforms], ["platform", ["slack", "weixin", "telegram"]]);
+  assert.throws(() => flows.edit(topic, 1, { platform: "nope" }));
+  flows.go(topic, 1, "telegramBind");
+  v = flows.value(topic);
+  assert.deepEqual([v.step, v.platform, v.back, v.number, v.total], ["telegramBind", "telegram", "platform", 2, 4]);
+  // (its model is not picked yet: the token step is not reached)
+  assert.throws(() => flows.go(topic, 1, "telegramToken"));
+  // A token that is not a bot's is said so, and is not sent to Telegram.
+  flows.edit(topic, 1, { telegram: { token: "not a token" } });
+  v = flows.value(topic);
+  assert.deepEqual([v.telegram.canVerify, typeof v.telegram.tokenError], [false, "string"]);
+  assert.throws(() => flows.edit(topic, 1, { telegram: { token: 5 } }));
+  assert.throws(() => flows.edit(topic, 1, { telegram: { takeOver: "yes" } }));
+  const token = "123456789:xAH_0123456789abcdefghijklmnopqrstuv";
+  flows.edit(topic, 1, { telegram: { token: ` ${token} ` } });
+  v = flows.value(topic);
+  assert.deepEqual([v.telegram.canVerify, v.telegram.tokenError, v.telegram.verified], [true, null, false]);
+  // The six ops: method, path and body.
+  const at = (name: string, p: J) => opRequest(name, { station: "ws/st", ...p });
+  assert.deepEqual([at("telegram.verify", { botToken: token })?.method, at("telegram.verify", { botToken: token })?.path, at("telegram.verify", { botToken: token })?.body], ["POST", "/telegram/verify", { botToken: token }]);
+  const created = at("telegram.createConnect", { telegram: { botToken: token, takeOverWebhook: false }, bind: { runtime: "claude" }, mode: "multi-session", requireMention: true });
+  assert.deepEqual([created?.method, created?.path, created?.effect], ["POST", "/telegram/connects", { kind: "connect", id: null }]);
+  assert.deepEqual(created?.body, { telegram: { botToken: token, takeOverWebhook: false }, bind: { runtime: "claude" }, mode: "multi-session", requireMention: true });
+  assert.deepEqual([at("telegram.pair", { id: "mybot" })?.method, at("telegram.pair", { id: "mybot" })?.path, at("telegram.pair", { id: "mybot" })?.body], ["POST", "/telegram/connects/mybot/pairings", null]);
+  assert.deepEqual([at("telegram.cancelPairing", { id: "mybot" })?.method, at("telegram.cancelPairing", { id: "mybot" })?.path], ["DELETE", "/telegram/connects/mybot/pairings"]);
+  assert.deepEqual([at("telegram.unbind", { id: "mybot", user: "987" })?.method, at("telegram.unbind", { id: "mybot", user: "987" })?.path], ["DELETE", "/telegram/connects/mybot/users/987"]);
+  assert.deepEqual([at("telegram.setToken", { id: "mybot", botToken: token })?.method, at("telegram.setToken", { id: "mybot", botToken: token })?.path, at("telegram.setToken", { id: "mybot", botToken: token })?.body], ["PUT", "/telegram/connects/mybot/token", { botToken: token }]);
+});
+
 test("LM Studio, llama.cpp and this machine's Ollama are offered where the station lists them, each with nothing to fill in", () => {
   const { s, flows, topic } = flow();
   flows.change(topic, 1, "open", {});

@@ -57,6 +57,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("feishu-registrations.json", StorageClass::Authoritative, "Feishu's registrations"),
     manifest_entry("group-threads.json", StorageClass::Authoritative, "what the group connects heard of their IM servers"),
     manifest_entry("weixin-state.json", StorageClass::Authoritative, "WeChat connects' sync cursors and context tokens"),
+    manifest_entry("telegram-state.json", StorageClass::Authoritative, "Telegram connects' update offsets and pairing codes"),
     manifest_entry("weixin-registrations.json", StorageClass::Authoritative, "WeChat's QR registrations"),
     manifest_entry("windows.json", StorageClass::Authoritative, "Windows' install settings"),
     manifest_entry("uninstalled", StorageClass::Authoritative, "taken away here, its data kept"),

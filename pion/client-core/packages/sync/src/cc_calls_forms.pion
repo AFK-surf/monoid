@@ -39,6 +39,7 @@ fn form_call_of(call_name : String) -> Option[(String, String)] {
     "connect.flow.verify" => Some(("connectFlow", "verify"))
     "connect.flow.register" => Some(("connectFlow", "register"))
     "connect.flow.create" => Some(("connectFlow", "create"))
+    "connect.flow.pair" => Some(("connectFlow", "pair"))
     "connect.flow.drop" => Some(("connectFlow", "drop"))
     "slack.tokens.edit" => Some(("slackTokens", "edit"))
     "slack.tokens.verify" => Some(("slackTokens", "verify"))
@@ -87,9 +88,9 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     Ok(v) => v
     Err(e) => return k(Err(e))
   }
-  // (Slack's tokens are the token form's; the Feishu/WeChat/Comma/group paths have none)
+  // (Slack's tokens are the token form's; the Feishu/WeChat/Telegram/Comma/group paths have none)
   let step_name = present::fm_str(view, "step")
-  let slack = !step_name.starts_with("feishu") && !step_name.starts_with("weixin") && !step_name.starts_with("comma") && !step_name.starts_with("group")
+  let slack = !step_name.starts_with("feishu") && !step_name.starts_with("weixin") && !step_name.starts_with("telegram") && !step_name.starts_with("comma") && !step_name.starts_with("group")
   let mut input = base_codec::json_obj([])
   let mut verified = false
   if slack {

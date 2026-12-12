@@ -251,6 +251,16 @@ test("another_chats_letter_given_from_a_slack_thread_is_not_kept_as_said_in_slac
   assert.equal(person.said.length, 1, "a person's words are theirs whatever they begin with");
 });
 
+test("a_telegram_persons_message_is_said_with_their_name_when_given_and_the_agents_post_to_its_chat_is_said_out", () => {
+  // station telegram/surface.ts `userName`: the person named as Telegram calls them; their ts is the message's id in its
+  // chat, no time (station instructions.ts `timeAttr`).
+  const at = "2026-12-08T08:39:41.306Z";
+  const heard = readItem(0, { kind: "user", at, text: '<message via="telegram" connect="mybot" thread="tg_987654321/tg_987654321" from="Alice（猫）｜🕊️ (987654321)" ts="3">\nhello\n</message>' }) as J;
+  assert.deepEqual(heard.said.map((s: J) => [s.out, s.user, s.who, s.to, s.text, s.at]), [[false, "987654321", "Alice（猫）｜🕊️", "tg_987654321/tg_987654321", "hello", Date.parse(at)]]);
+  const post = readItem(1, { kind: "tool_call", at, tool: "mcp__stillfail__chat_post", callId: "c1", text: JSON.stringify({ to: "tg_987654321/tg_987654321", text: "hi", kind: "all_done" }) }) as J;
+  assert.deepEqual(post.said.map((s: J) => [s.out, s.to, s.text]), [[true, "tg_987654321/tg_987654321", "hi"]]);
+});
+
 test("an_agents_letter_reads_as_markdown_a_persons_words_as_they_wrote_them", () => {
   // station instructions.ts: another agent's message is marked `bot`; a person's name may say "bot" and is not one.
   const [said] = parsePrompt('<message via="web" thread="CHAT/1.0" from="Claude Code" bot ts="1.1">\n**根子**：`moves_in`\n</message>\n<message via="web" thread="CHAT/1.0" from="a bot fan (b@x)" ts="1.2">\n**hi**\n</message>');

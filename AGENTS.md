@@ -70,7 +70,7 @@ Allow a timer only for: heartbeats or pings, local machine sampling (CPU, memory
 
 ## No way into a station from outside
 
-still.fail has no public entrance. A station is reached only over the mesh (`station/src/mesh/`), admitting workspace stations by key and members by cloud-signed credentials (and, for unlocked workspaces with optional Monoid Hub enabled, over the station's outbound ML-DSA-87 authenticated WebSocket to the trusted Hub; locked safe-mode workspaces stay strictly mesh-only). All other station listeners stay local (`127.0.0.1`, Unix socket, or launcher fd). Never add bind-address settings, tunnels (Tailcat, ngrok, cloudflared, Tailscale funnel), port forwards, or inbound webhooks. Stations connect outbound to cloud, Slack Socket Mode, Feishu, and Comma.
+still.fail has no public entrance. A station is reached only over the mesh (`station/src/mesh/`), admitting workspace stations by key and members by cloud-signed credentials (and, for unlocked workspaces with optional Monoid Hub enabled, over the station's outbound ML-DSA-87 authenticated WebSocket to the trusted Hub; locked safe-mode workspaces stay strictly mesh-only). All other station listeners stay local (`127.0.0.1`, Unix socket, or launcher fd). Never add bind-address settings, tunnels (Tailcat, ngrok, cloudflared, Tailscale funnel), port forwards, or inbound webhooks. Stations connect outbound to cloud, Slack Socket Mode, Feishu, Telegram's Bot API, and Comma.
 
 `cloud/` stores no chats and proxies no station requests. Stations serve workspace-wide operations over the mesh. `scripts/check.sh` rejects non-local station listeners and tunnel names in `station/` or `cloud/`.
 

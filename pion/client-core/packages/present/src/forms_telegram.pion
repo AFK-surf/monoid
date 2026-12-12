@@ -1,0 +1,94 @@
+// The Telegram path of the connection wizard, 1:1 with `client/core-ts/src/forms.ts` (`telegramBlank`, `TELEGRAM_TOKEN`,
+// `telegramPairingOf`, `telegramView`): its blank, the token's shape, the pairing code as the station says it and the
+// path as drawn. The wizard (`forms_connect.pion`) calls them; nothing here moves it between steps.
+
+import "base_codec"
+import "i18n"
+
+/// `telegramBlank`.
+fn fm_telegram_blank() -> base_codec::Json {
+  base_codec::json_obj([
+    ("token", base_codec::json_str("")),
+    ("checked", base_codec::Json::Null),
+    ("identity", base_codec::Json::Null),
+    ("webhook", base_codec::Json::Null),
+    ("takeOver", base_codec::json_bool(false)),
+    ("errors", base_codec::json_arr([])),
+    ("creating", base_codec::json_bool(false)),
+    ("error", base_codec::Json::Null),
+    ("connect", base_codec::Json::Null),
+    ("pairing", base_codec::Json::Null),
+  ])
+}
+
+/// `TELEGRAM_TOKEN`: `/^[0-9]{5,20}:[A-Za-z0-9_-]{30,64}$/`, what BotFather hands out.
+fn fm_telegram_token_ok(s : String) -> Bool {
+  let colon = s.index_of(":")
+  if colon < 5 || colon > 20 {
+    return false
+  }
+  for i in 0..<colon {
+    let u = s.code_unit_at(i)
+    if u < 48 || u > 57 {
+      return false
+    }
+  }
+  let rest = s.slice(colon + 1, s.length())
+  rest.length() >= 30 && rest.length() <= 64 && fm_token_chars(rest)
+}
+
+/// `telegramPairingOf`: a Telegram connect's pairing code as the station says it (the overview), else as it was last given.
+fn fm_telegram_pairing_of(overview : base_codec::Json, tg : base_codec::Json) -> base_codec::Json {
+  let id = match cj_string(tg, "connect") {
+    Some(i) => i
+    None => return base_codec::Json::Null
+  }
+  let ps = cj_arr(overview, "telegramPairings")
+  for i in 0..<ps.length() {
+    if cj_string(ps[i], "connect") == Some(id) {
+      return ps[i]
+    }
+  }
+  cj_at(tg, "pairing")
+}
+
+/// `telegramView`: the Telegram path as drawn.
+fn fm_telegram_view(w : base_codec::Json, overview : base_codec::Json, pending : Bool, lang : String) -> base_codec::Json {
+  let token = fm_str(w, "token")
+  let trimmed = fm_trim(token)
+  let shaped = fm_telegram_token_ok(trimmed)
+  let checked = cj_string(w, "checked") == Some(trimmed) && shaped
+  let made = cj_string(w, "connect").is_some()
+  let errors = if checked { cj_arr(w, "errors") } else { [] }
+  let mut users : Array[base_codec::Json] = []
+  if made {
+    let cs = cj_arr(overview, "connects")
+    for i in 0..<cs.length() {
+      if cj_eq(cj_at(cs[i], "id"), cj_at(w, "connect")) {
+        users = cj_arr(cj_at(cs[i], "telegram"), "users")
+        break
+      }
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = [
+    ("token", base_codec::json_str(token)),
+    ("canVerify", base_codec::json_bool(!pending && shaped)),
+    ("tokenError", if trimmed.length() > 0 && !shaped { base_codec::json_str(i18n::tr(lang, "core-misc.connect.telegram.badToken")) } else { base_codec::Json::Null }),
+    ("verified", base_codec::json_bool(checked && !cj_none(cj_at(w, "identity")) && errors.length() == 0)),
+    ("webhook", if checked { cj_at(w, "webhook") } else { base_codec::Json::Null }),
+    ("takeOver", base_codec::json_bool(cj_true(w, "takeOver"))),
+    ("errors", base_codec::json_arr(errors)),
+    ("creating", base_codec::json_bool(cj_true(w, "creating"))),
+    ("error", cj_at(w, "error")),
+    ("connect", cj_at(w, "connect")),
+    ("users", base_codec::json_arr(users)),
+  ]
+  if (checked || made) && !cj_none(cj_at(w, "identity")) {
+    out.push(("identity", cj_at(w, "identity")))
+  }
+  let pairing = fm_telegram_pairing_of(overview, w)
+  if !cj_none(pairing) {
+    out.push(("pairing", pairing))
+  }
+  base_codec::json_obj(out)
+}
