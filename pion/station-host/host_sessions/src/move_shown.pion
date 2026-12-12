@@ -40,13 +40,15 @@ pub struct MovingOut {
   chats : Mutex[Map[String,MovingChat]]
   // Nonzero while a MoveShown is pending. Reset before the actor reads the snapshot.
   told : AtomicInt
+  // Chats whose pending input should be reconsidered when the actor takes MoveShown.
+  released : Mutex[Map[String,Bool]]
   // Count under the chats lock. The actor can skip the lock when no chat has a deadline.
   pending : AtomicInt
   actor : Option[host_runtime::Mailbox[Request]]
 }
 
 fn MovingOut::new(actor : Option[host_runtime::Mailbox[Request]] = None) -> MovingOut {
-  MovingOut::{chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor}
+  MovingOut::{released:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor}
 }
 
 fn MovingOut::tell(self : MovingOut) -> Unit {
@@ -183,13 +185,15 @@ fn MovingOut::unshown(self : MovingOut, id : String, ws : String, to : String, t
   self.put(id,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:false,held:true,stage:"show",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
 }
 
-// The hand-over under way waits for its chat's turn to end before it holds it (only while it really waits).
-fn MovingOut::turn_waited(self : MovingOut) -> Unit {
+// A chat with only unfinished writes is still preparing. A different
+// hand-over keeps its own stage and measurements.
+fn MovingOut::waiting_for(self : MovingOut, key : String, turn : Bool) -> Unit {
+  let stage = if turn { "turn" } else { "begin" }
   let m = self.chats.lock()
   let mut tell = false
   for k in m.keys() {
     match m.get(k) {
-      Some(c) if !c.asked && !c.held && c.stage != "turn" => { self.clear_progress(c); c.stage = "turn"; c.done = 0L; c.total = 0L; c.told_ms = clock_monotonic_us() / 1000L; tell = true }
+      Some(c) if !c.asked && !c.held && c.sessions.contains(key) && c.stage != stage => { self.clear_progress(c); c.stage = stage; c.done = 0L; c.total = 0L; c.told_ms = clock_monotonic_us() / 1000L; tell = true }
       _ => ()
     }
   }
@@ -197,11 +201,25 @@ fn MovingOut::turn_waited(self : MovingOut) -> Unit {
   if tell { self.tell() }
 }
 
+fn MovingOut::released_chat(self : MovingOut, c : MovingChat) -> Unit {
+  let m = self.released.lock()
+  for k in c.sessions { m.set(k,true) }
+  self.released.unlock()
+}
+
+fn MovingOut::take_released(self : MovingOut) -> Array[String] {
+  let m = self.released.lock()
+  let keys = m.keys()
+  for k in keys { let _ = m.remove(k) }
+  self.released.unlock()
+  keys
+}
+
 // A failed show stays visible until settled. A settlement may already have removed it.
 fn MovingOut::end(self : MovingOut, id : String, keep_show : Bool = false) -> Unit {
   let m = self.chats.lock()
   let remove = match m.get(id) {
-    Some(c) if !(keep_show && c.stage == "show") => { self.clear_progress(c); true }
+    Some(c) if !(keep_show && c.stage == "show") => { self.clear_progress(c); self.released_chat(c); true }
     _ => false
   }
   if remove { let _ = m.remove(id) }
@@ -215,7 +233,7 @@ fn MovingOut::forget_asked(self : MovingOut, ws : String) -> Unit {
   let m = self.chats.lock()
   let gone : Array[String] = []
   for k in m.keys() { if k == "asked:" + ws || (ws == "" && k.starts_with("asked:")) { gone.push(k) } }
-  for k in gone { match m.get(k) { Some(c) => self.clear_progress(c); None => () }; let _ = m.remove(k) }
+  for k in gone { match m.get(k) { Some(c) => { self.clear_progress(c); self.released_chat(c) }; None => () }; let _ = m.remove(k) }
   self.chats.unlock()
 }
 

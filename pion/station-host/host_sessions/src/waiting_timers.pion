@@ -525,7 +525,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   let again = net_redeliver_delay_ms(owner, now_mono_ms)
   if again >= 0L && (best < 0L || again < best) { best = again }
   for key in owner.waiting.keys() {
-    if owner.rooms.held(key) { continue }
+    if owner.rooms.held(key) || moving_here(owner,key) { continue }
     let left = owner.waiting[key].due_mono_ms - now_mono_ms
     let d = if left > 0L { left } else { 0L }
     if best < 0L || d < best { best = d }
@@ -658,13 +658,13 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if owner.waiting.length() == 0 { return }
   let due : Array[(String, WaitingTimer)] = []
   for key in owner.waiting.keys() {
-    if owner.rooms.held(key) { continue }
+    if owner.rooms.held(key) || moving_here(owner,key) { continue }
     let timer = owner.waiting[key]
     if timer.due_mono_ms <= now_mono_ms { due.push((key, timer)) }
   }
   for item in due {
     let (key, timer) = item
-    if owner.rooms.held(key) { continue }
+    if owner.rooms.held(key) || moving_here(owner,key) { continue }
     // Fire-once: clear before starting the follow-up turn so it can never repeat.
     let _ = owner.waiting.remove(key)
     if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }

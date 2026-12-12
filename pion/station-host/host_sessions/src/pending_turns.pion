@@ -817,6 +817,9 @@ fn deliver_pending_with(
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
+    // Keep incoming deliveries for the last sync. Commands too must not stop
+    // a turn that is finishing here or start a compact turn on the source.
+    if moving_here(owner,key) { continue }
     // A thread's commands, before whatever holds the session's turns back: a `-stop` is for a session at work or held
     // (hub.ts `deliver`: done as it is delivered). Asked of the actor (`on_command`), which takes each as delivered as
     // it does it (`take_thread_command`): until then it waits, asked again each round; nothing else of the session is

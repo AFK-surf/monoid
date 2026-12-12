@@ -299,7 +299,7 @@ fn Plane::hub_use_body(self : Plane, stream : HubMember, body : Bytes, fin : Boo
   let ask = MemberAsk::{
     viewer: stream.viewer, method: stream.meta.method, path, body: request, inbox: self.inbox,
     // The sessions actor registers both transports in its OnceBook after checking the viewer and target.
-    token: stream.token, headers, once: None, cancel: stream.cancel, gone: stream.gone,
+    token: stream.token, headers, completion: None, once: None, cancel: stream.cancel, gone: stream.gone,
   }
   if queue.full() { self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is busy"); return }
   let note = MemberNote::Asked(ask)

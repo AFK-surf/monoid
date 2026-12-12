@@ -65,6 +65,7 @@ struct InferJob {
 // A generated title for the sessions actor to keep (`setGeneratedTitle`), its answer (the chat) given back to the
 // wait-pool thread that answers the member.
 pub struct TitleDone {
+  expired : AtomicInt
   thread : Int64
   title : String
   revision : Int
@@ -169,8 +170,20 @@ fn apply_generated_title(db : sql_db::Db, thread : Int64, title : String, revisi
 }
 
 // The sessions actor keeps a generated title only if it is still the latest asked and no person named the chat since.
+fn TitleDone::expire(self : TitleDone) -> Unit {
+  // A later request rejected by the pool can restore a previous id. The
+  // queued result itself must stay invalid in that case too.
+  self.expired.store(1)
+  release_title_ask(self.thread,self.id)
+}
+
+fn TitleDone::apply_if_live(self : TitleDone, db : sql_db::Db) -> Result[Bool,String] {
+  if self.expired.load() != 0 { release_title_ask(self.thread,self.id); return Ok(false) }
+  apply_generated_title(db,self.thread,self.title,self.revision,self.id)
+}
+
 fn keep_title(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, done : TitleDone) -> Unit {
-  match apply_generated_title(db, done.thread, done.title, done.revision, done.id) {
+  match done.apply_if_live(db) {
     Ok(false) => {
       let _ = done.reply.send(coded(409, words(w, owner.data, done.lang, "station.title.changed"), "station.title.changed"))
       return

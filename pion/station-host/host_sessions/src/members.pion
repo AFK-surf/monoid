@@ -400,7 +400,7 @@ fn post_member_message_with_cc(
         let viewer = ask.viewer
         let who = if viewer.name != "" { viewer.name } else { author }
         let email = if viewer.email != "" { viewer.email } else { author }
-        dispatch_cc_for_message(w, db, owner, owner.cmft.pool, Some(events), tid, ask.body, who, email, viewer.workspace, ask_lang(ask), files_json)
+        dispatch_cc_for_message(w, db, owner, owner.cmft.pool, Some(events), tid, ask, who, email, viewer.workspace, ask_lang(ask), files_json)
       }
       _ => ()
     }

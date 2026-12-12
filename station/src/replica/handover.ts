@@ -57,7 +57,7 @@ import { code, type NoticeArg, type NoticeCode } from "../ops/notice-code.ts";
 
 type Json = any;
 
-/// How long a hand-over waits for a busy chat's turn to end, where it was asked to wait.
+/// After the first copy, admitted writes and all the chat's current turns share this much time.
 export const TURN_WAIT_MS = 10 * 60_000;
 
 /// What `handover.begin` answers where several tables' pages go in one `handover.rows` (`tables`), and the most rows
@@ -218,8 +218,8 @@ export type HandoverDeps = {
     /// The system cards its parts hold requests for (sessions/system-cards.ts): a chat handed here has those it holds none of closed.
     systemCards?: { settle(kinds?: readonly SystemCardKind[], thread?: number | null): number };
     busy(key: string): boolean;
-    /// Once its turn ended (at once where none runs).
-    turnEnded(key: string): Promise<void>;
+    /// Until its turn ends or this hand-over stops waiting.
+    turnEnded(key: string, signal?: AbortSignal): Promise<void>;
     drained(connect: string, channel: string, threadTs: string): Promise<void>;
     wsOf(key: string | SessionRow): string | null;
     /// What its cloud archive holds brought back first (sessions/hub.ts `cloudHere`): the other station has neither
@@ -700,6 +700,7 @@ export class Handover {
 
   async close(): Promise<void> {
     this.#closed = true;
+    for (const stop of this.#draining.values()) stop();
     for (const letGo of this.#inHeld.values()) letGo();
     this.#inHeld.clear();
     for (const done of [...this.#settledIn.values()].flat()) done();
@@ -869,6 +870,7 @@ export class Handover {
     for (const o of this.#everyOut("abandon")) {
       if (o.step !== "files" && o.step !== "held" && o.step !== "rows") continue;
       o.abandoned = true;
+      this.#draining.get(o.id)?.();
       if (by !== undefined && (o.abandonedBy === undefined || o.abandonedBy === null)) o.abandonedBy = by;
       // (a step there waited on, its placing or its pruning, is let go now: a stop never waits for work that grows with
       // the chat; that station takes out what it put as its drop comes, after the step ends there)
@@ -903,9 +905,43 @@ export class Handover {
     }
   }
 
+  // A cancelled move stops waiting, never the writes it already accepted.
+  readonly #draining = new Map<string, () => void>();
+
+  async #drain(o: Out, until: number, pending: Promise<void> | string): Promise<void> {
+    this.#given(o);
+    const turn = typeof pending === "string";
+    const stop = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    this.#draining.set(o.id, stop.resolve);
+    if (turn) this.#waitingTurn.add(o.id);
+    let cancel: (() => void) | undefined;
+    try {
+      this.#at(o, turn ? "turn" : "begin");
+      this.#given(o);
+      const left = until - this.#d.fibers.now();
+      if (left > 0) {
+        cancel = this.#d.fibers.after(left, stop.resolve); // timer: only the time left after earlier writes and turns
+        const done = turn ? this.#d.hub.turnEnded(pending, controller.signal) : pending;
+        const ended = await Promise.race([done.then(() => true), stop.promise.then(() => false)]);
+        this.#given(o);
+        if (ended && this.#d.fibers.now() < until) return;
+      }
+      if (turn) throw new Said(whyCode("turnLate", { chat: this.#chatName(pending), minutes: TURN_WAIT_MS / 60_000 }));
+      log.warn("handover", "a chat still had device writes outstanding", { id: o.id });
+      throw new Said(whyCode("failedHere"));
+    } finally {
+      cancel?.();
+      controller.abort();
+      this.#waitingTurn.delete(o.id);
+      this.#draining.delete(o.id);
+    }
+  }
+
   /// Thrown where hand-over `o` was asked to stop.
   #given(o: Out): void {
     if (o.abandoned === true) throw new Said(this.#abandonedWords(o));
+    if (this.#closed) throw new Said(whyCode("stopping"));
   }
 
   /// The sessions handed over with `key`: those that share its still.fail home chat (threads.home) and its conversation.
@@ -1035,6 +1071,9 @@ export class Handover {
     };
     this.#keepOut(o);
     // (said as moving from here on, its page's composer shut, till it went or stayed: `moving`)
+    const release = this.#d.store.chatWrites.movingOut(keys, (k) => {
+      if (!this.#d.store.handedTo(k) && !this.#d.hub.busy(k)) this.#d.hub.wakeChat(k);
+    });
     this.#active.set(o.id, o);
     this.#d.begun?.(ws, to, keys);
     this.#d.overviewChanged?.();
@@ -1085,29 +1124,23 @@ export class Handover {
         }
         this.#mark(o, "first");
         await this.#files(o, begun, opts.progress, false);
+        // Already admitted messages (including files and the reader's own writes) must have
+        // reached the store before checking for a turn and taking the final, held copy.
+        const writes = this.#d.store.chatWrites.drained(keys);
+        let until: number | undefined;
+        const deadline = () => until ??= this.#d.fibers.now() + TURN_WAIT_MS;
+        if (writes) await this.#drain(o, deadline(), writes);
+        this.#given(o);
         this.#mark(o, "turn");
         for (const k of keys) {
           if (!this.#d.hub.busy(k)) continue;
           if (opts.wait !== true) throw new Said(whyCode("inTurn", { chat: this.#chatName(k) }));
-          // (said waiting for the turn only while it does)
-          this.#at(o, "turn");
-          let late: () => void = () => {};
-          const deadline = new Promise<"late">((resolve) => (late = this.#d.fibers.after(TURN_WAIT_MS, () => resolve("late")))); // timer: a deadline for the turn's end
-          this.#waitingTurn.add(o.id);
-          const ended = await Promise.race([this.#d.hub.turnEnded(k).then(() => "ended" as const), deadline]).finally(() => this.#waitingTurn.delete(o.id));
-          late();
-          if (ended === "late") throw new Said(whyCode("turnLate", { chat: this.#chatName(k), minutes: TURN_WAIT_MS / 60_000 }));
+          await this.#drain(o, deadline(), k);
         }
-      } catch (e) {
-        const error = this.#stageError(o, e);
-        if (this.#closed) throw new Refused(tr(stationLang(), "station.move.stoppedMidway", { station: name || to.slice(0, 12) }));
-        await this.#fail(o, error);
-        throw new Refused(tr(stationLang(), "station.move.chatStayed", { station: name || to.slice(0, 12), why: error }));
-      }
-      try {
         this.#given(o);
       } catch (e) {
         const error = this.#stageError(o, e);
+        if (this.#closed) throw new Refused(tr(stationLang(), "station.move.stoppedMidway", { station: name || to.slice(0, 12) }));
         await this.#fail(o, error);
         throw new Refused(tr(stationLang(), "station.move.chatStayed", { station: name || to.slice(0, 12), why: error }));
       }
@@ -1139,6 +1172,7 @@ export class Handover {
       return o;
     } finally {
       this.#active.delete(o.id);
+      release();
       this.#d.changed?.(o.id);
       this.#d.overviewChanged?.();
     }

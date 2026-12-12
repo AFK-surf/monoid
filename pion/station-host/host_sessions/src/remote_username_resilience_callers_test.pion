@@ -39,6 +39,7 @@ test "remote-username-resilience parity: cc_send_one routes remote connect throu
   //    never falling back to local config.json `feishu_post_message`).
   let live_stop = host_runtime::CancelToken::new()
   let job_no_plane = CcSendJob::{
+    completion: None,
     stop: live_stop,
     plane: None,
     session: "s-cc-1",
@@ -67,6 +68,7 @@ test "remote-username-resilience parity: cc_send_one routes remote connect throu
   let cancelled_stop = host_runtime::CancelToken::new()
   host_runtime::cancel(cancelled_stop)
   let job_cancelled = CcSendJob::{
+    completion: None,
     stop: cancelled_stop,
     plane: Some(host_mesh::PlaneInbox::new()),
     session: "s-cc-1",
@@ -153,6 +155,7 @@ test "remote-username-resilience parity: cc_send_one routes remote connect throu
 
   // 3rd call with uppercase email hits cross-call REMOTE_META_CACHES with 0 extra RPCs.
   let job_upper = CcSendJob::{
+    completion: None,
     stop: live_stop,
     plane: None,
     session: "s-cc-1",
@@ -322,6 +325,7 @@ test "memory-watch parity: stop_job_under_pressure kills real local and remote s
   let cancelled = host_runtime::CancelToken::new()
   host_runtime::cancel(cancelled)
   let cc_job = CcSendJob::{
+    completion: None,
     stop: cancelled,
     plane: Some(host_mesh::PlaneInbox::new()),
     session: "s-cc",

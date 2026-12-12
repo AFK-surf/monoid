@@ -589,7 +589,7 @@ pub fn OnceBook::take(
     None => ()
   }
   if waits { return None }
-  Some(MemberAsk::{ viewer: ask.viewer, method: ask.method, path: ask.path, headers: ask.headers, body: ask.body, token: ask.token, inbox: ask.inbox, once: Some((slot, self)), cancel: ask.cancel, gone: ask.gone })
+  Some(MemberAsk::{ viewer: ask.viewer, method: ask.method, path: ask.path, headers: ask.headers, body: ask.body, token: ask.token, inbox: ask.inbox, completion: ask.completion, once: Some((slot, self)), cancel: ask.cancel, gone: ask.gone })
 }
 
 /// Whether `OnceBook::take` registered an idempotency slot on this ask.
@@ -600,7 +600,7 @@ pub fn MemberAsk::has_once(self : MemberAsk) -> Bool {
 /// Minimal handle for settling an idempotent write after its original connection closed (drops request path, headers and body).
 pub fn MemberAsk::detached_once(self : MemberAsk) -> Option[MemberAsk] {
   match self.once {
-    Some(_) => Some(MemberAsk::{ viewer: self.viewer, method: self.method, path: "", headers: "", body: "", token: self.token, inbox: self.inbox, once: self.once, cancel: self.cancel, gone: self.gone })
+    Some(_) => Some(MemberAsk::{ viewer: self.viewer, method: self.method, path: "", headers: "", body: "", token: self.token, inbox: self.inbox, completion: self.completion, once: self.once, cancel: self.cancel, gone: self.gone })
     None => None
   }
 }

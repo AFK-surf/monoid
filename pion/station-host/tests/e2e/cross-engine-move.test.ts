@@ -3,18 +3,24 @@
 // (move/told.ts), its files byte for byte, its messages and usage carried, answered there and home again.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createServer, type ServerResponse } from "node:http";
+import { basename, join } from "node:path";
 import { test } from "node:test";
-import { Station, Twins, addon, closers, commandOf, controlPlane, events, fresh, mcp, script, skip, turn, until, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, addon, closers, commandOf, controlPlane, events, fresh, mcp, script, settled, skip, turn, until, withTimeout, type Answer, type Made } from "./cross-engine-harness.ts";
 
 /// Start at the source stream's length before POST. Earlier moves of the same chat cannot satisfy this check.
-async function toldMove(stream: Awaited<ReturnType<typeof events>>, start: number, key: string, to: Station, way: string) {
+function moveSnapshots(stream: Awaited<ReturnType<typeof events>>, start: number, key: string) {
   type Moving = { sessions: string[]; to: string; held: boolean; stage?: string };
-  const seen = () => [...stream.text().slice(start).matchAll(/^event: overview\ndata: (.+)\n\n/gm)].map((m) => {
+  return [...stream.text().slice(start).matchAll(/^event: overview\ndata: (.+)\n\n/gm)].map((m) => {
     const chats: Moving[] = JSON.parse(m[1]!).move.chats;
     return chats.find((chat) => chat.sessions.includes(key));
   });
+}
+
+async function toldMove(stream: Awaited<ReturnType<typeof events>>, start: number, key: string, to: Station, way: string) {
+  const seen = () => moveSnapshots(stream, start, key);
   const snapshots = await until(way + ": moving, then released", () => {
     const all = seen();
     return all.some((chat) => chat?.stage) && !all.at(-1) && all;
@@ -52,6 +58,97 @@ function rowOf<T>(s: Station, sql: string, ...args: (string | number)[]): T | un
   }
 }
 
+/// Park the fake's first answer on a loopback request. The station can still serve member writes and tell
+/// the move's progress. Release the answer only after the refusal and the actual wait for this turn.
+async function moveDuringTurn(twins: Twins, from: Station, to: Station, stream: Awaited<ReturnType<typeof events>>) {
+  const way = `${from.kind} -> ${to.kind}`;
+  const created = await from.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
+  assert.equal(created.status, 200, created.text);
+  const made: Made = { key: created.json.key, thread: created.json.thread?.id ?? created.json.thread?.thread?.id };
+  const name = `held-${from.kind}`;
+  const reply = `finished ${name}`;
+  const key = `move-send-${name}`;
+  const text = `do: resume-${from.kind}`;
+  const body = Buffer.from(JSON.stringify({ text }));
+  const send = (s: Station, thread: number) => s.ask("POST", `/threads/${thread}/messages`, body, {
+    "content-type": "application/json", "content-length": String(body.length), "idempotency-key": key,
+  });
+  // Unique markers across both stations, including any copy written to the wrong thread.
+  const message = (s: Station, value: string) => rowOf<{ copies: number; thread: number; n: number; author_kind: string }>(s,
+    "SELECT count(*) OVER () AS copies, thread, n, author_kind FROM entries WHERE kind = 'message' AND text = ?", value);
+  const absent = () => {
+    for (const s of [from, to]) assert.equal(message(s, text), undefined, `${way}: unexpected write on ${s.kind}`);
+  };
+  const post = (answer: string) => script([["post", mcp(1, "chat_post", {
+    to: "$TO", text: answer, title: "Move during a turn", kind: "all_done", done: "answered",
+  })]]);
+  const arrived = Promise.withResolvers<ServerResponse>();
+  let waiting: ServerResponse | undefined;
+  const gate = createServer((req, res) => {
+    if (req.method !== "GET" || req.url !== "/hold" || waiting) {
+      res.writeHead(404).end();
+      return;
+    }
+    waiting = res;
+    arrived.resolve(res);
+  });
+  let start = 0;
+  try {
+    gate.listen(0, "127.0.0.1");
+    await withTimeout(once(gate, "listening"), 5_000, `${way}: local gate`);
+    const addr = gate.address();
+    assert.ok(addr && typeof addr !== "string" && addr.address === "127.0.0.1");
+    const hold = `/usr/bin/curl -q --noproxy '*' -fsS --max-time 90 http://127.0.0.1:${addr.port}/hold || exit 1\n`;
+    writeFileSync(join(twins.scripts, `${name}.sh`), hold + post(reply));
+    writeFileSync(join(twins.scripts, `resume-${from.kind}.sh`), post(`received ${name}`));
+    const first = await from.ask("POST", `/threads/${made.thread}/messages`, { text: `do: ${name}` });
+    assert.equal(first.status, 200, first.text);
+    const held = await withTimeout(arrived.promise, 30_000, `${way}: original turn running`);
+    start = stream.text().length;
+    const move = await from.ask("POST", "/move", { to: to.id, module: "chats", item: made.key, withNeeds: true, wait: true });
+    assert.equal(move.status, 202, move.text);
+    const rejected = await send(from, made.thread);
+    assert.equal(rejected.status, 409, rejected.text);
+    assert.equal(rejected.json.errorCode?.key, "station.refused.chat.moving");
+    assert.equal(Object.hasOwn(rejected.json, "moved"), false);
+    absent();
+    const turn = await until(`${way}: waiting for the original reply`, () =>
+      moveSnapshots(stream, start, made.key).find((chat) => chat?.stage === "turn"));
+    assert.equal(turn.to, to.id);
+    assert.equal(turn.held, false);
+    assert.ok(!held.destroyed && !held.writableEnded);
+    console.log("[blocked]", way, move.status, rejected.status, rejected.json.errorCode.key, "held=false moved=false copies=0/0");
+  } finally {
+    if (waiting && !waiting.writableEnded) waiting.writeHead(204, { connection: "close" }).end();
+    gate.close();
+  }
+
+  const stages = await until(`${way}: shown and released`, () => {
+    const all = moveSnapshots(stream, start, made.key);
+    return all.some((chat) => chat?.stage === "show" && chat.to === to.id) && !all.at(-1) && all.map((chat) => chat?.stage).filter(Boolean);
+  }, () => JSON.stringify(moveSnapshots(stream, start, made.key)), 60_000);
+  assert.equal(rowOf<{ station: string }>(from, "SELECT station FROM handed_over WHERE session = ?", made.key)?.station, to.id);
+  const there = rowOf<{ thread: number }>(to, "SELECT thread FROM thread_sessions WHERE session = ? ORDER BY thread LIMIT 1", made.key)!.thread;
+  const original = message(to, reply);
+  assert.equal(original?.copies, 1, `${way}: original reply carried once`);
+  assert.equal(original.thread, there);
+  const redirect = await send(from, made.thread);
+  assert.equal(redirect.status, 409, redirect.text);
+  assert.deepEqual(redirect.json.moved, { station: to.id, session: made.key, thread: made.thread, there });
+  absent();
+  console.log("[redirect]", way, stages.join(" -> "), "-> released", "reply=1 moved=true copies=0/0");
+  const retried = await send(to, there);
+  assert.equal(retried.status, 200, retried.text);
+  assert.ok(Number.isInteger(retried.json.n));
+  await until(`${way}: answered on the new station`, () => message(to, `received ${name}`) && settled(to, made.key));
+  const found = message(to, text);
+  assert.equal(message(from, text), undefined);
+  assert.equal(found?.copies, 1);
+  assert.equal(found.thread, there);
+  assert.equal(found.author_kind, "person");
+  assert.equal(found.n, retried.json.n);
+  console.log("[accepted]", way, `key=${key} status=200 copies=0/1 entry=${found.n} receipt=${retried.json.n}`);
+}
 
 test("a chat moved between a Node station and a Pion one and back, each way, twice: move.open on there, its files byte for byte, its messages and usage carried, answered there, back with everything once and answered home", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
@@ -77,7 +174,42 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
       assert.equal(said.status, 200, said.text);
       const made: Made = { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id };
       const only = { scripts: twins.scripts, stations: [from] } as unknown as Twins;
-      await turn(only, [made], `${from.kind}-first`, [["post", mcp(1, "chat_post", { to: "$TO", text: `first on ${from.kind}`, title: "Moving", kind: "all_done", done: "answered" })]]);
+      // Send the first turn with a real upload. The other station must replay its receipt even though
+      // the upload path in the original body belongs to the source.
+      const key = `move-note-${from.kind}-to-${to.kind}`;
+      const note = Buffer.from(`note.txt / ${key}\n一份跨站附件\n`);
+      const upload = await from.ask("POST", "/uploads?name=note.txt", note, { "content-length": String(note.length) });
+      assert.equal(upload.status, 200, upload.text);
+      assert.equal(upload.json.size, note.length);
+      assert.ok(typeof upload.json.path === "string" && upload.json.path.length > 0);
+      const name = `${from.kind}-first`;
+      const text = `do: ${name}`;
+      const body = Buffer.from(JSON.stringify({ text, attachments: [{ path: upload.json.path, name: "note.txt" }] }));
+      const send = (s: Station, thread: number) => s.ask("POST", `/threads/${thread}/messages`, body, {
+        "idempotency-key": key, "content-type": "application/json", "content-length": String(body.length),
+      });
+      let sent!: Answer;
+      await turn(only, [made], name, [["post", mcp(1, "chat_post", { to: "$TO", text: `first on ${from.kind}`, title: "Moving", kind: "all_done", done: "answered" })]],
+        undefined, async (s, thread) => sent = await send(s, thread));
+      assert.equal(sent.status, 200, sent.text);
+      assert.ok(Number.isInteger(sent.json.n), sent.text);
+      const checkNote = async (s: Station, thread: number, phase: string) => {
+        const row = rowOf<{ copies: number; n: number; attachments: string }>(s,
+          "SELECT count(*) OVER () AS copies, n, attachments FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' AND text = ?", thread, text);
+        assert.ok(row, `${way}: first message ${phase}`);
+        assert.equal(row.copies, 1, `${way}: first message once ${phase}`);
+        assert.equal(row.n, sent.json.n, `${way}: entry matches receipt ${phase}`);
+        const attachments = JSON.parse(row.attachments);
+        assert.ok(Array.isArray(attachments));
+        assert.equal(attachments.length, 1);
+        assert.equal(attachments[0].name, "note.txt");
+        const file = basename(attachments[0].path);
+        const read = await s.ask("GET", `/sessions/${encodeURIComponent(made.key)}/files?name=${encodeURIComponent(file)}`);
+        assert.equal(read.status, 200, read.text);
+        assert.deepEqual(Buffer.from(read.text), note, `${way}: note.txt ${phase}`);
+        console.log(`[note] ${way} ${phase}: entry=${row.n} receipt=${sent.json.n} copies=${row.copies} bytes=${note.length}`);
+      };
+      await checkNote(from, made.thread, "at source");
       const room = (s: Station) => rowOf<{ workspace: string }>(s, "SELECT workspace FROM sessions WHERE key = ?", made.key)?.workspace;
       const ws = room(from)!;
       writeFileSync(join(ws, "notes.md"), `# notes\nwritten on ${from.kind}\n`);
@@ -118,6 +250,11 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
       const threadThere = rowOf<{ thread: number }>(to, "SELECT thread FROM thread_sessions WHERE session = ? ORDER BY thread LIMIT 1", made.key)!.thread;
       assert.deepEqual(await texts(to, threadThere), before, `${way}: its messages there`);
       assert.equal(usage(to), usedBefore, `${way}: its usage there`);
+      await checkNote(to, threadThere, "on arrival");
+      const replay = await send(to, threadThere);
+      assert.equal(replay.status, sent.status, replay.text);
+      assert.equal(replay.text, sent.text, `${way}: original receipt`);
+      await checkNote(to, threadThere, "after replay");
       // (its login known there by the same key on both engines: nothing lent, nothing shared for it)
       for (const st of [from, to]) assert.ok(!(JSON.parse(readFileSync(join(st.data, "config.json"), "utf8")).profiles as any[]).some((p) => p.share !== undefined), `${way}: no share made on ${st.kind}`);
 
@@ -140,6 +277,7 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
       assert.equal(rowOf(from, "SELECT station FROM handed_over WHERE session = ?", made.key), undefined, `${way}: not handed away any more`);
       assert.deepEqual(treeOf(room(from)!), files, `${way}: its files as they were`);
       await toldMove(backStream, backStart, made.key, from, at);
+      await checkNote(from, made.thread, "back home");
       const home = await texts(from, made.thread);
       for (const t of [...before, `answered on ${to.kind}`]) assert.equal(home.filter((x) => x === t).length, 1, `${way}: ${t} once: ${JSON.stringify(home)}`);
       assert.ok(usage(from) >= usage(to), `${way}: the usage made there home too`);
@@ -166,8 +304,13 @@ test("a chat moved between a Node station and a Pion one and back, each way, twi
       assert.equal(rowOf(from, "SELECT station FROM handed_over WHERE session = ?", made.key), undefined, `${way}: home again, not handed away`);
       assert.equal(rowOf<{ ws: string | null }>(to, "SELECT ws FROM sessions WHERE key = ?", made.key)?.ws, "handed:w1", `${way}: out of sight there again`);
       assert.deepEqual(treeOf(room(from)!), files, `${way}: its files as they were, again`);
+      await checkNote(from, made.thread, "back home again");
       await turn(only, [made], `${from.kind}-home-again`, [["post", mcp(1, "chat_post", { to: "$TO", text: `home again on ${from.kind}`, kind: "all_done", done: "answered home again" })]]);
       await until(`${way}: answered home again`, async () => (await texts(from, made.thread)).includes(`home again on ${from.kind}`), from.tail);
+    }
+    for (const [from, to] of [[node, pion], [pion, node]] as [Station, Station][]) {
+      at = `${from.kind} → ${to.kind}: move during a turn`;
+      await moveDuringTurn(twins, from, to, streams.get(from)!);
     }
   } catch (e) {
     const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-3000)}`).join("");

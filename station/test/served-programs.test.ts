@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  FRONT_ROUTES,
+  SERVED_ROUTES,
   SERVED_CONFIRM_MS,
   SERVED_KILL_MS,
   SERVED_PROBE_EVERY_MS,
@@ -94,6 +96,19 @@ function served(probe?: (path: string, ack: boolean, timeoutMs: number) => Promi
 const turns = async () => {
   for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
 };
+
+test("the front leaves chat writes with Admin except for reader claims and read progress", () => {
+  const viaAdmin = [
+    "PUT /admin/api/threads/*/hidden", "PUT /admin/api/threads/*/muted", "PUT /admin/api/threads/*/keep", "DELETE /admin/api/threads/*/keep",
+    "PUT /admin/api/sessions/*/pin", "DELETE /admin/api/sessions/*/pin", "POST /admin/api/sessions/*/title",
+    "PUT /admin/api/threads/*/title", "PUT /admin/api/threads/*/dismissed",
+  ];
+  assert.deepEqual([...FRONT_ROUTES, ...viaAdmin].sort(), [...SERVED_ROUTES].sort());
+  assert.deepEqual(FRONT_ROUTES.filter((r) => !r.startsWith("GET ")), [
+    "POST /admin/api/changed/chats", "POST /admin/api/changed/shared", "POST /admin/api/changed/sessions", "POST /admin/api/changed/threads",
+    "PUT /admin/api/threads/*/read", "POST /admin/api/threads/*/messages",
+  ]);
+});
 
 test("two programs each claim their message 0: each is settled by its own, and those of one that ends with nothing", async () => {
   const { s, programs, settled } = served();

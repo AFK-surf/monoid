@@ -23,7 +23,7 @@ import { routes as marks } from "./routes/marks.ts";
 import { routes as updates } from "./routes/updates.ts";
 import { routes as accounts } from "./routes/accounts.ts";
 import { routes as xshare } from "./routes/xshare.ts";
-import { routes as hub, movedAnswer, uploadPath } from "./routes/hub.ts";
+import { routes as hub, uploadPath } from "./routes/hub.ts";
 import { routes as deviceTools } from "./routes/tools.ts";
 import { routes as agentEnv } from "./routes/agent-env.ts";
 import { routes as mcpServersRoutes } from "./routes/mcp-servers.ts";
@@ -56,7 +56,7 @@ import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
-import { elsewhere, notHere, screenSeen, went } from "./seen.ts";
+import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
 import { reviewUndecided } from "../sessions/review.ts";
 import { tr } from "../ops/i18n.ts";
 
@@ -375,14 +375,15 @@ export class Admin {
       r.method === "POST" && /^\/projects\/(rename|merge)$/.test(r.path)
         ? createHash("sha256").update(r.body).digest("hex")
         : undefined;
-    const answer = keyed
-      ? await this.once(
-          slotKey,
-          () => this.answer(r),
-          projectRenameBodyHash,
-          legacySendKey,
-        )
-      : await this.answer(r);
+    // The receipt travels with the chat. Release only after once has kept it, including the body.
+    let release: (() => void) | undefined;
+    const write = () => this.answer(r, (done) => { release = done; });
+    let answer: Answer;
+    try {
+      answer = keyed ? await this.once(slotKey, write, projectRenameBodyHash, legacySendKey) : await write();
+    } finally {
+      release?.();
+    }
     // Every answer says this station keeps writes to once, and its build (api/oldest.ts).
     answer.headers["stillfail-idempotent"] = "1";
     answer.headers[BUILD_HEADER] = stationBuild();
@@ -491,11 +492,30 @@ export class Admin {
     if (keyed) await agents.takenUp;
     if (keyed && agents.hub.keptSendsRead?.() === false) return { refused: codedError(503, "station starting", "station.refused.station.starting") as Kept };
     if (viewer.workspace !== null && agents.hub.quietIn(viewer.workspace)) return refused(503, tr(lang, "station.retire.moving"));
-    // (a chat handed to another station: answered where it went, as POST /threads/:id/messages answers it, never written here)
-    const thread = SEND_PATH.exec(path)?.[1];
-    const moved = thread === undefined || !/^\d+$/.test(decodeURIComponent(thread)) ? null : movedAnswer(store, Number(decodeURIComponent(thread)), lang);
-    if (moved !== null) return { refused: moved as Kept };
-    if (!keyed) return { ts: agents.hub.nextTs(), settle: () => {} };
+    if (readOnly(viewer)) return { refused: codedError(403, "read-only members cannot change this station", "station.refused.readOnly") as Kept };
+    const hidden = () => {
+      const why = elsewhere(store, path, viewer);
+      if (why === null) return null;
+      const moved = went(store, path, viewer);
+      return (moved ? json(409, JSON.stringify({ error: tr(lang, "station.move.movedThere"), moved })) : notHere(path, why)) as Kept;
+    };
+    const denied = hidden();
+    if (denied) return { refused: denied };
+    const claim = () => {
+      const thread = SEND_PATH.exec(path)?.[1];
+      const id = thread === undefined ? NaN : Number(decodeURIComponent(thread));
+      try {
+        return { release: admit(store, Number.isSafeInteger(id) ? members(store, viewer, id) : []) };
+      } catch (e) {
+        if (e instanceof Refused) return { refused: refusedAnswer(e) as Kept };
+        throw e;
+      }
+    };
+    if (!keyed) {
+      const result = claim();
+      if (result.refused) return { refused: result.refused };
+      return { ts: agents.hub.nextTs(), settle: result.release };
+    }
     const keyPath = canonicalSendPath("POST", path);
     const legacySendKey = `${viewer.email}\0\0POST\0${keyPath}\0${key}`;
     const slotKey = this.sweepAndSelectSlotKey(`${viewer.email}\0${viewer.workspace ?? ""}\0POST\0${keyPath}\0${key}`, legacySendKey);
@@ -506,6 +526,11 @@ export class Admin {
       if (kept !== null) return { kept: { status: kept.status, headers: { ...kept.headers }, body: kept.body } };
       if (this.slots.get(slotKey) === slot) this.slots.delete(slotKey);
     }
+    // A previous writer may have failed while the chat began moving (or went).
+    const gone = hidden();
+    if (gone) return { refused: gone };
+    const result = claim();
+    if (result.refused) return { refused: result.refused };
     let settle: (kept: Kept | null) => void = () => {};
     const slot: Slot = { at: null, answer: new Promise<Kept | null>((resolve) => (settle = resolve)) };
     this.slots.set(slotKey, slot);
@@ -522,6 +547,7 @@ export class Admin {
           settle(null);
           if (this.slots.get(slotKey) === slot) this.slots.delete(slotKey);
         }
+        result.release();
       },
     };
   }
@@ -579,7 +605,7 @@ export class Admin {
     return { status: kept.status, headers: { ...kept.headers }, body: kept.body };
   }
 
-  private async answer(r: Request): Promise<Answer> {
+  private async answer(r: Request, admitted?: (release: () => void) => void): Promise<Answer> {
     // A viewer reads: no message sent, nothing changed (previews included); a module says what of its own a viewer
     // changes too (their reading progress, say: its manifest's `viewerWrites`).
     if (readOnly(r.viewer) && !readOnlyMay(r) && this.deps.parts?.mayView(r) !== true) return codedError(403, "read-only members cannot change this station", "station.refused.readOnly");
@@ -605,6 +631,10 @@ export class Admin {
       const found = r.method === route.method ? route.pattern.exec(r.path) : null;
       if (found) {
         try {
+          if (this.deps.store && admitted) {
+            const release = deviceWrite(this.deps.store, r);
+            if (release) admitted(release);
+          }
           return await route.handle(r, found.slice(1));
         } catch (e) {
           if (e instanceof Refused) return refusedAnswer(e);

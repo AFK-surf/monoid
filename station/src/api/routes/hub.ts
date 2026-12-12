@@ -43,7 +43,7 @@ import { dir as thumbsDir, keep } from "../../drive/thumbs.ts";
 import { keepPosters } from "../../drive/posters.ts";
 import { shownFactsSoon } from "../../sessions/image-size.ts";
 import { wall } from "../../ops/fibers.ts";
-import { sessionSeen } from "../seen.ts";
+import { checkWrite, members, sessionSeen } from "../seen.ts";
 import { runtimeKind } from "../../agents/runtime.ts";
 import { contextAsked } from "../../sessions/context-cap.ts";
 import { regenerateTitle, TitleError } from "../../sessions/regenerate-title.ts";
@@ -281,18 +281,6 @@ class Moved extends Refused {
   }
 }
 
-/// What a person's message to thread `thread` is answered where a chat in it was handed to another station (409, with
-/// `moved`), as POST /threads/:id/messages answers it: also the reader's way to it (admin.ts `claimSay`).
-export function movedAnswer(s: Store, thread: number, lang: Request["lang"]): Answer | null {
-  try {
-    movedOf(s, s.threadSessions(thread).map((m) => m.session), { lang } as Request);
-  } catch (e) {
-    if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, moved: e.moved }));
-    throw e;
-  }
-  return null;
-}
-
 /// Thrown where one of `keys` was handed to another station.
 function movedOf(s: Store, keys: readonly string[], r: Request): void {
   for (const key of keys) {
@@ -324,6 +312,11 @@ export const routes = (tools: Tools): Route[] => {
       if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, moved: e.moved }));
       return thrownAnswer(e, 500);
     }
+  };
+  // Only the admitted warm call, not the lifetime of the process it starts.
+  const warm = (a: AgentsParts, key: string) => {
+    const done = a.hub.store.chatWrites.writing([key]);
+    void a.hub.warm(key).catch((e) => log.warn("admin", "warming failed", { session: key, error: (e as Error).message })).finally(done);
   };
   /// Refused while this station hands the asker's workspace's chats to another (replica/retire.ts): the device keeps
   /// the message as one not sent (the core's outbox sends again by itself only what found no station), and its words
@@ -555,7 +548,7 @@ export const routes = (tools: Tools): Route[] => {
           );
           // An app makes a chat as its first message is sent (`clientKey`): its runtime starts now, beside that message's
           // way here, rather than after it.
-          if (given("clientKey") !== null) a.hub.warm(key).catch((e) => log.warn("admin", "warming failed", { session: key, error: (e as Error).message }));
+          if (given("clientKey") !== null) warm(a, key);
           return made(r, key, chat.id);
         }),
     },
@@ -679,9 +672,10 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+resume-interrupted\/*$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(async (s, a) => {
           const raw = input(r).keys;
           const keys = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x !== "") : undefined;
+          checkWrite(s, a.hub.interruptedTargets(r.viewer, keys));
           const resumed = a.hub.resumeInterrupted(r.viewer, keys);
           log.info("admin", "resumed sessions interrupted by restart", { resumed, by: r.viewer.email });
           return ok({ ok: true, resumed });
@@ -691,9 +685,10 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+dismiss-interrupted\/*$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(async (s, a) => {
           const raw = input(r).keys;
           const keys = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x !== "") : undefined;
+          checkWrite(s, a.hub.interruptedTargets(r.viewer, keys));
           const dismissed = a.hub.dismissInterrupted(r.viewer, keys);
           log.info("admin", "dismissed sessions interrupted by restart", { dismissed, by: r.viewer.email });
           return ok({ ok: true, dismissed });
@@ -747,7 +742,7 @@ export const routes = (tools: Tools): Route[] => {
             }
             case "warm":
               session(s, key, r);
-              a.hub.warm(key).catch((e) => log.warn("admin", "warming failed", { session: key, error: (e as Error).message }));
+              warm(a, key);
               return ok({ ok: true }, 202);
             // How the session runs from its next turn on: its profile, model, effort (configure); a person's change of
             // its runtime, model, effort or speed takes at once, a turn under way going on on the new one.
@@ -850,7 +845,11 @@ export const routes = (tools: Tools): Route[] => {
           // Copied to the Slack and Feishu threads of the chat its sender picked: after the answer,
           // not waited on.
           const ccTo = Array.isArray(i.cc) ? i.cc.filter((x: unknown): x is number => typeof x === "number") : [];
-          if (ccTo.length > 0) void cc(a.hub, t.id, r.viewer.name.trim() || r.viewer.email, r.viewer.email, said, kept, ccTo);
+          if (ccTo.length > 0) {
+            // A copy (or its failure) still appends a row. Keep this POST outstanding for a move only.
+            const done = s.chatWrites.writing(members(s, r.viewer, t.id));
+            void cc(a.hub, t.id, r.viewer.name.trim() || r.viewer.email, r.viewer.email, said, kept, ccTo).finally(done);
+          }
           // Answering from the decisions page means the question was read, even without opening its chat. Stop at that
           // card: later messages may not have been seen.
           if (answeredCard !== null) s.setRead(r.viewer.email, t.id, answeredCard);

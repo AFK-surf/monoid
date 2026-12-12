@@ -134,7 +134,7 @@ fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : V
   let cancel = host_runtime::CancelToken::new()
   let gone = AtomicInt::new(0)
   self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: cancel, gone: gone })
-  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, once: None, cancel: cancel, gone: gone }
+  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, completion: None, once: None, cancel: cancel, gone: gone }
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
     if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }

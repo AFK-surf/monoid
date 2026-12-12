@@ -601,17 +601,26 @@ fn sees_ws_of(row_ws : base_codec::Json, ws : String, home : Bool) -> Bool {
   match row_ws { Str(w) => w == ws; Null => home; _ => false }
 }
 
-// The keys a person asks of (`keys`: those named, none for all) that they see among those cut off (hub.ts), newest
-// active first.
-fn interrupted_asked(db : sql_db::Db, owner : TurnOwner, body : String, ws : String, home : Bool, gone_too~ : Bool = false) -> Array[String] {
+// Both admission and execution start from the same named set. The latter
+// can also remove a chat no longer resumable, so check before any removal.
+fn interrupted_candidates(owner : TurnOwner, body : String) -> Array[String] {
   let wanted : Array[String] = []
   let named = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
     Ok(j) => match prop(j,"keys") { Arr(items) => { for x in items { match x { Str(k) if k != "" => wanted.push(k); _ => () } }; true }; _ => false }
     Err(_) => false
   }
-  let found : Array[(Bool,Int64,String,Unit,String)] = []
+  let keys : Array[String] = []
   for key in owner.interrupted.keys() {
-    if named && !wanted.contains(key) { continue }
+    if !named || wanted.contains(key) { keys.push(key) }
+  }
+  keys
+}
+
+// The keys a person asks of (`keys`: those named, none for all) that they see among those cut off (hub.ts), newest
+// active first.
+fn interrupted_asked(db : sql_db::Db, owner : TurnOwner, body : String, ws : String, home : Bool, gone_too~ : Bool = false) -> Array[String] {
+  let found : Array[(Bool,Int64,String,Unit,String)] = []
+  for key in interrupted_candidates(owner,body) {
     match interrupted_row(db,key) {
       Some(row) => if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) { found.push((cut_off_led(db,key),int_column(row,"last_active_at"),key,(),"")) }
       // (one that can no longer be taken up is let go: by a resume whoever asks; a dismissal lets go and counts one of

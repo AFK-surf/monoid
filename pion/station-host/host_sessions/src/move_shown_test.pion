@@ -90,7 +90,7 @@ test "move: waiting for the turn is said only while it waits, and held clears it
   let s = MovingOut::new()
   s.begin("h-1", "w1", "st-b", "Office", ["k"])
   s.stage("h-1", "place", 0L, 0L)
-  s.turn_waited()
+  s.waiting_for("k",true)
   debug_assert(field(shown_one(s, "w1"), "stage") == "turn", "waiting for the turn")
   s.held("h-1")
   let h = shown_one(s, "w1")
@@ -245,7 +245,7 @@ test "move_shown: a new stage, hold, turn or end cancels the old count" {
     match change {
       "place" => s.stage_at("a","place",0L,0L,400L)
       "held" => s.held("a")
-      "turn" => s.turn_waited()
+      "turn" => s.waiting_for("k",true)
       "end" => s.end("a")
       "show" => s.unshown("a","w","b","Office",["k"])
       "unknown" => s.stage_at("a","put",0L,0L,400L)

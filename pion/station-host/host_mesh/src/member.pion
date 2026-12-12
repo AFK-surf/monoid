@@ -62,6 +62,7 @@ pub struct MemberAsk {
   inbox : PlaneInbox
   // A keyed write's slot in the part's book, settled as it is answered (`OnceBook::take`).
   once : Option[(String, OnceBook)]
+  completion : Option[MemberCompletion]
   // Cancelled when the member's connection/stream closes or times out before the answer is sent.
   pub cancel : host_runtime::CancelToken
   // Shared per-request flag set once `MemberNote::Gone` has been emitted for this ask,
@@ -71,7 +72,7 @@ pub struct MemberAsk {
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
@@ -96,6 +97,7 @@ pub fn MemberAsk::answer_projected(
     Some((slot, book)) => book.answered(slot, status, content_type, body, self.inbox, project=Some(project))
     None => ()
   }
+  self.settled()
 }
 
 // An answer with headers of its own (a drive read's `stillfail-total`, its type and disposition), as given.
@@ -113,6 +115,7 @@ fn MemberAsk::told(self : MemberAsk, status : Int, kind : String, body : String,
     Some((slot, book)) => book.answered(slot, status, kind, body, self.inbox, no_cache=no_cache)
     None => ()
   }
+  self.settled()
 }
 
 // An answer's `kind` as its headers: the JSON object of them an answer with headers of its own gave, else its type.

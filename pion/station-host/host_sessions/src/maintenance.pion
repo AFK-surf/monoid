@@ -34,6 +34,7 @@ struct RoomUses {
   closing : Mutex[Map[String,Bool]]
   close_waiters : Mutex[Map[String,Array[CloseWaiter]]]
   recovery_deferred : Mutex[Map[String,(String,Int64)]]
+  writes : Mutex[Map[String,Int]]
   turn_waiters : Mutex[Map[String,Array[(Int64,Channel[Bool])]]]
   turn_waiter_seq : AtomicInt
   pack_control : Option[host_upkeep::ColdPackControl]
@@ -50,6 +51,7 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
     closing: Mutex::new(Map::new()),
     close_waiters: Mutex::new(Map::new()),
     recovery_deferred: Mutex::new(Map::new()),
+    writes: Mutex::new(Map::new()),
     turn_waiters: Mutex::new(Map::new()),
     turn_waiter_seq: AtomicInt::new(0),
     pack_control,
@@ -441,10 +443,16 @@ fn lease_room(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,
   owner.rooms.start(key,true)
 }
 
+fn RoomUses::writing(self : RoomUses, key : String) -> Bool {
+  let busy = self.writes.lock().contains(key)
+  self.writes.unlock()
+  busy
+}
+
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
 // an idle room is, so no turn starts until it is let go.
 fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> Bool {
-  if owner.active.contains(key) || has_suspended_turn(owner, key) { return false }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) { return false }
   detach_warm_for_retry(owner,key)
   let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => match sql_db::row_val(r,"last_active_at") { Num(d,_) => d.to_int64(); _ => return false }; _ => return false }
   lease_room(db,jobs,owner,key,at,false)
