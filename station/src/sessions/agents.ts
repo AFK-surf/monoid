@@ -1406,7 +1406,7 @@ export const AgentsLive = (control: Control) =>
         // its manager's alone to end)
         runners: async (now) => [...(await sweepRunners(data, now, (info) => hub.endOrphan(info, now))), ...(await sweepRunners(data, now, undefined, modelRunnersDir(data)))],
         jobs: (now) => jobs.upkeep(now),
-        pruneJobs: (now) => store.pruneExpiredJobsStep(now, { ttlMs: resolveJobsTtlMs() }),
+        pruneJobs: (now) => store.pruneExpiredJobs(now, { ttlMs: resolveJobsTtlMs() }),
         remote: (now, disk) => remote.upkeep(now, disk),
         checkpoint: () => readers.checkpointHard(),
         orphans: store,

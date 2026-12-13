@@ -47,7 +47,7 @@ export function resolveJobsTtlMs(raw: string | undefined = process.env[JOBS_TTL_
 
 /// Deletes at most `limit` (default 64) ended non-port, non-watch jobs whose `ended_at < nowMs - ttlMs`.
 /// Returns the number of `jobs` rows deleted. Opens no write transaction when skipped or empty.
-export function pruneExpiredJobsStep(
+export function pruneExpiredJobs(
   db: DatabaseSync,
   nowMs: number,
   options?: { ttlMs?: number; limit?: number },

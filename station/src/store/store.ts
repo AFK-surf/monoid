@@ -60,7 +60,7 @@ import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-
 import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
 import { installJobEndedTime, retireJobEndedTime } from "./job-ended-time.ts";
 import { installJobWorkloadEnded, jobWorkloadEndedReady } from "./job-workload-ended.ts";
-import { pruneExpiredJobsStep } from "./job-ttl-prune.ts";
+import { pruneExpiredJobs } from "./job-ttl-prune.ts";
 import { installTurnWorkloadEnded } from "./turn-workload-ended.ts";
 import { installUsageFilesSession } from "./usage-files-session.ts";
 import { agentWriters, installAgentWriters } from "./agent-writers.ts";
@@ -6845,8 +6845,8 @@ export class Store {
   }
 
   /// Bounded background TTL pruning of ended ordinary jobs older than `ttlMs` (default 30 days).
-  pruneExpiredJobsStep(nowMs = this.now(), options?: { ttlMs?: number; limit?: number }): number {
-    return pruneExpiredJobsStep(this.db, nowMs, options);
+  pruneExpiredJobs(nowMs = this.now(), options?: { ttlMs?: number; limit?: number }): number {
+    return pruneExpiredJobs(this.db, nowMs, options);
   }
 
   /// A job's notices, newest first (at most `limit`).

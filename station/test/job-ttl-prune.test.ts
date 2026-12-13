@@ -21,7 +21,7 @@ import {
   JOBS_PRUNE_DELETE_NOTICES_SQL,
   JOBS_PRUNE_SELECT_SQL,
   JOBS_TTL_MS,
-  pruneExpiredJobsStep,
+  pruneExpiredJobs,
   resolveJobsTtlMs,
 } from "../src/store/job-ttl-prune.ts";
 import { Store } from "../src/store/store.ts";
@@ -66,7 +66,7 @@ function eqpDetails(db: DatabaseSync, sql: string): string {
   return rows.map((r) => r.detail).join(" | ");
 }
 
-test("pruneExpiredJobsStep deletes >30d ordinary ended jobs in batches, preserves protected jobs, and leaves 0 orphan side rows", () => {
+test("pruneExpiredJobs deletes >30d ordinary ended jobs in batches, preserves protected jobs, and leaves 0 orphan side rows", () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-job-ttl-"));
   const dbPath = join(dir, "stillfail.db");
   const store = Store.open(dbPath);
@@ -92,7 +92,7 @@ test("pruneExpiredJobsStep deletes >30d ordinary ended jobs in batches, preserve
     insertJob(db, "keep-watch", { state: "exited", endedAt: NOW - 60 * DAY_MS, watch: 1, notice: "watch" });
 
     // Batch 1: capped at default JOBS_PRUNE_BATCH (64), deletes oldest 64 expired jobs.
-    const d1 = store.pruneExpiredJobsStep(NOW);
+    const d1 = store.pruneExpiredJobs(NOW);
     assert.equal(d1, JOBS_PRUNE_BATCH);
 
     // Oldest 64 gone, 6 newest expired still remain for next tick.
@@ -102,11 +102,11 @@ test("pruneExpiredJobsStep deletes >30d ordinary ended jobs in batches, preserve
     assert.notEqual(db.prepare("SELECT 1 FROM jobs WHERE id = 'exp-069'").get(), undefined);
 
     // Batch 2: drains remaining 6 expired jobs.
-    const d2 = store.pruneExpiredJobsStep(NOW);
+    const d2 = store.pruneExpiredJobs(NOW);
     assert.equal(d2, 6);
 
     // Batch 3: nothing left to prune -> 0.
-    const d3 = store.pruneExpiredJobsStep(NOW);
+    const d3 = store.pruneExpiredJobs(NOW);
     assert.equal(d3, 0);
 
     // All protected jobs remain intact with their notices.
@@ -170,12 +170,12 @@ test("skips safely when job_workload_meta.complete = 0 and performs 0 writes / 0
     const db = store.db;
     db.exec("PRAGMA busy_timeout = 0");
 
-    // Hold an exclusive write lock on a second connection: if pruneExpiredJobsStep attempts
+    // Hold an exclusive write lock on a second connection: if pruneExpiredJobs attempts
     // `BEGIN IMMEDIATE`, SQLite throws SQLITE_BUSY immediately.
     locker.exec("BEGIN IMMEDIATE");
     try {
       // 1. Empty store -> 0 writes, 0 transactions.
-      assert.equal(pruneExpiredJobsStep(db, NOW), 0);
+      assert.equal(pruneExpiredJobs(db, NOW), 0);
     } finally {
       locker.exec("ROLLBACK");
     }
@@ -186,7 +186,7 @@ test("skips safely when job_workload_meta.complete = 0 and performs 0 writes / 0
     locker.exec("BEGIN IMMEDIATE");
     try {
       // 2. No expired rows -> 0 writes, 0 transactions.
-      assert.equal(pruneExpiredJobsStep(db, NOW), 0);
+      assert.equal(pruneExpiredJobs(db, NOW), 0);
     } finally {
       locker.exec("ROLLBACK");
     }
@@ -198,7 +198,7 @@ test("skips safely when job_workload_meta.complete = 0 and performs 0 writes / 0
     locker.exec("BEGIN IMMEDIATE");
     try {
       // 3. Incomplete backfill -> skips without touching `jobs` or opening a write tx.
-      assert.equal(pruneExpiredJobsStep(db, NOW), 0);
+      assert.equal(pruneExpiredJobs(db, NOW), 0);
     } finally {
       locker.exec("ROLLBACK");
     }
@@ -206,7 +206,7 @@ test("skips safely when job_workload_meta.complete = 0 and performs 0 writes / 0
 
     // Once backfill completes (`complete = 1`), the expired row is pruned.
     db.exec("UPDATE job_workload_meta SET complete = 1 WHERE id = 1");
-    assert.equal(pruneExpiredJobsStep(db, NOW), 1);
+    assert.equal(pruneExpiredJobs(db, NOW), 1);
     assert.equal(db.prepare("SELECT 1 FROM jobs WHERE id = 'old-1'").get(), undefined);
   } finally {
     locker.close();
@@ -230,7 +230,7 @@ test("resolveJobsTtlMs parses STILLFAIL_JOBS_TTL_DAYS safely and Upkeep.run() in
   const store = Store.open(join(dir, "stillfail.db"));
   const upkeep = new Upkeep({
     data: dir,
-    pruneJobs: (now) => store.pruneExpiredJobsStep(now, { ttlMs: 14 * DAY_MS }),
+    pruneJobs: (now) => store.pruneExpiredJobs(now, { ttlMs: 14 * DAY_MS }),
   });
   try {
     const now = Date.now();
