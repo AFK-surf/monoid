@@ -27,6 +27,7 @@ struct IndexPeerRead {
   chats : Bool
   raw_keys : Option[String]
   spent : Bool
+  usage_from : Option[Int64]
   done : Channel[(Int, Option[(Option[String], String, Option[String])])]
 }
 
@@ -42,7 +43,7 @@ fn index_peer_rows(item : IndexPeerRead) -> Option[(Option[String], String, Opti
         Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => return None }
         None => None
       }
-      match comma_station_rows_keyed(there, Some(id), from, now, usage || item.spent, keys, chats=item.chats) {
+      match comma_station_rows_keyed(there, Some(id), from, now, usage || item.spent, keys, chats=item.chats, usage_from=item.usage_from) {
         Ok((r, g)) => {
           let u_str = match r.usage { Some(u) => Some(base_codec::json_stringify(u)); None => None }
           let gone_str = match g { Some(ts) => Some(base_codec::json_stringify(base_codec::json_arr(ts))); None => None }
@@ -92,6 +93,7 @@ fn comma_fetch_with_pool(
   moved : Option[Map[String, base_codec::Json]] = None,
   gone : Array[(String, Option[Array[base_codec::Json]])] = [],
   pool~ : Option[Channel[IndexPeerRead]] = None,
+  usage_from~ : Option[Int64] = None,
 ) -> (Array[StationRows], Array[String]) {
   if peer_ids.length() == 0 { return ([], []) }
   // Only strings cross the worker boundary. No scope means a full build, missing from a scope means usage alone.
@@ -109,7 +111,7 @@ fn comma_fetch_with_pool(
           Some(m) => (true, Some(base_codec::json_stringify(m)))
         }
       }
-      let item = IndexPeerRead::{ fetcher, id, idx: i, chats, raw_keys: keys, spent: spent_by.contains(id), done }
+      let item = IndexPeerRead::{ fetcher, id, idx: i, chats, raw_keys: keys, spent: spent_by.contains(id), usage_from, done }
       if !work.send(item) { let _ = done.send((i, None)) }
     }
   }
