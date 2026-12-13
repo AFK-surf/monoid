@@ -719,7 +719,6 @@ struct AppearancePrefsKey {
   comma_look : Bool
   board : Bool
   cmd_quote : Bool
-  rate_overlay : Bool
   plugins : Bool
 }
 
@@ -775,7 +774,6 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
       comma_look: settings::feature_from(p, "commaLook"),
       board: settings::feature_from(p, "board"),
       cmd_quote: settings::feature_from(p, "cmdQuote"),
-      rate_overlay: settings::feature_from(p, "rateOverlay"),
       plugins: settings::feature_from(p, "plugins"),
     })
   }, fn(a) {
@@ -997,7 +995,6 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     (
       settings::feature_from(p, "board"),
       settings::feature_from(p, "cmdQuote"),
-      settings::feature_from(p, "rateOverlay"),
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
     )
