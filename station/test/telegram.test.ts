@@ -1529,6 +1529,38 @@ describe("telegram state and addresses", () => {
     assert.equal("tails" in JSON.parse(readFileSync(state.path, "utf8")), false, "none: left out of the file");
   });
 
+  it("a code whose write failed brings back the one it replaced only where its member has no live code since", async () => {
+    const dir = makeTemp();
+    const pending: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
+    let hold = false;
+    const real = new PrivateFile(join(dir, "telegram-state.json"));
+    const file = {
+      write: (text: string) => (hold ? new Promise<void>((resolve, reject) => pending.push({ resolve, reject })) : real.write(text)),
+      written: () => real.written(),
+    };
+    const state = new TelegramState(join(dir, "telegram-state.json"), () => 0, file);
+    const code = (c: string) => ({ connect: "mybot", workspace: null, code: c, by: "u", byName: "U", expiresAt: 100 });
+    await state.addPairing(code("AAAA2222"), 0);
+    // (two codes asked for by one member at once: both writes are under way, the first fails, the second is kept)
+    hold = true;
+    const first = state.addPairing(code("BBBB3333"), 0);
+    const second = state.addPairing(code("CCCC4444"), 0);
+    pending[0]!.reject(new Error("EIO: i/o error"));
+    await assert.rejects(first, /could not be kept/);
+    assert.deepEqual(
+      state.pairings(0).map((p) => p.code),
+      ["CCCC4444"],
+      "the later code stands alone: the first one's replaced code is not brought back beside it",
+    );
+    pending[1]!.resolve();
+    await second;
+    // (and where nothing replaced it meanwhile, the failed code's own replaced one is back)
+    const third = state.addPairing(code("DDDD5555"), 0);
+    pending[2]!.reject(new Error("EIO: i/o error"));
+    await assert.rejects(third, /could not be kept/);
+    assert.deepEqual(state.pairings(0).map((p) => p.code), ["CCCC4444"], "the code it replaced is back");
+  });
+
   it("never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so", async () => {
     for (const bad of ["{garbage", '{"v":2}']) {
       const dir = makeTemp();

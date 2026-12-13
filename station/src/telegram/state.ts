@@ -182,7 +182,10 @@ export class TelegramState {
     const replaced = live.filter((q) => q.connect === p.connect && q.by === p.by);
     this.kept.pairings = [...live.filter((q) => !replaced.includes(q)), p];
     if (await this.save(now)) return;
-    this.kept.pairings = [...this.kept.pairings.filter((q) => q !== p), ...replaced.filter((q) => !this.kept.pairings.some((x) => x.code === q.code) && q.expiresAt > now)];
+    // (a replaced code is back only where its member has no live code for the connect now: a later request may have replaced it since)
+    const left = this.kept.pairings.filter((q) => q !== p);
+    for (const q of replaced) if (q.expiresAt > now && !left.some((x) => x.connect === q.connect && x.by === q.by)) left.push(q);
+    this.kept.pairings = left;
     throw new PairingNotKept();
   }
 
