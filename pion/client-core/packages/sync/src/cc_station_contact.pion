@@ -50,7 +50,7 @@ fn StationContact::queue(self : StationContact, now : Int64, later : (() -> Unit
         base_codec::json_str(CONTACT_DOC),
         base_codec::json_str(at.to_string()),
         base_codec::json_int64(now),
-      ], later) {
+      ], later, deadline_ms=Some(self.db.shell.rt.now() + CONTACT_SOON_MS.to_int64())) {
         sql::SqlResult::Ok(_) => {
           self.last_seen_kept.remove(self.address)
           store::station_brief_cache_preserved(self.db, before_gen)

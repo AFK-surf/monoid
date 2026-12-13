@@ -56,7 +56,7 @@ test "parity(android-tv): protobuf varint/nested framing, ADB smartsocket guard,
   debug_assert(station_devices::android_tv_error_http_status("payload_too_large") == 413, "413")
   debug_assert(station_devices::android_tv_error_http_status("not_supported") == 422, "422")
   debug_assert(station_devices::android_tv_error_http_status("adb_missing") == 503, "503")
-  let err_reply = android_http_error(station_devices::AndroidTvError::{ code: "internal_error", message: "boom" })
+  let err_reply = android_http_error(station_devices::AndroidTvError::{ code: "internal_error", message: "boom", error_code: None })
   debug_assert(err_reply.status == 500, "internal_error -> 500")
 }
 

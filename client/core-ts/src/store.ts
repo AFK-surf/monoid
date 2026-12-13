@@ -17,6 +17,7 @@ import { computed, observe, signal, tracking, untracked, type Derived, type Sour
 import { type AnyOp, diffKeyed, heavier, type Kept, share, specOf } from "./collections.ts";
 import { diff, largerThan, type Op } from "./delta.ts";
 import { Moments } from "./clock.ts";
+import { subscriptionWire } from "./inline-preview-wire.ts";
 import { Output } from "./output.ts";
 import type { ShapeDrop } from "./conform.ts";
 import { CoreError } from "./error.ts";
@@ -25,7 +26,7 @@ import { t } from "./i18n.ts";
 import * as present from "./present.ts";
 import { topicDebug, topicKey, type ClientId, type CoreMessage, type RequestId, type Topic, type WireGen } from "./protocol.ts";
 import { AuthGenTracker, topicScopeOf, type AuthBoundaryEvent } from "./auth-gen.ts";
-import { DEVICE_GLOBAL_TOPIC_SET, evaluateTopicPolicy, isAdminTopic, isKnownTopic, KEPT_PER_CLIENT, sanitizeKeptValue, topicsWhere } from "./topic-policy.ts";
+import { DEVICE_GLOBAL_TOPIC_SET, evaluateTopicPolicy, isKnownTopic, KEPT_PER_CLIENT, sanitizeKeptValue, topicsWhere } from "./topic-policy.ts";
 import { laterSleep, type Runner } from "./runtime.ts";
 import { Kind, type Span, type Tracer } from "./trace.ts";
 import { readAfresh } from "./markdown.ts";
@@ -203,6 +204,8 @@ export class Store {
   /// Authoritative `(account, workspace)` authorization generation and independent per-vault lock generation tracker.
   readonly authGen = new AuthGenTracker();
   readonly #topics = new Map<string, Entry>();
+  // Only the lists StationTopics reads for /events. The lifetime is the entry's, including its idle grace.
+  readonly #streamTopics = new Map<string, Map<string, Topic>>();
   readonly #subscriptions = new Map<string, Topic>();
   /// A keyed subscriber's `from` (`client/id` to the id of the client's other subscription), till its first value goes.
   readonly #from = new Map<string, RequestId>();
@@ -333,7 +336,7 @@ export class Store {
         if (!this.#isAuthorized(topic)) continue;
         const id = Number(at.slice(slash + 1));
         const gen = this.#wireGen(client, topic);
-        this.host.emit(client, to(whole(entry.sent), id, gen));
+        this.host.emit(client, subscriptionWire(topic, to(whole(entry.sent), id, gen)));
       }
     }
   }
@@ -567,7 +570,7 @@ export class Store {
   }
 
   /// A topic owns its signal nodes for precisely as long as the store owns the topic.
-  #newEntry(topic: Topic): Entry {
+  #newEntry(key: string, topic: Topic): Entry {
     let entry: Entry;
     const usage = signal(0, () => this.#release(topic));
     const input = signal<ReactiveInput>({ mode: "direct" });
@@ -604,6 +607,16 @@ export class Store {
       authGen: this.authGen.authGenOf(topic),
       vaultGen: this.authGen.vaultGenOf(topic),
     };
+    this.#topics.set(key, entry);
+    const station = topic.station;
+    if (typeof station === "string" && (topic.topic === "host" || topic.topic === "jobLog" || topic.topic === "machineLoginScreen" || topic.topic === "live")) {
+      let group = this.#streamTopics.get(station);
+      if (!group) {
+        group = new Map();
+        this.#streamTopics.set(station, group);
+      }
+      group.set(key, topic);
+    }
     return entry;
   }
 
@@ -642,10 +655,7 @@ export class Store {
     }
     let entry = this.#topics.get(key);
     const started = entry === undefined;
-    if (!entry) {
-      entry = this.#newEntry(topic);
-      this.#topics.set(key, entry);
-    }
+    if (!entry) entry = this.#newEntry(key, topic);
     const resumed = entry.idle !== null;
     const authorized = this.#isAuthorized(topic);
     // Its last client output predates changes made while the page was closed, or a generation boundary.
@@ -671,7 +681,8 @@ export class Store {
     const deviceGlobal = DEVICE_GLOBAL_TOPIC_SET.has(topic.topic);
     if (cached !== undefined) {
       const gen = this.#wireGen(client, topic);
-      this.emitClient(client, this.#first(client, id, topic, keyed, cached, gen) ?? to(whole(cached), id, gen), false, deviceGlobal);
+      const msg = this.#first(client, id, topic, keyed, cached, gen) ?? to(whole(cached), id, gen);
+      this.emitClient(client, subscriptionWire(topic, msg), false, deviceGlobal);
     } else {
       if (entry.waiting === true) {
         const gen = this.#wireGen(client, topic);
@@ -830,10 +841,7 @@ export class Store {
     const id = ++this.#watchCount;
     let entry = this.#topics.get(key);
     const started = entry === undefined;
-    if (!entry) {
-      entry = this.#newEntry(topic);
-      this.#topics.set(key, entry);
-    }
+    if (!entry) entry = this.#newEntry(key, topic);
     const resumed = entry.idle !== null;
     entry.watchers.push([id, onChange]);
     entry.idle = null;
@@ -862,11 +870,6 @@ export class Store {
     if (!entry || entry.subscribers.length > 0 || entry.watchers.length > 0 || entry.usage.hasSubscribers()) return;
     entry.idle = idle;
     this.#source?.idle?.(topic);
-    // Only an open console page owns its list watches. Release them before a cloud event can start another read.
-    if (isAdminTopic(topic.topic)) {
-      this.#evict(topic, idle);
-      return;
-    }
     if (ASKED_BY_WORDS.has(topic.topic)) this.#wordsLetGo.set(wordsKind(topic), { key: topicKey(topic), topic });
     this.runner.fork(laterSleep(EVICT_AFTER_MS).pipe(Effect.andThen(Effect.sync(() => this.#evict(topic, idle)))));
   }
@@ -978,10 +981,7 @@ export class Store {
     let entry = this.#topics.get(key);
     if (tracking()) {
       const started = entry === undefined;
-      if (!entry) {
-        entry = this.#newEntry(topic);
-        this.#topics.set(key, entry);
-      }
+      if (!entry) entry = this.#newEntry(key, topic);
       entry.usage.get();
       const resumed = entry.idle !== null;
       entry.idle = null;
@@ -1200,6 +1200,12 @@ export class Store {
     return [...this.#topics.values()].map((e) => e.topic);
   }
 
+  /// A snapshot in liveTopics order. The caller still decides which live sessions are currently watched.
+  streamTopics(station: string): Topic[] {
+    const group = this.#streamTopics.get(station);
+    return group ? [...group.values()] : [];
+  }
+
   #scheduleEmit(topic: Topic): void {
     const key = topicKey(topic);
     const entry = this.#topics.get(key);
@@ -1221,6 +1227,36 @@ export class Store {
       this.#windowOpen = true;
     }
     this.runner.fork((first ? Effect.yieldNow : Effect.sleep(COALESCE_MS)).pipe(Effect.andThen(this.#flushPending())));
+  }
+
+  /// Send the updates a client needs before its call returns. Take both snapshots before sending anything:
+  /// a send can subscribe, drop a topic, or queue more work. The normal pump keeps all that work.
+  flushSubscribed(client: ClientId, matches: (topic: Topic) => boolean): void {
+    const pending = [this.#firstPending, this.#updatesPending].map((queue) => ({ queue, entries: [...queue] }));
+    for (const { queue, entries } of pending) {
+      for (const [key, entry] of entries) {
+        if (!entry.subscribers.some(([who]) => who === client) || !matches(entry.topic)) continue;
+        this.#sendPending(queue, key, entry);
+      }
+    }
+    this.#answered();
+  }
+
+  #sendPending(queue: Map<string, Entry>, key: string, entry: Entry): boolean {
+    if (queue.get(key) !== entry) return false;
+    queue.delete(key);
+    if (this.#topics.get(key) !== entry || !entry.emitScheduled) return false;
+    const topic = entry.topic;
+    turnBegin();
+    const t0 = this.host.monotonicMs();
+    const spentFrom = this.#tracer !== null ? { ...spent } : null;
+    try {
+      this.#flush(topic);
+      this.#heldFor(topic, t0, spentFrom);
+    } finally {
+      turnEnd();
+    }
+    return true;
   }
 
   #flushPending(): Effect.Effect<void> {
@@ -1246,20 +1282,9 @@ export class Store {
           const update = opening === undefined ? this.#nextUpdate(this.#firstPending.size === 0) : undefined;
           const first: boolean = opening !== undefined || (this.#firstPending.size > 0 && (update === undefined || !wasFirst));
           const [key, entry] = opening ?? (first ? this.#firstPending.entries().next().value! : update!);
-          (first ? this.#firstPending : this.#updatesPending).delete(key);
-          if (this.#topics.get(key) !== entry || !entry.emitScheduled) continue;
+          if (!this.#sendPending(first ? this.#firstPending : this.#updatesPending, key, entry)) continue;
           wasFirst = first;
           openingsInRow = opening !== undefined ? openingsInRow + 1 : 0;
-          const topic = entry.topic;
-          turnBegin();
-          const t0 = this.host.monotonicMs();
-          const spentFrom = this.#tracer !== null ? { ...spent } : null;
-          try {
-            this.#flush(topic);
-            this.#heldFor(topic, t0, spentFrom);
-          } finally {
-            turnEnd();
-          }
           if (this.#firstPending.size > 0 || this.#updatesPending.size > 0) {
             // What comes in meanwhile is taken between topics (a subscribe arriving now answered in this run, in its
             // order; a run that goes on and on keeps no message out); the core's background work is not: it waits
@@ -1578,8 +1603,8 @@ export class Store {
         const gen = this.#wireGen(client, topic);
         // (its first value: `same`, or what changed from what the client holds, where it says so)
         const first = sent === undefined ? this.#first(client, id, topic, keyed, going, gen) : null;
-        if (first) this.emitClient(client, first, false, deviceGlobal);
-        else if (o) this.emitClient(client, to(o, id, gen), false, deviceGlobal);
+        const msg = first ?? (o && to(o, id, gen));
+        if (msg) this.emitClient(client, subscriptionWire(topic, msg), false, deviceGlobal);
       }
     });
     if (opening) {
@@ -1728,6 +1753,11 @@ export class Store {
     if (!entry || entry.idle !== idle) return;
     // Gone before its source hears: what the source asks of the live topics then no longer has it.
     this.#topics.delete(key);
+    const station = entry.topic.station;
+    if (typeof station === "string") {
+      const group = this.#streamTopics.get(station);
+      if (group?.delete(key) && group.size === 0) this.#streamTopics.delete(station);
+    }
     if (ASKED_BY_WORDS.has(topic.topic)) {
       const kind = wordsKind(topic);
       if (this.#wordsLetGo.get(kind)?.key === key) this.#wordsLetGo.delete(kind);
@@ -1750,6 +1780,7 @@ export class Store {
       entry.job = undefined;
     }
     this.#topics.clear();
+    this.#streamTopics.clear();
     this.#subscriptions.clear();
     this.#from.clear();
     this.#have.clear();

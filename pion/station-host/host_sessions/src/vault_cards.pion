@@ -91,7 +91,7 @@ fn resolve_latest_thread_bounded(db : sql_db::Db, session : String, cancel : Opt
 
 // Posts a card for request `id` of `ws` in `session`'s latest thread (or `thread`), and keeps where it went with the
 // request, while it still waits; the card's (thread, ts).
-fn post_request_card(w : World, db : sql_db::Db, session : String, ws : String, id : String, text : String, card_json : String, thread : Option[Int64] = None, box : Option[host_runtime::Mailbox[Request]] = None, cancel : Option[host_runtime::CancelToken] = None) -> Result[(Int64, String), String] {
+fn post_request_card(db : sql_db::Db, session : String, ws : String, id : String, text : String, card_json : String, thread : Option[Int64] = None, box : Option[host_runtime::Mailbox[Request]] = None, cancel : Option[host_runtime::CancelToken] = None) -> Result[(Int64, String), String] {
   let resolved_tid = match thread {
     Some(th) => th
     None => match resolve_latest_thread_bounded(db, session, cancel=cancel)? {
@@ -160,7 +160,10 @@ fn thread_told(box : Option[host_runtime::Mailbox[Request]], thread : Int64, ent
 // secret_list { other_workspaces }: the request kept, its card posted (`#postBrowse`).
 fn VaultRuns::browse(self : VaultRuns, w : World, caller : host_vault::Caller, home : String, args : base_codec::Json) -> Result[String, String] {
   let asked = self.door.browse(w, caller, home, args)?
-  let words = host_upkeep::config_lang(w, self.door.data)
+  post_browse_card(self.door.data, Some(self.box), caller, asked, host_upkeep::config_lang(w, self.door.data))
+}
+
+fn post_browse_card(data : String, box : Option[host_runtime::Mailbox[Request]], caller : host_vault::Caller, asked : host_vault::BrowseAsked, words : host_upkeep::Words) -> Result[String, String] {
   let lines = [words.tr("station.vault.card.browseTitle", [("reason", asked.reason)])]
   if asked.workspace != "" { lines.push(words.tr("station.vault.card.browseWorkspace", [("workspace", asked.workspace)])) }
   let browse = if asked.workspace == "" { base_codec::json_obj([]) } else { base_codec::json_obj([("workspace", base_codec::json_str(asked.workspace))]) }
@@ -182,8 +185,8 @@ fn VaultRuns::browse(self : VaultRuns, w : World, caller : host_vault::Caller, h
       ("browse", browse),
     ])),
   ])
-  let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
-  let posted = post_request_card(w, db, asked.session, caller.workspace, asked.request, lines.join("\n\n"), base_codec::json_stringify(card), box=Some(self.box))
+  let db = match attach_host_db(data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
+  let posted = post_request_card(db, asked.session, caller.workspace, asked.request, lines.join("\n\n"), base_codec::json_stringify(card), box=box)
   db.close()
   let _ = posted?
   Ok("Asked " + asked.owner + " to share their personal secret list from other workspaces for this chat (request " + asked.request + "); the card is in your chat, approved in the still.fail app. " + UNDECIDED + " Only their approval in the app shares the list: a reply in the chat saying yes does not.")
@@ -192,7 +195,7 @@ fn VaultRuns::browse(self : VaultRuns, w : World, caller : host_vault::Caller, h
 // secret_reask: the very same pending request's card posted again where it stopped waiting (`reask`), never the
 // secret read again, never a different card waiting there displaced.
 fn VaultRuns::reask(self : VaultRuns, _w : World, caller : host_vault::Caller, home : String, id : String) -> Result[String, String] {
-  let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = match attach_host_db(self.door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let out = reask_in(db, caller, home, id.trim(), self.box, cancel=Some(self.door.stop))
   db.close()
   out
@@ -365,10 +368,14 @@ fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runti
     post_vault_reused(door, box, caller, asked, words)
     return Ok(asked.reply)
   }
+  post_use_card(door.data, Some(box), caller, asked, words)
+}
+
+fn post_use_card(data : String, box : Option[host_runtime::Mailbox[Request]], caller : host_vault::Caller, asked : host_vault::UseAsked, words : host_upkeep::Words) -> Result[String, String] {
   let (text, card) = vault_use_card_payload(words, asked)
-  let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = match attach_host_db(data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let session = match db.first("SELECT session FROM vault_requests WHERE ws=?1 AND id=?2", [base_codec::json_str(caller.workspace), base_codec::json_str(asked.request)]) { Ok(Some(r)) => text_column(r, "session"); _ => "" }
-  let posted = if session == "" { Err("unknown chat") } else { post_request_card(w, db, session, caller.workspace, asked.request, text, base_codec::json_stringify(card), box=Some(box)) }
+  let posted = if session == "" { Err("unknown chat") } else { post_request_card(db, session, caller.workspace, asked.request, text, base_codec::json_stringify(card), box=box) }
   db.close()
   let _ = posted?
   Ok(asked.reply)
@@ -377,7 +384,7 @@ fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runti
 // The line said in the chat of a use granted at once by its owner's approval for all their chats
 // (`station.notice.vaultReused`, informational: it leaves the chat read).
 fn post_vault_reused(door : host_vault::VaultDoor, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked, words : host_upkeep::Words) -> Unit {
-  let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
+  let db = match attach_host_db(door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
   say_vault_reused(db, box, caller, asked, words)
   db.close()
 }
@@ -410,7 +417,7 @@ fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller,
 // chat's agent is told what came of it (`#settle`: `withdrawCard`, `hub.notify`).
 fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String, browser_use : Bool = false, browser : Option[host_connects::BrowserVault] = None) -> Unit {
   let decided = match self.door.decided(ws, id) { Some(d) => d; None => return }
-  let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
+  let db = match attach_host_db(self.door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
   match decided.card {
     Some((thread, ts)) => {
       let closed = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {

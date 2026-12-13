@@ -239,7 +239,7 @@ test "accounts-config parity: provider runtime matrix, access_env, codex_overrid
       access_key: "k",
     }
     let rts = profile_runtimes(prof)
-    debug_assert(rts.length() == 4, gw.0 + " supports 4 runtimes")
+    debug_assert(rts.length() == 5 && rts[4] is Mar, gw.0 + " supports 5 runtimes")
     debug_assert(dsh_route(prof).is_some() && pi_route(prof).is_some(), gw.0 + " has dsh & pi routes")
   }
 
@@ -324,7 +324,7 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   )
   let ds_p = Profile::{ ..Profile::default("p", None, "homes/p"), access_kind: AccessKind::ApiProvider, access_provider: Some("deepseek"), access_key: "k" }
   let ds_rts = profile_runtimes(ds_p)
-  debug_assert(ds_rts.length() == 2 && runtime_kind_eq(ds_rts[0], RuntimeKind::Dsh) && runtime_kind_eq(ds_rts[1], RuntimeKind::Pi), "deepseek runs dsh and pi only")
+  debug_assert(ds_rts.length() == 3 && ds_rts[2] is Mar && runtime_kind_eq(ds_rts[0], RuntimeKind::Dsh) && runtime_kind_eq(ds_rts[1], RuntimeKind::Pi), "deepseek runs dsh, pi and mar")
 
   // Machine-login name stripping (TS lines 170-178).
   debug_assert(strip_machine_profile_name("b@x.com（本机）", true) == "b@x.com", "strips （本机） suffix")

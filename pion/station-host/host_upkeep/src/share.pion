@@ -21,6 +21,7 @@ pub enum ShareMsg {
   // A profile shared or not (`POST /profiles/:id/share`): its id, the request's body, who asked.
   Profile(String,String,String,host_http::Pending)
   // A borrowed profile's login lent for a process here: its id, the session's workspace, rejected token ("" if none).
+  MarCodex(String,host_mesh::Reply)
   Lend(String,String,String,host_mesh::Reply)
   // A login renewed here, a Codex one by the Codex running on it, an Antigravity CLI one by `agy` ("": done; else why
   // not).
@@ -97,6 +98,7 @@ struct Rosters {
   known : Bool
   station : String
   home : String
+  home_name : String
   removed : Bool
   // This station only runs tasks (a rig).
   rig : Bool
@@ -212,7 +214,7 @@ struct Sharing {
   mut pool_retry_at : Int64
 }
 
-fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null()} }
+fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null()} }
 
 fn said_lang(w : Option[World], data : String, zh : String, en : String) -> String {
   match sh_read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
@@ -277,6 +279,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Heard(r))) if r.token == 0L => self.pass(w)
       Ok(Some(Heard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(w,a,r.result,r.unreached) }; None => () }
       Ok(Some(Profile(id,body,by,done))) => { let _ = done.send(self.share_profile(w,id,body,by)) }
+      Ok(Some(MarCodex(id,to))) => self.mar_codex(w,id,to)
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
       Ok(Some(Sessions(queue,homes,wake))) => self.sessions = Some((queue,homes,wake))
@@ -314,7 +317,11 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
         }
         let _ = reply.send(res)
       }
-      Ok(Some(LocalActiveChanged)) => self.local_active_changed(sh_now(w))
+      Ok(Some(LocalActiveChanged)) => {
+        let now = sh_now(w)
+        self.local_active_changed(now)
+        if self.lending.mar_due < 0L || self.lending.mar_due > now+60000L { self.lending.mar_due = now+60000L }
+      }
       Ok(Some(CopilotExchanged(tok,res))) => self.copilot_exchanged(w,tok,res)
       Ok(Some(Skill(name,body,done))) => { let _ = done.send(self.share_skill(w,name,body)) }
       Ok(Some(SkillChanged(key))) => self.skill_changed(w,key)
@@ -327,7 +334,10 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     self.slots_due(now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
+  for pending in self.lending.mar { pending.reply.tell(Err("station stopping")) }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
+  for bl in self.lending.borrow_waiting { bl.to.tell(Err("station stopping")) }
+  self.lending.borrow_waiting.clear()
   for tok in self.copilot_leases.pending.keys() { self.copilot_leases.pending[tok].req.answer(Err("station stopping")) }
   for peer in self.auto_describing.keys() {
     for req in self.auto_describing[peer] { req.answer(Err("station stopping")) }
@@ -381,7 +391,7 @@ fn Sharing::pass(self : Sharing, w : Option[World]) -> Unit {
 }
 
 fn parse_rosters(j : base_codec::Json) -> Rosters {
-  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys")}
+  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),home_name:jstr(j,"home_name"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys")}
   match jget(j,"workspaces") {
     Arr(items) => {
       for m in items {
@@ -521,6 +531,12 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   self.rosters = match result { Ok(a) => parse_rosters(a.json()); Err(_) => no_rosters() }
   self.keep_seen()
   if !self.rosters.known || self.rosters.station == "" || self.rosters.removed { self.pending = true; return }
+  if self.lending.borrow_waiting.length() > 0 {
+    let pending : Array[PendingBorrowLend] = []
+    for bl in self.lending.borrow_waiting { pending.push(bl) }
+    self.lending.borrow_waiting.clear()
+    for bl in pending { self.borrow_lend(w,bl.id,bl.ws,bl.rejected,bl.to,waited=true) }
+  }
   self.follow_skills(w)
   let mut auto_pruned = false
   for peer in self.state.auto_peers.keys() {
@@ -594,6 +610,8 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   // What this station borrows: fetched when its host said it changed, asked once a run, taken away when its host left.
   for id in self.state.borrowed.keys() {
     let had = base_codec::json_obj(self.state.borrowed[id])
+    // Pool copies taken over from Node belong to the external lease, outside this roster.
+    if jstr(had,"kind") == "profile" && jtrue(had,"pool") { continue }
     let host = jstr(had,"host")
     if !self.host_there(self.state.borrowed[id]) {
       sh_log(w,"share: the station a share was from left the workspace; its copy is taken away: " + id)

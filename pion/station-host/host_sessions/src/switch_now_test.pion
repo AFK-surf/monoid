@@ -87,7 +87,7 @@ fn switch_end_case(mode : String, handing : Bool) -> Unit {
     debug_assert(box.send(Request::Ended(key, turn, None, TurnFailKind::Other)), "natural end")
   } else if mode != "open" {
     let state = arh_codex_state(input)
-    let followed = CodexRun::{ ..CodexRun::none(), taken: true, followed: [handover_codex_request(input)] }
+    let followed = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(handover_codex_request(input), "")] }
     if inherited { codex_restore_interrupt(followed.interrupts, turn, input.stop, false, true, mode == "pending") }
     let status = if mode == "interrupted" { "interrupted" } else { "completed" }
     let lines : Array[String] = []

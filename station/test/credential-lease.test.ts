@@ -150,6 +150,7 @@ describe("DriverCapabilities contract", () => {
       kiro: "kiro.ts",
       fx: "fx.ts",
       acp: "generic-acp.ts",
+      mar: "mar.ts",
     };
 
     for (const kind of RUNTIME_KINDS) {

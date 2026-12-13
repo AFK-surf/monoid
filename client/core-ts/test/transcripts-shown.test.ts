@@ -497,7 +497,7 @@ test("steps_ended_while_a_transcript_is_not_taken_are_let_go_and_its_history_sho
       push({ type: "timeline", start: 1 + 2 * i, entries: [{ kind: "step", text: `t${i}` }, { kind: "step", text: `c${i}` }], usage: {} });
     }
     push({ type: "step", event: { kind: "start", id: "said:10/thinking", step: "thinking" } });
-    push({ type: "step", event: { kind: "phase", phase: "requesting" } });
+    push({ type: "step", event: { kind: "phase", phase: "responding" } });
     await s.host.time.pass(500, 10);
     assert.ok((s.core.inner.data.logSpan("transcript", S, "k2")?.max ?? 0) < 1, "its entries are not taken while spared");
     assert.deepEqual(view()?.steps.map((st: any) => st.id), ["said:10/thinking"], "what ended is let go: its entries come with the read that shows them");
@@ -708,6 +708,34 @@ test("a_try_after_a_failed_open_asks_for_nothing_no_longer_wanted_after_a_change
     assert.equal(open.length, 1, open.join(" ; "));
     assert.ok(!open[0].includes("host=1"), "no host samples asked with no one looking: " + open[0]);
     assert.equal(s.gate.asked, asked + 1, "one try after the failed one, asking as it is wanted then");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("stream wants keep every shown session beyond the recent limit, and distinguish rates from an empty spare list", async () => {
+  const s = await started(threeSessions());
+  const sync = s.core.inner.stations;
+  const keys = Array.from({ length: 21 }, (_, i) => "key" + i);
+  const ask = async (open: string[], rates: boolean) => {
+    sync.wanted = () => ({ host: false, logs: [], open, rates });
+    sync.openEvents(S, false);
+    await s.host.time.pass(500, 20);
+    return new URL(streamOf(s), "https://example.com").searchParams;
+  };
+  try {
+    await s.host.time.pass(2_000, 40);
+    const carried = await ask([...keys, keys[0]], false);
+    assert.deepEqual(carried.getAll("open"), [...keys].sort());
+    const count = s.streams.length;
+    await ask([...keys].reverse(), false);
+    await ask([], false);
+    assert.equal(s.streams.length, count);
+    assert.equal((await ask([], true)).has("spare"), false);
+    const again = await ask([], false);
+    assert.equal(again.get("spare"), "1");
+    assert.equal(again.getAll("open").length, 4);
+    assert.deepEqual(carried.getAll("open"), [...keys].sort());
   } finally {
     s.core.close();
   }

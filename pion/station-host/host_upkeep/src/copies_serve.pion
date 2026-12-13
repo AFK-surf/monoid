@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "station_ops"
@@ -12,8 +13,8 @@ pub let DISK_LOW_REFUSAL : String = "disk is low; not accepting copies"
 
 // Whether this station takes copies of others (`config.json` `backup.acceptOthers`, true unless said false).
 fn accepts_others(data : String) -> Bool {
-  let j = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let j = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
   station_replica::read_backup_config(j).accept_others
@@ -22,17 +23,33 @@ fn accepts_others(data : String) -> Bool {
 // Whether this station's disk is low now (copies.ts `#diskLowPaused`, disk.ts `nextDiskLowPaused`): paused under the low
 // mark, going on only over the soft one, as it was between them; one that cannot be looked at changes nothing. A change
 // is said to the other stations (`replica.hello`).
-fn disk_low_now(data : String, h : CopiesHandle) -> Bool {
-  let was = h.disk_low.load() != 0
-  let now = match disk_space(data) {
-    Some((free, total)) => station_ops::next_disk_low_paused(was, station_ops::disk_tier(free, total))
+fn disk_low_now_with(data : String, h : CopiesHandle, tier : Option[station_ops::DiskTier]) -> Bool {
+  let prev_mem = h.disk_low.load() != 0
+  let was = prev_mem || read_disk_low_paused(data)
+  let now = match tier {
+    Some(t) => station_ops::next_disk_low_paused(was, t)
     None => was
   }
-  if now != was {
+  if now {
+    if tier.is_some() {
+      let _ = write_disk_low_paused(data, true)
+    }
+  } else if tier is Some(station_ops::DiskTier::Ok) {
+    let _ = write_disk_low_paused(data, false)
+  }
+  if now != prev_mem {
     h.disk_low.store(if now { 1 } else { 0 })
     h.heard("", "", !now)
   }
   now
+}
+
+fn disk_low_now(data : String, h : CopiesHandle) -> Bool {
+  let tier = match disk_space(data) {
+    Some((free, total)) => Some(station_ops::disk_tier(free, total))
+    None => None
+  }
+  disk_low_now_with(data, h, tier)
 }
 
 // The stations this one took the place of (copies.ts `formerlyOf`).

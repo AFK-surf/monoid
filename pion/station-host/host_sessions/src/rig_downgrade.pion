@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -681,8 +682,8 @@ fn plan_rig_due_from_raw(raw : String) -> Option[RigDowngradePlan] {
 }
 
 fn plan_rig_due(data : String) -> Option[RigDowngradePlan] {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => plan_rig_due_from_raw(b.to_string())
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => plan_rig_due_from_raw(b.raw)
     Err(_) => None
   }
 }

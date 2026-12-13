@@ -18,8 +18,8 @@ import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
 const ACCESS_KINDS = ["subscription", "opencode-go", "anthropic-api", "env", "api-provider", "service"];
 const RUNTIMES: string[] = RUNTIME_KINDS;
 const MODES = ["multi-session", "single-session"];
-/// The connects the station has a part for (slack/, feishu/, comma/, group/, weixin/).
-const CONNECT_KINDS = ["slack", "feishu", "comma", "group", "weixin"];
+/// The connects the station has a part for (slack/, feishu/, comma/, group/, weixin/, telegram/).
+const CONNECT_KINDS = ["slack", "feishu", "comma", "group", "weixin", "telegram"];
 
 /// config.rs `id_ok`: a lowercase letter or digit, then those and dashes.
 export const idOk = (id: string) => /^[a-z0-9][a-z0-9-]*$/.test(id);
@@ -148,6 +148,7 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       throw new Error("invalid type: expected a sequence of strings");
     }
 
+    if (p.runtime === "mar") throw new Error(`profile ${p.id}: mar requires an existing account`);
     if (p.runtime === "acp") {
       if (!validAcpProfileId(p.id)) throw new Error(`invalid ACP profile id ${JSON.stringify(p.id)}`);
     } else if (!idOk(p.id)) throw new Error(`profile id ${JSON.stringify(p.id)}: use lowercase letters, digits and dashes`);

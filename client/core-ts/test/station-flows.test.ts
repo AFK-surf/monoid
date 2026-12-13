@@ -1334,7 +1334,7 @@ test("a_thread_removed_while_a_history_batch_is_kept_stays_removed", async () =>
 test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async () => {
   const s = await ui(manyChats(60, 3));
   const data = s.core.inner.data;
-  // (each channel looked at reads its span: channels.ts `behind`, `next`)
+  // (the history sweep reads the span of each short thread in channels.ts `#fillNext`)
   const numbers = data.logSpan.bind(data);
   const inspected: string[] = [];
   data.logSpan = (...args) => {
@@ -1366,16 +1366,17 @@ test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async (
 test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
   const s = await ui(manyChats(60, 3));
   await s.host.time.pass(5_000, 50);
-  const data = s.core.inner.data;
-  // (each channel looked at reads its span: channels.ts `behind`, `next`)
-  const numbers = data.logSpan.bind(data);
+  // Watch `behind` directly because it skips `logSpan` when the span is cached.
+  const channels = s.core.inner.stations.channels;
+  const behind = channels.behind.bind(channels);
   const inspected = new Set<string>();
   let checking = false;
-  data.logSpan = (...args) => {
-    const result = numbers(...args);
-    if (!checking || args[0] !== "entry" || args[1] !== ST || args[2] === "1") return result;
-    inspected.add(args[2]);
-    if (inspected.size === 1) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
+  channels.behind = (c) => {
+    const result = behind(c);
+    if (!checking || c.kind.name !== "entry" || c.station !== ST || c.id === "1") return result;
+    const first = inspected.size === 0;
+    inspected.add(c.id);
+    if (first) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
     return result;
   };
   const emit = s.host.emit.bind(s.host);
@@ -1391,7 +1392,9 @@ test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
     checking = true;
     await s.host.time.pass(1_000, 20);
     assert.ok(inspectedAtDisplay !== null, "the cached chat is shown");
+    assert.ok(inspectedAtDisplay >= 1, "the chat opens after checking starts");
     assert.ok(inspectedAtDisplay < 59, `the chat opens before all 59 other channels are checked (inspected ${inspectedAtDisplay})`);
+    assert.equal(inspected.size, 59, "all other channels are checked");
   } finally {
     s.core.close();
   }
@@ -5122,7 +5125,7 @@ test("live_steps_and_phase", async () => {
   await read();
   const push = (m: J) => s.push("live", { key: "k1", ...m });
   const now = host.nowMs();
-  push({ type: "steps", steps: [{ id: "s0", step: "text", input: "", startedAt: 1 }], phase: { phase: "thinking", elapsedMs: 5000 } });
+  push({ type: "steps", steps: [{ id: "s0", step: "text", subagent: true, input: "", startedAt: 1 }], phase: { phase: "thinking", elapsedMs: 5000 } });
   await read();
   let x = liveOf(core);
   assert.equal(x.steps[0].id, "s0");
@@ -5158,6 +5161,36 @@ test("live_steps_and_phase", async () => {
   await read();
   x = liveOf(core);
   assert.deepEqual([x.steps, x.phase, x.timeline], [[], null, ["x"]]);
+  core.close();
+});
+
+test("unfinished_thinking_is_replaced_even_without_an_end_or_transcript_progress", async () => {
+  const s = await ui(base(), (st) => (st.gate.follows = true));
+  const { core, read } = s;
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
+  await read();
+  await read();
+  const push = (m: J) => s.push("live", { key: "k1", ...m });
+  const step = (event: J) => push({ type: "step", event });
+  const ids = () => liveOf(core).steps.map((st: J) => st.id);
+  const steps = Array.from({ length: 8 }, (_, i) => ({ id: "rs_" + i, step: "thinking" }));
+  push({ type: "steps", steps, phase: { phase: "requesting", elapsedMs: 0 } });
+  await read();
+  assert.deepEqual(page(s.values).live, [{ text: t("core-logic.history.live.thinking") }]);
+  for (const advance of [{ kind: "phase", phase: "requesting" }, { kind: "phase", phase: "working" }, { kind: "start", id: "cmd", step: "tool" }]) {
+    push({ type: "steps", steps, phase: { phase: "requesting", elapsedMs: 0 } });
+    step(advance);
+    await read();
+    assert.deepEqual(ids(), advance.kind === "start" ? ["cmd"] : []);
+  }
+  for (const item of steps) step({ kind: "start", ...item });
+  step({ kind: "phase", phase: "responding" });
+  step({ kind: "start", id: "child", step: "thinking", subagent: true });
+  await read();
+  assert.deepEqual(ids(), ["cmd", "rs_7", "child"]);
+  step({ kind: "start", id: "reply", step: "text" });
+  await read();
+  assert.deepEqual(ids(), ["cmd", "child", "reply"]);
   core.close();
 });
 
@@ -5311,6 +5344,45 @@ test("updating_available_software_skips_installs_and_updates_station_last", asyn
   assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude", "station"]);
   assert.equal(posted(host, "/admin/api/updates/all").length, 0, "batch remains compatible with the existing station API");
   core.close();
+});
+
+test("update all skips a local station replacement even after a failed restore", async () => {
+  for (const offer of [{ newer: true }, { downgrade: true }, { state: "failed" }]) {
+    const items = [
+      { id: "station", installed: true, updatable: true, overridden: true, ...offer },
+      { id: "claude", installed: true, updatable: true, newer: true },
+    ];
+    const { host, core } = await started({ ...base(), "GET /overview": { ...overview, updates: items }, "POST /updates": items });
+    await run(core.inner.stations.perform(op("software.updateAll", {}), null));
+    assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude"]);
+    core.close();
+  }
+});
+
+test("a replacement reported while a runtime updates keeps the station out of this batch", async () => {
+  for (const source of ["reply", "event"]) {
+    const station = { id: "station", installed: true, updatable: true, newer: true };
+    const runtime = { id: "claude", installed: true, updatable: true, newer: true };
+    const held = { ...station, overridden: true };
+    const { host, core, push } = await started({
+      ...base(),
+      "GET /overview": { ...overview, updates: [station, runtime] },
+      "POST /updates": [{ ...runtime, state: "updating" }, source === "reply" ? held : station],
+    });
+    const done = Effect.runPromise(Effect.result(core.inner.stations.perform(op("software.updateAll", {}), null)));
+    await host.time.pass(500, 100);
+    assert.equal(posted(host, "/admin/api/updates").length, 1);
+    if (source === "event") {
+      push("overview", { ...overview, updates: [{ ...runtime, state: "updating" }, held] });
+      await host.time.pass(500, 100);
+    }
+    // A final progress event with only the runtime must not reinstate the station.
+    push("overview", { ...overview, updates: [{ id: "claude", state: "idle" }] });
+    await host.time.pass(500, 100);
+    assert.equal((await done)._tag, "Success");
+    assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude"]);
+    core.close();
+  }
 });
 
 test("a_failed_runtime_stops_the_batch_before_station_restarts", async () => {

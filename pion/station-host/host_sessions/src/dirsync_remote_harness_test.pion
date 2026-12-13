@@ -33,6 +33,7 @@ struct DsHeldReq {
 }
 
 struct DsFaults {
+  mut task_gets : Option[base_codec::Json]
   mut no_bytes : Bool
   mut legacy_no_dirsync : Bool
   mut before_safe : Bool
@@ -56,6 +57,7 @@ struct DsFaults {
 
 fn DsFaults::new() -> DsFaults {
   DsFaults::{
+    task_gets: None,
     no_bytes: false,
     legacy_no_dirsync: false,
     before_safe: false,
@@ -214,7 +216,7 @@ fn ds_open_station(
     None => panic("db missing for " + id)
   }
   let _ = db.exec("PRAGMA synchronous=OFF")
-  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  let schedule = JobSchedule::new()
   let notices = InboxNotices::new()
   let jobs = station_jobs::JobManager::new(
     data,
@@ -328,6 +330,12 @@ fn DsHarness::dispatch_to_target(
   reply : host_mesh::Reply,
 ) -> Unit {
   let method = match base_codec::json_get(req, "method") { Some(Str(m)) => m; _ => "" }
+  if method == "task.gets" {
+    match self.faults.task_gets {
+      Some(answer) => { reply.tell(Ok(host_mesh::PeerAnswer::of(answer, None))); return }
+      None => ()
+    }
+  }
   if method == "describe" {
     let include_sync = !(target.id == "station-B" && self.faults.legacy_no_dirsync)
     let desc = match ds_describe_row(target.id, include_sync) {
@@ -565,6 +573,24 @@ fn DsHarness::take_local_upload_job(st : DsStation) -> Option[LocalUploadCopyJob
 
 fn DsHarness::pump_waits(st : DsStation) -> Bool {
   let mut did = false
+  let trees = st.remoting.trees.pool
+  while true {
+    match trees.queue.try_recv() {
+      Ok(Some(Job::WorkspaceWalk(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+      }
+      Ok(Some(Job::RemoteTree(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+        st.remoting.drain_place_checks()
+      }
+      Ok(Some(_)) => panic("unexpected job in tree pool")
+      _ => break
+    }
+  }
   match st.remoting.jobs_ends.waits {
     Some(waits) => {
       while true {

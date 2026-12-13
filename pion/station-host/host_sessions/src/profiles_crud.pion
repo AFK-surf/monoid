@@ -116,7 +116,7 @@ fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh
     return Some(said_json(403, "only the workspace's owners and admins can change profile workspaces"))
   }
   if has_enabled && !viewer.manages() {
-    return Some(said_json(403, "only the workspace's owners and admins can enable or disable a profile"))
+    return Some(coded(403, "only the workspace's owners and admins can enable or disable a profile", "station.refused.profile.managersOnly"))
   }
   if has_workspaces && !valid_ws_list_or_null(prop(body_j, "workspaces")) {
     return Some(said_json(400, "workspaces must be workspace ids"))
@@ -169,6 +169,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
         }
       }
       self.maybe_recheck_after_edit(db, id, body_keys, next_prof)
+      retire_withdrawn_profiles_from_disk(w, db, owner)
     }),
   )
 }
@@ -210,7 +211,7 @@ fn ProfileDoor::edit_profile_with(
   match validate_profile_manager_fields(body_j, ask.viewer) { Some(r) => return Some(r); None => () }
   let has_enabled = base_codec::json_get(body_j, "enabled").is_some()
   if has_enabled && prop(existing, "machine") is Bool(true) {
-    return Some(said_json(400, "a machine login cannot be paused here"))
+    return Some(coded(400, "a machine login cannot be paused here", "station.refused.account.machineNoPause"))
   }
   // P1-2: Borrowed copies can only be paused/unpaused locally (`enabled` only), never edited.
   let pausing_only = has_enabled && body.length() == 1
@@ -308,7 +309,7 @@ fn ProfileDoor::edit_profile_with(
     None => None
     Some(Obj(evs)) => {
       for ekv in evs {
-        if !env_name_ok(ekv.0) { return Some(said_json(400, "invalid environment variable name " + ekv.0)) }
+        if !env_name_ok(ekv.0) { return Some(coded(400, "invalid environment variable name " + ekv.0, "station.refused.env.badName", args=[("name", base_codec::json_str(station_ops::notice_quote(ekv.0)))])) }
         match ekv.1 {
           Str(_) | Null => ()
           _ => return Some(said_json(400, "env." + ekv.0 + ": must be a string or null"))
@@ -565,8 +566,10 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
   }
   if is_borrowed(existing) {
-    return Some(said_json(409, "a shared copy cannot be deleted here"))
+    return Some(coded(409, "a shared copy cannot be deleted here", "station.refused.profile.borrowedDelete"))
   }
+  // (the account its limits were marked by, read while its check and entry are still there)
+  let gone_account = circuit_account(Some(w), db, owner, id, "")
   let mut launch_denied = false
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let mut removed = false
@@ -593,21 +596,23 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
       let _ = db.run("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)])
       let _ = db.run("DELETE FROM profile_quota_hours WHERE profile=?1", [base_codec::json_str(id)])
       let _ = self.tokens.bump_login_generation(id)
-      fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was removed", owner.wall_ms(w))
-      // Detach warm runners and notify sessions pinned to the deleted profile.
-      match db.all("SELECT key FROM sessions WHERE profile=?1 AND archived_at IS NULL", [base_codec::json_str(id)]) {
-        Ok(rows) => {
-          for r in rows {
-            let skey = text_column(r, "key")
-            if skey != "" {
-              evict_idle(owner, skey)
-              let _ = owner.notices.push(db, skey, "Profile " + id + " was removed; subsequent turns will use another available profile.", clock_now_ms(w))
-              owner.inbox_changed = true
+      // (its account's marks go with it where no profile left is of that account: `accounts.ts` `forgetProfileSpent`)
+      if gone_account != id {
+        let cfg = match disk_json(w, self.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+        let mut sibling = false
+        match prop(cfg, "profiles") {
+          Arr(ps) => {
+            for p in ps {
+              let other = field(p, "id")
+              if other != "" && other != id && circuit_account(Some(w), db, owner, other, "") == gone_account { sibling = true; break }
             }
           }
+          _ => ()
         }
-        Err(_) => ()
+        if !sibling { owner.failover.reset_allowance(db, gone_account) }
       }
+      fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was removed", owner.wall_ms(w))
+      retire_withdrawn_profiles_from_disk(w, db, owner)
       self.logins.dirty = true
       self.answer_overview(ask, Direct, overview())
       None
@@ -656,7 +661,40 @@ fn ProfileDoor::crud_route(
       return Some(Some(said_json(503, "the station is busy; try again shortly")))
     }
     ("GET", 3) if parts[1] == "profiles" && parts[2] == "pace" => {
-      let job = MemberPaceJob::{ stop: self.stop, data: self.data, viewer: ask.viewer, query: query, ask: ask }
+      let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+      let inm = header_ci_opt(heads, "if-none-match")
+      let now_ms = clock_now_ms(w)
+      let from_hour = now_ms / PACE_HOUR_MS - PACE_HOURS_WINDOW
+      let cache_key = pace_kept_key(self.data, ask.viewer)
+      let cache_sig = match workload_db_sig(db) {
+        Some(ds) => pace_kept_sig(self.data, ds, from_hour)
+        None => ""
+      }
+      let mut kept_logical : Option[(String, String)] = None
+      if cache_sig != "" {
+        match pace_kept_get(cache_key, cache_sig, from_hour) {
+          Some((etag, logical_json)) => {
+            if readops_core::if_none_match_hit(inm, etag) {
+              ask.answer_headers(304, [("etag", etag), (PACE_NOW_AT_HEADER, now_ms.to_string())], "")
+              return Some(None)
+            }
+            kept_logical = Some((etag, logical_json))
+          }
+          None => ()
+        }
+      }
+      let job = MemberPaceJob::{
+        stop: self.stop,
+        data: self.data,
+        viewer: ask.viewer,
+        query: query,
+        cache_key: cache_key,
+        cache_sig: cache_sig,
+        from_hour: from_hour,
+        if_none_match: inm,
+        kept_logical: kept_logical,
+        ask: ask,
+      }
       return if self.pool.submit(Job::MemberPace(job)) { Some(None) } else { Some(Some(said_json(503, "the station is busy; try again shortly"))) }
     }
     ("PUT", 3) if parts[1] == "profiles" && parts[2] == "priorities" => {
@@ -674,7 +712,7 @@ fn ProfileDoor::crud_route(
           match validate_profile_manager_fields(bj, ask.viewer) { Some(r) => return Some(Some(r)); None => () }
           // P2 R5: Machine profile creation enforces the exact same `enabled` rule as PUT /profiles/:id.
           if base_codec::json_get(bj, "enabled").is_some() {
-            return Some(Some(said_json(400, "a machine login cannot be paused here")))
+            return Some(Some(coded(400, "a machine login cannot be paused here", "station.refused.account.machineNoPause")))
           }
         }
         _ => ()

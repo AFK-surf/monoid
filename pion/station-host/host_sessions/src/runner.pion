@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_runtime"
 import "proc"
@@ -156,8 +157,8 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
 // setup token's), one lent here by another station (its lender's to renew: borrow.pion, not reached from a runner's
 // thread), or another runtime's or kind's.
 fn claude_login_renews(data : String, machine_dir : String, home : String) -> Option[(String, Bool)] {
-  let cfg = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => return None }
+  let cfg = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return None }
     Err(_) => return None
   }
   let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
@@ -195,6 +196,9 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   }
+  // A requesting status also accompanies the initial prompt and tool results.
+  // Only a successful steer write gives the next such status a Read to report.
+  let mut awaiting_request = false
   let live = parse_claude::Live::new()
   let mut refused = false
   let mut limited = false
@@ -209,7 +213,14 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         write(interrupt_request(input.turn))?
       } else if now - asked_stop > STOP_GRACE_MS { return Err("agent stopped") }
     }
-    match input.inbox.receive() { Some(line) => { write(line)?; if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") } }; None => () }
+    match input.inbox.receive() {
+      Some(line) => {
+        write(line)?
+        if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+        awaiting_request = true
+      }
+      None => ()
+    }
     match read()? {
       ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
       Out(bytes) => {
@@ -277,7 +288,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
             session_id = id
           }
-          if kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+          if awaiting_request && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+            awaiting_request = false
             if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
           }
           match js_json::parse(raw) {
@@ -292,7 +304,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
                 // `{type:"step",event}` with its `key` beside, which the core's sync.ts reads it by)
                 let step = "{\"type\":\"step\",\"event\":"+event+",\"key\":"+key_json+"}"
                 let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
-                if !input.events.send(host_http::Publication::{name:"live",data:payload}) { return Err("station stopped") }
+                // The agents HTTP door may be full or already closed while sessions still owns this turn.
+                let _ = input.events.try_send(host_http::Publication::{name:"live",data:payload})
               }
             }
             _ => ()

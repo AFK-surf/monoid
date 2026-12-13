@@ -117,7 +117,7 @@ fn snap_manager(data : String) -> ManagedMcp {
     dynamic_snapshots: Mutex::new(Map::new()),
     peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()),
-    peer_inflight: Mutex::new(Map::new()),
+    refresh: None, versions: peer_versions(),
     peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()),
     persist_lock: Mutex::new(0),
@@ -564,4 +564,52 @@ test "a transport failure of an outbound mcp.changed starts the peer's grace; a 
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 0, "a transport failure starts the grace")
   m.changed_told("ws-1", "aaaa1111", true, false, 1000000L, pk, "k1")
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 1, "an answer ends it")
+}
+
+test "refresh pool: rejection keeps an empty notice retryable and does not spend a digest attempt" {
+  let m = snap_manager("")
+  let pk = peer_sync_key("w", "p")
+  m.queue_digest("w", "p", "peer", 1000L, false)
+  let attempts = m.peer_last_attempt.lock()
+  debug_assert(!attempts.contains(pk), "closed admission must not start a cooldown")
+  m.peer_last_attempt.unlock()
+  let lb = m.last_broadcast.lock()
+  lb.set(pk, "{}")
+  m.last_broadcast.unlock()
+  let versions = m.versions.lock()
+  debug_assert(m.submit_refresh(versions, "w", "p", PeerOperation::Tell("{}", "{}")) is Closed, "no workers without a plane")
+  debug_assert(versions.latest.length() == 0, "no pending job")
+  m.versions.unlock()
+  let retry = m.last_broadcast.lock()
+  debug_assert(retry.get(pk) == Some("__retry__"), "the next empty broadcast must go out")
+  m.last_broadcast.unlock()
+  let synced = m.peer_synced.lock()
+  debug_assert(!synced.contains(pk), "no false sync")
+  m.peer_synced.unlock()
+}
+
+test "refresh pool: old replies cannot commit after a newer generation of the same hash" {
+  let m = snap_manager("")
+  let key = "out:" + peer_sync_key("ws", "p")
+  let versions = m.versions.lock()
+  versions.latest.set(key, peer_stamp(3L))
+  m.versions.unlock()
+  let old = PeerWork::{ ws: "ws", peer: "p", key, ticket: 1L, op: PeerOperation::Tell("{}", "{}") }
+  let mut commits = 0
+  let commit = fn() -> Unit { commits += 1 }
+  debug_assert(!m.current_refresh(old, commit), "old generation discarded")
+  debug_assert(m.current_refresh(PeerWork::{ ..old, ticket: 3L }, commit) && commits == 1, "new generation retained")
+}
+
+test "refresh pool: a peer departing during its first read cannot repopulate the catalog" {
+  let m = snap_manager("")
+  let pk = peer_sync_key("w", "a")
+  let other = peer_sync_key("other", "a")
+  let v = m.versions.lock()
+  v.latest.set("in:" + pk, peer_stamp(1L))
+  v.latest.set("out:" + pk, peer_stamp(2L))
+  v.latest.set("in:" + other, peer_stamp(3L))
+  m.forget_refreshes(v, fn(ws : String, id : String) -> Bool { ws == "w" && id == "a" })
+  debug_assert(v.latest.length() == 1 && v.latest.contains("in:" + other), "only the departed membership was revoked")
+  m.versions.unlock()
 }

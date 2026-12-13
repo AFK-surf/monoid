@@ -1228,10 +1228,18 @@ pub fn VaultDoor::carry_handover(self : VaultDoor, w : World, carried : base_cod
 /// Signal that the previous station has exited (`previousGone`), releasing any waiting one-use
 /// grant claims and reconciling carried unsaved saves against current device box certificates.
 pub fn VaultDoor::finish_handover(self : VaultDoor, w : World) -> Unit {
+  let opened = sql_db::Db::attach(self.actor.path, wait_ms=2000)
+  match opened {
+    Ok(db) => match self.actor.handover.try_legacy_copy(db, true) {
+      Err(e) => io_eprintln(w, "vault migration: " + e.message)
+      Ok(_) => ()
+    }
+    Err(e) => io_eprintln(w, "vault migration: " + e.message)
+  }
   self.actor.mark_previous_gone()
   // (what was carried is in `held` by now: imported before the handover is finished, `Launcher::attach_vault`)
   self.actor.mark_settled()
-  match sql_db::Db::attach(self.actor.path, wait_ms=2000) {
+  match opened {
     Ok(db) => {
       let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws, db=Some(db)) }
       let _ = self.actor.reconcile_carried_saves_with_retry(db, lock_for, fn(attempt : Int) -> Unit {

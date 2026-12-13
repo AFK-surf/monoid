@@ -105,6 +105,27 @@ const outcome = (events: RuntimeEvent[], k = 0) => (ends(events)[k] as Extract<R
 const starts = (dump: string) => readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const stdin = (dump: string) => readFileSync(`${dump}.stdin`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
+test("Codex closes unfinished reasoning on steer, replacement and tool start", () => {
+  let live = new LiveFromCodex();
+  const ended: string[] = [];
+  const start = (type: string, id: string) => {
+    for (const event of live.feed("item/started", { item: { type, id } })) {
+      if (event.kind === "end") ended.push(event.id);
+    }
+  };
+  for (let i = 0; i < 8; i++) {
+    start("reasoning", "rs_" + i);
+    live = new LiveFromCodex(live.state());
+    if (i % 2 === 0) start("userMessage", "steer_" + i);
+  }
+  start("commandExecution", "cmd");
+  live.feed("item/completed", { item: { type: "commandExecution", id: "cmd" } });
+  assert.deepEqual(live.state(), { open: [], phase: "requesting" });
+  assert.deepEqual(ended, Array.from({ length: 8 }, (_, i) => "rs_" + i));
+  const legacy = { open: ["pending"], phase: null };
+  assert.deepEqual(new LiveFromCodex(legacy).state(), legacy);
+});
+
 // Each test has its own driver, profile and runners: they run side by side.
 describe("the Codex driver", { concurrency: true }, () => {
   test("the software page only updates the installation this profile actually runs", { skip: process.platform === "win32" }, async () => {
@@ -1742,4 +1763,29 @@ test("shut down as a session opens: no app-server started after, the open refuse
   await assert.rejects(opening, /not started: the station's agents were let go/);
   assert.deepEqual(existsSync(p.dump) ? starts(p.dump).filter((s) => s.argv[0] === "app-server") : [], [], "no app-server started");
   assert.deepEqual(existingRunners(data).map((r) => r.id).filter((id) => id.includes(p.id)), []);
+});
+
+test("retireProfile kills an idle codex app-server immediately instead of waiting WARM_MS, and drains a busy one to exit on turn end", async () => {
+  const d = driver();
+  // 1) Idle app-server: killed immediately on retireProfile.
+  const pIdle = profile();
+  const sIdle = await d.open(options(pIdle), () => {});
+  await sIdle.dispose();
+  assert.equal(d.ownedRunners().size, 1, "idle app-server normally stays warm");
+  await d.retireProfile(pIdle.id);
+  assert.equal(d.ownedRunners().size, 0, "retireProfile kills idle app-server immediately");
+
+  // 2) Busy app-server: marked draining (no new turn joins), killed as soon as residual turn ends.
+  const pBusy = profile();
+  const { push, until } = listen();
+  const sBusy = await d.open(options(pBusy), push);
+  await sBusy.prompt("hold:3");
+  await d.retireProfile(pBusy.id);
+  assert.equal(d.ownedRunners().size, 1, "residual turn not killed mid-flight");
+  await sBusy.abort();
+  await until(ended(1));
+  await sBusy.dispose();
+  // Wait briefly for drain's end(host) to finish.
+  for (let i = 0; i < 40 && d.ownedRunners().size > 0; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(d.ownedRunners().size, 0, "draining app-server exits immediately after residual turn finishes");
 });

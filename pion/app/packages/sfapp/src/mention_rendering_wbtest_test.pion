@@ -1454,7 +1454,7 @@ test "mention_s11: board draft preserves serialized @mention link and encoding a
   sffixture::board_drafts_set(mention_obj([
     ("workspace", codec::Json::String("ws1")),
     ("drafts", codec::Json::Array([mention_obj([
-      ("id", codec::Json::String("legacy")), ("title", codec::Json::String(padded)),
+      ("id", codec::Json::String("legacy")), ("title", codec::Json::String(legacy)),
       ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")),
     ])])),
   ]))
@@ -1465,8 +1465,8 @@ test "mention_s11: board draft preserves serialized @mention link and encoding a
   }
   sfbase::board_draft_set(src, "ws1", "legacy", legacy + " 明天", "", "")
   let appended = sfbase::board_drafts_of(src, "ws1")[0]
-  if appended.title != legacy + " 明天" || appended.encoding != 0 {
-    panic("editing beside an unresolved legacy reference disabled expansion")
+  if appended.title != legacy + " 明天" || appended.encoding != 1 {
+    panic("edited title still uses legacy expansion")
   }
   sfbase::board_draft_set(src, "ws1", "legacy", appended.title + " [首页](https://app.still.fail/w/ws1/s/st1/chats/c2)", "", "")
   if sfbase::board_drafts_of(src, "ws1")[0].encoding != 1 { panic("a serialized reference needs the new encoding") }
@@ -1749,7 +1749,8 @@ fn mention_board(calls : Array[Made], hold : String) -> (ui::Tester, sfbase::Sou
   let raw = sffixture::fixture("board")
   let src = sfbase::Source::{ ..raw, call: fn(name, params, done) {
     calls.push(Made::{ name, params, done, bytes: Option::None })
-    if name == hold || name == "chat.outsideShare" { return }
+    // Full snapshots seed the fixture. Hold only the panel's merge writes.
+    if name == "chat.outsideShare" || (name == hold && (name != "board.drafts" || settings::flag(Some(params), "merge"))) { return }
     (raw.call)(name, params, done)
   } }
   open_fixture_over("board", src)
@@ -1899,6 +1900,75 @@ test "mention_s11: board saves during composer.text, then asks on card, direct o
   }
 }
 
+test "mention_s11: replacing an unresolved board title keeps typed brackets literal on reopen and dispatch" {
+  let old = "@[NoSuch]"
+  let title = "@[Deploy]"
+  for action in ["完成", "派发"] {
+    let calls : Array[Made] = []
+    let (t, src) = mention_board(calls, "board.drafts")
+    let card = mention_obj([
+      ("id", codec::Json::String("d2")), ("title", codec::Json::String(old)),
+      ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")),
+    ])
+    let publish = fn(drafts : Array[codec::Json]) {
+      (src.call)("board.drafts", mention_obj([("workspace", codec::Json::String("ws1")), ("drafts", codec::Json::Array(drafts))]), fn(_) { })
+    }
+    publish([card])
+    calls.clear()
+    sfbase::board_draft_set(src, "ws1", "d2", old, "ws1/st2", "Oak")
+    let change = named(calls, "board.drafts")[0]
+    publish(settings::items(Some(change.params), "drafts"))
+    (change.done)(Ok(mention_obj([])))
+    t.run_for(ui::move_most_ms)
+    calls.clear()
+    let moved = sfbase::board_drafts_of(src, "ws1")[0]
+    if moved.station != "ws1/st2" || moved.title != old || moved.encoding != 0 { panic("station change upgraded unresolved title") }
+    t.click(.Button, label=old)
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+    t.type_text(title)
+    t.frame()
+    t.click(.Button, label=action)
+    t.frame()
+    let saves = named(calls, "board.drafts")
+    if saves.length() != 1 { panic("missing edited title") }
+    let sent = settings::items(Some(saves[0].params), "drafts")
+    if sent.length() != 1 || settings::text(Some(sent[0]), "title") != title || settings::number(Some(sent[0]), "encoding") != 1.0 {
+      panic("literal title saved as a legacy reference: " + saves[0].params.stringify())
+    }
+    mention_not_started(calls)
+    // The save succeeds before the new boardDrafts topic arrives.
+    (saves[0].done)(Ok(mention_obj([])))
+    t.run_for(ui::move_most_ms)
+    if !named(calls, "chat.outsideRefs").is_empty() { panic("literal title requested sharing") }
+    if action == "派发" {
+      mention_sent_once(calls, title)
+    } else {
+      mention_not_started(calls)
+      publish(sent)
+      t.run_for(ui::move_most_ms)
+      let saved = sfbase::board_drafts_of(src, "ws1")[0]
+      if saved.encoding != 1 || saved.title != title { panic("literal title lost on reload") }
+      t.click(.Button, label=title)
+      t.run_for(ui::move_most_ms)
+      if t.field_words() != title { panic("literal title expanded on reopen: " + t.field_words()) }
+    }
+  }
+}
+
+test "mention_s11: restoring the original title after a refusal releases the pending dispatch" {
+  let calls : Array[Made] = []
+  let (_, src) = mention_board(calls, "board.drafts")
+  let d = sfbase::board_drafts_of(src, "ws1")[0]
+  sfbase::board_draft_set(src, "ws1", d.id, d.title + "更新", "", "", on_failed=fn(_) {
+    sfbase::board_draft_set(src, "ws1", d.id, d.title, "", "")
+  })
+  let replies : Array[Bool] = []
+  if !sfbase::board_wait_save("ws1", d.id, fn(ok) { replies.push(ok) }) { panic("no pending edit") }
+  (named(calls, "board.drafts")[0].done)(Err(mention_obj([])))
+  if replies != [true] || sfbase::board_unsaved_edit("ws1", d.id).is_some() { panic("dispatch lost after restoring the original") }
+}
+
 test "mention_s11: a literal typed into a plain legacy board card uses serialized encoding" {
   let (_, src) = board_at("board", 1440.0, 900.0)
   let d = sfbase::board_drafts_of(src, "ws1")[0]
@@ -1925,10 +1995,13 @@ test "mention_s11: Escape keeps edits made during a pending board dispatch" {
   t.run_for(ui::move_most_ms)
   let first = named(calls, "board.drafts")
   if first.length() != 1 { panic("overlapping board saves") }
+  mention_start_first(t, false)
+  mention_not_started(calls)
   sffixture::board_drafts_set(first[0].params)
   (first[0].done)(Ok(mention_obj([])))
   let both = named(calls, "board.drafts")
   if both.length() != 2 { panic("missing final save") }
+  mention_not_started(calls)
   (both[1].done)(Err(mention_obj([("message", codec::Json::String("保存被拒"))])))
   t.run_for(ui::move_most_ms)
   if sfbase::board_unsaved_edit("ws1", d.id) != Some((d.title + " " + link + "更新", d.station)) { panic("lost last edit") }
@@ -2040,4 +2113,137 @@ test "mention_s11: Escape does not repeat a refused save and reopening restores 
     panic("failed edit did not restore its station and title")
   }
   mention_not_started(calls)
+}
+
+fn mention_start_first(t : ui::Tester, menu : Bool) -> Unit {
+  let (x, y, w, h) = t.all(.Button, label="开始")[0].rect
+  if menu {
+    t.right_click(x - 40.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.tap_text("立即派发")
+  } else {
+    t.tap(x + w / 2.0, y + h / 2.0)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+test "mention_s11: a projected legacy card asks before dispatch and keeps both links on edit" {
+  let title = "检查 [Deploy](https://app.still.fail/w/ws2/s/st9/chats/s-p1)"
+  let link = "[清单](https://app.still.fail/w/ws1/s/st1/chats/c2)"
+  for edit in [false, true] {
+    let calls : Array[Made] = []
+    let (t, src) = mention_board(calls, "")
+    let card = mention_obj([
+      ("id", codec::Json::String("legacy")), ("station", codec::Json::String("ws1/st1")),
+      ("stationName", codec::Json::String("Willow")), ("title", codec::Json::String(title)),
+      ("encoding", codec::Json::Number(1.0, None)),
+    ])
+    (src.call)("board.drafts", mention_obj([("workspace", codec::Json::String("ws1")), ("drafts", codec::Json::Array([card]))]), fn(_) { })
+    t.run_for(ui::move_most_ms)
+    if edit {
+      t.click(.Button, label="检查 @Deploy")
+      t.run_for(ui::move_most_ms)
+      t.paste(" " + link)
+      t.frame()
+      t.click(.Button, label="完成")
+      t.run_for(ui::move_most_ms)
+      let saved = sfbase::board_drafts_of(src, "ws1")[0]
+      if saved.title != title + " " + link || saved.encoding != 1 || board_kept_drafts() != [saved.title] ||
+      words::parse_mentions(saved.title).mentions.length() != 2 { panic("edit lost a link: " + saved.title) }
+    } else {
+      mention_start_first(t, false)
+      let refs = named(calls, "chat.outsideRefs")
+      if refs.length() != 1 || settings::text(Some(refs[0].params), "text") != title ||
+      t.find("分享对话").is_none() || t.find("分享并发送").is_none() || !named(calls, "chat.outsideShare").is_empty() {
+        panic("legacy card skipped confirmation")
+      }
+    }
+    mention_not_started(calls)
+  }
+}
+
+test "mention_s11: card and menu wait for Escape to save and reopen a rejected edit" {
+  for route in ["card", "menu", "saved"] {
+    let calls : Array[Made] = []
+    let (t, src) = mention_board(calls, "board.drafts")
+    let d = sfbase::board_drafts_of(src, "ws1")[0]
+    let ok = route == "saved"
+    let links : Array[String] = []
+    for _ in 0..<(if ok { 1 } else { 90 }) {
+      links.push("[清单](https://app.still.fail/w/ws1/s/st1/chats/c2)")
+    }
+    let suffix = " " + links.join(" ")
+    let title = d.title + suffix
+    t.click(.Button, label=d.title)
+    t.run_for(ui::move_most_ms)
+    t.paste(suffix)
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    let puts = named(calls, "board.drafts")
+    if puts.length() != 1 || sfbase::board_drafts_of(src, "ws1")[0].title != title || (!ok && utf16::len(title) <= 4000) {
+      panic("missing optimistic edit")
+    }
+    mention_start_first(t, route == "menu")
+    mention_not_started(calls)
+    if ok {
+      mention_start_first(t, false)
+      mention_not_started(calls)
+      sffixture::board_drafts_set(puts[0].params)
+      (puts[0].done)(Ok(mention_obj([])))
+      t.run_for(ui::move_most_ms)
+      mention_sent_once(calls, title)
+    } else {
+      (puts[0].done)(Err(mention_obj([("message", codec::Json::String("保存被拒"))])))
+      t.run_for(ui::move_most_ms)
+      mention_not_started(calls)
+      let failed = Some((title, d.station))
+      if sfbase::board_unsaved_edit("ws1", d.id) != failed { panic("rejection lost the edit") }
+      mention_start_first(t, false)
+      mention_not_started(calls)
+      if sfbase::board_unsaved_edit("ws1", d.id) != failed || t.find("编辑待办").is_none() ||
+      collections::opt_map(t.focused(), fn(f) { f.value }) != Some(words::parse_mentions(title).text) {
+        panic("start did not restore the rejected title")
+      }
+    }
+  }
+}
+
+extern "C" fn mention_getenv(name : Ptr) -> Ptr = "getenv"
+
+test "mention_s11: click to first local frame with composer replies held" {
+  let samples : Array[Array[Int64]] = [[], []]
+  let p = mention_getenv(str_data_ptr("MENTION_BENCH\u{0}"))
+  let bench = !ptr_is_null(p) && cstr_to_str(p) == "1"
+  let warm = if bench { 5 } else { 0 }
+  let count = if bench { 100 } else { 2 }
+  for i in 0..<(warm + count) {
+    for j in 0..<2 {
+      let slot = (i + j) % 2
+      let text = if slot == 1 { "请看 [标题](https://app.still.fail/w/ws1/s/st1/chats/c2)" } else { "请看 标题" }
+      let calls : Array[Made] = []
+      let queue : Array[() -> Unit] = []
+      let (t, src) = mention_chat(calls, queue, true)
+      let f = recall_field(src)
+      t.paste(text)
+      t.frame()
+      if queue.length() != 2 || f.text() == "" { panic("missing pending composer text") }
+      let t0 = clock_monotonic_us()
+      tap_send(t)
+      t.frame()
+      let elapsed = clock_monotonic_us() - t0
+      let rows = sfbase::sending_of("ws1/st1\u{1}s-c1")
+      if rows.length() != 1 || rows[0].row.text != text || f.text() != "" { panic("missed first local frame") }
+      if i >= warm { samples[slot].push(elapsed) }
+      queue.clear()
+      calls.clear()
+      sffixture::fix_clock.v = None
+    }
+  }
+  for slot in 0..<2 {
+    let xs = samples[slot]
+    xs.sort()
+    let at = fn(pct : Int) { xs[(count * pct + 99) / 100 - 1] }
+    if at(99) <= 0L { panic("missing monotonic click timing") }
+    halt::println("MENTION_CLICK_SEND mention=\{slot == 1} samples=\{count} p50=\{at(50)} p90=\{at(90)} p99=\{at(99)} max=\{at(100)} us")
+  }
 }

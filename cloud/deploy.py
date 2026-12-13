@@ -5,7 +5,7 @@ rename to still.fail, as do their Durable Objects, bucket and secrets: renaming 
   relay     stillfail-relay     the relay and its container (wrangler.relay.jsonc)
   web       stillfail-web       the web app, static (wrangler.web.jsonc): app.still.fail, the stable one
   web-beta  stillfail-web-beta  the same build on app.youdid.wtf, the test channel (wrangler.web-beta.jsonc)
-  admin     stillfail-admin     the admin's console, static (wrangler.admin.jsonc)
+  admin     stillfail-admin     the admin's console: its files and src/admin-web.ts (wrangler.admin.jsonc)
   preview   stillfail-preview   the preview host, static (wrangler.preview.jsonc)
   status    still-fail-status   still.fail/status, static (wrangler.status.jsonc)
 Each is deployed on its own: deploying the API drops no relay connection and serves no page. (And the official
@@ -33,8 +33,6 @@ else ~/stillfail-deploy:
   keys      <deploy>/keys.json, created on first run: session signing key, admin token and
             the Ed25519 key that signs station grants. Keep it; losing it logs everyone out and makes
             stations distrust new grants until they re-enroll.
-  posthog   <deploy>/posthog.json, {host, key}: PostHog's project key, built into the web app
-. Without it the web app is built without analytics.
   telemetry <deploy>/gcp-telemetry.json: the Google Cloud service account (its JSON key, with
             roles/telemetry.writer) that writes traces to Cloud Trace and logs to Cloud Logging in its project.
             Without it the cloud takes no traces.
@@ -90,7 +88,6 @@ def deploy_dir() -> Path:
 
 DEPLOY = deploy_dir()
 KEYS = DEPLOY / "keys.json"
-POSTHOG = DEPLOY / "posthog.json"
 TELEMETRY = DEPLOY / "gcp-telemetry.json"
 # Push notifications: the VAPID key ({public, private, subject}), Firebase's service account
 # and the APNs key ({keyId, teamId, key, topic?}).
@@ -667,7 +664,6 @@ def main() -> None:
     if args.check:
         print("account", account_id())
         print("keys", "present" if KEYS.exists() else "will be created")
-        print("posthog", "present" if POSTHOG.exists() else "missing: the web app will have no analytics")
         print("telemetry", "present" if TELEMETRY.exists() else f"missing: no traces without {TELEMETRY}")
         print("vapid", "present" if VAPID.exists() else f"missing: no Web Push without {VAPID}")
         print("fcm", "present" if FCM.exists() else f"missing: no pushes to Android without {FCM}")
@@ -691,10 +687,7 @@ def main() -> None:
             parts.insert(parts.index("admin"), "web")
             print("note: deploying web (app.still.fail) instead of web-beta", flush=True)
     if not args.skip_build and {"web", "web-beta", "admin", "preview"} & set(parts):
-        # web/vite.config.ts reads the key from the file STILLFAIL_POSTHOG names.
-        if not POSTHOG.exists():
-            print(f"note: no {POSTHOG}; building the web app without analytics")
-        env = {**os.environ, "STILLFAIL_POSTHOG": str(POSTHOG)} if POSTHOG.exists() else dict(os.environ)
+        env = dict(os.environ)
         if CLOUD:
             # What the builds read of still.fail's hosts themselves: the preview host the web app opens services on
             # (web/vite.config.ts).

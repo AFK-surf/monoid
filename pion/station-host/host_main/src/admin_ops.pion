@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_http"
 import "host_upkeep"
@@ -7,7 +8,7 @@ import "station_ops"
 import "station_sys"
 
 fn read_loopback_place(w : World, data : String) -> Option[station_ops::LoopbackPlace] {
-  let text = match fs_read(w, data + "/mesh/cloud.json") {
+  let text = match host_native::station_text(w, data + "/mesh/cloud.json") {
     Ok(s) => s
     Err(_) => return None
   }

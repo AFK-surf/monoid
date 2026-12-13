@@ -152,6 +152,12 @@ fn refresh_connect_bots_from(
 ) -> Unit {
   out.clear()
   for c in configs {
+    // (a Telegram bot is its display name, else its @username, and its id: `botName()`, `botUserId()`)
+    if c.kind == "telegram" && c.id != "" {
+      let name = if c.bot_name != "" { c.bot_name } else if c.telegram_username != "" { "@" + c.telegram_username } else { "" }
+      if name != "" { out.set(c.id, (name, c.telegram_bot_id)) }
+      continue
+    }
     if c.id == "" || c.bot_name == "" { continue }
     let uid = match live_ids.get(c.id) {
       Some(id) if id != "" => id
@@ -239,6 +245,7 @@ fn connect_self(bots : Map[String, (String, String)], connect : String, surface 
     "feishu" => "<at id=" + uid + "></at>"
     "comma" | "group" => "@" + name
     "weixin" => "@" + uid
+    "telegram" => host_connects::telegram_mention(uid, "")
     _ => "<@" + uid + ">"
   }
   name + " (" + mention + ")"
@@ -247,12 +254,16 @@ fn connect_self(bots : Map[String, (String, String)], connect : String, surface 
 // What a person is called where `connect` carries them (`ChatSurface.userName`), None where it is not known here: in
 // the station's own chats what the page calls them (their email; `local`, the station's admin: `InternalChat.names`),
 // elsewhere what the connect told this station of them.
-fn person_name_in(connect : String, author : String, data : String, people : Option[host_connects::PeopleNames]) -> Option[String] {
+fn person_name_in(connect : String, author : String, data : String, people : Option[host_connects::PeopleNames], telegram~ : Bool = false) -> Option[String] {
   // (hub.ts `chatOf`: the station's own chats, a CMFT chat's home thread among them)
   if connect == "chat" || connect == "channel" {
     if author == "" || author == "UEMBER" { None } else if author == "local" { Some(failover_words_for(None, data).tr("station.author.admin", [])) } else { Some(author) }
   } else {
     match people { Some(p) => match p.known(connect, author) { Some(n) => return Some(n); None => () }; None => () }
+    // (a Telegram person as the names book keeps them, `userName`'s other source: read for a Telegram connect alone)
+    if telegram && data != "" {
+      match host_connects::telegram_known_person(data, connect, author) { Some(n) if n != "" => return Some(n); _ => () }
+    }
     match remote_meta_cache_get_user_name(connect, author) { Some(n) if n != "" => Some(n); _ => None }
   }
 }
@@ -348,7 +359,14 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
     } else { "" }
     if title != "" { title } else { agent_prompt_name(db, mark.thread, author, bots) }
   } else if person {
-    match person_name_in(connect, author, data, people) { Some(name) => name + " (" + author + ")"; None => author }
+    match person_name_in(connect, author, data, people, telegram=surface.starts_with("telegram:")) {
+      // (`formatInbound`: a Telegram person's `@username` where they have one, else their id)
+      Some(name) => {
+        let handle = if surface.starts_with("telegram:") { host_connects::telegram_handle_of(connect, author) } else { None }
+        name + " (" + handle.unwrap_or(author) + ")"
+      }
+      None => author
+    }
   } else {
     author
   }
@@ -403,7 +421,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
 // running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
 fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.steerable && run.pending.is_none() && !run.opening && !run.unread && has_pending_delivery(db, key, notices=Some(owner.notices))
+  run.can_steer_now() && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
 // Handles `Request::Written(key, turn)`: acknowledges pending input for the active turn, clears failure/long-chat
@@ -411,6 +429,10 @@ fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : Strin
 fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms : Int64) -> Result[Bool, sql_db::SqlError] {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
+      if r.direct_in_flight() {
+        r.clear_direct_written()
+        return Ok(should_deliver_after_turn_ack(db, owner, key, r))
+      }
       acknowledge(db, owner, key, r, at_ms)?
       let _ = owner.failed_input.remove(key)
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
@@ -426,12 +448,19 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
 fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
-      r.clear_unread()
-      cancel_mid_turn_wait(owner, key)
-      let _ = db.run(
-        "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
-        [base_codec::json_str(turn), base_codec::json_str(key)],
-      )
+      if r.direct_in_flight() {
+        r.clear_direct_read()
+        return should_deliver_after_turn_ack(db, owner, key, r)
+      }
+      // A runner can report Read before Written. Consume it once, but wait for both before steering again.
+      if r.unread {
+        r.clear_unread()
+        cancel_mid_turn_wait(owner, key)
+        let _ = db.run(
+          "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
+          [base_codec::json_str(turn), base_codec::json_str(key)],
+        )
+      }
       should_deliver_after_turn_ack(db, owner, key, r)
     }
     _ => false
@@ -817,6 +846,9 @@ fn deliver_pending_with(
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
+    // Keep incoming deliveries for the last sync. Commands too must not stop
+    // a turn that is finishing here or start a compact turn on the source.
+    if moving_here(owner,key) { continue }
     // A thread's commands, before whatever holds the session's turns back: a `-stop` is for a session at work or held
     // (hub.ts `deliver`: done as it is delivered). Asked of the actor (`on_command`), which takes each as delivered as
     // it does it (`take_thread_command`): until then it waits, asked again each round; nothing else of the session is
@@ -835,7 +867,7 @@ fn deliver_pending_with(
     let running = owner.active.get(key)
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)
-    match running { Some(r) if r.pending.is_some() || r.opening || r.unread || !r.steerable => continue; _ => () }
+    match running { Some(r) if !r.can_steer_now() => continue; _ => () }
     // (a turn being stopped is given nothing more: what came after waits for the next one)
     if running.is_some() && owner.stopping.contains(key) { continue }
     let rt = text_column(row, "runtime")
@@ -942,26 +974,9 @@ fn preturn_prepare_turn(
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let home = failover_home_ws(w_opt, owner.data)
   let (rt, prof_next) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
-  let mut prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
+  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
   match w_opt {
     Some(w) => {
-      // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
-      let admitted = cap_admitted(db, key) == prof_id
-      if !pinned && !admitted && owner.borrow.is_slot_capped(w, key, prof_id) {
-        let listed = parse_session_profiles(row)
-        match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
-          Ok(next_p) if next_p.id != prof_id => {
-            // (its slot let go and the turn started on the other account only once the row says it: else not started now)
-            match switch_session_profile(db, key, row, next_p.id, from=Some(prof_id)) {
-              Ok(1) => row_switched(db, key, row, rt, next_p.id)
-              _ => return false
-            }
-            owner.borrow.release_slot(key)
-            prof_id = next_p.id
-          }
-          _ => ()
-        }
-      }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id) { return false }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return false }

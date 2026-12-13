@@ -341,7 +341,13 @@ fn handle_chat_looks_op(op : String, args : base_codec::Json) -> Option[String] 
     return Some(ok_resp(view))
   }
   if op == "looks.moving" {
-    return Some(ok_resp(pcl_opt(views::moving_of(get_json(args, "chats"), pcl_strs(get_json(args, "keys")), pcl_named(args), lang))))
+    return Some(ok_resp(pcl_opt(views::moving_of(get_json(args, "chats"), pcl_strs(get_json(args, "keys")), pcl_named(args), lang, offline=present::cj_true(args, "offline"), brief=present::cj_true(args, "brief"), checking=present::cj_true(args, "checking")))))
+  }
+  if op == "looks.moveListed" {
+    return Some(ok_resp(views::move_listed(get_json(args, "move"))))
+  }
+  if op == "looks.movingAsked" {
+    return Some(ok_resp(views::moving_asked(get_str(args, "to"), present::cj_true(args, "offline"), lang, checking=present::cj_true(args, "checking"))))
   }
   if op == "looks.moveFailed" {
     let gone = get_json(args, "dismissed")
@@ -360,7 +366,7 @@ fn handle_chat_looks_op(op : String, args : base_codec::Json) -> Option[String] 
         Some(base_codec::Json::Num(n, _)) => n
         _ => 0.0
       }
-    })
+    }, lang=lang, offline=present::cj_true(args, "offline"), checking=present::cj_true(args, "checking"))
     return Some(ok_resp(row))
   }
   if op == "looks.rowWords" {

@@ -128,7 +128,13 @@ fn fs_env(motion : Bool) -> Array[(String, String)] {
   if motion { [("MBUI_LOCALE", "en")] } else { [("MBUI_LOCALE", "en"), ("MBUI_REDUCE_MOTION", "1")] }
 }
 
-fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0, two : Bool = false, motion : Bool = false) -> Fs {
+enum FsWireEvent {
+  Enqueued
+  Dequeued
+  Replied(String)
+}
+
+fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0, two : Bool = false, motion : Bool = false, observe : Option[(String, FsWireEvent) -> Unit] = None) -> Fs {
   // (the run's clock is the wall's, as a device's is: what the station writes is dated by it too)
   let rt = effect::Runtime::new_at(Some(seed), FS_EPOCH)
   let jit = FsJitter::new(seed)
@@ -153,13 +159,13 @@ fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0, two : Bool = fals
   hub.sh = Some(sh.sh)
   let p2p = FsP2p::{ ms: 20, down: false, jit, carried: [] }
   let wire : Array[String] = []
-  let (core, t, wrapped, src) = fs_boot(rt, st, st2, hub, sh, p2p, w, h, wire, motion)
+  let (core, t, wrapped, src) = fs_boot(rt, st, st2, hub, sh, p2p, w, h, wire, motion, observe=observe)
   Fs::{ rt, st, st2, sh, core, t, wire, hub, p2p, wrapped, jit, src, w, h, motion, online: Map::new() }
 }
 
 /// The app and its core started on the device's account database (made, or as it was left: an app started again),
 /// over the station by the Hub and the P2P link, and the second workspace's station by its P2P link.
-fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : DstHub, sh : sqlite_shell::SqliteShell, p2p : FsP2p, w : Double, h : Double, wire : Array[String], motion : Bool) -> (sync::ClientCore, ui::Tester, sync::HubWrappedStation, sfbase::Source) {
+fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : DstHub, sh : sqlite_shell::SqliteShell, p2p : FsP2p, w : Double, h : Double, wire : Array[String], motion : Bool, observe : Option[(String, FsWireEvent) -> Unit] = None) -> (sync::ClientCore, ui::Tester, sync::HubWrappedStation, sfbase::Source) {
   let h_db = match store::open_account_db(sh.sh, "account-u-alice") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("fullstack: account db: " + e.message)
@@ -228,6 +234,7 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
   let _ = core::serve(fn(s : String) -> Unit {
     wire.push("> " + s)
     inbox.push(s)
+    if observe is Some(note) { note(s, FsWireEvent::Enqueued) }
     if draining[0] { return }
     draining[0] = true
     fs_in_task(rt, 0, fn() -> Unit {
@@ -237,6 +244,7 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
         for i in 1..<inbox.length() { rest.push(inbox[i]) }
         inbox.clear()
         for x in rest { inbox.push(x) }
+        if observe is Some(note) { note(next, FsWireEvent::Dequeued) }
         match core.handle_wire(next) {
           Some((reply, bytes)) => {
             wire.push("< " + reply)
@@ -244,6 +252,7 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
               Some(b) => t.post("core", reply, bytes=b)
               None => t.post("core", reply)
             }
+            if observe is Some(note) { note(next, FsWireEvent::Replied(reply)) }
           }
           None => ()
         }

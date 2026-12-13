@@ -553,8 +553,8 @@ test "remote list fades its sidebar color below the window title" {
   let mut found = false
   for a in t.drawn_instances() {
     if a[0] < 180.0 && a[1] < 45.0 && a[2] > 100.0 && a[2] < 420.0 && a[3] > 0.0 && a[3] < 200.0 {
-      if (a[5] == 5.0 || a[5] == 6.0) && a[55] > 0.0 { panic("remote title captures the list") }
-      if a[5] == 0.0 && a[55] == 14.0 {
+      if (a[5] == 5.0 || a[5] == 6.0) && a[55] != 0.0 { panic("remote title captures the list") }
+      if a[5] == 0.0 && a[55] == -14.0 {
         // This row hosts the window controls. The platform draws those controls itself.
         if title_band_alpha(a, a[1] + sfdesk::side_top_h() / 2.0) < 0.9 { panic("remote window controls show the list behind them") }
         found = true

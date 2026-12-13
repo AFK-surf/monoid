@@ -204,18 +204,30 @@ fn Slice1Router::shared_first_read(self : Slice1Router, id : Int64, topic : Topi
   if evaluate_topic_policy(topic).lazy_when_idle {
     let (ag, vg) = self.gens(topic)
     let generation = self.db.write_generation()
-    for sid in self.sub_ids {
-      if sid == id { continue }
-      match self.subs.get(sid) {
-        Some(sub) if sub.topic_key == key && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation => {
-          match sub.last_source {
-            Some(source) => return Some((CoreEvent::Value(id, source, None), sub.reads_chats, sub.retained_stamp))
-            None => ()
-          }
-        }
-        _ => ()
-      }
+    let found = self.subs.first_key(key, fn(sub : ActiveSub) -> Bool {
+      sub.id != id && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation && sub.last_source.is_some()
+    })
+    if found is Some(sub) && sub.last_source is Some(source) {
+      return Some((CoreEvent::Value(id, source, None), sub.reads_chats, sub.retained_stamp))
     }
   }
   None
+}
+
+/// Whether every selected subscription still holds a completed read under its current generations.
+/// Waiting can keep a diff base even though it invalidates that read.
+pub fn Slice1Router::projections_current(self : Slice1Router, names : Array[String], include : (Topic) -> Bool) -> Bool {
+  if self.db.is_closed() { return false }
+  let generation = self.db.write_generation()
+  let stale = fn(sub : ActiveSub) -> Bool {
+    if !include(sub.topic) { return false }
+    if sub.projected_at != generation || sub.unseen_change || sub.asked.is_some() ||
+    sub.last_error.is_some() || sub.last_source.is_none() || sub.last_value.is_none() { return true }
+    let (ag, vg) = self.gens(sub.topic)
+    sub.auth_gen != ag || sub.vault_gen != vg
+  }
+  for name in names {
+    if self.subs.any_named(name, stale) { return false }
+  }
+  true
 }

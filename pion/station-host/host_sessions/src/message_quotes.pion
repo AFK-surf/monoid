@@ -274,10 +274,6 @@ fn message_prep_input(thread_str : String, body : String) -> Option[(Int64, base
     Ok(j) => j
     Err(_) => return None
   }
-  match base_codec::json_get(parsed, "attachments") {
-    Some(Arr(xs)) if xs.length() > MAX_MESSAGE_ATTACHMENTS => return None
-    _ => ()
-  }
   let raw_quotes = base_codec::json_get(parsed, "quotes").unwrap_or(base_codec::json_null())
   match raw_quotes {
     Arr(xs) if xs.length() > reader_serve::MAX_QUOTES => return None

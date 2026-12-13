@@ -533,6 +533,20 @@ pub fn ClientCore::xshare_places(self : ClientCore) -> Array[XsharePlace] {
   out
 }
 
+/// Every account's workspaces as `(id, role)` pairs for `views::project_chat_row_*` (`views.ts` `#rowMenu`).
+/// Returns `None` when `/v1/me` has no workspaces loaded yet so `sfreplay_views` falls back to `store::list_workspaces`.
+fn ClientCore::xshare_place_roles(self : ClientCore) -> Option[Array[(String, Option[String])]] {
+  let places = self.xshare_places()
+  if places.length() == 0 {
+    return None
+  }
+  let out : Array[(String, Option[String])] = []
+  for p in places {
+    out.push((p.id, p.role))
+  }
+  Some(out)
+}
+
 // ── a new device met face to face, of another account's lock ──
 
 /// The core of the account a new device's hello asks of where it is another account's signed in here (`placesFor`'s

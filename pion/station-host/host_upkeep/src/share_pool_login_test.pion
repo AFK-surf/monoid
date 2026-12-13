@@ -209,3 +209,12 @@ test "the share actor says whether it is a pool, hands each config's login on, a
 }
 
 fn field_of(state : base_codec::Json, k : String) -> String { jstr(jget(state, k), "id") }
+
+test "pool browser capabilities keep a terminal snapshot closed" {
+  let waiting = base_codec::json_obj([("state",base_codec::json_str("needs_code"))])
+  let done = base_codec::json_obj([("state",base_codec::json_str("done"))])
+  debug_assert(base_codec::json_get(pool_with_browser(waiting,true,true),"browser_open") is Some(Bool(true)))
+  let old = pool_with_browser(done,true,true)
+  debug_assert(base_codec::json_get(old,"browser_available") is Some(Bool(true)))
+  debug_assert(base_codec::json_get(old,"browser_open") is Some(Bool(false)))
+}

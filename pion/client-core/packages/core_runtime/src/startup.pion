@@ -195,10 +195,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
       }
       _ => ()
     }
-    mount_startup_account(core, db, account_prefs_map, accounts, boot_reads, primary_at=primary_at)
-    // (what the account asked and had not saved when the core last stopped goes on)
-    core.start_md_upgrade()
-    core.downloads_resume()
+    start_primary_account(core, account_prefs_map, accounts, boot_reads, primary_at)
   }
   wire_boot_notify(core, sh, tables, boot_reads)
   let db_ready = rt.now()
@@ -386,7 +383,7 @@ fn json_value_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
         let (k, v) = ys[i]
         ym.set(k, v)
       }
-      if ym.keys().length() != xs.length() { return false }
+      if ym.length() != xs.length() { return false }
       for i in 0..<xs.length() {
         let (k, v) = xs[i]
         match ym.get(k) {
@@ -842,7 +839,7 @@ fn seed_core_prefs(
       existing
     }
     StorageRead::Absent => {
-      if prefs_map.keys().length() > 0 {
+      if prefs_map.length() > 0 {
         sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
       } else if existing_err {
         base_codec::json_obj([])
@@ -973,6 +970,20 @@ fn save_primary_device_prefs(
   tables.queue(sh, "device/prefs", device_prefs_table_doc(tables.prefs_siblings, host_prefs))
 }
 
+/// The primary account opens directly at startup. Other accounts register maintenance in `switch_account_db`.
+fn start_primary_account(
+  core : sync::ClientCore,
+  prefs_map : Map[String, base_codec::Json],
+  accounts : Array[AccountInfo],
+  reads : BootReads,
+  primary_at : Int,
+) -> Unit {
+  mount_startup_account(core, core.db, prefs_map, accounts, reads, primary_at=primary_at)
+  core.maint_open()
+  core.start_md_upgrade()
+  core.downloads_resume()
+}
+
 /// Mount the account opened first at start (`accounts[primary_at]`, `startup_primary_sub`) on the account DB opened
 /// at startup.
 fn mount_startup_account(
@@ -1042,6 +1053,7 @@ fn mount_startup_account(
 /// Hooks from `sess.core` back into the runtime session (wire sink, auth boundaries, mesh admission).
 fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   let core = sess.core
+  core.set_frame_driven(fn() -> Bool { sess.live_sync_enabled })
   // (a model's choice reads the stations' links and the wall clock as the runtime has them)
   core.set_choose_host(fn(addr : String) -> Bool { is_station_online(sess, addr) }, fn() -> Int64 { pion_core_wall_now_ms() })
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
@@ -1086,13 +1098,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_on_runtime_boundary(fn(ev : sync::AuthBoundaryEvent) -> Unit {
     handle_runtime_auth_boundary(sess, ev)
   })
-  core.set_extra_subs_provider(fn() -> Array[protocol::Topic] {
-    let out : Array[protocol::Topic] = []
-    for i in 0..<sess.runtime_subs.length() {
-      out.push(sess.runtime_subs[i].topic)
-    }
-    out
-  })
+  core.set_runtime_subs_provider(sess.runtime_subs.ordered_ids_provider())
   core.set_on_auth_key_confirmed(fn(ws : String, key : String) -> Unit {
     emit_auth_key_confirmed_refresh(sess, ws, key)
   })
@@ -1204,18 +1210,14 @@ fn startup_dir_sync_retry_step(
       startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
       return
     }
-    let raw_doc = match read_accounts_file_state(sess.dir) {
-      sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
-      sync::HostStorageRead::Absent => {
-        startup_accounts_none(sess, fk)
-        return
-      }
-      sync::HostStorageRead::ReadError(_) => {
+    let recovered = match read_accounts_file_sync(sess.dir, rejected=sess.rejected_tuples_in_memory) {
+      AccountsRead::Found(list) => list
+      AccountsRead::Absent => []
+      AccountsRead::ReadError(_) => {
         startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
         return
       }
     }
-    let recovered = parse_stored_accounts(raw_doc)
     if recovered.length() == 0 {
       startup_accounts_none(sess, fk)
       return
@@ -1243,20 +1245,15 @@ fn startup_dir_sync_retry_step(
         startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
         return
       }
-      let rechecked_doc = match read_accounts_file_state(sess.dir) {
-        sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
-        sync::HostStorageRead::Absent => {
-          release_staged_db(sess, staged_opt)
-          startup_accounts_none(sess, fk)
-          return
-        }
-        sync::HostStorageRead::ReadError(_) => {
+      let rechecked = match read_accounts_file_sync(sess.dir, rejected=sess.rejected_tuples_in_memory) {
+        AccountsRead::Found(list) => list
+        AccountsRead::Absent => []
+        AccountsRead::ReadError(_) => {
           release_staged_db(sess, staged_opt)
           startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
           return
         }
       }
-      let rechecked = parse_stored_accounts(rechecked_doc)
       if rechecked.length() == 0 {
         release_staged_db(sess, staged_opt)
         startup_accounts_none(sess, fk)

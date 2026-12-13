@@ -3,6 +3,8 @@ import "ui"
 
 ///| Every kept style (kept_styles.pion), sorted by name so concurrent additions do not conflict.
 let kept_styles : Array[() -> ui::Style] = [
+  adc_body,
+  adc_prose,
   avatar_tile,
   avatar_tile_lit,
   avatar_tile_on,

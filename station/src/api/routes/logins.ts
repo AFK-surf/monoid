@@ -2,7 +2,7 @@
 // profile's sign-in). Whoever may make things run on the station may start, cancel and finish one, in any workspace it is
 // in (a joined workspace's members too: their agents could run `gh auth login` all the same); a read-only member sees
 // how they stand only (the admin API refuses their writes; their reads lose the pages, codes and callbacks).
-import { type Answer, type Request, error, ok, input } from "../request.ts";
+import { type Answer, type Request, error, ok, input, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { Logins, Refused, type Login } from "../../logins/index.ts";
 import type { Accounts } from "../../accounts/index.ts";
@@ -18,7 +18,7 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
     try {
       return await f(l);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       return error(500, (e as Error)?.message ?? String(e));
     }
   };

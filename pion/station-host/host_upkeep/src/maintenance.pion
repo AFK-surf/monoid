@@ -132,16 +132,23 @@ pub fn ArchiveCadence::left_cursor(self : ArchiveCadence) -> (String, String) {
   (self.left_after_key, self.left_after_id)
 }
 
-fn state_fields(w : World,data : String) -> Result[Array[(String,base_codec::Json)],String] {
+fn state_fields_at(data : String) -> Result[Array[(String, base_codec::Json)], String] {
   let file = data + "/upkeep-state.json"
-  if !fs_exists(w,file) { return Ok([]) }
-  match fs_read(w,file) {
-    Ok(text) => match base_codec::json_parse(text) {
+  match station_sys::read_file_strict(file) {
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
       Ok(Obj(fields)) => Ok(fields)
-      _ => Ok([])
+      Ok(_) => Err("invalid upkeep-state.json: expected JSON object")
+      Err(_) => Err("invalid upkeep-state.json: malformed JSON")
     }
-    Err(_) => Ok([])
+    Err(station_sys::StrictReadErr::NotFound) => Ok([])
+    Err(station_sys::StrictReadErr::PermissionDenied) => Err("read upkeep-state.json: permission denied")
+    Err(station_sys::StrictReadErr::TooLarge) => Err("read upkeep-state.json: file too large")
+    Err(_) => Err("read upkeep-state.json: read error")
   }
+}
+
+fn state_fields(_w : World, data : String) -> Result[Array[(String, base_codec::Json)], String] {
+  state_fields_at(data)
 }
 
 fn patch_upkeep_state_with(
@@ -222,7 +229,12 @@ pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int,
   }
 }
 
-fn save_field(w : World,data : String,key : String,value : base_codec::Json) -> Result[Unit,String] {
+fn save_field_with_wait(
+  data : String,
+  key : String,
+  value : base_codec::Json,
+  wait : (Int) -> Unit,
+) -> Result[Unit, String] {
   patch_upkeep_state_with(
     upkeep_disk_fs(),
     data + "/upkeep-state.json",
@@ -230,11 +242,15 @@ fn save_field(w : World,data : String,key : String,value : base_codec::Json) -> 
     value,
     getpid(),
     0,
-    wait=fn(ms : Int) -> Unit {
-      // timer: transient lock retry backoff when writing upkeep-state.json
-      sleep_ms(w, ms)
-    },
+    wait=wait,
   )
+}
+
+fn save_field(w : World, data : String, key : String, value : base_codec::Json) -> Result[Unit, String] {
+  save_field_with_wait(data, key, value, fn(ms : Int) -> Unit {
+    // timer: transient lock retry backoff when writing upkeep-state.json
+    sleep_ms(w, ms)
+  })
 }
 
 pub fn ArchiveCadence::pack_unfinished_archived(

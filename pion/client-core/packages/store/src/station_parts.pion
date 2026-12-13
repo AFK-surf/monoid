@@ -3,7 +3,7 @@ import "base_codec"
 import "sql"
 
 fn part_fields(cold : Bool) -> Array[String] {
-  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin"] }
+  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
 }
 
 fn part_of(column : String, j : String) -> String {
@@ -70,6 +70,7 @@ fn part_of(column : String, j : String) -> String {
     "      'platforms', json('[\"slack\"' ||\n" +
     "        CASE json_type(" + j + ", '$.feishuRegistrations') WHEN 'array' THEN ',\"feishu\"' ELSE '' END ||\n" +
     "        CASE WHEN json_type(" + j + ", '$.weixin') = 'true' OR json_type(" + j + ", '$.weixinRegistrations') = 'array' THEN ',\"weixin\"' ELSE '' END ||\n" +
+    "        CASE json_type(" + j + ", '$.telegram') WHEN 'true' THEN ',\"telegram\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.comma') WHEN 'true' THEN ',\"comma\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.group') WHEN 'true' THEN ',\"group\"' ELSE '' END || ']'))\n" +
     "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('[\"slack\"]')) END"
@@ -82,6 +83,46 @@ fn part_of(column : String, j : String) -> String {
     "CASE WHEN json_type(" + j + ", '$.mesh.origin') = 'text' AND coalesce(" + j + " ->> '$.mesh.state', '') <> 'removed'\n" +
     "    THEN " + j + " -> '$.mesh.origin'\n" +
     "    END"
+    "alerts" =>
+    "CASE WHEN json_type(" + j + ") = 'object'\n" +
+    "    THEN json_object(\n" +
+    "      'connects', CASE WHEN json_type(" + j + ", '$.connects') = 'array'\n" +
+    "        THEN json((SELECT json_group_array(json_object(\n" +
+    "            'id', c.value -> '$.id',\n" +
+    "            'name', c.value -> '$.name',\n" +
+    "            'kind', c.value -> '$.kind',\n" +
+    "            'state', c.value -> '$.connection.state',\n" +
+    "            'error', CASE json_type(c.value, '$.connection.error') WHEN 'text' THEN c.value -> '$.connection.error' ELSE c.value -> '$.connection.lastError' END)\n" +
+    "          ORDER BY c.key)\n" +
+    "          FROM json_each(" + j + ", '$.connects') AS c\n" +
+    "          WHERE c.type = 'object'\n" +
+    "            AND json_type(c.value, '$.enabled') = 'true'\n" +
+    "            AND json_type(c.value, '$.connection') = 'object'\n" +
+    "            AND ((c.value ->> '$.connection.state') = 'error'\n" +
+    "              OR ((c.value ->> '$.connection.state') = 'reconnecting' AND json_type(c.value, '$.connection.lastError') = 'text'))))\n" +
+    "        ELSE json_array() END,\n" +
+    "      'profiles', CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n" +
+    "        THEN json((SELECT json_group_array(json_object(\n" +
+    "            'id', p.value -> '$.id',\n" +
+    "            'name', p.value -> '$.name',\n" +
+    "            'runtime', p.value -> '$.runtime',\n" +
+    "            'state', p.value -> '$.check.state',\n" +
+    "            'at', CASE WHEN json_type(p.value, '$.check.checkedAt') IN ('integer', 'real') THEN p.value -> '$.check.checkedAt' ELSE p.value -> '$.check.at' END,\n" +
+    "            'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)\n" +
+    "          ORDER BY p.key)\n" +
+    "          FROM json_each(" + j + ", '$.profiles') AS p\n" +
+    "          WHERE p.type = 'object'\n" +
+    "            AND coalesce(p.value ->> '$.share.role', '') <> 'user'\n" +
+    "            AND coalesce(json_type(p.value, '$.enabled'), 'true') <> 'false'\n" +
+    "            AND coalesce(json_type(p.value, '$.machine'), 'false') <> 'true'\n" +
+    "            AND (coalesce(json_type(p.value, '$.access'), '') <> 'object'\n" +
+    "              OR (p.value ->> '$.access.kind') IN ('subscription', 'service')\n" +
+    "              OR json_type(p.value, '$.access.login') = 'true')\n" +
+    "            AND ((p.value ->> '$.check.state') = 'login'\n" +
+    "              OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')\n" +
+    "              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))\n" +
+    "        ELSE json_array() END)\n" +
+    "    ELSE json_object('connects', json_array(), 'profiles', json_array()) END"
     _ => "NULL"
   }
 }
@@ -137,9 +178,12 @@ fn part_triggers() -> Array[(String, String)] {
   let cold = part_trigger_put(true)
   let bad = delete_invalid_part(false)
   let bad_cold = delete_invalid_part(true)
-  let changed = " AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json"
+  let changed = " AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json AND old.made IS new.made"
   [
-    ("station_part_put", "CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview'\n      BEGIN\n        " + bad + "\n        " + bad_cold + "\n        " + hot + "\n        " + cold + "\n      END"),
+    ("station_part_put", "CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL\n      BEGIN\n        " + bad + "\n        " + hot + "\n      END"),
+    // (each table's triggers its own, so one table's changed is made again alone: a core from before keeps its
+    // `station_part_put` writing both, the rows the same as these make)
+    ("station_part_profiles_put", "CREATE TRIGGER station_part_profiles_put AFTER INSERT ON station WHEN new.kind = 'overview' AND new.made IS NULL\n      BEGIN\n        " + bad_cold + "\n        " + cold + "\n      END"),
     ("station_part_set", "CREATE TRIGGER station_part_set" + changed + "\n      BEGIN\n        " + bad + "\n        " + hot + "\n      END"),
     ("station_part_profiles_set", "CREATE TRIGGER station_part_profiles_set" + changed + "\n      BEGIN\n        " + bad_cold + "\n        " + part_trigger_put(true, compare=true) + "\n      END"),
     ("station_part_drop", "CREATE TRIGGER station_part_drop AFTER DELETE ON station WHEN old.kind = 'overview'\n      BEGIN\n        DELETE FROM station_part WHERE address = old.address;\n      END"),
@@ -147,8 +191,20 @@ fn part_triggers() -> Array[(String, String)] {
   ]
 }
 
+/// Whether an overview trigger keeps the profiles' table, by its name.
+fn part_trigger_cold(name : String) -> Bool {
+  name.starts_with("station_part_profiles_")
+}
+
+/// The overviews whose part in the hot (`cold` false) or profiles' table is missing.
+fn part_missing(cold : Bool) -> String {
+  " FROM station AS s WHERE s.kind = 'overview' AND NOT EXISTS (SELECT 1 FROM " + parts_table(cold) + " p WHERE p.address = s.address AND p." + (if cold { "profiles_rev" } else { "part_rev" }) + " IS NOT NULL) AND json_valid(s.json)"
+}
+
 fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[String, String]) -> sql::SqlResult[Unit] {
   let fix : Array[String] = []
+  // Each table made again alone: of the hot one, only its columns and triggers; of the profiles', only theirs.
+  let remade = [false, false]
   for d in part_triggers() {
     match had.get(d.0) {
       Some(was) => {
@@ -158,15 +214,36 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
       None => ()
     }
     fix.push(d.1)
+    let cold = part_trigger_cold(d.0)
+    if names.contains(parts_table(cold)) { remade[if cold { 1 } else { 0 }] = true }
   }
   let missing = " FROM station AS s WHERE s.kind = 'overview' AND (NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.part_rev IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address AND p.profiles_rev IS NOT NULL)) AND json_valid(s.json)"
   if fix.length() == 0 {
     match db.all("SELECT 1" + missing + " LIMIT 1") {
-      sql::SqlResult::Ok(rows) if rows.length() == 0 => return sql::SqlResult::Ok(())
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => {
+        db.verified_tables.set("station_part_made", true)
+        return sql::SqlResult::Ok(())
+      }
       _ => ()
     }
   }
-  sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+  let migrated = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Bool] {
+    // Some hosts accept DDL without reporting any columns. Use the original writer there.
+    let mut verified = false
+    for attempt in 0..<2 {
+      let rows = match tx.all("PRAGMA table_info(station)") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => rs
+      }
+      for row in rows {
+        if sql::col_text(row, 1) == "made" { verified = true }
+      }
+      if verified || rows.length() == 0 || attempt == 1 { break }
+      match tx.exec("ALTER TABLE station ADD COLUMN made INTEGER") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     for cold in [false, true] {
       let table = parts_table(cold)
       let initial = if cold { "address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER" } else { "address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT" }
@@ -179,6 +256,8 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => { for row in rows { cols.set(sql::col_text(row, 1), true) } }
       }
+      if !cols.contains(if cold { "profiles" } else { "part" }) { verified = false }
+      let i = if cold { 1 } else { 0 }
       for col in part_fields(cold) {
         for spec in [(col, " TEXT"), (col + "_rev", " INTEGER")] {
           if !cols.contains(spec.0) {
@@ -186,10 +265,11 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               _ => ()
             }
+            if names.contains(table) { remade[i] = true }
           }
         }
       }
-      if fix.length() > 0 && names.contains(table) {
+      if remade[i] {
         match tx.exec("DELETE FROM " + table) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
@@ -202,11 +282,11 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         _ => ()
       }
     }
-    let rows = match tx.all("SELECT s.address" + missing) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rr) => rr
-    }
     for cold in [false, true] {
+      let rows = match tx.all("SELECT s.address" + part_missing(cold)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rr) => rr
+      }
       let (put, count) = part_put(cold, "s.j", "s.address", "FROM (SELECT address, jsonb(json) AS j FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1 OFFSET 0) AS s WHERE true", "?")
       for row in rows {
         for stmt in [put, count] {
@@ -217,8 +297,15 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         }
       }
     }
-    sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(verified)
   })
+  match migrated {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(verified) => {
+      if verified { db.verified_tables.set("station_part_made", true) }
+      sql::SqlResult::Ok(())
+    }
+  }
 }
 
 fn profile_part_path(id : String) -> base_codec::Json {
@@ -306,8 +393,17 @@ pub fn station_part_parsed(text : String) -> base_codec::Json {
 
 /// What `station_view_part` reads, as its text, before it is parsed (`Err` on SQL read failure, `Ok(None)` when absent).
 pub fn station_view_part_text_result(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[Option[String]] {
+  match station_part_source(db, station, column, profile~) {
+    sql::SqlResult::Ok((text, _)) => sql::SqlResult::Ok(text)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// The text and whether it came from a kept part. A missing part or
+/// failed read falls back to the overview for this answer alone.
+pub fn station_part_source(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[(Option[String], Bool)] {
   let cold = part_fields(true).contains(column)
-  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok(None) }
+  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok((None, false)) }
   let params = [base_codec::json_str(station)]
   let extract = match profile {
     Some(id) => {
@@ -321,15 +417,57 @@ pub fn station_view_part_text_result(db : sql::Sql, station : String, column : S
   let kept = "SELECT " + ready_column + " IS NOT NULL, " + column + extract + " FROM " + parts_table(cold) + " WHERE address = ?1"
   match db.all(kept, params=params) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 && sql::col_int(rows[0], 0) == 1 => {
-      if column == "origin" { return sql::SqlResult::Ok(sql::col_opt_text(rows[0], 1)) }
-      return sql::SqlResult::Ok(Some(sql::col_text(rows[0], 1)))
+      if column == "origin" { return sql::SqlResult::Ok((sql::col_opt_text(rows[0], 1), true)) }
+      return sql::SqlResult::Ok((Some(sql::col_text(rows[0], 1)), true))
     }
     _ => ()
   }
   let q = "SELECT (" + part_of(column, "st.json") + ")" + extract + " FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
   match db.all(q, params=params) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok((Some(sql::col_text(rows[0], 0)), false))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((None, false))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Batch-read `alerts` JSON strings for all stations in workspace `ws` (`address` in `[ws + "/", ws + "0")`).
+/// Matches `station_part_source(db, addr, "alerts")` semantics 1:1, including projected `station_part` rows,
+/// orphaned `station_part` rows, and unprojected `station` overview fallback.
+pub fn station_part_alerts_for_ws(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, String]] {
+  if ws.length() == 0 {
+    return sql::SqlResult::Ok(Map::new())
+  }
+  let lo = ws + "/"
+  let hi = ws + "0"
+  let params = [base_codec::json_str(lo), base_codec::json_str(hi)]
+  if db.verified_tables.contains("station_part") {
+    let q = "SELECT p.address, p.alerts FROM station_part p WHERE p.address >= ?1 AND p.address < ?2 AND p.alerts IS NOT NULL" +
+    " UNION ALL " +
+    "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+    " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2" +
+    " AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.alerts IS NOT NULL)" +
+    " AND json_valid(s.json)"
+    match db.all(q, params=params) {
+      sql::SqlResult::Ok(rows) => {
+        let out : Map[String, String] = Map::new()
+        for row in rows {
+          out.set(sql::col_text(row, 0), sql::col_text(row, 1))
+        }
+        return sql::SqlResult::Ok(out)
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  let fallback = "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+  " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2 AND json_valid(s.json)"
+  match db.all(fallback, params=params) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Map[String, String] = Map::new()
+      for row in rows {
+        out.set(sql::col_text(row, 0), sql::col_text(row, 1))
+      }
+      sql::SqlResult::Ok(out)
+    }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }

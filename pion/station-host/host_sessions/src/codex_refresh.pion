@@ -149,10 +149,14 @@ fn codex_home_login_refusal_with(dst : String, look : (String) -> Result[String,
 // (codex.pion, codex_runner.pion): an allowance read on a pool's thread knows by it not to start another beside it.
 let CODEX_SERVING : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
-fn codex_serving_key(data : String, key : String) -> String {
+fn codex_account_profile(key : String) -> String {
   // (a draining one's key is its profile's, `codex_drain_key`)
   let at = key.index_of("\u{0}")
-  data + "\u{0}" + (if at >= 0 { key.slice(0, at) } else { key })
+  if at >= 0 { key.slice(0, at) } else { key }
+}
+
+fn codex_serving_key(data : String, key : String) -> String {
+  data + "\u{0}" + codex_account_profile(key)
 }
 
 fn codex_serving_told(data : String, key : String, running : Bool) -> Unit {

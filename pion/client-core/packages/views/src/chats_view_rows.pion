@@ -650,7 +650,7 @@ pub fn chat_row_failed_send(row : base_codec::Json, text : String, lang : String
 }
 
 fn chat_rows_failed_sends(rows : Array[ProjectedItem], failed_sends : Map[String, Map[Int, String]], lang : String) -> Unit {
-  if failed_sends.keys().length() == 0 { return }
+  if failed_sends.length() == 0 { return }
   for i in 0..<rows.length() {
     let item = rows[i]
     let sends = match failed_sends.get(item.station) { Some(sends) => sends; None => continue }

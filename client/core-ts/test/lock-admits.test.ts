@@ -1614,14 +1614,14 @@ test("carried unbound member first-device admission: enforces roster email match
   const doneA = await pend.proveApp(rA.phone, devA);
   assert.equal(doneA.error, undefined, doneA.error?.message);
   assert.equal(inForceOf(pend.inner, "ws").f.persons.has("s2"), true, "the first approval is in force once the cloud's CAS takes it");
-  const entriesBefore = pend.inner.adb.personal().entriesWithPending("s1").length;
+  const entriesBefore = pend.inner.adb.personal().entries("s1").length;
   const askedBeforeB = pend.asked();
   // Confirming B (which already had a code) MUST fail on `after` without prompting biometrics or signing member.remove.
   const doneB = await pend.proveApp(rB.phone, devB);
   assert.equal(doneB.error?.code, "pair_unsigned", "second request refused once the first approval is in force");
   assert.ok(doneB.error?.message.includes("b@x.com"), `conflict message names member: ${doneB.error?.message}`);
   assert.equal(pend.asked(), askedBeforeB, "no biometrics prompt for second request");
-  assert.equal(pend.inner.adb.personal().entriesWithPending("s1").length, entriesBefore, "nothing more signed (first admission not removed)");
+  assert.equal(pend.inner.adb.personal().entries("s1").length, entriesBefore, "nothing more signed (first admission not removed)");
   // A third request arriving afterwards gets no code at all.
   assert.deepEqual((await pend.helloApp("s2", devC, logC.chain, [], { email: "b@x.com" })).answer, { t: "no", error: "not_here" });
 

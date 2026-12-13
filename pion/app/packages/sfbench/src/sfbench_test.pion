@@ -1,0 +1,140 @@
+// Unit tests for `sfbench`: verifies all 5 canonical scenarios (S1–S5), JSON schema
+// validity, non-zero rendering, S4 3-phase breakdown, and MBFB1 write/load roundtrip.
+
+import "codec"
+import "ui"
+import "view"
+
+test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, and emits valid JSON" {
+  view::faults_stop.v = false
+  let opts = RunOptions::{ mode: "fake", dump_fbuf_dir: "" }
+  let results : Array[ScenarioResult] = []
+  for name in all_scenario_names() {
+    match run_named_scenario(name, opts) {
+      Some(r) => {
+        if !(r.drawn_frames > 0) {
+          panic("sfbench test: \{name} drew 0 frames")
+        }
+        if !(r.max_insts > 0) {
+          panic("sfbench test: \{name} rendered 0 instances")
+        }
+        if name == "S4_desktop_history_toggle" {
+          if r.phases.length() != 3 {
+            panic("sfbench test: S4 expected 3 phases, got \{r.phases.length()}")
+          }
+          if r.phases[0].name != "open1" || r.phases[1].name != "close1" || r.phases[2].name != "open2" {
+            panic("sfbench test: S4 phase names mismatch")
+          }
+          for p in r.phases {
+            if !(p.drawn_frames == 60 && p.frame0_insts > 0) {
+              panic("sfbench test: S4 phase \{p.name} invalid counts")
+            }
+          }
+        }
+        results.push(r)
+      }
+      Option::None => panic("sfbench test: missing scenario \{name}")
+    }
+  }
+  if results.length() != 5 {
+    panic("sfbench test: expected 5 scenarios, got \{results.length()}")
+  }
+  let js = format_scenarios_json("fake", results, [], 1024L)
+  match codec::parse_json(js) {
+    Ok(codec::Json::Object(root)) => {
+      match root.get("schema") {
+        Some(codec::Json::String(s)) if s == "monoid-bench-v1" => ()
+        _ => panic("sfbench test: unexpected schema field in JSON")
+      }
+      match root.get("scenarios") {
+        Some(codec::Json::Array(arr)) if arr.length() == 5 => ()
+        _ => panic("sfbench test: expected 5 scenarios in JSON array")
+      }
+    }
+    _ => panic("sfbench test: invalid JSON output:\n" + js)
+  }
+}
+
+test "sfbench: MBFB1 frame-buffer binary write and load roundtrip preserves header and instance counts" {
+  let dir = make_temp_dir("sfbench-unit-mbfb")
+  if dir == "" {
+    panic("sfbench test: make_temp_dir failed")
+  }
+  let path = dir + "/roundtrip.mbfb"
+  let wr = mbfb_open_write(path, ui::inst_size, 351.0, 805.0, 3.25, 0)
+  if wr == 0L {
+    panic("sfbench test: mbfb_open_write failed")
+  }
+  let inst = FixedArray::make(ui::inst_size * 2, 1.5f)
+  let rects = FixedArray::make(32, 0.0)
+  rects[0] = 10.0
+  rects[1] = 20.0
+  rects[2] = 100.0
+  rects[3] = 200.0
+  if !mbfb_write_frame(wr, 0.98, 0.98, 0.99, inst, 2, false, 1, rects) {
+    panic("sfbench test: mbfb_write_frame 1 failed")
+  }
+  if !mbfb_write_frame(wr, 0.98, 0.98, 0.99, inst, 1, true, 0, rects) {
+    panic("sfbench test: mbfb_write_frame 2 failed")
+  }
+  if !mbfb_close_write(wr) {
+    panic("sfbench test: mbfb_close_write failed")
+  }
+  let rd = mbfb_load(path)
+  if rd == 0L {
+    panic("sfbench test: mbfb_load failed")
+  }
+  let fc = mbfb_frame_count(rd)
+  let stride = mbfb_inst_stride(rd)
+  let dims = mbfb_header_dims(rd)
+  let ic0 = mbfb_frame_inst_count(rd, 0)
+  let ic1 = mbfb_frame_inst_count(rd, 1)
+  mbfb_free(rd)
+  ignore(remove_file(path))
+  ignore(remove_dir(dir))
+  if fc != 2 || stride != ui::inst_size || ic0 != 2 || ic1 != 1 {
+    panic("sfbench test: MBFB1 metadata mismatch fc=\{fc} stride=\{stride} ic0=\{ic0} ic1=\{ic1}")
+  }
+  if (dims.0 - 351.0).abs() > 0.01 || (dims.1 - 805.0).abs() > 0.01 || (dims.2 - 3.25).abs() > 0.01 {
+    panic("sfbench test: MBFB1 header dims mismatch")
+  }
+}
+
+test "sfbench: GPU replay JSON explicitly tags offscreen_fbo and excludes_partial_update" {
+  let g = GpuReplayResult::{
+    name: "S1_mobile_home_scroll",
+    renderer: "EGL/GLES3",
+    width: 351.0,
+    height: 805.0,
+    scale: 3.25,
+    frames: 10,
+    runs: 1,
+    gpu_p50_ms: 1.0,
+    gpu_p95_ms: 2.0,
+    gpu_p99_ms: 2.5,
+    gpu_max_ms: 3.0,
+    insts_avg: 250.0,
+    frames_over_8ms_pct: 0.0,
+    peak_rss_kb: 1024L,
+  }
+  let js = format_scenarios_json("gpu", [], [g], 1024L)
+  match codec::parse_json(js) {
+    Ok(codec::Json::Object(root)) =>
+    match root.get("gpu_replay") {
+      Some(codec::Json::Array(arr)) if arr.length() == 1 =>
+      match arr[0] {
+        codec::Json::Object(o) => {
+          if !(o.get("offscreen_fbo") is Some(codec::Json::True)) {
+            panic("sfbench test: missing offscreen_fbo=true")
+          }
+          if !(o.get("excludes_partial_update") is Some(codec::Json::True)) {
+            panic("sfbench test: missing excludes_partial_update=true")
+          }
+        }
+        _ => panic("sfbench test: gpu_replay[0] not object")
+      }
+      _ => panic("sfbench test: gpu_replay missing")
+    }
+    _ => panic("sfbench test: invalid GPU JSON")
+  }
+}

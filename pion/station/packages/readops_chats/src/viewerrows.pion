@@ -72,7 +72,7 @@ pub fn chat_title(
     },
   )
   if name != "" {
-    if surface.starts_with("feishu:") || surface.starts_with("group:") || surface.starts_with("weixin:") {
+    if surface.starts_with("feishu:") || surface.starts_with("group:") || surface.starts_with("weixin:") || surface.starts_with("telegram:") {
       return name
     } else {
       return "#" + name
@@ -376,25 +376,31 @@ fn viewer_chats(
     }
     Some(sc) => {
       let uthreads = unique_ids([sc.threads])
-      for i in 0..<uthreads.length() {
-        let t = uthreads[i]
-        let d_rows = match db.all("SELECT thread, n FROM dismissed WHERE viewer = ? AND thread = ?", [base_codec::json_str(email), t]) {
+      if uthreads.length() > 0 {
+        let ids_j = readops_core::ids_json(uthreads)
+        let d_rows = match db.all(
+          "SELECT thread, n FROM dismissed WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
+          [base_codec::json_str(email), ids_j],
+        ) {
           Ok(v) => v
           Err(e) => return Err(readops_core::map_sql_err(e))
         }
-        for j in 0..<d_rows.length() {
-          let r = d_rows[j]
+        for i in 0..<d_rows.length() {
+          let r = d_rows[i]
           dismissed.set(
             readops_core::js_text(readops_core::field(r, "thread")) + ":" + readops_core::js_text(readops_core::field(r, "n")),
             true,
           )
         }
-        let k_rows = match db.all("SELECT thread FROM kept_chats WHERE viewer = ? AND thread = ?", [base_codec::json_str(email), t]) {
+        let k_rows = match db.all(
+          "SELECT thread FROM kept_chats WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
+          [base_codec::json_str(email), ids_j],
+        ) {
           Ok(v) => v
           Err(e) => return Err(readops_core::map_sql_err(e))
         }
-        for j in 0..<k_rows.length() {
-          kept.set(readops_core::js_text(readops_core::field(k_rows[j], "thread")), true)
+        for i in 0..<k_rows.length() {
+          kept.set(readops_core::js_text(readops_core::field(k_rows[i], "thread")), true)
         }
       }
     }
@@ -467,12 +473,47 @@ fn viewer_chats(
       }
     }
   }
+  let pin_conv : Map[String, String] = Map::new()
+  if pin_rows.length() > 1 {
+    let raw_keys_js : Array[base_codec::Json] = []
+    let raw_seen : Map[String, Bool] = Map::new()
+    for i in 0..<pin_rows.length() {
+      let rk = readops_core::js_text(readops_core::field(pin_rows[i], "session"))
+      if !raw_seen.contains(rk) {
+        raw_seen.set(rk, true)
+        raw_keys_js.push(base_codec::json_str(rk))
+      }
+    }
+    let c_rows = match db.all(
+      "SELECT key, conv FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+      [readops_core::ids_json(raw_keys_js)],
+    ) {
+      Ok(v) => v
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<c_rows.length() {
+      let r = c_rows[i]
+      let k = readops_core::js_text(readops_core::field(r, "key"))
+      let a = match readops_core::field(r, "conv") {
+        base_codec::Json::Str(c) => if c != "" { c } else { k }
+        _ => k
+      }
+      pin_conv.set(k, a)
+    }
+  }
   for i in 0..<pin_rows.length() {
     let r = pin_rows[i]
     let raw_key = readops_core::js_text(readops_core::field(r, "session"))
-    let anchor = match sql_db::conversation_of(db, raw_key) {
-      Ok(a) => a
-      Err(e) => return Err(readops_core::map_sql_err(e))
+    let anchor = if pin_rows.length() > 1 {
+      match pin_conv.get(raw_key) {
+        Some(a) => a
+        None => raw_key
+      }
+    } else {
+      match sql_db::conversation_of(db, raw_key) {
+        Ok(a) => a
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
     }
     let at = readops_core::field(r, "at")
     match pins.get(anchor) {

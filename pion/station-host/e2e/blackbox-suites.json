@@ -2016,7 +2016,8 @@
           "a read-only member opens none and only looks",
           "a workspace's terminals are its own",
           "a station keeps so many terminals at most",
-          "ending one kills its program; it leaves the list once it ended and none looks"
+          "ending one kills its program; it leaves the list once it ended and none looks",
+          "a terminal that could not start says its words alone, and other refusals of the stream keep their bytes"
         ],
         "blackbox HTTP: a terminal opened in its chat's folder; one view types, the others look; 接管 and in-band control; resizes only from the typing view; what a view asks checked; OSC 7 and 9;9 folders; ending one": [
           "a new terminal is given its screen first, then only what came after it",
@@ -2027,7 +2028,19 @@
           "what a view asks is checked",
           "shell OSC 7 and OSC 9;9 keep a terminal's folder live across chunks"
         ]
-      }
+      },
+      "node_internal": [
+        {
+          "assertion": "injected 503 terminal start failure stays uncoded text alone (403 read-only uncoded body and 429 terminal.limit errorCode are asserted on the binary in blackbox-http-terminals.test.ts)",
+          "why": "injects a failing runner binary into Node's in-process Terminals hub to force a 503 start refusal",
+          "pion_refs": [
+            "pion/station-host/host_connects/src/terminal_refusal_test.pion::a terminal that is gone and the most terminals open carry their codes beside the hub's words"
+          ],
+          "node_tests": [
+            "a terminal that could not start says its words alone, and other refusals of the stream keep their bytes"
+          ]
+        }
+      ]
     },
     {
       "ts_file": "station/test/updates-routes.test.ts",
@@ -2042,6 +2055,7 @@
           "the update channel is said with the versions and set by an admin",
           "updating by itself is said with the versions and turned on by an admin",
           "an update asked for is refused with what is wrong",
+          "a feed that fails is refused with the code of what failed, and an unnamed one with none",
           "a station with nothing to update has no channel to set",
           "the running station takes the ask: kept in its config and read on that channel",
           "asked to update with a delta to take first, the station answers at once, its download shown"
@@ -2133,34 +2147,34 @@
       "status": "ported_new",
       "test_names": [
         "blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of active devices, past revoked, stale and rotated-signer rows, with no cliff above 256 devices",
-        "blackbox HTTP: GET /vault/asks: 128 legacy rows of rotated-out signers never take the scan budget from the 257th device's ask",
-        "blackbox HTTP: a device's signer rotated (the old one retired) brings the legacy vault_boxes and vault_asks rows to the new one, for a station from before",
-        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: bob's box certificate and key ask keep K1 in the legacy rows and are kept by his signer"
+        "blackbox HTTP: GET /vault/asks: 128 rows of rotated-out signers never take the scan budget from the 257th device's ask",
+        "blackbox HTTP: after signer rotation only the current ask is visible and both signer slots survive",
+        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: both box certificates and asks survive"
       ],
       "node_cases": {
         "blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of active devices, past revoked, stale and rotated-signer rows, with no cliff above 256 devices": [
-          "GET /vault/asks scans only the viewer's vaults via vault_asks_vault_at index (at DESC, no temp sort) and ignores revoked devices"
+          "GET /vault/asks scans only the viewer's vaults via vault_ask_signers_vault_at index (at DESC, no temp sort) and ignores revoked devices"
         ],
-        "blackbox HTTP: GET /vault/asks: 128 legacy rows of rotated-out signers never take the scan budget from the 257th device's ask": [
-          "R6 P2-2 & P2-3: legacy vault_asks rotated signers do not consume scan budget, and retired signer updates legacy compat rows"
+        "blackbox HTTP: GET /vault/asks: 128 rows of rotated-out signers never take the scan budget from the 257th device's ask": [
+          "Rotated signers do not consume the scan budget and colliding signers retain separate certificates and asks"
         ],
-        "blackbox HTTP: a device's signer rotated (the old one retired) brings the legacy vault_boxes and vault_asks rows to the new one, for a station from before": [
-          "R6 P2-2 & P2-3: legacy vault_asks rotated signers do not consume scan budget, and retired signer updates legacy compat rows"
+        "blackbox HTTP: after signer rotation only the current ask is visible and both signer slots survive": [
+          "Rotated signers do not consume the scan budget and colliding signers retain separate certificates and asks"
         ],
-        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: bob's box certificate and key ask keep K1 in the legacy rows and are kept by his signer": [
-          "R6 P2-2 & P2-3: legacy vault_asks rotated signers do not consume scan budget, and retired signer updates legacy compat rows"
+        "blackbox HTTP: two members' devices claiming one device id in a moved workspace: both box certificates and asks survive": [
+          "Rotated signers do not consume the scan budget and colliding signers retain separate certificates and asks"
         ]
       },
       "node_internal": [
         {
-          "assertion": "EXPLAIN QUERY PLAN of the per-vault ask reads (by device list, same-at and older-at keyset pages) seeks vault_asks_vault_at with no TEMP B-TREE; a counting SQL function over vault_asks sees 1 row inspected for the viewer's ask past 700 unrelated and revoked rows and under 100 across every vault with 300 active devices; VaultStore.asksForVaults called directly with 200 and 300 active devices gives the one ask",
+          "assertion": "EXPLAIN QUERY PLAN of the per-vault ask reads (by device list, same-at and older-at keyset pages) seeks vault_ask_signers_vault_at with no TEMP B-TREE; a counting SQL function over vault_ask_signers sees 1 row inspected for the viewer's ask past 700 unrelated and revoked rows and under 100 across every vault with 300 active devices; VaultStore.asksForVaults called directly with 200 and 300 active devices gives the one ask",
           "why": "the plan, the rows SQLite inspects (counted by an in-process ask_seen function spliced into the store's prepared statement) and a store method's return value exist only inside the Node process; the binary answers only GET /vault/asks, whose asks (the viewer's alone, past revoked, stale and rotated-signer rows, with 300 active devices) the black-box case asserts",
           "node_tests": [
-            "GET /vault/asks scans only the viewer's vaults via vault_asks_vault_at index (at DESC, no temp sort) and ignores revoked devices"
+            "GET /vault/asks scans only the viewer's vaults via vault_ask_signers_vault_at index (at DESC, no temp sort) and ignores revoked devices"
           ],
           "pion_refs": [
-            "pion/station-host/host_vault/src/vault_p3_store_test.pion::p3(vault-asks-bounded): same-timestamp keyset pagination plans, inspected row upper bound, and 257-device rotated legacy budget",
-            "pion/station-host/host_vault/src/vault_parity_store_test.pion::parity(vault-asks-bounded): GET /vault/asks uses vault_asks_vault_at index, skips revoked/other-vault asks, advances past stale rotated signers, R6 P2-3 compat"
+            "pion/station-host/host_vault/src/vault_p3_store_test.pion::p3(vault-asks-bounded): same-timestamp keyset pagination plans, inspected row upper bound, and 257-device rotated signer budget",
+            "pion/station-host/host_vault/src/vault_parity_store_test.pion::parity(vault-asks-bounded): GET /vault/asks uses vault_ask_signers_vault_at index, skips revoked/other-vault asks, advances past stale rotated signers, signer isolation"
           ]
         }
       ]
@@ -2398,6 +2412,223 @@
       "missing_assertions": [
         "ES256 signing and multi-station same-version item convergence (station/test/vault.test.ts:450-777)",
         "sealed-box Ed25519/X25519 cryptographic vector verification and locked-mode certificate chain validation"
+      ]
+    },
+    {
+      "ts_file": "station/test/telegram.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-telegram.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume"
+      ],
+      "node_cases": {
+        "blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume": [
+          "verifies a token, makes a connect once per bot with a code for its maker, and refuses what is not right",
+          "refuses a bot another station of the workspace holds, and the editing of a bot's identity and users",
+          "binds a user by a code, once, only in a private chat and only while it lasts",
+          "sends an options question as buttons, a text question without, a refused keyboard as numbered words",
+          "answers a button once, from the card as it stands, a second press and a stranger's apart",
+          "takes the buttons off a question that ended some other way",
+          "takes no keyboard off a text card (it has none): Telegram refuses that, and the words still say why it ended",
+          "names its sender to the agent as Telegram calls them, with their @username in the parentheses (`from=\\\"<name> (@<username>)\\\"`)",
+          "stops for a conflict, tries nothing by itself, and starts again once reconnected",
+          "asks from the offset it kept after a restart"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "the pure functions Node's test calls on both stations' shared vectors: MarkdownV2 escaping, splitting, a question's card and its callback data, each kind of update parsed, failures classified, thread addresses, and the state file's bytes",
+          "why": "in-process functions of Node's client and surface; the vectors (station/test/fixtures/telegram-vectors.json) are the one source both stations are held to",
+          "node_tests": [
+            "escapes as the vectors say (shared with the Pion station)",
+            "splits long text, closing and opening a code block at each cut, every piece at most 4096 once converted",
+            "makes the card of a question as the vectors say, its callback data within 64 bytes",
+            "parses each kind of update as the vectors say, and the places of its threads",
+            "classifies failures as the vectors say",
+            "names threads: chats, supergroups, forum topics, and not what is no address",
+            "writes the state file as the Pion station does",
+            "answers a card from before a restart: its words are on the card"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: markdown vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: chunk vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: card vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: thread addresses",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline"
+          ]
+        },
+        {
+          "assertion": "the worker's poll loop on Node's fake fetch and test clock: waits and back-offs as Telegram's retry_after says, a long poll ended at stop, a refused token or set webhook halting it, an offset kept only once the update was taken, a duplicate update taken once, a stranger's message taken for nothing",
+          "why": "Node's TestClock and fetch double; the binary's own poll, 409 stop and offset resume are the black-box case's",
+          "node_tests": [
+            "waits as Telegram's retry_after says, and backs off 1 s to 60 s, telling of it from the third failure",
+            "ends a long poll that is out when it stops, asks nothing after, and takes no 409 after",
+            "stops for a refused token, with a word of its own, and for a webhook that is set",
+            "keeps an update's offset only once it is kept, and asks for it again after a failure",
+            "leaves one message once in the hub when an update comes again",
+            "takes a stranger's message for nothing: no event, no answer, and its offset kept all the same"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: an offset is kept only after delivery, and a failed update comes again",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram poll steps: halt, wait as asked, back off quietly then say so",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state keeps what it does not own and prunes what left"
+          ]
+        },
+        {
+          "assertion": "the client's and the surface's sends and downloads against Node's fake Bot API: a file's size and kind, a download by its id and its limit, a blocked bot's words and a supergroup's migration, what Telegram's status says (never a URL or the token), a failed parse then a refused keyboard and the other way round",
+          "why": "a fake fetch and the surface's in-process methods; the Pion calls go through one worker and are held to the same words by the shared send matrix",
+          "node_tests": [
+            "refuses a file over 50 MB before it sends anything, sends images as photos and the rest as documents",
+            "downloads by getFile and the file url, and stops a stream at the limit",
+            "downloads a file by its id, refuses one Telegram does not give",
+            "tells a blocked bot's agent why, waits a short retry_after once, and sends to the supergroup a group became",
+            "reports Telegram's status, never a URL or the token, and asks only api.telegram.org",
+            "sends text as MarkdownV2, once more as plain text where Telegram cannot read it",
+            "says the numbered words as plain words when the keyboard is refused first and then the markup",
+            "says the numbered words as plain words when the markup is refused first and then the keyboard",
+            "answers under a numeric message only: a button's cb- answer is posted plainly in the thread"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a reply goes under a numeric message only, a button's cb- answer plainly in the thread",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram errors never carry the token",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram uploads say sizes as Telegram people read them",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a keyboard Telegram refuses gives the numbered words, as markup or as plain words by what stands",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: requests carry no more than the API asks, and a file path is safe",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix"
+          ]
+        },
+        {
+          "assertion": "the pairing's rules on Node's parts: a code kept ten minutes and five wrong ones silencing a person, the 21st user refused, a text of letters outside ASCII answered as wrong, a connect gone between the check and the write, codes made and users unbound, a full connect given no code again, no token in the overview and a deleted connect's state dropped",
+          "why": "Node's in-process pairings and config; the binary's pairing, used once, is the black-box case's",
+          "node_tests": [
+            "refuses a code after ten minutes, and goes quiet after five wrong ones",
+            "refuses a 21st user, and never gives a user the pairing of another connect",
+            "answers a code with letters outside ASCII as wrong, moves on, and still pairs the next stranger",
+            "answers wrong, not paired, when the connect went between the check and the write",
+            "makes codes and unbinds users for those who may, and keeps a bot's offset when its token changes, refusing another bot's",
+            "gives a bot's connect that is full of people no new code when it is made again, as asking its code does",
+            "keeps no token in the overview and drops a deleted connect's state and codes",
+            "a pairing for a connect deleted during the recheck is 404, not 500, and one that began moving or filled up there is refused"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing codes are eight characters of the alphabet",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing: a text is no code unless it has a code's shape, and what a stranger sends cannot get past it",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram pairing: nothing is written once the connect is gone, full, or the person is in it",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram connect: one with as many people as it takes is full, so no code is made for it again either",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::telegram_entry keeps bot, token and users read-only on edit, and takes none new through it",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a new connect is checked again where it is written: the caller's refusal first, then a claim another station made meanwhile"
+          ]
+        },
+        {
+          "assertion": "a Telegram connect described to another station: its mention, link, calls, bot identity and no begin, and a person mentioned by a station that runs the chat for it",
+          "why": "Node's describe and its remote surface in process; the binary builds the same `described` for its forwarded events",
+          "node_tests": [
+            "describes a Telegram connect to another station as its surface is"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/connect_peer_test.pion::a Telegram connect is described to another station as Node describes it",
+            "pion/station-host/host_sessions/src/connect_peer_test.pion::a Telegram connect with no live bot id says the bot's id its entry keeps, as Node's describe does"
+          ]
+        },
+        {
+          "assertion": "the connect's status as the station keeps its place in the bot's updates: a state file it cannot read is never written over and says so while offsets are held in memory, a write that fails is said until one is kept, and three failed batches in a row say the station cannot take the messages until one is taken",
+          "why": "Node's in-process surface and state file against a fake Bot API; the Pion worker decides the same by `telegram_batch_status` and `telegram_not_kept`",
+          "node_tests": [
+            "never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so",
+            "says the station cannot keep messages after three failed batches, and clears it once one is taken",
+            "writes again, as the Pion station does, once a file it could not read is mended",
+            "leaves no pairing code past its time in the file, whatever writes it",
+            "a pairing code whose write fails is answered 503 pairingNotKept, kept nowhere and not told; the next one is kept",
+            "a code whose write failed brings back the one it replaced only where its member has no live code since",
+            "a state file mended with a later offset than the one held is asked from the later one, and an earlier one never takes it back"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that could not be read is written again once it is mended",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a write leaves no code past its time in the file",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status comes back to open once the state file can be written again",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status says the station cannot keep messages from the third failed batch in a row, on each until it is said",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::after a rate limit, a batch that still fails says the station cannot keep messages again"
+          ]
+        },
+        {
+          "assertion": "a Telegram update is acked only when it is durably handled: a new chat refused for good (the policy, an ACP connect with no account) moves the offset on and is told in its thread, a store error keeps the offset, and a photo whose file cannot be recorded is not kept without it",
+          "why": "Node's hub and the in-process surface against a fake Bot API; the Pion station decides the same by `inbound_refused_for_good` and the one transaction of `handle_connect_inbound_in_db`",
+          "node_tests": [
+            "keeps a photo's file when its update comes again after the files could not be written",
+            "a refused chat's notice that Telegram refuses for now keeps the offset; one it can never take is passed",
+            "tells a refused chat's thread once, again only to a message that mentions the bot or after a notice that did not go",
+            "tells a refused chat of a connect that is not Telegram's every time, as before Telegram was added"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::inbound_refused_for_good: what only this chat's account can put right, and not a store's error",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice the pool cannot take is not acked and its thread's mark is undone, so the next delivery tells it",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice Telegram refuses for now is not acked and its mark is undone; sent on the next delivery, it is acked",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice Telegram can never take (403, a chat or topic gone) is acked, so a dead chat holds no other back",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a stopped pool drains a queued refusal as not acked: the update comes again after a restart"
+          ]
+        },
+        {
+          "assertion": "a Telegram connect is not changed while it is moving, even when the move begins while Telegram is asked, and a bot another workspace of the station connected is refused in words that name nothing of it, where it is asked and where it is written",
+          "why": "Node's route handlers over a fake Bot API; the Pion member door decides the same by `tg_moving`, `tg_bot_in_use` and the guard of `add_connect_held_guarded`",
+          "node_tests": [
+            "refuses to change a moving connect's token, even when the move starts while Telegram is asked",
+            "refuses a create whose id another station of the workspace already holds",
+            "refuses a bot another workspace of this station connected, naming nothing of it, and stays idempotent in its own",
+            "tells a person whose pairing code the station cannot keep what to do next, and a connect just made stays without one",
+            "refuses a create of a bot another workspace connects while this one is being made, where it writes",
+            "a connect added while another station claimed it meanwhile is refused where it is written",
+            "a reused connect that is full or moving at write time is refused as the first look refuses it",
+            "a token change for a connect deleted while Telegram was asked is 404 and writes nothing",
+            "a token change for a connect whose bot was another meanwhile is refused where it is written",
+            "two creates of one bot in one workspace at once give one connect and the same id",
+            "a create whose id another connect of the workspace took while the station asked who holds the bot is 409 and overwrites nothing"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a bot another workspace of this station connected is refused, naming nothing of it, and its own workspace's is no one's else",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a connect that is moving is refused with its words, wherever the check is made",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a create whose bot this workspace connected meanwhile reuses that connect where it is written, and another workspace's still refuses it",
+            "pion/station-host/host_sessions/src/telegram_routes_test.pion::a new connect is checked again where it is written: the caller's refusal first, then a claim another station made meanwhile",
+            "pion/station-host/host_sessions/src/connects_routes_test.pion::a new connect as putConnect writes it: run checked, owner, joined workspace, routing for managers"
+          ]
+        },
+        {
+          "assertion": "a long card whose keyboard Telegram refuses ends with every option numbered and no part sent twice, the message it is ended on is its last, and a long text card is ended on its last message",
+          "why": "Node's surface against a fake Bot API; the Pion station cuts the numbered words by the same `tg_fallback_chunks` over the shared vectors, and decides the message a card is ended on by `tg_card_is_asked`",
+          "node_tests": [
+            "a long options card whose keyboard is refused ends with every option numbered, never its first part again",
+            "a keyboard refused on a card whose printed lines run over several messages sends no earlier part again",
+            "a long text card is ended on its last message",
+            "says a refused keyboard's last message in numbered words as the vectors say",
+            "a card sent as plain words is ended in plain words, and one sent as numbered words after a restart too",
+            "keeps at most 200 ways of sending, the oldest let go, and drops those of a connect that left"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: keyboard fallback vectors",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a text card's last message is the one it is ended on, as a question's with its keyboard is",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state keeps how a card's message was sent after the pairings, left out when none, bounded, pruned with its connect, and as Node writes it",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram card end: a card ends as its message was sent: as plain words, as numbered words with no keyboard to take off, or both"
+          ]
+        },
+        {
+          "assertion": "a person with no username named to the agent by their numeric id",
+          "why": "the agent's prompt is made by Node's formatInbound; the binary's prompt for a person with a username is the black-box case's",
+          "node_tests": [
+            "names a sender with no username by their numeric id (`from=\\\"<name> (<id>)\\\"`)"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/inbound_format_test.pion::inbound: a person on a connect goes by the name its connect learned of them, else by their id"
+          ]
+        }
       ]
     },
     {

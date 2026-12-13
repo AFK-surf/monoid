@@ -853,7 +853,7 @@ fn carry_gather_in(
       }
     }
     // (none of what the runtimes ran by where a move takes the chat alone: it goes on afresh there, `resumeLost`)
-    let (found, _) = if history { finder.sources(data, [], valid_ids, looked, anywhere=true) } else { ([], false) }
+    let (found, _) = if history { finder.transfer_sources(data, [], valid_ids, looked, anywhere=true) } else { ([], false) }
     for fi in 0..<found.length() {
       let (path, kind) = found[fi]
       let actual = if files.exists(path) { path } else { path + ".zst" }
@@ -1221,7 +1221,7 @@ fn carry_sizes_in_db(
         valid_ids.push(ids[i])
       }
     }
-    let (found, _) = finder.sources(data, [], valid_ids, looked, anywhere=true)
+    let (found, _) = finder.transfer_sources(data, [], valid_ids, looked, anywhere=true)
     for fi in 0..<found.length() {
       let (path, kind) = found[fi]
       let at = if files.exists(path) { path } else { path + ".zst" }

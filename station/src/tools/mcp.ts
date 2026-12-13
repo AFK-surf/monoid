@@ -204,16 +204,46 @@ export function fitted(tools: readonly Tool[], budget: number): { declared: Tool
   const least = weight(indirectTool(queue, 0));
   const kept = [...core];
   let keptWeight = coreWeight;
+  const pushed: Tool[] = [];
   for (const t of priority) {
     const tw = weights.get(t)!;
     if (keptWeight + tw + least <= budget) {
       kept.push(t);
+      pushed.push(t);
       keptWeight += tw;
     }
   }
   const keptSet = new Set(kept);
-  const left = queue.filter((t) => !keptSet.has(t));
+  let left = queue.filter((t) => !keptSet.has(t));
+  // (`least` counted every tool behind INDIRECT: with fewer, its groups may name a longer ninth one, so the last kept go
+  // back behind it until it fits; none, as a rule)
+  while (pushed.length > 0 && left.length > 0 && keptWeight + weight(indirectTool(left, 0)) > budget) {
+    const t = pushed.pop()!;
+    keptSet.delete(t);
+    keptWeight -= weights.get(t)!;
+    left = queue.filter((x) => !keptSet.has(x));
+  }
   return { declared: visible.filter((t) => keptSet.has(t)), indirect: left, room: budget - keptWeight };
+}
+
+/// The most of `groupsOf`'s groups named.
+const GROUPS_NAMED = 8;
+
+/// Who gives the tools `station_tool` names none of (`, including cft: 50, github: 40, ...`): each server by its
+/// prefix (`<server>__<tool>`), the station's own as `station`, most first, then by name; the first `GROUPS_NAMED`.
+/// A count alone told the model nothing of a server it had been given, which it then took for not mounted (Pion
+/// `registry.pion` `groups_of`).
+function groupsOf(rest: readonly Tool[]): string {
+  const counts = new Map<string, number>();
+  for (const t of rest) {
+    const at = t.name.indexOf("__");
+    const group = at > 0 ? t.name.slice(0, at) : "station";
+    counts.set(group, (counts.get(group) ?? 0) + 1);
+  }
+  if (counts.size === 0) return "";
+  const sorted = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const named = sorted.slice(0, GROUPS_NAMED).map(([g, n]) => `${g}: ${n}`).join(", ");
+  return `, including ${named}${sorted.length > GROUPS_NAMED ? ", ..." : ""}`;
 }
 
 /// The tool that calls one left undeclared by name: given only `name`, it answers that tool's description and
@@ -227,7 +257,7 @@ export function indirectTool(rest: readonly Tool[], room = Infinity): Tool {
   const args = { type: "object", description: "The tool's arguments, as its parameters say." };
   const countOnly = (): Tool => ({
     name: INDIRECT,
-    description: `Call a station tool not declared to you (${rest.length} of them, the station's and its MCP servers'), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it.`,
+    description: `Call a station tool not declared to you (${rest.length} of them${groupsOf(rest)}), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it.`,
     inputSchema: { type: "object", properties: { name: { type: "string" }, arguments: args } },
     run,
   });
@@ -413,14 +443,26 @@ export class McpEndpoint {
   /// the EVERY_TURN ones with its runtime's `loaded`, whose bytes its budget counts. A runtime that needs nothing is
   /// declared them byte for byte as before there was any of this: some validate or weigh what they are given.
   private listed(session: string, extra: readonly Tool[] = [], scoped: SessionToolsSnapshot = { tools: [] }): Declared[] {
-    const merged = this.mergeTools(this.tools(), extra, scoped);
+    return this.fit(session, this.mergeTools(this.tools(), extra, scoped)).tools;
+  }
+
+  /// `merged` as a session is declared them (`tools`), and those its budget left to INDIRECT alone (`indirect`; every
+  /// one where its runtime has no budget): what `station_tool` with no name lists, so the two are each other's
+  /// complement.
+  private fit(session: string, merged: readonly Tool[]): { tools: Declared[]; indirect: Tool[] } {
     const visible = merged.filter((t) => !HIDDEN_SET.has(t.name));
     const { budget, loaded } = this.listing?.(session) ?? {};
     const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN_SET.has(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
-    if (budget === undefined) return visible.map(say);
+    if (budget === undefined) return { tools: visible.map(say), indirect: visible.filter((t) => t.name !== INDIRECT) };
     const marks = loaded === undefined ? 0 : visible.reduce((n, t) => (EVERY_TURN_SET.has(t.name) ? n + Buffer.byteLength(JSON.stringify(say(t))) - weight(t) : n), 0);
     const { declared: fit, indirect, room } = fitted(visible, budget - marks);
-    return (indirect.length === 0 ? fit : [...fit, indirectTool(indirect, room)]).map(say);
+    return { tools: (indirect.length === 0 ? fit : [...fit, indirectTool(indirect, room)]).map(say), indirect };
+  }
+
+  /// The station's own tools a session reaches at `/mcp/core`: none of a server's, none it is withheld.
+  private async coreTools(session: string, scoped: SessionToolsSnapshot): Promise<Tool[]> {
+    const extra = this.dynamicTools ? (await this.dynamicTools(session).catch(() => [])).filter((t) => !t.mcpServer) : [];
+    return this.mergeTools(this.tools().filter((t) => !t.mcpServer), extra, { tools: [], withheld: scoped.withheld });
   }
 
   /// What a Claude process of `session` mounts besides `stillfail` (each `sf-<display>` -> `/mcp/x/<mount>`; snapshot
@@ -514,16 +556,9 @@ export class McpEndpoint {
       case "tools/list": {
         this.heardBy.set(session, this.heard(session) + 1);
         if (scope.kind === "core") {
-          const [extra, scoped] = await Promise.all([
-            this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
-            this.coreScoped(session),
-          ]);
-          const nativeExtra = extra.filter((t) => !t.mcpServer);
-          const coreTools = this.tools().filter((t) => !t.mcpServer);
-          const merged = this.mergeTools(coreTools, nativeExtra, scoped);
-          const { loaded } = this.listing?.(session) ?? {};
-          const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN_SET.has(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
-          return reply({ result: { tools: merged.filter((t) => !HIDDEN_SET.has(t.name)).map(say) } });
+          // (within its runtime's budget as `/mcp` is: Antigravity mounts it apart too, and some of its CLIs share one
+          // pool of tools among every server)
+          return reply({ result: { tools: this.fit(session, await this.coreTools(session, await this.coreScoped(session))).tools } });
         }
         if (scope.kind === "server") {
           const scoped = await this.readSessionTools(session);
@@ -572,9 +607,11 @@ export class McpEndpoint {
           const extra = this.dynamicTools ? (await this.dynamicTools(session).catch(() => [])).filter((t) => !t.mcpServer) : [];
           const coreBase = this.tools().filter((t) => !t.mcpServer);
           if (name === INDIRECT && !coreBase.some((t) => t.name === INDIRECT)) {
-            const all = this.mergeTools(coreBase, extra, { tools: [], withheld: scoped.withheld }).filter((t) => t.name !== INDIRECT);
+            const merged = this.mergeTools(coreBase, extra, { tools: [], withheld: scoped.withheld });
+            const all = merged.filter((t) => t.name !== INDIRECT);
             if (given.name === undefined || given.name === null || given.name === "") {
-              const lines = all.filter((t) => !HIDDEN.includes(t.name)).map((t) => `${t.name}: ${firstSentence(t.description)}`);
+              // (those `tools/list` left undeclared alone: the station's own, never a server's)
+              const lines = this.fit(session, merged).indirect.map((t) => `${t.name}: ${firstSentence(t.description)}`);
               return reply({ result: { content: [{ type: "text", text: lines.join("\n") }] } });
             }
             const named = typeof given.name === "string" ? all.find((t) => t.name === given.name) : undefined;

@@ -343,7 +343,6 @@ async function setupTwoCoreCluster(opts: {
       keyId: (sub: string) => (ap && sub === ap.sub ? ap.signer.id : sub === "s1" ? newRootSigner.id : realPersonalA.keyId(sub)),
       chain: (sub: string) => (ap && sub === ap.sub ? apDeviceMap : sub === "s1" ? s1DeviceMap : realPersonalA.chain(sub)),
       entries: (sub: string) => (ap && sub === ap.sub ? apChain : sub === "s1" ? newPersonalChain : realPersonalA.entries(sub)),
-      entriesWithPending: (sub: string) => (ap && sub === ap.sub ? apChain : sub === "s1" ? newPersonalChain : realPersonalA.entriesWithPending(sub)),
       pinnedOf: (sub: string) => (ap && sub === ap.sub ? apChain : sub === "s1" ? newPersonalChain : realPersonalA.pinnedOf(sub)),
     };
     const proxyA = new Proxy(realPersonalA, {

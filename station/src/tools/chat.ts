@@ -103,15 +103,15 @@ export const CHAT_POST = {
           },
           "login": {
             "type": "string",
-            "description": "For a login card (required): the id the login tool's start answered."
+            "description": "Login card (required): id returned by login start."
           },
           "station": {
             "type": "string",
-            "description": "For a login card on another station's login: that station's key."
+            "description": "Login card on another station: its station key."
           },
           "options": {
             "type": "array",
-            "description": "For an options card (required): the answers (1 to 6).",
+            "description": "Options card answers (1-6; 2-6 if multiple).",
             "items": {
               "type": "object",
               "properties": {
@@ -125,7 +125,7 @@ export const CHAT_POST = {
                 },
                 "recommended": {
                   "type": "boolean",
-                  "description": "The one you recommend (at most one); the card shows it last."
+                  "description": "Recommended (<=1 if single-select, shown last)."
                 },
                 "action": {
                   "type": "string",
@@ -142,13 +142,17 @@ export const CHAT_POST = {
               "additionalProperties": false
             }
           },
+          "multiple": {
+            "type": "boolean",
+            "description": "Allow picking multiple options."
+          },
           "assignee": {
             "type": "string",
             "description": "The email of the person who must decide, from the conversation: the card is in their 待处理 alone. Always set it."
           },
           "placeholder": {
             "type": "string",
-            "description": "For a text card: a hint shown in the empty field (sk_test_…)."
+            "description": "Text card: hint in empty field (sk_test_…)."
           }
         },
         "required": [
@@ -416,7 +420,7 @@ export const CHAT_CREATE = {
       "runtime": {
         "type": "string",
         "enum": RUNTIME_KINDS,
-        "description": "Its agent's runtime (dsh: DeepSeek Harness, grok: Grok Build, cursor: Cursor, devin: Devin, hermes: Hermes Agent, agy: Antigravity CLI, pi: Pi, copilot: GitHub Copilot, kiro: Kiro, fx: Vercel's fx). With a model and no runtime: the opener's runtime."
+        "description": "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, mar: Monoid Agent Runtime). Model alone uses opener's runtime."
       },
       "profile": { "type": "string", "description": "Profile ID or unique name." },
       "model": {
@@ -425,7 +429,7 @@ export const CHAT_CREATE = {
       },
       "effort": {
         "type": "string",
-        "description": "Its agent's reasoning effort. Default: the one that person has opened most chats with on that runtime and model there lately, else its model's."
+        "description": "Reasoning effort. Defaults to the person's most used lately for this station, runtime and model, else the model's default."
       },
       "speed": {
         "type": "string",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopened
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
-import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS } from "../src/agents/acp.ts";
+import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS, MCP_SCOPE_HEADER, splitMcpServers } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
@@ -79,6 +79,14 @@ async function until(f: () => boolean | Promise<boolean>) {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+/// Settles once every process that opened `fifo` for writing has ended (its reader sees the end).
+const fifoClosed = (fifo: string) =>
+  new Promise<void>((resolve, reject) => {
+    const r = createReadStream(fifo);
+    r.on("data", () => {});
+    r.once("end", () => resolve());
+    r.once("error", reject);
+  });
 // How many processes went deaf for a marker file (fake/agy.mjs `wentDeaf`): a stall test moves its clock only after the
 // process it ends has taken its marker. The fake writes the prompt to `.rpc` and says its first chunks before it takes
 // the marker, so a process ended in between left the marker to the next process, which then went deaf in its place.
@@ -119,7 +127,7 @@ test("a Gemini key runs the Antigravity CLI in its profile's files, with the sta
   const started = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!);
   assert.deepEqual(started.args, ["acp", "--gemini-dir", geminiDir(options.profile.home), "--dangerously-skip-permissions", "--disable-telemetry"]);
   assert.equal(started.key, "gemini-key");
-  assert.equal(started.updates, "1");
+  assert.equal(started.updates, "true", "agy takes only \"true\" to keep its updater off");
   const opened = rpc(dump).find((m) => m.method === "session/new").params;
   assert.equal(opened.mcpServers[0].headers[0].value, "Bearer test-token");
   assert.equal(opened._meta.antigravity.systemPrompt.append, "Use chat_post to answer.");
@@ -152,6 +160,43 @@ test("a Gemini key runs the Antigravity CLI in its profile's files, with the sta
   await until(() => ended(events).length === 1);
   assert.doesNotMatch(readFileSync(path, "utf8"), /past replay/);
   await resumed.dispose();
+});
+
+test("each third-party server an Antigravity session is given is its own MCP server beside stillfail, on session/new and session/load alike", async () => {
+  const { options, events, driver, dump } = setup();
+  const servers = ["cft=cft", "github", "a b=open loop@st1", "cft=other"];
+  const session = await driver.open({ ...options, mcpServers: servers }, (e) => events.push(e));
+  const auth = [{ name: "Authorization", value: "Bearer test-token" }];
+  const want = [
+    { type: "http", name: "stillfail", url: "http://127.0.0.1:12345/mcp/core", headers: auth },
+    { type: "http", name: "sf-cft", url: "http://127.0.0.1:12345/mcp/x/cft%3Dcft", headers: auth },
+    { type: "http", name: "sf-github", url: "http://127.0.0.1:12345/mcp/x/github", headers: auth },
+    { type: "http", name: "sf-a b", url: "http://127.0.0.1:12345/mcp/x/a%20b%3Dopen%20loop%40st1", headers: auth },
+  ];
+  assert.deepEqual(rpc(dump).find((m) => m.method === "session/new").params.mcpServers, want);
+  const id = session.id();
+  await session.dispose();
+  const resumed = await driver.open({ ...options, mcpServers: servers, resume: id }, (e) => events.push(e));
+  assert.deepEqual(rpc(dump).filter((m) => m.method === "session/load").at(-1).params.mcpServers, want);
+  await resumed.dispose();
+  // A session given no local tools mounts no server but the station's own.
+  const bare = await driver.open({ ...options, mcpServers: servers, noLocalTools: true }, (e) => events.push(e));
+  assert.deepEqual(rpc(dump).filter((m) => m.method === "session/new").at(-1).params.mcpServers, [want[0]]);
+  await bare.dispose();
+});
+
+test("over unix:// every mount keeps the socket's URL and names its scope in X-Stillfail-Mcp-Scope", () => {
+  const url = "unix:///data/run/mcp.sock";
+  const got = splitMcpServers(url, "tok", ["cft=cft", "a b@st1"]);
+  const auth = { name: "Authorization", value: "Bearer tok" };
+  assert.deepEqual(got, [
+    { type: "http", name: "stillfail", url, headers: [auth, { name: MCP_SCOPE_HEADER, value: "core" }] },
+    { type: "http", name: "sf-cft", url, headers: [auth, { name: MCP_SCOPE_HEADER, value: "x:cft%3Dcft" }] },
+    { type: "http", name: "sf-a b", url, headers: [auth, { name: MCP_SCOPE_HEADER, value: "x:a%20b%40st1" }] },
+  ]);
+  assert.ok(got.every((m) => m.url.startsWith("unix://")), "no mount falls back to HTTP");
+  // (an address already at `/mcp/core` is the same door)
+  assert.equal(splitMcpServers("http://127.0.0.1:1/mcp/core", "tok", [])[0].url, "http://127.0.0.1:1/mcp/core");
 });
 
 test("a conversation the station kept but its CLI does not is not taken up: failed before anything starts, so the session goes on afresh; one another home of the station keeps is brought in and taken up", async () => {
@@ -2696,7 +2741,7 @@ test("which profiles run it, and none of the machine's Google accounts", (t) => 
 test("a Google account: signed in in its terminal interface (the way chosen, Google's page relayed, the code pasted back), in the profile's files; then checked, and its sessions run on it", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "google");
   const dump = join(data, "google-dump");
-  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, GEMINI_API_KEY: "machine-key", SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 22" } as Record<string, string>;
+  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, AGY_UNIFIED_LOGIN: "1", GEMINI_API_KEY: "machine-key", SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 22" } as Record<string, string>;
   const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
   const wait = async (state: LoginState) => until(() => logins.get("g")?.state === state);
   const check = () => checkProfile({ runtime: "agy", kind: "subscription", key: "", via: {}, home, env, machine: false, lang: "en" });
@@ -2706,9 +2751,11 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
     await wait("needs_code");
     assert.match(logins.get("g")!.url ?? "", /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?.*redirect_uri=https%3A%2F%2Fantigravity\.google%2Foauth-callback/);
     const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
+    assert.equal(run.unifiedLogin, "0");
     // Its HOME an empty directory of its own (its sign-in copied into the profile's agy/ once done), its sign-in kept in a
     // file there (AGY_FILE_TOKENS), its question to the terminal answered; none of the machine's keys.
     assert.deepEqual([run.args, run.home, run.remote, run.key, run.fileTokens, run.forceFileTokens], [[], run.home, null, null, AGY_FILE_TOKENS.SSH_CLIENT, AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE]);
+    assert.equal(run.updates, "true");
     // (its run and its manager's mark: one before it, or another manager's with the same run, is not taken for it)
     const g1 = join(data, "run", "agy-login", "g-1-");
     assert.ok(run.home.startsWith(g1) && /^[0-9a-f]{8}$/.test(run.home.slice(g1.length)), run.home);
@@ -2728,6 +2775,7 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
   const { options, driver } = setup();
   const signed = { ...options, profile: { ...options.profile, home, access: { kind: "subscription" } } };
   assert.equal(agyEnv(signed).GEMINI_API_KEY, undefined);
+  assert.equal(agyEnv({ ...signed, profile: { ...signed.profile, env: { AGY_UNIFIED_LOGIN: "1" } } }).AGY_UNIFIED_LOGIN, "1");
   const s = await driver.open(signed, () => {});
   await s.dispose();
 });
@@ -2735,13 +2783,15 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
 test("a company's Google account: signed in by Google Cloud's way, its licence chosen, not done on its first file with only a token", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "company");
   const dump = join(data, "company-dump");
-  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, FAKE_AGY_LICENSES: "1" } as Record<string, string>;
+  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, AGY_UNIFIED_LOGIN: "1", FAKE_AGY_LICENSES: "1" } as Record<string, string>;
   const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
   const wait = async (state: LoginState) => until(() => logins.get("c")?.state === state);
   try {
     await logins.start({ id: "c", runtime: "agy", home, enterprise: true }, "en");
     await wait("needs_code");
     assert.match(logins.get("c")!.url ?? "", /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/);
+    const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
+    assert.equal(run.unifiedLogin, "0");
     await logins.submitCode("c", "4/0Ab-company", "en");
     await wait("done");
     // Its second way (the arrow down, then Enter), Continue with Google Cloud, the code, then its licence.
@@ -3012,6 +3062,7 @@ test("signed in again over a sign-in there is (a person's and a company's): `agy
       await logins.start({ id: "a", runtime: "agy", home, ...(enterprise ? { enterprise } : {}) }, "en");
       await wait("needs_code");
       const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
+      assert.equal(run.unifiedLogin, "0");
       assert.equal(run.fileTokens, AGY_FILE_TOKENS.SSH_CLIENT);
       assert.equal(run.forceFileTokens, AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE);
       assert.ok(run.home.startsWith(join(data, "run", "agy-login")), run.home);
@@ -3159,6 +3210,40 @@ test("a company's sign-in that `agy` refuses after its code ends at once saying 
   }
 });
 
+test("a sign-in menu this station does not answer (`agy`'s unified one, or a plan asked after its code) fails at once saying what it shows, its clock never moved, its HOME gone", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
+  const time = testClock();
+  const left = join(data, "run", "agy-login");
+  const stages = (id: string) => (existsSync(left) ? readdirSync(left).filter((n) => n.startsWith(`${id}-`)) : []);
+  const [prefix, suffix] = tr("en", "station.login.agyUnsupportedMenu", { screen: "\u0000" }).split("\u0000");
+  for (const [id, mode, enterprise, shown] of [
+    ["um", "menu", false, /Sign in to your account.*Continue with Google.*Use enterprise SSO/],
+    ["ue", "menu", true, /Sign in to your account.*Use enterprise SSO/],
+    ["up", "plan", false, /Select a plan:/],
+    ["uf", "plan-for", false, /Select a plan for lin@example\.com:/],
+  ] as const) {
+    const env = { ...process.env, PATH: fake, FAKE_DUMP: join(data, `${id}-dump`), FAKE_AGY_UNIFIED: mode } as Record<string, string>;
+    const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env, time.clock);
+    try {
+      await logins.start({ id, runtime: "agy", home: join(data, id), enterprise }, "en");
+      if (mode !== "menu") {
+        await until(() => logins.get(id)?.state === "needs_code");
+        await logins.submitCode(id, "4/0Ab-plan", "en");
+      }
+      await until(() => logins.get(id)?.state === "failed");
+      const error = logins.get(id)!.error ?? "";
+      assert.ok(error.startsWith(prefix) && error.endsWith(suffix), error);
+      const screen = error.slice(prefix.length, error.length - suffix.length);
+      assert.match(screen, shown);
+      assert.ok([...screen].length <= 301, screen);
+      // (no sign-in written in the profile)
+      assert.equal(existsSync(agyToken(join(data, id))), false);
+      await until(() => stages(id).length === 0);
+    } finally {
+      await logins.close();
+    }
+  }
+});
+
 test("a Google account's tier, as people know its plan; a sign-in's file whole only with a company's licence or project; renewed and lent with what it holds", async () => {
   const plans = [
     ["free-tier", "Free"],
@@ -3214,6 +3299,7 @@ test("a Google account's tier, as people know its plan; a sign-in's file whole o
   const renewEnv = JSON.parse(readFileSync(renewDump, "utf8").trim().split("\n")[0]!);
   assert.equal(renewEnv.home, join(agyHome(home), "renewing"));
   assert.equal(renewEnv.userProfile, join(agyHome(home), "renewing"));
+  assert.equal(renewEnv.updates, "true");
   const renewed = JSON.parse(readFileSync(agyToken(home), "utf8"));
   assert.deepEqual([renewed.token.access_token, renewed.token.refresh_token, renewed.project_id, renewed.region, renewed.user_tier, renewed.tier_display_name], ["renewed", "r", "p", "us-central1", "gcp-ge-ultra-tier", "Gemini Enterprise Ultra"]);
 });
@@ -3231,7 +3317,7 @@ test("a Google account's sign-in: refused at once where there is no terminal; wi
   }
   const q = await checkQuota({ id: "p", runtime: "agy", home: join(data, "no-signin"), access: { kind: "subscription" } } as never, {}, undefined, undefined, "en");
   assert.deepEqual([q.state, q.detail], ["unavailable", tr("en", "station.quota.signInExpired")]);
-  assert.equal(loginCommand("agy", "/h"), `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=/h/agy agy`);
+  assert.equal(loginCommand("agy", "/h"), `AGY_UNIFIED_LOGIN=0 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=/h/agy agy`);
 });
 
 test("an Antigravity CLI account's Gemini and Claude / GPT windows weigh only on their own models in the pool", () => {
@@ -4638,9 +4724,14 @@ test("Antigravity subscription empty catalog surfaces invalid_grant or verificat
     return { ...built, options: { ...built.options, profile: subProfile } };
   };
 
-  // 1. Revoked OAuth token (`invalid_grant`): fails immediately as auth, never retries AGY_CATALOG_RETRY_MS.
+  // 1. Revoked OAuth token (`invalid_grant`): fails immediately as auth, never retries AGY_CATALOG_RETRY_MS. What its
+  // `agy -p /usage` left running (its updater) ends with it, the probe ended as a group (FB-152).
+  const childFifo = join(data, "probe-child.fifo");
+  spawnSync("mkfifo", [childFifo]);
+  const childGone = fifoClosed(childFifo);
   const revoked = mkSub({
     FAKE_AGY_OFFLINE: "100",
+    FAKE_AGY_CHILD: childFifo,
     FAKE_AGY_USAGE_ERROR: 'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"',
   });
   const time1 = testClock();
@@ -4664,6 +4755,8 @@ test("Antigravity subscription empty catalog surfaces invalid_grant or verificat
     .find((l) => Array.isArray(l.args) && l.args.includes("/usage"));
   assert.equal(usageLine?.home, agyHome(revoked.options.profile.home));
   assert.equal(usageLine?.userProfile, agyHome(revoked.options.profile.home));
+  assert.equal(usageLine?.updates, "true");
+  await childGone;
 
   // 2. Account verification gate (`Verify your account`): fails immediately with verification link, no retries.
   const verifyUrl = "https://accounts.google.com/v3/signin/continue?plt=test-token";
@@ -4885,7 +4978,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
   assert.equal(startNoSock.agyProxyUrl, null, "proxy must stay off when <data>/run/mcp.sock is not listening");
   assert.equal(startNoSock.nodeDebug, "http", "diagnostic env preserved when proxy is inactive");
   const openNoSock = readFileSync(`${noSockSub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-  assert.equal(openNoSock?.params?.mcpServers?.[0]?.url, noSockSub.options.mcpUrl);
+  assert.equal(openNoSock?.params?.mcpServers?.[0]?.url, `${noSockSub.options.mcpUrl}/core`);
   await sNoSock.dispose();
 
   if (process.platform !== "win32") {
@@ -4933,7 +5026,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(startNoBin.nodeDebug, "http", "diagnostic env preserved when binary is absent");
     assert.equal(existsSync(`${noBinSub.dump}.version`), false, "agy --version must NOT be probed when binary is absent");
     const openNoBin = readFileSync(`${noBinSub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-    assert.equal(openNoBin?.params?.mcpServers?.[0]?.url, noBinSub.options.mcpUrl, "fail-open keeps HTTP MCP URL");
+    assert.equal(openNoBin?.params?.mcpServers?.[0]?.url, `${noBinSub.options.mcpUrl}/core`, "fail-open keeps HTTP MCP URL");
     await sNoBin.dispose();
 
     const proxyDriver = new AgyDriver({ data, upstreamProxy: true, proxyBinary: testProxyBin });
@@ -4952,7 +5045,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(existsSync(`${defaultOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is unset");
     assert.equal(existsSync(join(data, "run", "agy-state", runnerId("agy", defaultOff.options.key))), false, "direct launch must not eagerly mkdir proxy stateDir");
     const openDefaultOff = readFileSync(`${defaultOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-    assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, defaultOff.options.mcpUrl, "default off keeps HTTP MCP URL");
+    assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, `${defaultOff.options.mcpUrl}/core`, "default off keeps HTTP MCP URL");
     await sDefaultOff.dispose();
 
     // 1. Turned on (`agyFastReset: true`): consumer subscription wraps with `stillfail-station-pion agy-upstream-proxy`,
@@ -4984,6 +5077,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       const rpcs = readFileSync(`${sub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
       const openRpc = rpcs.find((r) => r.method === "session/new");
       assert.equal(openRpc?.params?.mcpServers?.[0]?.url, expectedUnixUrl, "session/new must route station MCP over unix://<data>/run/mcp.sock");
+      assert.deepEqual(openRpc?.params?.mcpServers?.[0]?.headers?.[1], { name: MCP_SCOPE_HEADER, value: "core" }, "stillfail names its scope over unix://");
       assert.equal(statSync(mcpSocket(data)).mode & 0o777, 0o600);
       assert.equal(s1.toolsUrl, sub.options.mcpUrl, "toolsUrl continues tracking the station HTTP MCP URL");
       const sid1 = s1.id();
@@ -5036,7 +5130,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       assert.equal(startToggledOff.nodeDebug, "http", "diagnostic env preserved when agyFastReset is toggled off");
       assert.equal(existsSync(`${toggledOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is false");
       const openToggledOff = readFileSync(`${toggledOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-      assert.equal(openToggledOff?.params?.mcpServers?.[0]?.url, toggledOff.options.mcpUrl, "toggled off restores HTTP MCP URL");
+      assert.equal(openToggledOff?.params?.mcpServers?.[0]?.url, `${toggledOff.options.mcpUrl}/core`, "toggled off restores HTTP MCP URL");
       await sToggledOff.dispose();
     } else {
       assert.equal(start1.agyProxyUrl, null, "Windows falls back directly to agy");
@@ -5051,7 +5145,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       assert.equal(startU.agyProxyUrl, null, `unverified agy version ${ver} must skip proxy`);
       assert.equal(startU.nodeDebug, "http", `diagnostic env must stay intact when proxy is inactive (${ver})`);
       const openU = readFileSync(`${unver.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
-      assert.equal(openU?.params?.mcpServers?.[0]?.url, unver.options.mcpUrl, "direct agy uses station HTTP MCP URL");
+      assert.equal(openU?.params?.mcpServers?.[0]?.url, `${unver.options.mcpUrl}/core`, "direct agy uses station HTTP MCP URL");
       await su.dispose();
     }
 

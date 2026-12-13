@@ -49,7 +49,7 @@ test "agent_frame_bounds Codex keeps both turns through large notifications" {
   chunks.push((frame_done("one") + frame_done("two")).to_bytes())
   let offsets : Array[Int64] = []
   let keeps : Array[Int64] = []
-  let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [a,b], stale: true,
+  let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(a, ""), (b, "")], stale: true,
     at: fn() -> Int64 { if offsets.length() == 0 { 0L } else { offsets[offsets.length()-1] } },
     before: fn() -> Int64 { 0L }, keep: fn(k : Int64) -> Unit { keeps.push(k) } }
   match codex_actor_loop_on(frame_io(chunks,offsets,[]),account,state,None,run) {
@@ -194,11 +194,11 @@ test "agent_frame_bounds oversized Codex requests, initialization, steering and 
   debug_assert(codex_oversized(io.write,state,"{\"id\":1,\"result\":{") == Err("Codex initialization failed") && !state.ready,"init cannot hang")
   state.ready = true
   let (t,_,_) = cx_make_turn("","a","A","one","{}","",false,sessions)
-  codex_follow(state,CodexRun::none(),t)
+  codex_follow(state, CodexRun::none(), t, "")
   state.turns["a"].thread_id = ""
   debug_assert(codex_oversized(io.write,state,"{\"method\":\"turn/completed\",\"params\":{").is_ok() && state.turns.contains("a"),"no dispatch of a partial notification")
   state.turns["a"].thread_id = "one"
-  state.pending.set(2,Answer::Steer(state.turns["a"]))
+  state.pending.set(2, Answer::Steer(state.turns["a"], "hi", false))
   state.pending.set(3,Answer::Renew)
   debug_assert(codex_oversized(io.write,state,"{\"id\":2,\"method\":\"ask\",\"params\":{").is_ok(),"answer request")
   debug_assert(state.pending.contains(2) && writes.length() == 1 && writes[0].contains("-32601"),"server id independent")
@@ -208,6 +208,25 @@ test "agent_frame_bounds oversized Codex requests, initialization, steering and 
   debug_assert(codex_oversized(io.write,state,"{\"id\":3,\"result\":{").is_ok(),"renew")
   let reports = rdl_drain_requests(sessions)
   debug_assert(reports.length() == 1 && reports[0] is Renewed("p","oversized Codex reply") && !codex_renewing(state),"renew released")
+}
+
+test "agent_frame_bounds an oversized reply cannot erase an accepted Codex steer" {
+  let input = warm_input("thr")
+  let state = arh_codex_state(input)
+  let request = CodexTurn::{ input: input, options: "", prompt: "", stop: input.stop, service_tier: "" }
+  codex_follow(state, CodexRun::none(), request, "remote")
+  state.pending.set(12, Steer(state.turns[input.key], "hi", false))
+  let write = fn(_ : String) -> Result[Unit, String] { panic("no prompt replay") }
+  let frame = fn(json : String) -> Unit { debug_assert(codex_frame(write, state, sched_j(json)).is_ok(), "frame") }
+  frame("{\"id\":12,\"result\":{}}")
+  debug_assert(codex_oversized(write, state, "{\"id\":12,\"result\":{").is_ok(), "oversized duplicate")
+  debug_assert(state.pending.get(12) is Some(Accepted(_, "hi")), "keep the accepted steer")
+  let echo = "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr\",\"turnId\":\"remote\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}}"
+  frame(echo)
+  frame(echo)
+  let reports = rdl_drain_requests(input.sessions)
+  debug_assert(reports.length() == 2 && reports[0] is Written("chat:k", "t-1") && reports[1] is Read("chat:k", "t-1"), "one write and one read")
+  debug_assert(state.pending.length() == 0 && state.turns.contains(input.key), "only the steer was acknowledged")
 }
 
 // One legal line over the old limit, then a line over the current limit.

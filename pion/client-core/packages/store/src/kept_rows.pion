@@ -22,6 +22,8 @@ fn kept_declarations() -> Array[KeptDecl] {
     KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "1"},
     KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, rows TEXT NOT NULL, profiled TEXT, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "9"},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},
+    // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
+    KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},
   ]
 }
 
@@ -140,12 +142,19 @@ pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
   db.verified_tables.set(checked,true)
 }
 
-/// Read a station's kept 7-day usage rollup JSON for `(address, key)` without touching the 60-day `station` row.
+/// The table a rollup of `key` is kept in: the 30 days' (`30:<offset>`) in `usage_rollup_30`, the 7 days' in
+/// `usage_rollup` (`kept.ts` `KEPT.usageRollup30`, `KEPT.usageRollup`).
+pub fn usage_rollup_table(key : String) -> String {
+  if key.starts_with("30:") { "usage_rollup_30" } else { "usage_rollup" }
+}
+
+/// Read a station's kept usage rollup JSON (7-day or 30-day, by `key`) without touching the 60-day `station` row.
 pub fn get_usage_rollup(db : sql::Sql, address : String, key : String) -> sql::SqlResult[Option[String]] {
-  if !db.verified_tables.contains("usage_rollup") {
+  let table = usage_rollup_table(key)
+  if !db.verified_tables.contains(table) {
     return sql::SqlResult::Ok(None)
   }
-  match db.all("SELECT json FROM usage_rollup WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(key)]) {
+  match db.all("SELECT json FROM " + table + " WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(key)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       if rows.length() > 0 {
@@ -168,14 +177,15 @@ fn json_str_array(items : Array[String]) -> String {
   sb.to_string()
 }
 
-/// Batch-read kept 7-day usage rollup JSON rows for `addresses` under `key` without touching `station.json`.
+/// Batch-read kept usage rollup JSON rows (7-day or 30-day, by `key`) for `addresses` without touching `station.json`.
 pub fn get_usage_rollups_batch(db : sql::Sql, addresses : Array[String], key : String) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
-  if !db.verified_tables.contains("usage_rollup") || addresses.length() == 0 {
+  let table = usage_rollup_table(key)
+  if !db.verified_tables.contains(table) || addresses.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
   match db.all(
-    "SELECT address, json FROM usage_rollup WHERE key = ? AND address IN (SELECT value FROM json_each(?))",
+    "SELECT address, json FROM " + table + " WHERE key = ? AND address IN (SELECT value FROM json_each(?))",
     params=[base_codec::json_str(key), base_codec::json_str(json_str_array(addresses))],
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -208,12 +218,14 @@ pub fn stations_with_usage(db : sql::Sql, addresses : Array[String]) -> sql::Sql
   }
 }
 
-/// Persist a station's kept 7-day usage rollup JSON beside its `station(address, 'usage')` row.
+/// Persist a station's kept usage rollup JSON (7-day or 30-day, by `key`, one a station each) beside its
+/// `station(address, 'usage')` row.
 pub fn put_usage_rollup(db : sql::Sql, address : String, key : String, json : String) -> sql::SqlResult[Unit] {
-  if !db.verified_tables.contains("usage_rollup") || db.is_read_only() {
+  let table = usage_rollup_table(key)
+  if !db.verified_tables.contains(table) || db.is_read_only() {
     return sql::SqlResult::Ok(())
   }
-  match db.run("INSERT OR REPLACE INTO usage_rollup (address, key, json) VALUES (?, ?, ?)", params=[
+  match db.run("INSERT OR REPLACE INTO " + table + " (address, key, json) VALUES (?, ?, ?)", params=[
     base_codec::json_str(address),
     base_codec::json_str(key),
     base_codec::json_str(json),

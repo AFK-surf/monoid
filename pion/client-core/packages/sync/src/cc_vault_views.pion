@@ -21,10 +21,14 @@ import "views"
 /// the runtime's own told by `take_vault_touched`.
 fn ClientCore::vault_touched(self : ClientCore, ws : String) -> Unit {
   let deps = self.vault_dependents(ws)
+  let inbox_on = self.inbox_feature_enabled()
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+  if inbox_on {
+    self.device_touch("workspaceMarks")
+  }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    if t.name == "lockPrompts" {
+    if t.name == "lockPrompts" || (inbox_on && t.name == "workspaceMarks") {
       return true
     }
     if t.name == "chat" {
@@ -54,10 +58,14 @@ fn ClientCore::vault_vaults_touched(self : ClientCore) -> Unit {
 }
 
 fn ClientCore::vault_touched_all(self : ClientCore, generation_sent : Bool = false) -> Unit {
+  let inbox_on = self.inbox_feature_enabled()
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+  if inbox_on {
+    self.device_touch("workspaceMarks")
+  }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "lockPrompts" || t.name == "chat"
+    let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "lockPrompts" || t.name == "chat" || (inbox_on && t.name == "workspaceMarks")
     affected && !(generation_sent && is_vault_topic(t.name))
   })
 }
@@ -554,6 +562,10 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     ("requests", base_codec::json_arr([])),
     ("refused", base_codec::json_arr(refused)),
   ]
+  match self.own_device_count() {
+    Some(n) => base.push(("ownDeviceCount", base_codec::json_int(n)))
+    None => ()
+  }
   if self.device_id.length() > 0 {
     base.push(("thisDeviceCode", base_codec::json_str(pair_device_code(self.device_id))))
   }

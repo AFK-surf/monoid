@@ -34,13 +34,9 @@ fn composer_ready(w : sfbase::Writing, locked~ : Bool) -> Bool {
   if composer_files_failed(w) {
     return false
   }
-  // (a message of its history shown: what shows goes, with the draft's files and quotes; the draft's words do not)
-  if recall_shown(w.key).on {
-    return !locked &&
-    !w.starting.get() &&
-    (words::js_space_trim(w.field.composed_said()) != "" || w.files.get().length() > 0 || w.quotes.get().length() > 0)
-  }
-  (w.ready.get() || (words::js_space_trim(w.field.composed_said()) != "" && !w.starting.get())) && !locked
+  !locked &&
+  !w.starting.get() &&
+  (words::js_space_trim(w.field.composed_said()) != "" || w.files.get().length() > 0 || w.quotes.get().length() > 0)
 }
 
 ///|
@@ -90,6 +86,9 @@ fn composer_submit(src : sfbase::Source, w : sfbase::Writing, station : String, 
     w.field.commit_composing() |> ignore
     let words = sfbase::refs_serialized(w.key, w.field)
     let trimmed = words::js_space_trim(words)
+    if trimmed == "" && signals::untracked(fn() { w.files.get().is_empty() && w.quotes.get().is_empty() }) {
+      return false
+    }
     recall_edited(src, w, words) |> ignore
     sfbase::send_sharing(src, w.key, station, trimmed, fn(confirmed_words) {
       recall_sending.set(w.key, confirmed_words)
@@ -101,9 +100,13 @@ fn composer_submit(src : sfbase::Source, w : sfbase::Writing, station : String, 
   }
   w.field.commit_composing() |> ignore
   let words = sfbase::refs_serialized(w.key, w.field)
+  let trimmed = words::js_space_trim(words)
+  if trimmed == "" && signals::untracked(fn() { w.files.get().is_empty() && w.quotes.get().is_empty() }) {
+    return false
+  }
   if words != signals::untracked(fn() { w.text.get() }) {
     sfbase::writing_text(src, w, words)
   }
-  sfbase::send_sharing(src, w.key, station, words::js_space_trim(words), fn(_) { send(w) }, arm_take=arm_take)
+  sfbase::send_sharing(src, w.key, station, trimmed, fn(_) { send(w) }, arm_take=arm_take)
   true
 }

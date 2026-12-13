@@ -101,7 +101,8 @@ pub fn parse_s3_list_page(xml : String) -> Result[S3ListPage, String] {
   let truncated = extract_xml_tag(xml, "IsTruncated")
   let next = match (truncated, extract_xml_tag(xml, "NextContinuationToken")) {
     (Some(t), Some(nt)) if t == "true" && nt != "" => Some(nt)
-    _ => None
+    (Some("false"), _) => None
+    _ => return Err("incomplete S3 listing")
   }
   Ok(S3ListPage::{ keys: keys, next: next })
 }

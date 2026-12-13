@@ -581,9 +581,20 @@ fn serialize_ws_peers_map(m : Map[String, (String, Int64, Map[String, (String, A
   base_codec::json_stringify(base_codec::json_obj(pfs))
 }
 
+// A peer refresh may update many servers. Record its writes locally while
+// checking generations. Persist once, after releasing the last catalog lock.
+// Callers outside a refresh (e.g. mcp.call) still persist immediately.
+struct CatalogEdit {
+  mut dirty : Bool
+}
+
+fn ManagedMcp::catalog_changed(self : ManagedMcp, edit : Option[CatalogEdit]) -> Unit {
+  match edit { Some(e) => e.dirty = true; None => self.persist_catalog() }
+}
+
 // A peer answered at the transport (a digest, a per-server or legacy list however empty, an `mcp.changed` taken, a
 // call, or its own `mcp.changed` heard): the offline grace it was in ends at once (managed-mcp.ts `markPeerReachable`).
-fn ManagedMcp::mark_peer_reachable(self : ManagedMcp, ws : String, peer_id : String) -> Unit {
+fn ManagedMcp::mark_peer_reachable(self : ManagedMcp, ws : String, peer_id : String, edit : Option[CatalogEdit] = None) -> Unit {
   if ws == "" || peer_id == "" { return }
   let pc = self.peer_catalog.lock()
   let mut changed = false
@@ -602,10 +613,10 @@ fn ManagedMcp::mark_peer_reachable(self : ManagedMcp, ws : String, peer_id : Str
     None => ()
   }
   self.peer_catalog.unlock()
-  if changed { self.persist_catalog() }
+  if changed { self.catalog_changed(edit) }
 }
 
-fn ManagedMcp::mark_peer_unreachable(self : ManagedMcp, ws : String, peer_id : String, now_ms : Int64) -> Unit {
+fn ManagedMcp::mark_peer_unreachable(self : ManagedMcp, ws : String, peer_id : String, now_ms : Int64, edit : Option[CatalogEdit] = None) -> Unit {
   if ws == "" || peer_id == "" || now_ms <= 0L { return }
   let pc = self.peer_catalog.lock()
   let mut changed = false
@@ -624,13 +635,13 @@ fn ManagedMcp::mark_peer_unreachable(self : ManagedMcp, ws : String, peer_id : S
     None => ()
   }
   self.peer_catalog.unlock()
-  if changed { self.persist_catalog() }
+  if changed { self.catalog_changed(edit) }
 }
 
 // Reconciles cached peer servers for `(ws, peer_id)` against a fresh digest `{ srvName: hash }`.
 // Immediately prunes removed servers and returns `[(srvName, expectedHash)]` to fetch (its caller, answered, has ended
 // the peer's grace: `mark_peer_reachable`).
-fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, digest : Map[String, String]) -> Array[(String, String)] {
+fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, digest : Map[String, String], edit : Option[CatalogEdit] = None) -> Array[(String, String)] {
   let pc = self.peer_catalog.lock()
   let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
   let mut changed = false
@@ -664,12 +675,12 @@ fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : S
     if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
   }
   self.peer_catalog.unlock()
-  if changed { self.persist_catalog() }
+  if changed { self.catalog_changed(edit) }
   to_fetch
 }
 
 // Updates a single peer server entry in `peer_catalog` (or deletes it if `tools` is empty).
-fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, hash : String, tools : Array[McpTool], tools_truncated : Bool = false) -> Unit {
+fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, hash : String, tools : Array[McpTool], tools_truncated : Bool = false, edit : Option[CatalogEdit] = None) -> Unit {
   let pc = self.peer_catalog.lock()
   let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
   if tools.length() == 0 {
@@ -687,12 +698,12 @@ fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : Stri
   }
   if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
   self.peer_catalog.unlock()
-  self.persist_catalog()
+  self.catalog_changed(edit)
 }
 
 // Merges a legacy full `mcp.list` response into the cached servers of `(ws, peer_id)`: a legacy peer sends no digest
 // and omits servers not ready, so its list says nothing of removals and never replaces what was known.
-fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, servers : Array[base_codec::Json]) -> Unit {
+fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, servers : Array[base_codec::Json], edit : Option[CatalogEdit] = None) -> Unit {
   let next : Map[String, (String, Array[McpTool], Bool)] = Map::new()
   for s in servers {
     let srv_name = station_common::json_str_field(s, "name").unwrap_or("")
@@ -726,7 +737,7 @@ fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : St
   ws_map.set(peer_id, (peer_name, unreach, merged))
   pc.set(ws, serialize_ws_peers_map(ws_map))
   self.peer_catalog.unlock()
-  self.persist_catalog()
+  self.catalog_changed(edit)
 }
 
 fn is_peer_reply_unreached(r : host_mesh::PeerReply, stop : host_runtime::CancelToken, err : String) -> Bool {
@@ -759,24 +770,29 @@ fn ask_peer_bounded(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelTo
   (res, unreached)
 }
 
-fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, targets : Array[(String, String)], now_ms : Int64) -> Bool {
-  let plane = match self.plane { Some(p) => p; None => return false }
+fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, job : PeerWork, peer_name : String, targets : ImmArray[(String, String)], now_ms : Int64, edit : CatalogEdit) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  let ws = job.ws
+  let peer_id = job.peer
   let mut all_ok = true
   for target in targets {
-    if self.running.load() == 0 { return false }
+    if !self.current_refresh(job, fn() -> Unit {}) { return }
     let (srv_name, expected_hash) = target
     let req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws)), ("server", base_codec::json_str(srv_name))])
-    if !self.peer_server_pulled(ws, peer_id, peer_name, srv_name, expected_hash, ask_peer_bounded(plane, self.stop, ws, peer_id, req), now_ms) { all_ok = false }
+    let result = ask_peer_bounded(plane, self.stop, ws, peer_id, req)
+    if !self.current_refresh(job, fn() -> Unit {
+      if !self.peer_server_pulled(ws, peer_id, peer_name, srv_name, expected_hash, result, now_ms, edit=Some(edit)) { all_ok = false }
+    }) { return }
   }
-  all_ok
+  if all_ok { let _ = self.current_refresh(job, fn() -> Unit { self.mark_peer_synced(ws, peer_id) }) }
 }
 
 // What one per-server `mcp.list` answered (`res`, and whether the peer went unreached): any answer ends the peer's
 // grace, an empty list too; its tools cached (an empty list never wipes them; removals are `reconcile_peer_digest`'s),
 // or, failed on the transport, the grace clock started like any other first failure. False where nothing was taken.
-fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, expected_hash : String, res : (Result[base_codec::Json, String], Bool), now_ms : Int64) -> Bool {
+fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, expected_hash : String, res : (Result[base_codec::Json, String], Bool), now_ms : Int64, edit : Option[CatalogEdit] = None) -> Bool {
   let (ans_res, unreached) = res
-  if ans_res is Ok(_) { self.mark_peer_reachable(ws, peer_id) }
+  if ans_res is Ok(_) { self.mark_peer_reachable(ws, peer_id, edit=edit) }
   match ans_res {
     Ok(ans) => match base_codec::json_get(ans, "servers") {
       Some(Arr(xs)) => {
@@ -804,13 +820,14 @@ fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : Stri
             match station_common::json_str_field(x, "hash") { Some(h) if h != "" => found_hash = h; _ => () }
           }
         }
-        if found_tools.length() > 0 { self.upsert_peer_server(ws, peer_id, peer_name, srv_name, found_hash, found_tools, tools_truncated=found_truncated) }
+        // current_refresh guards revocation. The list can be newer than its digest.
+        if found_tools.length() > 0 { self.upsert_peer_server(ws, peer_id, peer_name, srv_name, found_hash, found_tools, tools_truncated=found_truncated, edit=edit) }
         true
       }
       _ => false
     }
     Err(_) => {
-      if unreached { self.mark_peer_unreachable(ws, peer_id, now_ms) }
+      if unreached { self.mark_peer_unreachable(ws, peer_id, now_ms, edit=edit) }
       false
     }
   }
@@ -825,7 +842,7 @@ fn ManagedMcp::mark_peer_synced(self : ManagedMcp, ws : String, peer_id : String
 }
 
 // Inbound `mcp.changed` notification from a peer: reconciles removals immediately and fetches changed servers off-thread.
-fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, workers : Scope, peer_id : String, request : base_codec::Json, auth_ws : Option[String]) -> base_codec::Json {
+fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, peer_id : String, request : base_codec::Json, auth_ws : Option[String]) -> base_codec::Json {
   let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
   match (auth_ws, body_ws) {
     (Some(aws), Some(bws)) if bws != aws => return base_codec::json_obj([("ok", base_codec::json_bool(false))])
@@ -844,82 +861,72 @@ fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, workers : Scope, peer_
   }
   let mut peer_name = peer_id
   for p in workspace_peers(w, self.data, ws) { if p.0 == peer_id { peer_name = p.1 } }
-  self.mark_peer_reachable(ws, peer_id)
-  let to_fetch = self.reconcile_peer_digest(ws, peer_id, peer_name, digest)
-  if to_fetch.length() > 0 && self.running.load() != 0 {
-    let tf : Array[(String, base_codec::Json)] = []
-    for pair in to_fetch { tf.push((pair.0, base_codec::json_str(pair.1))) }
-    let targets_raw = base_codec::json_stringify(base_codec::json_obj(tf))
-    let m = self
-    let pn = peer_name
-    spawn(workers, fn() -> Unit {
-      let pairs : Array[(String, String)] = []
-      match base_codec::json_parse(targets_raw) {
-        Ok(Obj(fs)) => { for kv in fs { match kv.1 { Str(h) => pairs.push((kv.0, h)); _ => () } } }
-        _ => ()
-      }
-      if m.fetch_peer_servers(ws, peer_id, pn, pairs, clock_now_ms(w)) { m.mark_peer_synced(ws, peer_id) }
-    })
+  let edit = CatalogEdit::{ dirty: false }
+  let versions = self.versions.lock()
+  self.mark_peer_reachable(ws, peer_id, edit=Some(edit))
+  let to_fetch = self.reconcile_peer_digest(ws, peer_id, peer_name, digest, edit=Some(edit))
+  let pk = peer_sync_key(ws, peer_id)
+  if to_fetch.length() > 0 {
+    let ps = self.peer_synced.lock()
+    let _ = ps.remove(pk)
+    self.peer_synced.unlock()
+    let _ = self.submit_refresh(versions, ws, peer_id, PeerOperation::Pull(peer_name, to_fetch.to_imm()))
   } else {
+    // Even an empty digest supersedes an already running list.
+    let _ = versions.latest.remove("in:" + pk)
     self.mark_peer_synced(ws, peer_id)
   }
+  self.versions.unlock()
+  if edit.dirty { self.persist_catalog() }
   base_codec::json_obj([("ok", base_codec::json_bool(true))])
 }
 
-fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, now_ms : Int64) -> Unit {
-  if self.running.load() == 0 || host_runtime::cancelled(self.stop) { return }
+fn ManagedMcp::sync_peer(self : ManagedMcp, job : PeerWork, peer_name : String, now_ms : Int64, edit : CatalogEdit) -> Unit {
   let plane = match self.plane { Some(p) => p; None => return }
-  let key = peer_sync_key(ws, peer_id)
-  let inflight = self.peer_inflight.lock()
-  if inflight.contains(key) {
-    self.peer_inflight.unlock()
-    return
-  }
-  inflight.set(key, true)
-  self.peer_inflight.unlock()
+  let ws = job.ws
+  let peer_id = job.peer
   let digest_req = base_codec::json_obj([("method", base_codec::json_str("mcp.digest")), ("workspace", base_codec::json_str(ws))])
   let (digest_res, digest_unreached) = ask_peer_bounded(plane, self.stop, ws, peer_id, digest_req)
-  if digest_res is Ok(_) { self.mark_peer_reachable(ws, peer_id) }
   match digest_res {
-    Ok(ans) => match base_codec::json_get(ans, "servers") {
-      Some(Obj(fs)) => {
-        let digest : Map[String, String] = Map::new()
-        for kv in fs {
-          match kv.1 { Str(h) if kv.0 != "" => digest.set(kv.0, h); _ => () }
+    Ok(ans) => {
+      let mut targets : Option[ImmArray[(String, String)]] = None
+      let _ = self.current_refresh(job, fn() -> Unit {
+        self.mark_peer_reachable(ws, peer_id, edit=Some(edit))
+        if base_codec::json_get(ans, "servers") is Some(Obj(fs)) {
+          let digest : Map[String, String] = Map::new()
+          for kv in fs {
+            match kv.1 { Str(h) if kv.0 != "" => digest.set(kv.0, h); _ => () }
+          }
+          targets = Some(self.reconcile_peer_digest(ws, peer_id, peer_name, digest, edit=Some(edit)).to_imm())
         }
-        let to_fetch = self.reconcile_peer_digest(ws, peer_id, peer_name, digest)
-        let ok = if to_fetch.length() > 0 { self.fetch_peer_servers(ws, peer_id, peer_name, to_fetch, now_ms) } else { true }
-        if ok { self.mark_peer_synced(ws, peer_id) }
-      }
-      _ => ()
+      })
+      match targets { Some(ts) => self.fetch_peer_servers(job, peer_name, ts, now_ms, edit); None => () }
     }
     Err(err) => {
       if !station_common::ascii_lower(err).contains("unknown mcp peer method") {
-        if digest_unreached { self.mark_peer_unreachable(ws, peer_id, now_ms) }
-      } else {
-        // Legacy peer fallback: pull full `mcp.list` once.
-        let list_req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws))])
-        let (list_res, list_unreached) = ask_peer_bounded(plane, self.stop, ws, peer_id, list_req)
-        if list_res is Ok(_) { self.mark_peer_reachable(ws, peer_id) }
-        match list_res {
-          Ok(ans) => match base_codec::json_get(ans, "servers") {
-            Some(Arr(xs)) => {
-              self.replace_peer_servers(ws, peer_id, peer_name, xs)
+        if digest_unreached { let _ = self.current_refresh(job, fn() -> Unit { self.mark_peer_unreachable(ws, peer_id, now_ms, edit=Some(edit)) }) }
+        return
+      }
+      if !self.current_refresh(job, fn() -> Unit {}) { return }
+      let req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws))])
+      let (res, unreached) = ask_peer_bounded(plane, self.stop, ws, peer_id, req)
+      let _ = self.current_refresh(job, fn() -> Unit {
+        match res {
+          Ok(ans) => {
+            self.mark_peer_reachable(ws, peer_id, edit=Some(edit))
+            if base_codec::json_get(ans, "servers") is Some(Arr(xs)) {
+              self.replace_peer_servers(ws, peer_id, peer_name, xs, edit=Some(edit))
               self.mark_peer_synced(ws, peer_id)
             }
-            _ => ()
           }
-          Err(_) => if list_unreached { self.mark_peer_unreachable(ws, peer_id, now_ms) }
+          Err(_) => if unreached { self.mark_peer_unreachable(ws, peer_id, now_ms, edit=Some(edit)) }
         }
-      }
+      })
     }
   }
-  let inflight2 = self.peer_inflight.lock()
-  let _ = inflight2.remove(key)
-  self.peer_inflight.unlock()
 }
 
-fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
   let workspaces = full_workspaces(w, self.data)
   if workspaces.length() == 0 { return }
@@ -927,6 +934,8 @@ fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> 
   let live_ws : Map[String, Bool] = Map::new()
   for ws in workspaces { live_ws.set(ws, true) }
   let mut ws_pruned = false
+  let all = self.versions.lock()
+  self.forget_refreshes(all, fn(ws : String, _id : String) -> Bool { !live_ws.contains(ws) })
   let pc0 = self.peer_catalog.lock()
   let gone_ws : Array[String] = []
   for k in pc0.keys() { if !live_ws.contains(k) { gone_ws.push(k) } }
@@ -937,6 +946,7 @@ fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> 
   for k in ds0.keys() { if !live_ws.contains(k) { gone_ds.push(k) } }
   for k in gone_ds { let _ = ds0.remove(k); ws_pruned = true }
   self.dynamic_snapshots.unlock()
+  self.versions.unlock()
   if ws_pruned { self.persist_catalog() }
 
   let now = clock_now_ms(w)
@@ -945,6 +955,8 @@ fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> 
     // Prune peers that explicitly left `ws`.
     let live : Map[String, Bool] = Map::new()
     for p in peers { live.set(p.0, true) }
+    let versions = self.versions.lock()
+    self.forget_refreshes(versions, fn(space : String, id : String) -> Bool { space == ws && !live.contains(id) })
     let pc = self.peer_catalog.lock()
     let mut pruned = false
     let gone : Array[String] = []
@@ -960,70 +972,35 @@ fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> 
       None => ()
     }
     self.peer_catalog.unlock()
-    if gone.length() > 0 {
-      let ps = self.peer_synced.lock()
-      for k in gone { let _ = ps.remove(peer_sync_key(ws, k)) }
-      self.peer_synced.unlock()
-      let pa = self.peer_last_attempt.lock()
-      for k in gone { let _ = pa.remove(peer_sync_key(ws, k)) }
-      self.peer_last_attempt.unlock()
-    }
+    self.versions.unlock()
     if pruned { self.persist_catalog() }
     for p in peers {
       let (pid, pname) = p
-      let pa = self.peer_last_attempt.lock()
-      pa.set(peer_sync_key(ws, pid), now)
-      self.peer_last_attempt.unlock()
-      let m = self
-      let w_id = ws
-      spawn(workers, fn() -> Unit { m.sync_peer(w_id, pid, pname, now) })
+      self.queue_digest(ws, pid, pname, now, true)
     }
   }
 }
 
-fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope) -> Unit {
-  let plane = match self.plane { Some(p) => p; None => return }
-  if self.running.load() == 0 { return }
-  let now = clock_now_ms(w)
+fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World) -> Unit {
+  if self.plane is None || self.running.load() == 0 { return }
   for ws in full_workspaces(w, self.data) {
     let digest_obj = match base_codec::json_get(self.shared_digest(ws=Some(ws)), "servers") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     let key = station_tools::canonical_json(digest_obj)
     let is_empty = key == "{}"
     let peers = workspace_peers(w, self.data, ws)
     if peers.length() == 0 { continue }
-    let targets : Array[String] = []
-    let lb = self.last_broadcast.lock()
+    let raw = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("mcp.changed")), ("workspace", base_codec::json_str(ws)), ("servers", digest_obj)]))
     for p in peers {
+      let versions = self.versions.lock()
       let pk = peer_sync_key(ws, p.0)
+      let lb = self.last_broadcast.lock()
       let prev = lb.get(pk)
-      match prev {
-        None if is_empty => lb.set(pk, key)
-        Some(pv) if pv == key => ()
-        _ => {
-          lb.set(pk, key)
-          targets.push(p.0)
-        }
+      lb.set(pk, key)
+      self.last_broadcast.unlock()
+      if prev != Some(key) && !(prev is None && is_empty) {
+        let _ = self.submit_refresh(versions, ws, p.0, PeerOperation::Tell(raw, key))
       }
-    }
-    self.last_broadcast.unlock()
-    if targets.length() == 0 { continue }
-    let msg_raw = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("mcp.changed")), ("workspace", base_codec::json_str(ws)), ("servers", digest_obj)]))
-    for pid in targets {
-      let pl = plane
-      let w_id = ws
-      let raw = msg_raw
-      let sent_key = key
-      let pk = peer_sync_key(ws, pid)
-      let m = self
-      spawn(workers, fn() -> Unit {
-        match base_codec::json_parse(raw) {
-          Ok(req) => {
-            let (bcast_res, unreached) = ask_peer_bounded(pl, m.stop, w_id, pid, req)
-            m.changed_told(w_id, pid, bcast_res is Ok(_), unreached, now, pk, sent_key)
-          }
-          Err(_) => ()
-        }
-      })
+      self.versions.unlock()
     }
   }
 }
@@ -1031,12 +1008,12 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope) 
 // What an outbound `mcp.changed` to `pid` came to (managed-mcp.ts `broadcastChanged`): answered, the peer's grace ends;
 // failed, it is sent again on the next trigger (`sent_key` marked `__retry__`), and a transport failure (`unreached`, not
 // a peer's error reply) starts the grace clock like any other first failure.
-fn ManagedMcp::changed_told(self : ManagedMcp, ws : String, pid : String, answered : Bool, unreached : Bool, now : Int64, pk : String, sent_key : String) -> Unit {
+fn ManagedMcp::changed_told(self : ManagedMcp, ws : String, pid : String, answered : Bool, unreached : Bool, now : Int64, pk : String, sent_key : String, edit : Option[CatalogEdit] = None) -> Unit {
   if answered {
-    self.mark_peer_reachable(ws, pid)
+    self.mark_peer_reachable(ws, pid, edit=edit)
     return
   }
-  if unreached { self.mark_peer_unreachable(ws, pid, now) }
+  if unreached { self.mark_peer_unreachable(ws, pid, now, edit=edit) }
   let lb = self.last_broadcast.lock()
   if lb.get(pk) == Some(sent_key) { lb.set(pk, "__retry__") }
   self.last_broadcast.unlock()
@@ -1049,34 +1026,17 @@ fn ManagedMcp::changed_told(self : ManagedMcp, ws : String, pid : String, answer
 pub fn ManagedMcp::exposed_for(self : ManagedMcp, w : World, ws : String) -> Array[station_tools::ToolDecl] {
   let mut has_roster = false
   let current_peers : Map[String, String] = Map::new()
-  let due : Array[(String, String)] = []
   if self.data != "" && self.plane.is_some() && ws != "" {
     match workspace_peers_opt(w, self.data, ws) {
       Some(ps) => {
         has_roster = true
         let now = clock_now_ms(w)
-        let synced_map = self.peer_synced.lock()
-        let attempt_map = self.peer_last_attempt.lock()
         for p in ps {
           current_peers.set(p.0, p.1)
-          let k = peer_sync_key(ws, p.0)
-          let cooldown = if synced_map.contains(k) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
-          let recent = match attempt_map.get(k) { Some(ts) => now - ts < cooldown; None => false }
-          if !recent {
-            // Stamp attempt timestamp here on the sender side so bursts within the cooldown never re-enqueue.
-            attempt_map.set(k, now)
-            due.push(p)
-          }
+          self.queue_digest(ws, p.0, p.1, now, false)
         }
-        self.peer_last_attempt.unlock()
-        self.peer_synced.unlock()
       }
       None => ()
-    }
-  }
-  if self.running.load() != 0 {
-    for p in due {
-      let _ = self.input.send(McpTold::PeersSyncPeer(ws, p.0, p.1))
     }
   }
   self.exposed_for_with_peers(ws, has_roster, current_peers)
@@ -1171,33 +1131,17 @@ pub fn ManagedMcp::exposed_server_tools_for(self : ManagedMcp, w : World, ws : S
   if ws == "" { return [] }
   let mut has_roster = false
   let current_peers : Map[String, String] = Map::new()
-  let due : Array[(String, String)] = []
   if self.data != "" && self.plane.is_some() {
     match workspace_peers_opt(w, self.data, ws) {
       Some(ps) => {
         has_roster = true
         let now = clock_now_ms(w)
-        let synced_map = self.peer_synced.lock()
-        let attempt_map = self.peer_last_attempt.lock()
         for p in ps {
           current_peers.set(p.0, p.1)
-          let k = peer_sync_key(ws, p.0)
-          let cooldown = if synced_map.contains(k) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
-          let recent = match attempt_map.get(k) { Some(ts) => now - ts < cooldown; None => false }
-          if !recent {
-            attempt_map.set(k, now)
-            due.push(p)
-          }
+          self.queue_digest(ws, p.0, p.1, now, false)
         }
-        self.peer_last_attempt.unlock()
-        self.peer_synced.unlock()
       }
       None => ()
-    }
-  }
-  if self.running.load() != 0 {
-    for p in due {
-      let _ = self.input.send(McpTold::PeersSyncPeer(ws, p.0, p.1))
     }
   }
   self.exposed_server_tools_with_peers(ws, server, has_roster, current_peers)

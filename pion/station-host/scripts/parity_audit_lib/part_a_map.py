@@ -59,6 +59,9 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station/packages/parse_codex/src/",
             "pion/station/packages/parse_cursor/src/",
             "pion/station/packages/parse_pi/src/",
+            "pion/station/packages/parse_mar/src/",
+            "pion/station-host/host_sessions/src/mar.pion",
+            "pion/station-host/host_sessions/src/mar_setup.pion",
             "pion/station/packages/parse_acp/src/",
             "pion/station/packages/parse_dsh/src/",
             "pion/station-main/packages/station_drivers/src/",
@@ -81,7 +84,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/sandbox_bridge.pion",
             "pion/station-host/host_upkeep/src/machine_logins.pion",
         ],
-        "reason": "All 13 runtime drivers, 6 parsers, warm handover, instructions/migrations/repo-rules/rules-folder, AGY PostToolUse/PostInvocation/Stop hooks, no-keychain, model servers, and sandboxes ported in pion/station, station_drivers, host_sessions, and host_upkeep.",
+        "reason": "All 14 runtime drivers, 7 parsers, warm handover, instructions/migrations/repo-rules/rules-folder, AGY PostToolUse/PostInvocation/Stop hooks, no-keychain, model servers, and sandboxes ported in pion/station, station_drivers, host_sessions, and host_upkeep.",
     },
     "api": {
         "counterparts": [
@@ -505,6 +508,20 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/weixin_apps.pion",
         ],
         "reason": "Personal Weixin iLink protocol, AES-128-ECB media crypto, QR registration, and live connector implemented in station_connects, host_connects, and host_sessions.",
+    },
+    "telegram": {
+        "counterparts": [
+            "pion/station-main/packages/station_connects/src/telegram.pion",
+            "pion/station-host/host_connects/src/telegram_api.pion",
+            "pion/station-host/host_connects/src/telegram_live.pion",
+            "pion/station-host/host_connects/src/telegram_send.pion",
+            "pion/station-host/host_connects/src/telegram_state.pion",
+            "pion/station-host/host_connects/src/telegram_names.pion",
+            "pion/station-host/host_sessions/src/connects_telegram.pion",
+            "pion/station-host/host_sessions/src/connects_telegram_out.pion",
+            "pion/station-host/host_sessions/src/telegram_pairing.pion",
+        ],
+        "reason": "Telegram bot connects: Bot API long poll and send, offset and pairing state, names book, pairing codes and routes implemented in station_connects, host_connects, and host_sessions.",
     },
     "xshare": {
         "counterparts": [

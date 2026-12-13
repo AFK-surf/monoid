@@ -713,12 +713,10 @@ for (const kept of [true, false]) {
       apply(host, values);
       assert.equal(batchReads, 1, "the workspace's kept windows read once however the stations answer");
       assert.equal(batchRows, kept ? 20 : 0);
-      if (kept) {
-        assert.equal(workloadGets, 0, "a kept curve is read again only after its station's cold /usage answers");
-        assert.equal(((v(values, 2) as J).stations as unknown[]).length > 0, true, "the kept curves show meanwhile");
-      } else {
-        assert.equal(workloadGets, 20, "with nothing kept each station's window is read at once, beside /usage");
-      }
+      // Kept or not, a station's window waits for its /usage read (out, or waiting its turn): the two never race.
+      assert.equal(workloadGets, 0, "a window is read only after its station's /usage answers");
+      if (kept) assert.equal(((v(values, 2) as J).stations as unknown[]).length > 0, true, "the kept curves show meanwhile");
+      assert.ok(core.inner.stations.usageSlots.peak <= 3, `at most 3 /usage reads out at once, got ${core.inner.stations.usageSlots.peak}`);
       push("workload", {});
       await host.time.pass(300);
       assert.equal(batchReads, 1, "a station's answer written back reads nothing again");

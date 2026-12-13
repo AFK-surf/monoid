@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
+const betaStation = readFileSync(new URL("../.github/workflows/beta-station.yml", import.meta.url), "utf8");
 const after = readFileSync(new URL("../.github/workflows/pipeline-after.yml", import.meta.url), "utf8");
 
 // --- a GitHub Actions expression evaluator, for what these `if:`s use -----------------------------------------------
@@ -143,7 +144,7 @@ type Run = { ref?: string; cancelled?: boolean; results?: Record<string, string>
 function planned(run: Run) {
   const results: Record<string, string> = Object.fromEntries(PLANNED_NEEDS.map((n) => [n, "success"]));
   Object.assign(results, run.results);
-  const outputs: Record<string, string> = { api: "false", static: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
+  const outputs: Record<string, string> = { api: "false", static: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
   const lookup = (path: string) => {
     if (path === "github.ref") return run.ref ?? "refs/heads/main";
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
@@ -169,7 +170,7 @@ test("planned-out: a planned part skipped fails main's run, whatever the checks 
 
 test("planned-out: a part the plan left alone, or one that failed (red already), is not a miss", () => {
   assert.equal(planned({ outputs: { api: "false" }, results: { api: "skipped" } }), "success");
-  assert.equal(planned({ outputs: { station: "true" }, results: { station: "failure" } }), "success");
+  assert.equal(planned({ outputs: { android_beta: "true" }, results: { android: "failure" } }), "success");
 });
 
 test("planned-out: an upstream build failed: it stands aside, as timing's step did", () => {
@@ -184,35 +185,97 @@ test("planned-out: a branch or a failed plan never runs it; a cancelled run stil
 });
 
 // --- each part's put ----------------------------------------------------------------------------------------------
-// Each part's release goes out as its own chain ends (put-station, put-android, put-mac, put-win, put-win-arm64), never
-// waiting for another part; deployed/beta (done) moves only once every part the plan
-// said to release is out.
+// Each client part's release goes out as its own chain ends (put-android, put-mac, put-win, put-win-arm64), never
+// waiting for another part; deployed/beta (done) moves only once every client part the plan
+// said to release is out (station releases live in beta-station.yml).
 const COMMON = ["plan", "api", "static", "monoid-api"];
 const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[]; planned: string }> = {
-  "put-station": { parts: ["station"], chain: ["station"], deltas: ["deltas-station"], planned: "station" },
   "put-android": { parts: ["android"], chain: ["android"], deltas: ["deltas-android"], planned: "android_beta" },
   "put-mac": { parts: ["desktop"], chain: ["desktop-build", "desktop"], deltas: ["deltas-desktop"], planned: "mac_beta" },
   "put-win": { parts: ["desktop-win"], chain: ["desktop-win"], deltas: ["deltas-desktop-win"], planned: "win_beta" },
   "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], deltas: ["deltas-desktop-win-arm64"], planned: "win_beta" },
 };
 const PART_JOBS = Object.values(PUTS).flatMap((p) => [...p.chain, ...p.deltas]);
-const needsOf = (block: string) => block.match(/^    needs: \[([^\]]*)\]/m)![1]!.split(",").map((s) => s.trim());
+const needsOf = (block: string) =>
+  block.match(/^    needs: (.+)$/m)?.[1]?.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()) ?? [];
 
-function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; outputs?: Record<string, string> } = {}) {
-  const block = jobBlock(pipeline, name);
+function evalWorkflowJob(workflow: string, name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
+  const block = jobBlock(workflow, name);
   const needs = needsOf(block);
   const all: Record<string, string> = Object.fromEntries(needs.map((n) => [n, "success"]));
   Object.assign(all, results);
   const lookup = (path: string) => {
     if (path === "github.ref") return opts.ref ?? "refs/heads/main";
-    if (path === "vars.MINI1") return "";
+    if (path === "github.event_name") return opts.event ?? "push";
+    if (path === "github.repository_owner") return "AFK-surf";
+    if (path === "github.repository") return "AFK-surf/monoid";
+    if (path === "github.event.pull_request.head.repo.full_name") return opts.fork ? "fork/monoid" : "AFK-surf/monoid";
+    if (path === "github.event.pull_request.draft") return !!opts.draft;
+    if (path === "vars.MINI1") return opts.vars?.MINI1 ?? "";
+    if (path === "vars.MONOID_CI") return opts.vars?.MONOID_CI ?? "";
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(needs.includes(m[1]!), `${name} reads needs.${m[1]}, which it must list`);
-    return m[3] ? (m[1] === "plan" ? opts.outputs?.[m[3]] ?? "false" : "") : all[m[1]!];
+    return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? (m[3] === "missing_natives" ? "" : "false") : "") : all[m[1]!];
   };
   return runs(jobIf(block), { lookup, cancelled: !!opts.cancelled, needs: needs.map((n) => all[n]!) });
 }
+
+function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
+  return evalWorkflowJob(pipeline, name, results, opts);
+}
+
+function evalStationJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
+  return evalWorkflowJob(betaStation, name, results, opts);
+}
+
+const pr = { ref: "refs/pull/42/merge", event: "pull_request" };
+const queue = { ref: "refs/heads/gh-readonly-queue/main/pr-42", event: "merge_group" };
+
+test("forks and drafts skip every pipeline job, including checks with status functions", () => {
+  const jobs = [...pipeline.split("\njobs:\n")[1]!.matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]!);
+  assert.ok(jobs.includes("plan") && jobs.includes("gate"));
+  const skipped = Object.fromEntries(jobs.map((name) => [name, "skipped"]));
+  for (const opts of [{ ...pr, fork: true }, { ...pr, draft: true }]) {
+    for (const job of jobs) assert.equal(evalJob(job, skipped, opts), false, job);
+  }
+  for (const opts of [pr, queue]) {
+    for (const job of ["plan", "check-base", "gate"]) assert.equal(evalJob(job, {}, opts), true, job);
+    assert.equal(evalJob("gate", { "check-base": "failure" }, opts), true);
+  }
+});
+
+test("the queue runs affected Linux suites and platform checks on the combined tree", () => {
+  const outputs = { station: "true", api: "true", station_tests: "true", core_tests: "true", check_rust: "true",
+    station_host_sessions: "true", pion_scale: "true", cold_start: "true", side_core: "true" };
+  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
+    assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
+    assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
+  }
+  for (const job of ["check-linux", "bundle", "check-station", "check-core", "check-rust", "station-host-sessions",
+    "pion-scale-gate", "check-cold-start", "check-side-core"]) {
+    for (const opts of [pr, queue]) assert.equal(evalJob(job, {}, { ...opts, outputs }), true, job);
+  }
+  assert.match(jobBlock(pipeline, "desktop-build"), /timeout-minutes: \$\{\{ github\.event_name != 'workflow_dispatch' && 5 \|\| 10 \}\}/);
+});
+
+test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
+  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station", "check-core"];
+  const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
+  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", core_tests: "true", station: "true", android_beta: "true",
+    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true" };
+  for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows", "station-host-sessions",
+    "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
+    assert.equal(evalJob(job, {}, { outputs }), false, job);
+    assert.equal(evalJob(job, {}, { event: "workflow_dispatch", outputs }), true, job);
+  }
+  assert.equal(evalJob("done", skipped, { outputs }), true);
+  assert.equal(evalJob("done", { ...skipped, "put-android": "skipped" }, { outputs }), false);
+  for (const job of checks) for (const result of ["failure", "cancelled"]) {
+    assert.equal(evalJob("done", { [job]: result }, { event: "workflow_dispatch", outputs }), false, job);
+    assert.equal(planned({ results: { [job]: result } }), "success");
+  }
+});
 
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
   assert.doesNotMatch(pipeline, /^  put:\n/m, "no one put for every part");
@@ -255,14 +318,17 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
   assert.equal(steps.filter(([, s]) => s === "&put-steps").length, 1, "defined once");
   // the run artifacts the part jobs upload, and which put-* takes each
   const artifacts: Record<string, string> = {
-    "deltas-station-darwin-linux-x64-SHA": "put-station", "deltas-station-linux-win-arm64-SHA": "put-station", "deltas-station-win32-x64-SHA": "put-station",
     "deltas-android-SHA": "put-android", "deltas-desktop-SHA": "put-mac", "deltas-desktop-win-SHA": "put-win", "deltas-desktop-win-arm64-SHA": "put-win-arm64",
     "release-desktop-win-SHA": "put-win", "release-desktop-win-arm64-SHA": "put-win-arm64",
   };
-  for (const m of pipeline.matchAll(/upload-artifact@v4\n\s+with: \{ name: "((?:release|deltas)-[^"]+)"/g)) {
-    const name = m[1]!.replace("${{ github.sha }}", "SHA");
-    assert.ok(/\$\{\{ env\.PART \}\}/.test(name) || name in artifacts, `${name}: an uploaded release artifact this test does not know`);
-  }
+  const uploads = [...pipeline.matchAll(/uses: actions\/upload-artifact@(\S+)\n\s+with: \{ name: "((?:release|deltas)-[^"]+)"/g)];
+  const delta = "deltas-${{ env.PART }}-SHA";
+  const expected = [...Object.keys(artifacts).filter((name) => name.startsWith("release-")), delta];
+  const names = uploads.map(([, version, name]) => {
+    assert.equal(version, "v7", `${name} must use actions/upload-artifact@v7`);
+    return name!.replace("${{ github.sha }}", "SHA");
+  });
+  assert.deepEqual(names.sort(), expected.sort(), "upload each release and the client delta declaration");
   const glob = (g: string) => new RegExp(`^${g.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
   for (const name of Object.keys(PUTS)) {
     const block = jobBlock(pipeline, name);
@@ -279,10 +345,10 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
     // a `--failed` rerun after monoid-api failed reruns this put with the builds' old hand keys: nothing of theirs dropped
     assert.doesNotMatch(block, /release-put\.sh --drop|DROP:/, `${name} drops a handover`);
   }
-  const putSteps = jobBlock(pipeline, "put-station");
+  const putSteps = jobBlock(pipeline, "put-android");
   // its release artifact by exact name: one missing fails the put (a pattern matching none passed, its feed left as it was)
-  assert.match(putSteps, /uses: actions\/download-artifact@v4\n\s+with: \{ name: "\$\{\{ env\.RELEASES \}\}", path:/);
-  assert.match(putSteps, /- name: The station's deltas in its feed\n\s+if: env\.PART == 'station'\n/);
+  assert.match(putSteps, /uses: actions\/download-artifact@v8\n\s+with: \{ name: "\$\{\{ env\.RELEASES \}\}", path:/);
+  assert.doesNotMatch(putSteps, /env\.PART == 'station'/, "station delta merge moved to beta-station.yml");
   // (without the list release-put.sh deletes the staged copies it took back, inline)
   assert.match(putSteps, /run: STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"\n/);
 });
@@ -291,7 +357,7 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
 // one of them, runs again; the rest keep their results and outputs (a build's hand key among them).
 test("put-*: a `--failed` rerun after monoid-api failed finds every handover its put unhands", () => {
   const bucket = new Set<string>();
-  const hands: Record<string, string> = { station: "hand-s", android: "hand-a", desktop: "hand-d", "desktop-build": "hand-b" };
+  const hands: Record<string, string> = { android: "hand-a", desktop: "hand-d", "desktop-build": "hand-b" };
   for (const k of Object.values(hands)) bucket.add(k);
   const attempt = (results: Record<string, string>) => {
     for (const [name, p] of Object.entries(PUTS)) {
@@ -308,7 +374,7 @@ test("put-*: a `--failed` rerun after monoid-api failed finds every handover its
 });
 
 test("put-*: a feed never goes backward between rounds while no superseded main run is run again: every put-* is inside main's one serialized concurrency group", () => {
-  assert.match(pipeline, /^concurrency:\n  group: pipeline-\$\{\{ github\.ref \}\}\n  cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}\n/m,
+  assert.match(pipeline, /^concurrency:\n  group: \$\{\{ github\.event_name == 'pull_request' && format\('pipeline-pr-\{0\}', github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'merge_group' && format\('pipeline-mq-\{0\}', github\.ref\) \|\| format\('pipeline-\{0\}', github\.ref\)\) \}\}\n  cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}\n/m,
     "main's runs wait for the one going on, never cancel it");
   for (const name of Object.keys(PUTS)) assert.doesNotMatch(jobBlock(pipeline, name), /^    concurrency:/m, `${name} takes no group of its own`);
   assert.doesNotMatch(after, /release-put\.sh|^  put/m, "no put after the run, outside its group");
@@ -334,42 +400,145 @@ test("done: deployed/beta moves only once every part the plan said to release is
     "a planned Windows release skipped behind its updater holds the tag");
 });
 
-test("Windows beta: a failed or cancelled core build skips both targets and planned-out and holds the tag", () => {
-  const outputs = { win_beta: "true" };
-  for (const result of ["failure", "cancelled"]) {
-    const results = { "core-hbc-win": result, "desktop-win": "skipped", "desktop-win-arm64": "skipped" };
-    assert.equal(planned({ outputs, results }), "skipped", result);
-    for (const target of ["desktop-win", "desktop-win-arm64"]) {
-      assert.equal(evalJob(target, results, { outputs }), false, `${target} after ${result}`);
-    }
-    assert.equal(evalJob("done", { ...results, "put-win": "skipped", "put-win-arm64": "skipped" }, { outputs }), false, result);
-  }
-});
-
-test("station-update and changelog follow the puts: the station's own, and no put at all", () => {
-  assert.deepEqual(needsOf(jobBlock(pipeline, "station-update")), ["station", "put-station"]);
-  assert.equal(evalJob("station-update", { "put-station": "failure" }), false);
+test("changelog follows the client puts: runs only when no client put ran", () => {
   const none = Object.fromEntries(Object.keys(PUTS).map((n) => [n, "skipped"]));
   assert.equal(evalJob("changelog", none), true, "nothing released: the changelog alone");
   for (const name of Object.keys(PUTS)) assert.equal(evalJob("changelog", { ...none, [name]: "success" }), false, `${name} put it`);
 });
 
 test("nothing on main's way to a release waits for the natives join job: its four builds are needed directly", () => {
-  for (const name of ["station", "natives-store", "done", "planned-out"]) {
+  for (const name of ["natives-store", "done", "planned-out"]) {
     const needs = needsOf(jobBlock(pipeline, name));
     assert.ok(!needs.includes("natives"), `${name} waits for natives`);
     for (const b of ["natives-build-linux", "natives-readers-linux", "natives-build", "natives-linux-readers"]) assert.ok(needs.includes(b), `${name} needs ${b}`);
   }
-  for (const b of ["natives-build-linux", "natives-readers-linux", "natives-build", "natives-linux-readers"]) {
-    assert.equal(evalJob("station", { [b]: "cancelled" }, { outputs: { station: "true" } }), false, `station without ${b}, cut`);
-    assert.equal(evalJob("station", { [b]: "skipped" }, { outputs: { station: "true" } }), true, `station, ${b} not needed`);
+});
+
+// --- beta-station.yml ------------------------------------------------------------------------------------------------
+test("beta-station: serialized main concurrency group, main/dispatch only, no job-level concurrency", () => {
+  assert.match(betaStation, /^name: beta-station\n/m);
+  assert.match(betaStation, /^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n/m);
+  assert.doesNotMatch(betaStation, /^  pull_request:|^  merge_group:/m);
+  assert.match(betaStation, /^concurrency:\n  group: beta-station-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false\n/m);
+  assert.match(betaStation, /provided no superseded main run is ever run again/);
+  assert.doesNotMatch(jobBlock(betaStation, "put-station"), /^    concurrency:/m);
+  assert.match(jobBlock(betaStation, "plan"), /refs\/tags\/deployed\/beta-station\^\{commit\}.*refs\/tags\/deployed\/beta\^\{commit\}/);
+});
+
+test("beta-station: wait-natives gates station when missing_natives is non-empty", () => {
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_natives: "mesh:linux-x64" } }), true);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_natives: "" } }), false);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "false", missing_natives: "mesh:linux-x64" } }), false);
+
+  assert.equal(evalStationJob("station", { "wait-natives": "success" }, { outputs: { station: "true" } }), true);
+  assert.equal(evalStationJob("station", { "wait-natives": "skipped" }, { outputs: { station: "true" } }), true);
+  assert.equal(evalStationJob("station", { "wait-natives": "failure" }, { outputs: { station: "true" } }), false);
+  assert.equal(evalStationJob("station", { "wait-natives": "cancelled" }, { outputs: { station: "true" } }), false);
+  assert.equal(evalStationJob("station", { "wait-natives": "skipped" }, { outputs: { station: "false" } }), false);
+  assert.equal(evalStationJob("station", { "wait-natives": "skipped" }, { ref: "refs/heads/feature", outputs: { station: "true" } }), false);
+
+  const planBlock = jobBlock(betaStation, "plan");
+  const allowMatch = planBlock.match(/grep -E '([^']+)'/);
+  assert.ok(allowMatch, "plan filters missing_natives with a positive allowlist");
+  const allow = new RegExp(allowMatch[1]!);
+  for (const spec of [
+    "launcher:darwin-arm64", "mesh:linux-x64", "runner:linux-arm64", "rescue:win32-x64",
+    "screen:win32-arm64", "screen-linux:linux-x64", "agent-desktop:win32-x64", "helper:darwin-arm64",
+    "cli:darwin-arm64", "mar:linux-x64", "pion-reader:darwin-arm64", "station-pion:darwin-arm64",
+    "shell-station:linux-x64", "shell-apple-station:darwin-arm64",
+  ]) {
+    assert.ok(allow.test(spec), `station allowlist must accept ${spec}`);
   }
+  for (const spec of [
+    "shell:android-arm64", "shell:ios-arm64", "shell:ios-sim-arm64", "ghostty-vt:ios-arm64",
+    "iroh-wasm:wasm32", "archive-rs:linux-x64", "pion-harness:linux-x64", "shell-apple:darwin-arm64",
+  ]) {
+    assert.ok(!allow.test(spec), `station allowlist must exclude ${spec}`);
+  }
+
+  const waitBlock = jobBlock(betaStation, "wait-natives");
+  assert.doesNotMatch(betaStation, /wait-shell\.sh/, "beta-station must not depend on scripts/wait-shell.sh");
+  assert.match(waitBlock, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
+  assert.match(waitBlock, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
+});
+
+test("beta-station: put-station is independent of client jobs, ignores deltas failure/skip, and drops nothing", () => {
+  const putBlock = jobBlock(betaStation, "put-station");
+  assert.deepEqual(needsOf(putBlock).sort(), ["deltas-station", "plan", "station"]);
+  assert.equal(evalStationJob("put-station", {}), true);
+  assert.equal(evalStationJob("put-station", { "deltas-station": "failure" }), true);
+  assert.equal(evalStationJob("put-station", { "deltas-station": "skipped" }), true);
+  assert.equal(evalStationJob("put-station", { "deltas-station": "cancelled" }), true);
+  for (const r of ["failure", "cancelled", "skipped"]) {
+    assert.equal(evalStationJob("put-station", { station: r }), false, `station ${r}`);
+  }
+  assert.equal(evalStationJob("put-station", { plan: "failure" }), false);
+  assert.equal(evalStationJob("put-station", {}, { ref: "refs/heads/feature" }), false);
+  assert.equal(evalStationJob("put-station", {}, { cancelled: true }), false);
+
+  assert.doesNotMatch(putBlock, /release-put\.sh --drop|DROP:/, "put-station drops no handover");
+  assert.match(putBlock, /DELTAS: deltas-station-\*-\$\{\{ github\.sha \}\}/);
+  assert.match(putBlock, /node scripts\/release-deltas\.ts --merge "\$RUNNER_TEMP\/release"/);
+  assert.match(putBlock, /STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/);
+  assert.match(jobBlock(betaStation, "deltas-station"), /uses: actions\/upload-artifact@v7\n\s+with: \{ name: "deltas-\$\{\{ env\.PART \}\}-\$\{\{ github\.sha \}\}"/);
+});
+
+test("beta-station: done-station moves deployed/beta-station only when station=true and put-station succeeded, with 404 create", () => {
+  assert.equal(evalStationJob("done-station", { "wait-natives": "skipped" }, { outputs: { station: "true" } }), true);
+  assert.equal(evalStationJob("done-station", { "wait-natives": "success" }, { outputs: { station: "true" } }), true);
+  assert.equal(evalStationJob("done-station", { "wait-natives": "skipped" }, { outputs: { station: "false" } }), false);
+  assert.equal(evalStationJob("done-station", { "wait-natives": "failure" }, { outputs: { station: "true" } }), false);
+  assert.equal(evalStationJob("done-station", { "wait-natives": "cancelled" }, { outputs: { station: "true" } }), false);
+  for (const r of ["failure", "cancelled", "skipped"]) {
+    assert.equal(evalStationJob("done-station", { station: r }, { outputs: { station: "true" } }), false, `station ${r}`);
+    assert.equal(evalStationJob("done-station", { "put-station": r }, { outputs: { station: "true" } }), false, `put-station ${r}`);
+  }
+  assert.equal(evalStationJob("done-station", {}, { cancelled: true, outputs: { station: "true" } }), false);
+  assert.equal(evalStationJob("done-station", {}, { ref: "refs/heads/feature", outputs: { station: "true" } }), false);
+
+  const doneBlock = jobBlock(betaStation, "done-station");
+  assert.match(doneBlock, /update_tag_api deployed\/beta-station "\$GITHUB_SHA"/);
+  assert.match(doneBlock, /code" = 404.*422/);
+  assert.match(doneBlock, /-X POST[\s\S]*\/git\/refs/);
+  assert.match(doneBlock, /git tag -f deployed\/beta-station "\$GITHUB_SHA"/);
+});
+
+test("beta-station: station-update and planned-out-station gates", () => {
+  assert.deepEqual(needsOf(jobBlock(betaStation, "station-update")), ["station", "put-station"]);
+  assert.equal(evalStationJob("station-update", {}), true);
+  assert.equal(evalStationJob("station-update", { "put-station": "failure" }), false);
+  assert.equal(evalStationJob("station-update", { station: "skipped" }), false);
+  assert.equal(evalStationJob("station-update", {}, { vars: { MINI1: "off" } }), false);
+
+  const plannedStationBlock = jobBlock(betaStation, "planned-out-station");
+  const plannedStationNeeds = needsOf(plannedStationBlock);
+  const plannedStationScript = plannedStationBlock.match(/^      - run: \|\n((?: {10}.*\n?)+)/m)![1]!.replace(/^ {10}/gm, "");
+  const runPlannedStation = (results: Record<string, string>, outputs: Record<string, string>, opts: { ref?: string; cancelled?: boolean } = {}) => {
+    const all: Record<string, string> = Object.fromEntries(plannedStationNeeds.map((n) => [n, "success"]));
+    Object.assign(all, results);
+    const lookup = (path: string) => {
+      if (path === "github.ref") return opts.ref ?? "refs/heads/main";
+      const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
+      assert.ok(m, `unmodelled ${path}`);
+      return m[3] ? (m[1] === "plan" ? outputs[m[3]] ?? "false" : "") : all[m[1]!];
+    };
+    const ctx: Ctx = { lookup, cancelled: !!opts.cancelled, needs: plannedStationNeeds.map((n) => all[n]!) };
+    if (!runs(jobIf(plannedStationBlock), ctx)) return "skipped";
+    const script = plannedStationScript.replace(/\$\{\{ (.+?) \}\}/g, (_, e) => String(evaluate(e, ctx).value));
+    try { execFileSync("sh", ["-c", script], { stdio: "pipe" }); return "success"; } catch { return "failure"; }
+  };
+  assert.equal(runPlannedStation({ "wait-natives": "skipped" }, { station: "true" }), "success");
+  assert.equal(runPlannedStation({ "wait-natives": "skipped", station: "skipped" }, { station: "true" }), "failure");
+  assert.equal(runPlannedStation({ "wait-natives": "skipped", station: "skipped" }, { station: "false" }), "success");
+  assert.equal(runPlannedStation({ "wait-natives": "skipped", station: "failure" }, { station: "true" }), "success");
+  assert.equal(runPlannedStation({ "wait-natives": "failure", station: "skipped" }, { station: "true" }), "skipped");
+  assert.equal(runPlannedStation({ "wait-natives": "cancelled", station: "skipped" }, { station: "true" }), "skipped");
 });
 
 // --- pipeline-after ----------------------------------------------------------------------------------------------------
 type Event = { branch?: string; repo?: string; event?: string; conclusion?: string; released?: "true" | "false" | "error" };
 
-assert.match(after, /^on:\n  workflow_run:\n    workflows: \[pipeline\]\n    types: \[completed\]\n    branches: \[main\]\n/m,
+assert.match(after, /^on:\n  workflow_run:\n    workflows: \[pipeline, beta-station\]\n    types: \[completed\]\n    branches: \[main\]\n/m,
   "the trigger itself is limited to main (branch filters match exactly; expressions ignore case)");
 
 function pipelineAfter(e: Event) {

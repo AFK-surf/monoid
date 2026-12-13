@@ -87,7 +87,7 @@ fn shown(t : ui::Tester, session : String) -> Bool {
 }
 
 ///|
-test "some at work: they lead, 已完成 and 已归档 folded under them till pressed, no 暂无进行中" {
+test "some at work: they lead, 已完成 and 已归档 folded under them till pressed, no count of the done ones" {
   let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([])
   let t = subchats_tester(opened)
   if !(t.find(sf::t("web-pages.chat.subchatsNone")) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:87: expected true") }
@@ -97,7 +97,7 @@ test "some at work: they lead, 已完成 and 已归档 folded under them till pr
   if !(collections::opt_unwrap(t.query(.Button, label=done_label())).expanded == Some(false)) { panic("assert_eq failed at subchats_node_wbtest.mbt:91") }
   if !(collections::opt_unwrap(t.query(.Button, label=archived_label())).expanded == Some(false)) { panic("assert_eq failed at subchats_node_wbtest.mbt:92") }
   if !(!shown(t, "d") && !shown(t, "i") && !shown(t, "a")) { panic("assertion failed at subchats_node_wbtest.mbt:93: done, idle and archived folded") }
-  if !(t.find(sf::t("web-pages.chat.subchatsIdle")) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:94: expected true") }
+  if !(t.find(sf::t("web-pages.chat.subchatsDoneCount", args=[("n", "2")])) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:94: expected true") }
   t.click(.Button, label=done_label())
   t.run_for(ui::move_most_ms)
   if !(collections::opt_unwrap(t.query(.Button, label=done_label())).expanded == Some(true)) { panic("assert_eq failed at subchats_node_wbtest.mbt:97") }
@@ -113,13 +113,13 @@ test "some at work: they lead, 已完成 and 已归档 folded under them till pr
 }
 
 ///|
-test "none at work, 3 done or fewer: all of them led with, no 已完成 head nor more to show, 暂无进行中 said, 已归档 folded" {
+test "none at work, 3 done or fewer: all of them led with, no 已完成 head nor more to show, how many are done said, 已归档 folded" {
   let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([subchat_of("d", lead="done"), subchat_of("i"), subchat_of("e", lead="done"), subchat_of("a", archived=true)])
   let t = subchats_tester(opened)
   if !(shown(t, "d") && shown(t, "i") && shown(t, "e")) { panic("assertion failed at subchats_node_wbtest.mbt:118: expected true") }
   if !(t.query(.Button, label=done_label()) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:119: no 已完成 head over what it leads with") }
   if !(t.query(.Button, label=subchats_more_words(0, false)) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:120: expected true") }
-  if !(t.find(sf::t("web-pages.chat.subchatsIdle")) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:121: expected true") }
+  if !(t.find(sf::t("web-pages.chat.subchatsDoneCount", args=[("n", "3")])) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:121: expected true") }
   if !(collections::opt_unwrap(t.query(.Button, label=archived_label())).expanded == Some(false)) { panic("assert_eq failed at subchats_node_wbtest.mbt:122") }
   if !(!shown(t, "a")) { panic("assertion failed at subchats_node_wbtest.mbt:123: expected true") }
   if !(list_faults(t) == []) { panic("assert_eq failed at subchats_node_wbtest.mbt:124") }
@@ -180,7 +180,7 @@ test "the last at work finishing: the list turns to the latest 3 done, not all o
   if !(!shown(t, "d3") && !shown(t, "d4")) { panic("assertion failed at subchats_node_wbtest.mbt:192: expected true") }
   if !(t.query(.Button, label=subchats_more_words(2, false)) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:193: expected true") }
   if !(t.query(.Button, label=done_label()) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:194: expected true") }
-  if !(t.find(sf::t("web-pages.chat.subchatsIdle")) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:195: expected true") }
+  if !(t.find(sf::t("web-pages.chat.subchatsDoneCount", args=[("n", "5")])) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:195: expected true") }
 }
 
 ///|
@@ -250,14 +250,14 @@ test "pull-down search: tucked by default, revealed by pulling at top, filters d
 }
 
 ///|
-fn subchats_tester_on(opened : signals::Signal[Array[sfbase::OpenedChat]], platform : Int) -> ui::Tester {
+fn subchats_tester_on(opened : signals::Signal[Array[sfbase::OpenedChat]], platform : Int, chat? : sfbase::ChatRef) -> ui::Tester {
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=400.0, h=800.0, platform=platform, loc="src/sfpages/subchats_node_wbtest.mbt:263:11-263:89@stillfail")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(h) {
       h.width(.Is(Some(360.0)), loc="src/sfpages/subchats_node_wbtest.mbt:268:7-268:31@stillfail") |> ignore
-      subchats_list_node(h, fn() { opened.get() })
+      subchats_list_node(h, fn() { opened.get() }, chat?=chat)
     }, loc="src/sfpages/subchats_node_wbtest.mbt:267:5-270:7@stillfail")
     |> ignore
   })
@@ -384,6 +384,42 @@ test "a sub-chat's station mark stands at its first line's end and reads out its
     }
     _ => { { panic("abort: fail at subchats_node_wbtest.mbt:402: expected station mark named Maple") } }
   }
+}
+
+///|
+test "a sub-chat on the station of the chat leading it shows no station mark" {
+  let on : sfbase::OpenedChat = sfbase::OpenedChat::{ ..subchat_told("st", tone="busy", mark="run"), chat: sfbase::ChatRef::{ station: "ws/maple", session: "st", title: "子会话 st", station_name: "Maple" }, station_icon: "glyph:laptop:teal" }
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([on])
+  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/maple", session: "lead", title: "lead", station_name: "Maple" })
+  if !(shown(t, "st")) { panic("assertion failed: the row is shown") }
+  if !(t.query(.Image, label="Maple") is Option::None) { panic("assertion failed: no station mark on the leading chat's station") }
+}
+
+///|
+test "an ended sub-chat with nothing under its title keeps fixed two-line height and trailing-corner agent mark when last arrives" {
+  let bare_item : sfbase::OpenedChat = sfbase::OpenedChat::{
+    ..subchat_told("bare", lead="done", state_text=sf::t("core-views.present.done"), agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]),
+    chat: sfbase::ChatRef::{ station: "ws/maple", session: "bare", title: "子会话 bare", station_name: "Maple" },
+    station_icon: "glyph:laptop:teal",
+  }
+  let said_item = subchat_told("said", lead="done", state_text="已完成：都改好了", rest="都改好了")
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([bare_item, said_item])
+  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/oak", session: "lead", title: "lead", station_name: "Oak" })
+  let bare = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
+  let said = collections::opt_unwrap(t.query(.Button, label="子会话 said")).rect
+  if !((bare.3 - said.3).abs() <= 0.5) { panic("assertion failed: bare ended row must match two-line row height (\{bare.3} vs \{said.3})") }
+  let station = collections::opt_unwrap(t.query(.Image, label="Maple")).rect
+  let agent = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
+  if !(agent.1 >= station.1 + station.3 - 1.0) { panic("assertion failed: agent badge must stay in the trailing corner under the station mark (agent y=\{agent.1}, station bottom=\{station.1 + station.3})") }
+  if !(list_faults(t) == []) { panic("assert_eq failed: list faults on bare ended row") }
+  // When `last` arrives asynchronously, neither row height nor agent badge position moves.
+  opened.set([sfbase::OpenedChat::{ ..bare_item, last: "已同步最新回复" }, said_item])
+  t.run_for(ui::move_most_ms)
+  let after = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
+  if !((after.3 - bare.3).abs() <= 0.5) { panic("assertion failed: row height must stay steady when last arrives (\{after.3} vs \{bare.3})") }
+  let agent2 = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
+  if !((agent2.0 - agent.0).abs() <= 0.5 && (agent2.1 - agent.1).abs() <= 0.5) { panic("assertion failed: agent badge must stay put when last arrives (\{agent2.0},\{agent2.1} vs \{agent.0},\{agent.1})") }
+  if !(list_faults(t) == []) { panic("assert_eq failed: list faults after last arrives") }
 }
 
 ///|

@@ -608,7 +608,7 @@ test "parity(vault-cross-workspace): cross-workspace browser lease with collidin
   // Seed a colliding local vault/item in destination workspace ws_b shared with bob + bob's box cert!
   let bob_box = "x25519:" + crypto::bytes_to_hex(match crypto::x25519_public_key(test_seed32(93)) { Ok(b) => b; Err(_) => panic("x25519") })
   let bob_cert = test_sign_vault_record(form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws_b)), ("device", form::Json::Str(bob_dev)), ("box", form::Json::Str(bob_box)), ("at", form::Json::Num(1000.0))]), station_vault::TAG_BOX, bob_seed)
-  let _ = fc_ok(db.run("INSERT INTO vault_boxes(ws,device,body) VALUES(?,?,?)", [text(ws_b), text(bob_dev), text(base_codec::json_stringify(bob_cert))]), "bob box")
+  let _ = fc_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES(?,?,json_extract(?3, '$.sig.key'),?3)", [text(ws_b), text(bob_dev), text(base_codec::json_stringify(bob_cert))]), "bob box")
   let _ = fc_ok(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES(?,?,0,'{\"epoch\":0,\"members\":[\"alice\",\"bob\"]}')", [text(ws_b), text(same_vault)]), "colliding local vault")
   let _ = fc_ok(db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?,?,?,0,'{\"epoch\":0,\"listing\":{\"name\":\"Local Browser\",\"kind\":\"browser\",\"modes\":[\"browser\"],\"hosts\":[\"example.com\"]}}')", [text(ws_b), text(same_vault), text(same_item)]), "colliding local item")
 

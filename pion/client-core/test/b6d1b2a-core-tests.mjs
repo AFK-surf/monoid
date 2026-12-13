@@ -729,7 +729,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.equal(window(before).minutes, undefined);
         assert.equal(window(before).resetsAt, 300_000);
         const stored = sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]);
-        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v3`]);
+        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v5`]);
         const raw = JSON.parse(stored[0][1])[0].row.quota.windows[0];
         assert.deepEqual([raw.kind, raw.minutes, raw.resetsAt], ["rolling", 300, 300_000]);
         pion.ran = [];
@@ -804,7 +804,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
             assert.equal("minutes" in window, false);
           }
           const [[key, rows]] = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
-          assert.equal(key, `pion/1/${language}/accounts-v3`);
+          assert.equal(key, `pion/1/${language}/accounts-v5`);
           manufacturing.update(JSON.stringify([key, mode, rows]) + "\n");
           const kept = JSON.parse(rows)[0].row.quota.windows;
           assert.deepEqual(kept.map(w => [w.kind, w.minutes ?? null]), windows.map(w => [w.kind, w.minutes]));
@@ -823,7 +823,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.deepEqual(answers.get(`${language}/kind`), answers.get(`${language}/minutes`), language);
       assert.notDeepEqual(answers.get(`${language}/kind`), answers.get(`${language}/neither`), language);
     }
-    assert.equal(manufacturing.digest("hex"), "31771983b6e7a4a47317130d8e33c78a39ca253a728b0986b3c27de25d0b1904",
+    assert.equal(manufacturing.digest("hex"), "6d5563faaf29074d5c9cc8b96f362bf5896fbbd1a7f0efa79d07b185bbf4b17f",
       "when prepared profile rows change, bump their making version and update this digest");
   });
 

@@ -1,4 +1,4 @@
-import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import type { ModelSpeed } from "../../../shared/model-speed.ts";
 // Codex driver: one shared `codex app-server` per profile, under a runner whose id comes
 // from the profile, one thread per session.
 //
@@ -823,6 +823,26 @@ export class CodexDriver implements AgentDriver {
         await this.retireStale(key, this.installed?.version ?? null);
       }
     });
+  }
+
+  /// A profile is no longer available on this station (deleted, disabled, or withdrawn): retire every shared
+  /// app-server for `profileId`. Moves it out of `hosts` and marks it draining so no new turn can join; ends it
+  /// immediately once idle, or as soon as any residual turn finishes (never waiting `WARM_MS`).
+  async retireProfile(profileId: string): Promise<void> {
+    const draining: Host[] = [];
+    await this.serial(async () => {
+      for (const [key, host] of [...this.hosts]) {
+        if (host.profile !== profileId) continue;
+        host.draining = true;
+        this.hosts.delete(key);
+        this.draining.add(host);
+        draining.push(host);
+      }
+      for (const host of this.draining) {
+        if (host.profile === profileId && !draining.includes(host)) draining.push(host);
+      }
+    });
+    await Promise.all(draining.map((host) => this.drain(host)));
   }
 
   /// A turn ended on a host: if Codex was updated under it or its output has grown too long, it is replaced now that it

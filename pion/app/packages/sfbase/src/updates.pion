@@ -663,7 +663,10 @@ pub fn update_stands() -> settings::VersionNow {
 
 ///|
 /// How `now` stands, as 关于's version row says it (update_stands).
-fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
+fn update_stands_of(now : UpdateNow, inline_note? : Bool) -> settings::VersionNow {
+  let inline_note = inline_note.unwrap_or(false)
+  // Keep the size and its unit together when the note follows the version on the same line.
+  let size_text = fn(n : Double) { if inline_note { sf::file_size(n).replace(" ", "\u{a0}") } else { sf::file_size(n) } }
   let version = fn(v : codec::Json) { [("version", settings::text(Some(v), "versionName"))] }
   let app = ("app", sf::product())
   let check = sf::t("android-settings.version.check")
@@ -678,9 +681,9 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
         if size <= 0.0 {
           ""
         } else if waiting {
-          sf::t("android-misc.updates.waitWifi", args=[("size", sf::file_size(size))])
+          sf::t("android-misc.updates.waitWifi", args=[("size", size_text(size))])
         } else {
-          sf::file_size(size)
+          size_text(size)
         }, false, None)
     }
     UpdateNow::Coming(v, part) => {
@@ -693,7 +696,7 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
           Option::None => ""
         },
         if size > 0.0 {
-          sf::file_size(size)
+          size_text(size)
         } else {
           ""
         },
@@ -703,7 +706,7 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
       } else if said.is_empty() {
         sf::t("android-misc.updates.downloading")
       } else {
-        said.join(" · ")
+        said.join(if inline_note { "\u{2002}" } else { " · " })
       }, true, part)
     }
     .Ready(v, away) =>
@@ -1041,18 +1044,19 @@ pub fn update_on_release_node(v : view::View, src : Source, active : () -> Bool)
 ///|
 /// The app's newer build as a row of a list of updates, the stations' beside it (sfpages station_updates.mbt: one
 /// dialog for both where both wait, the user, 2026-11-14 「带 app 更新呢？」): None while none is to be shown there; else
-/// what its row says beside the app's name (有新版本 0.1.1 · its size, 正在下载 … · 40%, or the downloaded versions),
+/// what its row says beside the app's name (the release and its size, progress, or the downloaded versions),
 /// how far while it comes, and what its press says ("": nothing to press, under way). Pressed: update_go.
 pub fn update_as_row() -> Option[(String, Option[Option[Double]], String)] {
+  let now = update_now()
   let said = fn() {
-    let s = update_stands()
+    let s = update_stands_of(now, inline_note=true)
     if s.note == "" {
       s.label
     } else {
-      s.label + " · " + s.note
+      s.label + "\u{2002}" + s.note
     }
   }
-  match update_now() {
+  match now {
     .Offered(_, _) | UpdateNow::Failed(_, _) => Some((said(), Option::None, sf::t("web-main.versions.update")))
     UpdateNow::Coming(_, part) => Some((said(), Some(part), ""))
     .Ready(v, away) => {

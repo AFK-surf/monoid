@@ -58,18 +58,42 @@ fn cctu_parse_or_null(raw : String) -> base_codec::Json {
   }
 }
 
-fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool) -> UsageDocCached {
+fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool, offline : Bool = false) -> UsageDocCached {
   if can_trust_gen {
     match self.usage_memo.get_doc(st) {
-      Some(hit) => return hit
+      Some(hit) => return usage_doc_ensure_index(hit)
       None => ()
     }
+  }
+  match self.daily_control(st) {
+    Some(index) if present::cj_is_obj(index) => {
+      match self.daily_details(st, index, offline) {
+        Some(doc) => {
+          self.usage_memo.next_rev += 1L
+          let entry = usage_doc_cached_make(None, doc, self.usage_memo.next_rev)
+          if can_trust_gen && j_bool(index, "complete") { self.usage_memo.put_doc(st, entry) }
+          return entry
+        }
+        // Offline before the first generation came whole: what the whole read kept stands (`usage-days.ts` `usageDetails`).
+        // Never memoized: the same station online waits for its blocks.
+        None if offline => match store::get_station_doc(self.db, st, kind="usage") {
+          sql::SqlResult::Ok(Some(row)) => {
+            self.usage_memo.next_rev += 1L
+            return usage_doc_cached_make(None, cctu_parse_or_null(row.json), self.usage_memo.next_rev)
+          }
+          _ => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+        }
+        None => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+      }
+    }
+    None => return usage_doc_cached_make(None, daily_details_pending(), 0L)
+    _ => ()
   }
   match store::get_station_doc(self.db, st, kind="usage") {
     sql::SqlResult::Ok(Some(row)) => {
       if !can_trust_gen {
         match self.usage_memo.get_doc(st) {
-          Some(hit) if hit.raw_json == Some(row.json) => return hit
+          Some(hit) if hit.raw_json == Some(row.json) => return usage_doc_ensure_index(hit)
           _ => ()
         }
       }
@@ -101,7 +125,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
   let ad_gen = self.db.table_generation("account_doc")
   if can_trust_gen {
     match self.usage_memo.ws_usage_doc {
-      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(cached)
+      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(usage_doc_ensure_index(cached))
       _ => ()
     }
   }
@@ -109,7 +133,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
     sql::SqlResult::Ok(Some(raw)) => {
       if !can_trust_gen {
         match self.usage_memo.ws_usage_doc {
-          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(cached)
+          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(usage_doc_ensure_index(cached))
           _ => ()
         }
       }
@@ -149,6 +173,7 @@ fn ClientCore::collect_usage_sources(
   include_workspace_doc : Bool,
   online_only_values : Bool = false,
   rollup_day : Option[(String, Int)] = None,
+  rollup_days : Int = 7,
 ) -> (Array[present::UsageSource], Array[Option[present::StationUsageIndex]], String, Option[Int64]) {
   let can_trust_gen = self.ensure_usage_memo_synced()
   let sources : Array[present::UsageSource] = []
@@ -173,7 +198,7 @@ fn ClientCore::collect_usage_sources(
   let mut rollup_key_opt : Option[String] = None
   match rollup_day {
     Some((rday, roff)) => {
-      let rkey = present::usage_rollup_key(roff)
+      let rkey = present::usage_rollup_key(roff, days=rollup_days)
       rollup_key_opt = Some(rkey)
       let db_fetch_addrs : Array[String] = []
       for i in 0..<briefs.length() {
@@ -185,7 +210,7 @@ fn ClientCore::collect_usage_sources(
         }
         let mut hit_in_mem = false
         if can_trust_gen {
-          match self.usage_memo.get_rollup(b.address) {
+          match self.usage_memo.get_rollup(b.address, rkey) {
             Some((k, hit)) if k == rkey && present::rollup_covers_today(hit.raw_doc, rday) => {
               mem_hits.set(b.address, hit)
               hit_in_mem = true
@@ -209,10 +234,23 @@ fn ClientCore::collect_usage_sources(
           }
           _ => ()
         }
-        if self.can_backfill_usage_rollup() {
+        match store::usage_summaries(self.db, db_fetch_addrs) {
+          sql::SqlResult::Ok(summaries) => {
+            for st in summaries.keys() {
+              let summary = cctu_parse_or_null(summaries.get(st).unwrap_or(""))
+              let rollup = present::cj_at(summary, "rollup")
+              let hit = if j_int(summary, "tz") == roff && present::is_usage_rollup(rollup) && present::rollup_covers_today(rollup, rday) {
+                self.memo_daily_summary(st, rollup, roff)
+              } else { self.station_usage_doc_cached(st, can_trust_gen) }
+              mem_hits.set(st, hit)
+            }
+          }
+          _ => ()
+        }
+        if self.can_backfill_usage_rollup(rkey) {
           let check_local_addrs : Array[String] = []
           for a in db_fetch_addrs {
-            if !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
+            if !mem_hits.contains(a) && !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
               check_local_addrs.push(a)
             }
           }
@@ -245,7 +283,7 @@ fn ClientCore::collect_usage_sources(
         None => {
           let cached = match (rollup_day, rollup_key_opt) {
             (Some((rday, roff)), Some(rkey)) => self.station_usage_rollup_from_batch(b.address, rday, roff, rkey, can_trust_gen, mem_hits, batch_rollups, has_local_usage, pending_rollups)
-            _ => self.station_usage_doc_cached(b.address, can_trust_gen)
+            _ => self.station_usage_doc_cached(b.address, can_trust_gen, offline=!on)
           }
           note_max(cached.index)
           let vs = match cached.read {
@@ -339,6 +377,13 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
+  let allowed : Map[String, Bool] = Map::new()
+  for b in briefs {
+    if scope_ok && self.can_read_station_key(b.address, "chats:" + b.address) {
+      allowed.set(b.address, b.online)
+    }
+  }
+  self.rows_memo.begin_fleet(self.db, allowed, self.auth.auth_gen_of(topic))
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
   let (sources, indexes, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
@@ -385,22 +430,11 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let st = b.address
-    let st_ok = scope_ok && self.can_read_station_key(st, "chats:" + st)
-    let running_ids : Array[String] = []
+    let st_ok = allowed.contains(st)
+    let running_ids = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { Map::new() }
     let mut had_today = false
     let archived_days : Array[(Int64, Int)] = []
     if st_ok {
-      match self.db.all(views::sql_fleet_running(), params=[base_codec::json_str(st)]) {
-        sql::SqlResult::Ok(rrows) => {
-          for r_i in 0..<rrows.length() {
-            let cid = sql::col_text(rrows[r_i], 0)
-            if cid.length() > 0 {
-              running_ids.push(cid)
-            }
-          }
-        }
-        _ => ()
-      }
       let active_from = if synthetic_clock { 1L } else { today_from }
       match self.db.all(views::sql_fleet_active_today(), params=[base_codec::json_str(st), base_codec::json_int64(active_from), base_codec::json_int64(today_to)]) {
         sql::SqlResult::Ok(trows) => if trows.length() > 0 { had_today = true }
@@ -507,9 +541,9 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let use_rollup = !want_prices && days == 7 && only.is_none() && day.is_none() && !show_all && raw_now >= 946684800000L
+  let use_rollup = !want_prices && (days == 7 || days == 30) && only.is_none() && day.is_none() && !show_all && raw_now >= 946684800000L
   let rollup_day = if use_rollup { Some((present::usage_local_day(raw_now, offset), offset)) } else { None }
-  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok, rollup_day=rollup_day)
+  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok, rollup_day=rollup_day, rollup_days=days)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
@@ -525,7 +559,7 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let accounts = if scope_ok {
     match self.page_stations(0L, ws_scope) {
       Ok(infos) =>
-      match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
+      match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false, skip_station_rows=true) {
         Ok(kept) => present::cj_arr(kept.listed, "items")
         Err(_) => []
       }
@@ -698,6 +732,13 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
   let (sources, _, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
+  for src in sources {
+    match src.value {
+      present::UsageRead::Said(v) if j_bool(v, "detailsPreparing") && self.daily_control(src.address).unwrap_or(base_codec::Json::Null) is base_codec::Json::Obj(_) =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unavailable", message: i18n::tr(self.lang, "core-views.usage.note.reading") }))
+      _ => ()
+    }
+  }
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
@@ -705,7 +746,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let members = present::cj_arr(ws_doc, "members")
   let accounts = match self.page_stations(0L, ws_scope) {
     Ok(infos) =>
-    match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
+    match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false, skip_station_rows=true) {
       Ok(kept) => present::cj_arr(kept.listed, "items")
       Err(_) => []
     }
@@ -763,6 +804,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
       }
     }
   }
+  let nearest = if scope_ok && !win.day_picked { Some(self.nearest_station_workloads(ws_scope, briefs, win.from_ms, win.to_ms, win.step_ms)) } else { None }
   match views::project_usage_workload(
     self.db,
     ws_scope,
@@ -778,6 +820,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
       self.get_station_workload(st, f_ms, t_ms, s_ms)
     }),
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    nearest=nearest,
   ) {
     sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -1285,7 +1328,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
 }
 
 /// What the long jobs' view reads beyond what it makes: the workspace's members, and how often each station up's chats
-/// were told changed (`views.ts` `longJobs`' `chatOfJob`, reading `listed(station, "chats")`).
+/// were told changed (`views.ts` `longJobs`' `chatsOfJobs`, reading `listed(station, "chats")`).
 fn ClientCore::long_jobs_said(self : ClientCore, members : Array[base_codec::Json], briefs : Array[views::StationBrief]) -> String {
   let moved : Array[String] = []
   for b in briefs {
@@ -1360,7 +1403,7 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
             self.station_usage.long_jobs_armed_at = 0L
             self.device_touch("longJobs")
             self.station_usage.long_jobs_again = true
-            self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
+            self.push_topic_changes("longJobs")
             self.station_usage.long_jobs_again = false
             self.arm_earliest_long_jobs_wake(self.rt.now())
           }

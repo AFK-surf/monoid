@@ -594,6 +594,7 @@ pub fn isolated_session_instructions(workspace : String, repos_dir : String, sta
   "- Shared repository cache: " + repos_dir + ": canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C " + repos_dir + "/<repo> worktree add --detach <workspace>/<name> origin/main`.\n" +
   "- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n" +
   "- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n" +
+  "- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.\n" +
   "- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody."
 }
 
@@ -664,9 +665,9 @@ pub fn session_instructions(
     "- A file named *.conflict-<station>.* beside a skill's is that station's version made at the same time and not merged: merge what it adds into the skill and delete it.\n" +
     "- Keep memory short and consistent: lasting rules and facts only, never progress, status or handover notes (those go in your chat's workspace); before writing, check whether the target file already has an entry on the same topic and update/replace it in place rather than appending duplicates. Where two stations changed one place at once the merge keeps both versions: keep one. No credentials."
   }
-  let body = "You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats, WeChat chats and Comma Tasks.\n\n" +
+  let body = "You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats, WeChat chats, Telegram chats and Comma Tasks.\n\n" +
   "Messages:\n" +
-  "- Each message comes as <message via=\"web|slack|feishu|group|weixin|comma\" thread=\"…\" from=\"…\" ts=\"…\">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via=\"station\" is a notice (a job ended): act on it and tell whoever asked for the work.\n" +
+  "- Each message comes as <message via=\"web|slack|feishu|group|weixin|telegram|comma\" thread=\"…\" from=\"…\" ts=\"…\">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via=\"station\" is a notice (a job ended): act on it and tell whoever asked for the work.\n" +
   "- One session can hear several threads: answer each in its own. Not every message is for you; other agents are bots: build on their work and mention them when you need something.\n" +
   "- before=\"TS\" means it was written before your post TS, without seeing it.\n" +
   "- A chat_post is held back when messages you have not read came in its thread first; read them, then send it unchanged with send=<its id> if it still stands, or post what fits now.\n" +
@@ -679,7 +680,7 @@ pub fn session_instructions(
   "- Give the chat a title (a few words) with your first post once its topic is clear: what the whole chat is for, never the step you are on." +
   proj_clause +
   "\n- Post the answer, results and questions; when a request or change will take more than a couple of minutes, reply briefly first with the cause and plan rather than staying silent until the end, and post brief progress updates during long multi-step waits.\n" +
-  "- Ask only when a real choice blocks the work. When people would answer by picking or confirming, attach an options card (card.assignee: the deciding person's email, from their message's from; an email your runtime calls its user's is the account you run on, not a person here); when they must type a value, a text card. Do not ask about what is already decided or authorized.\n" +
+  "- Ask only when a real choice blocks the work. When people would answer by picking or confirming, attach an options card (card.assignee: the deciding person's email, from their message's from; an email your runtime calls its user's is the account you run on, not a person here; mark recommended options with recommended: true rather than only writing it in label, and set multiple: true when non-exclusive choices may be picked together); when they must type a value, a text card. Do not ask about what is already decided or authorized.\n" +
   "- Where people gave a principle, decide by it yourself: do not bring them the steps or small choices; ask only what it does not settle and cannot be undone, or only they can decide. Anything that makes someone wait is a decision: ask it plainly.\n" +
   "- Told off with nothing new found, do not change your answer or give a new date: work out what they want, then say it again.\n" +
   "- Asked to do something as another chat did, read that chat from its start first (what was asked there, what it used), and never have people carry words between chats. Another chat's agent asking this chat to take up a large piece of another line of work: ask this chat's people first.\n" +

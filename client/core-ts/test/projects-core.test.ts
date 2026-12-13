@@ -233,7 +233,10 @@ test("chats topic filters by project/unclassified/tag and groups by project in 4
     assert.equal((groups[1].dayBreaks as J[])[1].at, 1);
     assert.equal(groups[0].chatCount, 2);
     assert.equal(groups[0].alertCount, 1);
-    assert.deepEqual(groups[0].items.map((x: J) => x.id), ["c4", "c5"], "unclassified must unify empty-string and null projects");
+    assert.deepEqual(groups[0].items.map((x: J) => x.id), ["c4"], "dynamic priority-first shows priority c4 by default");
+    t.views.setChatsWindow(parseTopic({ topic: "chats", scope: "ws", mine: false, groupBy: "project" })!, 30, "unclassified", 20);
+    await t.read(uGrp, 6);
+    assert.deepEqual((uGrp.value.groups as J[])[0].items.map((x: J) => x.id), ["c4", "c5"], "unclassified must unify empty-string and null projects when expanded");
 
     // 7. projects view folds project="" into unclassifiedCount (crossCount === 0)
     const uProjs = ui();
@@ -1229,6 +1232,63 @@ test("R3 Core-TS regressions: host.collate private receiver, 4KiB note delta & 2
   }
 });
 
+test("a tasks-only refusal falls back to the next full station by its code, by its text only without one", async () => {
+  const run = async (refusal: () => CoreError) => {
+    const t = setup();
+    try {
+      t.set(workspace(), { id: "ws", name: "Sync", stations: [{ id: "s1", name: "S1", online: true, mode: "full" }, { id: "s2", name: "S2", online: true, mode: "full" }] });
+      t.set(overview("ws/s1"), { connects: [], profiles: [], features: ["projects"] });
+      t.set(overview("ws/s2"), { connects: [], profiles: [], features: ["projects"] });
+      const asked: string[] = [];
+      const inner = {
+        provider: { kind: "stillfail" },
+        data: t.data,
+        views: t.views,
+        store: t.store,
+        host: t.host,
+        router: { owners: [] },
+        workspaces: { owner: () => "u1" },
+        accounts: { list: () => [{ sub: "u1", email: "u1@x.com" }] },
+        scheduler: { enqueue: () => {} },
+        presets: { changed: () => {} },
+        stations: {
+          also: [] as any[],
+          link: (a: string) => ({ addr: { toString: () => a } }),
+          reachable: () => true,
+          requests: {
+            call: (addr: { toString(): string }, method: string, path: string) => {
+              if (method === "PUT" && path === "/projects/info") {
+                asked.push(addr.toString());
+                return asked.length === 1 ? Effect.fail(refusal()) : Effect.succeed({ projects: {} });
+              }
+              return Effect.succeed({ projects: {} });
+            },
+          },
+        },
+      } as any;
+      installProjects(inner);
+      await Effect.runPromise(
+        Effect.result(handlers.projects!(inner, { kind: "projects", name: "updateInfo", scope: "ws", params: { scope: "ws", name: "p", note: "n" } } as any, (() => {}) as any, ["c", 1] as any, null as any)),
+      );
+      return asked.length;
+    } finally {
+      t.store.runner.shutdown();
+    }
+  };
+  const coded = (key: string, message: string) => {
+    const e = new CoreError("http_403", message, 403);
+    e.coded = { key };
+    return e;
+  };
+  // A code says it whatever language the message is in (zh has neither "rig" nor "tasks").
+  assert.equal(await run(() => coded("station.refused.rig.tasksOnly", "这是任务站点，不管理项目")), 2);
+  // Another code is no fallback, even where its message mentions a rig.
+  assert.equal(await run(() => coded("station.refused.workspace.managersOnly", "only a rig can do this")), 1);
+  // A station from before codes: by its text.
+  assert.equal(await run(() => new CoreError("http_403", "a tasks station does not manage projects", 403)), 2);
+  assert.equal(await run(() => new CoreError("http_403", "read-only viewer", 403)), 1);
+});
+
 test("R4 Core-TS regressions: deterministic hash cursor + staleCursor, <=4KiB note shrink/expand with 24 URLs, __legacy__ cleanup, and surgical 403 rollback", async () => {
   // 1a. 1000 projects & 1000 tags: 5x page-1 recomputes produce identical nextCursor, 0 dups, 1000/1000 union
   // 1b. >16 distinct snapshots evict old cursor -> staleCursor: true, items: []
@@ -2164,7 +2224,9 @@ test("a_blue_mark_is_one_rule_for_the_row_its_group_its_project_and_the_bell", a
       mkRow("broke", 4, { mine: false, unread: false, creator: { id: "ana@example.com", email: "ana@example.com" }, agents: [{ key: "broke", runtime: "claude", process: "cold", lastTurn: { endedAt: now, outcome: "failed" } }] }),
     ]);
     const list = ui();
-    t.subscribe(1, { topic: "chats", scope: "ws", mine: false, groupBy: "project" });
+    const grpTopic = { topic: "chats", scope: "ws", mine: false, groupBy: "project" } as const;
+    t.views.setChatsWindow(parseTopic(grpTopic)!, 30, "project:alpha", 20);
+    t.subscribe(1, grpTopic);
     await t.read(list, 1);
     const group = (list.value.groups as J[]).find((g) => g.key === "project:alpha");
     const tones = Object.fromEntries((group.items as J[]).map((r) => [r.id, r.tone ?? null]));

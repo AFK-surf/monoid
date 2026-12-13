@@ -101,6 +101,35 @@ pub fn is_run_attempt_key(key : String) -> Bool {
 pub fn kind_of(key : String) -> Option[String] {
   let parts = key.split("-")
   let n = parts.length()
+  if key.starts_with("pion-ui-cas-") {
+    // pion-ui-cas-<slot>-<os>-v<N>-<40/64-hex pion_sha>-<rolling suffix>:
+    // strip trailing lockfile/content hashes and date/run buckets after `v<N>-<pion_sha>` so lockfile
+    // changes supersede on the same ref and `family_of` can retire older `v<N>` / `pion_sha` variants.
+    let mut i = n - 3
+    while i >= 3 {
+      if is_version_tag(parts[i]) && is_long_hex(parts[i + 1]) {
+        let rest_len = n - (i + 2)
+        let r0 = parts[i + 2]
+        let ok = if rest_len == 1 {
+          r0.length() >= 16 && is_hex(r0)
+        } else if rest_len == 2 {
+          let r1 = parts[i + 3]
+          (r0.length() >= 16 && is_hex(r0) && r1.length() >= 16 && is_hex(r1)) ||
+          (is_digits(r0) && r0.length() >= 6 && is_digits(r1))
+        } else if rest_len == 3 {
+          let r1 = parts[i + 3]
+          let r2 = parts[i + 4]
+          r0.length() >= 16 && is_hex(r0) && is_digits(r1) && r1.length() >= 6 && is_digits(r2)
+        } else {
+          false
+        }
+        if ok {
+          return Some(joined(parts, 0, i + 2))
+        }
+      }
+      i = i - 1
+    }
+  }
   if n >= 2 && parts[n - 1].length() >= 16 && is_hex(parts[n - 1]) {
     // scripts/native.ts keys a part by 24-hex-digit hashes, one per part in it (natives-<os>-<arch>-<shell>-<engine>
     // and -<shell>-<engine>-<ghostty-vt>): each is the id, or each build kept a kind of its own (28 of them, 807 MB on
@@ -398,13 +427,54 @@ fn is_long_hex(s : String) -> Bool {
   (s.length() == 40 || s.length() == 64) && is_hex(s)
 }
 
+/// A Rust toolchain's version in a key: `1.95.0` (one to three digits, then two numbers), never an image's version
+/// (`20261111.127.1`, whose first number has 8 digits)
+fn is_semver(s : String) -> Bool {
+  let parts = s.split(".")
+  parts.length() == 3 && parts[0].length() <= 3 && is_digits(parts[0]) && is_digits(parts[1]) && is_digits(parts[2])
+}
+
+/// `native-<part>-cargo-v<N>-<target>-<rust>` (main-natives-linux.yml's Cargo targets)
+fn is_native_cargo(parts : Array[String]) -> Bool {
+  let n = parts.length()
+  n >= 6 && parts[0] == "native" && parts[2] == "cargo" && is_version_tag(parts[3]) && is_semver(parts[n - 1])
+}
+
+/// `native-cargo-reg-v<N>-<scope>` (Cargo's registry of a lockfile's family)
+fn is_native_cargo_reg(parts : Array[String]) -> Bool {
+  parts.length() >= 5 && parts[0] == "native" && parts[1] == "cargo" && parts[2] == "reg" && is_version_tag(parts[3])
+}
+
+/// `native-zig-cache-v<N>-<target>-<use>`
+fn is_native_zig_cache(parts : Array[String]) -> Bool {
+  parts.length() >= 5 && parts[0] == "native" && parts[1] == "zig" && parts[2] == "cache" && is_version_tag(parts[3])
+}
+
+/// Whether a kind is a variant of a family only ever moved forward on main, one slot read at a time: a pinned
+/// toolchain's Pion CAS (`pion-cas-v<N>-<slot>-<sha>`, `pion-ui-cas-<rest>-v<N>-<sha>`) and the natives' Cargo and
+/// Zig caches (a schema's `v<N>`, a Rust version). Once a newer one is read the older is read no more, so it need
+/// not wait the 12 hours two images in turn take. Not the toolchains' or checkouts' caches (`pion-*-toolchain-*`,
+/// `pion-*-git-*`: one family holds several pins at once), apt's, an image's or compiler's store, or a cut build's.
+pub fn is_monotonic_variant(kind : String) -> Bool {
+  let parts = kind.split("-")
+  let n = parts.length()
+  (kind.starts_with("pion-cas-") && n >= 5 && is_version_tag(parts[2]) && is_long_hex(parts[n - 1])) ||
+  (kind.starts_with("pion-ui-cas-") && n >= 6 && is_long_hex(parts[n - 1]) && is_version_tag(parts[n - 2])) ||
+  is_native_cargo(parts) ||
+  is_native_cargo_reg(parts) ||
+  is_native_zig_cache(parts)
+}
+
 /// A rolling cache's family and whether it is a variant of it: an apt cache's kind less its spec (v1's
 /// apt-<name>-<inputs> and v2's apt-<name>-<spec>-<inputs> both apt-<name>), a kind naming an image's version or a
 /// compiler's tag less it (mbui-linux-moon-x64-20261111.127.1: mbui-linux-moon-x64; mbui-linux-store-app-pkgs-m-
 /// cc0123456789ab and the -m-20261116.133.1 it replaced: mbui-linux-store-app-pkgs-m, so the images' stores go 12 hours
 /// after the compiler's was first read, and a clang's once another's took its place), or versioned/toolchain-keyed
 /// Pion caches (`pion-cas-v<N>-<slot>-<toolchain>`, `pion-ui-cas-<rest>-v<N>-<sha>`, `pion-*-toolchain-<rest>-v<N>`,
-/// `pion-*-git-v<N>`); any other kind is its own family, not a variant. None for a cache kept by its own name.
+/// `pion-*-git-v<N>`), or the natives' Cargo and Zig caches less their `v<N>` and Rust version
+/// (`native-shell-cargo-v2-win32-x64-1.95.0`: native-shell-cargo-win32-x64, `native-cargo-reg-v2-client`:
+/// native-cargo-reg-client, `native-zig-cache-v1-linux-x64-shell`: native-zig-cache-linux-x64-shell); any other kind
+/// is its own family, not a variant. None for a cache kept by its own name.
 pub fn family_of(key : String) -> Option[(String, Bool)] {
   if key.starts_with("moonbit-") || key.starts_with("pnpm-") {
     return None
@@ -430,6 +500,15 @@ pub fn family_of(key : String) -> Option[(String, Bool)] {
   }
   if (k.starts_with("pion-station-git-") || k.starts_with("pion-ui-git-")) && n >= 4 && is_version_tag(parts[n - 1]) {
     return Some((joined(parts, 0, n - 1), true))
+  }
+  if is_native_cargo(parts) {
+    return Some(("native-" + parts[1] + "-cargo-" + joined(parts, 4, n - 1), true))
+  }
+  if is_native_cargo_reg(parts) {
+    return Some(("native-cargo-reg-" + joined(parts, 4, n), true))
+  }
+  if is_native_zig_cache(parts) {
+    return Some(("native-zig-cache-" + joined(parts, 4, n), true))
   }
   if k.starts_with("apt-") {
     let fam = if n >= 2 && is_apt_spec(parts[n - 1]) { joined(parts, 0, n - 1) } else { k }
@@ -470,7 +549,8 @@ fn raise_to(m : Map[String, Double], k : String, t : Double) -> Unit {
 /// mbui-win-build-mono came), by an image retired, and an apt cache of a spec retired. One goes when a newer of its
 /// family was read since, and it has not been read for 4 hours with its family's plain key read since, or for 1 hour
 /// once at least two newer caches of its family were read since (retiring 3rd+ old ImageVersion apt caches without
-/// waiting 12 hours), or for 12 hours (two images in turn both read within that: both kept). The family's most
+/// waiting 12 hours), or for 1 hour when its family only moves forward (`is_monotonic_variant`), or for 12 hours
+/// (two images in turn both read within that: both kept). The family's most
 /// recently read is never one of them, nor one under a megabyte (2.0 GB of main's 12.89, 2026-11-19).
 pub fn stale_family_caches(kept : Array[Cache], default_head : String, now : Double) -> Array[Cache] {
   let h = 3600.0
@@ -543,7 +623,8 @@ pub fn stale_family_caches(kept : Array[Cache], default_head : String, now : Dou
       Some(t2) => kind_read.get(s.fam + "\n" + s.kind).unwrap_or(c.accessed) < t2 && idle >= 1.0 * h
       None => false
     }
-    if replaced || extra_variant || idle >= 12.0 * h {
+    let monotonic_superseded = is_monotonic_variant(s.kind) && idle >= 1.0 * h
+    if replaced || extra_variant || monotonic_superseded || idle >= 12.0 * h {
       out.push(c)
     }
   }

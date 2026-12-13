@@ -1,3 +1,4 @@
+import "host_native"
 // FB-44 revoked-login & borrow-unavailable state machine (`station/src/accounts/index.ts`:
 // `markLoginExpired`, `markBorrowUnavailable`, `recheckProfile` for local and borrowed profiles).
 
@@ -24,12 +25,12 @@ fn failover_words_for(w_opt : Option[World], data : String) -> host_upkeep::Word
   match w_opt {
     Some(w) => host_upkeep::config_lang(w, data)
     None => {
-      let lang_s = match station_sys::read_file_strict(data + "/config.json") {
-        Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(cfg) => field(cfg, "language"); Err(_) => "" }
+      let lang_s = match host_native::config_snapshot(data) {
+        Ok(b) => match base_codec::json_parse(b.raw) { Ok(cfg) => field(cfg, "language"); Err(_) => "" }
         Err(_) => ""
       }
-      let origin_s = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-        Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(c) => field(c, "origin"); Err(_) => "" }
+      let origin_s = match host_native::cloud_snapshot(data) {
+        Ok(b) => match base_codec::json_parse(b.raw) { Ok(c) => field(c, "origin"); Err(_) => "" }
         Err(_) => ""
       }
       host_upkeep::Words::{ lang: station_ops::lang_of(if lang_s == "" { None } else { Some(lang_s) }), product: station_ops::product_of(origin_s) }
@@ -398,6 +399,7 @@ fn handle_open_failure_failover(
       thread_id: tid_live,
       trigger_ts: trigger_ts,
       opening: true,
+      direct_ack: 0,
     }
     let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth)
     if !has_auth_recheck_waiter(owner, key) {
