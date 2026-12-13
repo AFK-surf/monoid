@@ -336,7 +336,11 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     const listed = JSON.parse(await readers.read("sessions", { connect: null, archived: false, viewer, lang: "en" }, "en"));
     const keys = (Array.isArray(listed) ? listed : listed.sessions ?? []).map((x: { key: string }) => x.key);
     let first = "";
-    for (const k of keys) first ||= await readers.read("session", { key: k, viewer }, "en");
+    // (every key read: `first ||= await read(...)` stopped at the first, leaving the list's own N+1s all it measured)
+    for (const k of keys) {
+      const one = await readers.read("session", { key: k, viewer }, "en");
+      first ||= one;
+    }
     out[INJECTED] = { ...summed(await readers.meterAll({ take: true }), text, `${name} injected`), out: Math.min(1, first.length) };
     assert.equal(usage.length, 1);
     Object.assign(out, await dailyUsage(readers, name, text, usage[0]!, out.usage.sql[CROSSED][1]));

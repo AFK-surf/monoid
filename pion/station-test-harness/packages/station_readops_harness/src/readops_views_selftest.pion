@@ -1319,6 +1319,11 @@ fn rv_run_all_checks(
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
+  // The session list's batches: participants of threads several sessions share, and each listed summary as its own
+  match rv_check_list_batches(db, client, data_dir, viewer) {
+    Ok(n) => passed = passed + n
+    Err(e) => return Err(e)
+  }
   // Refused(503) turn count pending: session with 65 turns and no session_turns row
   match rv_run_sql(db, "INSERT INTO sessions(key, conv, ws, title, connect, scope, created_by, runtime, profile, profile_pinned, model, running, created_at, last_active_at) VALUES('s_many_turns', 's_many_turns', 'ws1', 'Many Turns', 'chat', 'thread', 'alice@example.com', 'claude', 'p1', 0, 'claude-opus', 0, 4000, 4000)", []) {
     Ok(_) => ()
@@ -1658,4 +1663,93 @@ fn rv_check_around(db : sql_db::Db, client : builders_core::ShellClient, data_di
     }
   }
   rv_assert_eq_str(letters(base_codec::json_arr([pair("missing")]))?, letters(base_codec::json_arr([]))?, "letters ignore aroundTs")
+}
+
+/// `participants_of` reads every thread's people in one statement and `session_list` gives each listed row to its
+/// summary: a session's people at their first time across its threads (one shared with another session, one on Slack),
+/// ties in their references' byte order; and every route's items as `session_summary` gives each alone.
+fn rv_check_list_batches(
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+  data_dir : String,
+  viewer : base_codec::Json,
+) -> Result[Int, String] {
+  let mut passed = 0
+  let setup = [
+    "INSERT INTO sessions(key, conv, ws, title, connect, scope, created_by, runtime, profile, profile_pinned, model, running, created_at, last_active_at) VALUES('sp1', 'sp1', 'ws1', 'Shared One', 'chat', 'thread', 'alice@example.com', 'claude', 'p1', 0, 'claude-opus', 0, 5000, 9000)",
+    "INSERT INTO sessions(key, conv, ws, title, connect, scope, created_by, runtime, profile, profile_pinned, model, running, created_at, last_active_at) VALUES('sp2', 'sp2', 'ws1', 'Shared Two', 'chat', 'thread', 'alice@example.com', 'codex', 'p1', 0, 'gpt', 0, 5000, 9000)",
+    "INSERT INTO threads(id, surface, created_by, created_at) VALUES(70, 'chat', 'alice@example.com', 100), (71, 'slack', 'alice@example.com', 100), (72, 'chat', 'alice@example.com', 100)",
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(70, 'sp1', 'chat', 1), (71, 'sp1', 'conn-x', 2), (70, 'sp2', 'chat', 3), (72, 'sp2', 'chat', 4)",
+    "INSERT INTO entries(thread, n, kind, author_kind, author, ts, at, text) VALUES(70, 1, 'message', 'person', 'zed@example.com', '70.1', 500, 'a'), (70, 2, 'message', 'person', 'amy@example.com', '70.2', 500, 'b'), (70, 3, 'message', 'person', 'lin@example.com', '70.3', 900, 'c'), (71, 1, 'message', 'person', 'lin@example.com', '71.1', 100, 'd'), (72, 1, 'message', 'person', 'lin@example.com', '72.1', 200, 'e')",
+    "INSERT INTO thread_people(thread, author, first_n) VALUES(70, 'zed@example.com', 1), (70, 'amy@example.com', 2), (70, 'lin@example.com', 3), (71, 'lin@example.com', 1), (72, 'lin@example.com', 1)",
+  ]
+  for i in 0..<setup.length() {
+    rv_run_sql(db, setup[i], [])?
+  }
+  let l = match readops_views::lists_of(db, ["sp2", "sp1", "sp2"]) {
+    Ok(v) => v
+    Err(e) => return Err("lists_of(sp*) failed: " + readops_core::read_error_message(e))
+  }
+  let refs = fn(k : String) -> String {
+    match l.participants.get(k) {
+      Some(ps) => sql_db::stringify_json(base_codec::json_arr(ps))
+      None => "none"
+    }
+  }
+  // (sp1: lin on Slack first, then amy and zed tied at 500 by bytes, then lin in the chat at 900; sp2: lin at 200 in
+  // thread 72 though at 900 in the thread it shares with sp1)
+  rv_assert_eq_str(
+    refs("sp1"),
+    "[\"slack:conn-x:lin@example.com\",\"amy@example.com\",\"zed@example.com\",\"lin@example.com\"]",
+    "participants sp1",
+  )?
+  passed = passed + 1
+  rv_assert_eq_str(refs("sp2"), "[\"lin@example.com\",\"amy@example.com\",\"zed@example.com\"]", "participants sp2")?
+  passed = passed + 1
+  let processes = base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str("warmFailed")]),
+    base_codec::json_arr([base_codec::json_str("sp1"), base_codec::json_str("warm")]),
+  ])
+  let routes : Array[(String, Array[(String, base_codec::Json)])] = [
+    ("all", [("archived", base_codec::json_bool(false))]),
+    ("all archived", [("archived", base_codec::json_bool(true))]),
+    ("connect", [("archived", base_codec::json_bool(false)), ("connect", base_codec::json_str("chat"))]),
+    ("viewer", [("archived", base_codec::json_bool(false)), ("viewer", viewer)]),
+    ("viewer connect", [("archived", base_codec::json_bool(false)), ("viewer", viewer), ("connect", base_codec::json_str("slack-1"))]),
+  ]
+  for i in 0..<routes.length() {
+    let (name, args) = routes[i]
+    let ask = base_codec::json_obj([("args", base_codec::json_obj(args)), ("processes", processes)])
+    let items = match readops_views::session_list(db, client, data_dir, "/", ask) {
+      Ok(base_codec::Json::Arr(xs)) => xs
+      Ok(_) => return Err("session_list(" + name + ") expected array")
+      Err(e) => return Err("session_list(" + name + ") failed: " + readops_core::read_error_message(e))
+    }
+    rv_assert_true(items.length() > 0, "session_list(" + name + ") lists some")?
+    for j in 0..<items.length() {
+      let key = readops_core::js_text(readops_core::json_val_or_null(items[j], "key"))
+      let one_ask = base_codec::json_obj([
+        ("args", base_codec::json_obj([("key", base_codec::json_str(key))])),
+        ("processes", processes),
+      ])
+      let alone = match readops_views::session_summary(db, client, data_dir, "/", one_ask) {
+        Ok(v) => v
+        Err(e) => return Err("session_summary(" + key + ") failed: " + readops_core::read_error_message(e))
+      }
+      rv_assert_eq_str(sql_db::stringify_json(items[j]), sql_db::stringify_json(alone), "session_list(" + name + ") " + key + " as its summary")?
+    }
+    passed = passed + 1
+  }
+  let teardown = [
+    "DELETE FROM thread_people WHERE thread IN (70, 71, 72)",
+    "DELETE FROM entries WHERE thread IN (70, 71, 72)",
+    "DELETE FROM thread_sessions WHERE thread IN (70, 71, 72)",
+    "DELETE FROM threads WHERE id IN (70, 71, 72)",
+    "DELETE FROM sessions WHERE key IN ('sp1', 'sp2')",
+  ]
+  for i in 0..<teardown.length() {
+    rv_run_sql(db, teardown[i], [])?
+  }
+  rv_check_autocommit(db, "after the session list's batches")?
+  Ok(passed + 1)
 }

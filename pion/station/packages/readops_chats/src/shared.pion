@@ -1704,6 +1704,15 @@ pub fn shared_rows(
       None => answered.set(k, [v])
     }
   }
+  // (the archive suggestions of every chat listed at once, not one a chat; archived ones are shown none)
+  let suggested = if archived {
+    Map::new()
+  } else {
+    match archive_suggested_of(db, item_thread_ids) {
+      Ok(m) => m
+      Err(e) => return Err(e)
+    }
+  }
   let rows : Array[base_codec::Json] = []
   let ids : Array[String] = []
   let row_members : Array[Array[String]] = []
@@ -1913,9 +1922,9 @@ pub fn shared_rows(
       None => base_codec::json_null()
     }
     let arch_rec = if !archived {
-      match archive_suggested(db, id) {
-        Ok(b) => b
-        Err(e) => return Err(e)
+      match suggested.get(id_str) {
+        Some(b) => b
+        None => false
       }
     } else {
       false
