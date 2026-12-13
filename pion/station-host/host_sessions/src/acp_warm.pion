@@ -1,4 +1,5 @@
 import "base_codec"
+import "locate"
 import "js_json"
 import "parse_acp"
 import "station_common"
@@ -32,10 +33,13 @@ struct AcpWarmMeta {
   mut config_options : base_codec::Json
   // fx's context its last call had and its model's window, as its `usage_update`s said them (fx.ts `context`).
   fx_context : Array[Int]
+  mut generic_instructions_due : Bool
+  mut generic_instructions_hash : String
+  mut generic_agent_version : String
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0] }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "" }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -76,7 +80,7 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
     }
     _ => ()
   }
-  if self.kept.runtime == "kiro" || self.kept.runtime == "fx" {
+  if self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "acp" {
     match prop(res, "configOptions") { Arr(_) => self.warm.config_options = prop(res, "configOptions"); _ => () }
   }
   if self.kept.runtime == "fx" {
@@ -266,7 +270,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   let said_msg = match prop(st, "saidMsg") { Str(s) if s != "" => s; _ => self.said_msg }
   let fields : Array[(String,base_codec::Json)] = [
     ("runtime",base_codec::json_str(rt)),
-    ("id",base_codec::json_str(self.session)),
+    ("id",base_codec::json_str(if rt == "acp" { self.generic_id } else { self.session })),
     ("runner",base_codec::json_str(runner)),
     ("turn",base_codec::json_obj([("busy",base_codec::json_bool(busy)),("aborting",base_codec::json_bool(aborting))])),
     ("tools",opt(self.tools)),
@@ -311,6 +315,17 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     let wins : Array[(String, base_codec::Json)] = []
     for k in self.warm.grok_windows.keys() { wins.push((k, base_codec::json_int(self.warm.grok_windows[k]))) }
     if wins.length() > 0 { fields.push(("windows", base_codec::json_obj(wins))) }
+  } else if rt == "acp" {
+    fields.push(("acpSessionId",base_codec::json_str(self.session)))
+    fields.push(("agentCapabilities",self.generic_caps))
+    fields.push(("instructionsDue",base_codec::json_bool(self.warm.generic_instructions_due)))
+    fields.push(("instructionsHash",opt(self.warm.generic_instructions_hash)))
+    fields.push(("agentVersion",opt(self.warm.generic_agent_version)))
+    let (models,_) = generic_catalog(base_codec::json_obj([("models",self.models),("configOptions",self.warm.config_options)]))
+    fields.push(("availableModels",station_common::json_str_arr(models)))
+    fields.push(("currentModelId",opt(self.warm.current_model)))
+    fields.push(("configOptions",self.warm.config_options))
+    fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(self.warm.fx_context[0])),("size",base_codec::json_int(self.warm.fx_context[1]))])))
   } else if rt == "fx" {
     // (fx.ts `kept`: what it offers and runs, its config options as last said)
     let models : Array[base_codec::Json] = []
@@ -371,6 +386,14 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
 fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String, tools : String, same_peers : Bool, runner_proxied~ : Option[Bool] = None, borrowed~ : Bool = false) -> Unit {
   let id = field(snap,"id")
   self.session = if id != "" { id } else { resume }
+  if self.kept.runtime == "acp" {
+    self.generic_id = self.session
+    self.generic_caps = prop(snap,"agentCapabilities")
+    self.warm.generic_instructions_due = !(prop(snap,"instructionsDue") is Bool(false))
+    self.warm.generic_instructions_hash = field(snap,"instructionsHash")
+    self.warm.generic_agent_version = field(snap,"agentVersion")
+    self.session = generic_raw_id(self.generic_id,self.profile_id,self.kept.home).unwrap_or("")
+  }
   self.owner = field(snap,"owner")
   self.default_model = field(snap,"defaultModelId")
   let snap_model = field(snap, "model")
@@ -447,8 +470,8 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => ()
   }
   match prop(snap, "configOptions") { Arr(_) => self.warm.config_options = prop(snap, "configOptions"); _ => () }
-  if self.kept.runtime == "fx" && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
-  if self.kept.runtime == "fx" {
+  if (self.kept.runtime == "fx" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
+  if self.kept.runtime == "fx" || self.kept.runtime == "acp" {
     let ctx = prop(snap, "context")
     match prop(ctx, "used") { Num(n, _) if n > 0.0 => self.warm.fx_context[0] = n.to_int(); _ => () }
     match prop(ctx, "size") { Num(n, _) if n > 0.0 => self.warm.fx_context[1] = n.to_int(); _ => () }
@@ -500,7 +523,9 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     let t_jv = match js_json::parse(base_codec::json_stringify(t_obj)) { Ok(v) => Some(v); Err(_) => None }
     let s_jv = match js_json::parse(base_codec::json_stringify(s_obj)) { Ok(v) => Some(v); Err(_) => None }
     self.kept.session = parse_acp::Session::of_state(self.kept.runtime, true, t_jv, s_jv)
-    self.kept.sid = if kept_sid_valid(self.session) { self.session } else { "" }
+    self.kept.sid = if self.kept.runtime == "acp" {
+      match locate::parse_acp_session_id(self.generic_id) { Some(parts) => parts.local; None => "" }
+    } else if kept_sid_valid(self.session) { self.session } else { "" }
   }
 }
 

@@ -1,7 +1,13 @@
 // Only the test bundler imports this entry. Production exports no fixture routes.
+import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
+import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
 import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
+import { seedScale, type ScaleSpec } from "./admin-scale-seed.ts";
+import { codesByMade, pendingByMade, usersByMade, usersBySeen, workspacesByActive, workspacesByMade, workspacesUnseenByMade, RUN_BY_MACHINE, RUN_VERSIONS, type Query } from "../src/directory/admin-pages";
+import { GAP, relayLoadView } from "../src/relay-load-view";
+import type { Load } from "../src/relay-metrics";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
 import { sockets, type Delivery } from "../src/directory";
 import type { Role, WorkspaceView } from "../src/types";
@@ -76,6 +82,41 @@ export class RelayLoad extends ProductionRelayLoad {
     await this.alarm();
   }
 
+  /** Each of `samples` recorded as it would have come, the clock at its time (put back after). */
+  recordAt(relay: string, samples: { at: number; load: Load; relay?: string }[]) {
+    const kept = later;
+    try {
+      for (const s of samples) {
+        later = s.at * 1000 - TEST_NOW_MS!;
+        this.record(s.relay ?? relay, s.load);
+      }
+    } finally {
+      later = kept;
+    }
+  }
+  /** Samples written straight into the table (as seedLoad does), the rollup not told. */
+  writeSamples(relay: string, samples: { at: number; load: Load }[]) {
+    for (const s of samples) this.ctx.storage.sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, s.at, JSON.stringify(s.load));
+  }
+  /** The relays' views as they were made before the rollup (a week of samples read whole), and their day's totals. */
+  legacyView(relays: string[]) {
+    const now = nowSeconds();
+    const read = (url: string, from: number) => this.ctx.storage.sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? AND at >= ? ORDER BY at", url, from).toArray().map((r) => ({ at: r.at, load: JSON.parse(r.load) as Load }));
+    return relays.map((url) => ({
+      view: relayLoadView(url, read(url, now - 7 * 86_400 - GAP), now),
+      today: relayLoadView(url, read(url, Math.floor(now / 86_400) * 86_400 - GAP), now).today,
+    }));
+  }
+  rollupRows(relay: string) {
+    const sql = this.ctx.storage.sql;
+    return {
+      buckets: sql.exec("SELECT COUNT(*) AS n FROM relay_buckets WHERE relay = ?", relay).one().n as number,
+      meta: sql.exec("SELECT max_raw_at, sample_count, last_eff_at FROM relay_rollup_meta WHERE relay = ?", relay).toArray()[0] ?? null,
+    };
+  }
+  queryPlan(query: string, ...bindings: SqlStorageValue[]): string[] {
+    return this.ctx.storage.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...bindings).toArray().map((r) => r.detail);
+  }
   /** A day of the console's seeded relays' counters and what the probes found of them (dev.ts SEED=console). */
   seedLoad(own: string) {
     const sql = this.ctx.storage.sql;
@@ -187,6 +228,98 @@ export class Directory extends ProductionDirectory {
     this.#readLosing.call();
     return super.me(...args);
   }
+  /** How often the console's calls asked this object (api.ts: the operator noted, the reports marked and listed), since last asked. */
+  #consoleCalls = { noteOperator: 0, markFixed: 0, adminFeedback: 0, adminOverview: 0 };
+  override noteOperator(...args: Parameters<ProductionDirectory["noteOperator"]>) {
+    this.#consoleCalls.noteOperator++;
+    return super.noteOperator(...args);
+  }
+  override markFixed(...args: Parameters<ProductionDirectory["markFixed"]>) {
+    this.#consoleCalls.markFixed++;
+    return super.markFixed(...args);
+  }
+  override adminFeedback(...args: Parameters<ProductionDirectory["adminFeedback"]>) {
+    this.#consoleCalls.adminFeedback++;
+    return super.adminFeedback(...args);
+  }
+  override adminOverview(...args: Parameters<ProductionDirectory["adminOverview"]>) {
+    this.#consoleCalls.adminOverview++;
+    return super.adminOverview(...args);
+  }
+  consoleCalls() {
+    const calls = this.#consoleCalls;
+    this.#consoleCalls = { noteOperator: 0, markFixed: 0, adminFeedback: 0, adminOverview: 0 };
+    return calls;
+  }
+  /** A cloud of `spec`'s size, made up the same each run (admin-scale-seed.ts); what failed, null where nothing. */
+  seedScale(spec: ScaleSpec): string | null {
+    try {
+      this.ctx.storage.transactionSync(() => seedScale(this.ctx.storage.sql, nowSeconds(), spec));
+    } catch (error) {
+      return `seedScale: ${String(error)}`;
+    }
+    return null;
+  }
+  /** A statement of a test's own run on this object's tables. */
+  sqlRun(query: string, ...bindings: SqlStorageValue[]): null {
+    this.ctx.storage.sql.exec(query, ...bindings);
+    return null;
+  }
+  /** A query of a test's own on this object's tables, its rows. */
+  sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
+  }
+  /** The rows `call` (one of this object's own, by name) took of SQLite. */
+  rowsOf(call: string, ...args: unknown[]): number | string {
+    const before = rowsRead.n;
+    try {
+      (this as unknown as Record<string, (...a: unknown[]) => unknown>)[call]!(...args);
+    } catch (error) {
+      return String(error);
+    }
+    return rowsRead.n - before;
+  }
+  /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
+  stationViewsPlan(workspaces: string[]): string[] {
+    const [sql, args] = stationViewsQuery(workspaces);
+    return this.queryPlan(sql, ...args);
+  }
+  /** SQLite's plan of `query` (EXPLAIN QUERY PLAN), its lines. */
+  queryPlan(query: string, ...bindings: SqlStorageValue[]): string[] {
+    return this.ctx.storage.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...bindings).toArray().map((r) => r.detail);
+  }
+  /** The plans of the reads of a page along its sort's index (admin-pages.ts), from a cursor, all of a list. */
+  seekPlans(): Record<string, string[]> {
+    const all: Query = ["1", []];
+    const plans: Record<string, string[]> = {};
+    const plan = (name: string, ranges: Query[]) => ranges.forEach(([sql, args], i) => (plans[ranges.length > 1 ? `${name} (${i + 1} of ${ranges.length})` : name] = this.queryPlan(sql, ...args)));
+    plan("users by seen", usersBySeen(all, 0, null, null, 51));
+    plan("users by seen, on", usersBySeen(all, 0, null, [1, 1, "x"], 51));
+    plan("users active by seen, on", usersBySeen(all, nowSeconds() - 7 * 86_400, null, [1, 1, "x"], 51));
+    plan("users dormant by seen", usersBySeen(all, 0, nowSeconds() - 30 * 86_400, null, 51));
+    plan("users dormant by seen, on", usersBySeen(all, 0, nowSeconds() - 30 * 86_400, [1, 1, "x"], 51));
+    plan("users dormant by seen, on past its bound", usersBySeen(all, 0, nowSeconds() - 30 * 86_400, [nowSeconds(), 1, "x"], 51));
+    plan("users new by made", usersByMade([`u.created_at > ${nowSeconds() - 7 * 86_400}`, []], false, null, 51));
+    plan("users by made, on", usersByMade(all, false, [1, 0, "x"], 51));
+    plan("users never seen by made, on", usersByMade(all, true, [1, 0, "x"], 51));
+    plan("pending by made, on", pendingByMade(all, [1, 1, 3], 51));
+    plan("pending by made, on past accounts", pendingByMade(all, [1, 0, "x"], 51));
+    plan("workspaces by made, on", workspacesByMade(all, [1, "x"], 51));
+    plan("workspaces by active", workspacesByActive(all, 0, null, null, 51));
+    plan("workspaces by active, on", workspacesByActive(all, 0, null, [1, 1, "x"], 51));
+    plan("workspaces stale by active", workspacesByActive(all, 0, nowSeconds() - 7 * 86_400, null, 51));
+    plan("workspaces stale by active, on", workspacesByActive(all, 0, nowSeconds() - 7 * 86_400, [1, 1, "x"], 51));
+    plan("workspaces stale by active, on past its bound", workspacesByActive(all, 0, nowSeconds() - 7 * 86_400, [nowSeconds(), 1, "x"], 51));
+    plan("workspaces never seen by made", workspacesUnseenByMade(all, null, 51));
+    plan("workspaces never seen by made, on", workspacesUnseenByMade(all, [1, "x"], 51));
+    plan("codes by made, on", codesByMade(all, [1, "x"], 51));
+    plan("codes by made, on (its code gone)", codesByMade(all, [1], 51));
+    return plans;
+  }
+  /** The plans of the reads of the versions machines run (admin-pages.ts #versions). */
+  versionPlans(): Record<string, string[]> {
+    return { versions: this.queryPlan(RUN_VERSIONS), "a version run by a machine": this.queryPlan(RUN_BY_MACHINE, "0.1.9911") };
+  }
   /** The console's made-up cloud in use (console-seed.ts), its admin the account given. */
   seedConsole(admin: { sub: string; email: string }) {
     this.ctx.storage.transactionSync(() => seedConsole(this.ctx.storage.sql, nowSeconds(), admin));
@@ -198,10 +331,18 @@ export class Directory extends ProductionDirectory {
       for (const r of rows) this.ctx.storage.sql.exec("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, r.seq, r.hash, r.entry);
     });
   }
-  /** How many rows `workspace`'s lock keeps on its chain and aside. */
-  lockRowsFor(workspace: string) {
-    const count = (table: string) => Number(this.ctx.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace = ?`, workspace).one().n);
-    return { chain: count("lock_entries"), aside: count("lock_aside") };
+  /** Run the startup migration over a directory with the old lock storage. */
+  migrateOldLock() {
+    const db = new DirectoryDb(this.ctx, this.env);
+    db.run("ALTER TABLE workspaces ADD COLUMN lock_strict INTEGER");
+    db.run("CREATE TABLE lock_aside (workspace TEXT, hash TEXT, entry TEXT)");
+    db.run("INSERT INTO lock_aside VALUES ('ws', 'hash', '{}')");
+    initSchema(db, {
+      freePlan: () => this.migrateFreePlan(),
+      stationMembers: () => this.migrateStationMembers(),
+      stationCapFloor: () => this.migrateStationCapFloor(),
+    });
+    return db.rows("SELECT name FROM sqlite_master WHERE name = 'lock_aside'");
   }
   /** A member left while the Directory still kept their unused rig enrollment tokens. */
   leaveWithRigTokenFromBefore(workspace: string, sub: string) {
@@ -569,10 +710,6 @@ export class Directory extends ProductionDirectory {
   toldOf(workspace: string): { rev: number; view: string } | null {
     const row = this.ctx.storage.sql.exec("SELECT rev, view FROM told WHERE workspace = ?", workspace).toArray()[0];
     return row ? { rev: row.rev as number, view: row.view as string } : null;
-  }
-  /** The hashes of the entries kept off a workspace lock's chain (lock_aside), in the order kept. */
-  lockAside(workspace: string): string[] {
-    return this.ctx.storage.sql.exec("SELECT hash FROM lock_aside WHERE workspace = ? ORDER BY rowid", workspace).toArray().map((r) => r.hash as string);
   }
   /** An account as members were before invite codes: in a workspace, admitted by nothing on record. */
   forgetAdmission(sub: string) {
@@ -1040,6 +1177,8 @@ function withDynamicFailingBucket(env: Env): Env {
 
 const statusLosing = new Losing();
 let changelogStats = { calls: 0, notModified: 0, full: 0 };
+/** ServiceStatus `changelogFixes` asked, since `/__test/fixes-asked` last said. */
+let fixesAsked = 0;
 
 /**
  * What the Worker left running after its answers (`waitUntil`: what this place keeps of the changelog, spans), for a
@@ -1088,6 +1227,7 @@ export class ServiceStatus extends ProductionServiceStatus {
     return super.warmChangelog(channel, upstream, ttlSeconds);
   }
   override changelogFixes(ttlSeconds: number) {
+    fixesAsked++;
     statusLosing.call();
     return super.changelogFixes(ttlSeconds);
   }
@@ -1155,6 +1295,11 @@ export default {
     if (path === "/__test/waited") {
       await waited();
       return reply({ ok: true });
+    }
+    if (path === "/__test/fixes-asked") {
+      const asked = fixesAsked;
+      fixesAsked = 0;
+      return reply({ asked });
     }
     if (path === "/__test/changelog-stats") {
       const stats = changelogStats;

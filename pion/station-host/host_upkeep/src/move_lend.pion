@@ -453,7 +453,7 @@ pub fn lent_recover(w : World, data : String, db : sql_db::Db) -> Result[Unit,St
 }
 
 // The settings a move carries (move/settings.ts `SETTINGS`).
-let MOVED_SETTINGS : Array[String] = ["sandboxes","agentEnv","askToName","maxNudges","warmMinutes","maxWarmClaude","afreshAbove","afreshWhenCold","agyColdAfterHour","autoArchiveDays","autoArchiveKeep","autoArchiveReviewed","archivedWorkspaceDays","slackArchiveDays","automaticDecisions","acceptAutoChats","disabledRuntimes"]
+let MOVED_SETTINGS : Array[String] = ["sandboxes","agentEnv","askToName","maxNudges","warmMinutes","maxWarmClaude","afreshAbove","afreshWhenCold","agyColdAfterHour","resumeAfterCrash","autoArchiveDays","autoArchiveKeep","autoArchiveReviewed","archivedWorkspaceDays","slackArchiveDays","automaticDecisions","acceptAutoChats","disabledRuntimes"]
 
 // `move.setting.values` (move/settings.ts `answer`): this station's own of the settings asked (null: none), so that a
 // plan toward it never puts one over another of its own (`move_settings.pion` takes one put here).

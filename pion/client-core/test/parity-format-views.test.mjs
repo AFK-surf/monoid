@@ -978,7 +978,7 @@ after(() => {
   if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("TS plain.ts + titles.ts vs compiled Pion plain_text_preview (34 vectors, zh & en, 0 diffs)", () => {
+test("TS plain.ts + titles.ts vs compiled Pion plain_text_preview (zh & en, 0 diffs)", () => {
   const vectors = [
     // UTF-8 0xA0 CJK trail-byte safety (你 E4 BD A0, 无 E6 97 A0, 加 E5 8A A0)
     "https://still.fail/你",
@@ -1010,6 +1010,12 @@ test("TS plain.ts + titles.ts vs compiled Pion plain_text_preview (34 vectors, z
     // Inline code spans preserved verbatim
     "keep `**raw** *code* https://a.b` here",
     "double `` `nested` **raw** `` end",
+    "**run `**literal**` now**",
+    "[use `foo_bar`](https://example.com)",
+    "\uE001 `a` \uE000 `b\uE002` \uF8FF",
+    "https://example.com`code` https://example.com\uE000",
+    "![`gone`](photo.png) **`kept`**",
+    "\uE000".repeat(6400) + "\uF8FF`**overflow**`",
     // Tables, HR, fences, headings, blockquotes, lists, HTML entities
     "| 列一 | 列二 |\n| --- | :---: |\n| 值1 | **值2** |",
     "---\n***\n___\n正文",

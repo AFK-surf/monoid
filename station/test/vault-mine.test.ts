@@ -169,16 +169,25 @@ test("offered only when every condition holds: the item shared so, a personal va
     const own = { starter: "alice@x.com", people: ["alice@x.com"] };
     const offered = await ask("ok", own);
     assert.equal(offered.request.mine, true);
+    assert.equal(offered.request.mineAsk, undefined, "shared already: `mine` alone");
     assert.equal(offered.card.vault.mine, true, "the card's payload offers it");
+    assert.equal(offered.card.vault.mineAsk, undefined);
     assert.equal(s.kept(offered.request.id).mine, true);
 
     // Each condition broken once.
     const notOffered = (r: { request: Request; card: any }, why: string) => {
       assert.equal(r.request.mine, undefined, why);
+      assert.equal(r.request.mineAsk, undefined, why);
       assert.equal(r.card.vault.mine, undefined, why);
+      assert.equal(r.card.vault.mineAsk, undefined, why);
     };
+    // The item not shared with its owner's chats yet: offered all the same as `mineAsk` (approving so shares it first),
+    // never as `mine`, which a core from before reads alone.
     s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
-    notOffered(await ask("off", own), "the item is not shared with its owner's chats");
+    const off = await ask("off", own);
+    assert.deepEqual([off.request.mine, off.request.mineAsk, off.card.vault.mine, off.card.vault.mineAsk, s.kept(off.request.id).mineAsk], [undefined, true, undefined, true, true]);
+    notOffered(await ask("off-two", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] }), "not shared yet, and someone else wrote in it");
+    notOffered(await ask("off-bobs", { starter: "bob@x.com", people: ["bob@x.com"] }), "not shared yet, started by a member who is not the vault's owner");
     s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
     notOffered(await ask("team", own, { item: "Team GitHub" }), "a shared workspace vault");
     notOffered(await ask("bobs", { starter: "bob@x.com", people: ["bob@x.com"] }), "started by a member who is not the vault's owner");
@@ -233,6 +242,46 @@ test("approved for all their chats only as offered, for the chat with a timeout,
   } finally { s.close(); }
 });
 
+test("offered as mineAsk: approved for all their chats only once the item is shared (the app writes it first), then reused; approved for this chat alone, nothing shared", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
+    s.open("s1", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await s.secrets.ask("s1", { item: "GitHub", reason: "rerun CI" }), /^Asked for/);
+    const r = s.pendingOf("s1");
+    assert.deepEqual([r.mine, r.mineAsk], [undefined, true]);
+    // The app has not shared the item yet: a grant for all their chats is refused, and the request still waits.
+    assert.match(s.secrets.grant(w.state, "alice", grantOf(w, r, w.alice))!, /not shared with its owner's chats/);
+    assert.match(s.secrets.grant(w.state, "bob", grantOf(w, r, w.bob))!, /not shared with its owner's chats|only the vault's owner/);
+    assert.equal(s.pendingOf("s1").id, r.id, "still waiting");
+    // The app shares it (its next version, listing.mine), then signs: taken, for all her chats.
+    s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
+    assert.match(s.secrets.grant(w.state, "bob", grantOf(w, r, w.bob))!, /only the vault's owner/);
+    assert.equal(s.secrets.grant(w.state, "alice", grantOf(w, r, w.alice)), null);
+    const held = s.secrets.keeper.usable("s1", r.id);
+    assert.ok(typeof held !== "string" && held.grant.mine === true, String(held));
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await s.secrets.ask("s2", { item: "GitHub", reason: "deploy" }), /^Granted at once, with no card/);
+  } finally { s.close(); }
+
+  // Approved as a core from before does (no `mine`): for this chat alone; the next chat asks, offered as mineAsk again.
+  const t = station(w);
+  try {
+    t.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
+    t.open("s1", { starter: "alice@x.com", people: ["alice@x.com"] });
+    await t.secrets.ask("s1", { item: "GitHub", reason: "x" });
+    const r = t.pendingOf("s1");
+    const { mine: _, ...plainGrant } = grantOf(w, r, w.alice);
+    assert.equal(t.secrets.grant(w.state, "alice", signed({ ...plainGrant, sig: undefined } as never, TAG.grant, w.alice.signer) as never), null);
+    const held = t.secrets.keeper.usable("s1", r.id);
+    assert.ok(typeof held !== "string" && held.grant.mine === undefined);
+    t.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await t.secrets.ask("s2", { item: "GitHub", reason: "x" }), /^Asked for/);
+    assert.equal(t.pendingOf("s2").mineAsk, true);
+  } finally { t.close(); }
+});
+
 test("another chat of the owner's uses it at once: no card, its request reused, audited, told, a line in the chat, secret_run's grant", async () => {
   const w = world();
   const s = station(w);
@@ -282,21 +331,78 @@ test("no reuse for another member's chat, a chat someone else wrote in, another 
   } finally { s.close(); }
 });
 
-test("a reused grant is itself a source once the first chat is archived", async () => {
+test("the station keeps its shared grant when the chats that used it are archived, and its chats' own end with them", async () => {
   const w = world();
   const s = station(w);
   try {
     const source = await approved(w, s);
+    s.chats.get("s1")!.archived = true;
+    s.secrets.keeper.end("s1");
+    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/, "the approving chat's own grant ends with it");
     s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
     const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
-    s.chats.get("s1")!.archived = true;
+    assert.equal(s.kept(second).reused, source.id, "taken from the station's shared grant");
+    s.chats.get("s2")!.archived = true;
+    s.secrets.keeper.end("s2");
+    // Unarchived: nothing of its own comes back.
+    s.chats.get("s1")!.archived = false;
+    s.chats.get("s2")!.archived = false;
+    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/);
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
     const third = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }))![1]!;
-    assert.equal(s.kept(third).reused, second);
-    // (the archived chat's grant was let go as the source was looked for)
-    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/);
+    assert.equal(s.kept(third).reused, source.id);
     assert.equal(typeof s.secrets.keeper.usable("s3", third), "object");
+    // The pool holds one grant an item however many chats took theirs from it.
+    const carried = JSON.parse(JSON.stringify(s.secrets.carried())) as { keeper: { pool: unknown[] } };
+    assert.equal(carried.keeper.pool.length, 1);
   } finally { s.close(); }
+});
+
+test("approved for 7 days: idle, each use keeps it another timeout; never past 30 days from its approval; fixed ends at its end", async () => {
+  const w = world();
+  const week = 7 * 86400;
+  const s = station(w);
+  try {
+    const source = await approved(w, s, "s1", { exp: T0 + week, timeout: { kind: "idle", seconds: week } });
+    s.chats.get("s1")!.archived = true;
+    s.secrets.keeper.end("s1");
+    // Six days on, unused: still there.
+    s.advance(6 * 86400);
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+    assert.equal(s.kept(second).reused, source.id);
+    // A use renews the shared grant too: two more days on, past the first week, a new chat still takes it.
+    s.secrets.keeper.renew("s2", second);
+    s.advance(2 * 86400);
+    s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const third = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }))![1]!;
+    s.secrets.keeper.renew("s3", third);
+    // Used every few days, it still ends 30 days after its approval.
+    for (let n = 0; s.now() + 5 * 86400 < T0 + 30 * 86400; n++) {
+      s.advance(5 * 86400);
+      const k = `d${n}`;
+      s.open(k, { starter: "alice@x.com", people: ["alice@x.com"] });
+      const id = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask(k, { item: "GitHub", reason: "x" }))![1]!;
+      s.secrets.keeper.renew(k, id);
+      const held = s.secrets.keeper.usable(k, id);
+      assert.ok(typeof held !== "string" && (held.until ?? held.grant.exp) <= T0 + 30 * 86400, "never past 30 days");
+    }
+    s.advance(T0 + 30 * 86400 - s.now());
+    s.open("late", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await s.secrets.ask("late", { item: "GitHub", reason: "x" }), /^Asked for/);
+  } finally { s.close(); }
+
+  const f = station(w);
+  try {
+    await approved(w, f, "s1", { exp: T0 + week, timeout: { kind: "fixed", seconds: week } });
+    f.advance(week - 1);
+    f.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await f.secrets.ask("s2", { item: "GitHub", reason: "x" }), /^Granted at once/);
+    f.advance(1);
+    f.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await f.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/);
+  } finally { f.close(); }
 });
 
 test("the item no longer shared: reused grants end, none is reused, the approved one goes on for its own chat", async () => {
@@ -567,8 +673,9 @@ test("revocations that cannot be read, or an approval from before them: shared w
     s.db.exec("ALTER TABLE vault_mine_ended RENAME TO vault_mine_ended_gone");
     assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed/, "not read: ended");
     s.db.exec("ALTER TABLE vault_mine_ended_gone RENAME TO vault_mine_ended");
-    // An approval carried with no `mineRev` (from before it).
+    // An approval carried with no `mineRev` (from before it): a process from before kept no shared grant of its own.
     for (const h of carried.keeper.held) delete h.mineRev;
+    delete carried.keeper.pool;
     const next = s.make();
     next.carry(carried);
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
@@ -608,6 +715,63 @@ test("a chat moved here from another station, or one leading a chat elsewhere or
   } finally { s.close(); }
 });
 
+test("hosts tightened then loosened, sharing kept on: the station's shared grant ended for good, the next chat gets a card", async () => {
+  // Ended as it is rechecked (the store told of the write) or as it is looked at (a chat asks before that).
+  for (const byRecheck of [true, false]) {
+    const w = world();
+    const s = station(w);
+    try {
+      await approved(w, s);
+      s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, hosts: ["api.github.com"] }, 1));
+      if (byRecheck) await told();
+      else {
+        s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+        assert.match(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }), /^Asked for/, "tightened: a card");
+      }
+      assert.equal((JSON.parse(JSON.stringify(s.secrets.carried())) as { keeper: { pool: unknown[] } }).keeper.pool.length, 0, "let go");
+      s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
+      await told();
+      s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+      assert.match(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/, `loosened again (${byRecheck ? "rechecked" : "looked at"}): still a card`);
+    } finally { s.close(); }
+  }
+});
+
+/// The station's shared grant `p` as the Pion station carries it (host_vault handover.pion `held_entry_json`, its
+/// `pool_json`): its fields alone, no signature, the request's reason and chat empty and its `at` 0.
+function pionPooled(p: any, mineEnd: number) {
+  return {
+    request: { ws: p.request.ws, id: p.request.id, vault: p.request.vault, item: p.request.item, session: p.request.session, chat: "", mode: p.request.mode, hosts: p.request.hosts ?? [], reason: "", at: 0, box: "", status: "granted", mine: true },
+    grant: { v: 1, ws: p.grant.ws, request: p.grant.request, vault: p.grant.vault, item: p.grant.item, mode: p.grant.mode, hosts: p.grant.hosts, scope: p.grant.scope, exp: p.grant.exp, secret: "", at: p.grant.at, timeout: { kind: p.grant.timeout.kind, seconds: p.grant.timeout.seconds }, mine: true },
+    secret: { kind: "token", name: p.request.item, fields: { value: p.secret.fields.value } },
+    uses: 0,
+    until: p.until ?? p.grant.exp,
+    mineRev: p.mineRev,
+    mineEnd,
+    signer: { sub: p.signer.sub, device: p.signer.device, signKey: p.signer.signKey },
+  };
+}
+
+test("a shared grant carried from the Pion station (keeper.pool as it writes it): a new chat reuses it until its approval's end (mineEnd)", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const source = await approved(w, s);
+    const node = JSON.parse(JSON.stringify(s.secrets.carried())).keeper.pool[0];
+    for (const [mineEnd, after, want] of [[T0 + 30 * 86400, 0, /^Granted at once/], [T0 + 100, 100, /^Asked for/]] as [number, number, RegExp][]) {
+      const next = s.make();
+      next.carry({ keeper: { boxes: [], held: [], pool: [pionPooled(node, mineEnd)] }, unsaved: [] } as never);
+      s.advance(after);
+      const chat = `p${mineEnd}`;
+      s.open(chat, { starter: "alice@x.com", people: ["alice@x.com"] });
+      const said = await next.ask(chat, { item: "GitHub", reason: "x" });
+      assert.match(said, want, `mineEnd ${mineEnd}: ${said}`);
+      if (after === 0) assert.equal(s.kept(/grant (r_[0-9A-Z]+)/.exec(said)![1]!).reused, source.id, "taken from the carried one");
+      else assert.equal((JSON.parse(JSON.stringify(next.carried())) as { keeper: { pool: unknown[] } }).keeper.pool.length, 0, "let go at its approval's end, though its own end is later");
+    }
+  } finally { s.close(); }
+});
+
 test("secret_list says mine only where this chat's request would be offered it: the owner's own chat, not another person's, another workspace's item or a sign-in", async () => {
   const w = world();
   const s = station(w);
@@ -631,5 +795,50 @@ test("secret_list says mine only where this chat's request would be offered it: 
     const cross = await mineOf("cross", { starter: "alice@x.com", people: ["alice@x.com"] });
     assert.equal(cross.Far, false, "another workspace's item");
     assert.equal(cross.GitHub, true);
+  } finally { s.close(); }
+});
+
+test("secret_list says mine for an item not yet shared in the editor when the card would offer mineAsk", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const UNSHARED = "i_01HZZZZZZZZZZZZZZZZZZZZZZU";
+    const { mine: _drop, ...unsharedListing } = w.listing;
+    s.vaults.putItem(w.itemOf(VAULT, UNSHARED, { ...unsharedListing, name: "Unshared" }));
+    const list = vaultTools(s.secrets, () => s.dir).find((t) => t.name === "secret_list")!;
+    const mineOf = async (session: string, chat: Chat) => {
+      s.open(session, chat);
+      const { secrets } = JSON.parse(await list.run(session, {}) as string) as { secrets: { name: string; mine?: true }[] };
+      return Object.fromEntries(secrets.map((i) => [i.name, i.mine ?? false]));
+    };
+    assert.equal((await mineOf("own", { starter: "alice@x.com", people: ["alice@x.com"] })).Unshared, true, "owner's own chat: offered via mineAsk");
+    const asked = await s.secrets.ask("own", { item: "Unshared", reason: "x" });
+    const req = s.kept(/request (r_[0-9A-Z]+)/.exec(asked)![1]!);
+    assert.equal(req.mine, undefined);
+    assert.equal(req.mineAsk, true, "card carries mineAsk");
+    assert.equal((await mineOf("two", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] })).Unshared, false, "bob wrote in it");
+  } finally { s.close(); }
+});
+
+test("an item whose lasts does not reach chat (once or hour) gets no mine in secret_list and neither mine nor mineAsk on the request", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const { mine: _drop, ...unsharedListing } = w.listing;
+    s.vaults.putItem(w.itemOf(VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ1O", { ...unsharedListing, name: "OnceUnshared", lasts: "once" }));
+    s.vaults.putItem(w.itemOf(VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ2O", { ...w.listing, name: "OnceShared", lasts: "once" }));
+    s.vaults.putItem(w.itemOf(VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ3H", { ...unsharedListing, name: "HourUnshared", lasts: "hour" }));
+    s.open("own", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const list = vaultTools(s.secrets, () => s.dir).find((t) => t.name === "secret_list")!;
+    const { secrets } = JSON.parse(await list.run("own", {}) as string) as { secrets: { name: string; mine?: true }[] };
+    const listed = Object.fromEntries(secrets.map((i) => [i.name, i.mine ?? false]));
+    assert.equal(listed.GitHub, true, "chat-capable item still offered");
+    for (const name of ["OnceUnshared", "OnceShared", "HourUnshared"]) {
+      assert.equal(listed[name], false, `${name}: secret_list omits mine`);
+      const asked = await s.secrets.ask("own", { item: name, reason: "x" });
+      const req = s.kept(/request (r_[0-9A-Z]+)/.exec(asked)![1]!);
+      assert.equal(req.mine, undefined, `${name}: request omits mine`);
+      assert.equal(req.mineAsk, undefined, `${name}: request omits mineAsk`);
+    }
   } finally { s.close(); }
 });

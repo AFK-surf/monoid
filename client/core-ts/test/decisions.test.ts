@@ -5,6 +5,7 @@ import { conform } from "../src/conform.ts";
 import * as d from "../src/decisions.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
 import { rowStateLine } from "../src/present.ts";
+import { deepFreeze } from "../src/util.ts";
 import { shownMessage } from "../src/views/views.ts";
 
 holdLanguage();
@@ -108,6 +109,15 @@ test("options_show_the_recommended_one_last", () => {
 test("a_cards_line_is_its_whole_first_line", () => {
   assert.equal(d.line("**「共」改成按今天累计吗？**\n细节"), "待处理 · 「共」改成按今天累计吗？");
   assert.equal(d.line("\n\n## 选哪个"), "待处理 · 选哪个");
+  const text = "\r\n## [**预览版**](https://example.com/o/a/b/c) 可以合并吗？\r\n细节";
+  assert.equal(d.line(text), "待处理 · 预览版 可以合并吗？");
+  assert.equal(d.question(text), "预览版 可以合并吗？");
+  assert.equal(d.question("保留 `a__b`"), "保留 a__b");
+  for (const marker of ["##   ", "- ", "1. ", "---"]) {
+    assert.equal(d.line(`${marker}\r\n细节`), "待处理");
+    assert.equal(d.question(`${marker}\r\n细节`), "待处理");
+  }
+  assert.equal(d.question("\uFEFF\u3000\r\n\u00A0## **[运行 `**test**`](https://example.com) 吗？**\r\n细节"), "运行 **test** 吗？");
   const long = "字".repeat(50);
   assert.equal(d.line(long), `待处理 · ${long}`);
   assert.equal(d.line(""), "待处理");
@@ -121,6 +131,7 @@ test("pending_card_labels_are_localized_and_leave_the_question_separate", () => 
     assert.equal(row.decision.text, "Needs attention · Which domain?");
     assert.deepEqual(rowStateLine(row), ["Needs attention · Which domain?", null, "Which domain?", { kind: "decision", text: "Needs attention", rest: " · Which domain?" }]);
     assert.equal(d.line(""), "Needs attention");
+    assert.equal(d.line("Open [](https://example.com)"), "Needs attention · Open [link]");
   } finally {
     setCurrent("zh");
   }
@@ -136,6 +147,57 @@ test("a_rows_card_is_read_from_its_card_else_its_decision", () => {
   assert.equal(d.ofMessage({ options: [] }), null);
   assert.deepEqual(d.cardShown({ type: "text", placeholder: " sk_… " }), { type: "text", placeholder: "sk_…" });
   shape("MessageCard", d.cardShown(d.ofMessage({ options: [{ label: "A" }] })));
+});
+
+test("invalid asks fall through in order, but a dismissed or someone else's ask wins its place", () => {
+  const creator = { email: "lin@example.com" };
+  const other = { email: "ana@example.com" };
+  const need = { seq: 8, message: { text: "Help" }, decider: other.email };
+  const row = { creator, card: textCard(-1), decision: decision(0, false), need };
+  deepFreeze(row);
+  assert.equal(d.pending(row).seq, 0);
+  assert.equal(d.attention(row, creator), "wait");
+  assert.equal(d.attention(row, other), "busy");
+  assert.equal(d.attention({ ...row, opener: { led: true } }, creator, "block"), "busy");
+  const dismissed = { ...row, decision: decision(0, true) };
+  assert.ok(d.letGo(dismissed));
+  assert.equal(d.attention(dismissed, other, "block"), null);
+  const fallback = { ...row, decision: decision(1.5, false) };
+  assert.equal(d.pending(fallback), null);
+  assert.equal(d.waits(fallback), false);
+  assert.equal(d.forViewer(fallback, other).seq, 8);
+  assert.equal(d.attention(fallback, other), "wait");
+  assert.equal(d.attention(fallback, creator), "busy");
+  assert.equal(d.asked({ ...fallback, need: { ...need, seq: "8" } }), null);
+  assert.equal(d.asked({ ...fallback, need: { seq: 8 } }), null);
+});
+
+test("each public answer owns its message, card and options, including the old options beside the card", () => {
+  const creator = { email: "lin@example.com" };
+  const card = { seq: 5, message: { text: "Choose" }, card: { type: "options", options: [{ label: "A" }] } };
+  for (const row of [
+    { creator, card },
+    { creator, decision: card },
+    { creator, decision: decision(6, false) },
+    { creator, need: { seq: 7, message: { text: "Help" } } },
+  ]) {
+    deepFreeze(row);
+    const original = d.asked(row);
+    const copies = [d.asked(row), d.forViewer(row, creator), d.undecided(row)[0]];
+    if (!("need" in row)) copies.push(d.ofRow(row), d.pending(row));
+    for (const copy of copies) {
+      assert.deepEqual(copy, original);
+      copy.message.text = "edited";
+      copy.card.type = "edited";
+      if (copy.card.options) copy.card.options[0].label = "edited";
+      if (copy.options) {
+        assert.deepEqual(copy.options, original.options);
+        copy.options[0].label = "changed separately";
+        assert.equal(copy.card.options[0].label, "edited");
+      }
+    }
+    assert.deepEqual(d.asked(row), original);
+  }
 });
 
 test("a_vault_requests_card_says_the_request_and_how_it_ended", () => {

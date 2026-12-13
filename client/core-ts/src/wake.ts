@@ -201,6 +201,7 @@ export class WakingHost<Message = never> implements HostOf<Message> {
   readonly deleteDb?: HostOf<Message>["deleteDb"];
   readonly sqlMeter?: HostOf<Message>["sqlMeter"];
   readonly sqlTurn?: HostOf<Message>["sqlTurn"];
+  readonly sqlTotal?: HostOf<Message>["sqlTotal"];
   readonly sqlStrict?: HostOf<Message>["sqlStrict"];
   readonly sqlYields?: boolean;
   readonly report?: HostOf<Message>["report"];
@@ -237,6 +238,7 @@ export class WakingHost<Message = never> implements HostOf<Message> {
     if (inner.deleteDb) this.deleteDb = (name) => inner.deleteDb!(name);
     if (inner.sqlMeter) this.sqlMeter = (take) => inner.sqlMeter!(take);
     if (inner.sqlTurn) this.sqlTurn = (ms) => inner.sqlTurn!(ms);
+    if (inner.sqlTotal) this.sqlTotal = () => inner.sqlTotal!();
     if (inner.sqlStrict) this.sqlStrict = (steps) => inner.sqlStrict!(steps);
     this.sqlYields = inner.sqlYields;
     if (inner.report) this.report = (error) => inner.report!(error);

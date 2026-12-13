@@ -729,7 +729,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.equal(window(before).minutes, undefined);
         assert.equal(window(before).resetsAt, 300_000);
         const stored = sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]);
-        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v3`]);
+        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v4`]);
         const raw = JSON.parse(stored[0][1])[0].row.quota.windows[0];
         assert.deepEqual([raw.kind, raw.minutes, raw.resetsAt], ["rolling", 300, 300_000]);
         pion.ran = [];
@@ -804,7 +804,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
             assert.equal("minutes" in window, false);
           }
           const [[key, rows]] = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
-          assert.equal(key, `pion/1/${language}/accounts-v3`);
+          assert.equal(key, `pion/1/${language}/accounts-v4`);
           manufacturing.update(JSON.stringify([key, mode, rows]) + "\n");
           const kept = JSON.parse(rows)[0].row.quota.windows;
           assert.deepEqual(kept.map(w => [w.kind, w.minutes ?? null]), windows.map(w => [w.kind, w.minutes]));
@@ -823,7 +823,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.deepEqual(answers.get(`${language}/kind`), answers.get(`${language}/minutes`), language);
       assert.notDeepEqual(answers.get(`${language}/kind`), answers.get(`${language}/neither`), language);
     }
-    assert.equal(manufacturing.digest("hex"), "31771983b6e7a4a47317130d8e33c78a39ca253a728b0986b3c27de25d0b1904",
+    assert.equal(manufacturing.digest("hex"), "113991a3f1d5dd0f7f8f56f113780f39b2dd9d11a02f2d75c9dbaeb470507158",
       "when prepared profile rows change, bump their making version and update this digest");
   });
 
@@ -1156,7 +1156,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       ...(archived ? { archived: true, archivedAt: now - i * 1000 } : {}),
     });
     const isMovedSql = (q) => q.includes("WITH RECURSIVE opened_path(");
-    const isNamedManySql = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark FROM json_each(?1)");
+    const isNamedManySql = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1)");
     const isRecordsManySql = (q) => q.includes("SELECT c.station, c.archived, c.id, c.json FROM json_each(?1)");
     const isOpenedSql = (q) => isMovedSql(q) || isNamedManySql(q) || isRecordsManySql(q);
     try {

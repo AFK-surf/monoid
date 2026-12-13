@@ -12,9 +12,9 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
   host_e2e            station-host-e2e shards (faults-0, faults-1, moves-0, moves-1, blackbox-0, blackbox-1, blackbox-2)
-  host_token          station-host-token (claude-token-e2e + 12 workspace member suites + the real client core against
-                      the host, tests/e2e/core-station.test.ts)
-  host_engines        station-host-engines (cross-engine handover/move/stall suites)
+  host_token          station-host-token (claude-token-e2e + 12 workspace member suites + rows_parity's comparer + the
+                      real client core against the host, tests/e2e/core-station.test.ts)
+  host_engines        station-host-engines (cross-engine handover/move/stall suites) + station-host-rows-parity (rows_parity)
   portable_targets    JSON array of targets for station-host-portable matrix
 
 Modes:
@@ -166,6 +166,8 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
     "pion/station-host/tests/e2e/waiting-timers-handover.test.ts",
     "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
+    "pion/station-host/tests/e2e/rows-parity.test.ts",
+    "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })
 
 HOST_TOKEN_TESTS_EXACT = frozenset({
@@ -182,6 +184,7 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/projects-members.test.ts",
     "pion/station-host/tests/e2e/ops-members.test.ts",
     "pion/station-host/tests/e2e/machine-sessions.test.ts",
+    "pion/station-host/tests/e2e/rows-parity-compare.test.ts",
 })
 
 # The real client core against the host (tests/e2e/core-station.test.ts in station-host-token): the core's own sources,

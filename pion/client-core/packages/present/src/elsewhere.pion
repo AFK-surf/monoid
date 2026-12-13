@@ -4,6 +4,7 @@
 // how a chat's page shows it is `elsewhere_shown.pion`'s.
 
 import "base_codec"
+import "views"
 import "crypto"
 import "regex"
 
@@ -588,8 +589,12 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
       if !m.slack || js_trim(m.text) == "" || opened == Some(false) {
         continue
       }
-      // When it was said in Slack (a Unix epoch ts >= 2001, not a small sequence number like group/Comma), else when the agent was given it.
-      let when = match js_number(m.ts) {
+      // When it was said in Slack (a Unix epoch ts >= 2001, not a small sequence number like group/Comma), else when the agent was given it:
+      // a Telegram message's ts is its id in its chat, no time (station instructions.ts `timeAttr`).
+      let to = m.thread.unwrap_or("")
+      let slash = to.index_of("/")
+      let numbered = if is_telegram_chat(if slash < 0 { to } else { to.slice(0, slash) }) { None } else { js_number(m.ts) }
+      let when = match numbered {
         Some(ts) => if ts >= 1000000000.0 || (ts > 0.0 && at < 1000000000000.0) { (ts * 1000.0).floor() } else { at }
         None => at
       }
@@ -604,7 +609,7 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
         user: if m.user == "" { None } else { Some(m.user) },
         who: m.name,
         at: when,
-        to: m.thread.unwrap_or(""),
+        to,
         text: rendered,
         failed: false,
         refused: false,
@@ -621,7 +626,7 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
 
 /// `elsewhereSenderName`: who said a Slack message an agent was given: their name, else their Slack id (a bot's mention
 /// named as its bot without the `@`), else Slack.
-pub fn elsewhere_sender_name(s : Said, bots : Array[(String, String)], members : Array[base_codec::Json]) -> String {
+pub fn elsewhere_sender_name(s : Said, bots : Array[(String, String)], members : views::Members) -> String {
   match s.who {
     Some(w) => if w != "" { return mentions(w, bots, members) }
     None => ()

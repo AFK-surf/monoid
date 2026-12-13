@@ -45,6 +45,7 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 /// Pure in-memory purge of all caches, transports, outbox, composers, locks, marks, and notices
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  self.drop_workspace_workloads(ws, stations)
   self.membership.workspace_event_base.remove(ws)
   self.archive_forget_where(fn(st) { stations.contains(st) || choose_scope_of(st) == ws })
   for st in self.archives_unconfirmed.keys() {
@@ -55,6 +56,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { protocol::topic_workspace(t) == Some(ws) })
   self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
   self.pc.forget_parsed(ws)
+  self.pc.made.remove(ws)
   self.search_stamps.clear()
   self.workspace_marks.forget_workspace(ws, stations)
   // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.
@@ -83,16 +85,6 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forget_drawn_workspace(ws)
   self.opened_kept_forget_workspace(ws, stations)
   self.forget_chat_pages(ws + "/")
-  let kept_scopes : Array[(String, ChatsChangedScope)] = []
-  for pair in self.pending_chats_changed_scopes {
-    if pair.1.st_ws != ws && !of_ws(pair.1.canon_st) {
-      kept_scopes.push(pair)
-    }
-  }
-  self.pending_chats_changed_scopes.clear()
-  for pair in kept_scopes {
-    self.pending_chats_changed_scopes.push(pair)
-  }
   for k in self.pending_drawn_pages_by_station.keys() {
     if of_ws(k) {
       self.pending_drawn_pages_by_station.remove(k)
@@ -107,6 +99,10 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   let _ = self.drop_station_memory(stations, of_ws)
+  // (its record as read last, and its stations' overview parts kept parsed, let go of: `workspace_kept`,
+  // `overview_part`)
+  let _ = self.station_searches.workspace_docs.remove(ws)
+  self.overview_parts_forget(of_ws)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
   // (its password requests forgotten, what the password manager unlocked wiped)
@@ -115,7 +111,6 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.lock_writes.reads.remove(ws)
   self.lock_writes.said_read.remove(ws)
   self.limited_drop_workspace(ws)
-  self.lock_writes.delivering.remove(ws)
   // (what is held open for the page on its stations let go of at once)
   self.open_calls_boundary()
   self.classify_drop_stations(stations)
@@ -123,6 +118,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.search_drop_workspace(ws)
+  self.puts_let_go(self.drop_project_lanes(Some(ws)))
   self.projects_info.remove(ws)
   // (what was said of its stations' screens and terminals, held or kept, let go of with it; and the words of the
   // messages sent to them as files, and which of them carried its settings this run)
@@ -137,11 +133,26 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (its chats' copying to threads ticked, and its lists' windows, let go of with it)
   self.cc_drop_workspace(ws, stations)
   self.station_usage.drop_workspace(ws, stations)
+  // (its stations' `/usage` places let go of, out or waiting: the places free go to those after them)
+  let prefix = ws + "/"
+  self.station_usage.places.forget_where(fn(k : String) -> Bool {
+    if ws.length() > 0 && k.starts_with(prefix) {
+      return true
+    }
+    for s in stations {
+      if s == k {
+        return true
+      }
+    }
+    false
+  })
+  self.usage_pump()
   self.usage_memo.drop_workspace(ws, stations)
   self.composers.clear_station(ws)
+  // The workspace drop transaction deletes the overview tags for all its stations.
   if self.events.workspace == ws {
     self.events.stop()
-    self.events.reset_state()
+    self.events.reset_state(clear_disk=false)
     let off = core_offline_transport()
     self.events.set_transport(off)
     self.sync.bump_epoch()
@@ -158,7 +169,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       match self.extra_events.get(st) {
         Some(ev) => {
           ev.stop()
-          ev.reset_state()
+          ev.reset_state(clear_disk=false)
           ev.dispose()
         }
         None => ()
@@ -212,7 +223,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   self.rows_memo = views::RowsMemo::new()
-  self.pending_dirty_rows.clear()
+  self.clear_dirty_rows()
   self.downloads_drop_workspace(stations)
   self.plugin_modules_drop_workspace(ws)
   self.fill_drop_stations(stations)

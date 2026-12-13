@@ -8,12 +8,14 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { parseCall } from "../src/core/calls.ts";
-import { SEND_TRACE_TIMEOUT_MS, SendTrace } from "../src/station/send-trace.ts";
-import { EXPORT_MS, QUIET_MS, Tracer } from "../src/trace.ts";
+import { TRACES } from "../src/route.ts";
+import { SEND_TRACE_TIMEOUT_MS, SendTrace, type SendFailure } from "../src/station/send-trace.ts";
+import { EXPORT_MS, Kind, QUIET_MS, Tracer } from "../src/trace.ts";
 import { Runner } from "../src/runtime.ts";
-import { FakeHost } from "../src/testing.ts";
+import { FakeHost, jsonResponse } from "../src/testing.ts";
 import { parseJson } from "../src/util.ts";
-import { base, started } from "./station-fixture.ts";
+import { call } from "./helpers.ts";
+import { base, started, stationLater, status, threadView, type Answers } from "./station-fixture.ts";
 
 type Attr = { key: string; value: { stringValue?: string; intValue?: string; doubleValue?: number; boolValue?: boolean } };
 type Exported = { name: string; status: { code: number }; attributes: Attr[] };
@@ -29,6 +31,22 @@ function attrsOf(span: Exported): Record<string, string | number | boolean> {
   return out;
 }
 
+/// A send's span: failed once with `why` as its `error.type`; any other end says none.
+function assertWhy(span: Exported, why: SendFailure | null): void {
+  const said = JSON.stringify(span);
+  const types = span.attributes.filter((a) => a.key === "error.type");
+  if (why === null) {
+    assert.equal(types.length, 0, said);
+    assert.notEqual(span.status.code, 2, said);
+    assert.notEqual(attrsOf(span)["stillfail.outcome"], "failed", said);
+    return;
+  }
+  assert.equal(types.length, 1, said);
+  assert.equal(types[0]!.value.stringValue, why, said);
+  assert.equal(span.status.code, 2, said);
+  assert.equal(attrsOf(span)["stillfail.outcome"], "failed", said);
+}
+
 function exportedSpans(bodies: unknown[]): Exported[] {
   return bodies.flatMap((b) =>
     (b as { resourceSpans: { scopeSpans: { spans: Exported[] }[] }[] }).resourceSpans.flatMap((r) =>
@@ -39,7 +57,7 @@ function exportedSpans(bodies: unknown[]): Exported[] {
 
 test("client.error records new native/hang sources with 60s dedup, sanitization, and respects client.reports", async () => {
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();
@@ -75,7 +93,7 @@ test("client.error records new native/hang sources with 60s dedup, sanitization,
 
 test("slow client.* calls never emit RPC root spans colliding with telemetry spans", async () => {
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();
@@ -94,6 +112,7 @@ test("slow client.* calls never emit RPC root spans colliding with telemetry spa
     core.receive(ui, { kind: "call", id: 3, call: "client.wake", params: { away: 12_000 } });
     core.receive(ui, { kind: "call", id: 4, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 10_000, attrs: { shown_s: 10, hangs: 1, stalls: 0, max_ms: 30 } } });
     core.receive(ui, { kind: "call", id: 5, call: "client.focus", params: { visible: true, focused: true } });
+    assert.throws(() => parseCall("client.shown", {}));
     core.receive(ui, { kind: "call", id: 6, call: "client.shown", params: { page: "chats" } });
     core.receive(ui, { kind: "call", id: 7, call: "client.network", params: { cellular: false } });
     core.receive(ui, { kind: "call", id: 8, call: "client.device", params: { app: "desktop", build: "0.1.13845" } });
@@ -107,6 +126,7 @@ test("slow client.* calls never emit RPC root spans colliding with telemetry spa
     for (let id = 1; id <= 10; id++) {
       const reply = replies.find(([, m]) => (m as { id?: number }).id === id)?.[1];
       assert.ok(reply && "ok" in reply, `call id=${id} must succeed (got ${JSON.stringify(reply)})`);
+      if (id === 6) assert.deepEqual(reply.ok, {});
     }
 
     const all = exportedSpans(bodies);
@@ -142,7 +162,7 @@ test("slow client.* calls never emit RPC root spans colliding with telemetry spa
 
 test("ui.hang_summary: the screen's present jank, true GPU, late vsyncs and moved frames each send at their thresholds alone, their fields allowed", async () => {
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();
@@ -201,7 +221,7 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
   assert.throws(() => parseCall("client.metric", { kind: "unknown", duration_ms: 10 }));
 
   const host = new FakeHost();
-  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
   const bodies: unknown[] = [];
   core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   const ui = core.connect();
@@ -342,6 +362,9 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     // till its words show, its parts timed apart, each told.
     core.receive(ui, { kind: "call", id: 34, call: "client.metric", params: { kind: "first_page_ready", duration_ms: 2310.6, attrs: { in_view_ms: 2040, core_kind: "ts" } } });
     core.receive(ui, { kind: "call", id: 35, call: "client.metric", params: { kind: "chat_open", duration_ms: 812.2, attrs: { cold_start: true, wait_core_ms: 640, wait_ws_ms: 790, waiting_seen: true, cancelled: false, core_kind: "ts", title: "secret" } } });
+    // interaction: one that waited for the core till every wait it began was over, each told, its page by kind alone.
+    core.receive(ui, { kind: "call", id: 36, call: "client.metric", params: { kind: "interaction", duration_ms: 1000.4, attrs: { page: "Place stations", via: "press+stack", cut: true, cancelled: false, untold: "usage", core_kind: "ts", title: "secret" } } });
+    core.receive(ui, { kind: "call", id: 37, call: "client.metric", params: { kind: "interaction", duration_ms: 42, attrs: { page: "Setting Usage", via: "stack", cut: false, cancelled: false } } });
 
     await host.time.pass(EXPORT_MS + 50, 50);
 
@@ -355,6 +378,12 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.deepEqual(
       [o["stillfail.duration_ms"], o["stillfail.cold_start"], o["stillfail.wait_core_ms"], o["stillfail.wait_ws_ms"], o["stillfail.waiting_seen"], o["stillfail.cancelled"], o["stillfail.core_kind"], o["stillfail.title"], Number(o["stillfail.since_core_ms"])],
       [812, true, 640, 790, true, false, "ts", undefined, sinceCore],
+    );
+    const interactions = all.filter((s) => s.name === "ui.interaction").map(attrsOf);
+    assert.deepEqual(
+      interactions.map((i) => [i["stillfail.duration_ms"], i["stillfail.page"], i["stillfail.via"], i["stillfail.cut"], i["stillfail.untold"], i["stillfail.title"]]),
+      [[1000, "Place stations", "press+stack", true, "usage", undefined], [42, "Setting Usage", "stack", false, undefined, undefined]],
+      "each interaction told, fast ones too, nothing past the allowed attributes",
     );
     const firstPage = all.filter((s) => s.name === "app.first_page");
     assert.equal(firstPage.length, 1);
@@ -453,7 +482,7 @@ test("SendTrace covers ack->live, failed POST, superseded, 30s timeout, and repo
     const h2 = st.start("ws/st-1", { session: "sess-2", thread: 2 });
     assert.ok(h2);
     await host.time.pass(50, 10);
-    h2.failed();
+    h2.failed("post_refused");
 
     // 3. Superseded by a new send on same session (not marked error)
     const h3 = st.start("ws/st-1", { session: "sess-3", thread: 3 });
@@ -490,9 +519,11 @@ test("SendTrace covers ack->live, failed POST, superseded, 30s timeout, and repo
     assert.equal(byOutcome[0]!.a["stillfail.ack_ms"], 120);
     assert.equal(byOutcome[0]!.a["stillfail.first_live_ms"], 500);
 
-    // h2: failed
+    // h2: failed, saying where alone
     assert.equal(byOutcome[1]!.status, 2);
     assert.equal(byOutcome[1]!.a["stillfail.outcome"], "failed");
+    assertWhy(spans[1]!, "post_refused");
+    for (const i of [0, 2, 3, 4]) assertWhy(spans[i]!, null);
 
     // h3: superseded (non-error)
     assert.equal(byOutcome[2]!.status, 1);
@@ -545,7 +576,8 @@ test("SendTrace bindStation re-indexes after MOVED and onEnd fires once on every
     let endedClosed = 0;
 
     const hf = st.start("ws/st-1", { session: "sess-f", onEnd: () => { endedFailed++; } });
-    hf!.failed();
+    hf!.failed("discarded");
+    hf!.failed("post_failed");
     assert.equal(endedFailed, 1);
 
     st.start("ws/st-1", { session: "sess-s", onEnd: () => { endedSuperseded++; } });
@@ -561,6 +593,11 @@ test("SendTrace bindStation re-indexes after MOVED and onEnd fires once on every
 
     await host.time.pass(EXPORT_MS + 100, 100);
     const spans = exportedSpans(bodies).filter((s) => s.name === "chat.send.e2e");
+    // (failed once, where it first failed; the others say no error.type)
+    const failed = spans.filter((x) => attrsOf(x)["stillfail.outcome"] === "failed");
+    assert.equal(failed.length, 1);
+    assertWhy(failed[0]!, "discarded");
+    for (const x of spans) if (x !== failed[0]) assertWhy(x, null);
     const movedAttrs = attrsOf(spans[0]!);
     assert.equal(movedAttrs["stillfail.station"], "st-2");
     assert.equal(movedAttrs["stillfail.outcome"], "live");
@@ -601,6 +638,288 @@ test("chat.send integration emits chat.send.e2e when live event arrives on stati
     assert.equal(typeof a["stillfail.first_live_ms"], "number");
     // Ensure message content is never leaked into span attributes.
     assert.equal(JSON.stringify(e2e[0]).includes("hello private message"), false);
+  } finally {
+    await s.core.close();
+  }
+});
+
+test("Tracer.flush emits resource attributes from TraceNames (TRACES tags stillfail.core_kind=ts, non-client omits it)", async () => {
+  const flushWith = async (names: ConstructorParameters<typeof Tracer>[3]) => {
+    const host = new FakeHost();
+    const runner = new Runner(host.time.clock);
+    const tracer = new Tracer(host, runner, 1, names);
+    const bodies: unknown[] = [];
+    tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+    try {
+      const span = tracer.root("client.wake", Kind.Internal);
+      span.end();
+      await host.time.pass(EXPORT_MS + 50, 50);
+      assert.equal(bodies.length, 1);
+      const resAttrs = (bodies[0] as { resourceSpans: { resource: { attributes: Attr[] } }[] }).resourceSpans[0]!.resource.attributes;
+      return Object.fromEntries(resAttrs.map((a) => [a.key, a.value.stringValue]));
+    } finally {
+      runner.shutdown();
+    }
+  };
+
+  assert.equal((await flushWith(TRACES))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ ...TRACES, service: { name: "stillfail-web", os: "browser" } }))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ scope: "station", own: "", service: { name: "stillfail-station", os: "linux" } }))["stillfail.core_kind"], undefined);
+  assert.equal((await flushWith(undefined))["stillfail.core_kind"], undefined);
+});
+
+test("SendTrace: a failure with no word of its own is failed all the same with no error.type; one ends where it first failed; one in flight as reporting goes off says nothing, though it is on again", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const tracer = new Tracer(host, runner, 1);
+  const bodies: unknown[] = [];
+  tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+  let reporting = true;
+  const st = new SendTrace(tracer, runner, () => host.monotonicMs(), () => reporting);
+  // (reporting turned off or on as `client.reports` turns it: core/execute.ts `clientReports`)
+  const turn = (on: boolean) => {
+    reporting = on;
+    tracer.setOn(on);
+  };
+  try {
+    // (a cast's word at run time, an empty one, none: failed all the same, no error.type, left to the cloud's `_OTHER`)
+    st.start("ws/st-1", { session: "sess-1", thread: 1 })!.failed("https://x.test/secret?k=1" as SendFailure);
+    st.start("ws/st-1", { session: "sess-e", thread: 6 })!.failed("" as SendFailure);
+    st.start("ws/st-1", { session: "sess-u", thread: 7 })!.failed(undefined as unknown as SendFailure);
+    // (failed twice: where it first failed)
+    const twice = st.start("ws/st-1", { session: "sess-2", thread: 2 })!;
+    twice.failed("post_failed");
+    twice.failed("discarded");
+    await host.time.pass(EXPORT_MS + 100, 100);
+    const spans = exportedSpans(bodies).filter((s) => s.name === "chat.send.e2e");
+    assert.equal(spans.length, 4);
+    for (const x of spans.slice(0, 3)) {
+      assert.equal(x.status.code, 2, JSON.stringify(x));
+      assert.equal(attrsOf(x)["stillfail.outcome"], "failed", JSON.stringify(x));
+      assert.equal(x.attributes.some((a) => a.key === "error.type"), false, JSON.stringify(x));
+      assert.equal(JSON.stringify(x).includes("secret"), false);
+    }
+    assertWhy(spans[3]!, "post_failed");
+
+    // in flight as reporting goes off: its failure after, a late one, reporting on again: nothing of it is sent
+    bodies.length = 0;
+    const inFlight = st.start("ws/st-1", { session: "sess-3", thread: 3 })!;
+    turn(false);
+    assert.equal(st.start("ws/st-1", { session: "sess-4", thread: 4 }), null);
+    inFlight.failed("post_failed");
+    inFlight.failed("discarded");
+    turn(true);
+    await host.time.pass(EXPORT_MS + 100, 100);
+    assert.equal(exportedSpans(bodies).filter((s) => s.name === "chat.send.e2e").length, 0, JSON.stringify(bodies));
+  } finally {
+    st.close();
+    runner.shutdown();
+  }
+});
+
+/// A core whose station answers `answers`, its spans sent to `bodies`; `take` the send spans said since.
+async function failing(answers: Answers) {
+  const s = await started({ ...base(), ...answers }, 1, undefined, (f) => {
+    f.gate.marks = true;
+    f.gate.resumes = true;
+  });
+  const bodies: unknown[] = [];
+  s.core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+  const ui = s.core.connect();
+  await s.host.time.pass(1_000, 50);
+  const take = async () => {
+    await s.host.time.pass(EXPORT_MS + 100, 100);
+    const out = exportedSpans(bodies).filter((x) => x.name === "chat.send.e2e");
+    bodies.length = 0;
+    return out;
+  };
+  const ok = async (id: number, name: string, params: unknown): Promise<Record<string, unknown>> => {
+    call(s.core, ui, id, name, params);
+    await s.host.settle();
+    for (const [, m] of s.host.takeEmitted()) {
+      const x = m as Record<string, unknown>;
+      if (x.id === id && "ok" in x) return x.ok as Record<string, unknown>;
+    }
+    throw new Error(`${name} not answered`);
+  };
+  return { ...s, ui, take, ok };
+}
+
+/// The one send span said, failed for `why`, saying none of `secrets`.
+function failedOne(spans: Exported[], why: SendFailure, secrets: string[] = []): void {
+  assert.equal(spans.length, 1, JSON.stringify(spans));
+  assertWhy(spans[0]!, why);
+  const said = JSON.stringify(spans[0]);
+  for (const secret of ["hello private message", "/threads", ...secrets]) assert.equal(said.includes(secret), false, `${secret}: ${said}`);
+}
+
+test("chat.send.e2e says where a real send failed: refused, unanswered, ended once, nothing when off", async () => {
+  // refused by the station: its status, code and words stay out; a live event after it says nothing more
+  const r = await failing({ "POST /threads/7/messages": status(503, { error: "secret words", code: "secret_code" }) });
+  try {
+    call(r.core, r.ui, 1, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await r.host.time.pass(200, 20);
+    failedOne(await r.take(), "post_refused", ["secret"]);
+    r.push("live", { key: "k1", type: "step", event: { kind: "phase", phase: "thinking" } }, "abcdef.99");
+    await r.host.time.pass(SEND_TRACE_TIMEOUT_MS, 1_000);
+    assert.equal((await r.take()).length, 0, "ended once");
+  } finally {
+    await r.core.close();
+  }
+  // no answer: the transport failed
+  const n = await failing({});
+  try {
+    stationLater(n.host, (req) => req.method === "POST" && req.url.endsWith("/threads/7/messages") ? Promise.reject(new Error("secret transport words")) : undefined);
+    call(n.core, n.ui, 1, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await n.host.time.pass(200, 20);
+    failedOne(await n.take(), "post_failed", ["secret"]);
+  } finally {
+    await n.core.close();
+  }
+  // acknowledged and live: no error.type; reporting off: a refusal says nothing
+  const o = await failing({ "POST /threads/7/messages": { n: 4 } });
+  try {
+    call(o.core, o.ui, 1, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await o.host.time.pass(200, 20);
+    o.push("live", { key: "k1", type: "step", event: { kind: "phase", phase: "thinking" } }, "abcdef.99");
+    const live = await o.take();
+    assert.equal(live.length, 1);
+    assertWhy(live[0]!, null);
+    call(o.core, o.ui, 2, "client.reports", { on: false });
+    await o.host.settle();
+    stationLater(o.host, (req) => req.method === "POST" && req.url.endsWith("/threads/7/messages") ? Promise.reject(new Error("down")) : undefined);
+    call(o.core, o.ui, 3, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await o.host.time.pass(SEND_TRACE_TIMEOUT_MS, 1_000);
+    assert.equal((await o.take()).length, 0, "nothing while off");
+  } finally {
+    await o.core.close();
+  }
+});
+
+test("chat.send.e2e says where a message to a chat not made yet failed: the chat refused, or the message dropped", async () => {
+  // the chat refused as the message is sent with it; dropped after, it stays where it first failed
+  const p = await failing({ "POST /sessions": status(403, { error: "secret refusal" }) });
+  try {
+    const key = String((await p.ok(1, "chat.create", { station: "ws/st", runtime: "claude", model: "opus" })).key);
+    await p.host.time.pass(100, 10);
+    const sent = await p.ok(2, "chat.send", { station: "ws/st", session: key, text: "hello private message" });
+    await p.host.time.pass(100, 10);
+    failedOne(await p.take(), "pending_failed", ["secret", key]);
+    await p.ok(3, "chat.discard", { station: "ws/st", session: key, id: String(sent.id) });
+    await p.host.time.pass(SEND_TRACE_TIMEOUT_MS, 1_000);
+    assert.equal((await p.take()).length, 0, "ended where it first failed");
+  } finally {
+    await p.core.close();
+  }
+  // the chat still being made: the message dropped by the person
+  const d = await failing({});
+  try {
+    d.host.hold("/admin/api/sessions");
+    const key = String((await d.ok(1, "chat.create", { station: "ws/st", runtime: "claude", model: "opus" })).key);
+    const sent = await d.ok(2, "chat.send", { station: "ws/st", session: key, text: "hello private message" });
+    assert.equal((await d.take()).length, 0, "waiting for its chat");
+    await d.ok(3, "chat.discard", { station: "ws/st", session: key, id: String(sent.id) });
+    failedOne(await d.take(), "discarded", [key]);
+  } finally {
+    await d.core.close();
+  }
+});
+
+test("client.reports off with a send out: its late failure, its deadline and its old handle say nothing after reporting is on again, and the next send to the chat is its own", async () => {
+  // (the first POST held until the test answers it, refused then; every later one answered as the table says)
+  const held: { count: number; release: ((r: ReturnType<typeof jsonResponse>) => void) | null } = { count: 0, release: null };
+  const s = await failing({ "POST /threads/7/messages": { n: 4 } });
+  try {
+    stationLater(s.host, (req) => {
+      if (req.method !== "POST" || !req.url.endsWith("/threads/7/messages") || held.count > 0) return undefined;
+      held.count += 1;
+      return new Promise((resolve) => void (held.release = resolve));
+    });
+    call(s.core, s.ui, 1, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await s.host.time.pass(100, 10);
+    assert.equal(held.count, 1, "the first POST is out, held");
+    // off, then on again, with it out: its deadline passes, then its station refuses it
+    call(s.core, s.ui, 2, "client.reports", { on: false });
+    await s.host.settle();
+    call(s.core, s.ui, 3, "client.reports", { on: true });
+    await s.host.settle();
+    await s.host.time.pass(SEND_TRACE_TIMEOUT_MS + 100, 1_000);
+    assert.deepEqual(await s.take(), [], "its deadline says nothing");
+    // the next send to the same chat, then the first's refusal, late: its old handle ends nothing of the new one
+    call(s.core, s.ui, 4, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await s.host.time.pass(100, 10);
+    const release = held.release;
+    assert.ok(release !== null, "held");
+    release(jsonResponse(503, { error: "secret words", code: "secret_code" }));
+    await s.host.time.pass(200, 20);
+    // (the new one, traced as its own: acknowledged and live, no error.type; nothing of the first)
+    s.push("live", { key: "k1", type: "step", event: { kind: "phase", phase: "thinking" } }, "abcdef.99");
+    const next = await s.take();
+    assert.equal(next.length, 1, JSON.stringify(next));
+    assert.equal(attrsOf(next[0]!)["stillfail.outcome"], "live");
+    assert.equal(typeof attrsOf(next[0]!)["stillfail.ack_ms"], "number");
+    assertWhy(next[0]!, null);
+    await s.host.time.pass(SEND_TRACE_TIMEOUT_MS, 1_000);
+    assert.deepEqual(await s.take(), [], "each said once");
+  } finally {
+    await s.core.close();
+  }
+});
+
+test("client.reports off then on with a send out: its refusal within the deadline reaches the message, and says nothing of the old send; the next send to the chat is its own", async () => {
+  // (the first POST held until the test answers it; every later one answered as the table says)
+  const held: { count: number; release: ((r: ReturnType<typeof jsonResponse>) => void) | null } = { count: 0, release: null };
+  const s = await failing({ "POST /threads/7/messages": { n: 4 } });
+  try {
+    stationLater(s.host, (req) => {
+      if (req.method !== "POST" || !req.url.endsWith("/threads/7/messages") || held.count > 0) return undefined;
+      held.count += 1;
+      return new Promise((resolve) => void (held.release = resolve));
+    });
+    call(s.core, s.ui, 1, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await s.host.time.pass(100, 10);
+    assert.equal(held.count, 1, "the first POST is out, held");
+    // off, then on again, each answered, with it out
+    assert.deepEqual(await s.ok(2, "client.reports", { on: false }), {});
+    assert.deepEqual(await s.ok(3, "client.reports", { on: true }), {});
+    // its station refuses it within the deadline, before anything else is sent: the message is told it failed
+    const release = held.release;
+    assert.ok(release !== null, "held");
+    release(jsonResponse(503, { error: "secret words", code: "secret_code" }));
+    await s.host.time.pass(200, 20);
+    const told = s.host.takeEmitted().map(([, m]) => m as Record<string, unknown>).find((m) => m.id === 1 && ("ok" in m || "error" in m));
+    assert.ok(told !== undefined && "error" in told, `the send is answered failed: ${JSON.stringify(told)}`);
+    assert.deepEqual(await s.take(), [], "nothing of the send out as reporting went off");
+    // the next send to the same chat: its own, acknowledged and live, no error.type
+    call(s.core, s.ui, 4, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await s.host.time.pass(200, 20);
+    s.push("live", { key: "k1", type: "step", event: { kind: "phase", phase: "thinking" } }, "abcdef.99");
+    const next = await s.take();
+    assert.equal(next.length, 1, JSON.stringify(next));
+    assert.equal(attrsOf(next[0]!)["stillfail.outcome"], "live");
+    assert.equal(typeof attrsOf(next[0]!)["stillfail.ack_ms"], "number");
+    assertWhy(next[0]!, null);
+  } finally {
+    await s.core.close();
+  }
+});
+
+test("chat.send.e2e says a message whose archived chat its station refused to bring back as it moves failed to restore, never its POST", async () => {
+  // (the chat archived; its station refuses to bring it back as the chat is being moved: 409 with the move's key)
+  const thread = { ...threadView(7, 0), hiddenAt: 42 };
+  const key = "station.refused.chat.moving";
+  const s = await failing({
+    "GET /threads": [thread],
+    "GET /threads/7/entries?limit=50": { first: 1, last: 0, entries: [], thread },
+    "DELETE /threads/7/archive": status(409, { error: "secret moving words", errorCode: { key } }),
+  });
+  try {
+    call(s.core, s.ui, 1, "chat.send", { station: "ws/st", thread: 7, text: "hello private message" });
+    await s.host.time.pass(200, 20);
+    const asked = (method: string, path: string) => s.host.requests.filter((r) => r.method === method && r.url.endsWith(path)).length;
+    assert.equal(asked("DELETE", "/threads/7/archive"), 1, "brought back once, asked");
+    assert.equal(asked("POST", "/threads/7/messages"), 0, "its POST never goes");
+    failedOne(await s.take(), "restore_failed", ["secret", key]);
   } finally {
     await s.core.close();
   }

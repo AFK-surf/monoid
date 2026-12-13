@@ -114,7 +114,7 @@ fn roots_fields(roots : String) -> Array[(String, base_codec::Json)] {
 }
 
 fn machine_lang(ask : host_mesh::MemberAsk) -> String {
-  match base_codec::json_parse(ask.headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "en"; l => l }; Err(_) => "en" }
+  station_ops::core_lang_of(ask.headers)
 }
 
 // The machine's sessions' routes for a member; None: not one of them. Some(None): answered later.

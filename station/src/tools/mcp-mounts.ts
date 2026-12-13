@@ -20,6 +20,24 @@ export function mountDisplayName(name: string): string {
   return `${name.slice(0, MAX_MOUNT_DISPLAY_LEN - 7)}_${createHash("sha256").update(name).digest("hex").slice(0, 6)}`;
 }
 
+/// What Pi names the mount of a server shown as `display` (pi.ts `piSetup`). Pi keeps only `[A-Za-z0-9_]` of a server's
+/// name in its tools' (`mcp__<server>__<tool>`), every other character `_`, so `sf-<display>` would make `dev-tools` and
+/// `dev_tools` one name, and a server `plugins` the workspace's plugins' `sf_plugins`. A display that is already such a
+/// name (not `plugins`, 45 at most, no `_` at either end and no `__`) is `sf_<display>`; any other is
+/// `sfx_<head>_<hash8>` (sha256 of the display; its head that name with `_` runs folded, at most 35): never two alike,
+/// whatever else is mounted, at most 48 with no `__`, so Pi's cut of a long tool name keeps it whole. The same bytes on
+/// the Pion station (station_tools `pi_mount_name`).
+const plainMount = (display: string): boolean =>
+  display !== "" && display !== "plugins" && display.length <= 45 && !display.startsWith("_") && !display.endsWith("_") && !display.includes("__");
+
+export function piMountName(display: string): string {
+  const norm = display.replace(/[^A-Za-z0-9_]/g, "_");
+  if (norm === display && plainMount(display)) return `sf_${display}`;
+  const hash = createHash("sha256").update(display).digest("hex").slice(0, 8);
+  const head = norm.replace(/_+/g, "_").replace(/^_+|_+$/g, "").slice(0, 35).replace(/_+$/, "");
+  return head === "" ? `sfx_${hash}` : `sfx_${head}_${hash}`;
+}
+
 /// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`): `<display>=<server>`, this station's
 /// (a session's or a managed one) and strictly that, or `<display>=<server>@<station>`, another station's pinned to it.
 /// Every new mount carries `=`: a bare one is only ever a process's from before, resolved as it was. Read back by

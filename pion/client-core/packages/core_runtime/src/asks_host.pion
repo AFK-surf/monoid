@@ -204,23 +204,14 @@ fn dev_migrate_one_k(
         }
         Ok((list, sessions)) => {
           sync_mem_accounts_from_list(sess, list, sessions)
-          persist_accounts_doc(sess.db, sess.core)
-          // (the account mounted given newer tokens: the cloud asked with them, as `on_adopt_or_update` does)
-          let active_sub = sess.core.membership.effective_sub()
-          if !sess.core.membership.is_unauthenticated() && stored.sub == active_sub {
-            for a in list {
-              if a.sub == stored.sub && a.access == stored.access && a.access.length() > 0 {
-                sess.bearer_gen += 1L
-                match sess.cloud {
-                  Some(cs) => {
-                    cs.set_origin_and_token("", a.access)
-                    requeue_pending_cloud_confirmations(sess)
-                  }
-                  None => ()
-                }
-              }
+          let mut migrated_access = ""
+          for a in list {
+            if a.sub == stored.sub && a.access == stored.access && a.access.length() > 0 {
+              migrated_access = a.access
+              break
             }
           }
+          apply_rotated_token_to_slots(sess, stored.sub, "", migrated_access)
           emit_topic_refresh(sess, "accounts")
           k(Ok(()))
         }

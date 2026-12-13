@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::sql_meter::{BY_MS, BY_STEPS, BY_YIELD, Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, by_name, hex, turn_json};
+use crate::sql_meter::{BY_MS, BY_STEPS, BY_YIELD, Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, TOTAL_CALLS, TOTAL_US, by_name, hex, turn_json};
 use crate::{Answer, Done, Inner, err, id_of, str_of};
 
 /// How long a statement on an account's database waits while another connection holds it.
@@ -183,6 +183,41 @@ fn row_values(row: &rusqlite::Row<'_>, columns: usize) -> rusqlite::Result<Value
     Ok(Value::Array(values))
 }
 
+// Native positional rows (pion/base/packages/sql): zero, u32 rows, u32 columns, then tagged
+// cells in row order, all little-endian. Errors still start with the JSON envelope's '{'.
+// Limit the frame to what fits in one Pion Bytes, before narrowing any length.
+fn too_large() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_TOOBIG), None)
+}
+
+pub(super) fn binary_cell(out: &mut Vec<u8>, cell: rusqlite::types::ValueRef<'_>) -> rusqlite::Result<()> {
+    use rusqlite::types::ValueRef as V;
+    const MAX: usize = i32::MAX as usize - 16;
+    let append = |out: &mut Vec<u8>, tag: u8, bytes: &[u8]| -> rusqlite::Result<()> {
+        let sized = tag == 3 || tag == 4;
+        let header = if sized { 5 } else { 1 };
+        if bytes.len() > MAX - header || out.len() > MAX - header - bytes.len() {
+            return Err(too_large());
+        }
+        out.push(tag);
+        if sized {
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        }
+        out.extend_from_slice(bytes);
+        Ok(())
+    };
+    match cell {
+        V::Integer(n) => append(out, 1, &n.to_le_bytes()),
+        V::Real(n) if n.is_finite() => append(out, 2, &n.to_le_bytes()),
+        V::Text(bytes) => match std::str::from_utf8(bytes) {
+            Ok(_) => append(out, 3, bytes),
+            Err(_) => append(out, 3, String::from_utf8_lossy(bytes).as_bytes()),
+        },
+        V::Blob(bytes) => append(out, 4, bytes),
+        V::Null | V::Real(_) => append(out, 0, &[]),
+    }
+}
+
 impl Inner {
     pub(crate) async fn db_read(&self, a: &Value) -> Done {
         let (table, from, to) = (str_of(a, "table")?.to_string(), str_of(a, "from")?.to_string(), str_of(a, "to")?.to_string());
@@ -319,6 +354,9 @@ impl Inner {
                 }
                 Ok(sums.json())
             }
+            // Every statement run so far and the µs they took, only ever growing (a turn of the core's, as it begins and
+            // as it ends).
+            "sql.total" => Ok(json!({ "calls": TOTAL_CALLS.load(Ordering::Relaxed), "us": TOTAL_US.load(Ordering::Relaxed) })),
             // The statements of the most steps among those that ended in the last `ms` (a turn of the core's that held
             // it long, asked as it ends).
             "sql.turn" => {
@@ -345,22 +383,34 @@ impl Inner {
                     self.close_all(gone.into_iter().collect());
                     return Ok(Value::Null);
                 }
-                let held = self.conn_of(id)?;
-                let mut c = held.lock().map_err(|_| "the database is gone".to_string())?;
-                let c = &mut *c;
-                if c.conn.is_none() {
-                    return Err(format!("no database {id}").into());
-                }
-                match op {
+                self.with_conn(id, |c| match op {
                     // Whether a transaction is open on it (node:sqlite's `isTransaction`: station/src/vault/schema-install.ts).
                     "sql.inTransaction" => Ok(json!(!c.conn.as_ref().expect("open").is_autocommit())),
                     "sql.begin" => self.begin(c, a),
                     "sql.end" => self.end(c, a),
-                    "sql.exec" | "sql.run" | "sql.all" => self.statement(c, op, a),
+                    "sql.exec" | "sql.run" | "sql.all" => self.statement(c, op, a, None),
                     _ => Err(format!("no operation {op}").into()),
-                }
+                })
             }
         }
+    }
+
+    fn with_conn<T>(&self, id: u64, run: impl FnOnce(&mut Conn) -> Result<T, SqlFail>) -> Result<T, SqlFail> {
+        let held = self.conn_of(id)?;
+        let mut c = held.lock().map_err(|_| "the database is gone".to_string())?;
+        if c.conn.is_none() {
+            return Err(format!("no database {id}").into());
+        }
+        run(&mut c)
+    }
+
+    pub(crate) fn sql_all_bin(&self, a: &Value) -> Result<Vec<u8>, SqlFail> {
+        if a.get("named").and_then(Value::as_bool) == Some(true) {
+            return Err(SqlFail::Refused("named"));
+        }
+        let mut frame = Vec::new();
+        self.with_conn(id_of(a)?, |c| self.statement(c, "sql.all", a, Some(&mut frame)))?;
+        Ok(frame)
     }
 
     /// `sql.begin {id, budget}`: a step of the core's own, `BEGIN IMMEDIATE` with its budget armed till `sql.end`;
@@ -453,7 +503,7 @@ impl Inner {
     }
 
     /// `sql.exec`, `sql.run` or `sql.all`, measured; under its `budget`, or the step's, or a test's `strict` ceiling.
-    fn statement(&self, c: &mut Conn, op: &str, a: &Value) -> Result<Value, SqlFail> {
+    fn statement(&self, c: &mut Conn, op: &str, a: &Value, binary: Option<&mut Vec<u8>>) -> Result<Value, SqlFail> {
         let sql = str_of(a, "sql")?;
         if let Step::Preempted(p) = &c.step {
             return Err(SqlFail::Preempted(p.clone()));
@@ -505,7 +555,7 @@ impl Inner {
             g.arm(b);
         }
         #[cfg(test)]
-        if arming.is_none() && !stepping && METER_OFF.load(Ordering::Relaxed) {
+        if binary.is_none() && arming.is_none() && !stepping && METER_OFF.load(Ordering::Relaxed) {
             return Self::unmetered(conn, op, sql, a);
         }
         let started = Instant::now();
@@ -530,8 +580,21 @@ impl Inner {
                 let mut out = Vec::new();
                 let read = (|| {
                     let mut rows = statement.query(rusqlite::params_from_iter(sql_params(a)))?;
-                    while let Some(row) = rows.next()? {
-                        out.push(row_values(row, columns)?);
+                    if let Some(frame) = binary {
+                        frame.extend_from_slice(&[0; 5]);
+                        frame.extend_from_slice(&(columns as u32).to_le_bytes());
+                        let mut count = 0u32;
+                        while let Some(row) = rows.next()? {
+                            count = count.checked_add(1).ok_or_else(too_large)?;
+                            for i in 0..columns {
+                                binary_cell(frame, row.get_ref(i)?)?;
+                            }
+                        }
+                        frame[1..5].copy_from_slice(&count.to_le_bytes());
+                    } else {
+                        while let Some(row) = rows.next()? {
+                            out.push(row_values(row, columns)?);
+                        }
                     }
                     Ok::<(), rusqlite::Error>(())
                 })();

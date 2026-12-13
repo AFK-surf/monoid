@@ -238,6 +238,10 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     self.db_log.push("open:" + name)
     return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
   }
+  // (what a held turn asks of the shell, no statement: answered as a shell that ran none)
+  if op == "sql.total" {
+    return shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int(0))]))
+  }
   if op == "sql.close" {
     self.closes.push(self.db_name_of(args))
     self.db_log.push("close:" + self.db_name_of(args))
@@ -432,6 +436,21 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
         self.station_docs.remove(ks[i])
       }
     }
+  } else if stmt == store::sql_station_doc_by_ws_kind() {
+    let lo = param_text(p, 0)
+    let hi = param_text(p, 1)
+    if param_text(p, 2) == "overview" {
+      let addrs = self.overviews.keys()
+      addrs.sort()
+      for i in 0..<addrs.length() {
+        if addrs[i] >= lo && addrs[i] < hi {
+          match self.overviews.get(addrs[i]) {
+            Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(addrs[i]), base_codec::json_str("overview"), base_codec::json_str(j), base_codec::json_null()]))
+            None => ()
+          }
+        }
+      }
+    }
   } else if stmt == "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address" {
     if param_text(p, 0) == "overview" {
       let addrs = self.overviews.keys()
@@ -483,8 +502,9 @@ fn Harness::new(
   hold_damage : Bool = false,
   verify : (base_codec::Json) -> Option[Bool] = fn(_args) { None },
   verified_storage : Option[Map[String, Bytes]] = None,
+  // (a host's clock, `Runtime::live`, for a test that drives its timers through the host's own wakes)
+  rt : effect::Runtime = effect::Runtime::new(),
 ) -> Harness {
-  let rt = effect::Runtime::new()
   let holder : Array[Harness] = []
   let held : Array[HeldCall] = []
   let marks : Map[String, Bytes] = Map::new()
@@ -672,9 +692,15 @@ fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
+  signed_in_db(h, db, adb_first)
+}
+
+fn signed_in_db(h : Harness, db : sql::Sql, adb_first : Bool) -> RuntimeSession {
   let cred_disk_delete_failed : Map[String, Bool] = Map::new()
   let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token="acc-a", bound_sub="u-a", bound_session="s-a", shared_delete_failed=Some(cred_disk_delete_failed))
   let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  // (every station's row kept is held to it made again: `cc_station_rows_memo.pion`)
+  core.overview_cache.station_rows.shadow = true
   let a = AccountInfo::{
     sub: "u-a",
     email: "alice@example.com",

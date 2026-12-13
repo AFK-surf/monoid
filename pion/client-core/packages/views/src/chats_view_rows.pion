@@ -95,38 +95,29 @@ pub fn is_led_subchat(row : base_codec::Json) -> Bool {
   }
 }
 
-/// `firstLine`: its first line with words, plain (no `**`, `__`, backticks, nor a heading's, quote's or list's marks).
-fn decision_first_line(text : String) -> String {
-  let lines = text.split("\n")
-  let mut first = ""
-  for i in 0..<lines.length() {
-    let mut l = lines[i]
-    if l.ends_with("\r") {
-      l = l.slice(0, l.length() - 1)
-    }
-    let t = l.trim()
-    if t.length() > 0 {
-      first = t
-      break
-    }
+/// `firstLine`: use the same plain text as a message preview, on the first nonblank line only.
+fn decision_first_line(text : String, lang : String) -> String {
+  let raw = text.to_bytes()
+  let n = raw.length()
+  let mut start = 0
+  while start < n {
+    let (cp, next) = jc_decode_utf8_at(raw, start, n)
+    if !jc_is_space(cp) { break }
+    start = next
   }
-  let clean = fv_replace_literal(fv_replace_literal(fv_replace_literal(clean_text(first), "**", ""), "__", ""), "`", "")
-  let bs = clean.to_bytes()
-  let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
-    if b == 35 || b == 62 || b == 45 || b == 42 || b == 32 {
-      i += 1
-    } else {
-      break
-    }
+  if start == n { return "" }
+  // Keep trailing spaces for Markdown, even if that leaves an empty heading or list item.
+  let mut end = start
+  while end < n && text.code_unit_at(end) != 10 {
+    end += 1
   }
-  clean.slice(i, clean.length()).trim()
+  if text.code_unit_at(end - 1) == 13 { end -= 1 }
+  plain_text_preview(text.slice(start, end), lang=lang)
 }
 
 /// `line`: a card's line as a list says it (待处理 · …).
 pub fn decision_line(text : String, lang : String) -> String {
-  let first = decision_first_line(text)
+  let first = decision_first_line(text, lang)
   if first.length() == 0 {
     i18n::tr(lang, "core-logic.decisions.line.empty")
   } else {

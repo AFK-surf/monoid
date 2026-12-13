@@ -24,6 +24,8 @@ pub fn prune_station_memory_kind(db : sql::Sql, station : String, kind : String,
     sql::SqlResult::Ok(_) => {
       station_brief_cache_preserved(db, before_gen)
       station_usage_cache_preserved(db, before_gen)
+      station_last_seen_cache_preserved(db, before_gen)
+      station_overview_row_preserved(db, before_gen)
       sql::SqlResult::Ok(())
     }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

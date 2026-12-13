@@ -101,7 +101,7 @@ pub fn handle_l3_history_op(op : String, args : base_codec::Json) -> Option[Stri
       get_json(args, "live"),
       get_json(args, "detail"),
       get_json(args, "overview"),
-      ph_arr(get_json(args, "members")),
+      views::Members::of(ph_arr(get_json(args, "members"))),
       ph_pairs(get_json(args, "stations")),
       ph_num(args, "now"),
       ph_num(args, "offsetMin").to_int(),
@@ -182,7 +182,7 @@ pub fn handle_l3_history_op(op : String, args : base_codec::Json) -> Option[Stri
     }
     let context = present::HistoryContext::{
       threads: ph_arr(get_json(cx, "threads")),
-      members: ph_arr(get_json(cx, "members")),
+      members: views::Members::of(ph_arr(get_json(cx, "members"))),
       slack_users,
       bot_user_id: present::hw_str(cx, "botUserId"),
       bot_name: present::hw_s(cx, "botName"),

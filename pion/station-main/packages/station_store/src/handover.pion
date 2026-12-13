@@ -1683,14 +1683,14 @@ pub fn drop_import_in_tx(
           let _ = update_row_tolerant(db, "sessions", "key", base_codec::json_str(sess), old_sess)?
         }
         None => {
-          let _ = delete_session_in_tx(db, sess)?
+          let _ = delete_session_in_tx(db, sess, rollback=true)?
         }
       }
     }
   } else {
     for i in 0..<state.added_sessions.length() {
       let sess = state.added_sessions[i]
-      let _ = delete_session_in_tx(db, sess)?
+      let _ = delete_session_in_tx(db, sess, rollback=true)?
     }
   }
   for i in 0..<state.threads.length() {

@@ -919,7 +919,7 @@ fn Mesh::promote(self : Mesh, place : Place, way : Way, why : String) -> Unit {
   let taken = Opening::new(place, way.link.credentials, false)
   taken.result = Some(Opened::Open(way.link))
   let _ = taken.done.succeed(way.link)
-  self.links.set(pk, taken)
+  self.set_opening(taken)
   self.changed()
   ws.moved_at = Some(self.now_ms())
   ws.moved_direct = way.is_direct()

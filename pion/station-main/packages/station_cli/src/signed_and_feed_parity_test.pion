@@ -641,3 +641,41 @@ test "hybrid Ed25519 + ML-DSA-87 verify_signed enforces dual verification and bl
     Ok(_) => panic("expected a pure ML-DSA-87 release refused under a hybrid trust set")
   }
 }
+
+test "feed_fail_is_by_what_failed: a feed read's failure is coded by its kind, and the words of any other have no code" {
+  let mem = MemFs::new()
+  let url = "https://releases.test/releases/station-beta.json"
+  let code_of = fn(f : FeedFail) -> String {
+    match f.code() { Some(c) => base_codec::json_stringify(c); None => "none" }
+  }
+  let failed = fn(http : (CliHttpRequest) -> Result[CliHttpResponse, String]) -> FeedFail {
+    let ports = make_test_ports(mem, http, fn() -> Int64 { 1800000000000L })
+    match fetch_feed_typed("beta", "https://releases.test", ports, retry=false) {
+      Err(f) => f
+      Ok(_) => panic("expected a failed feed read")
+    }
+  }
+  // An answer that is no 2xx: its status, the words as they always were.
+  let st = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Ok(CliHttpResponse::{ status: 404, headers: [], body: "no".to_bytes() }) })
+  assert_eq(st.text(), url + ": 404")
+  assert_eq(code_of(st), "{\"key\":\"station.refused.update.feedStatus\",\"args\":{\"status\":404}}")
+  // A gateway's answer read once is as a refusal's (the retry is off here).
+  let gw = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Ok(CliHttpResponse::{ status: 503, headers: [], body: "no".to_bytes() }) })
+  assert_eq(code_of(gw), "{\"key\":\"station.refused.update.feedStatus\",\"args\":{\"status\":503}}")
+  // A body that is no JSON.
+  let bad = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { ok_json_resp("<html>") })
+  assert_true(bad.text().starts_with("invalid feed JSON: "))
+  assert_eq(code_of(bad), "{\"key\":\"station.refused.update.feedInvalid\"}")
+  // The host's fetch says `<url>: network error` where the network gave no answer (host_main `cli_http_via_curl`
+  // builds it from this suffix): pinned here, as a change of it would leave the feed uncoded.
+  assert_eq(FEED_NETWORK_ERROR, ": network error")
+  let net = failed(fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] { Err(req.url + FEED_NETWORK_ERROR) })
+  assert_eq(net.text(), url + ": network error")
+  assert_eq(code_of(net), "{\"key\":\"station.refused.update.feedUnreachable\"}")
+  // Words of no kind have no code: a transport closed, a cancelled read, a feed over its bound.
+  assert_eq(code_of(failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Err("cloud transport closed") })), "none")
+  assert_eq(code_of(failed(fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] { Err(req.url + ": cancelled") })), "none")
+  let big = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Ok(CliHttpResponse::{ status: 200, headers: [("content-length", "16777217")], body: "{}".to_bytes() }) })
+  assert_true(big.text().ends_with("feed exceeds maximum size"))
+  assert_eq(code_of(big), "none")
+}

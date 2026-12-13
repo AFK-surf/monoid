@@ -74,14 +74,11 @@ export function newerRecord<T extends KeptRecord>(a: T, b: T): T {
   return canonical(a) >= canonical(b) ? a : b;
 }
 
-/// The deletions of one owner's (a person's `sub`; those of nobody said yet, of the routes of before, one owner of their
-/// own) a keeper keeps at most: the latest by when each was deleted. Both sides keep the same by this one rule
-/// (`goneKept`), the station as it writes and the device as it keeps, so a device never brings a deletion a station would
-/// drop as it takes it (which went round for good with a bound of the workspace's, 2026-11-14). 200: a person's
-/// presets are made by hand, tens of them, so a deletion is forgotten only after two hundred later ones of the same
-/// person's, and only a keeper that held that preset live all that while could bring it back then; 200 deletions are
-/// some 16 KB a person a station.
-export const GONE_KEPT = 200;
+/// Active presets and deletion tombstones are bounded in separate pools: 2000 active presets, 500 deletions per owner
+/// (`goneKept`), the station as it writes and the device as it keeps, so a device never brings a deletion a station
+/// would drop as it takes it.
+export const PRESETS_MOST = 2000;
+export const GONE_KEPT = 500;
 
 /// Of `gone`, those kept (GONE_KEPT of each owner's: the latest by `updatedAt`, then the higher `rev`, then the lower
 /// id, the same whatever their order), in the order given; `gone` itself where all are.
@@ -221,8 +218,9 @@ export function recordOf(raw: unknown): KeptRecord {
 export type Star = { on: boolean; rev: number; at: number };
 export type Stars = Record<string, Star>;
 
-/// A person keeps so many models' stars in a workspace at most, each model's key so long.
-export const STARS_MOST = 200;
+/// A person keeps so many active starred models and so many unstarred tombstones in separate pools, each model's key so long.
+export const STARS_MOST = 2000;
+export const GONE_STARS_MOST = 500;
 export const STAR_KEY_MOST = 200;
 
 /// The newer of two stars of one model: the higher `rev`; then the unstarring; then the later `at`.
@@ -237,30 +235,48 @@ export function starsOf(raw: unknown): Stars {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new RecordRefusal("stars: an object of models' stars");
   const out: Stars = {};
   const keys = Object.keys(raw as object);
-  if (keys.length > STARS_MOST) throw new RecordRefusal(`stars: ${STARS_MOST} models at most`);
+  if (keys.length > STARS_MOST + GONE_STARS_MOST) {
+    throw new RecordRefusal(`stars: ${STARS_MOST} active models and ${GONE_STARS_MOST} tombstones at most`);
+  }
+  let live = 0;
+  let gone = 0;
   for (const k of keys) {
     const s = (raw as Record<string, any>)[k];
     if (k === "" || k.length > STAR_KEY_MOST) throw new RecordRefusal(`stars: a model's key is 1 to ${STAR_KEY_MOST} characters`);
     if (s === null || typeof s !== "object" || typeof s.on !== "boolean" || !count(s.rev, 1) || !count(s.at, 0)) throw new RecordRefusal(`stars: ${k} is {on, rev, at}`);
+    if (s.on) {
+      if (++live > STARS_MOST) throw new RecordRefusal(`stars: ${STARS_MOST} models at most`);
+    } else {
+      if (++gone > GONE_STARS_MOST) throw new RecordRefusal(`stars: ${GONE_STARS_MOST} unstarred tombstones at most`);
+    }
     out[k] = { on: s.on, rev: s.rev, at: s.at };
   }
   return out;
 }
 
-/// `given` merged into `kept` model by model, the newer of each kept; past STARS_MOST, the oldest unstarrings go first
-/// (one of them starred back by a device that never heard of it is the cost), and the oldest stars after them. Its keys
-/// in order, so that two keepers of the same stars write the same.
+/// `given` merged into `kept` model by model, the newer of each kept. Active stars (`on: true`, up to STARS_MOST) and
+/// unstarred tombstones (`on: false`, up to GONE_STARS_MOST) are kept in separate pools: exceeding STARS_MOST throws
+/// RecordRefusal instead of evicting active stars or tombstones; past GONE_STARS_MOST only the oldest tombstones are
+/// evicted. Keys are sorted for deterministic output.
 export function mergeStars(kept: Stars, given: Stars): Stars {
   const all: Stars = { ...kept };
   for (const k of Object.keys(given)) all[k] = all[k] === undefined ? given[k]! : newerStar(all[k]!, given[k]!);
-  let keys = Object.keys(all).sort();
-  if (keys.length > STARS_MOST) {
-    const going = [...keys].sort((a, b) => Number(all[a]!.on) - Number(all[b]!.on) || all[a]!.at - all[b]!.at || (a < b ? -1 : a > b ? 1 : 0));
-    const gone = new Set(going.slice(0, keys.length - STARS_MOST));
-    keys = keys.filter((k) => !gone.has(k));
+  const keys = Object.keys(all).sort();
+  let live = 0;
+  const gone: string[] = [];
+  for (const k of keys) {
+    if (all[k]!.on) live++;
+    else gone.push(k);
+  }
+  if (live > STARS_MOST) throw new RecordRefusal(`stars: ${STARS_MOST} models at most`);
+  let keptKeys = keys;
+  if (gone.length > GONE_STARS_MOST) {
+    const going = [...gone].sort((a, b) => all[a]!.at - all[b]!.at || all[a]!.rev - all[b]!.rev || (a < b ? -1 : a > b ? 1 : 0));
+    const dropped = new Set(going.slice(0, gone.length - GONE_STARS_MOST));
+    keptKeys = keys.filter((k) => !dropped.has(k));
   }
   const out: Stars = {};
-  for (const k of keys) out[k] = all[k]!;
+  for (const k of keptKeys) out[k] = all[k]!;
   return out;
 }
 
@@ -272,8 +288,10 @@ export function mergeStars(kept: Stars, given: Stars): Stars {
 export type PresetProject = { project: string | null; rev: number; at: number; ren?: number };
 export type PresetProjects = Record<string, PresetProject>;
 
-/// A person keeps at most this many preset project preferences in a workspace; project names at most 80 UTF-16 code units.
-export const PRESET_PROJECTS_MOST = 200;
+/// A person keeps at most this many active preset project preferences and cleared (`project: null`) tombstones in
+/// separate pools; project names at most 80 UTF-16 code units.
+export const PRESET_PROJECTS_MOST = 2000;
+export const GONE_PRESET_PROJECTS_MOST = 500;
 export const PRESET_PROJECT_MAX = 80;
 const FORBIDDEN_PROJECT_CHAR = /[\x00-\x1f\x7f,]/;
 
@@ -292,7 +310,11 @@ export function presetProjectsOf(raw: unknown): PresetProjects {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new RecordRefusal("presetProjects: an object of presets' project preferences");
   const out: PresetProjects = Object.create(null);
   const keys = Object.keys(raw as object);
-  if (keys.length > PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} presets at most`);
+  if (keys.length > PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST) {
+    throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} active presets and ${GONE_PRESET_PROJECTS_MOST} tombstones at most`);
+  }
+  let live = 0;
+  let gone = 0;
   for (const k of keys) {
     if (!Object.hasOwn(raw as object, k)) continue;
     if (!ID.test(k)) throw new RecordRefusal("presetProjects: preset id must be 1 to 64 letters, digits, - or _");
@@ -308,11 +330,13 @@ export function presetProjectsOf(raw: unknown): PresetProjects {
     let project: string | null;
     if (v.project === null) {
       project = null;
+      if (++gone > GONE_PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${GONE_PRESET_PROJECTS_MOST} cleared tombstones at most`);
     } else if (typeof v.project === "string") {
       const trimmed = v.project.trim();
       if (trimmed.length > PRESET_PROJECT_MAX) throw new RecordRefusal(`presetProjects: ${k} project is ${PRESET_PROJECT_MAX} characters at most`);
       if (FORBIDDEN_PROJECT_CHAR.test(trimmed)) throw new RecordRefusal(`presetProjects: ${k} project must not contain control characters or commas`);
       project = trimmed;
+      if (++live > PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} presets at most`);
     } else {
       throw new RecordRefusal(`presetProjects: ${k}.project must be a string or null`);
     }
@@ -321,8 +345,10 @@ export function presetProjectsOf(raw: unknown): PresetProjects {
   return out;
 }
 
-/// Merges `given` into `kept` preset by preset using `newerPresetProject`; past `PRESET_PROJECTS_MOST`, evicts the
-/// oldest `project === null` entries first, then the oldest entries by `at`. Output keys are sorted for stability.
+/// Merges `given` into `kept` preset by preset using `newerPresetProject`. Active preferences (`project !== null`, up
+/// to `PRESET_PROJECTS_MOST`) and cleared tombstones (`project === null`, up to `GONE_PRESET_PROJECTS_MOST`) are kept
+/// in separate pools: exceeding `PRESET_PROJECTS_MOST` throws `RecordRefusal`; past `GONE_PRESET_PROJECTS_MOST` only
+/// the oldest cleared tombstones are evicted. Output keys are sorted for stability.
 export function mergePresetProjects(kept: PresetProjects, given: PresetProjects): PresetProjects {
   const all: PresetProjects = Object.create(null);
   for (const k of Object.keys(kept)) {
@@ -332,15 +358,21 @@ export function mergePresetProjects(kept: PresetProjects, given: PresetProjects)
     if (!Object.hasOwn(given, k)) continue;
     all[k] = Object.hasOwn(all, k) ? newerPresetProject(all[k]!, given[k]!) : given[k]!;
   }
-  let keys = Object.keys(all).sort();
-  if (keys.length > PRESET_PROJECTS_MOST) {
-    const going = [...keys].sort(
-      (a, b) => (all[a]!.project === null ? 0 : 1) - (all[b]!.project === null ? 0 : 1) || all[a]!.at - all[b]!.at || (a < b ? -1 : a > b ? 1 : 0),
-    );
-    const gone = new Set(going.slice(0, keys.length - PRESET_PROJECTS_MOST));
-    keys = keys.filter((k) => !gone.has(k));
+  const keys = Object.keys(all).sort();
+  let live = 0;
+  const gone: string[] = [];
+  for (const k of keys) {
+    if (all[k]!.project === null) gone.push(k);
+    else live++;
+  }
+  if (live > PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} presets at most`);
+  let keptKeys = keys;
+  if (gone.length > GONE_PRESET_PROJECTS_MOST) {
+    const going = [...gone].sort((a, b) => all[a]!.at - all[b]!.at || all[a]!.rev - all[b]!.rev || (a < b ? -1 : a > b ? 1 : 0));
+    const dropped = new Set(going.slice(0, gone.length - GONE_PRESET_PROJECTS_MOST));
+    keptKeys = keys.filter((k) => !dropped.has(k));
   }
   const out: PresetProjects = Object.create(null);
-  for (const k of keys) out[k] = all[k]!;
+  for (const k of keptKeys) out[k] = all[k]!;
   return out;
 }

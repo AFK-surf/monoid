@@ -1,5 +1,9 @@
 // Core SQLite table and index DDL extracted from `schema.pion`.
 
+// A member's keyed message's answer, kept with the message (host_mesh member_once_store.pion), read by both stations as
+// they take a station up: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
   "CREATE TABLE IF NOT EXISTS archive_suggestions (" +
@@ -167,6 +171,7 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS kept_chats (" +
   "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
   ");" +
+  KEPT_SENDS_DDL +
   "CREATE TABLE IF NOT EXISTS closed_cards (" +
   "  thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n)" +
   ");" +
@@ -271,6 +276,9 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
   "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +
   ");" +
+  "CREATE TABLE IF NOT EXISTS cap_admitted (" +
+  "  session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL" +
+  ") WITHOUT ROWID;" +
   "CREATE TABLE IF NOT EXISTS moved_in_sessions (" +
   "  session TEXT PRIMARY KEY" +
   ") WITHOUT ROWID;" +

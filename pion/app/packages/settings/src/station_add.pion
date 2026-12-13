@@ -172,6 +172,8 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, he
     }
   })
   let made = fn() { adding.made.get() is Some(_) }
+  // Save the current height before step switches (0 -> 2 -> 1) so the sheet animates to its new height.
+  v.reacts(at_start=false, fn() { add_step(core, here) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
   // the choice stays at the top
   v.show(fn() { (now.offered)() && !made() }, fn(b) {
     sf::style_node(b, fn() { sf::panel_words_in_node(b).then(add_kind_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -195,6 +197,14 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, he
     if joining {
       join_existing_node(b, core, here, manager, now.rows, close)
     } else {
+      b.show(fn() {
+        if !adding.tasks.get() { return false }
+        let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
+        text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
+      }, fn(n) {
+        sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        second_device_node(n, core, fn() { here.sub }, close=close)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
       // this machine, where it has none: added here, no command to run (before a command is made)
       if here_addable {
         b.show(fn() { !made() && !adding.tasks.get() }, fn(h) {
@@ -253,8 +263,12 @@ fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, cl
   let now = adding_now(core, here)
   let step = fn() { add_step(core, here) }
   // 取消 (joining, 完成 once one is joined), but where the machine has joined
-  sf::foot_place_node(v, fn() { (now.joining)() || step() != 1 }, fn(p) {
+  sf::foot_place_node(v, fn() { (now.joining)() || step() == 0 }, fn(p) {
     sf::button_node(p, fn() { tr(if (now.joining)() && adding.took.length() > 0 { "common.done" } else { "common.cancel" }) }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 2 }, fn(p) {
+    sf::button_node(p, fn() { tr("common.cancel") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { !(now.joining)() && step() == 0 }, fn(p) { make_command_node(p, core, here) }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -725,12 +739,20 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
       0 => {
         sf::words_node(b, fn() { label }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         sf::input_node(b, field, placeholder=placeholder) |> ignore
+        if ui::platform() == 3 {
+          sf::words_node(b, fn() { tr("android-settings.station.runWindowsNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        }
         b.show(fn() { adding.error.get() != "" }, fn(e) {
           sf::words_node(e, fn() { adding.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
         own_step_node(b, core, close)
       }
-      1 => joined_line_node(b, fn() { text(station_joined(core, here), "name") })
+      1 => {
+        joined_line_node(b, fn() { text(station_joined(core, here), "name") })
+        b.show(fn() { joined_is_windows(station_joined(core, here)) }, fn(n) {
+          sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }
       _ => {
         sf::words_node(b, fn() { tr("android-settings.station.run") }, fn() { step_run_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         let tabs = fn() -> Array[(String, String, String, String, String)] {
@@ -815,6 +837,27 @@ fn own_step_node(b : view::View, core : Core, close : () -> Unit) -> Unit {
 /// What runs it, under the command: the meta's size, muted, 18 a line.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: step_note_words
+
+///|
+/// Whether an OS or host identity string names Windows.
+fn is_windows_os_text(s : String) -> Bool {
+  let lower = utf16::to_lower(s)
+  lower == "win32" || lower == "windows" || utf16::find(lower, "windows") is Some(_)
+}
+
+///|
+/// Whether the newly joined station or rig is Windows: by the Windows command tab, by being on Windows with no tab
+/// switch, or by the joined machine's reported OS / host identity.
+fn joined_is_windows(joined : Option[codec::Json]) -> Bool {
+  let picked = adding.run_tab.get()
+  if picked == "windows" || (picked == "" && ui::platform() == 3) {
+    return true
+  }
+  let host = field(joined, "host")
+  is_windows_os_text(text(host, "os")) ||
+  is_windows_os_text(text(joined, "os")) ||
+  is_windows_os_text(text(host, "identity"))
+}
 
 ///|
 /// The machine joined, in node `v`: on green's ground at 0.12, round 12, 12 and 10 in, its check (16, on the first line)

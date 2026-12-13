@@ -16,9 +16,32 @@ pub struct AskMeter {
   // The ask goes only direct on the local network (Node bus.ts `LAN_ONLY`): its stream's connection's chosen path is
   // asked before anything is written (`Step::Path`), and where that is not one, nothing goes (`NOT_LAN_WHY`).
   pub lan_only : Bool
+  closing : Option[(Int64,AtomicInt,Int)]
 }
 
-pub fn AskMeter::new(lan_only~ : Bool = false) -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only } }
+pub fn AskMeter::new(lan_only~ : Bool = false) -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only, closing: None } }
+
+// A shutdown ask may use an existing LAN connection while the caller is still draining.
+pub fn AskMeter::during_close(self : AskMeter, until_us : Int64, stop : AtomicInt, draining : Int) -> AskMeter {
+  AskMeter::{ ..self, lan_only: true, closing: Some((until_us/1000L,stop,draining)) }
+}
+
+fn AskMeter::close_stopped(self : AskMeter, now : Int64) -> Bool {
+  match self.closing {
+    Some((until_ms,stop,draining)) => now >= until_ms || stop.load() != draining
+    None => false
+  }
+}
+
+fn Exchange::close_ask(self : Exchange) -> Bool {
+  match self.meter { Some(m) => m.closing.is_some(); None => false }
+}
+
+fn Exchange::close_stopped(self : Exchange, now : Int64) -> Bool {
+  match self.meter { Some(m) => m.close_stopped(now); None => false }
+}
+
+let CLOSE_ASK_STOPPED : String = "peer shutdown request stopped or expired"
 
 // What an ask kept off a path not of the local network is told (Node bus.ts `NotLan`), as one not reached.
 pub let NOT_LAN_WHY : String = "that station is not reached directly on this station's local network"
@@ -45,7 +68,14 @@ pub fn AskMeter::path(self : AskMeter) -> String {
 // `ask_to`, its bytes and path counted in `meter` as they go (never through the hub: `replica.*` goes by iroh alone).
 pub fn PlaneInbox::ask_metered(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply, meter : AskMeter) -> Bool {
   let raw = match bytes { Some(b) => Some(b.to_string()); None => None }
-  if self.input.send(move PlaneMessage::AskMetered(ws, peer, base_codec::json_stringify(request), raw, to, meter)) { return true }
+  let head = base_codec::json_stringify(request)
+  if meter.closing.is_some() {
+    if meter.close_stopped(clock_monotonic_us()/1000L) { to.tell_unreached(CLOSE_ASK_STOPPED); return false }
+    if self.input.try_send(move PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)) { return true }
+    to.tell_unreached(PEER_TRANSPORT_BUSY)
+    return false
+  }
+  if self.input.send(move PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)) { return true }
   to.tell(Err("station mesh stopped"))
   false
 }

@@ -249,7 +249,7 @@ fn mc_replay(cmds : Array[McCmd]) -> Option[prop::PropFailure] {
   chaos_pages_pump(core, rt, 70000, step=500)
   for _ in 0..<4 {
     let failed : Array[(String, Int, String)] = []
-    for m in core.local_outbox.queued_messages {
+    for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push((m.station, m.thread, m.client_key)) }
     }
     for f in failed {
@@ -268,7 +268,7 @@ fn mc_replay(cmds : Array[McCmd]) -> Option[prop::PropFailure] {
       let mut at_src = 0
       for e in src.entries.get(7).unwrap_or([]) { if e.1 == ck { at_src += 1 } }
       let mut ob = "not in the outbox"
-      for m in core.local_outbox.queued_messages { if m.client_key == ck { ob = m.station + "/" + m.thread.to_string() + " " + m.state + " unreached=" + m.unreached.to_string() + " final=" + m.final_failed.to_string() + " error=" + m.error.unwrap_or("-") + " raw=" + base_codec::json_stringify(m.raw_json) } }
+      for m in core.local_outbox.queued_messages.values() { if m.client_key == ck { ob = m.station + "/" + m.thread.to_string() + " " + m.state + " unreached=" + m.unreached.to_string() + " final=" + m.final_failed.to_string() + " error=" + m.error.unwrap_or("-") + " raw=" + base_codec::json_stringify(m.raw_json) } }
       return Some(prop::failure(MC_ONCE, ck + " is on the destination " + c.to_string() + " times (source " + at_src.to_string() + "; " + ob + "), moved at step " + move_at.to_string() + " moved row=" + (match store::get_moved(core.db, "ws/s1", "chat") { sql::SqlResult::Ok(Some(m)) => m.station + "/" + m.thread.unwrap_or(-1).to_string() + "->" + m.there.unwrap_or(-1).to_string(); _ => "none" })))
     }
   }
@@ -283,7 +283,7 @@ fn mc_replay(cmds : Array[McCmd]) -> Option[prop::PropFailure] {
       return Some(prop::failure(MC_ORDER, "order broken at " + i.to_string() + ": sent " + order[i] + ", destination has " + got[i] + " (moved at step " + move_at.to_string() + ")\n  destination: " + d.to_string()))
     }
   }
-  for m in core.local_outbox.queued_messages {
+  for m in core.local_outbox.queued_messages.values() {
     return Some(prop::failure(MC_OUTBOX, "outbox still holds " + m.client_key + " at " + m.station + "/" + m.thread.to_string() + " " + m.state))
   }
   core.stop()
@@ -323,14 +323,14 @@ fn chaos_move_refused_then_moved(dst_down : Bool, in_flight : Bool = false) -> S
     let mut waited = 0
     while src.answered_500.get("ck-a").is_none() && waited < 3000 { chaos_pages_pump(core, rt, 5, step=5); waited += 5 }
     let mut held = 0
-    for m in core.local_outbox.queued_messages { if m.state == "sending" { held += 1 } }
+    for m in core.local_outbox.queued_messages.values() { if m.state == "sending" { held += 1 } }
     if held != 1 { panic("the refusal's answer should still be on its way") }
     // (its POST read and refused by the source before the handover, its answer still on the way as the move is told)
     chaos_move_move(w)
     chaos_pages_pump(core, rt, 5000)
   }
   let out = StringBuilder::new()
-  for m in core.local_outbox.queued_messages { out.write_string("before: " + m.client_key + " at " + m.station + "/" + m.thread.to_string() + " " + m.state + "; ") }
+  for m in core.local_outbox.queued_messages.values() { out.write_string("before: " + m.client_key + " at " + m.station + "/" + m.thread.to_string() + " " + m.state + "; ") }
   src.default_fate = ChaosFate::Ok
   src.lag = 40
   if dst_down {
@@ -341,7 +341,7 @@ fn chaos_move_refused_then_moved(dst_down : Bool, in_flight : Bool = false) -> S
   chaos_pages_pump(core, rt, 3000)
   dst.offline = false
   chaos_pages_pump(core, rt, 60000, step=500)
-  for m in core.local_outbox.queued_messages { out.write_string("after handover: " + m.client_key + " at " + m.station + "/" + m.thread.to_string() + " " + m.state + "; ") }
+  for m in core.local_outbox.queued_messages.values() { out.write_string("after handover: " + m.client_key + " at " + m.station + "/" + m.thread.to_string() + " " + m.state + "; ") }
   // the person taps 重试 on it, where the page shows the chat now (s2/42), and where it was (s1/7)
   for at in [("ws/s2", 42), ("ws/s1", 7)] {
     match core.handle_wire("{\"id\":9,\"call\":\"chat.retry\",\"params\":{\"station\":\"" + at.0 + "\",\"thread\":" + at.1.to_string() + ",\"id\":\"ck-a\"}}") {
@@ -353,7 +353,7 @@ fn chaos_move_refused_then_moved(dst_down : Bool, in_flight : Bool = false) -> S
   let mut on_dst = 0
   for e in dst.entries.get(42).unwrap_or([]) { if e.1 == "ck-a" { on_dst += 1 } }
   out.write_string("on destination " + on_dst.to_string() + "; left: ")
-  for m in core.local_outbox.queued_messages { out.write_string(m.client_key + " at " + m.station + "/" + m.thread.to_string() + " " + m.state + " ") }
+  for m in core.local_outbox.queued_messages.values() { out.write_string(m.client_key + " at " + m.station + "/" + m.thread.to_string() + " " + m.state + " ") }
   out.to_string()
 }
 

@@ -9,6 +9,7 @@
 
 import "base_codec"
 import "protocol"
+import "views"
 
 /// The keys a station tells raw with every patch (`OVERVIEW_REFRESH_KEYS`).
 let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies"]
@@ -43,11 +44,14 @@ pub struct StationReadings {
   mut told : Bool
   mut on_changed : (String) -> Unit
   mut before : Option[Array[(String, base_codec::Json)]]
+  mut prepared : Option[views::PreparedProfiles]
+  // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
+  mut pc_reloaded : Bool
   mut kept : Option[(Int, Int64, Array[(String, base_codec::Json)])]
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, kept: None }
+  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -248,6 +252,8 @@ fn StationEvents::readings_let_go(self : StationEvents) -> Unit {
 /// them (what its events said is said again as they are read again).
 fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -> Unit {
   if !committed {
+    self.rd.prepared = None
+    self.rd.kept = None
     match self.rd.before {
       // (said after it where it moved them: `told`)
       Some(held) => self.rd.held.put(self.db.id, self.station, held)

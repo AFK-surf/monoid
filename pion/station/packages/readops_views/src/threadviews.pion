@@ -112,6 +112,7 @@ struct ThreadSummary {
   thread : ThreadRow
   sessions : Array[readops_core::MemberBrief]
   last : base_codec::Json
+  revisions : Option[(base_codec::Json, base_codec::Json)]
   last_message : base_codec::Json
   read : base_codec::Json
   unread : base_codec::Json
@@ -275,13 +276,17 @@ fn list_threads(
   }
   let use_bulk = thread is None && session is None && rows.length() > 32
   let sessions_by_thread : Map[String, Array[readops_core::MemberBrief]] = Map::new()
+  let has_changes = readops_core::exists_in(db, "table", "attachment_changes")? &&
+  readops_core::one(db, "SELECT 1 FROM attachment_changes LIMIT 1", [])?.is_some()
   let visible_ids : Array[base_codec::Json] = []
   let mut visible_ids_param = base_codec::json_null()
-  if use_bulk {
+  if use_bulk || has_changes {
     for i in 0..<rows.length() {
       visible_ids.push(base_codec::json_str(rows[i].id_key_str))
     }
     visible_ids_param = readops_core::ids_json(visible_ids)
+  }
+  if use_bulk {
     match db.each_row(
       "SELECT ts.thread, ts.session, ts.connect, ts.joined_at FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER) ORDER BY ts.thread, ts.joined_at, ts.rowid",
       [visible_ids_param],
@@ -463,6 +468,25 @@ fn list_threads(
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
   }
+  // One indexed seek per visible log in the same snapshot as last. A station
+  // without corrections needs neither the seeks nor a second copy of the ids.
+  let revisions : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+  if has_changes {
+    match db.each_row(
+      "SELECT j.value," +
+      " (SELECT MAX(rev) FROM attachment_changes WHERE thread = CAST(j.value AS INTEGER) AND letter = 0)," +
+      " (SELECT MAX(rev) FROM attachment_changes WHERE thread = CAST(j.value AS INTEGER) AND letter = 1) FROM json_each(?1) j",
+      [visible_ids_param],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        if !cur.is_null(1) || !cur.is_null(2) {
+          revisions.set(readops_core::id_key(cur.json(0)), (cur.json(1), cur.json(2)))
+        }
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+  }
   let out : Array[ThreadSummary] = []
   for i in 0..<rows.length() {
     let r = rows[i]
@@ -581,6 +605,7 @@ fn list_threads(
       thread: r,
       sessions: sessions,
       last: last,
+      revisions: revisions.get(tid_k),
       last_message: last_message,
       read: read,
       unread: unread,
@@ -954,6 +979,13 @@ fn thread_view(
   }
   v.push(("sessions", base_codec::json_arr(sess_arr)))
   v.push(("last", t.last))
+  match t.revisions {
+    Some((entry, letter)) => {
+      if readops_core::num(entry) > 0.0 { v.push(("entryRevision", entry)) }
+      if readops_core::num(letter) > 0.0 { v.push(("letterRevision", letter)) }
+    }
+    None => ()
+  }
   let last_msg = match t.last_message {
     base_codec::Json::Null => base_codec::json_null()
     m => {

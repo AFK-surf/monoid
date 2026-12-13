@@ -1334,7 +1334,7 @@ test("a_thread_removed_while_a_history_batch_is_kept_stays_removed", async () =>
 test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async () => {
   const s = await ui(manyChats(60, 3));
   const data = s.core.inner.data;
-  // (each channel looked at reads its span: channels.ts `behind`, `next`)
+  // (the history sweep reads the span of each short thread in channels.ts `#fillNext`)
   const numbers = data.logSpan.bind(data);
   const inspected: string[] = [];
   data.logSpan = (...args) => {
@@ -1366,16 +1366,17 @@ test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async (
 test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
   const s = await ui(manyChats(60, 3));
   await s.host.time.pass(5_000, 50);
-  const data = s.core.inner.data;
-  // (each channel looked at reads its span: channels.ts `behind`, `next`)
-  const numbers = data.logSpan.bind(data);
+  // Watch `behind` directly because it skips `logSpan` when the span is cached.
+  const channels = s.core.inner.stations.channels;
+  const behind = channels.behind.bind(channels);
   const inspected = new Set<string>();
   let checking = false;
-  data.logSpan = (...args) => {
-    const result = numbers(...args);
-    if (!checking || args[0] !== "entry" || args[1] !== ST || args[2] === "1") return result;
-    inspected.add(args[2]);
-    if (inspected.size === 1) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
+  channels.behind = (c) => {
+    const result = behind(c);
+    if (!checking || c.kind.name !== "entry" || c.station !== ST || c.id === "1") return result;
+    const first = inspected.size === 0;
+    inspected.add(c.id);
+    if (first) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
     return result;
   };
   const emit = s.host.emit.bind(s.host);
@@ -1391,7 +1392,9 @@ test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
     checking = true;
     await s.host.time.pass(1_000, 20);
     assert.ok(inspectedAtDisplay !== null, "the cached chat is shown");
+    assert.ok(inspectedAtDisplay >= 1, "the chat opens after checking starts");
     assert.ok(inspectedAtDisplay < 59, `the chat opens before all 59 other channels are checked (inspected ${inspectedAtDisplay})`);
+    assert.equal(inspected.size, 59, "all other channels are checked");
   } finally {
     s.core.close();
   }
@@ -1406,16 +1409,15 @@ test("a_cached_chat_opens_while_an_older_station_schedules_history", async () =>
   const data = s.core.inner.data;
   data.putItems("entry", ST, "1", entries(1, 3).map((e) => [e.n, { ...e, thread: 1 }]));
   await s.host.settle();
-  const channels = s.core.inner.stations.channels;
-  const bring = channels.bring.bind(channels);
   const scheduled = new Set<string>();
-  channels.bring = (channel, ...args) => {
-    const result = bring(channel, ...args);
-    if (channel.kind.name !== "entry" || channel.station !== ST || channel.id === "1") return result;
-    scheduled.add(channel.id);
-    if (scheduled.size === 1) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
-    return result;
-  };
+  stationLater(s.host, (req) => {
+    const id = req.method === "GET" && /\/threads\/(\d+)\/entries\?/.exec(req.url)?.[1];
+    if (id && id !== "1" && !scheduled.has(id)) {
+      scheduled.add(id);
+      if (scheduled.size === 1) setImmediate(() => subscribe(s.core, s.ui, 1, { topic: "thread", station: ST, thread: 1 }));
+    }
+    return undefined;
+  });
   const emit = s.host.emit.bind(s.host);
   let scheduledAtDisplay: number | null = null;
   s.host.emit = (client, message) => {
@@ -3080,7 +3082,7 @@ test("usage preparation keeps one stream without occupying a station sync slot",
   class UsageStream extends HostWire {
     override request(...args: Parameters<HostWire["request"]>) {
       const head = args[1];
-      if (head.path.includes("/usage?") && head.headers.some(([key, value]) => key.toLowerCase() === "accept" && value.includes("text/event-stream"))) {
+      if (head.path.includes("/usage?")) {
         opened++;
         if (opened === 1) return Effect.gen(function* () {
           yield* Effect.addFinalizer(() => Effect.sync(() => { closed++; }));
@@ -3145,7 +3147,7 @@ test("leaving a preparing usage page closes its stream and reopening starts a ne
   const feeds: { queue: Queue.Queue<Uint8Array | null>; closed: boolean }[] = [];
   class UsageStream extends HostWire {
     override request(...args: Parameters<HostWire["request"]>) {
-      if (args[1].path.includes("/usage?") && args[1].headers.some(([key, value]) => key.toLowerCase() === "accept" && value.includes("text/event-stream"))) {
+      if (args[1].path.includes("/usage?")) {
         return Effect.gen(function* () {
           const queue = yield* Queue.unbounded<Uint8Array | null>();
           const feed = { queue, closed: false };
@@ -3183,7 +3185,7 @@ test("a usage read again while its station prepares keeps what was read whole ti
   const feeds: { queue: Queue.Queue<Uint8Array | null>; closed: boolean }[] = [];
   class UsageStream extends HostWire {
     override request(...args: Parameters<HostWire["request"]>) {
-      if (args[1].path.includes("/usage?") && args[1].headers.some(([key, value]) => key.toLowerCase() === "accept" && value.includes("text/event-stream"))) {
+      if (args[1].path.includes("/usage?")) {
         return Effect.gen(function* () {
           const queue = yield* Queue.unbounded<Uint8Array | null>();
           const feed = { queue, closed: false };
@@ -3264,7 +3266,7 @@ test("a dropped usage preparation retries, and a later refusal removes incomplet
   const feeds: { queue: Queue.Queue<Uint8Array | null>; closed: boolean }[] = [];
   class UsageStream extends HostWire {
     override request(...args: Parameters<HostWire["request"]>) {
-      if (args[1].path.includes("/usage?") && args[1].headers.some(([key, value]) => key.toLowerCase() === "accept" && value.includes("text/event-stream"))) {
+      if (args[1].path.includes("/usage?")) {
         return Effect.gen(function* () {
           const queue = yield* Queue.unbounded<Uint8Array | null>();
           const feed = { queue, closed: false };
@@ -3328,10 +3330,9 @@ test("what_the_agents_spent_is_read_again_from_the_day_a_change_touched", async 
   subscribe(core, ui, 1, { topic: "stationUsage", station: ST });
   await host.settle();
   const urls = () => host.requests.filter((r) => r.url.includes("/admin/api/usage?")).map((r) => r.url.slice(r.url.indexOf("?") + 1));
-  // (a whole read asks the tasks other stations' chats ran of the last 8 days alone: what the card counts)
-  const remoteFrom = (u: string) => Number(/&remoteFrom=(\d+)/.exec(u)?.[1] ?? NaN);
-  const asked = () => urls().map((u) => u.replace(/&remoteFrom=\d+/, ""));
-  assert.equal(remoteFrom(urls()[0]!), Math.max(from, now - 8 * 86_400_000));
+  // (a whole read without fleet subscribed omits remoteRuns via remoteRuns=0)
+  const asked = () => urls().map((u) => u.replace(/&remoteFrom=\d+/, "").replace(/&remoteRuns=0/, ""));
+  assert.ok(urls()[0]!.includes("&remoteRuns=0"), `expected remoteRuns=0 in ${urls()[0]}`);
   assert.deepEqual(asked(), [`from=${from}&tz=${offset}&history=1&historyFrom=${range.from}&historyTo=${range.to}&allowPartial=1`], "shown: read whole");
   // A call recorded today: today alone read again, in place of what is held of it.
   push("usage", { from: now - 1000 });
@@ -4138,9 +4139,13 @@ test("what_a_chat_shows_small_is_read_once_and_kept_on_the_device", async () => 
   const s = await ui({
     ...base(),
     "GET /sessions/k/files?name=a.png&thumb=1": "small",
+    "GET /sessions/k/files?name=v.mp4&thumb=1": "video thumb",
     "GET /sessions/k/files?name=a.png": "whole",
-    "GET /sessions/k/poster?name=v.mp4": "jpeg",
   });
+  let body = "broken";
+  stationReplies(s.host, (req) => req.url.endsWith("/sessions/k/poster?name=v.mp4")
+    ? new Raw({ status: body === "" ? 404 : 200, headers: [["content-type", "image/jpeg"]], body: new TextEncoder().encode(body) })
+    : undefined);
   const asked = async (c: { core: J; ui: number }, id: number, name: string, params: J) => {
     call(c.core, c.ui, id, name, params);
     await s.host.settle();
@@ -4155,9 +4160,24 @@ test("what_a_chat_shows_small_is_read_once_and_kept_on_the_device", async () => 
   // (what the device had says so: what shows it shows it as it is)
   const held = (a: { ok: J; bytes: string | undefined }) => ({ ...a, ok: { ...a.ok, held: true } });
   assert.deepEqual(await asked(s, 2, "station.file", thumb), held(small), "shown again: from the device");
-  const jpeg = await asked(s, 3, "station.poster", poster);
-  assert.deepEqual(await asked(s, 4, "station.poster", poster), held(jpeg));
+  const broken = await asked(s, 3, "station.poster", poster);
+  assert.equal(broken.bytes, "broken");
+  body = "jpeg";
+  assert.deepEqual(await asked(s, 4, "station.poster", poster), held(broken));
   assert.deepEqual([gets(s.host, "/sessions/k/files?name=a.png&thumb=1"), gets(s.host, "/sessions/k/poster?name=v.mp4")], [1, 1]);
+  const jpeg = await asked(s, 9, "station.poster", { ...poster, refresh: true });
+  assert.deepEqual(jpeg, { ok: { type: "image/jpeg" }, bytes: "jpeg" });
+  assert.deepEqual(await asked(s, 10, "station.poster", { ...poster, refresh: false }), held(jpeg));
+  const sameName = { ...poster, thumb: true };
+  const videoThumb = await asked(s, 11, "station.file", sameName);
+  assert.equal(videoThumb.bytes, JSON.stringify("video thumb"));
+  body = "";
+  assert.deepEqual(await asked(s, 12, "station.poster", { ...poster, refresh: true }), { ok: null, bytes: undefined });
+  assert.deepEqual(await asked(s, 13, "station.file", sameName), held(videoThumb));
+  body = "recovered";
+  const recovered = await asked(s, 14, "station.poster", poster);
+  assert.deepEqual(recovered, { ok: { type: "image/jpeg" }, bytes: "recovered" });
+  assert.deepEqual(await asked(s, 15, "station.poster", poster), held(recovered));
   // The whole file is read as it is opened: not kept.
   await asked(s, 5, "station.file", { ...thumb, thumb: false });
   await asked(s, 6, "station.file", { ...thumb, thumb: false });
@@ -4165,8 +4185,8 @@ test("what_a_chat_shows_small_is_read_once_and_kept_on_the_device", async () => 
   // The app started anew: still there.
   const later = await reopen(s);
   assert.deepEqual(await asked(later, 7, "station.file", thumb), held(small));
-  assert.deepEqual(await asked(later, 8, "station.poster", poster), held(jpeg));
-  assert.deepEqual([gets(s.host, "/sessions/k/files?name=a.png&thumb=1"), gets(s.host, "/sessions/k/poster?name=v.mp4")], [1, 1]);
+  assert.deepEqual(await asked(later, 8, "station.poster", poster), held(recovered));
+  assert.deepEqual([gets(s.host, "/sessions/k/files?name=a.png&thumb=1"), gets(s.host, "/sessions/k/poster?name=v.mp4")], [1, 4]);
   later.core.close();
 });
 
@@ -5105,7 +5125,7 @@ test("live_steps_and_phase", async () => {
   await read();
   const push = (m: J) => s.push("live", { key: "k1", ...m });
   const now = host.nowMs();
-  push({ type: "steps", steps: [{ id: "s0", step: "text", input: "", startedAt: 1 }], phase: { phase: "thinking", elapsedMs: 5000 } });
+  push({ type: "steps", steps: [{ id: "s0", step: "text", subagent: true, input: "", startedAt: 1 }], phase: { phase: "thinking", elapsedMs: 5000 } });
   await read();
   let x = liveOf(core);
   assert.equal(x.steps[0].id, "s0");
@@ -5141,6 +5161,59 @@ test("live_steps_and_phase", async () => {
   await read();
   x = liveOf(core);
   assert.deepEqual([x.steps, x.phase, x.timeline], [[], null, ["x"]]);
+  core.close();
+});
+
+test("unfinished_thinking_is_replaced_even_without_an_end_or_transcript_progress", async () => {
+  const s = await ui(base(), (st) => (st.gate.follows = true));
+  const { core, read } = s;
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
+  await read();
+  await read();
+  const push = (m: J) => s.push("live", { key: "k1", ...m });
+  const step = (event: J) => push({ type: "step", event });
+  const ids = () => liveOf(core).steps.map((st: J) => st.id);
+  const steps = Array.from({ length: 8 }, (_, i) => ({ id: "rs_" + i, step: "thinking" }));
+  push({ type: "steps", steps, phase: { phase: "requesting", elapsedMs: 0 } });
+  await read();
+  assert.deepEqual(page(s.values).live, [{ text: t("core-logic.history.live.thinking") }]);
+  for (const advance of [{ kind: "phase", phase: "requesting" }, { kind: "phase", phase: "working" }, { kind: "start", id: "cmd", step: "tool" }]) {
+    push({ type: "steps", steps, phase: { phase: "requesting", elapsedMs: 0 } });
+    step(advance);
+    await read();
+    assert.deepEqual(ids(), advance.kind === "start" ? ["cmd"] : []);
+  }
+  for (const item of steps) step({ kind: "start", ...item });
+  step({ kind: "phase", phase: "responding" });
+  step({ kind: "start", id: "child", step: "thinking", subagent: true });
+  await read();
+  assert.deepEqual(ids(), ["cmd", "rs_7", "child"]);
+  step({ kind: "start", id: "reply", step: "text" });
+  await read();
+  assert.deepEqual(ids(), ["cmd", "child", "reply"]);
+  core.close();
+});
+
+test("finished_thinking_does_not_stack_while_the_transcript_lags_behind_tools", async () => {
+  const s = await ui(base(), (st) => (st.gate.follows = true));
+  const { core, read } = s;
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
+  await read();
+  await read();
+  const push = (m: J) => s.push("live", { key: "k1", ...m });
+  push({ type: "timeline", start: 0, entries: ["a", "b"], usage: {} });
+  push({ type: "steps", steps: [], phase: null });
+  for (let i = 0; i < 5; i++) {
+    push({ type: "step", event: { kind: "start", id: `thought:${i}`, step: "thinking" } });
+    push({ type: "step", event: { kind: "end", id: `thought:${i}` } });
+    push({ type: "step", event: { kind: "start", id: `call:${i}`, step: "tool", tool: "Bash" } });
+    if (i < 4) push({ type: "step", event: { kind: "end", id: `call:${i}` } });
+  }
+  await read();
+  const live = liveOf(core);
+  assert.deepEqual(live.timeline, ["a", "b"]);
+  assert.deepEqual(live.steps.map((st: J) => st.id), ["call:0", "call:1", "call:2", "call:3", "call:4"]);
+  assert.equal(live.steps[4].ended, undefined);
   core.close();
 });
 
@@ -5271,6 +5344,45 @@ test("updating_available_software_skips_installs_and_updates_station_last", asyn
   assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude", "station"]);
   assert.equal(posted(host, "/admin/api/updates/all").length, 0, "batch remains compatible with the existing station API");
   core.close();
+});
+
+test("update all skips a local station replacement even after a failed restore", async () => {
+  for (const offer of [{ newer: true }, { downgrade: true }, { state: "failed" }]) {
+    const items = [
+      { id: "station", installed: true, updatable: true, overridden: true, ...offer },
+      { id: "claude", installed: true, updatable: true, newer: true },
+    ];
+    const { host, core } = await started({ ...base(), "GET /overview": { ...overview, updates: items }, "POST /updates": items });
+    await run(core.inner.stations.perform(op("software.updateAll", {}), null));
+    assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude"]);
+    core.close();
+  }
+});
+
+test("a replacement reported while a runtime updates keeps the station out of this batch", async () => {
+  for (const source of ["reply", "event"]) {
+    const station = { id: "station", installed: true, updatable: true, newer: true };
+    const runtime = { id: "claude", installed: true, updatable: true, newer: true };
+    const held = { ...station, overridden: true };
+    const { host, core, push } = await started({
+      ...base(),
+      "GET /overview": { ...overview, updates: [station, runtime] },
+      "POST /updates": [{ ...runtime, state: "updating" }, source === "reply" ? held : station],
+    });
+    const done = Effect.runPromise(Effect.result(core.inner.stations.perform(op("software.updateAll", {}), null)));
+    await host.time.pass(500, 100);
+    assert.equal(posted(host, "/admin/api/updates").length, 1);
+    if (source === "event") {
+      push("overview", { ...overview, updates: [{ ...runtime, state: "updating" }, held] });
+      await host.time.pass(500, 100);
+    }
+    // A final progress event with only the runtime must not reinstate the station.
+    push("overview", { ...overview, updates: [{ id: "claude", state: "idle" }] });
+    await host.time.pass(500, 100);
+    assert.equal((await done)._tag, "Success");
+    assert.deepEqual(posted(host, "/admin/api/updates").map((r) => JSON.parse(text(r.body)!).id), ["claude"]);
+    core.close();
+  }
 });
 
 test("a_failed_runtime_stops_the_batch_before_station_restarts", async () => {

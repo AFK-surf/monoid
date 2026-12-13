@@ -51,7 +51,7 @@ struct FailoverState {
   // Production/test callback to recheck a profile on auth failure (id, force, reason) -> check state ("ok"|"login"|"failed"|"blocked"|"checking")
   mut on_recheck_profile : Option[(String, Bool, String) -> String]
   // Production/test callback when a borrowed profile's host cannot lend (`ShareNotLent` -> `mark_borrow_unavailable`)
-  mut on_mark_borrow_unavailable : Option[(String) -> Unit]
+  mut on_mark_borrow_unavailable : Option[(String, Bool) -> Unit]
   // profile_id -> turns suspended on 1st auth refusal awaiting CheckAny completion
   auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
   // profile_id -> logical login_generation recorded when submitting CheckAny
@@ -72,7 +72,9 @@ struct FailoverState {
   // Background tasks stopped with a session's leaving process, keyed by session key.
   stopped_tasks : Map[String, Array[BackgroundTask]]
   // Suspended rate-limit switches awaiting WaitPool subagent transcript carrying.
-  pending_afresh_carry : Map[String, PendingAfreshCarry]
+  pending_afresh_carry : Map[String, (String, PendingFailover)]
+  // Turns whose input may already have been delivered. Only their own continuation may restart them.
+  pending_borrowed_failover : Map[String, PendingFailover]
   // Point-lookup toggle for `should_carry_subagents` (true in production; tests may exercise fallback scan).
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
@@ -113,6 +115,7 @@ fn FailoverState::new() -> FailoverState {
     waits: None,
     stopped_tasks: Map::new(),
     pending_afresh_carry: Map::new(),
+    pending_borrowed_failover: Map::new(),
     afresh_use_point_lookup: true,
     afresh_next_id: None,
     deferred_runner_launches: Map::new(),

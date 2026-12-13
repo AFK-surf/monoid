@@ -64,6 +64,8 @@ const OVER_SHOWN: Over = {
   "updating": ["reads", "shared", "equaled"],
   "machine": ["reads", "shared", "equaled", "copied", "fitted"],
   "login": ["shared"],
+  // The station overview's model update revisits the open chat and the usage windows.
+  "modelToggle": ["reads", "shared", "equaled"],
   "release": ["reads", "shared"],
   "quota six pages": ["shared"],
   "message six pages": ["reads", "shared"],
@@ -76,15 +78,16 @@ const OVER_CHATS: Over = {
   // (grown's built and fitted joined as the rows that are the objects they were came to be taken by one comparison:
   // they were the whole window's before, alike at every size; now they are the rows the window grew by and the days
   // those went into, two with three times the chats where one is as the rig is)
-  "grown": ["reads", "built", "fitted"],
+  "grown": ["reads", "built"],
   "down": ["shared", "equaled", "copied", "fitted"],
   "job": ["shared", "copied", "fitted"],
   "screen": ["shared", "equaled", "copied", "fitted"],
-  "member": ["reads", "shared", "equaled"],
+  "member": ["shared", "equaled"],
   "session": ["shared", "equaled"],
   "decided": ["shared", "equaled"],
   "updating": ["shared", "equaled"],
   "machine": ["shared", "equaled"],
+  "modelToggle": ["shared", "equaled"],
   "quota six pages": ["shared"],
   "message six pages": ["shared", "copied", "fitted"],
 };
@@ -395,7 +398,7 @@ if (isMainThread) test("sharedDelta one-row title change does no more view work 
   console.log("SHOWN=3 renamed vs sharedDelta1Row:", JSON.stringify({ renamed: pick(three.renamed), sharedDelta1Row: pick(three.sharedDelta1Row) }));
   for (const [label, pair] of [["SHOWN=1", one], ["SHOWN=3", three]] as const) {
     assert.ok(pair.renamed.total.reads > 0 && pair.sharedDelta1Row.total.reads > 0, `${label}: both paths must perform non-zero reads`);
-    assert.ok((pair.renamed.by.chatSearch?.reads ?? 0) > 0 && (pair.sharedDelta1Row.by.chatSearch?.reads ?? 0) > 0, `${label}: both paths must exercise chatSearch`);
+    assert.ok((pair.renamed.by.chatSearch?.recomputes ?? 0) > 0 && (pair.sharedDelta1Row.by.chatSearch?.recomputes ?? 0) > 0, `${label}: both paths must exercise chatSearch`);
     for (const k of ["reads", "shared", "diffed"] as const) {
       assert.ok(
         (pair.sharedDelta1Row.by.chatSearch?.[k] ?? 0) <= (pair.renamed.by.chatSearch?.[k] ?? 0),

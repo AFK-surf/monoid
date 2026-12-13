@@ -54,7 +54,7 @@ pub fn handle_l3_notices_op(op : String, args : base_codec::Json) -> Option[Stri
   if op == "notices.replay" {
     let heard = present::NoticesHeard::new()
     let counter : Array[Int] = [0]
-    let members = present::hw_arr(args, "members")
+    let members = views::Members::of(present::hw_arr(args, "members"))
     let slack = pn_str_arr(args, "slackUsers")
     let email = match base_codec::json_get(args, "email") {
       Some(base_codec::Json::Str(e)) => Some(e)

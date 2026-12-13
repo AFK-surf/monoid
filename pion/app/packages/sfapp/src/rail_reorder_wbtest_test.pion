@@ -179,6 +179,7 @@ fn rr_drag(t : ui::Tester, label : String, others : Array[String], path : Array[
   if finger {
     t.touch_at(0, sx, sy, t.time())
     t.run_for(ui::long_press_ms + 1.0)
+    if sfdesk::rail_lifted.get() == "" || sfdesk::wide.rail_menu.get() is Some(_) { panic("expected a lifted rail place without a menu while held") }
   } else {
     t.move_to(sx, sy)
     t.frame()
@@ -279,15 +280,25 @@ test "places dragged while the rail is changed: let go between two slots, past t
 }
 
 ///|
-test "a place held by a finger a long press and moved a slot down while the rail is changed (an iPad): lifted, felt, moved there; one let go without moving: its menu, no move; the rail not being changed, a finger's long press its menu at once, as ever" {
+test "a finger can lift and reorder rail places or let go for the menu, both in and out of edit mode" {
+  for editing in [false, true] {
+    rr_finger(editing)
+  }
+}
+
+///|
+fn rr_finger(editing : Bool) -> Unit {
   let calls : Array[Made] = []
   let t = rr_tester(calls, 1024.0, 768.0, 1, true)
-  sfdesk::wide.editing.set(true)
+  sfdesk::wide.editing.set(editing)
+  let before = (sfbase::app.nav.depth(), sfbase::app.nav.top())
   t.run_for(ui::move_most_ms)
   let names = ["待处理", "对话", "文件", "远程", "Station：Station", "Profile", "连接", "用量"]
   let lo = rr_mid(t, names[0]).1
   let hi = rr_mid(t, names[names.length() - 1]).1
   let others = collections::arr_filter(names, fn(n) { n != "文件" })
+  let files = rr_mid(t, "文件")
+  let remote = rr_mid(t, "远程")
   let seen = rr_drag(t, "文件", others, rr_line((0.0, 0.0), (0.0, sfdesk::rail_pitch), 12), lo, hi, true)
   if !(seen.most_off < 0.01 && seen.most_step <= rr_step_most && seen.cuts == "" && seen.under == 0) { panic("assertion failed at rail_reorder_wbtest.mbt:368: \{dmath::format_double_shortest(seen.most_off)} \{dmath::format_double_shortest(seen.most_step)} \{seen.cuts} under \{seen.under}") }
   if !(t.haptics().contains(ui::Haptic::LongPress)) { panic("assertion failed at rail_reorder_wbtest.mbt:369: felt as it lifted") }
@@ -295,6 +306,8 @@ test "a place held by a finger a long press and moved a slot down while the rail
   if !(said.length() == 1) { panic("assert_eq failed at rail_reorder_wbtest.mbt:371") }
   if !(settings::items(settings::field(Some(said[0].params), "rails"), "ws1")[3] == codec::Json::String("files")) { panic("assert_eq failed at rail_reorder_wbtest.mbt:372") }
   if !(sfdesk::wide.rail_menu.get() is Option::None) { panic("assertion failed at rail_reorder_wbtest.mbt:373: no menu for a move") }
+  if rr_mid(t, "文件") != remote || rr_mid(t, "远程") != files { panic("rail places did not swap slots") }
+  if (sfbase::app.nav.depth(), sfbase::app.nav.top()) != before { panic("drag opened a place") }
   // held still and let go: its menu, as a right click there
   let (x, y) = rr_mid(t, "远程")
   t.touch_at(0, x, y, t.time())
@@ -306,18 +319,26 @@ test "a place held by a finger a long press and moved a slot down while the rail
   if !(sfdesk::wide.rail_menu.get() is Option::Some(("remote", _))) { panic("assertion failed at rail_reorder_wbtest.mbt:382: its menu once let go") }
   if !(sfdesk::rail_lifted.get() == "") { panic("assert_eq failed at rail_reorder_wbtest.mbt:383: set down") }
   if !(collections::arr_filter(named(calls, "prefs.set"), fn(c) { settings::field(Some(c.params), "rails") is Some(_) }).length() == 1) { panic("assert_eq failed at rail_reorder_wbtest.mbt:384") }
-  // the rail not being changed: a finger's long press on a place is the tree's, its menu while it is held, nothing lifted
   sfdesk::wide.rail_menu.set(Option::None)
+  if !editing {
+    t.run_for(ui::move_most_ms)
+    t.tap(remote.0, remote.1)
+    if sfbase::app.nav.top() != .Files { panic("tap did not open the moved place") }
+  }
   sfdesk::wide.editing.set(false)
-  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "a quick finger swipe scrolls a short rail without moving or opening a place" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1024.0, 420.0, 1, true)
+  let before = (sfbase::app.nav.depth(), sfbase::app.nav.top())
   let (x, y) = rr_mid(t, "文件")
-  t.touch_at(0, x, y, t.time())
-  t.run_for(ui::long_press_ms + 50.0)
-  if !(sfdesk::rail_lifted.get() == "") { panic("assert_eq failed at rail_reorder_wbtest.mbt:392: not lifted outside the rail being changed") }
-  if !(sfdesk::wide.rail_menu.get() is Option::Some(("files", _))) { panic("assertion failed at rail_reorder_wbtest.mbt:393: its menu at the hold") }
-  t.touch_at(2, x, y, t.time())
-  t.run_for(ui::move_most_ms)
-  if !(collections::arr_filter(named(calls, "prefs.set"), fn(c) { settings::field(Some(c.params), "rails") is Some(_) }).length() == 1) { panic("assert_eq failed at rail_reorder_wbtest.mbt:396") }
+  t.drag(x, y, x, y - sfdesk::rail_pitch)
+  if rr_mid(t, "文件").1 >= y { panic("rail did not scroll") }
+  if sfdesk::rail_lifted.get() != "" || sfdesk::wide.rail_menu.get() is Some(_) { panic("swipe lifted a place or opened its menu") }
+  if (sfbase::app.nav.depth(), sfbase::app.nav.top()) != before { panic("swipe opened a place") }
+  if collections::arr_iter(named(calls, "prefs.set")).any(fn(c) { settings::field(Some(c.params), "rails") is Some(_) }) { panic("swipe reordered places") }
 }
 
 ///|

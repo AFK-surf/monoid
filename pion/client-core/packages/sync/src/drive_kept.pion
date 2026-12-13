@@ -139,6 +139,10 @@ pub struct DriveKept {
   now : () -> Int64
   /// Files a part of which is being written, how many: not let go meanwhile.
   writing : Map[String, Int]
+  /// Incremented on every `writing` insert, update, or removal to invalidate `unfinished_cache`.
+  mut writing_gen : Int64
+  /// Cached `unfinished` result, guarded by `kept`/`part`/`wanted` table generations and `writing_gen`.
+  mut unfinished_cache : Option[UnfinishedCache]
   /// A part listed before its storage write completes: readers take it during that handoff too.
   putting : Map[String, Bytes]
 }
@@ -169,7 +173,7 @@ pub fn DriveKept::new(db : Option[sql::Sql], host : KeptHost, now : () -> Int64)
       }
     }
   }
-  DriveKept::{ sql: opened, part_bytes, host: host, now: now, writing: Map::new(), putting: Map::new() }
+  DriveKept::{ sql: opened, part_bytes, host: host, now: now, writing: Map::new(), writing_gen: 0L, unfinished_cache: None, putting: Map::new() }
 }
 
 /// Nothing kept: a host without a database.
@@ -186,6 +190,8 @@ pub fn DriveKept::none(now : () -> Int64) -> DriveKept {
     },
     now: now,
     writing: Map::new(),
+    writing_gen: 0L,
+    unfinished_cache: None,
     putting: Map::new(),
   }
 }
@@ -566,6 +572,7 @@ pub fn DriveKept::keep_k(
       }
     }
     self.writing.set(id, self.writing.get(id).unwrap_or(0) + 1)
+    self.writing_gen += 1L
     self.putting.set(key, bytes)
     (self.host.set_k)(key, bytes, fn(r : Result[Unit, String]) -> Unit {
       self.putting.remove(key)
@@ -575,6 +582,7 @@ pub fn DriveKept::keep_k(
       } else {
         self.writing.remove(id)
       }
+      self.writing_gen += 1L
       match r {
         Err(_) => {
           kept_run(db, KEPT_PART_DROP_KEY, [kj_str(key)])

@@ -147,7 +147,7 @@ fn sample_host_load(
 pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let poll = match opened { Ok(p) => p; Err(e) => { io_eprintln(w,"host load: " + e); return } }
-  let mut disk_low = false
+  let disk_state = host_upkeep::DiskLowPersist::load(data)
   let history : Array[station_jobs::CpuSample] = []
   let mut next = 0
   let mut counts = station_jobs::RunningCounts::{remote_tasks:0,jobs:0,services:0,turns:0}
@@ -164,10 +164,11 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     let (sample, cpu, info, next_idx) = sample_host_load(probe,data,os_label,gpus,plane.host_relay_load(),history,next)
     next = next_idx
     match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu) }; None => () }
-    match (sample.disk.free_bytes,sample.disk.total_bytes) {
-      (Some(free),Some(total)) => disk_low = station_ops::next_disk_low_paused(disk_low,station_ops::disk_tier(free,total))
-      _ => ()
+    let disk_tier = match (sample.disk.free_bytes, sample.disk.total_bytes) {
+      (Some(free), Some(total)) => Some(station_ops::disk_tier(free, total))
+      _ => None
     }
+    let disk_low = disk_state.step(disk_tier)
     let read_at = plane.scheduling_read_at()
     let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
     let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())

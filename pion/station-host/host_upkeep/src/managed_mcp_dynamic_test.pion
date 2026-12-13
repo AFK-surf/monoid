@@ -35,6 +35,7 @@ fn mcpd_ready(m : ManagedMcp, entries : Array[(String, Option[String], station_t
     held.set(name, Slot::{
       name: name, cfg_raw: raw, workspace: ws, enabled: true, shared: c.shared, key: name, status: "ready",
       tools_raw: "[{\"name\":\"loop_list\",\"description\":\"List loops\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]",
+      tools_truncated: false,
       error: None, failures: 0, connected_at: 1L, gen: 1, retry_at: 0L, stdio: None, http: Some(HttpMcp::new(name, raw)), sse: None,
     })
   }

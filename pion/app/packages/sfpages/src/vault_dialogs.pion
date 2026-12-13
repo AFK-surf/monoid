@@ -314,24 +314,19 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
       sf::style_node(a, fn() { vd_agent() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::switch_row_node(a, said("web-pages.vault.editor.agent"), fn() { agent.get() }, fn(on) { agent.set(on) }, note=said("web-pages.vault.editor.agentNote"), in_words=true, loc="src/sfpages/vault_dialogs.pion@stillfail")
       a.show(fn() { agent.get() }, fn(o) {
-        sf::field_node(o, said("web-pages.vault.editor.how"), fn(f) {
-          f.pick(fn() { k() == "ssh_key" || k() == "file" || k() == "browser" }, fn(p, one_way) {
-            if one_way {
-              sf::words_node(p, fn() { settings::mode_name(if k() == "file" { "file" } else if k() == "browser" { "browser" } else { "ssh" }) }, fn() {
-                sf::card_body
-              }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-              |> ignore
-            } else {
-              p.box(fn(s) {
-                sf::segmented_node(s, fn() { [settings::mode_name("proxy"), settings::mode_name("env")] }, fn() { if mode.get() == "env" { 1 } else { 0 } }, fn(i) {
-                  mode.set(if i == 1 { "env" } else { "proxy" })
-                }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-              }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-              |> ignore
-            }
+        // (how it is given, where to, under which variable, its longest grant and whether the person's chats share one
+        // approval of it: one group under the switch, each field with its note in it (field_node's hint), a field's gap
+        // between them, so no note runs into the title after it)
+        sf::style_node(o, fn() { ui::css("w=Full gap=S4") }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+        // (a choice of a few: the group's width, split evenly, the same for 提供方式 and 最长授权)
+        let choice = fn(f : view::View, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit) {
+          f.box(fn(s) {
+            sf::style_node(s, fn() { ui::css("w=Full") }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+            sf::seg_fill_node(s, labels, chosen, choose, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
           }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-        }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-        sf::words_node(o, fn() {
+          |> ignore
+        }
+        let how_note = fn() {
           sf::t(if k() == "ssh_key" {
             "web-pages.vault.editor.sshNote"
           } else if k() == "file" {
@@ -343,8 +338,21 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
           } else {
             "web-pages.vault.editor.envNote"
           })
-        }, fn() { sf::list_note }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-        |> ignore
+        }
+        sf::field_node(o, said("web-pages.vault.editor.how"), hint=how_note, fn(f) {
+          f.pick(fn() { k() == "ssh_key" || k() == "file" || k() == "browser" }, fn(p, one_way) {
+            if one_way {
+              sf::words_node(p, fn() { settings::mode_name(if k() == "file" { "file" } else if k() == "browser" { "browser" } else { "ssh" }) }, fn() {
+                sf::card_body
+              }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+              |> ignore
+            } else {
+              choice(p, fn() { [settings::mode_name("proxy"), settings::mode_name("env")] }, fn() { if mode.get() == "env" { 1 } else { 0 } }, fn(i) {
+                mode.set(if i == 1 { "env" } else { "proxy" })
+              })
+            }
+          }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+        }, loc="src/sfpages/vault_dialogs.pion@stillfail")
         o.show(fn() { (k() != "ssh_key" && k() != "file" && mode.get() == "proxy") || k() == "browser" }, fn(h) {
           vd_input_node(h, of("hosts"), "hosts", said("web-pages.vault.editor.hosts"), said("web-pages.vault.editor.hostsPlaceholder"), bad=fn() {
             let w = words()
@@ -360,16 +368,17 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
             sf::t(if k() == "file" { "web-pages.vault.editor.fileEnvPlaceholder" } else { "web-pages.vault.editor.envPlaceholder" })
           })
         }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-        sf::field_node(o, said("web-pages.vault.editor.lasts"), fn(f) {
-          f.box(fn(s) {
-            sf::segmented_node(s, fn() { collections::arr_map(settings::vault_lasts, settings::lasts_choice) }, fn() { lasts.get() }, fn(i) { lasts.set(i) }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-          }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-          |> ignore
+        sf::field_node(o, said("web-pages.vault.editor.lasts"), hint=said("web-pages.vault.editor.lastsNote"), fn(f) {
+          choice(f, fn() { collections::arr_map(settings::vault_lasts, settings::lasts_choice) }, fn() { lasts.get() }, fn(i) { lasts.set(i) })
         }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-        sf::words_node(o, said("web-pages.vault.editor.lastsNote"), fn() { sf::list_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
-        // (one approval shared by the chats its owner starts on a station: a personal vault's, its owner's alone)
+        // (one approval shared by the chats its owner starts on a station: a personal vault's, its owner's alone; a
+        // switch row as 允许 agent 申请 is, its switch across its title's line, and its note under it across the whole
+        // group, as a field's hint is: a switch row's own note shares a balanced column beside the switch and wraps
+        // half-way)
         o.show(mine_editable, fn(m) {
-          sf::switch_row_node(m, said("web-pages.vault.editor.mine"), fn() { mine.get() }, fn(on) { mine.set(on) }, note=said("web-pages.vault.editor.mineNote"), in_words=true, loc="src/sfpages/vault_dialogs.pion@stillfail")
+          sf::style_node(m, fn() { vd_mine() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+          sf::switch_row_node(m, said("web-pages.vault.editor.mine"), fn() { mine.get() }, fn(on) { mine.set(on) }, in_words=true, loc="src/sfpages/vault_dialogs.pion@stillfail")
+          sf::words_node(m, said("web-pages.vault.editor.mineNote"), fn() { vd_mine_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
         }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")

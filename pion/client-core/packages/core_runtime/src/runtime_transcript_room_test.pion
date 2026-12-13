@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "sql"
+import "store"
 import "sync"
 
 fn rr_must(cond : Bool, msg : String) -> Unit {
@@ -63,6 +64,10 @@ fn rr_db(h : Harness) -> RrDb {
       return one(base_codec::json_int(0))
     }
     if stmt.contains("FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") {
+      return one(base_codec::json_int(1))
+    }
+    // (counted as this core counts them: made again once before, `store::recount_logs`)
+    if stmt == "SELECT 1 FROM meta WHERE key = ?" && param_text(p, 0) == store::LOG_RECOUNT {
       return one(base_codec::json_int(1))
     }
     if stmt == "SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'transcript'" {
@@ -147,6 +152,20 @@ fn rr_db(h : Harness) -> RrDb {
         if n >= sql::col_int(p, 2) && n <= sql::col_int(p, 3) {
           rows.push(base_codec::json_arr([base_codec::json_int(n)]))
         }
+      }
+      return Some(rows)
+    }
+    if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? AND i BETWEEN ? AND ? ORDER BY i DESC" {
+      let ns = nums()
+      let lo = sql::col_int(p, 2)
+      let hi = sql::col_int(p, 3)
+      let rows : Array[base_codec::Json] = []
+      let mut i = ns.length() - 1
+      while i >= 0 {
+        if ns[i] >= lo && ns[i] <= hi {
+          rows.push(base_codec::json_arr([base_codec::json_int(ns[i])]))
+        }
+        i -= 1
       }
       return Some(rows)
     }

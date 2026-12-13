@@ -147,3 +147,46 @@ test "workspaces kept on the rail: a key's menu on the rail offers 常驻侧边�
   t.run_for(ui::move_most_ms)
   if wp_menu_row(t, sf::t("web-main.rail.unpinWorkspace")) is None { panic("no 取消常驻侧边条 once kept: " + t.semantics_dump()) }
 }
+
+///|
+/// The rects drawn as wide as the list's row `row` and on its lines: its grounds.
+fn wp_row_grounds(t : ui::Tester, row : (Double, Double, Double, Double)) -> String {
+  collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { (r.0 - row.0).abs() < 2.0 && (r.1 - row.1).abs() < 2.0 && (r.2 - row.2).abs() < 4.0 && (r.3 - row.3).abs() < 4.0 }), fn(r) { r.4.to_string() }).join(",")
+}
+
+///|
+test "the workspaces' list: a row's hover ground stays with the pointer on its pin" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-workspaces")
+  t.run_for(ui::move_most_ms)
+  let switcher = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  wp_tap(t, (switcher.0 + switcher.2 / 2.0, switcher.1 + switcher.3 / 2.0))
+  presented_rested(t)
+  let list = t.query(.Dialog, label="切换 workspace")
+  let row = collections::opt_unwrap(t.query(.Button, label="AFFiNE", within?=list)).rect
+  t.move_to(1100.0, 400.0)
+  t.run_for(sf::dur_ms)
+  let rest = wp_row_grounds(t, row)
+  let pin = wp_pin_of(t, "AFFiNE")
+  t.run_for(sf::dur_ms)
+  let on_row = wp_row_grounds(t, row)
+  t.move_to(pin.0, pin.1)
+  t.run_for(sf::dur_ms)
+  let on_pin = wp_row_grounds(t, row)
+  if !(on_row != rest && on_pin == on_row) { panic("hover ground: rest [\{rest}] on the row [\{on_row}] on its pin [\{on_pin}]") }
+}
+
+///|
+test "the workspaces' list beside the rail: rows with a ground each stand 2 apart, the one in use and the next never one shape" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-workspaces")
+  t.run_for(ui::move_most_ms)
+  let switcher = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  wp_tap(t, (switcher.0 + switcher.2 / 2.0, switcher.1 + switcher.3 / 2.0))
+  presented_rested(t)
+  let list = t.query(.Dialog, label="切换 workspace")
+  let first = collections::opt_unwrap(t.query(.Button, label="星火工作室", within?=list)).rect
+  let next = collections::opt_unwrap(t.query(.Button, label="个人", within?=list)).rect
+  let apart = next.1 - (first.1 + first.3)
+  if !((apart - 2.0).abs() < 0.5) { panic("the rows stand \{dmath::format_double_shortest(apart)} apart") }
+}

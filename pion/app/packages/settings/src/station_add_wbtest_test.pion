@@ -276,3 +276,36 @@ test "first station on a phone: 发送到电脑 gone once the command is made, a
   if t.find(tr("android-settings.station.relayCopy")) is Some(_) { panic("复制链接 gone with it") }
   if t.find("curl x") is Option::None { panic("the command shown") }
 }
+
+test "trusted devices: when creating a rig, close the panel before opening Security" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "rig-owner", email: "lin@example.com", person: "Lin", picture: "" }
+  adding_reset([], false, workspace=here.workspace)
+  let count = signals::signal(1.0)
+  let steps : Array[String] = []
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let rigs = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("personal", str("member")), ("ownDeviceCount", codec::Json::Number(count.get(), None))])), error: None, version: count.get().to_int() }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let core = Core::{ ..base, topic: fn(name, params) {
+    if name == "rigs" { rigs } else { (base.topic)(name, params) }
+  }, push: fn(route) { if route is Route::Security { steps.push("security") } } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    add_station_body(root, core, here, true, false, fn() { steps.push("close") })
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let label = tr("web-pages.security.trustSecond")
+  t.run_for(ui::move_most_ms)
+  if t.find(label) is Some(_) { panic("full station") }
+  adding.tasks.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.find(label) is None { panic("one device") }
+  count.set(2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find(label) is Some(_) { panic("two devices") }
+  count.set(1.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(label)
+  if steps.join(",") != "close,security" { panic(steps.join(",")) }
+  adding_reset([], false)
+}

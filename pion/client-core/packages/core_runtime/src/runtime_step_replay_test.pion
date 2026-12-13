@@ -261,7 +261,7 @@ fn srp_replay(waiting : Int64) -> Unit {
   // (with none waiting a wake runs it all, giving way within it as a message comes: only what it costs is said)
   let keys = if waiting > 0L { over.keys() } else { [] }
   if waiting > 0L {
-    srp_say("queued_ms p50=" + srp_ms(w[0]) + " p95=" + srp_ms(w[1]) + " p99=" + srp_ms(w[2]) + " max=" + srp_ms(w[3]))
+    srp_say("remaining_step_ms p50=" + srp_ms(w[0]) + " p95=" + srp_ms(w[1]) + " p99=" + srp_ms(w[2]) + " max=" + srp_ms(w[3]))
     srp_say("message_ms unsubscribe=" + srp_ms(message_us))
   }
   keys.sort()

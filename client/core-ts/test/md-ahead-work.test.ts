@@ -18,7 +18,7 @@ test("a_message_change_keeps_unchanged_readings_ready_without_hashing_their_word
   ]);
   const checks: string[] = [];
   const data = {
-    logSpan: () => ({ min: 1, max: Math.max(...entries.keys()), count: entries.size }),
+    logEnds: () => ({ min: 1, max: Math.max(...entries.keys()), count: entries.size }),
     logRange: () => entries,
     // (where a chat opens when not at its end, and what a step read written: none here)
     thread: () => undefined,
@@ -74,7 +74,7 @@ test("a_reply_is_prepared_again_when_its_cached_reading_has_been_evicted", async
     put: (k: string, value: string) => { cached.set(k, value); ready(); },
   };
   const data = {
-    logSpan: () => ({ min: 1, max: 1, count: 1 }),
+    logEnds: () => ({ min: 1, max: 1, count: 1 }),
     logRange: () => entries,
     // (where a chat opens when not at its end, and what a step read written: none here)
     thread: () => undefined,
@@ -103,7 +103,7 @@ test("the_chats_read_ahead_as_the_core_starts_are_looked_up_a_chat_a_turn", asyn
   const data = {
     dbs: () => [db],
     recentThreads: (station: string) => (station === "w/a" ? [1, 2] : [3]),
-    logSpan: (_t: string, station: string, id: string) => { said.push(`read ${station} ${id}`); return { min: 1, max: 1, count: 1 }; },
+    logEnds: (_t: string, station: string, id: string) => { said.push(`read ${station} ${id}`); return { min: 1, max: 1, count: 1 }; },
     logRange: () => entries,
     // (where a chat opens when not at its end, and what a step read written: none here)
     thread: () => undefined,
@@ -140,7 +140,7 @@ test("refresh_notifies_each_waiting_owner_once_only_after_its_final_queued_block
   };
   const data = {
     dbs: () => [],
-    logSpan: () => null,
+    logEnds: () => null,
     logRange: () => new Map(),
     thread: () => undefined,
     record: () => undefined,
@@ -210,7 +210,7 @@ test("thread_checks_cached_readings_in_one_batched_hasMany_call", () => {
   let hasManyCalls = 0;
   const enqueued: string[] = [];
   const data = {
-    logSpan: () => ({ min: 1, max: 50, count: 50 }),
+    logEnds: () => ({ min: 1, max: 50, count: 50 }),
     logRange: () => entries,
     thread: () => undefined,
     record: () => undefined,

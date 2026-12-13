@@ -163,6 +163,12 @@ enum ConnectInboundRoute {
   ForwardFailed
 }
 
+/// The bot's id as the connect keeps it, for a connect not yet connected here (no live id): Node's `botUserId` of the
+/// kinds that name one in their entry (a Telegram bot's own id too).
+fn connect_kept_bot_id(entry : host_connects::LiveConnectConfig) -> String {
+  if entry.kind == "feishu" { entry.feishu_bot_open_id } else if entry.kind == "group" { entry.group_member_id } else if entry.kind == "telegram" { entry.telegram_bot_id } else { "" }
+}
+
 /// Builds a Node `Described`-compatible `connect.event` payload (Node `connects/remote.ts:107-134`)
 /// so a Node `RemoteConnects.surface` consumes it directly with exact Slack/Feishu/Group capabilities.
 fn build_forward_connect_event(
@@ -176,87 +182,31 @@ fn build_forward_connect_event(
   quoted_files_json : String = "",
 ) -> base_codec::Json {
   let (known_id, known_origin) = connect_known_of(entry.id, here)
-  let is_feishu = entry.kind == "feishu"
-  let is_group = entry.kind == "group"
-  let mention = if is_feishu {
-    base_codec::json_arr([base_codec::json_str("<at user_id=\""), base_codec::json_str("\"></at>")])
-  } else if is_group {
-    base_codec::json_arr([base_codec::json_str("@"), base_codec::json_str("")])
-  } else {
-    base_codec::json_arr([base_codec::json_str("<@"), base_codec::json_str(">")])
-  }
-  let link = if is_feishu || is_group { base_codec::json_null() } else { base_codec::json_str("<\u{1}|\u{2}>") }
-  let has_list : Array[base_codec::Json] = if is_feishu {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("api"),
-      base_codec::json_str("userEmail"),
-      base_codec::json_str("userOf"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  } else if is_group {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  } else {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("standsAt"),
-      base_codec::json_str("api"),
-      base_codec::json_str("userEmail"),
-      base_codec::json_str("userOf"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  }
-  let described = base_codec::json_obj([
+  // (a connect not live here yet says the bot's id its entry keeps)
+  let bot_user_id = if bot_user_id == "" { connect_kept_bot_id(entry) } else { bot_user_id }
+  let parts = described_parts_of(entry, bot_user_id, surface_team_of(ev.surface))
+  let described_fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str(entry.kind)),
     ("workspace", base_codec::json_str(ws)),
     ("mode", base_codec::json_str(if entry.mode != "" { entry.mode } else { "threads" })),
     ("requireMention", base_codec::json_bool(entry.require_mention)),
     ("bind", entry.bind_json),
     ("botUserId", base_codec::json_str(bot_user_id)),
-    ("botName", base_codec::json_str(entry.name)),
-    ("identity", base_codec::json_null()),
-    ("platform", base_codec::json_str(entry.kind)),
-    ("team", base_codec::json_str(surface_team_of(ev.surface))),
-    ("cards", base_codec::json_bool(true)),
-    ("loginCards", base_codec::json_bool(entry.kind == "slack")),
-    ("mention", mention),
-    ("link", link),
-    ("has", base_codec::json_arr(has_list)),
-    ("beginPost", base_codec::json_bool(true)),
-  ])
+  ]
+  // (a Telegram bot's id too, as Node's `describe` says it)
+  if parts.bot_id != "" { described_fields.push(("botId", base_codec::json_str(parts.bot_id))) }
+  described_fields.push(("botName", base_codec::json_str(parts.bot_name)))
+  described_fields.push(("identity", parts.identity))
+  described_fields.push(("platform", base_codec::json_str(entry.kind)))
+  described_fields.push(("team", base_codec::json_str(parts.team)))
+  described_fields.push(("cards", base_codec::json_bool(true)))
+  described_fields.push(("loginCards", base_codec::json_bool(entry.kind == "slack")))
+  described_fields.push(("mention", parts.mention))
+  described_fields.push(("link", parts.link))
+  described_fields.push(("has", parts.has))
+  // (a Telegram surface has no `begin`)
+  if parts.begin_post { described_fields.push(("beginPost", base_codec::json_bool(true))) }
+  let described = base_codec::json_obj(described_fields)
   let event_json = if ev.kind == "slack-edit" {
     base_codec::json_obj([
       ("type", base_codec::json_str("changed")),
@@ -455,7 +405,7 @@ fn maybe_forward_connect_inbound(
     }
   }
   let live = live_bot_ids_by_connect(connects)
-  let bot_id = live.get(entry.id).unwrap_or(if entry.kind == "feishu" { entry.feishu_bot_open_id } else if entry.kind == "group" { entry.group_member_id } else { "" })
+  let bot_id = live.get(entry.id).unwrap_or("")
   let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
   match owner_box {
     Some(box) => {
@@ -560,6 +510,8 @@ fn dispatch_connect_inbound_with_cb(
     Handled => false
     ForwardFailed => {
       match cb { Some(f) => f(w, false); None => () }
+      // (a Telegram update no station took is not acked: it comes again)
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       false
     }
     Local => {
@@ -694,6 +646,15 @@ fn dispatch_connect_inbound(
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
 ) -> Bool {
+  // (a person not paired sends a Telegram connect's pairing code: no chat, so never a message of any thread)
+  if ev.kind == "telegram-pair" {
+    let ok = telegram_redeem(w, owner.data, ev)
+    match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+    if ok && owner.box.send(Request::PublishOverview) { wake() }
+    return false
+  }
+  // (a Telegram message changed is an edit as a Slack one is)
+  let ev = if ev.kind == "telegram-edit" { host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit" } } else { ev }
   // (a message of someone else's is the thread's newest now: where it stands goes under none of the bot's before it)
   if ev.kind == "slack" { slack_heard_other(Some(remoting.connect_stands), ev.connect_id, ev.channel, ev.thread_ts) }
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
@@ -737,7 +698,10 @@ fn dispatch_connect_inbound(
 
 fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundItem) -> Unit {
   match item {
-    PendingInboundItem::Direct(_, Some(cb)) => cb(w, false)
+    PendingInboundItem::Direct(ev, cb) => {
+      match cb { Some(f) => f(w, false); None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+    }
     PendingInboundItem::SlackLoginCode(slc) => { let _ = pool.submit(SlackPress(slc.err_job)) }
     _ => ()
   }
@@ -840,11 +804,11 @@ fn settle_connect_route_in_actor(
           let refused : Array[String] = []
           let delivered = handle_connect_inbound(Some(w), db, owner, ev, refusal=Some(refused))
           if refused.length() > 0 {
-            if connect_placed_again(connect_pool, waits, placed, refused[0]) {
+            let again = fn(why : String) -> Bool { connect_placed_again(connect_pool, waits, placed, why) }
+            if connect_route_refused(owner, home_workspace(w, data), ev, refused[0], again) {
               io_eprintln(w, "connect.event: this station, where the scheduling policy placed connect " + ev.connect_id + "'s fresh chat, has no account for it; asking the policy again: " + refused[0])
               return true
             }
-            connect_refused_told(owner, home_workspace(w, data), ev, refused[0])
           }
           match cb {
             Some(f) => f(w, delivered)

@@ -527,7 +527,7 @@ pub fn SseMcp::finish_connect(
   w : World,
   endpoint_tx : Channel[Result[String, String]],
   handshake_ms : Int64 = MCP_HANDSHAKE_MS,
-) -> Result[Array[McpTool], String] {
+) -> Result[(Array[McpTool], Bool), String] {
   let deadline = clock_monotonic_us() / 1000L + handshake_ms
   let mut ready = false
   while !ready {
@@ -659,7 +659,7 @@ fn SseMcp::notify(self : SseMcp, w : World, method : String, timeout_ms : Int64 
   let _ = self.post(w, ep, notify_line(method, base_codec::json_obj([])), timeout_ms)
 }
 
-pub fn SseMcp::list_tools(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HANDSHAKE_MS) -> Result[Array[McpTool], String] {
+pub fn SseMcp::list_tools(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HANDSHAKE_MS) -> Result[(Array[McpTool], Bool), String] {
   let all : Array[McpTool] = []
   let mut cursor : Option[String] = None
   for _ in 0..<MCP_LIST_PAGES {
@@ -670,12 +670,18 @@ pub fn SseMcp::list_tools(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HAN
     let result = self.request(w, "tools/list", params, timeout_ms)?
     let (page, next) = parse_tools_result(result.unwrap_or(base_codec::json_obj([])))
     for t in page {
-      if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok(all) }
+      if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok((all, true)) }
       all.push(t)
     }
-    match next { Some(c) => cursor = Some(c); None => break }
+    match next {
+      Some(c) => {
+        if all.length() >= station_tools::MOST_TOOLS_PER_SERVER { return Ok((all, true)) }
+        cursor = Some(c)
+      }
+      None => return Ok((all, false))
+    }
   }
-  Ok(all)
+  Ok((all, true))
 }
 
 pub fn SseMcp::call(

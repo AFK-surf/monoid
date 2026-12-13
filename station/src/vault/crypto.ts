@@ -137,6 +137,10 @@ export type Request = {
   /// Its owner may approve it for all the chats they start on this station (the item's listing says `mine`, the chat is
   /// theirs alone): its card offers that choice.
   mine?: true;
+  /// As `mine`, but the item's listing does not say `mine` yet: its card offers the choice all the same, and approving so
+  /// shares the item first (the app writes its listing with `mine`, then signs the grant). A core from before reads only
+  /// `mine`, so it never offers what it would refuse.
+  mineAsk?: true;
   /// Granted at once by a grant held for another of its owner's chats (`mine`): that request's id. No box, no card.
   reused?: string;
 };

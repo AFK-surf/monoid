@@ -50,7 +50,7 @@ function fixture(path = ":memory:") {
   const prior = Promise.withResolvers<void>();
   const secrets = new Secrets({ db: observed, plain: new PlainStore(db), vaults, data: ".", proxy: {} as never, now: () => 1_000_000,
     home: () => "w", lock: () => lock,
-    hub: { store: { getSession: () => ({ ws: "w", archivedAt: null }), starter: () => "p@example.test", latestThread: () => null, subscribe: () => {} } } as never,
+    hub: { store: { getSession: () => ({ ws: "w", archivedAt: null }), starter: () => "p@example.test", latestThread: () => null, subscribe: () => {}, movedHere: () => false, agentAuthors: () => [], participants: () => new Map(), openerOf: () => null, ledChildren: () => [] } } as never,
     backfill: { previousGone: prior.promise } });
   const requested: Request[] = [];
   secrets.listen((request) => requested.push(request));

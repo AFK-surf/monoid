@@ -351,7 +351,7 @@ fn nc_replay(cmds : Array[NcCmd]) -> Option[prop::PropFailure] {
       }
     }
     let failed : Array[(Int, String)] = []
-    for m in core.local_outbox.queued_messages {
+    for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push((m.thread, m.client_key)) }
     }
     for f in failed {
@@ -386,7 +386,7 @@ fn nc_replay(cmds : Array[NcCmd]) -> Option[prop::PropFailure] {
       _ => ()
     }
   }
-  for m in core.local_outbox.queued_messages {
+  for m in core.local_outbox.queued_messages.values() {
     return Some(prop::failure(NC_OUTBOX, "outbox still holds " + m.client_key + " on thread " + m.thread.to_string() + " state=" + m.state + " unreached=" + m.unreached.to_string() + " seq=" + (match m.seq { Some(n) => n.to_string(); None => "none" })))
   }
   for s in sent {

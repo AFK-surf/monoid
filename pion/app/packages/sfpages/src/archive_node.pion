@@ -862,11 +862,15 @@ fn archive_restore_from(src : sfbase::Source, v : Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// Deleted for good, once said so.
+/// Deleted for good, once said so: with the sub-chats it leads where the person chose so
+/// (`sfbase::archive_delete_confirm`).
 fn archive_delete_from(core : settings::Core, v : Option[codec::Json]) -> Unit {
-  let title = settings::text(v, "title")
-  sf::confirm(sf::t("android-misc.archive.deleteTitle"), sf::t("android-misc.archive.deleteText"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.chat"), title)], fn() {
-    settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(settings::text(v, "station"))), ("key", codec::Json::String(settings::text(v, "session")))]; collections::ordered_map_from_array(pairs) })), done=sf::t("android-misc.archive.deleted"))
+  let it = match v {
+    Some(j) => j
+    Option::None => return
+  }
+  sfbase::archive_delete_confirm(it, sf::t("android-misc.archive.deleteTitle"), sf::t("android-misc.archive.deleteText"), core.call, fn(params) {
+    settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", params, done=sf::t("android-misc.archive.deleted"))
   })
 }
 

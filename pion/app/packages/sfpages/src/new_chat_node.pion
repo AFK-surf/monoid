@@ -821,7 +821,28 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
       runtime: fn() { settings::text((on.view)(), "runtime") },
       preset: fn() { settings::text((on.view)(), "preset") },
     }, shows=fn() { !(on.going)() }, tips=on.tips, apart=on.frame.apart, pane=on.frame.pane, over=0.0)
+    new_place_ahead(p, on, address)
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
+}
+
+///|
+/// By automatic assignment, the station shown at `address` asked ahead (`newChat.place` `ahead`) as the first words or
+/// files are put in, under the key the chat will be sent under, only to learn whether it has the scheduler's route on its
+/// stream now: its answer is dropped. One that answered it has none (a station from before) is asked nothing as the
+/// chat is sent, which is made there at once; one with the route, or one saying the policy is in force (never asked
+/// ahead), is asked as it is sent (cc_choose_place.pion). Nothing here waits on it or reads its answer. (To go once the
+/// new chat is addressed by its key and its station settled after it is sent: nothing is asked before the send then.)
+fn new_place_ahead(n : view::View, on : NewOn, address : String) -> Unit {
+  let w = sfbase::writing(on.src, "new:" + on.w.id)
+  n.reacts(fn() {
+    let v = (on.view)()
+    let some = w.text.get().trim() != "" || !w.files.get().is_empty() || !w.quotes.get().is_empty()
+    if some && settings::flag(v, "autoStation") && !(on.going)() { settings::text(v, "next") } else { "" }
+  }, fn(key) {
+    if key != "" && !on.src.read_only {
+      (on.src.call)("newChat.place", settings::obj([("scope", settings::str(on.w.id)), ("station", settings::str(address)), ("key", settings::str(key)), ("ahead", codec::Json::True)]), fn(_) { })
+    }
+  })
 }
 
 ///|

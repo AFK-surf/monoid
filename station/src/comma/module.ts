@@ -53,13 +53,23 @@ export function movedIn(ws: string, threads: readonly number[], sessions: readon
   };
 }
 
-/// The `comma.changed` told `ws`'s stations: what moved of that workspace (any chat when not known by key) and this
-/// station's reads (`active`); null when it says nothing for them: none of what moved is theirs and there is no read
-/// to tell.
-export function changedFor(ws: string, keys: ChangedKeys, active: Json | null, where: WhereIs): Json | null {
+/// The `comma.changed` told `ws`'s stations: what moved of that workspace (any chat when not known by key), this
+/// station's reads (`active`) and whether its spending changed (`usage`); null when it says nothing for them: none of
+/// what moved is theirs, nothing spent and there is no read to tell. Spending is said beside keys (empty when none of
+/// its chats moved), so a station from before `usage` takes it as nothing moved and reads nothing.
+export function changedFor(ws: string, keys: ChangedKeys, active: Json | null, where: WhereIs, usage = false): Json | null {
   const moved = keys === null ? null : movedIn(ws, keys.threads, keys.sessions, where);
-  if (moved !== null && moved.threads.length + moved.sessions.length === 0 && active === null) return null;
-  return { method: CHANGED, workspace: ws, ...(active === null ? {} : { active }), ...(moved === null ? {} : moved) };
+  if (!usage && moved !== null && moved.threads.length + moved.sessions.length === 0 && active === null) return null;
+  return { method: CHANGED, workspace: ws, ...(active === null ? {} : { active }), ...(moved === null ? {} : moved), ...(usage ? { usage: true } : {}) };
+}
+
+/// What another station's `comma.changed` says moved of it, as its Task index build reads it: those chats and
+/// sessions alone when it says them (a station from before keys says none: all of its chats), and its spending when
+/// it says `usage` (a station from before says nothing of it: read with the hourly build).
+export function changedSaid(peer: string, request: Json): MovedSaid {
+  const threads = Array.isArray(request?.threads) ? request.threads.filter((t: unknown) => typeof t === "number") : undefined;
+  const sessions = Array.isArray(request?.sessions) ? request.sessions.filter((k: unknown) => typeof k === "string") : undefined;
+  return { station: peer, ...(threads === undefined ? {} : { threads }), ...(sessions === undefined ? {} : { sessions }), ...(request?.usage === true ? { usage: true } : {}) };
 }
 
 /// The workspace an `outflowChats` read is of (outflow.ts `Of`, its `ws`): null for the home one.
@@ -213,15 +223,12 @@ export const CommaLive = Layer.effectDiscard(
       }
       return emails.size > 0 ? emails : null;
     };
-    // Another station telling that one of its chats moved, so any Comma connect here rebuilds its Task index within a
-    // second and refreshes cross-station owner activity.
+    // Another station telling that one of its chats moved or its spending changed, so any Comma connect here reads
+    // those of it within a second, and refreshes cross-station owner activity.
     bus.on(CHANGED, async (peer: string, request: Json, workspace?: string) => {
       if (typeof workspace !== "string" || !within(workspace)) throw new Error("not this workspace");
       member(cloud, peer, workspace);
-      // (what moved of its chats, when it says so: those alone read of it; a station from before says none: all of it)
-      const threads = Array.isArray(request?.threads) ? request.threads.filter((t: unknown) => typeof t === "number") : undefined;
-      const sessions = Array.isArray(request?.sessions) ? request.sessions.filter((k: unknown) => typeof k === "string") : undefined;
-      scopes.get(workspace)?.stats.nudge({ station: peer, ...(threads === undefined ? {} : { threads }), ...(sessions === undefined ? {} : { sessions }) });
+      scopes.get(workspace)?.stats.nudge(changedSaid(peer, request));
       if (activity.mergePeer(request?.active, store.now())) {
         notifyActiveListeners();
       }
@@ -234,13 +241,15 @@ export const CommaLive = Layer.effectDiscard(
             [cloud.home(), ...cloud.fullMemberships().map((m) => m.workspace).sort()]
               .filter((ws): ws is string => typeof ws === "string" && ws !== "" && within(ws)),
           others: (ws) => readsFor(ws).others(),
-          message: (ws, keys) => changedFor(ws, keys, activity.localPayload(workspaceViewers(ws)), where),
+          message: (ws, keys, spent) => changedFor(ws, keys, activity.localPayload(workspaceViewers(ws)), where, spent),
           send: (peer, message) => bus.ask(peer, message),
         });
         const stopStore = store.subscribe((change) => {
           if (change.type === "read" && activity.recordLocal(change.viewer, store.now())) {
             notifyActiveListeners();
           }
+          // (this station's spending, told the workspace's other stations a minute after: they read it alone)
+          if (change.type === "usage") notifier.usage();
           const moved = movedOf(change);
           if (moved !== null) notifier.nudge(moved);
         });

@@ -1,5 +1,5 @@
 """`--self-test` for the kept list of gaps (gaps.py): a gap not listed fails, one closed but listed fails, and this
-repository's gaps are its list's."""
+repository's gaps are its list's; and part R, rows_parity's kept list said whole (rows_kept.py)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from . import gaps
+from . import gaps, rows_kept
 
 
 def _check(cond: bool, what: str, failures: list[str]) -> None:
@@ -59,10 +59,36 @@ def fixtures(failures: list[str]) -> int:
     unsaid = {**kept, "A": {"station/src/b.ts": " "}}
     _check(any("says not where it came from" in e for e in gaps.check_gaps(now, unsaid)), "a listed gap says where it came from", failures)
     _check(gaps.check_gaps(now, {"A": {}}) != [], "a list missing a part is refused", failures)
-    return 8
+    return 8 + rows_fixtures(failures)
+
+
+def rows_fixtures(failures: list[str]) -> int:
+    good = {
+        "derived": {"usage_15m": {"by": "the usage counter", "why": "its own step", "done": "none"}},
+        "forms": {"side-by-side": {
+            "differences": {"sessions.ws: differs": {"why": "why, tier 3", "rows": 1}, "entries.text [app]: differs": {"why": "why", "rows": 2}},
+            "derivedExplained": {"usage_15m.scope: differs": "sessions.ws: differs", "usage_15m [app]: row only in node": "entries.text [app]: differs"},
+            "derivedUnexplained": {"usage_15m.calls: differs": "the counter's step"},
+        }},
+    }
+    _check(rows_kept.check_rows_kept(good) == [], "part R: a kept list every entry of which says why", failures)
+    bad = copy.deepcopy(good)
+    bad["derived"]["usage_15m"]["done"] = ""
+    form = bad["forms"]["side-by-side"]
+    form["differences"]["turns.kind: differs"] = {"why": " ", "rows": 1}
+    form["differences"]["turns.id [app]: differs"] = {"why": "why", "rows": 0}
+    form["derivedExplained"]["usage_15m.output: differs"] = "turns: row only in node"
+    form["derivedExplained"]["host_15m.cpu: differs"] = "sessions.ws: differs"
+    form["differences"]["usage_15m [app]: row only in pion"] = {"why": "a derived table's", "rows": 1}
+    errs = rows_kept.check_rows_kept(bad)
+    _check(len(errs) == 6, f"part R: a derived table and a difference saying not why, one saying not how many times, an explanation by what is not held, one of no derived table, a derived one held: {errs}", failures)
+    _check(rows_kept.check_rows_kept({"derived": {}, "forms": {}}) != [], "part R: a list with no form is refused", failures)
+    return 3
 
 
 def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     errs = gaps.check_gaps(gaps.gap_items(report), gaps.read_baseline(repo))
     _check(errs == [], "the parity gaps are the kept list's (" + gaps.BASELINE_REL + "): " + "; ".join(errs), failures)
-    return 1
+    rerrs = rows_kept.check_rows_kept(rows_kept.read_rows_kept(repo))
+    _check(rerrs == [], "part R: rows_parity's kept list says why for every entry (" + rows_kept.BASELINE_REL + "): " + "; ".join(rerrs), failures)
+    return 2

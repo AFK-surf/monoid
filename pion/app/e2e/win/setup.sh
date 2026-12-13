@@ -79,7 +79,9 @@ running() { powershell.exe -NoProfile -Command "@(Get-Process | Where-Object { \
 check "nothing opened (/S, no --force-run)" '[ "$(running)" = 0 ]'
 SLOT=$(ls -d "$INTO"/releases/[0-9]* 2>/dev/null | head -1)
 check "thin stub, updater, and verified immutable release slot in the folder" \
-  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_engine.dll" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ] && [ -f "$SLOT/core.hbc" ] && [ -f "$SLOT/.updater-slot-verified" ]'
+  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ] && [ -f "$SLOT/.updater-slot-verified" ]'
+check "nothing of the Hermes core in the slot (the Pion core's app: no engine, no core.hbc)" \
+  '[ ! -e "$SLOT/stillfail_engine.dll" ] && [ ! -e "$SLOT/core.hbc" ]'
 check "its uninstaller beside them, the program alone" '[ -f "$INTO/Uninstall $NAME.exe" ] && [ $(wc -c < "$INTO/Uninstall $NAME.exe") -lt 2000000 ]'
 # (正在安装 as UTF-16 in the program: its source's UTF-8 read in another code page compiles to other words)
 zh_words=$'\x63\x6b\x28\x57\x89\x5b\xc5\x88'
@@ -88,9 +90,9 @@ check "its uninstall entry, at the folder ($(entry DisplayName))" '[ "$(entry In
 check "the start menu's shortcut" '[ -f "$(cygpath -u "$menu")/$NAME.lnk" ]'
 
 # again over it, a file of the old one's that the new one does not carry gone with it, and a missing runtime file
-# inside the same-build slot (`core.hbc`) repaired by reinstalling the same build
+# inside the same-build slot (`ghostty-vt.dll`) repaired by reinstalling the same build
 echo old > "$INTO/left-from-before.dll"
-rm -f "$SLOT/core.hbc"
+rm -f "$SLOT/ghostty-vt.dll"
 # A shortcut made by an older preview installer has the old name. Preserve its target and make it findable by the new
 # name on update; do not overwrite a pre-existing shortcut or touch another application's link.
 if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
@@ -101,7 +103,7 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
 fi
 "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/update.log" 2>&1
 check "put in again over what was there (it exited 0)" '[ $? = 0 ] && [ -f "$INTO/$EXE.exe" ]'
-check "what the one before had and this does not, gone, and missing core.hbc repaired" '[ ! -f "$INTO/left-from-before.dll" ] && [ -f "$SLOT/core.hbc" ]'
+check "what the one before had and this does not, gone, and missing ghostty-vt.dll repaired" '[ ! -f "$INTO/left-from-before.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ]'
 if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
   current="$(cygpath -u "$menu")/$NAME.lnk"
   check "the older shortcut is moved intact to the current app name" \
@@ -319,6 +321,48 @@ if [ $probe_rc = 0 ]; then
 fi
 fi
 
+# Real Windows startup smoke test of the installed Pion core's app: it starts its core on a data directory of its own
+# (creating `databases/` and `.core.lock`, pion_core_dir_owner_lock_acquire), is still running a few seconds after,
+# says no fatal, and writes no `core_mode` (no core switch: one core, the Pion one).
+PION_DATA="$RUNNER_TEMP/setup-pion-smoke"
+rm -rf "$PION_DATA"
+mkdir -p "$PION_DATA"
+PION_LOG="$OUT/pion-smoke.log"
+: > "$PION_LOG"
+PION_PID=$(
+  unset STILLFAIL_CORE_RUNTIME MBUI_BETA
+  MBUI_NO_SINGLE_INSTANCE=1 MBUI_CORE_DATA="$(w "$PION_DATA")" \
+    node -e '
+      const fs = require("node:fs");
+      const { spawn } = require("node:child_process");
+      const out = fs.openSync(process.argv[2], "a");
+      const p = spawn(process.argv[1], [], { detached: true, stdio: ["ignore", out, out] });
+      p.unref();
+      process.stdout.write(String(p.pid));
+    ' "$(w "$SLOT/$EXE.exe")" "$(w "$PION_LOG")"
+)
+pion_db_rc=1
+pion_lock_file=0
+pion_alive=0
+if [ -n "$PION_PID" ] && [ "$PION_PID" -gt 0 ] 2>/dev/null; then
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "the Pion core's databases directory" \
+    --exists "$(w "$PION_DATA/databases")" > /dev/null
+  pion_db_rc=$?
+  # (still running after its core began: what a start that fails at once would not be)
+  [ $pion_db_rc != 0 ] || sleep 3
+  [ -f "$PION_DATA/.core.lock" ] && pion_lock_file=1
+  if node -e 'try { process.kill(Number(process.argv[1]), 0); process.exit(0); } catch { process.exit(1); }' "$PION_PID"; then
+    pion_alive=1
+  fi
+  # (MSYS_NO_PATHCONV=1 passes single-slash switches literally to taskkill.exe)
+  taskkill /F /T /PID "$PION_PID" > /dev/null 2>&1 || true
+  powershell.exe -NoProfile -Command "Wait-Process -Id $PION_PID -Timeout 10 -ErrorAction SilentlyContinue" > /dev/null 2>&1 || true
+fi
+echo "pion_smoke: pid=${PION_PID:-none} db_rc=$pion_db_rc lock_file=$pion_lock_file alive=$pion_alive core_mode=$([ -e "$PION_DATA/core_mode" ] && echo yes || echo no)" >> "$PION_LOG"
+check "real Windows $EXE.exe started its Pion core, ran on with no fatal, and wrote no core_mode" \
+  '[ $pion_db_rc = 0 ] && [ $pion_lock_file = 1 ] && [ $pion_alive = 1 ] && [ ! -e "$PION_DATA/core_mode" ] && ! grep -Eiq "fatal|this process runs the Hermes core" "$PION_LOG"'
+rm -rf "$PION_DATA"
+
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
 "$RUNNER_TEMP/setup-uninstall.exe" --uninstall-from "$(w "$INTO")" /S > "$OUT/uninstall.log" 2>&1
 check "taken away: the folder, its uninstall entry, its shortcut" '[ ! -d "$INTO" ] && [ -z "$(entry InstallLocation)" ] && [ ! -f "$(cygpath -u "$menu")/$NAME.lnk" ]'
@@ -368,6 +412,6 @@ if [ $probe_rc = 0 ] && [ -n "$B" ]; then
   rm -rf "$MIG" "$MIG_STATE"
 fi
 rm -rf "${SLOTE2E:-}"
-for f in install update held held-update uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
+for f in install update held held-update pion-smoke uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
 echo "setup: $fails failed" | tee -a "$OUT/result.txt"
 [ $fails = 0 ]

@@ -253,7 +253,13 @@ export class SqlMeter {
     this.#us[k] = cost.us;
     this.#next = (k + 1) % RECENT_MOST;
     this.#seen++;
+    this.totalCalls++;
+    this.totalUs += cost.us;
   }
+
+  /// Every statement counted so far and its µs, only ever growing (`sql.total`): a turn's are what they grew by.
+  totalCalls = 0;
+  totalUs = 0;
 
   table(take: boolean): SqlMeterTable {
     const entries = [...this.#entries.values()].map((e) => ({ ...e, hist: e.hist.slice() }));

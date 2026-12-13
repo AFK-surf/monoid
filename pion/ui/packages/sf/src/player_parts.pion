@@ -768,19 +768,19 @@ fn phone_row_h() -> Double {
 // moved to 00_init_order.pion: phone_top_pill_extra
 
 ///|
-/// Rendered height of the phone top bar (`file.name` + optional static playlist index `which`, plus the optional
-/// waiting sub-line when `waiting` is true), growing with system font scale. Shared by the scroll-edge scrim,
-/// `along_time_hud_node`, and the `near_top` pointer zone.
-fn phone_top_bar_h(has_which : Bool, waiting : Bool) -> Double {
+/// The wait capsule and the gap above it. Only the text scales with the system font.
+fn player_wait_pill_h(v : view::View) -> Double {
+  let line = node_sp(v, ui::tree_theme().text_size(.Meta).1)
+  ui::Space::S1.px() + dmax(line, player_pill_spinner) + 2.0 * player_pill_pad_y
+}
+
+///|
+/// Only the title row responds to hover. The wait capsule below it must not reveal the controls.
+fn phone_top_bar_h(v : view::View, has_title : Bool, has_which : Bool) -> Double {
   let th = ui::tree_theme()
-  let (_, ui_h) = th.text_size(.Ui)
-  let (_, meta_h) = th.text_size(.Meta)
-  let row_h = dmax(phone_top_pill_h, if has_which { ui_h + meta_h } else { ui_h })
-  if waiting {
-    row_h + ui::Space::S1.px() + dmax(meta_h, player_pill_spinner)
-  } else {
-    row_h
-  }
+  let title = if has_title { node_sp(v, th.text_size(.Ui).1) } else { 0.0 }
+  let which = if has_which { node_sp(v, th.text_size(.Meta).1) } else { 0.0 }
+  dmax(phone_top_pill_h, title + which + 2.0 * player_pill_pad_y)
 }
 
 ///|

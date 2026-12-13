@@ -10,8 +10,6 @@ import {
   isValidMlKem768EkEncoding,
   parseBoxKey,
 } from "../shared/box-keys.ts";
-// @ts-expect-error -- untyped generated MoonBit rules bundle
-import * as mbRules from "../rules/js/rules.js";
 // @ts-expect-error -- untyped Pion Wasm rules wrapper
 import * as pionRules from "../pion/rules/js/rules-wasm.mjs";
 import * as stSeal from "../station/src/secret-run/seal.ts";
@@ -122,7 +120,7 @@ describe("PQ Vault & Password-Manager Hybrid Boxes (X25519 + ML-KEM-768)", () =>
     assert.equal(coreVault.usableBoxKey(lowXKey), false);
   });
 
-  it("accepts hybrid box keys and 1558-char hybrid wrapped/recovery seals in both MoonBit JS and Pion Wasm rules", () => {
+  it("accepts hybrid box keys and 1558-char hybrid wrapped/recovery seals in Pion Wasm rules", () => {
     const pub = coreVault.boxPublic(DET_PRIV);
     const dek = new Uint8Array(32).fill(0x77);
     const wrapped = coreVault.sealWith(pub, dek, DET_VCTX, DET_EPH, DET_COINS);
@@ -162,20 +160,16 @@ describe("PQ Vault & Password-Manager Hybrid Boxes (X25519 + ML-KEM-768)", () =>
     };
     const alwaysOk = { recordSigValid: () => true };
 
-    assert.equal(mbRules.cert_ok_js(lock, cert, false, alwaysOk), null);
     assert.equal(pionRules.cert_ok_js(lock, cert, false, alwaysOk), null);
-    assert.equal(mbRules.vault_ok_js(lock, null, vault, false, alwaysOk), null);
     assert.equal(pionRules.vault_ok_js(lock, null, vault, false, alwaysOk), null);
 
-    // Non-canonical trailing char on hybrid box key MUST be rejected identically by both engines
+    // Non-canonical trailing char on hybrid box key MUST be rejected
     const badCert = { ...cert, box: `${pub.slice(0, -1)}B` };
-    assert.equal(mbRules.cert_ok_js(lock, badCert, false, alwaysOk), pionRules.cert_ok_js(lock, badCert, false, alwaysOk));
-    assert.notEqual(mbRules.cert_ok_js(lock, badCert, false, alwaysOk), null);
+    assert.notEqual(pionRules.cert_ok_js(lock, badCert, false, alwaysOk), null);
 
-    // Wrapped > 2048 chars MUST be rejected identically by both engines
+    // Wrapped > 2048 chars MUST be rejected
     const hugeVault = { ...vault, keys: [{ cert, wrapped: "A".repeat(2049) }] };
-    assert.equal(mbRules.vault_ok_js(lock, null, hugeVault, false, alwaysOk), pionRules.vault_ok_js(lock, null, hugeVault, false, alwaysOk));
-    assert.notEqual(mbRules.vault_ok_js(lock, null, hugeVault, false, alwaysOk), null);
+    assert.notEqual(pionRules.vault_ok_js(lock, null, hugeVault, false, alwaysOk), null);
   });
 
   it("derives deterministic hybrid recovery key pairs from 24-word entropy", () => {

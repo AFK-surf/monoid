@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "present"
+import "sql"
 import "sync"
 
 fn rnc_must(cond : Bool, msg : String) -> Unit {
@@ -325,7 +326,7 @@ test "runtime: newChat asked again after the preset's name changed is made with 
   let first = show(2L)
   rnc_must(rnc_text(first, "presetName") == "Daily", "the preset's name: " + base_codec::json_stringify(first))
   // the preset renamed while the page is away
-  h.prefs.set(IT_WS1 + "\u{1}presetRecords", records("Weekly", 2))
+  rnc_must(store::put_workspace_pref(sess.core.db, IT_WS1, "presetRecords", records("Weekly", 2)) is sql::SqlResult::Ok(_), "write renamed presetRecords")
   sess.core.choose.touched = true
   rpi_flush(h, sess)
   let (answered, made) = rnc_ask(h, sess, 3L)
@@ -338,7 +339,7 @@ test "runtime: newChat asked again after the preset's name changed is made with 
 /// The statements a page asked again (`id`) asks in the message, answered of what was kept or made, by their kind.
 fn rnc_statements(h : Harness, sess : RuntimeSession, id : Int64) -> (Int64, String) {
   let kinds : Map[String, Int] = Map::new()
-  let before = sess.core.db.statements
+  let before = sql::statements(sess.core.db.shell).calls
   sess.core.db.with_read_trace(fn(q : String) -> Unit {
     let at = q.index_of(" FROM ")
     let end = if at >= 0 { at + 40 } else { 30 }
@@ -347,7 +348,7 @@ fn rnc_statements(h : Harness, sess : RuntimeSession, id : Int64) -> (Int64, Str
   }, fn() -> Unit { let _ = rnc_ask(h, sess, id) })
   let said : Array[String] = []
   for k in kinds.keys() { said.push(kinds.get(k).unwrap_or(0).to_string() + "x " + k) }
-  (sess.core.db.statements - before, said.join("; "))
+  (sql::statements(sess.core.db.shell).calls - before, said.join("; "))
 }
 
 test "runtime: newChat asked again answered of what was kept asks fewer statements than made" {

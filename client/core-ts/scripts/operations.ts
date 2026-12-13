@@ -22,7 +22,8 @@ const SAMPLE: Record<string, unknown> = { string: "x", number: 1, boolean: true,
 function reads(name: string, fields: Field[]): boolean {
   const params: Record<string, unknown> = { station: "w/s", account: "a" };
   for (const [k, type] of fields) params[k] = SAMPLE[type];
-  return request(name, params)?.method === "GET";
+  const req = request(name, params);
+  return req?.method === "GET" || (name === "session.deletePreview" && req?.effect.kind === "none");
 }
 const untracked = [...new Set([...rows.filter(([, name, fields]) => reads(name, fields)).map(([, name]) => name), ...QUIET_WRITES])].sort();
 

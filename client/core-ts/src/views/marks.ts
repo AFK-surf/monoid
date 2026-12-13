@@ -59,10 +59,10 @@ export function failureOf(station: string, row: J): string {
   return `${station}/${str(get(row, "id")) ?? `thread:${typeof thread === "number" ? thread : ""}`}@${at}`;
 }
 
-/// A row's state line as its list says it (its agents presented as the chats view has them).
 /// Its row's state line, and the same without its lead (待处理 · , 需要你处理：, 出错：): what the dot before it does not say.
 function stateText(row: J): [string, string] {
-  const shown = isObject(row) && Array.isArray(row.agents) ? { ...row, agents: row.agents.map((a: J) => present.session(a)) } : row;
+  work.markTexts++;
+  const shown = isObject(row) && Array.isArray(row.agents) ? { ...row, agents: row.agents.map(present.agentStated) } : row;
   const line = present.rowStateLine(shown);
   return line === null ? ["", ""] : [line[0], line[2]];
 }
@@ -71,11 +71,13 @@ const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? 
 
 /// What a login's card waiting for them says in 待处理: 需要你登录 gh (only 需要你登录 where its program is not told yet).
 function loginWords(name: string | null): string {
+  work.markTexts++;
   return name !== null ? tr(current(), "core-views.marks.login", { name }) : tr(current(), "core-views.marks.loginAny");
 }
 
 /// What a message that did not go says in 待处理 (未发送：…, as its row's line: views.ts #unsentRow), and without its lead.
 function unsentText(m: J): [string, string] {
+  work.markTexts++;
   const said = format.cleanText(format.plainText(str(get(m, "text")) ?? ""));
   const what = said === "" ? tr(current(), "core-views.file") : said;
   return [tr(current(), "core-views.unsent", { text: what }), what];
@@ -154,21 +156,30 @@ export function workspaceIdsPick(v: Value | undefined): string[] {
   return workspaceIds(okOf(v));
 }
 
+// Store.select gives all pickers the same immutable accounts list. A later occurrence of an id supplies
+// all three fields, even when it leaves one out.
+const workspacesById = new WeakMap<J[], Map<string, J>>();
+function workspaceById(accounts: J, id: string): J {
+  if (!Array.isArray(accounts)) return undefined;
+  let index = workspacesById.get(accounts);
+  if (index === undefined) {
+    index = new Map<string, J>();
+    for (const a of accounts) {
+      for (const w of arr(get(a, "workspaces"))) {
+        const key = get(w, "id");
+        if (typeof key === "string") index.set(key, w);
+      }
+    }
+    workspacesById.set(accounts, index);
+  }
+  return index.get(id);
+}
+
 /// One workspace's name/emoji/icon, picked from the `workspaces` topic alone so editing another workspace does not wake it.
 export function workspaceMetaOf(workspace: string): (v: Value | undefined) => { name: string; emoji: string | null; icon: string | null } {
   return (v) => {
-    let name = workspace;
-    let emoji: string | null = null;
-    let icon: string | null = null;
-    for (const a of arr(okOf(v))) {
-      for (const w of arr(get(a, "workspaces"))) {
-        if (get(w, "id") !== workspace) continue;
-        name = str(get(w, "name")) ?? workspace;
-        emoji = str(get(w, "emoji"));
-        icon = str(get(w, "icon"));
-      }
-    }
-    return { name, emoji, icon };
+    const w = workspaceById(okOf(v), workspace);
+    return { name: str(get(w, "name")) ?? workspace, emoji: str(get(w, "emoji")), icon: str(get(w, "icon")) };
   };
 }
 
@@ -209,7 +220,8 @@ function prefsOfStation(workspace: string, station: string): (v: Value | undefin
 }
 
 /// What a marked row says of itself to its viewer, made of the row alone: whether it waits for them (and what it asks),
-/// its tone and failure as its own, the lists it is in, whether someone else said its last, its state line. Kept with the row (one is the same frozen object while its record is unchanged: db/account.ts
+/// its tone and failure as its own, the lists it is in, whether someone else said its last, which card it is.
+/// Kept with the row (one is the same frozen object while its record is unchanged: db/account.ts
 /// `#cached`), made again for a row that changed, another viewer or another language: every row of every workspace
 /// made again at every switch of workspace was most of what that took (13-20 ms of 14-22 in Hermes, 2 workspaces of
 /// 420 chats, 2026-11-11). What it comes to with what is kept here and not in the row (being archived, answered from
@@ -226,12 +238,8 @@ type RowMade = {
   failure: string | null;
   watch: boolean;
   block: boolean;
-  /// The login its card asking them is of, where it is a login's.
-  login: string | null;
-  /// Its card's answers where 待处理 answers it in its row (`decisions.quickOptions`).
-  quick: string[] | null;
+  card: J;
   byPerson: boolean;
-  text: [string, string];
 };
 const rowsMade = new WeakMap<object, RowMade>();
 
@@ -244,28 +252,51 @@ function rowMade(station: string, row: J, me: J): RowMade {
   work.marked++;
   // (one rule with the sidebar's mark: decisions.attention; what it is once answered from here, rowTone)
   const shown = decisions.attention(row, me);
-  const d = shown === "wait" ? decisions.forViewer(row, me) : null;
+  const d = shown === "wait" ? decisions.readForViewer(row, me) : null;
   const tone = shown === "alert" || shown === "done" ? shown : d !== null ? rowTone(row, me) : null;
   const agents = arr(get(row, "agents"));
+  const card = get(d, "card");
   const made: RowMade = {
     station,
     id,
     email,
     lang,
     asks: d !== null,
-    system: decisions.system(get(d, "card")),
+    system: decisions.system(card),
     seq: get(d, "seq"),
     tone,
     failure: tone === "alert" ? failureOf(station, row) : null,
-    login: decisions.kind(get(d, "card")) === "login" ? (str(get(get(d, "card"), "login")) ?? null) : null,
-    quick: d !== null ? decisions.quickOptions(get(d, "card")) : null,
+    card,
     watch: present.rowWatch(agents) !== null,
     block: get(row, "mine") === true && present.rowState(agents) === "block",
     byPerson: saidByPerson(row),
-    text: stateText(row),
   };
   if (isObject(row)) rowsMade.set(row, made);
   return made;
+}
+
+// Only the open panel needs these. Key them by the same row, viewer and language as the classification,
+// without writing into the shared RowMade. A card without quick answers is a cache hit too.
+const lines = new WeakMap<RowMade, [string, string]>();
+const answers = new WeakMap<RowMade, string[] | null>();
+
+function rowText(row: J, made: RowMade): [string, string] {
+  let line = lines.get(made);
+  if (line === undefined) {
+    line = stateText(row);
+    lines.set(made, line);
+  }
+  return line;
+}
+
+function rowOptions(made: RowMade): string[] | null {
+  let options = answers.get(made);
+  if (options === undefined) {
+    work.markOptions++;
+    options = decisions.quickOptions(made.card);
+    answers.set(made, options);
+  }
+  return options;
 }
 
 type KeptMarkItem = {
@@ -332,6 +363,7 @@ function buildMarkItem(
       return k.item;
     }
   }
+  work.markItems++;
   const item: J = {
     kind,
     workspace,
@@ -397,14 +429,71 @@ export type StationMarkSlice = {
   freshUnread: number;
   said: number;
   elsewhere: number;
-  markedItems: J[];
-  unsentItems: J[];
+  itemCount: number;
+  itemTone: string | null;
+  details: Derived<{ markedItems: J[]; unsentItems: J[] }>;
 };
+
+const mergeItemTone = (cur: string | null, kind: string): string =>
+  kind === "alert" || cur === "alert" ? "alert" : kind === "wait" || cur === "wait" ? "wait" : "done";
 
 export type StationMarkEntry = {
   name: string;
   derived: Derived<StationMarkSlice>;
 };
+
+// Keep the selection made while counting. Rows found only through the outbox go after all stations'
+// marked rows on a tie. They have no RowMade and always have an unsent message.
+type SelectedRow = {
+  row: J;
+  thread: number | null;
+  made: RowMade | null;
+  waits: boolean;
+  unsent: J;
+  tone: string;
+  failure: string | null;
+};
+
+function stationItems(views: Views, id: string, address: string, stationName: string, selected: SelectedRow[]) {
+  const markedItems: J[] = [];
+  const unsentItems: J[] = [];
+  for (const { row, thread, made, waits, unsent, tone, failure } of selected) {
+    const asking = waits ? made : null;
+    const card = asking?.card;
+    const loginId = decisions.kind(card) === "login" ? str(get(card, "login")) : null;
+    // Read the program and expiry inside the panel's computation so changes update it without recounting rows.
+    const login = loginId !== null && unsent === undefined ? views.loginOf(address, loginId) : null;
+    let text: string;
+    let what: string;
+    if (unsent !== undefined || made === null) [text, what] = unsentText(unsent);
+    else if (loginId !== null) text = what = loginWords(login?.name ?? null);
+    else [text, what] = rowText(row, made);
+    const seq = tone === "done" ? get(get(row, "last"), "seq") : asking?.seq;
+    const at = get(row, "lastActiveAt");
+    const items = made === null ? unsentItems : markedItems;
+    items.push(
+      buildMarkItem(
+        tone,
+        id,
+        address,
+        stationName,
+        get(row, "id") ?? null,
+        thread,
+        str(get(row, "title")) ?? "",
+        text,
+        what,
+        typeof at === "number" ? at : 0,
+        typeof seq === "number" ? seq : null,
+        failure,
+        loginId,
+        typeof login?.ends === "number" ? login.ends : null,
+        asking !== null && unsent === undefined ? rowOptions(asking) : null,
+        row,
+      ),
+    );
+  }
+  return { markedItems, unsentItems };
+}
 
 function computeStationMark(
   views: Views,
@@ -433,7 +522,8 @@ function computeStationMark(
   let freshUnread = 0;
   let said = 0;
   let elsewhere = 0;
-  const markedItems: J[] = [];
+  let itemTone: string | null = null;
+  const selected: SelectedRow[] = [];
   const rows = views.markedOf(address);
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -444,7 +534,10 @@ function computeStationMark(
     const thread = get(row, "thread");
     const threadNum = typeof thread === "number" ? thread : null;
     // (words sent here settle no system card: its station keeps it waiting, and so do the badge and pending list)
-    const waits = made.asks && (made.system || !(threadNum !== null && local.answered(address, threadNum, typeof made.seq === "number" ? made.seq : 0)));
+    const cardSeq = typeof made.seq === "number" ? made.seq : 0;
+    // (a card let go or closed here asks no more, of any kind, until its row says so: pion `card_settled`)
+    const settled = made.asks && threadNum !== null && local.cardSettled(address, threadNum, cardSeq);
+    const waits = made.asks && !settled && (made.system || !(threadNum !== null && local.answered(address, threadNum, cardSeq)));
     const unsent = threadNum !== null && failed.size > 0 ? failed.get(threadNum) : undefined;
     if (unsent !== undefined && unsentSaid !== null) unsentSaid.add(threadNum!);
     // A chat they silenced (`chat.mute`) wants them only for what asks them by name: a card or need of theirs, a
@@ -483,44 +576,10 @@ function computeStationMark(
     // waits for its person (2026-12-09: turning off the badge's cards took them out of 待处理 too); its unread only
     // those the badge counts (unread is not asked of them, so where it is not counted it is not listed).
     if (tone === "alert" || tone === "wait" || (!seen && tone === "done" && (byPerson ? kinds.message : kinds.done))) {
-      // (a login's card: what it asks in its own words, 需要你登录 gh, the program as its station told it)
-      const login = waits && unsent === undefined && made.login !== null ? views.loginOf(address, made.login) : null;
-      const loginAsk = waits && unsent === undefined && made.login !== null ? loginWords(login?.name ?? null) : null;
-      const [text, what] = unsent !== undefined ? unsentText(unsent) : loginAsk !== null ? [loginAsk, loginAsk] : made.text;
-      const itemLogin = waits && made.login !== null ? made.login : null;
-      const itemLoginEnds = waits && typeof login?.ends === "number" ? login.ends : null;
-      const itemSeq =
-        waits && typeof made.seq === "number"
-          ? made.seq
-          : !(waits && typeof login?.ends === "number") && tone === "done" && typeof get(get(row, "last"), "seq") === "number"
-            ? (get(row, "last").seq as number)
-            : null;
-      const itemFailure = tone === "alert" && failure !== null ? failure : null;
-      const lastAt = get(row, "lastActiveAt");
-      const at = typeof lastAt === "number" ? lastAt : 0;
-      markedItems.push(
-        buildMarkItem(
-          tone!,
-          id,
-          address,
-          stationName,
-          get(row, "id") ?? null,
-          threadNum,
-          str(get(row, "title")) ?? "",
-          text,
-          what,
-          at,
-          itemSeq,
-          itemFailure,
-          itemLogin,
-          itemLoginEnds,
-          waits && unsent === undefined ? made.quick : null,
-          row,
-        ),
-      );
+      itemTone = mergeItemTone(itemTone, tone);
+      selected.push({ row, thread: threadNum, made, waits, unsent, tone, failure });
     }
   }
-  const unsentItems: J[] = [];
   // (a chat whose message did not go and that asks nothing else, unread or not: not among those found by their columns)
   if (failed.size > 0) {
     for (const [thread, unsent] of failed) {
@@ -531,29 +590,8 @@ function computeStationMark(
       if (get(row, "mine") === true) mineAlert++;
       if (present.rowWatch(arr(get(row, "agents"))) !== null) watchAlert++;
       freshAlert++;
-      const [text, what] = unsentText(unsent);
-      const lastAt = get(row, "lastActiveAt");
-      const at = typeof lastAt === "number" ? lastAt : 0;
-      unsentItems.push(
-        buildMarkItem(
-          "alert",
-          id,
-          address,
-          stationName,
-          get(row, "id") ?? null,
-          thread,
-          str(get(row, "title")) ?? "",
-          text,
-          what,
-          at,
-          null,
-          null,
-          null,
-          null,
-          null,
-          row,
-        ),
-      );
+      itemTone = "alert";
+      selected.push({ row, thread, made: null, waits: false, unsent, tone: "alert", failure: null });
     }
   }
   return {
@@ -571,8 +609,9 @@ function computeStationMark(
     freshUnread,
     said,
     elsewhere,
-    markedItems,
-    unsentItems,
+    itemCount: selected.length,
+    itemTone,
+    details: computed(() => stationItems(views, id, address, stationName, selected)),
   };
 }
 
@@ -597,7 +636,7 @@ const itemUrgency = (item: J): number => (typeof item.login === "string" ? -1 : 
 
 /// One workspace's mark (`marks`'s `workspaces[id]`), made of its own stations' memoized slices and `prefs`, what of the
 /// prefs it reads (`prefsOf`). Views keeps it for the workspace (`markOf`): which workspace is shown is nothing of it.
-export function workspaceMark(views: Views, local: Local, id: string, prefs: J, byStation?: Map<string, StationMarkEntry>): J {
+export function workspaceMark(views: Views, local: Local, id: string, prefs: J, byStation?: Map<string, StationMarkEntry>, summary = false): J {
   work.workspaceMarks++;
   const meta = views.workspaceMeta(id);
   const name = meta.name;
@@ -613,6 +652,8 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   const fresh = new Counts();
   let said = 0;
   let elsewhere = 0;
+  let itemCount = 0;
+  let itemTone: string | null = null;
   const items: J[] = [];
   const unsentTail: J[] = [];
   // (their addresses and names alone: not each one's link, which comes and goes: Views `stationsNamed`)
@@ -651,26 +692,41 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
     fresh.unread += slice.freshUnread;
     said += slice.said;
     elsewhere += slice.elsewhere;
-    for (let j = 0; j < slice.markedItems.length; j++) items.push(slice.markedItems[j]);
-    for (let j = 0; j < slice.unsentItems.length; j++) unsentTail.push(slice.unsentItems[j]);
+    itemCount += slice.itemCount;
+    if (slice.itemTone !== null) itemTone = mergeItemTone(itemTone, slice.itemTone);
+    if (!summary) {
+      const { markedItems, unsentItems } = slice.details.get();
+      for (let j = 0; j < markedItems.length; j++) items.push(markedItems[j]);
+      for (let j = 0; j < unsentItems.length; j++) unsentTail.push(unsentItems[j]);
+    }
   }
   if (byStation !== undefined && byStation.size > stations.length) {
     const active = new Set(stations.map((s) => s.address));
     for (const addr of byStation.keys()) if (!active.has(addr)) byStation.delete(addr);
   }
-  for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
-  // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
-  if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
-  // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
-  let quick = 0;
-  for (let j = 0; j < items.length; j++) {
-    if (items[j].options === undefined) continue;
-    if (quick < decisions.QUICK_ITEMS) quick++;
-    else items[j] = withoutOptions(items[j]);
+  if (!summary) {
+    for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
+    // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
+    if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
+    // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
+    let quick = 0;
+    for (let j = 0; j < items.length; j++) {
+      if (items[j].options === undefined) continue;
+      if (quick < decisions.QUICK_ITEMS) quick++;
+      else items[j] = withoutOptions(items[j]);
+    }
   }
   const badge = badgeOf(prefs, fresh, said);
   // (its name and mark once, for 待处理's group of it: not on each of its items, 2026-11-16)
-  const mark: J = { alert: counts.alert, unread: counts.unread, badge, items, workspaceName: name, ...look };
+  const mark: J = {
+    alert: counts.alert,
+    unread: counts.unread,
+    badge,
+    items,
+    ...(summary ? { itemCount, ...(itemTone !== null ? { itemTone } : {}) } : {}),
+    workspaceName: name,
+    ...look,
+  };
   if (counts.wait > 0) mark.wait = counts.wait;
   if (elsewhere > 0) mark.elsewhere = elsewhere;
   const tone = counts.tone();
@@ -695,21 +751,25 @@ const withOthers = new WeakMap<object, { tone: string | null; label: string | nu
 /// workspace: asked of the one shown (`workspace`), a new subscription at every switch went out whole (24.6 KB of the
 /// real-size two, shaped again, 2.4 ms in Hermes on a Mac Studio before 大屏's list could be made) for the one field
 /// that differed.
-export function marks(views: Views): Value {
+export function marks(views: Views, summary = false): Value {
   const { kinds } = views.prefsPart(marksPrefs);
   const ids = views.workspaceIds();
-  const made = ids.map((id) => [id, views.markOf(id)] as [string, J]);
+  const counts = new Counts();
+  const made = ids.map((id) => {
+    const mark = views.markOf(id, summary);
+    counts.alert += mark.alert;
+    counts.wait += mark.wait ?? 0;
+    counts.unread += mark.unread;
+    return mark;
+  });
   const lang = current();
   const all: Record<string, J> = {};
   let total = 0;
-  for (const [id, mark] of made) {
-    const others = new Counts();
-    for (const [other, m] of made) {
-      if (other === id) continue;
-      others.alert += m.alert;
-      others.wait += m.wait ?? 0;
-      others.unread += m.unread;
-    }
+  // workspaceIds lists each workspace once, including those whose badge is silenced.
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const mark = made[i];
+    const others = new Counts(counts.alert - mark.alert, counts.wait - (mark.wait ?? 0), counts.unread - mark.unread);
     const tone = others.tone();
     const label = tone === null ? null : tr(lang, "core-views.marks.others", { label: others.labelIn(lang) });
     const was = withOthers.get(mark);

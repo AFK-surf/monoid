@@ -187,19 +187,22 @@ fn LiveNow::take(self : LiveNow, event : base_codec::Json, now : Int64) -> (Bool
     }
     return (true, told)
   }
-  if kind == "phase" {
-    self.phase = Some((live_text(event, "phase"), now))
-  } else if kind == "start" {
-    let id = live_text(event, "id")
-    let mut started = base_codec::json_int64(now)
-    let kept : Array[base_codec::Json] = []
-    for s in self.steps {
-      if live_text(s, "id") == id {
-        match base_codec::json_get(s, "startedAt") { Some(at) => started = at; None => () }
-      } else {
-        kept.push(s)
+  if kind == "phase" || kind == "start" {
+    let (kept, previous, retired) = sessions_jobs_live::advance_steps(self.steps, event)
+    let mut rate : Option[Int] = None
+    for old in retired {
+      match self.rate_step_ended(old, now.to_double()) {
+        Some(r) => rate = Some(r)
+        None => ()
       }
     }
+    if kind == "phase" {
+      self.steps = kept
+      self.phase = Some((live_text(event, "phase"), now))
+      return (true, rate)
+    }
+    let id = live_text(event, "id")
+    let started = previous.unwrap_or(base_codec::json_int64(now))
     let step : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
       ("step", base_codec::json_get(event, "step").unwrap_or(base_codec::json_str("text"))),
@@ -211,6 +214,7 @@ fn LiveNow::take(self : LiveNow, event : base_codec::Json, now : Int64) -> (Bool
     step.push(("startedAt", started))
     kept.push(base_codec::json_obj(step))
     self.steps = kept
+    return (true, rate)
   } else if kind == "end" {
     let id = live_text(event, "id")
     let kept : Array[base_codec::Json] = []

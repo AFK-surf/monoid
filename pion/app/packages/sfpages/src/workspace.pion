@@ -142,7 +142,9 @@ pub fn workspace_pull_node(button : view::View, src : sfbase::Source) -> Unit {
 
 ///|
 fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, along : view::Along, drag : Option[WorkspaceDrag], side? : view::Side) -> Unit {
-  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, along=along, side?=side, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, hugs_wide=true, popover=true)
+  let anchored = !(from is sf::Anchor::Unanchored)
+  let w : Option[Double] = if anchored { Some(224.0) } else { None }
+  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, w?=w, along=along, side?=side, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, hugs_wide=true, heads_itself=anchored, popover=true)
 }
 
 ///|
@@ -260,13 +262,19 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     let account = fn() { if accounts_many() { w().email } else { "" } }
     sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, end=fn(r) { ws_pin_node(r, src, id, fn() { held.get() is Some(_) }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
+  // (narrow or touch anchored popovers keep the title; bottom sheets draw their own title, and desktop mouse popovers
+  // sit right beside the workspace switcher so a redundant header is omitted)
+  v.show(fn() { sf::in_small_panel_node(v) && (sf::theme().touch || sf::layout(v.window_w()) is sf::Layout::Small) }, fn(h) {
+    sf::panel_head_node(h, fn() { sf::t("android-misc.workspace.sheet.title") }, loc="src/sfpages/workspace.pion@stillfail") |> ignore
+  }, loc="src/sfpages/workspace.pion@stillfail")
   v.show(fn() { in_view().0 is Some(_) }, fn(h) {
     sf::style_node(h, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
     ws_invitations_node(h, src, close)
   }, loc="src/sfpages/workspace.pion@stillfail")
   if compact {
     v.box(fn(list) {
-      sf::style_node(list, fn() { ws_list_compact() }, loc="src/sfpages/workspace.pion@stillfail")
+      let gap = ws_row_gap(list)
+      sf::style_node(list, fn() { if gap > 0.0 { ws_list.then(ws_list_apart) } else { ws_list_compact() } }, loc="src/sfpages/workspace.pion@stillfail")
       // (each block in a box of no padding of its own: what comes and goes down a column closes its way to none of
       // what it holds, its padding not)
       list.each(blocks, fn(k) { k }, fn(row, k) { row.box(fn(b) { block(b, k.untracked()) }, loc="src/sfpages/workspace.pion@stillfail") |> ignore }, loc="src/sfpages/workspace.pion@stillfail")
@@ -294,8 +302,9 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       |> ignore
       room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(body) {
         body.box(fn(col) {
-          sf::style_node(col, fn() { ws_list }, loc="src/sfpages/workspace.pion@stillfail")
-          let moved = ListReorder::new(col, room, scroll, blocks, pitch=ws_block_est, side=ws_block_est, measured=true, save=fn(id, to, done) {
+          let gap = ws_row_gap(col)
+          sf::style_node(col, fn() { if gap > 0.0 { ws_list.then(ws_list_apart) } else { ws_list } }, loc="src/sfpages/workspace.pion@stillfail")
+          let moved = ListReorder::new(col, room, scroll, blocks, pitch=ws_block_est, side=ws_block_est, measured=true, gap=gap, save=fn(id, to, done) {
             guard collections::arr_get(signals::untracked(blocks), to) is Option::Some(onto) else { return done(false) }
             sfbase::move_workspace_told(src, id, onto, done)
           })
@@ -325,9 +334,9 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
   }
   // (down the panel's column: making its way in as a workspace comes into view, closing it as none is)
   v.show(fn() { in_view().0 is Some(_) }, fn(foot) {
-    // (8 over the sheet's foot on 小屏; beside what opened it, as tall as what it holds, the panel's own room under its
-    // last row alone, as over its title: an 8 more there left its foot looking heavier than its head)
-    sf::style_node(foot, fn() { if sf::layout(foot.window_w()) is sf::Layout::Small { ws_foot() } else { ws_foot_beside } }, loc="src/sfpages/workspace.pion@stillfail")
+    // (8 over the sheet's foot; in a floating popover beside what opened it—even on a narrow desktop window—no extra 8
+    // under the last row so its bottom pill stays concentric with the popover's 24pt corner at 6pt inset)
+    sf::style_node(foot, fn() { if sf::in_small_panel_node(foot) { ws_foot_beside } else { ws_foot() } }, loc="src/sfpages/workspace.pion@stillfail")
     // (a line between the list and what follows it, where the list's rows' grounds reach: there is always the one in
     // use over it and these under it, so it is never one of two side by side nor at an end)
     foot.box(fn(r) {
@@ -336,29 +345,42 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       sf::panel_rule_node(r, loc="src/sfpages/workspace.pion@stillfail")
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
-    // (its line under it only in a sheet or a dialog: in a small panel beside the rail every action one line, as tall
-    // as the others)
-    let small = sf::in_small_panel_node(foot)
-    sfbase::workspace_row_node(foot, fn() { sf::t("android-misc.workspace.addAccount") }, fn() { if small { "" } else { sf::t("android-misc.workspace.addAccount.sub") } }, icon="log-in", fn() {
-      close()
-      (src.sign_in)()
-    }, loc="src/sfpages/workspace.pion@stillfail")
-    // (in place of the list: one over another is not stacked)
-    sfbase::workspace_row_node(foot, fn() { sf::t("android-misc.workspace.new") }, fn() { "" }, icon="plus", fn() {
-      close()
-      open_new_workspace(src)
-    }, loc="src/sfpages/workspace.pion@stillfail")
-    // (a link someone sent, pasted: an invitation not listed here, whichever account it was sent to; not on a phone,
-    // where the sheet fits what it holds up to its share of the window and a third row there grows it past that as it
-    // rises: a link opens the app there, the landing has it, and 新建 workspace's page offers it under its fields)
-    foot.show(fn() { !(sf::layout(foot.window_w()) is sf::Layout::Small) }, fn(by) {
-      sfbase::workspace_row_node(by, fn() { sf::t("android-misc.invite.byLink") }, fn() { "" }, icon="link", fn() {
+    foot.box(fn(actions) {
+      let gap = ws_row_gap(actions)
+      sf::style_node(actions, fn() { if gap > 0.0 { ws_list.then(ws_list_apart) } else { ws_list } }, loc="src/sfpages/workspace.pion@stillfail")
+      // (in place of the list: one over another is not stacked)
+      sfbase::workspace_row_node(actions, fn() { sf::t("android-misc.workspace.new") }, fn() { "" }, icon="plus", fn() {
         close()
-        (invite_link_said.v)()
+        open_new_workspace(src)
+      }, loc="src/sfpages/workspace.pion@stillfail")
+      // (a link someone sent, pasted: an invitation not listed here, whichever account it was sent to; not on a phone,
+      // where the sheet fits what it holds up to its share of the window and a third row there grows it past that as it
+      // rises: a link opens the app there, the landing has it, and 新建 workspace's page offers it under its fields)
+      actions.show(fn() { !(sf::layout(actions.window_w()) is sf::Layout::Small) }, fn(by) {
+        sfbase::workspace_row_node(by, fn() { sf::t("android-misc.invite.byLink") }, fn() { "" }, icon="link", fn() {
+          close()
+          (invite_link_said.v)()
+        }, loc="src/sfpages/workspace.pion@stillfail")
+      }, loc="src/sfpages/workspace.pion@stillfail")
+      sfbase::workspace_row_node(actions, fn() { sf::t("android-misc.workspace.addAccount") }, fn() { "" }, icon="user-plus", fn() {
+        close()
+        (src.sign_in)()
       }, loc="src/sfpages/workspace.pion@stillfail")
     }, loc="src/sfpages/workspace.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
+
+///|
+/// How far apart the list's rows in `col` stand: 2 where each has a pill of its own for a ground (a mouse's, beside
+/// what opened it: workspace_row_node), so the one in use and the one under the pointer never run into one shape.
+fn ws_row_gap(col : view::View) -> Double {
+  if sf::in_small_panel_node(col) && !sf::theme().touch { 2.0 } else { 0.0 }
+}
+
+///|
+/// The list's rows that far apart.
+// moved to 00_init_order.pion: ws_list_apart
 
 ///|
 /// How tall a block of the list is taken to be before it is first laid out.
@@ -409,20 +431,18 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
 /// (the rail then has a key of its own for it, pressed to switch to it at once: sfdesk's rail_workspaces_node), shown
 /// to a mouse on the others only while it is over their row, so the list is not a column of pins; a finger's, which
 /// hovers over nothing, sees every row's. Pressed, kept there or taken off (@sfbase.pin_workspace_told), the list left
-/// open. Its column as wide whether it shows or not: what is before it never moves under the hand. Once a row is
-/// pressed to switch (`switching`) the pointer over a row shows none: the list stays as it was at the press till it is
-/// gone. Not on a phone, which has no rail.
+/// open. Mounted only while shown so unpinned resting rows keep their trailing mark counts flush with the right edge.
+/// Once a row is pressed to switch (`switching`) the pointer over a row shows none: the list stays as it was at the
+/// press till it is gone. Not on a phone, which has no rail.
 fn ws_pin_node(parent : view::View, src : sfbase::Source, id : String, switching : () -> Bool) -> Unit {
   let on = fn() { sfbase::workspace_pinned(src, id) }
-  parent.show(fn() { !(sf::layout(parent.window_w()) is sf::Layout::Small) }, fn(p) {
+  parent.show(fn() { !(sf::layout(parent.window_w()) is sf::Layout::Small) && (on() || !sf::pointer_rests() || sf::lit_in_node(parent) && !switching()) }, at_once=true, fn(p) {
     p.shrink(.Is(0.0), loc="src/sfpages/workspace.pion@stillfail").width(.Is(Some(ws_pin_side)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
     sf::first_line_node(p, .Ui, fn(c) {
-      c.show(fn() { on() || !sf::pointer_rests() || sf::lit_in_node(parent) && !switching() }, at_once=true, fn(k) {
-        sf::icon_button_node(k, "pin", fn() { sf::t(if on() { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }) }, fn() {
-          sfbase::pin_workspace_told(src, id, !signals::untracked(on), fn(_) { })
-        }, size=ws_pin_side, icon_size=ws_pin_icon, grounded=false, on=on, loc="src/sfpages/workspace.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/workspace.pion@stillfail")
+      sf::icon_button_node(c, "pin", fn() { sf::t(if on() { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }) }, fn() {
+        sfbase::pin_workspace_told(src, id, !signals::untracked(on), fn(_) { })
+      }, size=ws_pin_side, icon_size=ws_pin_icon, grounded=false, on=on, loc="src/sfpages/workspace.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/workspace.pion@stillfail")

@@ -399,6 +399,11 @@ CREATE TABLE IF NOT EXISTS kept_chats (
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
 );
+-- A member's keyed message's answer, kept by a Pion station with the message (host_mesh member_once_store.pion,
+-- station_store KEPT_SENDS_DDL: the same text), read here as the station is taken up (sessions/hub.ts
+-- \`takeUpKeptSends\`) and let go past its ten minutes (\`dropKeptSendsPast\`): never written here.
+CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));
+CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);
 -- A card closed by its viewer or withdrawn by its author.
 CREATE TABLE IF NOT EXISTS closed_cards (
   thread INTEGER NOT NULL,
@@ -676,6 +681,14 @@ CREATE TABLE IF NOT EXISTS handover_in (
   id TEXT PRIMARY KEY,
   ctx TEXT NOT NULL
 );
+-- The chats a person started past their account's concurrency cap (a retry or a reply to one queued by it: accounts.ts
+-- runOn forceCap), by session, the profile it was let on: on that profile the cap never queues it again (host_sessions
+-- cap_queue.pion, the same statements). Gone with its session.
+CREATE TABLE IF NOT EXISTS cap_admitted (
+  session TEXT PRIMARY KEY,
+  profile TEXT NOT NULL,
+  at INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS host_15m (
   quarter INTEGER PRIMARY KEY,
   cpu_last_at INTEGER NOT NULL,
@@ -941,6 +954,26 @@ export const DEFAULT_HIDDEN_ASKED = `CREATE TRIGGER IF NOT EXISTS default_hidden
 WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN
   UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;
 END;`;
+
+/// Keep the last agent post for Pion progress reminders across handovers (silent_progress.pion).
+/// Both engines start recording new posts on upgrade without reading the message history.
+export function addProgressLastPost(db: DatabaseSync): void {
+  const hasObject = db.prepare("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?");
+  if (hasObject.get("table", "progress_last_post") && hasObject.get("trigger", "progress_last_post_add")) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS progress_last_post (author TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS progress_last_post_add AFTER INSERT ON entries
+WHEN NEW.author_kind='agent' AND NEW.kind='message' BEGIN
+  INSERT INTO progress_last_post(author,at) VALUES(NEW.author,NEW.at)
+  ON CONFLICT(author) DO UPDATE SET at=excluded.at WHERE excluded.at>progress_last_post.at;
+END;`);
+    db.exec("COMMIT");
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
 
 /// add_watch_column: the column watching jobs came with (jobs.watch).
 export function addWatchColumn(db: DatabaseSync): void {
@@ -1625,7 +1658,21 @@ export function addTellIndexes(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS sessions_put_away ON sessions (archived_at, key) WHERE archived_at IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model)");
+  addThreadSessionsJoinedIndex(db);
   addEffortIndex(db);
+}
+
+/// Bounded `thread_sessions_thread_joined` installation (as `addEffortIndex`): installs on new or small stores
+/// (<= 64 rows) inside `BEGIN IMMEDIATE`, skipping large older stores so opening never blocks on full-table index creation.
+function addThreadSessionsJoinedIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_sessions_thread_joined'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM thread_sessions LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS thread_sessions_thread_joined ON thread_sessions (thread, joined_at) WHERE connect != 'chat'");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 /// As for messages, a large older store cannot install a native time index without scanning it under a writer lock.

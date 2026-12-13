@@ -264,5 +264,11 @@ test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s,
   debug_assert(h_reach.is_host_unreachable("st-host"), "unreached marks host unreachable")
   sharing.note_host_reachability("st-host", false)
   debug_assert(!h_reach.is_host_unreachable("st-host"), "reachable answer clears unreachable")
+  sharing.claim_borrowed_slot(t0 + 6000L, "sub-b", "legacy", false, reply)
+  sharing.slot_claim_answered(None, sharing.next, Err("unknown share request share.slotClaim"), false)
+  debug_assert(reply.try_recv() == Ok(Some(Ok(SLOT_LEGACY))), "explicit legacy reply")
+  let calls = sharing.next
+  sharing.claim_borrowed_slot(t0 + 6100L, "sub-b", "legacy-again", false, reply)
+  debug_assert(sharing.next == calls && reply.try_recv() == Ok(Some(Ok(SLOT_LEGACY))), "cached legacy host, no second RPC")
   let _ = remove_tree_under_root("/tmp", root)
 }

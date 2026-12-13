@@ -17,8 +17,8 @@ export type StarsKept = { modelStars(ws: string, sub: string): string | null; pu
 
 export type StarsDeps = { kept: StarsKept; told?: (ws: string, sub: string) => void };
 
-/// A PUT /stars body is so large at most (STARS_MOST models of keys STAR_KEY_MOST long fit in it many times over).
-const BODY_MOST = 256 * 1024;
+/// A PUT /stars body is so large at most (STARS_MOST active + GONE_STARS_MOST tombstones fit in it).
+const BODY_MOST = 1024 * 1024;
 
 export function routes({ kept, told }: StarsDeps): Route[] {
   // (each person's as last read or written: read by its key once)
@@ -63,7 +63,12 @@ export function routes({ kept, told }: StarsDeps): Route[] {
         const ws = r.viewer.workspace;
         const sub = r.viewer.sub;
         const was = read(ws, sub);
-        const now = mergeStars(was, given);
+        let now: Stars;
+        try {
+          now = mergeStars(was, given);
+        } catch (e) {
+          return e instanceof RecordRefusal ? error(400, e.message) : error(500, (e as Error)?.message ?? String(e));
+        }
         if (canonical(now) !== canonical(was)) {
           kept.putModelStars(ws, sub, JSON.stringify(now));
           held.set(keyOf(ws, sub), now);

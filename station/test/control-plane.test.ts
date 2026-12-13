@@ -289,3 +289,62 @@ test("ControlPlane layer flushes and detaches stationLog before closing CloudTra
   await stationLog.flush();
   assert.deepEqual(received, ["stopping before close"]);
 });
+
+test("ControlPlane.notify splits >20 recipients per notice and >50 notices per POST to match Cloud limits", async (t) => {
+  const { fake, plane } = await enrolled(t, "stillfail");
+  const makeNotice = (session: string, seq: number, recipients: number) => ({
+    to: Array.from({ length: recipients }, (_, i) => `u${i}@example.com`),
+    kind: "done",
+    session,
+    thread: 1,
+    seq,
+    title: "Build",
+    by: "agent",
+    text: "finished",
+    at: 1_000,
+  });
+
+  // 1) Single notice with 45 recipients -> 1 POST with 3 notices (20, 20, 5), fields preserved.
+  const start1 = fake.asked.length;
+  await Effect.runPromise(plane.notify([makeNotice("s1", 7, 45)]));
+  const posts1 = fake.asked.slice(start1).filter((a) => a.path === "/v1/stations/notify");
+  assert.equal(posts1.length, 1);
+  const body1 = JSON.parse(posts1[0]!.body.toString());
+  assert.equal(body1.workspace, undefined);
+  assert.equal(body1.notices.length, 3);
+  assert.deepEqual(body1.notices.map((n: any) => n.to.length), [20, 20, 5]);
+  assert.deepEqual(body1.notices.flatMap((n: any) => n.to), Array.from({ length: 45 }, (_, i) => `u${i}@example.com`));
+  for (const n of body1.notices) {
+    assert.deepEqual([n.session, n.seq, n.kind, n.text], ["s1", 7, "done", "finished"]);
+  }
+
+  // 2) Combined: 30 notices * 45 recipients -> 90 expanded notices -> 2 POSTs (50, 40), workspace preserved.
+  const start2 = fake.asked.length;
+  const many = Array.from({ length: 30 }, (_, i) => makeNotice(`s-${i}`, i, 45));
+  await Effect.runPromise(plane.notify(many, "01J00000000000000000000001"));
+  const posts2 = fake.asked.slice(start2).filter((a) => a.path === "/v1/stations/notify");
+  assert.equal(posts2.length, 2);
+  let totalNotices = 0;
+  let totalRecipients = 0;
+  for (const p of posts2) {
+    const body = JSON.parse(p.body.toString());
+    assert.equal(body.workspace, "01J00000000000000000000001");
+    assert.ok(body.notices.length > 0 && body.notices.length <= 50);
+    totalNotices += body.notices.length;
+    for (const n of body.notices) {
+      assert.ok(n.to.length > 0 && n.to.length <= 20);
+      totalRecipients += n.to.length;
+    }
+  }
+  assert.equal(totalNotices, 90);
+  assert.equal(totalRecipients, 30 * 45);
+
+  // 3) Manager-only notice (empty `to`) preserved; empty input sends 0 POSTs.
+  const start3 = fake.asked.length;
+  await Effect.runPromise(plane.notify([{ to: [], audience: "managers", kind: "billed", session: "billed:claude", thread: 0, seq: null, title: "ws", by: "Claude", text: "api", at: 1_000 }]));
+  assert.equal(fake.asked.slice(start3).filter((a) => a.path === "/v1/stations/notify").length, 1);
+
+  const start4 = fake.asked.length;
+  await Effect.runPromise(plane.notify([]));
+  assert.equal(fake.asked.slice(start4).filter((a) => a.path === "/v1/stations/notify").length, 0);
+});

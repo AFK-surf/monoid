@@ -65,6 +65,7 @@ struct InferJob {
 // A generated title for the sessions actor to keep (`setGeneratedTitle`), its answer (the chat) given back to the
 // wait-pool thread that answers the member.
 pub struct TitleDone {
+  expired : AtomicInt
   thread : Int64
   title : String
   revision : Int
@@ -169,8 +170,20 @@ fn apply_generated_title(db : sql_db::Db, thread : Int64, title : String, revisi
 }
 
 // The sessions actor keeps a generated title only if it is still the latest asked and no person named the chat since.
+fn TitleDone::expire(self : TitleDone) -> Unit {
+  // A later request rejected by the pool can restore a previous id. The
+  // queued result itself must stay invalid in that case too.
+  self.expired.store(1)
+  release_title_ask(self.thread,self.id)
+}
+
+fn TitleDone::apply_if_live(self : TitleDone, db : sql_db::Db) -> Result[Bool,String] {
+  if self.expired.load() != 0 { release_title_ask(self.thread,self.id); return Ok(false) }
+  apply_generated_title(db,self.thread,self.title,self.revision,self.id)
+}
+
 fn keep_title(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, done : TitleDone) -> Unit {
-  match apply_generated_title(db, done.thread, done.title, done.revision, done.id) {
+  match done.apply_if_live(db) {
     Ok(false) => {
       let _ = done.reply.send(coded(409, words(w, owner.data, done.lang, "station.title.changed"), "station.title.changed"))
       return
@@ -307,11 +320,12 @@ fn fallback_model(ip : InferProfile, row_model : Option[String]) -> Result[Optio
   if station_drivers::profile_all_models_disabled(ip.p) { return Err(()) }
   match row_model {
     Some(m) => {
-      if !ip.refuses(Some(m)) { return Ok(Some(ip.spelled(m))) }
+      match ip.spelling(m) { Some(own) => return Ok(Some(own)); None => () }
+      if !ip.refuses(Some(m)) { return Ok(Some(m)) }
       let pool = model_pool(ip)
       if pool.length() > 0 { Ok(Some(pool[0])) } else { Err(()) }
     }
-    None => Ok(if ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None })
+    None => Ok(if (ip.p.allowed_models is Some(_)) || ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None })
   }
 }
 
@@ -498,7 +512,7 @@ fn title_candidate_in(db : sql_db::Db, data : String, cfg : base_codec::Json, ro
     } else {
       match row_model {
         Some(m) => match ip.spelling(m) { Some(s) => Some(s); None => if ip.refuses(Some(m)) { if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } else { Some(m) } }
-        None => if ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None }
+        None => if (ip.p.allowed_models is Some(_)) || ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None }
       }
     }
     return Some(Candidate::{row:row,ip:ip,runtime:rt,model:model,completion:if rt == "api" { completion } else { None },tier:"fallback",chosen:false})

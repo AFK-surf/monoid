@@ -26,6 +26,8 @@ pub struct PressWait {
   priv stay : (Int, Int)
   priv shown : Int
   priv mut held : Option[sf::ChoiceHeld]
+  // (timed as a wait of the interaction under way till it ends: interaction_wait_began)
+  priv mut timed : Bool
 }
 
 ///|
@@ -66,12 +68,14 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     stay: signals::untracked(fn() { app.nav.top_stay() }),
     shown: sf::last_presented(),
     held: Option::None,
+    timed: false,
   }
   if signals::untracked(ready) {
     w.waiting = false
     go()
     return w
   }
+  w.timed = signals::untracked(fn() { interaction_wait_began("press", app.nav.top()) })
   // (pressed as a menu's item: the menu held open as it was while it waits)
   w.held = if holds { sf::choice_held() } else { Option::None }
   if (most, ui::view_tree()) is (Some(ms), Some(tree)) {
@@ -93,10 +97,12 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
         match w.held {
           Some(h) => {
             w.held = Option::None
+            w.timed_end(true, false)
             w.end()
             h.close_then(go)
           }
           Option::None => {
+            w.timed_end(true, false)
             w.end()
             go()
           }
@@ -143,7 +149,14 @@ fn PressWait::answered(self : PressWait) -> Unit {
         Option::None => ()
       }
       // (the menu it holds steps on to what it opens apart from the answer that told it: @sf.ChoiceHeld::answer)
-      h.answer(fn() { self.still_pressed() }, self.go, self.let_go)
+      // (its wait over as the menu steps on: to what it opens, or, gone meanwhile, given up)
+      h.answer(fn() { self.still_pressed() }, fn() {
+        self.timed_end(false, false)
+        (self.go)()
+      }, fn() {
+        self.timed_end(false, true)
+        (self.let_go)()
+      })
     }
     Option::None => {
       self.end()
@@ -159,6 +172,16 @@ fn PressWait::still_pressed(self : PressWait) -> Bool {
 }
 
 ///|
+/// Its wait over as the interaction it was timed in has it (interaction_wait_ended), once: `cut` done by its most as it
+/// was, `cancelled` given up.
+fn PressWait::timed_end(self : PressWait, cut : Bool, cancelled : Bool) -> Unit {
+  if self.timed {
+    self.timed = false
+    interaction_wait_ended(cut, cancelled, [])
+  }
+}
+
+///|
 /// Whether it still waits.
 pub fn PressWait::waiting(self : PressWait) -> Bool {
   self.waiting
@@ -169,6 +192,7 @@ pub fn PressWait::waiting(self : PressWait) -> Bool {
 /// again, what it opened holding it), or it was done.
 pub fn PressWait::end(self : PressWait) -> Unit {
   self.waiting = false
+  self.timed_end(false, false)
   // (the menu it held closed for what it opens, which comes in its place)
   match self.held {
     Some(h) => h.close(chosen=true)
@@ -190,6 +214,7 @@ pub fn PressWait::give_up(self : PressWait) -> Unit {
   guard self.waiting else { return }
   // Closing the held menu can tell the signal graph before end stops the wait.
   self.waiting = false
+  self.timed_end(false, true)
   // (the menu it held closed unsaid: nothing comes in its place)
   match self.held {
     Some(h) => h.close(chosen=false)

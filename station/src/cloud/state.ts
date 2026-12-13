@@ -662,20 +662,16 @@ export class Cloud {
   planeLockSeq: number | null = null;
   /// The same of each joined workspace's lock.
   planeLockSeqs = new Map<string, number | null>();
-  /// The hash of the control plane's head of each lock (`""` the home one's), as its last `state` frame said (none: it
-  /// said none). Where it parted from the one this station goes by (it kept the entry that lost), it is given this
-  /// station's as another keeper's (presence.ts `syncLock`, `planeParted`).
+  /// Last advertised head hash per lock ("" for home). Also required to pin a moved chain.
   planeLockHashes = new Map<string, string>();
-  /// The plane's head found parted from the chain gone by here and this station's head then (`<plane>><here>`), each
-  /// pair given this station's chain once, by lock (`""` the home one's).
-  planeParted = new Map<string, string>();
+  /// Last pair of heads per workspace and action on this presence socket.
+  planeLockSent = new Map<string, string>();
   /// Which of a locked workspace's rigs its person signed for (rigs/adds.ts sets it): until then none of them is
   /// taken, the control plane's word counting for nothing there.
   rigVouched: (workspace: string, rig: Rig) => boolean = () => false;
   /// The plane's chain of a workspace this station joined and pins no lock of (`leftOut` "unpinned"), where that chain
   /// moved: what this station may come to keep once the state the logs and bodies make names it (mesh/moved-pin.ts),
-  /// never by the plane's word alone (cloud/presence.ts `takeFromPlane`). By workspace; let go once pinned. (None until
-  /// one is offered, as `planeParted` is: a state made without the constructor has none.)
+  /// never by the plane's word alone (cloud/presence.ts `takeFromPlane`). By workspace; let go once pinned.
   movedOffered?: Map<string, Entry[]>;
   /// The plane brought `ws`'s chain, moved: kept as offered (`movedOffered`) and those who follow the state told.
   offerMoved(ws: string, entries: Entry[]): void {
@@ -1460,10 +1456,10 @@ export class Cloud {
   /// Pins a lock (its genesis first, which must be of this workspace and not one turned off here: else throws why), or
   /// takes more of the pinned one.
   ///
-  /// `fork`: entries another keeper already took (a station of the lock, or a device saying so: `keep`), every one the
+  /// `fork`: entries another keeper already took (the plane's full chain or, outside cloudLevel, a peer or device), every one the
   /// rules take after a parent kept, in any order, also one off the chain gone by (cloud/log-keep.ts); the chain is the
   /// rules' fork choice among all it keeps, and one that wins at its parent moves it to that branch. Else (what a
-  /// device brings itself, the hello's, the control plane's) only what goes on from the head, in order, as always: one
+  /// device brings itself, the hello's, the control plane's delta) only what goes on from the head, in order, as always: one
   /// that does not is refused and not kept (`not on the head`), its signer at hand to sign it again after the head. So
   /// this station changes branch only for what another took first, never for a fork it would be the first to make: a
   /// device of today's core, which only goes on from what it read, is never left on an entry the station moved off for
@@ -1584,6 +1580,11 @@ export class Cloud {
       return error as Error;
     }
     return new Error(FORK);
+  }
+
+  lockHashAt(seq: number, ws: string | null): string | undefined {
+    const entry = this.lockOf(ws)?.entries[seq];
+    return entry && hashOf(entry);
   }
 
   /// The lock's entries after `seq` (all of them for -1), in `ws` (the home one when none is named): its active chain.

@@ -42,8 +42,8 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
     "pion-station.yml": 10,       # 8 static + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 19,  # 17 static + 2 dynamic (station-host-portable)
-    "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3) + 1 branch plan + 3 Windows
+    "pion-station-main.yml": 20,  # 18 static (incl. temporary cutover gate station-host-rows-parity; drop back to 19 with check-station when Node is removed) + 2 dynamic (station-host-portable)
+    "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3) + 1 plan + 3 Windows
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around
 # 540 s, repeatedly cancelled at 10 minutes across three branches on 2026-11-20; 15 minutes approved by the user), and
@@ -70,6 +70,8 @@ LONGER = {
     # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
     # 9m57s measured, 5 minutes' margin.
     ("security-checks.yml", "codeql"): 15,
+    # Cold pionc build fallback on cache miss (~3m cold; ~1m40s warm measured on #12094).
+    ("rules.yml", "built"): 10,
     ("rules.yml", "tools"): 10,
     ("prebuild.yml", "again"): 10,
     ("mbui-testflight.yml", "release"): 10,
@@ -483,7 +485,7 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
         t = j["timeout"]
         base_limit = PION_LIMIT if wf in PION_WORKFLOWS else LIMIT
         most = LONGER.get((wf, j["name"]), base_limit)
-        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'schedule') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
+        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'(?:schedule|workflow_dispatch)') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
         if t is None:
             bad.append(f"{name}: {j['name']}: no timeout-minutes")
         elif m:

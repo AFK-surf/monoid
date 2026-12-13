@@ -1,7 +1,8 @@
 // Allowances and renewing a Claude login: against local providers, in temp homes.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { devNull } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -197,7 +198,7 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.equal(ran.forceFileTokens, AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE);
     assert.equal(ran.cloudCodeUrl, "https://aicode.example.test");
     assert.equal(ran.key, null, "scrubs inherited GEMINI_API_KEY");
-    assert.equal(ran.updates, "1");
+    assert.equal(ran.updates, "true", "agy takes only \"true\" to keep its updater off");
 
     let hasGeminiWeekly = true;
     const weeklyReset = "2030-01-20T08:00:00Z";
@@ -423,6 +424,19 @@ describe("allowances and renewing", { concurrency: true }, () => {
     // Expired sign-in prompting interactive OAuth marks signedOut without hanging 60s.
     const sq = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_SIGNED_OUT: "1" }, undefined, URLS, "zh");
     assert.deepEqual([sq.state, sq.signedOut, sq.detail], ["unavailable", true, "登录已过期或失效"]);
+    // What `agy -p /usage` left running (its updater) ends with it as it is ended: the probe is a group of its own,
+    // ended whole (FB-152).
+    const childFifo = join(home, "child.fifo");
+    spawnSync("mkfifo", [childFifo]);
+    const childGone = new Promise<void>((resolve, reject) => {
+      const r = createReadStream(childFifo);
+      r.on("data", () => {});
+      r.once("end", () => resolve());
+      r.once("error", reject);
+    });
+    const cq = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_SIGNED_OUT: "1", FAKE_AGY_CHILD: childFifo }, undefined, URLS, "zh");
+    assert.deepEqual([cq.state, cq.signedOut], ["unavailable", true]);
+    await childGone;
 
     // Network failure (including whole-word EOF, but not substrings like `typeof`) marks unanswered so previous quota stands.
     const nq = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "dial tcp 127.0.0.1:1: connect: connection refused" }, undefined, URLS, "zh");

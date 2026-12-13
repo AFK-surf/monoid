@@ -411,3 +411,25 @@ pub fn I18nState::tr(
 pub fn tr(lang : Lang, key : String, args : Array[(String, String)] = []) -> String {
   tr_with_product(lang, g_station_product.current, key, args)
 }
+
+/// The language a core asks in (api/request.ts `langOfCore`): the `stillfail-lang` of its request's headers (`headers`:
+/// them as a JSON object, the name in any case), else Chinese, for a core from before languages sends none. Every
+/// member's request is said in it; the local admin's and the station's own words are the config's.
+pub fn core_lang(headers : base_codec::Json) -> String {
+  match headers {
+    Obj(fs) => {
+      for kv in fs {
+        if station_common::ascii_lower(kv.0) == "stillfail-lang" {
+          match kv.1 { Str(s) if station_common::trim_ascii(s) != "" => return s; _ => () }
+        }
+      }
+    }
+    _ => ()
+  }
+  "zh"
+}
+
+/// `core_lang` of a request's headers as JSON text (none readable: Chinese).
+pub fn core_lang_of(headers : String) -> String {
+  match base_codec::json_parse(headers) { Ok(h) => core_lang(h); Err(_) => "zh" }
+}
