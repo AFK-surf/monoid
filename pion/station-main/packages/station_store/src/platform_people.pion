@@ -43,6 +43,21 @@ pub fn platform_email_get(connect : String, user : String) -> Option[String] {
   PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Option[String] { m.by_user.get(k) })
 }
 
+// What platform `connect` says of user `user` no longer includes an email (comma/surface.ts `learn`: a person a
+// Task's message names with none): none kept of them.
+pub fn platform_email_forget(connect : String, user : String) -> Unit {
+  let k = platform_key(connect, user)
+  PLATFORM_EMAILS.with_lock(fn(m : PlatformEmails) -> Unit {
+    if m.by_user.contains(k) {
+      let _ = m.by_user.remove(k)
+      let kept : Array[String] = []
+      for x in m.order { if x != k { kept.push(x) } }
+      m.order.clear()
+      for x in kept { m.order.push(x) }
+    }
+  })
+}
+
 // Every email kept of connect `connect`'s users let go (its description or host changed).
 pub fn platform_emails_drop(connect : String) -> Unit {
   let prefix = connect + "\u{0}"

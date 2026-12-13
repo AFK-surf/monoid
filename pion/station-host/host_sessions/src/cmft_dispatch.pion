@@ -168,10 +168,7 @@ fn cmft_home_thread_in(t : sql_db::Db, key : String, title : String, author : St
   let k = base_codec::json_str(key)
   let found = match t.first("SELECT id FROM threads WHERE home=?1 ORDER BY id ASC LIMIT 1", [k])? {
     Some(r) => row_id(r, "id")?
-    None => {
-      let _ = t.run("INSERT OR IGNORE INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?1)", [k, base_codec::json_str(title), base_codec::json_str(author), sql_db::int64_to_json(now)])?
-      match t.first("SELECT id FROM threads WHERE surface='chat' AND channel='CHAT' AND thread_ts=?1", [k])? { Some(r) => row_id(r, "id")?; None => return Err(reject("the session's chat was not made")) }
-    }
+    None => station_store::open_thread_of(t, "CHAT", key, Some(title), Some(author), now, key)?
   }
   let _ = station_store::join_thread(t, found, key, "channel", now)?
   Ok(found)

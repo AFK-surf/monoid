@@ -192,18 +192,14 @@ fn McpServers::tool(self : McpServers, w : World, db : sql_db::Db, data : String
   }
 }
 
-// A word from the station for a session's agent (hub.ts `notify`): a station message in its latest thread, delivered.
-fn notify_session(w : World, db : sql_db::Db, session : String, text : String) -> Unit {
-  let now = clock_now_ms(w)
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let thread = match t.first("SELECT th.id FROM thread_sessions m JOIN threads th ON th.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1", [base_codec::json_str(session)])? {
-      Some(r) => row_id(r, "id")?
-      None => return Ok(())
-    }
-    let msg = station_store::NewMessage::{ thread: thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(text), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: now }
-    let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[session])?
-    Ok(())
-  })
+// A word from the station for a session's agent (hub.ts `notify`: mb-actor.ts `notify`, the actor's notices alone):
+// its station notice (`InboxNotices`), never an entry of its chat. On the sessions actor.
+// Whether it was queued (not for a session archived or handed on, which mb-actor.ts `notify` tells nothing either).
+fn tell_agent(db : sql_db::Db, owner : TurnOwner, session : String, text : String) -> Bool {
+  match owner.notices.push(db, session, text, host_shim::wall_ms()) {
+    Ok(true) => { owner.inbox_changed = true; true }
+    _ => false
+  }
 }
 
 // Who may choose on an `mcpServer` card (`may`): None, or why not.
@@ -213,21 +209,27 @@ fn McpServers::may(self : McpServers, card : base_codec::Json, role : String, ws
 }
 
 // What a choice on an `mcpServer` card does (`chosen`): a reload or config.json's servers changed, its chat told.
-fn McpServers::chosen(self : McpServers, w : World, db : sql_db::Db, data : String, card : base_codec::Json, email : String, option : String, thread : Int64, ts : String, option_id : Option[String]) -> Unit {
+fn McpServers::chosen(self : McpServers, w : World, db : sql_db::Db, owner : TurnOwner, card : base_codec::Json, email : String, option : String, thread : Int64, ts : String, option_id : Option[String]) -> Unit {
   let ask = field(base_codec::json_get(card, "mcpServer").unwrap_or(base_codec::json_null()), "ask")
+  let data = owner.data
   let cfg = host_upkeep::managed_mcp_config(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([])))
   match self.asks.choose(email, ask, option, thread.to_int(), ts, cfg, option_id=option_id) {
     Ignored => ()
-    Declined(session, text) | ApplyFailed(session, text) => notify_session(w, db, session, text)
-    ApprovedReload(session, name, text) => { self.managed.reload(w, name.unwrap_or("")); notify_session(w, db, session, text) }
+    Declined(session, text) | ApplyFailed(session, text) => { let _ = tell_agent(db, owner, session, text) }
+    ApprovedReload(session, name, text) => { self.managed.reload(w, name.unwrap_or("")); let _ = tell_agent(db, owner, session, text) }
     ApprovedPatch(session, next, text) => {
-      let what = "MCP server change"
       match write_mcp_servers(w, data, next) {
-        Ok(_) => { self.managed.config_changed(); notify_session(w, db, session, text) }
-        Err(e) => notify_session(w, db, session, email + " approved " + what + ", but applying it failed: " + e)
+        Ok(_) => { self.managed.config_changed(); let _ = tell_agent(db, owner, session, text) }
+        Err(e) => { let _ = tell_agent(db, owner, session, mcp_apply_failed_said(text, e)) }
       }
     }
   }
+}
+
+// What an approved change that could not be written says (managed-mcp-tool.ts: "<email> approved MCP server change
+// (<action> "<name>"), but applying it failed: <why>"), of what it would have said once applied.
+fn mcp_apply_failed_said(applied : String, why : String) -> String {
+  (if applied.ends_with(": applied.") { applied.slice(0, applied.length() - ": applied.".length()) } else { applied }) + ", but applying it failed: " + why
 }
 
 // config.json's `mcpServers` as `next` says (none: the key gone), through the one writer of config.json.

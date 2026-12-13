@@ -344,23 +344,8 @@ fn handle_connect_inbound_in_db(
       None => {
         if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
         if !ensure_session_in_tx()? { return Ok(false) }
-        let at = sql_db::int64_to_json(now)
-        let inserted = match t.first(
-          "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
-          [
-            base_codec::json_str(create_surf),
-            base_codec::json_str(ev.channel),
-            base_codec::json_str(ev.thread_ts),
-            base_codec::json_str(ev.channel),
-            base_codec::json_str(person_of_inbound(ev)),
-            at,
-            base_codec::json_str(key),
-          ],
-        )? {
-          Some(r) => r
-          None => return Err(reject("could not open connect thread"))
-        }
-        tid = row_id(inserted, "id")?
+        // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
+        tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
         begun.push(tid)
         let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
       }
@@ -698,23 +683,9 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
     let tid = match existing_opt {
       Some((found_tid, _)) => found_tid
       None => {
-        let at = sql_db::int64_to_json(now)
+        // (conversations.ts `openThread`)
         let creator = session_thread_creator_in_tx(t, job.session)?
-        match t.first(
-          "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
-          [
-            base_codec::json_str(create_surf),
-            base_codec::json_str(where_ch),
-            base_codec::json_str(root),
-            base_codec::json_str(where_ch),
-            creator,
-            at,
-            base_codec::json_str(job.session),
-          ],
-        )? {
-          Some(r) => row_id(r, "id")?
-          None => return Ok(())
-        }
+        station_store::open_thread(t, create_surf, where_ch, root, match creator { Str(c) => Some(c); _ => None }, now)?
       }
     }
     let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?

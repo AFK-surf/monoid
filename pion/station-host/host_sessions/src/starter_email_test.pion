@@ -115,3 +115,37 @@ test "a group's or WeChat's starter is asked nothing and holds no turn" {
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "a Comma Task's starter is whoever its messages say: a person by their email, an agent no one, never asked" {
+  let dir = "/tmp/sf-starter-comma-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let db = se_db(dir)
+  // (sessions.created_by as Node writes a Task's: `slack:<connect>:<user>`, its user a person's Comma id or `agent:<id>`)
+  let _ = db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES ('cmq:T1', 'cmq', 'thread', 'claude', 'p1', '/w', 'w1', 'tok-4', 'slack:cmq:P1', 1, 1), ('cmq:T2', 'cmq', 'thread', 'claude', 'p1', '/w', 'w1', 'tok-5', 'slack:cmq:agent:A1', 1, 1);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES (11, 'comma:cmq', 'TASK', 'T1', 1), (12, 'comma:cmq', 'TASK', 'T2', 1);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (11, 'cmq:T1', 'cmq', 1), (12, 'cmq:T2', 'cmq', 1);",
+  )
+  let owner = wt_test_owner(dir)
+  let pool = WaitPool::new(1, 16)
+  remote_meta_bind_runtime(dir, pool, None)
+  let now = host_shim::wall_ms()
+  // Nothing heard yet: not asked of anyone (Comma has no lookup), no turn held, no person.
+  debug_assert(!starter_email_waits(owner, db, se_row(db, "cmq:T1"), now), "never held for Comma")
+  debug_assert(se_take_job(pool).is_none(), "never asked")
+  debug_assert(session_person(db, se_row(db, "cmq:T1")) == "", "no person yet")
+  // A person's message: kept by their email, read where whose a session is is read (the vault's and the passwords'
+  // owner, station_store `platform_starter_email`; the session's person: memory, skills, Git identity).
+  comma_learn_author("cmq", "P1", base_codec::json_obj([("kind", base_codec::json_str("person")), ("id", base_codec::json_str("P1")), ("email", base_codec::json_str("Ada@Example.test"))]))
+  debug_assert(station_store::platform_starter_email("slack:cmq:P1") == Some("ada@example.test"), "the vault's and passwords' owner")
+  debug_assert(session_person(db, se_row(db, "cmq:T1")) == "ada@example.test", "the session's person")
+  debug_assert(!starter_email_waits(owner, db, se_row(db, "cmq:T1"), now), "known: not held")
+  // An agent's message is no one's, whatever it says.
+  comma_learn_author("cmq", "agent:A1", base_codec::json_obj([("kind", base_codec::json_str("agent")), ("id", base_codec::json_str("A1")), ("email", base_codec::json_str("bot@example.test"))]))
+  debug_assert(station_store::platform_starter_email("slack:cmq:agent:A1").is_none() && session_person(db, se_row(db, "cmq:T2")) == "", "an agent: no one")
+  // The person said again with no email: none kept of them (comma/surface.ts `learn` sets their email "").
+  comma_learn_author("cmq", "P1", base_codec::json_obj([("kind", base_codec::json_str("person")), ("id", base_codec::json_str("P1"))]))
+  debug_assert(session_person(db, se_row(db, "cmq:T1")) == "", "forgotten")
+  remote_meta_unbind_runtime(dir)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

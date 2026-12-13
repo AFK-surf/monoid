@@ -314,14 +314,16 @@ fn handle_comma_invite(
     }
     _ => ()
   }
-  if links_json != "" {
-    let surface = "comma:" + connect_id
-    let _ = db.run(
-      "UPDATE threads SET links=?1 WHERE surface=?2 AND channel='TASK' AND thread_ts=?3 AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=threads.home AND COALESCE(s.ws,?4)=?5)",
-      [base_codec::json_str(links_json), base_codec::json_str(surface), base_codec::json_str(thread_ts), base_codec::json_str(home_ws), base_codec::json_str(eff_ws)],
-    )
-  }
+  if links_json != "" { comma_links_in_db(db, connect_id, thread_ts, links_json, home_ws, eff_ws) }
   Ok(skey)
+}
+
+// Task `thread_ts`'s links kept on its thread, found by its session in it (a Task's thread has no home), of `eff_ws`.
+fn comma_links_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, links_json : String, home_ws : String, eff_ws : String) -> Unit {
+  let _ = db.run(
+    "UPDATE threads SET links=?1 WHERE surface=?2 AND channel='TASK' AND thread_ts=?3 AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=threads.id AND m.session=?6 AND COALESCE(s.ws,?4)=?5)",
+    [base_codec::json_str(links_json), base_codec::json_str("comma:" + connect_id), base_codec::json_str(thread_ts), base_codec::json_str(home_ws), base_codec::json_str(eff_ws), base_codec::json_str(connect_id + ":TASK:" + thread_ts)],
+  )
 }
 
 /// A Message's files that can be fetched (surface.ts `put`: an index, a name and a size each), the rest dropped before
@@ -459,7 +461,6 @@ fn handle_comma_put(
       }
     }
     // Ensure thread row exists and session is actively joined (clearing `left_at` on re-invite!).
-    let at = sql_db::int64_to_json(now)
     let tid = match t.first(
       "SELECT id FROM threads WHERE surface=?1 AND channel='TASK' AND thread_ts=?2 LIMIT 1",
       [base_codec::json_str(surface), base_codec::json_str(thread_ts)],
@@ -470,21 +471,8 @@ fn handle_comma_put(
         id_val
       }
       None => {
-        let ins = match t.first(
-          "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,'TASK',?2,?3,?4,?5,?6) RETURNING id",
-          [
-            base_codec::json_str(surface),
-            base_codec::json_str(thread_ts),
-            base_codec::json_str(if title != "" { title } else { task }),
-            base_codec::json_str(if requester != "" { requester } else { "comma" }),
-            at,
-            base_codec::json_str(key),
-          ],
-        )? {
-          Some(r) => r
-          None => return Err(reject("could not open comma thread"))
-        }
-        let id_val = row_id(ins, "id")?
+        // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
+        let id_val = station_store::open_thread(t, surface, "TASK", thread_ts, Some(if requester != "" { requester } else { "comma" }), now)?
         let _ = station_store::join_thread(t, id_val, key, connect_id, now)?
         id_val
       }
@@ -502,12 +490,6 @@ fn handle_comma_put(
       let text = field(m, "text")
       let files_arr = comma_heard_files(m)
       if text == "" && files_arr.length() == 0 { continue }
-      let mts = host_connects::comma_seq_ts(seq)
-      let dup = t.first(
-        "SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",
-        [sql_db::int64_to_json(tid), base_codec::json_str(mts)],
-      )?
-      if dup.is_some() { continue }
       let raw_kind = field(author_obj, "kind").trim()
       let raw_id = field(author_obj, "id").trim()
       let (akind, aid) = if raw_kind == "person" {
@@ -515,6 +497,14 @@ fn handle_comma_put(
       } else {
         ("agent", "agent:" + (if raw_id != "" { raw_id } else { "comma" }))
       }
+      // (comma/surface.ts `learn`: who said each message heard, a person by their email)
+      comma_learn_author(connect_id, aid, author_obj)
+      let mts = host_connects::comma_seq_ts(seq)
+      let dup = t.first(
+        "SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",
+        [sql_db::int64_to_json(tid), base_codec::json_str(mts)],
+      )?
+      if dup.is_some() { continue }
       let msg_id_str = field(m, "id").trim()
       let att_opt : Option[String] = if files_arr.length() > 0 {
         let aout : Array[base_codec::Json] = []
@@ -667,11 +657,16 @@ fn handle_comma_leave(
   let target_ws = comma_scope_of(w, data, connect_id, connect_ws, scoped)?
   let home_ws = home_workspace(w, data).unwrap_or("")
   let eff_ws = target_ws.unwrap_or(home_ws)
-  let key = connect_id + ":TASK:" + thread_ts
-  let surface = "comma:" + connect_id
+  comma_leave_in_db(db, connect_id, thread_ts, home_ws, eff_ws, clock_now_ms(w))
+}
+
+// Task `thread_ts`'s session leaves its thread, found by the session in it (a Task's thread has no home: store.ts
+// `openThread`), of workspace `eff_ws`.
+fn comma_leave_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, home_ws : String, eff_ws : String, now : Int64) -> Result[String, String] {
+  let key = base_codec::json_str(connect_id + ":TASK:" + thread_ts)
   let th = match db.first(
-    "SELECT t.id FROM threads t JOIN sessions s ON s.key=t.home WHERE t.surface=?1 AND t.channel='TASK' AND t.thread_ts=?2 AND COALESCE(s.ws,?3)=?4 LIMIT 1",
-    [base_codec::json_str(surface), base_codec::json_str(thread_ts), base_codec::json_str(home_ws), base_codec::json_str(eff_ws)],
+    "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id AND m.session=?5 JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel='TASK' AND t.thread_ts=?2 AND COALESCE(s.ws,?3)=?4 LIMIT 1",
+    [base_codec::json_str("comma:" + connect_id), base_codec::json_str(thread_ts), base_codec::json_str(home_ws), base_codec::json_str(eff_ws), key],
   ) {
     Ok(r) => r
     Err(e) => return Err(e.message)
@@ -680,10 +675,9 @@ fn handle_comma_leave(
     None => Ok("{}")
     Some(r) => {
       let tid = match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => return Err("invalid thread id") }
-      let now = clock_now_ms(w)
       match db.run(
         "UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3 AND left_at IS NULL",
-        [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), base_codec::json_str(key)],
+        [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), key],
       ) {
         Ok(_) => Ok("{}")
         Err(e) => Err(e.message)

@@ -542,6 +542,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
         tell_vault_browser_changes(remoting.events,vault)
         let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
+        tell_device_notices(w,s,engine,db,owner,dev_ev.drain_notices(),now_tick)
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
           last_rig_reconcile = now_tick
           remoting.reconcile_rig_revocations(w)
@@ -735,7 +736,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 // (what an archived session forwarded closed before it is answered: told the plane first, in order)
                 drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
                 answer_member_s1a_or_projected(ask, raw_r, if shared_etags.length() > 0 { Some(shared_etags[0]) } else { None })
-                if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+                // (and what a member's request queued for an agent, a card decided told it: hub.ts `notify` delivers at once)
+                if (raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages")) || owner.inbox_changed { owner.inbox_changed = false; match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
               actor_read_done(owner.data, db, read_mark)
             }
@@ -1184,7 +1186,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     let ws = home_workspace(w,data).unwrap_or("")
                     site_signin_member_action(
                       db,owner,sid,act,viewer_email,ws,signin_parse_json_or(raw,base_codec::json_null()),clock_now_ms(w),ws,
-                      fn(r : base_codec::Json, words : String) -> Unit { signin_say(w,db,owner,r,words) },
+                      fn(r : base_codec::Json, words : String) -> Unit { signin_say(db,owner,r,words) },
                       fn(r : base_codec::Json, a : String, args : base_codec::Json) -> host_http::Reply { signin_fill_start(w,db,owner,connect_pool,connects,r,a,args) },
                     )
                   }

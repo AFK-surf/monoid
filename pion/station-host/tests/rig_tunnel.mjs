@@ -3203,16 +3203,15 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
     const decA = await adminCall(adminConn, "POST", `/rigs/requests/${reqA.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantA, chain: owner.chain })));
     assert.equal(decA.status, 200, decA.body);
 
-    // Verify card outcome updated & station notice queued in `deliveries`!
+    // Verify card outcome updated; its agent told as a station notice (rigs/requests.ts `#settle`: hub.notify), never an
+    // entry or a delivery of its chat (host_devices rig_notice_test.pion holds the notice itself).
     const ndb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       const c2 = ndb.prepare("SELECT card FROM entries WHERE card LIKE ?1").get(`%${reqA.id}%`);
       const shown2 = cardShown(JSON.parse(c2.card));
       assert.equal(shown2.rigAsk?.status, "granted", `card outcome not updated: ${JSON.stringify(shown2)}`);
       const notice = ndb.prepare("SELECT thread, n, text FROM entries WHERE author_kind = 'station' AND text LIKE ?1").get(`%${reqA.id}%`);
-      assert.ok(notice, "station notify entry missing after decide");
-      const delivRow = ndb.prepare("SELECT COUNT(*) AS c FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NULL").get(notice.thread, notice.n, sessA.key);
-      assert.ok(delivRow.c >= 1, `deliveries row with delivered_at IS NULL missing for session ${sessA.key}: ${JSON.stringify(delivRow)}`);
+      assert.equal(notice, undefined, `the agent's notice kept in its chat: ${JSON.stringify(notice)}`);
     } finally {
       ndb.close();
     }

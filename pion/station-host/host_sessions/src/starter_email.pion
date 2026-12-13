@@ -3,14 +3,16 @@ import "host_connects"
 import "host_runtime"
 import "sql_db"
 import "station_common"
+import "station_store"
 
 // Who started a chat from a platform (`created_by` `slack:<connect>:<user>`: Slack's, Feishu's or a group's), by the
 // email the platform says of them (sessions/hub.ts `#askStarterEmail`, `memberEmailOf`): asked off the actor of the
 // connect's own platform where the connect runs here (Slack `users.info`, Feishu's contacts, as connects/surface.ts
 // `userEmail`), of the station that runs it otherwise (remote_meta.pion), kept in the one cache remote_meta.pion keeps,
-// a miss not asked again for `STARTER_EMAIL_MISS_TTL_MS`, one ask at a time. A group's or WeChat's says no email, and
-// Comma's inbound events carry none here: neither is asked. The email is compared as the platform says it, lower-cased,
-// as Node's `starterOf` takes it: nothing more than Node grants is granted by it.
+// a miss not asked again for `STARTER_EMAIL_MISS_TTL_MS`, one ask at a time. A group's or WeChat's says no email: not
+// asked. Comma is never asked either: each Task message says its author, a person with their email, and that is kept as
+// it comes (`comma_learn_author`, comma/surface.ts `learn` and `lookUp`); an agent has none. The email is compared as
+// the platform says it, lower-cased, as Node's `starterOf` takes it: nothing more than Node grants is granted by it.
 //
 // A chat's first turn waits for the answer at most `STARTER_EMAIL_MS` (actor.ts `personOf`, bounded by the hub) the way
 // a turn waits for anything it needs before its process starts (pending_turns.pion `preturn_prepare_turn`): its messages
@@ -107,6 +109,14 @@ fn starter_email_settle(job : StarterEmailJob, got : Option[String], now_ms : In
     None => remote_email_note_miss(job.connect, job.user, job.gen, now_ms)
   }
   remote_meta_finish_inflight(job.data, job.connect, "userEmail", job.user, job.gen, false, Some(job.box))
+}
+
+// What a Comma Task's message says of its author (comma/surface.ts `learn`), kept where whose a session is is read: a
+// person (`user` their Comma id) by the email it gives, or none when it gives none; an agent (`agent:<id>`) is no one.
+fn comma_learn_author(connect : String, user : String, author : base_codec::Json) -> Unit {
+  if connect == "" || user == "" || user.starts_with("agent:") || field(author, "kind").trim() != "person" { return }
+  let email = field(author, "email").trim()
+  if email != "" { station_store::platform_email_put(connect, user, email) } else { station_store::platform_email_forget(connect, user) }
 }
 
 // The platform a session's chat is on (`slack`, `feishu`, …: its thread's surface), "" for none.

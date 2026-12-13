@@ -653,33 +653,8 @@ pub fn Store::ensure_thread(
   created_at : Int64,
   home : Option[String] = None,
 ) -> Result[Int64, sql_db::SqlError] {
-  let surf = own_name(surface)
   with_write_tx(self.db, "st_ensure_thread", fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-    match t.run(
-      "INSERT OR IGNORE INTO threads (surface, channel, thread_ts, title, created_by, created_at, home)" +
-      " SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS" +
-      " (SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3)",
-      [
-        base_codec::json_str(surf),
-        base_codec::json_str(channel),
-        base_codec::json_str(thread_ts),
-        opt_str_to_json(title),
-        opt_str_to_json(created_by),
-        sql_db::int64_to_json(created_at),
-        opt_str_to_json(home),
-      ],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
-    match t.first(
-      "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
-      [base_codec::json_str(surf), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
-    ) {
-      Ok(Some(r)) => Ok(row_i64(r, "id", 0.to_int64()))
-      Ok(None) => Err(sql_db::sql_error(1, "thread not found after ensure_thread"))
-      Err(e) => Err(e)
-    }
+    open_thread_in(t, surface, channel, thread_ts, title, created_by, created_at, home)
   })
 }
 
