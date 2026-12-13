@@ -106,7 +106,6 @@ CONTRACT_PREFIXES = (
     "client/core-ts/src/",
     "client/i18n/",
     "shared/",
-    "rules/js/",
 )
 
 CONTRACT_EXACT = frozenset({

@@ -64,9 +64,6 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
     "natives/mar", "natives/still.fail Helper.app/Contents/MacOS/helper",
   ]
   for p in fixtures { sb_write(root, p, "fixture") }
-  for p in ["pion/rules/js/rules-wasm.mjs", "pion/rules/js/pion_wasm_rt.mjs", "pion/rules/js/rules.wasm"] {
-    sb_write(root, p, p)
-  }
   sb_write(root, "station/dist/stale/old-worker.js", "stale")
   let mock_node = "#!/bin/sh\nset -eu\ncase \"$1\" in\n"
   + "  */native.ts) [ \"$2\" != check-win ] || { printf '%s %s %s %s\\n' \"$3\" \"$4\" \"$5\" \"$6\" >> \"$BUNDLE_TEST_ROOT/check-win.log\"; exit 0; }; case \"$3\" in\n"
@@ -77,7 +74,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
   + "  */installers.ts) : ;;\n"
   + "  *) exit 1 ;;\n"
   + "esac\n"
-  let mock_pnpm = "#!/bin/sh\nset -eu\nfor name in main.js future/another-worker.js skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do\n  mkdir -p \"dist/$(dirname \"$name\")\"\n  printf '%s' \"$name\" > \"dist/$name\"\ndone\n"
+  let mock_pnpm = "#!/bin/sh\nset -eu\nfor name in main.js pion-rules/rules.wasm future/another-worker.js skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do\n  mkdir -p \"dist/$(dirname \"$name\")\"\n  printf '%s' \"$name\" > \"dist/$name\"\ndone\n"
   let mock_git = "#!/bin/sh\nprintf '123\\n'\n"
   sb_write(root, "mock-bin/node", mock_node)
   sb_write(root, "mock-bin/pnpm", mock_pnpm)
@@ -97,9 +94,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
       debug_assert(sb_read(st_dir + "/" + worker) == worker, platform + ": " + worker)
     }
     debug_assert(!sb_exists(st_dir + "/stale/old-worker.js"), platform + ": stale worker cleaned")
-    for name in ["rules-wasm.mjs", "pion_wasm_rt.mjs", "rules.wasm"] {
-      debug_assert(sb_read(st_dir + "/pion-rules/" + name) == "pion/rules/js/" + name, platform + ": pion-rules/" + name)
-    }
+    debug_assert(sb_read(st_dir + "/pion-rules/rules.wasm") == "pion-rules/rules.wasm", platform + ": pion-rules/rules.wasm")
     debug_assert(sb_exists(st_dir + "/linux-portal.py") == is_linux, platform + ": linux-portal.py")
     debug_assert(sb_exists(st_dir + "/linux-gamepad.py") == is_linux, platform + ": linux-gamepad.py")
     debug_assert(sb_exists(st_dir + "/stillfail-screen-linux") == is_linux, platform + ": stillfail-screen-linux")
@@ -132,7 +127,7 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
     "bin/stillfail", ".node-version", "natives/stillfail-station", "natives/mesh.node",
     "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-pion",
     "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/mar", "natives/stillfail-screen-linux",
-    "pion/rules/js/rules-wasm.mjs", "pion/rules/js/pion_wasm_rt.mjs", "pion/rules/js/rules.wasm",
+    "station/dist/pion-rules/rules.wasm",
   ]
   for p in fixtures { sb_write(root, p, "fixture") }
   sb_write(root, "station/dist/main.js", "built before")
@@ -155,6 +150,11 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   let (rc, out) = wqu_run_sync("/bin/sh", [root + "/scripts/station-bundle.sh", root + "/out", "linux-x64"], root, env)
   debug_assert(rc == 0, "STILLFAIL_STATION_BUILT=1 bundle failed: " + out)
   debug_assert(sb_read(root + "/out/stillfail/station/main.js") == "built before", "main.js reused")
+  debug_assert(sb_read(root + "/out/stillfail/station/pion-rules/rules.wasm") == "fixture", "Wasm reused")
   debug_assert(sb_read(root + "/station/dist/main.js") == "built before", "station/dist untouched")
+  let wasm = root + "/station/dist/pion-rules/rules.wasm"
+  debug_assert(upkeep_remove_file(wasm.as_cstr()) == 1, "remove the prebuilt Wasm")
+  let (failed, reason) = wqu_run_sync("/bin/sh", ["-c", "exec /bin/sh \"$@\" 2>&1", "sh", root + "/scripts/station-bundle.sh", root + "/out", "linux-x64"], root, env)
+  debug_assert(failed == 1 && reason.contains("Missing station/dist/pion-rules/rules.wasm"), reason)
   sb_rm_tree(root)
 }

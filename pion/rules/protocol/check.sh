@@ -1,5 +1,5 @@
 #!/bin/sh
-# Proves rules/protocol/lock.spthy with Tamarin (tamarin-prover and maude on PATH), each lemma on its own, a minute at
+# Proves pion/rules/protocol/lock.spthy with Tamarin (tamarin-prover and maude on PATH), each lemma on its own, a minute at
 # most; then plants a mistake in a copy for each of what it is to catch, which must then be falsified: a station taking
 # an entry no device of its lock signed, a device approving a key whose code it was not shown, a binding taken on an
 # approval's signature, a vault's key sealed to a box key no device certified. Exits 1 when a lemma is not verified, or a planted mistake not caught.
@@ -16,7 +16,7 @@ done
 work=$(mktemp -d)
 plant() { # name lemma from to
   python3 -c "import sys;p,a,b,o=sys.argv[1:];s=open(p).read();assert s.count(a)==1,a;open(o,'w').write(s.replace(a,b))" lock.spthy "$3" "$4" "$work/m.spthy" ||
-    { echo "protocol: \"$1\" is not in lock.spthy as it was; update rules/protocol/check.sh" >&2; bad=1; return; }
+    { echo "protocol: \"$1\" is not in lock.spthy as it was; update pion/rules/protocol/check.sh" >&2; bad=1; return; }
   r=$(said "$work/m.spthy" "$2")
   if [ "$r" = falsified ]; then echo "protocol: planted, $1: $2 falsified"; else echo "protocol: planted, $1: $2 ${r:-not ended in a minute}, not caught" >&2; bad=1; fi
 }
@@ -54,7 +54,7 @@ for l in $(grep -oE '^lemma [a-z_]+' person.spthy | cut -d' ' -f2); do
 done
 plantp() { # name lemma from to
   python3 -c "import sys;p,a,b,o=sys.argv[1:];s=open(p).read();assert s.count(a)==1,a;open(o,'w').write(s.replace(a,b))" person.spthy "$3" "$4" "$work/p.spthy" ||
-    { echo "protocol: \"$1\" is not in person.spthy as it was; update rules/protocol/check.sh" >&2; bad=1; return; }
+    { echo "protocol: \"$1\" is not in person.spthy as it was; update pion/rules/protocol/check.sh" >&2; bad=1; return; }
   r=$(said "$work/p.spthy" "$2")
   if [ "$r" = falsified ]; then echo "protocol: planted, $1: $2 falsified"; else echo "protocol: planted, $1: $2 ${r:-not ended in a minute}, not falsified" >&2; bad=1; fi
 }
@@ -97,7 +97,7 @@ for l in $(grep -oE '^lemma [a-z_]+' retire.spthy | cut -d' ' -f2); do
 done
 plantr() { # name lemma from to
   python3 -c "import sys;p,a,b,o=sys.argv[1:];s=open(p).read();assert s.count(a)==1,a;open(o,'w').write(s.replace(a,b))" retire.spthy "$3" "$4" "$work/r.spthy" ||
-    { echo "protocol: \"$1\" is not in retire.spthy as it was; update rules/protocol/check.sh" >&2; bad=1; return; }
+    { echo "protocol: \"$1\" is not in retire.spthy as it was; update pion/rules/protocol/check.sh" >&2; bad=1; return; }
   r=$(said "$work/r.spthy" "$2")
   if [ "$r" = falsified ]; then echo "protocol: planted, $1: $2 falsified"; else echo "protocol: planted, $1: $2 ${r:-not ended in a minute}, not falsified" >&2; bad=1; fi
 }

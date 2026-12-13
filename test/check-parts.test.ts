@@ -126,10 +126,9 @@ test("a change to one file outside cloud/ that the tests read changes their mark
 });
 
 test("a change to the Pion rules' Wasm build alone selects the cloud's tests and changes their key", () => {
-  // shared/rules-runtime.ts loads it by a path in PION_RULES_AT, which no import names: the walk above cannot see it.
-  assert.match(readFileSync(join(root, "shared/rules-runtime.ts"), "utf8"), /"\.\.\/pion\/rules\/js\/rules-wasm\.mjs"/);
+  const imports = outsideCloud();
   for (const f of ["pion/rules/js/rules.wasm", "pion/rules/js/rules-wasm.mjs", "pion/rules/js/pion_wasm_rt.mjs"]) {
-    assert.ok(existsSync(join(root, f)), f);
+    assert.ok(imports.includes(f), f);
     assert.equal(selects(f), true, `${f} selects the cloud's tests`);
   }
   assert.equal(selects("pion/rules/packages/lock/src/a.pion"), false, "the rules' sources reach the cloud only as the build");
@@ -140,7 +139,7 @@ test("a change deleting a listed directory whole still selects the cloud's tests
   // The tree after such a change has no such directory: in an empty one, none of the listed paths is there.
   const empty = mkdtempSync(join(tmpdir(), "check-parts-empty-"));
   try {
-    for (const f of ["pion/rules/js/rules.wasm", "rules/js/rules.js", "shared/release-keys.ts", "bin/stillfail"]) {
+    for (const f of ["pion/rules/js/rules.wasm", "shared/release-keys.ts", "bin/stillfail"]) {
       assert.equal(selects(f, empty), true, `${f} selects the cloud's tests with its directory gone`);
     }
     assert.equal(selects("bin/stillfail.cmd", empty), false, "a listed file selects only itself and what is under it");

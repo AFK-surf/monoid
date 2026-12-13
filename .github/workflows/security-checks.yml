@@ -42,12 +42,12 @@ jobs:
           languages: javascript-typescript
           build-mode: none
           queries: security-extended
-          # Left out: tests and side tests, vendor/ (patched upstream code, its README), rules/js (built from rules/'s
-          # MoonBit). With them extraction alone took 3 minutes.
+          # Left out: tests and side tests, vendor/ (patched upstream code, its README), the frozen
+          # TypeScript client rules. With them extraction alone took 3 minutes.
           config: |
             paths-ignore:
               - vendor
-              - rules/js
+              - client/core-ts/src/rules-frozen.js
               - "**/node_modules"
               - "**/test"
               - "**/tests"

@@ -85,6 +85,8 @@
   as it was. Its native parts come from `station-natives-*`, which build only what neither the release
   `native-artifacts` (10 of a part, hours of main's) nor the store (`natives/`: main's `natives-store`, after its natives
   jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
+- In `workflows/rules.yml`, `built` runs independently (restoring or preparing Pion itself). `tools` caches upstream Lean
+  only on main (passing misses by run artifact; `proved` fails on eviction) and proves fresh code; Tamarin stays independent.
 - Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Windows reads the beta's CAS
   slots without saving; a release whose checkout still has the Hermes core's `win_core.c` (from before the native apps
   dropped Hermes) still gets the engine and `core.hbc` it builds with. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.
