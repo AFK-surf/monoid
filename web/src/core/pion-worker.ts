@@ -10,10 +10,12 @@ import { pionZstd } from "./pion-zstd.ts";
 import { SqlMeter } from "./sql-meter.ts";
 import { WebStorage } from "./web-idb.ts";
 
+export type PickedFileEntry = readonly [number, Blob];
+
 export interface PionWebCore {
   connect(): number;
   disconnect(client: number): void;
-  receive(client: number, message: unknown, bytes?: Uint8Array): void;
+  receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void;
   stop(): Promise<void>;
 }
 
@@ -41,7 +43,10 @@ type SubEntry = {
   client: number;
   localId: number;
   isSub: boolean;
+  composerPickedIds?: number[];
 };
+
+const PICKED_HASH_MAX = 64 * 1024 * 1024;
 
 const IDB_MESSAGES: Record<string, string> = {
   "core-misc.host.idb.failed": "IndexedDB read failed",
@@ -68,9 +73,12 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
 
   let nextClient = 0;
   let nextCoreId = 0;
+  let nextPickedId = 0;
   const connected = new Set<number>();
   const coreToClient = new Map<number, SubEntry>();
   const clientSubs = new Map<number, Map<number, number>>();
+  const pickedBlobs = new Map<number, { client: number; localId: number; blob: Blob; composerOwned: boolean }>();
+  const clientPicked = new Map<number, Map<number, number>>();
   let lastAuth: unknown = null;
   let closed = false;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -115,6 +123,14 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     void core.onWake().then(scheduleWake, failed);
   }
 
+  function releasePicked(workerId: number) {
+    const entry = pickedBlobs.get(workerId);
+    if (!entry) return;
+    pickedBlobs.delete(workerId);
+    const byClient = clientPicked.get(entry.client);
+    if (byClient?.get(entry.localId) === workerId) byClient.delete(entry.localId);
+  }
+
   function handleEmit(frame: unknown) {
     if (closed || typeof frame !== "object" || frame === null) return;
     const msg = frame as Record<string, unknown>;
@@ -127,7 +143,12 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     if (typeof id === "number") {
       const entry = coreToClient.get(id);
       if (!entry) return;
-      if (!entry.isSub && ("ok" in msg || "error" in msg)) coreToClient.delete(id);
+      if (!entry.isSub && ("ok" in msg || "error" in msg)) {
+        coreToClient.delete(id);
+        if ("error" in msg && entry.composerPickedIds) {
+          for (const pid of entry.composerPickedIds) releasePicked(pid);
+        }
+      }
       if (!connected.has(entry.client)) return;
       emit(entry.client, entry.localId === id ? frame : { ...msg, id: entry.localId });
       return;
@@ -145,23 +166,29 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     shellShutdown = shell.shutdown;
     const directoryImports = owner.imports(mem, storage);
     let secureQueue: Uint8Array[] | undefined;
+    let secureGen = 0;
 
     // Each of these is a call by id answered through the secure queue (core_runtime secure.pion `secure_call`,
-    // `secure_drain_one`): the web host has none of them, so each is answered as refused (kind 2) and the core
-    // woken to take it, never thrown across the Wasm stack. A call made while no queue is open is dropped, as
-    // `secure_close` drops the calls it had.
+    // `secure_drain_one`): picked-file reads/hashes/releases serve host-held browser Blobs asynchronously; the other
+    // native-only operations are answered as refused (kind 2) and the core woken to take them, never thrown across
+    // the Wasm stack. A call made while no queue is open is dropped, as `secure_close` drops the calls it had.
     const words = new TextEncoder();
-    const unavailable = (name: string) => (id: bigint) => {
-      if (!secureQueue) return;
-      const text = words.encode(`Unsupported web host operation: ${name}`);
-      const frame = new Uint8Array(13 + text.length);
+    const pushSecure = (gen: number, id: bigint, kind: number, text: string, body?: Uint8Array) => {
+      if (closed || !secureQueue || gen !== secureGen) return;
+      const textBytes = words.encode(text);
+      const bodyLen = body?.length ?? 0;
+      const frame = new Uint8Array(13 + textBytes.length + bodyLen);
       const head = new DataView(frame.buffer);
       head.setBigInt64(0, id, true);
-      frame[8] = 2;
-      head.setUint32(9, text.length, true);
-      frame.set(text, 13);
+      frame[8] = kind;
+      head.setUint32(9, textBytes.length, true);
+      frame.set(textBytes, 13);
+      if (body && bodyLen > 0) frame.set(body, 13 + textBytes.length);
       secureQueue.push(frame);
       queueMicrotask(runWake);
+    };
+    const unavailable = (name: string) => (id: bigint) => {
+      pushSecure(secureGen, id, 2, `Unsupported web host operation: ${name}`);
     };
 
     return {
@@ -171,6 +198,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       pion_core_former_file: () => 0,
       pion_core_secure_open(ptr: bigint, len: bigint) {
         if (secureQueue || decode.decode(view(ptr, len)) !== dir) return 0;
+        secureGen++;
         secureQueue = [];
         return 1;
       },
@@ -178,6 +206,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         return mem.answer(secureQueue?.shift(), out);
       },
       pion_core_secure_close() {
+        secureGen++;
         secureQueue = undefined;
       },
       pion_core_secure_get: unavailable("pion_core_secure_get"),
@@ -192,9 +221,56 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       pion_core_listen_next: unavailable("pion_core_listen_next"),
       pion_core_listen_respond: unavailable("pion_core_listen_respond"),
       pion_core_listen_close: unavailable("pion_core_listen_close"),
-      pion_core_picked_hash: unavailable("pion_core_picked_hash"),
-      pion_core_picked_read: unavailable("pion_core_picked_read"),
-      pion_core_picked_release: unavailable("pion_core_picked_release"),
+      pion_core_picked_hash(id: bigint, file: number) {
+        const gen = secureGen;
+        const entry = pickedBlobs.get(file);
+        if (!entry) {
+          pushSecure(gen, id, 2, "picked.hash: not found");
+          return;
+        }
+        if (entry.blob.size > PICKED_HASH_MAX || typeof crypto === "undefined" || !crypto.subtle) {
+          pushSecure(gen, id, 0, "{}");
+          return;
+        }
+        void entry.blob.arrayBuffer()
+          .then(buf => crypto.subtle.digest("SHA-256", buf))
+          .then(digest => {
+            const out = new Uint8Array(digest);
+            let hex = "";
+            for (let i = 0; i < out.length; i++) hex += out[i]!.toString(16).padStart(2, "0");
+            pushSecure(gen, id, 0, JSON.stringify({ sha256: hex }));
+          }, () => pushSecure(gen, id, 2, "picked.hash: not readable"));
+      },
+      pion_core_picked_read(id: bigint, file: number, start: bigint, end: bigint) {
+        const gen = secureGen;
+        if (start < 0n || end < start) {
+          pushSecure(gen, id, 2, "picked.read: start and end");
+          return;
+        }
+        const s = Number(start);
+        const e = Number(end);
+        if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e)) {
+          pushSecure(gen, id, 2, "picked.read: invalid range");
+          return;
+        }
+        const entry = pickedBlobs.get(file);
+        if (!entry) {
+          pushSecure(gen, id, 2, "picked.read: not found");
+          return;
+        }
+        if (s > entry.blob.size) {
+          pushSecure(gen, id, 2, "picked.read: out of range");
+          return;
+        }
+        void entry.blob.slice(s, e).arrayBuffer().then(
+          buf => pushSecure(gen, id, 1, "{}", new Uint8Array(buf)),
+          () => pushSecure(gen, id, 2, "picked.read: not readable"),
+        );
+      },
+      pion_core_picked_release(id: bigint, file: number) {
+        releasePicked(file);
+        pushSecure(secureGen, id, 0, "{}");
+      },
     };
   }, error => queueMicrotask(() => fatal(error)));
 
@@ -208,6 +284,8 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     connected.clear();
     coreToClient.clear();
     clientSubs.clear();
+    pickedBlobs.clear();
+    clientPicked.clear();
     try {
       await held.close();
     } finally {
@@ -238,6 +316,69 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     void core.send(JSON.stringify(payload), bytes).then(() => runWake(), failed);
   }
 
+  function registerPicked(client: number, composerOwned: boolean, pickedFiles?: ReadonlyArray<PickedFileEntry>): number[] {
+    if (!pickedFiles || pickedFiles.length === 0) return [];
+    let byClient = clientPicked.get(client);
+    if (!byClient) {
+      byClient = new Map();
+      clientPicked.set(client, byClient);
+    }
+    const added: number[] = [];
+    for (const entry of pickedFiles) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const [localId, blob] = entry;
+      if (typeof localId !== "number" || !(blob instanceof Blob)) continue;
+      const existing = byClient.get(localId);
+      if (existing !== undefined && pickedBlobs.has(existing)) {
+        const prev = pickedBlobs.get(existing)!;
+        pickedBlobs.set(existing, { client, localId, blob, composerOwned: prev.composerOwned || composerOwned });
+      } else {
+        const workerId = ++nextPickedId;
+        byClient.set(localId, workerId);
+        pickedBlobs.set(workerId, { client, localId, blob, composerOwned });
+        added.push(workerId);
+      }
+    }
+    return added;
+  }
+
+  function rewritePickedHostFiles(client: number, msg: Record<string, unknown>, addedIds: number[]): { msg: Record<string, unknown>; composerPickedIds?: number[] } {
+    const call = msg.call;
+    const params = msg.params;
+    if (typeof params !== "object" || params === null) return { msg };
+    const byClient = clientPicked.get(client);
+
+    if (call === "composer.add") {
+      const files = (params as { files?: unknown }).files;
+      if (!Array.isArray(files)) return { msg };
+      let nextFiles: unknown[] | null = null;
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i] as { blob?: { hostBytes?: unknown; hostFile?: unknown } } | null;
+        const blob = file?.blob;
+        if (!blob || blob.hostBytes !== undefined || typeof blob.hostFile !== "number") continue;
+        const workerId = byClient?.get(blob.hostFile) ?? -1;
+        nextFiles ??= files.slice();
+        nextFiles[i] = { ...file, blob: { ...blob, hostFile: workerId } };
+      }
+      if (!nextFiles) return { msg, ...(addedIds.length > 0 ? { composerPickedIds: addedIds } : {}) };
+      return {
+        msg: { ...msg, params: { ...(params as Record<string, unknown>), files: nextFiles } },
+        ...(addedIds.length > 0 ? { composerPickedIds: addedIds } : {}),
+      };
+    }
+
+    if (call === "drive.upload.part" || call === "drive.upload.release") {
+      const blob = (params as { blob?: { hostBytes?: unknown; hostFile?: unknown } }).blob;
+      if (!blob || blob.hostBytes !== undefined || typeof blob.hostFile !== "number") return { msg };
+      const workerId = byClient?.get(blob.hostFile) ?? -1;
+      return {
+        msg: { ...msg, params: { ...(params as Record<string, unknown>), blob: { ...blob, hostFile: workerId } } },
+      };
+    }
+
+    return { msg };
+  }
+
   return {
     connect(): number {
       const client = ++nextClient;
@@ -248,6 +389,14 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     },
     disconnect(client: number): void {
       if (!connected.delete(client)) return;
+      const byClient = clientPicked.get(client);
+      if (byClient) {
+        for (const workerId of byClient.values()) {
+          const entry = pickedBlobs.get(workerId);
+          if (entry && !entry.composerOwned) pickedBlobs.delete(workerId);
+        }
+        clientPicked.delete(client);
+      }
       const subs = clientSubs.get(client);
       clientSubs.delete(client);
       if (subs) {
@@ -260,16 +409,22 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         if (entry.client === client) coreToClient.delete(coreId);
       }
     },
-    receive(client: number, message: unknown, bytes?: Uint8Array): void {
+    receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void {
       if (closed || !connected.has(client)) return;
       if (typeof message !== "object" || message === null) {
         sendToCore(message, bytes);
         return;
       }
-      const msg = message as Record<string, unknown>;
+      const rawMsg = message as Record<string, unknown>;
+      const call = rawMsg.call;
+      const addedIds = (call === "composer.add" || call === "drive.upload.part")
+        ? registerPicked(client, call === "composer.add", pickedFiles)
+        : [];
+      const rewritten = rewritePickedHostFiles(client, rawMsg, addedIds);
+      const msg = rewritten.msg;
       const localId = msg.id;
       if (typeof localId !== "number") {
-        sendToCore(message, bytes);
+        sendToCore(msg, bytes);
         return;
       }
       const subs = clientSubs.get(client)!;
@@ -290,7 +445,12 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         }
       }
       const coreId = ++nextCoreId;
-      coreToClient.set(coreId, { client, localId, isSub });
+      coreToClient.set(coreId, {
+        client,
+        localId,
+        isSub,
+        ...(rewritten.composerPickedIds ? { composerPickedIds: rewritten.composerPickedIds } : {}),
+      });
       if (isSub) subs.set(localId, coreId);
       sendToCore({ ...msg, id: coreId }, bytes);
     },

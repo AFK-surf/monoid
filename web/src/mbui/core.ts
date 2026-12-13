@@ -17,7 +17,7 @@ import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
-import { DriveHeld, type DriveCall } from "./drive-held.ts";
+import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
 import { appFile, bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
@@ -161,48 +161,15 @@ function send(json: string, bytes: Uint8Array | null): void {
     return;
   }
   peripherals.fromApp(message);
-  const taken = withFiles(message, bytes);
-  // (bytes beside another call: handed over with it, as a native host's bridge hands them, src/core/worker.ts unwrap)
-  if (bytes !== null && taken === message) worker.postMessage({ withBytes: message, bytes });
-  else worker.postMessage(taken);
+  worker.postMessage(prepareCoreMessage(message, bytes, driveHeld, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null));
 }
 
 interface MbHostFiles {
   heldFile?(id: number): File | null;
 }
 
-/// The files of a `composer.add` as the web's core takes them, Blobs in the message itself (client/core-ts/src/
-/// composer.ts FileIn): the app's are read whole and beside it (`blob.hostBytes`: where in `bytes`), or held by the
-/// host (`blob.hostFile`: the page's File for it, web/host.js H.heldFile), as the native engines' bridge takes them
-/// (client/core-ts/src/hosts/bridge.ts).
-function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
-  const m = message as { call?: unknown; params?: { files?: unknown; blob?: { hostFile?: unknown } } } | null;
-  if ((m?.call === "drive.upload.part" || m?.call === "drive.upload.release") && typeof m.params?.blob?.hostFile === "number") return withDriveFile(m);
-  if (m?.call !== "composer.add" || !Array.isArray(m.params?.files)) return message;
-  const out = structuredClone(m) as typeof m & { params: { files: unknown[] } };
-  for (const f of out.params.files as { blob?: { hostBytes?: unknown; hostFile?: unknown; type?: unknown } }[]) {
-    const b = f?.blob;
-    if (!b) continue;
-    const type = typeof b.type === "string" ? b.type : "";
-    const at = b.hostBytes;
-    if (bytes && Array.isArray(at) && at.length === 2 && Number.isSafeInteger(at[0]) && Number.isSafeInteger(at[1]) && at[0] >= 0 && at[1] >= 0 && at[0] + at[1] <= bytes.length) {
-      f.blob = new Blob([bytes.slice(at[0], at[0] + at[1])], { type }) as never;
-    } else if (typeof b.hostFile === "number") {
-      const file = (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(b.hostFile) ?? null;
-      if (file) f.blob = file as never;
-      else delete f.blob;
-    }
-  }
-  return out;
-}
-
 /// The files going up into a drive held by the host, by their ids there (drive-held.ts).
 const driveHeld = new DriveHeld();
-
-/// A drive's `drive.upload.part` or `drive.upload.release` of a file the host holds, as the web's core takes it.
-function withDriveFile(m: DriveCall): unknown {
-  return driveHeld.take(m, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null);
-}
 
 function stop(): void {
   driveHeld.clear();

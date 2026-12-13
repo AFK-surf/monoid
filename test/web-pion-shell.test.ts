@@ -1815,3 +1815,230 @@ test("pionShell supports zstd.unpack and streaming zstd.open/push/close across f
   s.send(seq++, "zstd.close", { id: h2 });
   assert.deepEqual(s.take().json, {});
 });
+
+// A minimal Wasm core that delegates start/send/on_wake/stop to JS hooks via pion_rt imports so
+// startPionWeb's composer hostBytes, picked-file isolation, and pion_core_picked_{read,hash,release}
+// can be tested without compiling the full Pion Wasm core.
+function hookCore(): Uint8Array<ArrayBuffer> {
+  const leb = (n: number) => { const out: number[] = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b) } while (n); return out };
+  const name = (text: string) => [...leb(text.length), ...new TextEncoder().encode(text)];
+  const section = (id: number, body: number[]) => [id, ...leb(body.length), ...body];
+  const vec = (items: number[][]) => [...leb(items.length), ...items.flat()];
+  const I32 = 0x7f, I64 = 0x7e;
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, vec([
+      [0x60, 5, I64, I64, I64, I64, I32, 1, I32], // 0: start
+      [0x60, 4, I64, I64, I64, I64, 0],          // 1: send
+      [0x60, 0, 1, I64],                         // 2: on_wake
+      [0x60, 0, 0],                              // 3: stop
+    ])),
+    ...section(2, vec([
+      [...name("pion_rt"), ...name("hook_start"), 0x00, 0],
+      [...name("pion_rt"), ...name("hook_send"), 0x00, 1],
+      [...name("pion_rt"), ...name("hook_wake"), 0x00, 2],
+      [...name("pion_rt"), ...name("hook_stop"), 0x00, 3],
+    ])),
+    ...section(3, vec([[0], [1], [2], [3]])),
+    ...section(5, vec([[0x00, 1]])),
+    ...section(7, vec([
+      [...name("memory"), 0x02, 0],
+      [...name("pion_core_runtime_start"), 0x00, 4],
+      [...name("pion_core_runtime_send"), 0x00, 5],
+      [...name("pion_core_runtime_on_wake"), 0x00, 6],
+      [...name("pion_core_runtime_stop"), 0x00, 7],
+    ])),
+    ...section(10, vec([
+      [14, 0, 0x20, 0, 0x20, 1, 0x20, 2, 0x20, 3, 0x20, 4, 0x10, 0, 0x0b], // start -> hook_start
+      [12, 0, 0x20, 0, 0x20, 1, 0x20, 2, 0x20, 3, 0x10, 1, 0x0b],          // send -> hook_send
+      [4, 0, 0x10, 2, 0x0b],                                              // on_wake -> hook_wake
+      [4, 0, 0x10, 3, 0x0b],                                              // stop -> hook_stop
+    ])),
+  ]);
+}
+
+function decodeSecureFrame(raw: Uint8Array): { id: bigint; kind: number; text: string; bytes: Uint8Array } {
+  const head = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const id = head.getBigInt64(0, true);
+  const kind = raw[8]!;
+  const tn = head.getUint32(9, true);
+  const text = new TextDecoder().decode(raw.subarray(13, 13 + tn));
+  const bytes = raw.subarray(13 + tn).slice();
+  return { id, kind, text, bytes };
+}
+
+test("startPionWeb preserves composer hostBytes, isolates hostFile per client, and serves picked read/hash/release", async t => {
+  const wasm = hookCore();
+  t.mock.method(globalThis, "fetch", async () => new Response(wasm, { headers: { "content-type": "application/wasm" } }));
+  t.mock.method(console, "error", () => {});
+
+  const sends: { json: Record<string, unknown>; bytes: Uint8Array | null }[] = [];
+  const frames: { id: bigint; kind: number; text: string; bytes: Uint8Array }[] = [];
+  const emitted: [number, unknown][] = [];
+  type HookApi = {
+    pion_ptr_alloc(size: bigint): bigint;
+    pion_ptr_free(): void;
+    pion_rc_inc(): void;
+    pion_rc_dec(): void;
+    pion_core_secure_open(dptr: bigint, dlen: bigint): number;
+    pion_core_secure_take(outPtr: bigint): bigint;
+    pion_core_secure_close(): void;
+    pion_core_picked_hash(id: bigint, file: number): void;
+    pion_core_picked_read(id: bigint, file: number, start: bigint, end: bigint): void;
+    pion_core_picked_release(id: bigint, file: number): void;
+    mb_core_emit(jptr: bigint, jlen: bigint, bptr: bigint, blen: bigint): number;
+    hook_start(dptr: bigint, dlen: bigint): number;
+    hook_send(jptr: bigint, jlen: bigint, bptr: bigint, blen: bigint): void;
+    hook_wake(): bigint;
+    hook_stop(): void;
+  };
+  let api!: HookApi;
+  let memory!: WebAssembly.Memory;
+
+  const g = globalThis as { __hookRuntime?: unknown };
+  g.__hookRuntime = () => {
+    let top = 1024n;
+    const rt = {
+      imports: {
+        pion_rt: {
+          pion_ptr_alloc(size: bigint) { const at = top; top += (size + 7n) & ~7n; return at },
+          pion_ptr_free() {},
+          pion_rc_inc() {},
+          pion_rc_dec() {},
+          hook_start(dptr: bigint, dlen: bigint) {
+            return api.pion_core_secure_open(dptr, dlen);
+          },
+          hook_send(jptr: bigint, jlen: bigint, bptr: bigint, blen: bigint) {
+            const text = new TextDecoder().decode(new Uint8Array(memory.buffer, Number(jptr), Number(jlen)));
+            const bytes = bptr === 0n ? null : new Uint8Array(memory.buffer, Number(bptr), Number(blen)).slice();
+            sends.push({ json: JSON.parse(text), bytes });
+          },
+          hook_wake() {
+            while (true) {
+              const outPtr = 512n;
+              const p = api.pion_core_secure_take(outPtr);
+              const n = Number(new DataView(memory.buffer, Number(outPtr), 8).getBigInt64(0, true));
+              if (p === 0n) break;
+              frames.push(decodeSecureFrame(new Uint8Array(memory.buffer, Number(p), n).slice()));
+            }
+            return -1n;
+          },
+          hook_stop() {
+            api.pion_core_secure_close();
+          },
+        } as unknown as HookApi,
+      },
+      bindExports(exports: { memory: WebAssembly.Memory }) {
+        memory = exports.memory;
+      },
+    };
+    api = rt.imports.pion_rt;
+    return rt;
+  };
+  t.after(() => { delete g.__hookRuntime });
+
+  const web = await startPionWeb({
+    emit: (client, message) => emitted.push([client, message]),
+    testChannel: true,
+    onFatal: (reason) => { throw new Error(`unexpected fatal: ${reason}`) },
+    dir: "picked-core",
+    origin: "https://example.com",
+    urls: { wasmUrl: "https://example.com/core.wasm", rtUrl: "data:text/javascript,export const createPionRuntime = () => globalThis.__hookRuntime()" },
+  });
+  t.after(() => web.stop().catch(() => {}));
+
+  const c1 = web.connect();
+  const c2 = web.connect();
+
+  // 1. Pasted screenshot (`composer.add` with `hostBytes` + raw PNG bytes) arrives intact.
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10]);
+  web.receive(c1, {
+    id: 10,
+    call: "composer.add",
+    params: {
+      key: "ws/st:s1",
+      station: "ws/st",
+      files: [{ id: "f1", name: "image.png", size: png.length, blob: { hostBytes: [0, png.length], type: "image/png" } }],
+    },
+  }, png);
+  await setImmediate();
+  const pasteCall = sends.find(s => s.json.call === "composer.add")!;
+  assert.ok(pasteCall);
+  assert.deepEqual((pasteCall.json.params as { files: { blob: unknown }[] }).files[0]!.blob, { hostBytes: [0, 6], type: "image/png" });
+  assert.deepEqual(pasteCall.bytes, png);
+
+  // 2. Two tabs both using local hostFile: 1 get distinct worker IDs and cannot read each other's files.
+  web.receive(c1, {
+    id: 11,
+    call: "composer.add",
+    params: { files: [{ id: "a", name: "a.bin", size: 3, blob: { hostFile: 1, size: 3, type: "application/octet-stream" } }] },
+  }, undefined, [[1, new Blob(["abc"])]]);
+  web.receive(c2, {
+    id: 12,
+    call: "composer.add",
+    params: { files: [{ id: "b", name: "b.bin", size: 5, blob: { hostFile: 1, size: 5, type: "application/octet-stream" } }] },
+  }, undefined, [[1, new Blob(["hello"])]]);
+  await setImmediate();
+
+  const add1 = sends.at(-2)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const add2 = sends.at(-1)!.json as { id: number; params: { files: { blob: { hostFile: number } }[] } };
+  const wid1 = add1.params.files[0]!.blob.hostFile;
+  const wid2 = add2.params.files[0]!.blob.hostFile;
+  assert.ok(wid1 > 0 && wid2 > 0 && wid1 !== wid2, `distinct worker IDs: ${wid1}, ${wid2}`);
+
+  // 3. pion_core_picked_hash & pion_core_picked_read serve each client's exact Blob asynchronously.
+  api.pion_core_picked_hash(101n, wid1);
+  api.pion_core_picked_read(102n, wid1, 1n, 3n);
+  api.pion_core_picked_read(103n, wid2, 0n, 5n);
+  for (let i = 0; i < 20 && frames.length < 3; i++) await setImmediate();
+  const fHash = frames.find(f => f.id === 101n)!;
+  const fRead1 = frames.find(f => f.id === 102n)!;
+  const fRead2 = frames.find(f => f.id === 103n)!;
+  assert.equal(fHash.kind, 0);
+  assert.deepEqual(JSON.parse(fHash.text), { sha256: hash });
+  assert.equal(fRead1.kind, 1);
+  assert.equal(new TextDecoder().decode(fRead1.bytes), "bc");
+  assert.equal(fRead2.kind, 1);
+  assert.equal(new TextDecoder().decode(fRead2.bytes), "hello");
+
+  // 4. pion_core_picked_release frees the entry so later reads fail cleanly.
+  api.pion_core_picked_release(104n, wid1);
+  for (let i = 0; i < 20 && !frames.some(f => f.id === 104n); i++) await setImmediate();
+  assert.equal(frames.find(f => f.id === 104n)!.kind, 0);
+  api.pion_core_picked_read(105n, wid1, 0n, 1n);
+  for (let i = 0; i < 20 && !frames.some(f => f.id === 105n); i++) await setImmediate();
+  assert.equal(frames.find(f => f.id === 105n)!.kind, 2);
+
+  // 5. A rejected composer.add releases its newly registered picked Blob even if core never called picked_release.
+  const errPayload = encode(JSON.stringify({ id: add2.id, error: { code: "auth_stale", message: "denied" } }));
+  const errPtr = api.pion_ptr_alloc(BigInt(errPayload.length)) as bigint;
+  new Uint8Array(memory.buffer, Number(errPtr), errPayload.length).set(errPayload);
+  api.mb_core_emit(errPtr, BigInt(errPayload.length), 0n, 0n);
+  assert.ok(emitted.some(([client, m]) => client === c2 && (m as { id?: number }).id === 12));
+  api.pion_core_picked_read(106n, wid2, 0n, 1n);
+  for (let i = 0; i < 20 && !frames.some(f => f.id === 106n); i++) await setImmediate();
+  assert.equal(frames.find(f => f.id === 106n)!.kind, 2);
+
+  // 6. Drive uploads reuse worker ID across parts and clean up on client disconnect.
+  web.receive(c2, {
+    id: 13,
+    call: "drive.upload.part",
+    params: { offset: 0, length: 4, blob: { hostFile: 9, size: 8, type: "video/mp4" } },
+  }, undefined, [[9, new Blob(["01234567"])]]);
+  web.receive(c2, {
+    id: 14,
+    call: "drive.upload.part",
+    params: { offset: 4, length: 4, blob: { hostFile: 9, size: 8, type: "video/mp4" } },
+  }, undefined, [[9, new Blob(["01234567"])]]);
+  await setImmediate();
+  const d1 = (sends.at(-2)!.json.params as { blob: { hostFile: number } }).blob.hostFile;
+  const d2 = (sends.at(-1)!.json.params as { blob: { hostFile: number } }).blob.hostFile;
+  assert.equal(d1, d2);
+  api.pion_core_picked_read(107n, d1, 4n, 8n);
+  for (let i = 0; i < 20 && !frames.some(f => f.id === 107n); i++) await setImmediate();
+  assert.equal(new TextDecoder().decode(frames.find(f => f.id === 107n)!.bytes), "4567");
+  web.disconnect(c2);
+  api.pion_core_picked_read(108n, d1, 0n, 4n);
+  for (let i = 0; i < 20 && !frames.some(f => f.id === 108n); i++) await setImmediate();
+  assert.equal(frames.find(f => f.id === 108n)!.kind, 2);
+});
