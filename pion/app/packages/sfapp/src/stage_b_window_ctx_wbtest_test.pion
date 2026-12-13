@@ -14,7 +14,6 @@ import "ui"
 // 1. Explicit window context for async `press_wait` (HoldGate & bare effect) and `shell_answer` + closed-window drop.
 // 2. Non-chat standalone windows (Terminal / WebPage) get independent display_begin(wid) and generation.
 // 3. Composer morph (0->1 and 1->0) in both standalone 440x640 window and main 1280x800 window has 0 `apart` overlaps.
-// 4. Windows notice window creation keeps live window and applies `at` even when `window_front_id` returns false.
 
 ///|
 test "stage-b: async press_wait and shell_answer from child window route back to child and drop after close" {
@@ -153,29 +152,5 @@ test "stage-b: composer morph 0->1 and 1->0 has zero apart overlaps in standalon
     if !apart.is_empty() {
       panic("main 1280x800 collapse frame \{f} apart faults: \{apart.join(" | ")}")
     }
-  }
-}
-
-///|
-test "stage-b: newly opened desktop notice window survives when window_front_id returns false and still applies message jump" {
-  new_run()
-  let src = sffixture::fixture("home")
-  let t = wsw_tester(src, 60.0)
-  let host = hostapi::host()
-  let front_calls = signals::ref_new(0)
-  hostapi::set_host(hostapi::Host::{ ..host,
-    window_front_id: fn(_wid) {
-      front_calls.v += 1
-      false
-    },
-  })
-  tap_chat_notice(t, "/o/ws1/st1/s-c1?message=8\n3")
-  hostapi::set_host(host)
-  t.run_for(ui::move_most_ms)
-
-  if front_calls.v == 0 { panic("expected window_front_id to be attempted") }
-  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
-  if !cw_finds(t, wid, "帮我把聊天页的列表做成虚拟列表") {
-    panic("notice window lost or failed to jump to message when window_front_id returned false: " + cw_listed(cw_words(t, wid)))
   }
 }

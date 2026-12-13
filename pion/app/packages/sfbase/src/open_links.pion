@@ -246,17 +246,10 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window.
       let made = signals::ref_new(false)
       ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true) })
-      // The host needs an explicit front request even for a new window during MB_OUTSIDE_NOTICE.
-      // If the OS foreground lock or first-frame cloaking makes window_front return false while
-      // the freshly created window is still alive, keep it open and apply `at` rather than tearing
-      // it down via window_hand_back.
-      if made.v && window_showing(.Chat(r)) is Some(wid) {
-        let _ = ui::window_front_here(wid)
-        match at {
-          Some(seq) => go_to(r, seq, keep_place=false)
-          Option::None => ()
-        }
-        return true
+      if made.v {
+        if chat_window_front_at(r, at) { return true }
+        // Give the reader back before the regular route opens it in its workspace.
+        window_hand_back(.Chat(r)) |> ignore
       }
     } else if open_new && !workspace_is_revoked(t.workspace) {
       // Another account may still own the chat. The ordinary link route would replace the current stack.

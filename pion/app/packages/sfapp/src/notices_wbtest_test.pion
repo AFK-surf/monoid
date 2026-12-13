@@ -142,24 +142,29 @@ test "tapped, the notice's chat opens over Home at its message, which flashes; i
   t.run_for(ui::move_most_ms)
   let parsed = named(calls, "link.parse")
   if !(parsed.length() == 0) { panic("expected direct navigation from notify.show target without link.parse, got " + parsed.length().to_string()) }
-  if !(sfbase::app.nav.depth() == 2) { panic("assert_eq failed at notices_wbtest.mbt:157") }
-  match sfbase::app.nav.top() {
-    .Chat(r) => {
-      if !(r.station == "ws1/st1") { panic("assert_eq failed at notices_wbtest.mbt:160") }
-      if !(r.session == "s-c2") { panic("assert_eq failed at notices_wbtest.mbt:161") }
+  if !(sfbase::app.nav.depth() == 1) { panic("assert_eq failed at notices_wbtest.mbt:157") }
+  match notice_drawer_open.v {
+    Some((_, shown)) => {
+      match signals::untracked(fn() { shown.get() }) {
+        Some(r) => {
+          if !(r.station == "ws1/st1") { panic("assert_eq failed at notices_wbtest.mbt:160") }
+          if !(r.session == "s-c2") { panic("assert_eq failed at notices_wbtest.mbt:161") }
+        }
+        Option::None => { panic("abort: fail at notices_wbtest.mbt:163: notice drawer has no chat") }
+      }
     }
-    _ => { panic("abort: fail at notices_wbtest.mbt:163: not the chat") }
+    Option::None => { panic("abort: fail at notices_wbtest.mbt:163: notice drawer did not open") }
   }
   if !(t.find("好的，我来处理。") is Some(_)) { panic("assertion failed at notices_wbtest.mbt:165: expected true") }
   // gone to: nothing left to go to, and it was lit
   if !(sfbase::go_tos.is_empty()) { panic("assertion failed at notices_wbtest.mbt:167: expected true") }
   if !(sys.cancelled.contains("ws1/st1/s-c2")) { panic("assertion failed at notices_wbtest.mbt:168: expected true") }
-  // back: Home
-  sfbase::app.nav.pop() |> ignore
-  if !(sfbase::app.nav.depth() == 1) { panic("assert_eq failed at notices_wbtest.mbt:171") }
-  // it slides off from the frame that takes it
+  // back: closes notice drawer back to Home
+  t.back() |> ignore
   t.draw()
   t.run_for(ui::move_most_ms)
+  if !(notice_drawer_open.v is Option::None) { panic("assertion failed at notices_wbtest.mbt:170: notice drawer did not close on back") }
+  if !(sfbase::app.nav.depth() == 1) { panic("assert_eq failed at notices_wbtest.mbt:171") }
   // (not idle yet: the bottom bar is still on its spring (bar.mbt), till mbui#25 declares its end)
 }
 
@@ -223,9 +228,14 @@ test "tapped while a file is open over the window, the file is put down and the 
   t.frame()
   t.run_for(ui::move_most_ms)
   if sfbase::preview_open() { panic("assertion failed at notices_wbtest.mbt:237: expected false") }
-  match sfbase::app.nav.top() {
-    .Chat(r) => { if !(r.session == "s-c2") { panic("assert_eq failed at notices_wbtest.mbt:239") } }
-    _ => { panic("abort: fail at notices_wbtest.mbt:240: not the chat") }
+  match notice_drawer_open.v {
+    Some((_, shown)) => {
+      match signals::untracked(fn() { shown.get() }) {
+        Some(r) => { if !(r.session == "s-c2") { panic("assert_eq failed at notices_wbtest.mbt:239") } }
+        Option::None => { panic("abort: fail at notices_wbtest.mbt:240: notice drawer has no chat") }
+      }
+    }
+    Option::None => { panic("abort: fail at notices_wbtest.mbt:240: notice drawer did not open") }
   }
   if !(t.find("好的，我来处理。") is Some(_)) { panic("assertion failed at notices_wbtest.mbt:242: expected true") }
 }

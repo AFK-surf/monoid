@@ -431,6 +431,7 @@ pub fn floating_sheet_nodes(body : (view::View, () -> Unit, () -> Bool) -> Unit,
     match_panel: 0,
     scrolls_under: false,
     solid_panel: false,
+    solid_sheet: false,
     on_back: Option::None,
     nodes: PanelNodes::{
       body: held,
