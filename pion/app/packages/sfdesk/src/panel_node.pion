@@ -371,7 +371,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
       if !showing {
         return
       }
-      let (p_src, p_park) = src.owned_by_parkable(p)
+      let (p_src, _) = src.owned_by_parkable(p, auto_park=true)
       p
       .grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail")
       .min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail")
@@ -393,13 +393,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         })
       }, loc="src/sfdesk/panel_node.pion@stillfail")
       let prev_front : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
-      p.on_rest(fn() {
-        prev_front.v = Option::None
-        p_park(true)
-      }, wake=fn() {
-        p_park(false)
-      })
-      |> ignore
+      p.on_rest(fn() { prev_front.v = Option::None }) |> ignore
       panel_on_take.v = fn() {
         let (tabs, front) = signals::untracked(fn() { side_shown(p_src, r) })
         let agent = signals::untracked(fn() { history_in_front(p_src, r) })
@@ -471,15 +465,10 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         .alpha(.By(fn() { way.shown(q) }), loc="src/sfdesk/panel_node.pion@stillfail")
         .carries_until(fn() { way.ends_at() })
         |> ignore
-        let (q_src, q_park) = src.owned_by_parkable(q)
-        // Cancel any in-flight 140ms transition and park subscriptions on rest so parked branches leave 0 timers and 0 active reads.
-        q.on_rest(fn() {
-          way.put(1.0, loc="src/sfdesk/panel_node.pion@stillfail")
-          q_park(true)
-        }, wake=fn() {
-          q_park(false)
-        })
-        |> ignore
+        // (parked with q at rest, inside p_src so a graph read of it rests with either)
+        let (q_src, _) = p_src.owned_by_parkable(q, auto_park=true)
+        // Cancel any in-flight 140ms transition on rest so parked branches leave 0 timers.
+        q.on_rest(fn() { way.put(1.0, loc="src/sfdesk/panel_node.pion@stillfail") }) |> ignore
         if agent != "" && agent != tab_full_mark {
           tab_ways.set(tab_key, (way, dir))
           q.owns(fn() {
