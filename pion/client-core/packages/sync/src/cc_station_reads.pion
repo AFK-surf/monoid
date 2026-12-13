@@ -243,6 +243,21 @@ fn ClientCore::push_subs_where(
   })
 }
 
+/// As `push_subs_where`, but the accounts' list whole (`profiles` with no window) that holds a value sent under the
+/// generations now is told only what changed of it, or nothing (`Slice1Router::refresh_or_force_matching`); with
+/// `hold`, passed over. Every other topic picked goes whole as `push_subs_where` sends it.
+fn ClientCore::push_subs_changed_where(
+  self : ClientCore,
+  pick : (protocol::Topic) -> Bool,
+  names : Option[Array[String]] = None,
+  hold : Bool = false,
+) -> Unit {
+  self.router.refresh_or_force_matching(names, pick, fn(t) { t.name == "profiles" && t.param("rows").is_none() }, hold, fn(t, ev) {
+    let (j, b) = self.encode_sub_event(t, ev)
+    self.emit_wire_out(j, bytes=b)
+  })
+}
+
 /// Whether a subscription to `key` (`protocol::topic_key`) is held now: the topic is shown.
 fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
   if self.router.has_active_key(key) { return true }
