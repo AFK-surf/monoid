@@ -24,7 +24,7 @@ after(() => {
 });
 
 test("the real-size workspace's every page, change and kept page is what the TypeScript core sends of the same input", async () => {
-  // (scripts/real-size-corpus.mjs makes it of the TypeScript core's real-size rig: 96 ways the app asks, 49 causes)
+  // (scripts/real-size-corpus.mjs makes it of the TypeScript core's real-size rig: 96 ways the app asks, 50 causes)
   const corpus = loadRealSize();
   assert.equal(Object.values(corpus.runs).reduce((n, run) => n + run.asked.length, 0), 96);
   assert.equal(corpus.causes.length, 50);
