@@ -1397,13 +1397,29 @@ pub struct TgCard {
 /// A card as the message and the keyboard it goes as. An options card: its words, a button for each option (the
 /// recommended one last), `sf:<i>` its answer, and a numbered line for an option with a detail or a label the button
 /// cuts. A text card: its words and what to do (a reply answers it; `reply_hint` says so). A login card: its page and code.
-pub fn tg_format_card(message : String, card : Option[base_codec::Json], reply_hint : String) -> TgCard {
+pub fn tg_format_card(message : String, card : Option[base_codec::Json], reply_hint : String, multi_hint : String = "", rec_tag : String = "recommended") -> TgCard {
   let body = jscase::trim(message)
   match card {
     Some(c) => {
       let kind = tg_str_or(c, "type")
       let options = tg_options_of(c)
       if kind == "options" && options.length() > 0 {
+        let is_multiple = match tg_get(c, "multiple") {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+        if is_multiple {
+          let all_lines : Array[String] = []
+          for o in options {
+            let rec = if o.recommended && rec_tag != "" { " (" + rec_tag + ")" } else { "" }
+            all_lines.push((o.i + 1).to_string() + ". " + o.label + rec + (if o.detail != "" { " — " + o.detail } else { "" }))
+          }
+          let hint = if multi_hint != "" { multi_hint } else { reply_hint }
+          return TgCard::{
+            text: tg_join([body, station_common::join_strings(all_lines, "\n"), hint]),
+            keyboard: None,
+          }
+        }
         let lines : Array[String] = []
         for o in options {
           if o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL {

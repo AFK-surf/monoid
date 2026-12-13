@@ -364,7 +364,7 @@ pub fn telegram_post_typed(
     }
     sizes.push(size)
   }
-  let formatted = station_connects::tg_format_card(message, card, words.tr("station.telegram.replyHint", []))
+  let formatted = station_connects::tg_format_card(message, card, words.tr("station.telegram.replyHint", []), multi_hint=words.tr("station.telegram.replyMultiHint", []), rec_tag=words.tr("station.card.recommended", []))
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
   if chunks.length() == 0 && files.length() == 0 { return Err(tg_post_said("nothing to post")) }
   let fallback : Array[station_connects::TgChunk] = match (formatted.keyboard, card) {
@@ -500,7 +500,7 @@ pub fn telegram_card_ended(
   telegram_answered(connect, chat, ts)
   // How its message was sent, which only the station knows (Telegram gives no message's text)
   let how = telegram_tail_how(data, connect, chat + ":" + ts)
-  let plan = tg_card_end_plan(text, card, kind, how, words.tr("station.telegram.replyHint", []), ended)
+  let plan = tg_card_end_plan(text, card, kind, how, words.tr("station.telegram.replyHint", []), ended, multi_hint=words.tr("station.telegram.replyMultiHint", []), rec_tag=words.tr("station.card.recommended", []))
   // (only an options card has a keyboard: Telegram refuses to change what has none, "message is not modified", and a
   // keyboard it will not take off does not keep the words from being said)
   if plan.clear_keyboard {
@@ -522,13 +522,13 @@ pub struct TgCardEnd {
   pub v2 : Bool
 }
 
-pub fn tg_card_end_plan(text : String, card : base_codec::Json, kind : String, how : String, reply_hint : String, ended : String) -> TgCardEnd {
+pub fn tg_card_end_plan(text : String, card : base_codec::Json, kind : String, how : String, reply_hint : String, ended : String, multi_hint : String = "", rec_tag : String = "recommended") -> TgCardEnd {
   let plain = how == "plain" || how == "fallback-plain"
   let numbered = how == "fallback" || how == "fallback-plain"
-  let formatted = station_connects::tg_format_card(text, Some(card), reply_hint)
+  let formatted = station_connects::tg_format_card(text, Some(card), reply_hint, multi_hint=multi_hint, rec_tag=rec_tag)
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
   let shown_all = if numbered && kind == "options" { station_connects::tg_fallback_chunks(chunks, station_connects::tg_numbered_options(card), station_connects::TG_MAX_CHUNK) } else { chunks }
-  let clear = kind == "options" && !numbered
+  let clear = kind == "options" && !numbered && formatted.keyboard.is_some()
   if shown_all.length() == 0 { return TgCardEnd::{ clear_keyboard: clear, body: "", v2: !plain } }
   let shown = shown_all[shown_all.length() - 1]
   if plain {

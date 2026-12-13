@@ -162,6 +162,8 @@ const chatEmpty = (older: boolean, compact: boolean): Record<string, string> => 
   "messages[].card.passwordAsk.hosts": STATE, "decision.card.passwordAsk.hosts": STATE,
   "messages[].card.passwordAsk.matchedItem.noticeFields": STATE, "decision.card.passwordAsk.matchedItem.noticeFields": STATE,
   "messages[].card.passwordAsk.matchedItem.envFields": STATE, "decision.card.passwordAsk.matchedItem.envFields": STATE,
+  // (a settled multi-select options card: the fixture's options cards are single-select)
+  "messages[].decision.chosenOptions": STATE,
   // (what its agents said in Slack before its first message read: one read from its first message has said nothing before it)
   elsewhere: older ? OLDER : STATE,
   // (the chat weighed is a top-level user chat in the main list, not a led sub-chat)
@@ -275,6 +277,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   "screens": { "screens[].panels": STATE, "screens[].chrome": STATE },
   "chatLetters": {
     "chats[].letters[].quotes": LETTER, "chats[].letters[].notice.lines": LETTER, "chats[].letters[].options": LETTER, "chats[].letters[].card.options": LETTER,
+    "chats[].letters[].decision.chosenOptions": LETTER,
     "chats[].letters[].card.vaultAsk.hosts": LETTER, "chats[].letters[].card.vaultAsk.saveTargets": LETTER, "chats[].letters[].card.passwordAsk.hosts": LETTER,
     "chats[].letters[].card.passwordAsk.matchedItem.noticeFields": LETTER, "chats[].letters[].card.passwordAsk.matchedItem.envFields": LETTER,
     "chats[].letters[].elsewhere": LETTER, "chats[].letters[].chats": LETTER,

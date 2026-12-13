@@ -65,8 +65,9 @@ export function localizeSystemOption(card: J, rawOpt: J, allOptions: J[]): { lab
     : { label: t(`${prefix}.decline`), detail: t(declineDetail) };
 }
 
-/// The answers an options card offers, as shown: labelled ones, the recommended moved last. Given the card, a station
-/// approval card's options are in the viewer's language.
+/// The answers an options card offers, as shown: labelled ones, the recommended moved last for single-select
+/// (original order kept when `card.multiple === true`). Given the card, a station approval card's options are in the
+/// viewer's language.
 export function optionsShown(options: J, card?: J): J[] {
   const raw = arr(options);
   const all: J[] = [];
@@ -82,6 +83,7 @@ export function optionsShown(options: J, card?: J): J[] {
     if (get(o, "action") === "close") shown.closes = true;
     all.push(shown);
   }
+  if (get(card, "multiple") === true) return all;
   return [...all.filter((o) => o.recommended === undefined), ...all.filter((o) => o.recommended !== undefined)];
 }
 
@@ -116,7 +118,7 @@ export type Quick = { labels: string[]; details?: string[] };
 /// says each one's (`quickDetail`, "" for one that says none), so it is read before it is pressed
 /// (`MarkItem.optionDetails`).
 export function quickOptions(card: J): Quick | null {
-  if (kind(card) !== "options" || systemCardKind(card) !== null) return null;
+  if (kind(card) !== "options" || get(card, "multiple") === true || systemCardKind(card) !== null) return null;
   for (const ask of ["vault", "password", "signin", "adb", "rig", "plugin"]) if (isObject(get(card, ask))) return null;
   const shown = optionsShown(get(card, "options"));
   if (shown.length === 0 || shown.length > QUICK_MOST) return null;
@@ -173,8 +175,10 @@ export function cardShown(card: J): J {
   // An agent's ask to install a plugin, or to have one approved again: which, and once decided, how.
   const plugin = pluginAsk(get(card, "plugin"));
   if (plugin !== null) v.pluginAsk = plugin;
-  if (kind(card) === "options") v.options = optionsShown(get(card, "options"), card);
-  else if (kind(card) === "text") {
+  if (kind(card) === "options") {
+    v.options = optionsShown(get(card, "options"), card);
+    if (get(card, "multiple") === true) v.multiple = true;
+  } else if (kind(card) === "text") {
     const p = trimmed(get(card, "placeholder"));
     if (p !== null) v.placeholder = p;
   } else if (kind(card) === "login") {
@@ -729,12 +733,31 @@ export function inMessages(messages: J[], pendingOf: [number, boolean] | null | 
           return qt !== undefined && ts !== "" && qt === ts;
         });
         const saidText = (str(get(answer, "text")) ?? "").trim();
-        const chosen = options.map((o) => str(get(o, "label"))).find((l) => l !== undefined && quoted && l === saidText);
         decision.answeredBy = name;
-        if (chosen !== undefined) {
-          decision.chosen = chosen;
-          decision.text = t("core-logic.decisions.chose", { name, label: chosen });
-        } else decision.text = t("core-logic.decisions.replied", { name });
+        if (s.multiple === true) {
+          const chosenList = quoted ? matchMultiAnswer(options, saidText) : null;
+          if (chosenList !== null && chosenList.length === 1) {
+            decision.chosen = chosenList[0];
+            decision.chosenOptions = chosenList;
+            decision.text = t("core-logic.decisions.chose", { name, label: chosenList[0]! });
+          } else if (chosenList !== null && chosenList.length >= 2) {
+            decision.chosenOptions = chosenList;
+            decision.text = t("core-logic.decisions.choseMany", {
+              name,
+              first: chosenList[0]!,
+              count: String(chosenList.length),
+              rest: String(chosenList.length - 1),
+            });
+          } else {
+            decision.text = t("core-logic.decisions.replied", { name });
+          }
+        } else {
+          const chosen = options.map((o) => str(get(o, "label"))).find((l) => l !== undefined && quoted && l === saidText);
+          if (chosen !== undefined) {
+            decision.chosen = chosen;
+            decision.text = t("core-logic.decisions.chose", { name, label: chosen });
+          } else decision.text = t("core-logic.decisions.replied", { name });
+        }
       } else if (replaced) decision.text = t("core-logic.decisions.replaced");
     }
     const m = messages[i];
@@ -786,12 +809,73 @@ export function resolveOption(card: J, option: string): { label: string; shownLa
   return known.find((o) => o.shownLabel === want) ?? known.find((o) => o.id === want) ?? known.find((o) => o.label === want) ?? null;
 }
 
-/// The text and quote a picked option sends.
-export function answer(card: J, option: string): [string, J[]] | null {
-  const picked = resolveOption(card, option);
-  if (picked === null) return null;
+/// Formats one or more chosen option labels as the user reply text sent to the chat.
+export function formatMultiAnswer(labels: readonly string[]): string {
+  return labels.length === 1 ? labels[0]! : labels.map((l) => `- ${l}`).join("\n");
+}
+
+/// Parses a quoted reply to a multi-select options card against `options` (in card order).
+/// Matches either a single exact option label, or newline-separated lines (with optional `"- "` or `"• "` prefix)
+/// where every non-empty line matches a distinct option label. Returns matched labels in card order, or null.
+function matchMultiAnswer(options: readonly J[], saidText: string): string[] | null {
+  if (saidText === "") return null;
+  const labels = options.map((o) => str(get(o, "label"))).filter((l): l is string => l !== undefined);
+  if (labels.length === 0) return null;
+  if (labels.includes(saidText)) return [saidText];
+  const lines = saidText.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  if (lines.length === 0) return null;
+  const seen = new Set<number>();
+  for (const rawLine of lines) {
+    let item = rawLine;
+    if (item.startsWith("- ")) item = item.slice(2).trim();
+    else if (item.startsWith("• ")) item = item.slice(2).trim();
+    const idx = labels.indexOf(item);
+    if (idx < 0 || seen.has(idx)) return null;
+    seen.add(idx);
+  }
+  return [...seen].sort((a, b) => a - b).map((idx) => labels[idx]!);
+}
+
+/// Resolves one or more picked options on a row's card (`card`, as `ofRow` gives it): validates every entry exists on
+/// the card, deduplicates, orders by card display order, rejects >1 distinct options on single-select cards, and
+/// rejects `closes` on multi-select cards.
+export function resolveOptions(
+  card: J,
+  options: readonly string[],
+): { label: string; shownLabel: string; id?: string; closes: boolean }[] | null {
+  const raw = get(card, "card");
+  if (kind(raw) !== "options" || options.length === 0) return null;
+  const isMultiple = get(raw, "multiple") === true;
+  const all = arr(get(raw, "options"));
+  const known = all.flatMap((o, idx) => {
+    const label = trimmed(get(o, "label"));
+    if (label === null) return [];
+    const id = systemOptionId(raw, o, all) ?? trimmed(get(o, "id"));
+    const shownLabel = trimmed(localizeSystemOption(raw, o, all)?.label) ?? label;
+    return [{ idx, label, shownLabel, ...(id !== null ? { id } : {}), closes: get(o, "action") === "close" }];
+  });
+  const matchedByIdx = new Map<number, (typeof known)[number]>();
+  for (const opt of options) {
+    const want = opt.trim();
+    if (want === "") return null;
+    const hit = known.find((o) => o.shownLabel === want) ?? known.find((o) => o.id === want) ?? known.find((o) => o.label === want);
+    if (hit === undefined) return null;
+    if (isMultiple && hit.closes) return null;
+    matchedByIdx.set(hit.idx, hit);
+  }
+  if (!isMultiple && matchedByIdx.size > 1) return null;
+  return [...matchedByIdx.values()]
+    .sort((a, b) => a.idx - b.idx)
+    .map(({ idx: _idx, ...rest }) => rest);
+}
+
+/// The text and quote picked option(s) send.
+export function answer(card: J, option: string | readonly string[]): [string, J[]] | null {
+  const list = typeof option === "string" ? [option] : option;
+  const picked = resolveOptions(card, list);
+  if (picked === null || picked.length === 0) return null;
   const q = quoteOf(card);
-  return q === null ? null : [picked.shownLabel, q];
+  return q === null ? null : [formatMultiAnswer(picked.map((p) => p.shownLabel)), q];
 }
 
 /// Only an explicit agent-provided action closes silently.

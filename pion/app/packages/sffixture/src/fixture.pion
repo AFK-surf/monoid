@@ -2847,6 +2847,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
         })
         return
       }
+      // chat-ask-multi-busy: hold decision.answer in-flight so offscreen capture shows checked rows + spinner + dimmed unchecked
+      if name == "decision.answer" && f.mode == "chat-ask-multi-busy" {
+        return
+      }
       // a sign-in's card answered from Bitwarden (chat-signin-bitwarden…: chat_fixture.mbt fixture_signin_bitwarden)
       if name == "password.signinFill" && f.mode.starts_with("chat-signin-bitwarden") {
         done(fixture_signin_bitwarden(f.mode, params))

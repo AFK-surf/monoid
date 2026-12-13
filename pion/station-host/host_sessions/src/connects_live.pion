@@ -776,7 +776,10 @@ fn weixin_post_job_message(
   }
   let body = match card_raw {
     Some(cr) => match base_codec::json_parse(cr) {
-      Ok(card_j) => station_connects::format_weixin_card(text, card_j)
+      Ok(card_j) => {
+        let wx_words = host_upkeep::config_lang(w, data)
+        station_connects::format_weixin_card(text, card_j, multi_hint=wx_words.tr("station.feishu.replyMultiHint", []), rec_tag=wx_words.tr("station.card.recommended", []))
+      }
       Err(_) => text
     }
     None => text
@@ -1138,7 +1141,10 @@ fn try_post_connect_async(
   ]))
   let card_raw : Option[String] = match prop(args, "card") {
     Null => None
-    v => Some(base_codec::json_stringify(strip_login_card_page(v)))
+    v => match validate_and_serialize_card(v) {
+      Ok(s) => Some(s)
+      Err(e) => return Some(Some(text_result(e, true)))
+    }
   }
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
