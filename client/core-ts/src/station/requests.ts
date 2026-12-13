@@ -565,6 +565,7 @@ export class Requests {
           Effect.onInterrupt(() =>
             Effect.sync(() => {
               span.set("stillfail.interrupted", true);
+              span.set("error.type", "interrupted");
               span.fail();
               span.end();
             }),

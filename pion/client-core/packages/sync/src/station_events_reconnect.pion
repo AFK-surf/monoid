@@ -313,7 +313,7 @@ fn StationEvents::schedule_sql_replay_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if self.stopped || effect::is_interrupted() {
-    self.set_state(ConnectionState::Disconnected("stopped"))
+    self.mark_stopped_if_not_paused()
     k(effect::Exit::Interrupted)
     return
   }
@@ -324,13 +324,13 @@ fn StationEvents::schedule_sql_replay_k(
   // timer: back off retrying a lost SQLite write, including a replay that fills the disk again (`account.ts:326`).
   effect::sleep_k(wait, fn(sex : effect::Exit[Unit]) -> Unit {
     if self.stopped || effect::is_interrupted() {
-      self.set_state(ConnectionState::Disconnected("stopped"))
+      self.mark_stopped_if_not_paused()
       k(effect::Exit::Interrupted)
       return
     }
     match sex {
       effect::Exit::Interrupted => {
-        self.set_state(ConnectionState::Disconnected("stopped"))
+        self.mark_stopped_if_not_paused()
         k(effect::Exit::Interrupted)
       }
       _ => if self.can_commit_sql() {

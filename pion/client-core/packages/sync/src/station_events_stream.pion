@@ -762,9 +762,11 @@ fn StationEvents::stream_loop_after_wait_k(self : StationEvents, rt : effect::Ru
   self.stream_loop_k(rt, k)
 }
 
-/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!).
+/// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!). A loop is told it was let go of
+/// only as it next runs (an interrupt wakes it in a later turn): by then a stream started in its place may say the link,
+/// and this one says nothing over it (`link.ts`: a follow its successor took over from touches nothing of the link).
 fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
-  if !self.paused_for_admission {
+  if !self.paused_for_admission && self.stopped && self.stream_fiber.is_none() {
     self.set_state(ConnectionState::Disconnected("stopped"))
   }
 }
