@@ -1849,17 +1849,47 @@ fn presented_how_of(p : Presented, sheet : Bool) -> How {
 /// What a pick's list holds at most before it scrolls in a small panel (the web's chooser: 320).
 // moved to 00_init_order.pion: pick_list_most
 
-///|
-/// The choices whose words or note hold every word of `query` (case aside), in their order; all of them for none.
-fn pick_found(choices : Array[Choice], query : String) -> Array[Choice] {
-  let words = (collections::arr_map(collections::arr_filter(query.split(" "), fn(w) { !utf16::str_is_empty(w) }), fn(w) { w }))
+struct PickEntry {
+  choice : Choice
+  hay : String
+}
+
+fn pick_index(choices : Array[Choice]) -> Array[PickEntry] {
+  collections::arr_map(choices, fn(x) {
+    PickEntry::{ choice: x, hay: utf16::to_lower(x.label + "\n" + x.note + "\n" + x.value) }
+  })
+}
+
+fn pick_found_indexed(choices : Array[Choice], index : Array[PickEntry], query : String) -> Array[Choice] {
+  let words : Array[String] = []
+  for w in utf16::to_lower(query).split(" ") {
+    if !utf16::str_is_empty(w) {
+      words.push(w)
+    }
+  }
   if words.is_empty() {
     return choices
   }
-  collections::arr_filter(choices, fn(x) {
-    let hay = utf16::to_lower((x.label + "\n" + x.note + "\n" + x.value))
-    collections::arr_iter(words).all(fn(w) { hay.contains(utf16::to_lower(w)) })
-  })
+  let out : Array[Choice] = []
+  for entry in index {
+    let mut ok = true
+    for w in words {
+      if !entry.hay.contains(w) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      out.push(entry.choice)
+    }
+  }
+  out
+}
+
+///|
+/// The choices whose words or note hold every word of `query` (case aside), in their order; all of them for none.
+fn pick_found(choices : Array[Choice], query : String) -> Array[Choice] {
+  pick_found_indexed(choices, pick_index(choices), query)
 }
 
 // ---------------------------------------------------------------------------
