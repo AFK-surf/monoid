@@ -160,6 +160,7 @@ fn ClientCore::station_read_k(
   on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
+  parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -257,6 +258,8 @@ fn ClientCore::station_read_k(
               match on_headers { Some(cb) => cb(reply.headers); None => () }
               if reply.status == 304 {
                 k(StationGot::Answered(304, base_codec::json_null()))
+              } else if !parse_reply(reply.status) {
+                k(StationGot::Answered(reply.status, base_codec::json_null()))
               } else {
                 let raw = bytes_to_str(reply.body)
                 match base_codec::json_parse(raw) {
