@@ -312,8 +312,9 @@ export class DirectoryMembers {
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
     const memberships = this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", sub).map((r) => ({ workspace: r.workspace as string, role: r.role as Role }));
     const alone = memberships.filter((m) => this.#db.members(m.workspace).length === 1).map((m) => m.workspace);
+    const aloneSet = new Set(alone);
     for (const m of memberships) {
-      if (m.role !== "owner" || alone.includes(m.workspace)) continue;
+      if (m.role !== "owner" || aloneSet.has(m.workspace)) continue;
       if ((this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", m.workspace)!.n as number) <= 1) fail(409, "sole_owner");
     }
     // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
@@ -322,7 +323,7 @@ export class DirectoryMembers {
       this.#db.role(sub, workspace, ["owner"]);
       this.#host.removeWorkspace(workspace);
     }
-    for (const { workspace, role } of memberships.filter((m) => !alone.includes(m.workspace))) {
+    for (const { workspace, role } of memberships.filter((m) => !aloneSet.has(m.workspace))) {
       this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
       const removedShared = this.#host.rigsGone(workspace, sub);
       this.#host.revoke(workspace, "sub", sub);

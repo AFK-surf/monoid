@@ -140,7 +140,7 @@ fn ClientCore::inbox_feature_enabled(self : ClientCore) -> Bool {
 fn ClientCore::any_inbox_state_nonempty(self : ClientCore) -> Bool {
   for w in self.progress_workspaces() {
     let st = self.inbox_state_shown(w)
-    if st.dismissed.keys().length() > 0 || st.snoozed.keys().length() > 0 {
+    if st.dismissed.length() > 0 || st.snoozed.length() > 0 {
       return true
     }
   }
@@ -580,7 +580,7 @@ fn ClientCore::apply_inbox_phase2_marks(
   for kv in ws_obj {
     let (ws, mark) = kv
     let state = self.inbox_state_shown(ws)
-    let has_state = state.dismissed.keys().length() > 0 || state.snoozed.keys().length() > 0
+    let has_state = state.dismissed.length() > 0 || state.snoozed.length() > 0
     let sys_items = if inbox_on { self.inbox_system_items(ws, now, joined, ws == primary_ws) } else { [] }
     if !has_state && sys_items.length() == 0 && !stripped_summary {
       next_ws.push((ws, mark))
