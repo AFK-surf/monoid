@@ -78,6 +78,20 @@ pub fn viz_mbui_states_clear() -> Unit {
 }
 
 ///|
+fn viz_drop_place(place : String) -> Unit {
+  viz_close_frame(place)
+  collections::arr_retain(viz_mbui_stores, fn(s) {
+    if s.key != place { return true }
+    if s.wasm is Some(inst) {
+      viz_wasm_release_memory(inst) |> ignore
+      s.wasm = None
+    }
+    s.released = false
+    false
+  })
+}
+
+///|
 pub fn is_mbui_viz(name : String) -> Bool {
   let s = sf::lower(name)
   s.ends_with(".mbui") || s.ends_with(".wasm")
@@ -153,10 +167,11 @@ pub fn viz_mbui_display_title(name : String, widget : Option[VizMbuiWidget]) -> 
 /// Resolved Mini-Program `(title, icon)` for a side-panel tab or full-window bar, reactive on live Wasm/store signals
 /// and cached on raw bytes / `viz_loads` so frames never re-parse JSON needlessly.
 pub fn viz_mbui_meta_of(station : String, key : String, path : String, name : String, bytes : Option[Bytes]) -> (String, String) {
-  let suffix = if path != "" { "/" + path } else { "" }
-  if suffix != "" {
+  let id = viz_id(station, key, path)
+  if path != "" {
+    let load = viz_loads.get(id)
     for s in viz_mbui_stores {
-      if s.key.ends_with(suffix) {
+      if s.key == "beside/" + id || s.key == "viewer/" + id || (load is Some(l) && l.places.contains(s.key)) {
         let live_t = s.title_sig.get()
         let live_ic = s.icon_sig.get()
         let raw_t = if live_t != "" {
@@ -173,7 +188,7 @@ pub fn viz_mbui_meta_of(station : String, key : String, path : String, name : St
       }
     }
   }
-  let cache_key = path + "\n" + name
+  let cache_key = if station != "" && key != "" && path != "" { id } else { path + "\n" + name }
   match bytes {
     Some(b) => {
       let n = b.length()
@@ -197,7 +212,7 @@ pub fn viz_mbui_meta_of(station : String, key : String, path : String, name : St
       Some(l) =>
       match l.html.get() {
         Some(raw) => {
-          let n = utf16::len(raw)
+          let n = raw.length()
           match collections::ordered_map_get_mapkey(viz_mbui_meta_cache, cache_key) {
             Some((cached_n, t, ic)) if cached_n == n => return (t, ic)
             _ => ()
@@ -904,31 +919,36 @@ fn viz_notify_wasm_event(store : VizMbuiStore, hears : VizHears, ev_json : codec
 }
 
 ///|
+fn VizMbuiStore::sync_state(s : VizMbuiStore, external_state : codec::Json) -> Unit {
+  if s.synced_raw != external_state {
+    s.synced_raw = external_state
+    let ext = viz_extract_state_map(external_state)
+    { let it = collections::ordered_map_iter_lazy(ext); while true { match (it.next)() { Some((k, v)) => {
+      match collections::ordered_map_get_mapkey(s.signals, k) {
+        Some(sig) => sig.set(v)
+        Option::None => s.signals.set(k, signals::signal(v))
+      }
+    }, None => break } } }
+    match viz_wasm_live(s) {
+      Some(inst) => {
+        viz_sync_state_to_wasm(s, inst)
+        if viz_wasm_has_export(inst, "mbui_update") {
+          match viz_wasm_call(inst, "mbui_update", [], gas_limit=s.gas_limit) {
+            Ok(ret) => viz_sync_from_wasm(s, inst, ret, Option::None)
+            Err(e) => s.wasm_error.set(e)
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
 fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Json) -> VizMbuiStore {
   for s in viz_mbui_stores {
     if s.key == key {
-      if s.synced_raw != external_state {
-        s.synced_raw = external_state
-        let ext = viz_extract_state_map(external_state)
-        { let it = collections::ordered_map_iter_lazy(ext); while true { match (it.next)() { Some((k, v)) => {
-          match collections::ordered_map_get_mapkey(s.signals, k) {
-            Some(sig) => sig.set(v)
-            Option::None => s.signals.set(k, signals::signal(v))
-          }
-        }, None => break } } }
-        match viz_wasm_live(s) {
-          Some(inst) => {
-            viz_sync_state_to_wasm(s, inst)
-            if viz_wasm_has_export(inst, "mbui_update") {
-              match viz_wasm_call(inst, "mbui_update", [], gas_limit=s.gas_limit) {
-                Ok(ret) => viz_sync_from_wasm(s, inst, ret, Option::None)
-                Err(e) => s.wasm_error.set(e)
-              }
-            }
-          }
-          Option::None => ()
-        }
-      }
+      s.sync_state(external_state)
       return s
     }
   }
@@ -2387,7 +2407,7 @@ pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget
         if now.0 { waiting.v = false }
         guard store.synced_raw != now.1 else { return }
         let sync = fn() {
-          viz_store_of(place, widget, now.1) |> ignore
+          store.sync_state(now.1)
           if first && now.1 is .Object(_) {
             store.tree_ver.set(store.tree_ver.untracked() + 1)
           }
@@ -2401,7 +2421,7 @@ pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget
       sf::style_node(root, fn() { viz_root_col() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     } else {
       sf::style_node(root, fn() {
-        let _ = viz_store_of(place, widget, state())
+        store.sync_state(state())
         viz_root_col()
       }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     }

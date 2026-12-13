@@ -348,12 +348,11 @@ fn ClientCore::read_returned_chat(self : ClientCore, st : String, thread : Int) 
     return
   }
   let path = "/threads/" + thread.to_string()
+  let cut = self.revision_cut(st)
   let _ = self.station_get_k(st, path, "returned-chat", fn(got : StationGot) -> Unit {
     match got {
       StationGot::Answered(200, summary) => {
-        let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          put_thread_in_burst(b, st, summary, None)
-        })
+        if !self.put_station_thread_summary(st, thread, summary, cut=cut) { return }
         let latest = store::history_thread_last(self.db, st, thread)
         let read = if latest > ENTRIES_PAGE { TRead::Range(latest - ENTRIES_PAGE + 1, latest, false) } else { TRead::Latest }
         let _ = self.read_entries_page_k(st, thread, entries_path(thread, read), fn(_ : Result[Unit, protocol::CoreError]) -> Unit {})

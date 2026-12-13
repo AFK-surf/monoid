@@ -236,6 +236,7 @@ fn ClientCore::read_entries_page_k(
   // (what comes after the account or the workspace's access changed is not written)
   // (nor while its workspace's permissions are confirmed again: `PendingAuthConfirm`)
   // (nor where what it read would be put over an entry walk begun after it: `entry_current`)
+  let cut = self.revision_cut(station)
   let bound = self.entry_walk(station)
   let stands = fn() -> Bool {
     self.entry_current(station, bound) && self.account_epoch == epoch && self.station_read_open(station) && self.auth.workspace_auth_gen(ws) == gen
@@ -290,10 +291,16 @@ fn ClientCore::read_entries_page_k(
               AroundReply::Invalid => Err(protocol::CoreError::{ code: "bad_response", message: "malformed_thread_entries" })
               AroundReply::Missing => Ok(())
               _ => match events {
-                Some(ev) =>
-                match ev.apply_thread_entries(thread, j, around_found=page is AroundReply::Found(_)) {
-                  sql::SqlResult::Ok(_) => Ok(())
-                  sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+                Some(ev) => {
+                  if ev.revisions.stale(thread, cut) {
+                    if around is Some(a) { a.reply = AroundReply::Ordinary }
+                    let _ = self.read_entries_page_k(station, thread, path, k, waited=waited, around=around)
+                    return
+                  }
+                  match ev.apply_thread_entries(thread, j, around_found=page is AroundReply::Found(_), cut=cut) {
+                    sql::SqlResult::Ok(_) => Ok(())
+                    sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+                  }
                 }
                 None => Err(offline)
               }

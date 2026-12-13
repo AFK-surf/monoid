@@ -503,11 +503,16 @@ pub fn StationEvents::apply_thread_entries(
   payload : base_codec::Json,
   quiet : Bool = false,
   around_found : Bool = false,
+  cut : Int64 = -1L,
 ) -> sql::SqlResult[Int] {
   if !is_valid_thread_entries_payload(payload, expected_thread) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_thread_entries" })
   }
   let before = self.db.write_generation()
+  if self.revisions.stale(expected_thread, cut) {
+    (self.on_thread_dirty)(expected_thread)
+    return sql::SqlResult::Ok(0)
+  }
   let before_entry = self.db.table_generation("entry")
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
@@ -832,9 +837,21 @@ pub fn StationEvents::apply_snapshot(
   }
 }
 
+// A malformed answer must not unlist chats or certify an empty list.
+fn thread_list_items(body : base_codec::Json) -> Option[Array[base_codec::Json]] {
+  match body {
+    base_codec::Json::Arr(rows) => Some(rows)
+    _ => match base_codec::json_get(body, "threads") {
+      Some(base_codec::Json::Arr(rows)) => Some(rows)
+      _ => None
+    }
+  }
+}
+
 /// A station's threads as its list says them (`GET /threads`, `sessions-threads.ts` `setThreads`): each one it lists
 /// put listed, those it lists no more out of the list (their rows kept), in one transaction. Whether it was written.
-pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base_codec::Json]) -> Bool {
+pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base_codec::Json], cut : Int64 = -1L) -> Bool {
+  let due : Array[Int] = []
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     // Load currently listed rows once so unchanged threads skip thread upsert + thread_member churn.
@@ -850,18 +867,35 @@ pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base
           }
         }
       }
-      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     let seen : Map[Int, Bool] = Map::new()
-    for view in list {
-      let id = match j_opt_u64(view, "id") {
-        Some(v) => v.to_int()
-        None => continue
+    for incoming in list {
+      let id = match j_opt_u64(incoming, "id") {
+        Some(v) if v > 0L && v <= MAX_I32_JSON_INT => v.to_int()
+        _ => return sql::SqlResult::Err(shell::ShellError::{ message: "invalid thread in list" })
       }
       if seen.get(id).is_some() {
         continue
       }
       seen.set(id, true)
+      let view = match existing.get(id) {
+        Some((last, _, _, raw)) if raw.contains("\"entryRevision\"") || raw.contains("\"letterRevision\"") => {
+          match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(held) => preserve_revisions(incoming, held, last.unwrap_or(0L).to_int())
+            _ => continue
+          }
+        }
+        _ => incoming
+      }
+      if cut >= 0L && self.revisions.since(id, cut) {
+        match read_thread_view_in_burst(b, self.station, id) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some((_, held))) if revision_ahead(attachment_versions(view), attachment_versions(held)) => ()
+          _ => continue
+        }
+      }
+      if note_revisions(b, self.station, id, view, due) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       let mut unchanged = false
       match existing.get(id) {
         Some((ex_last, ex_read, ex_unread, ex_json)) => {
@@ -907,13 +941,16 @@ pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base
         }
       }
     }
-    match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'threads')", params=[base_codec::json_str(self.station)]) {
+    match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?1, 'threads'), (?1, 'attachmentRevisions')", params=[base_codec::json_str(self.station)]) {
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(seen.length())
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     }
   })
   match res {
-    sql::SqlResult::Ok(_) => true
+    sql::SqlResult::Ok(_) => {
+      for th in due { (self.on_revision_due)(th) }
+      true
+    }
     sql::SqlResult::Err(_) => false
   }
 }

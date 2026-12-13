@@ -170,7 +170,7 @@ pub fn ViewTab::same_file(self : ViewTab, other : ViewTab) -> Bool {
 /// A tab's viewer, how many nodes draw it, whether its tab was closed while one did (let go as the last goes), and
 /// whether what it plays goes on as its tab moves between the panel and the whole window (tab_viewer_moves).
 struct TabViewer {
-  viewer : Viewer
+  mut viewer : Viewer
   owner : String
   ws : String
   mut drawn : Int
@@ -621,12 +621,14 @@ pub fn Viewer::move_beside(self : Viewer, src : Source) -> Unit {
 pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String, width : () -> Double, full : Option[() -> Unit], tools? : Bool) -> Unit {
   let tools = match tools { Some(x) => x, None => true }
 
-  guard tab_viewer(chat, tab) is Some(vw) else { return }
+  guard tab_viewer(chat, tab) is Some(_) else { return }
   let id = tab_viewer_id(chat, tab)
-  q.show(at_once=true, fn() {
+  q.pick(at_once=true, fn() {
     tab_viewer_revokes.get() |> ignore
-    collections::ordered_map_contains_mapkey(tab_viewers, id)
-  }, fn(q) {
+    collections::opt_map(tab_viewers.get(id), fn(t) { t.viewer.serial })
+  }, fn(q, _) {
+    guard tab_viewers.get(id) is Some(current) else { return }
+    let vw = current.viewer
     q.grow(.Is(1.0), loc="src/sfbase/viewer_tab.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/viewer_tab.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/viewer_tab.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
     let leave_active = fn() {
       // (its tab no longer shown or parked: what it plays paused, played again only from its play key; not where it is
@@ -1449,16 +1451,12 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
 /// synchronous fixtures resolve on the very first frame and background `.mbui` tabs show their app title and icon.
 pub fn tab_mbui_meta(src : Source, chat : String, tab : String, f : ViewTab, fallback_station : String) -> (String, String) {
   let station = if f.station != "" { f.station } else { fallback_station }
-  let bytes = match tab_viewer(chat, tab) {
-    Some(vw) => {
-      if vw.bytes.untracked() is Option::None && !vw.fetching.untracked() && vw.error.untracked() is Option::None {
-        vw.fetch(src)
-      }
-      vw.bytes.get()
-    }
-    Option::None => Option::None
+  tab_viewer_revokes.get() |> ignore
+  guard tab_viewer(chat, tab) is Some(vw) else { return viz_mbui_meta_of(station, f.key, f.file.path, f.file.name, None) }
+  if vw.bytes.untracked() is None && !vw.fetching.untracked() && vw.error.untracked() is None {
+    vw.fetch(src)
   }
-  viz_mbui_meta_of(station, f.key, f.file.path, f.file.name, bytes)
+  viz_mbui_meta_of(vw.station, vw.key, vw.file.path, vw.file.name, vw.bytes.get())
 }
 
 ///|
@@ -1483,6 +1481,7 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
   let session = vw.chat_session()
   let state_sig = viz_ensure_state(src, vw.station, vw.key, vw.file.path)
   let place = (if vw.beside { "beside/" } else { "viewer/" }) + vw.id()
+  if vw.chat_file() { viz_load_of(vw.id()).shown_at(place) }
   let scroll = view::Scroll::new()
   parent.scrolls(scroll, fn(s) {
     s.padding(.By(fn() {

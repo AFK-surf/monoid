@@ -42,6 +42,7 @@ import { concat, readAll, replyHeader, type StationWire } from "./wire.ts";
 import { SseParser } from "../sse.ts";
 import * as logins from "./machine-logins.ts";
 import { Relays } from "./machine-logins.ts";
+import * as revisions from "./attachment-revisions.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
@@ -913,7 +914,8 @@ export class StationsSync {
   /// A stream opened going on from where the device was in its station's events: nothing is read again but the
   /// channels a UI shows where the stream was away, asked what came after what is held of them (what is shown does not
   /// hang on all of it having been told). Taken up from where a core before this one was, the station's history is
-  /// swept as a reading of everything would.
+  /// swept as a reading of everything would. A cursor from before attachment revisions also
+  /// needs the threads list once, even if the stream has nothing to replay.
   #goesOn(address: string, how: { away: boolean; restored: boolean }): void {
     if (how.away || how.restored) this.checkRestores(address);
     if (how.away || how.restored) this.#catchingFrom(address, true);
@@ -944,6 +946,9 @@ export class StationsSync {
       }
     }
     if (how.restored && link) {
+      if (this.#core.data.of(address)?.needsAttachmentCheck(address) && !this.#core.scheduler.queued(address, `${address} threads`)) {
+        this.#enqueue(address, "threads", Priority.background, this.#read(address, { topic: "threads", station: address }, "/threads", undefined, null, 0, undefined, true));
+      }
       if (link.own === null && !this.#core.scheduler.queued(address, `${address} chats`)) {
         link.marksPending = true;
         this.#enqueue(address, "chats", Priority.shown, this.#marksWhole(address));
@@ -953,6 +958,7 @@ export class StationsSync {
       }
     }
     if (how.restored) this.#historyStart(address);
+    if (link) this.#resumeAttachments(link);
   }
 
   // ── reading what a station holds ──
@@ -998,7 +1004,10 @@ export class StationsSync {
       Effect.sync(() => {
         if (read.some((r) => r._tag === "Success") && link !== undefined && this.#links.get(address) === link) this.#historyStart(address);
       }));
-    if (link) this.#core.runner.fork(lists, link.scoped);
+    if (link) {
+      this.#core.runner.fork(lists, link.scoped);
+      this.#resumeAttachments(link);
+    }
     const done = [...first, sessions, threads, ...this.#archivedChanged(address, ctx), ...usageDone];
     // What no event of the station's log keeps current (its screens, terminals and logins in its link's memory, a Slack
     // app's, the parts' own: each read again after an absence) is read in the background, behind everything else, and
@@ -2238,7 +2247,7 @@ export class StationsSync {
               )
             : this.#whole(link, topic, path, ctx, noHedge),
       );
-      if (isOverview && (this.#links.get(address) !== link || (moves !== undefined && moves < link.moveReadAfter))) return;
+      if (this.#links.get(address) !== link || (isOverview && moves !== undefined && moves < link.moveReadAfter)) return;
       const key = topicKey(topic);
       if (answer._tag === "Success") {
         if (this.#core.store.readGen(topic).authGen !== gen.authGen) return;
@@ -2270,6 +2279,16 @@ export class StationsSync {
         }
         link.errors.delete(key);
         this.#core.data.set(topic, answer.success.value, true, answer.success.changed);
+        if (topic.topic === "threads" && Array.isArray(answer.success.value)) {
+          // Include held rows of an incremental answer. Another read can have learned the
+          // revision without ever having received its page. Do this before paying the event cursor.
+          for (const view of answer.success.value) {
+            if (!get(view, "entryRevision") && !get(view, "letterRevision")) continue;
+            const id = u64(get(view, "id"));
+            if (id !== null && !link.changedThreads.has(id)) this.#attachments(link, id, view);
+          }
+          this.#core.data.of(address)?.checkedAttachments(address);
+        }
         this.#core.confirmWorkspaceAuth?.(ofAddress(address), topic, gen.authGen);
         if (topic.topic === "jobs" && !link.jobsRead) {
           link.jobsRead = true;
@@ -3689,6 +3708,8 @@ export class StationsSync {
   #threadGone(address: string, id: number): void {
     this.#caughtUp(address, id, true);
     this.#dropChatPeek(address, { threads: [id] }, true);
+    this.#links.get(address)?.changedThreads.delete(id);
+    this.#links.get(address)?.dirty.delete(id);
     this.#core.data.dropThread(address, id);
     this.#remake(address, { threads: [id] });
     const link = this.#links.get(address);
@@ -3766,10 +3787,15 @@ export class StationsSync {
         // Its summary as held before what was said goes into its channel (which takes its `last` on to it).
         const was = this.#core.data.of(address)?.thread(address, id);
         const before = isObject(was) ? { ...was } : undefined;
-        // As it happened: it comes in with a motion; told again on resuming, it was said before and is caught up on.
-        if (!again) {
-          this.onTold(address, id, entries);
-          if (entries.some((e) => {
+        // A summary can get ahead of its entries. Only suppress arrivals for real
+        // replacements, using the comparison already made by the log writer. A channel
+        // let go for room still announces what was said even though it writes nothing.
+        let replaced: Set<number> | undefined;
+        this.channels.told(entriesOf(address, id), items, null, n => (replaced ??= new Set()).add(n));
+        const fresh = replaced ? entries.filter(e => !replaced?.has(u64(get(e, "n")) ?? 0)) : entries;
+        if (!again && fresh.length > 0) {
+          this.onTold(address, id, fresh);
+          if (fresh.some((e) => {
             const authorKind = str(get(e, "authorKind"));
             const role = str(get(e, "role"));
             const from = str(get(e, "from"));
@@ -3780,12 +3806,19 @@ export class StationsSync {
           }
         }
         // Its rows, as what was said makes them (told again on top of a read asked before it, as the station's own were).
-        this.#retold.told(address, "said", data, effectiveReadGen);
-        this.#held(address, "said", data, true, effectiveReadGen);
-        // Into its channel: the thread goes that far at once (the rest of its summary is read below), and a gap what
-        // was told left is read. A chat let go for room (and not opened since) is not kept current: what it said is
-        // read when it is opened. History older than what is held comes with the station's (#history).
-        this.channels.told(entriesOf(address, id), items);
+        if (fresh.length > 0) {
+          const said = fresh.length === entries.length ? data : { id, entries: fresh };
+          this.#retold.told(address, "said", said, effectiveReadGen);
+          this.#held(address, "said", said, true, effectiveReadGen);
+        }
+        if (before && replaced) {
+          const files = revisions.tail(before, items);
+          if (files && files !== "merged" && replaced.has(files.last)) {
+            const update = { id, ...files };
+            this.#retold.told(address, "thread-files", update, effectiveReadGen);
+            this.#held(address, "thread-files", update, true, effectiveReadGen);
+          }
+        }
         // Its summary for the viewer, brought on by what was said (thread-after.ts): the station leaves it to the device.
         // Where it cannot be made here, read.
         const link = this.#links.get(address);
@@ -3795,7 +3828,7 @@ export class StationsSync {
           // (`before` a copy of what is held: the summary told again unchanged is not written again)
           if (next !== before) this.putThread(address, next);
           link.viewed.set(id, Math.max(link.viewed.get(id) ?? 0, u64(get(next, "last")) ?? 0));
-          link.dirty.delete(id);
+          if (!link.changedThreads.has(id)) link.dirty.delete(id);
           return;
         }
         const viewed = link?.viewed.get(id);
@@ -4034,6 +4067,17 @@ export class StationsSync {
         }
         return;
       }
+      case "thread-files": {
+        // A complete push can correct the latest message while a summary is out. Retell
+        // only its public file metadata and only over the very same summary.
+        const id = u64(get(data, "id"));
+        if (id === null) return;
+        const held = core.data.of(address)?.thread(address, id);
+        if (!held?.lastMessage || held.last !== get(data, "last") || held.lastMessage.seq !== get(data, "seq") ||
+            held.entryRevision !== get(data, "revision") || equal(held.lastMessage.attachments, get(data, "attachments"))) return;
+        const lastMessage = { ...held.lastMessage, attachments: get(data, "attachments") };
+        return core.data.putThread(address, { ...held, lastMessage });
+      }
       case "said": {
         // What was said in a chat: the viewer's marks read again where they may have changed, and its row made again.
         const link = this.#links.get(address);
@@ -4086,11 +4130,21 @@ export class StationsSync {
         // What changes which rows there are and what they say, and only the station can say (a chat's sessions, its
         // settings, who the viewer is on Slack): those of a chat read again, or all of them.
         const thread = u64(get(data, "thread"));
-        if (thread !== null) this.#dropChatPeek(address, { threads: [thread] });
+        if (thread !== null) {
+          this.#dropChatPeek(address, { threads: [thread] });
+          // Remember the read in the very burst which advances the stream cursor.
+          if (streamReadGen !== undefined) this.#retold.told(address, "attachment-check", data, streamReadGen);
+          const changed = this.#links.get(address)?.changedThreads;
+          if (!changed?.has(thread)) {
+            changed?.add(thread);
+            const db = core.data.of(address);
+            if (db) revisions.check(db, address, thread);
+          }
+          this.#markDirty(address, thread);
+        }
         if (this.#links.get(address)?.own) {
           // Its sessions or shares changed: its summary and marks read again; or anything (settings): all the marks.
           if (thread === null) return this.#marksRead(address, { whole: true });
-          this.#markDirty(address, thread);
           return this.#marksRead(address, { threads: [thread] });
         }
         // Its marks not read yet: all of it read as they are.
@@ -5070,6 +5124,74 @@ export class StationsSync {
     }
   }
 
+  /// Recover only unfinished reads. Keyset paging keeps a failed read from blocking another.
+  #resumeAttachments(link: Link, after = revisions.prefix): void {
+    const { address } = link;
+    this.#enqueue(address, "attachment-pending", Priority.background, Effect.sync(() => {
+      const db = this.#core.data.of(address);
+      if (!db || this.#links.get(address) !== link || !this.reachable(address)) return;
+      const rows = db.sql.all("SELECT kind FROM station WHERE address = ? AND kind > ? AND kind < ? ORDER BY kind LIMIT 16", [address, after, revisions.prefixEnd]);
+      for (const [key] of rows) {
+        const id = Number(String(key).slice(revisions.prefix.length));
+        if (!Number.isSafeInteger(id) || id < 1) continue;
+        const target = revisions.goal(db, address, id);
+        if (revisions.any(target)) this.#queueAttachments(link, id, target);
+        else {
+          link.changedThreads.add(id);
+          if (!link.dirty.has(id)) this.#enqueue(address, `thread/${id}`, Priority.background, this.#threadSummary(address, id));
+        }
+      }
+      if (rows.length === 16) this.#resumeAttachments(link, String(rows[15]![0]));
+    }));
+  }
+
+  #attachments(link: Link, id: number, view: unknown, checked = false): void {
+    const { address } = link;
+    const db = this.#core.data.of(address);
+    if (!db) return;
+    const target = revisions.remember(db, address, id, view, checked);
+    if (target) this.#queueAttachments(link, id, target);
+  }
+
+  #queueAttachments(link: Link, id: number, target: revisions.Revisions, only?: revisions.Log): void {
+    const { address } = link;
+    for (const log of [0, 1] as const) {
+      if (!target[log] || (only !== undefined && log !== only)) continue;
+      // Same prefix as the summary: an opened chat raises this task too. One page per turn.
+      this.#enqueue(address, `thread/${id}/revise/${log}`, Priority.background, Effect.gen({ self: this }, function* () {
+        const db = this.#core.data.of(address);
+        if (!db || this.#links.get(address) !== link || !this.reachable(address)) return;
+        const goal = revisions.goal(db, address, id)[log];
+        const after = revisions.done(db, address, id)[log];
+        if (after >= goal) return;
+        const table = revisions.logs[log];
+        const key = String(id);
+        // No local copy: the channel's first normal read already includes the corrections.
+        if (db.evicted(table, address, key) || !db.logEnds(table, address, key)) {
+          revisions.apply(db, address, id, log, null, goal);
+          return;
+        }
+        const topic = { topic: "thread", station: address, thread: id };
+        const gen = this.#core.store.readGen(topic);
+        const revision = db.rewriteOf(table, address, key);
+        const path = `/threads/${id}/${log ? "letters" : "entries"}?revisedAfter=${after}&limit=${revisions.limit}`;
+        const result = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true, noHedge: true }));
+        if (this.#links.get(address) !== link || this.#core.data.of(address) !== db ||
+            this.#core.store.readGen(topic).authGen !== gen.authGen || result._tag === "Failure") return;
+        const current = revisions.goal(db, address, id);
+        if (current[log] !== goal || revisions.done(db, address, id)[log] !== after) return;
+        if (db.rewriteOf(table, address, key) !== revision) return this.#queueAttachments(link, id, current, log);
+        const page = revisions.page(result.success, id, log, after);
+        if (!page) return;
+        if (revisions.apply(db, address, id, log, page.items, page.through, page.last)) {
+          link.changedThreads.add(id);
+          this.summaryOf(address, id);
+        }
+        if (page.through < goal && revisions.done(db, address, id)[log] === page.through) this.#queueAttachments(link, id, current, log);
+      }));
+    }
+  }
+
   #threadSummary(address: string, id: number): Effect.Effect<void, CoreError> {
     return this.#asked((read) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
@@ -5077,9 +5199,14 @@ export class StationsSync {
       const ws = ofAddress(address);
       const readGen = this.#core.store.authGen.workspaceAuthGen(ws);
       const view = yield* Effect.result(this.requests.call(link.addr, "GET", `/threads/${id}`, null, { quiet: true }));
+      if (this.#links.get(address) !== link || this.#core.store.authGen.workspaceAuthGen(ws) !== readGen) return;
+      if (this.#retold.since(read, address).some(e =>
+        (e.name === "attachment-check" && get(e.data, "thread") === id) || (e.name === "thread-removed" && get(e.data, "id") === id))) return;
       if (view._tag === "Success") {
-        if (this.#core.store.authGen.workspaceAuthGen(ws) !== readGen) return;
+        if (get(view.success, "id") !== id) return;
         this.putThread(address, view.success);
+        const changed = link.changedThreads.delete(id);
+        if (changed || revisions.any(revisions.versions(view.success))) this.#attachments(link, id, view.success, changed);
         this.#core.confirmWorkspaceAuth?.(ws, { topic: "thread", station: address, thread: id }, readGen);
       } else if (view.failure.status === 404) this.#threadGone(address, id);
       this.#retell(address, read);

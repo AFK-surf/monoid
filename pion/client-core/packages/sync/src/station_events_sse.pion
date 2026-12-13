@@ -14,6 +14,7 @@ fn StationEvents::apply_sse_thread(
   payload : base_codec::Json,
   pending_events : Array[CoreEvent],
   newly_dirty : Array[Int],
+  replaced : Array[(Int, Int)],
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") {
     Some(v) => v.to_int()
@@ -34,6 +35,7 @@ fn StationEvents::apply_sse_thread(
     }
     None => -1
   }
+  let first = replaced.length()
   let mut newest : Int = -1
   for ei in 0..<entries.length() {
     let original = entries[ei]
@@ -47,6 +49,7 @@ fn StationEvents::apply_sse_thread(
     let (item, sources) = split_entry(original, n)
     let raw = base_codec::json_stringify(item)
     let mut same_on_disk = false
+    let mut held = false
     if existing_last < 0 || n <= existing_last {
       match b.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", params=[
         base_codec::json_str(self.station),
@@ -55,8 +58,9 @@ fn StationEvents::apply_sse_thread(
         base_codec::json_int(n),
       ]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => if rows.length() > 0 && sql::col_text(rows[0], 1) == raw {
-          same_on_disk = true
+        sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+          held = true
+          same_on_disk = sql::col_text(rows[0], 1) == raw
         }
       }
     }
@@ -66,6 +70,10 @@ fn StationEvents::apply_sse_thread(
     match put_entry(b, self.station, id, n, raw, sources) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
+        if held {
+          replaced.push((id, n))
+          continue
+        }
         let ck = match j_opt_str(item, "clientKey") {
           Some(k) => Some(k)
           None => j_opt_str(item, "idem")
@@ -85,7 +93,12 @@ fn StationEvents::apply_sse_thread(
     }
   }
   match existing_thread {
-    Some((listed, before_view)) => {
+    Some((listed, prior)) => {
+      let before_view = if replaced.length() > first { revised_last_message(prior, entries, existing_last.to_int64()).0 } else { prior }
+      if replaced.length() > first {
+        if update_last_attachments(b, self.station, id, prior, before_view) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        if replaced.length() - first == entries.length() { return sql::SqlResult::Ok(1) }
+      }
       let mut updated_via_after = false
       if self.viewer_email.length() > 0 {
         match thread_after(before_view, entries, self.viewer_email) {
@@ -293,6 +306,7 @@ fn StationEvents::apply_sse_session_removed(
               _ => ()
             }
             if kept_sessions.length() == 0 {
+              if forget_revision(b, self.station, tid, removed=true) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
               match b.run("DELETE FROM thread WHERE station = ? AND id = ?", params=[
                 base_codec::json_str(self.station),
                 base_codec::json_int(tid),
@@ -414,6 +428,7 @@ fn StationEvents::apply_sse_thread_removed(
   changed_chats : Array[String],
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
+  if forget_revision(b, self.station, id, removed=true) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match b.run("DELETE FROM thread WHERE station = ? AND id = ?", params=[
     base_codec::json_str(self.station),
     base_codec::json_int(id),
@@ -564,14 +579,16 @@ fn StationEvents::apply_one_sse_event(
   lock_payloads : Array[base_codec::Json],
   staged_job_ops : Array[StagedJobOp],
   live_moves : Option[Array[Bool]] = None,
+  replaced : Array[(Int, Int)] = [],
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
-    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty)
+    let start = replaced.length()
+    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced)
     // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
     // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
     match (applied, j_opt_u64(payload, "id")) {
       // (`link.own`: only where the viewer's marks are held here)
-      (sql::SqlResult::Ok(_), Some(id)) => if self.shared_viewer.is_some() && said_changes_marks(payload) {
+      (sql::SqlResult::Ok(_), Some(id)) => if self.shared_viewer.is_some() && said_changes_marks(unreplaced(payload, replaced, start)) {
         self.woke.marks_dirty_gen += 1
         marks_dirty.push(("said", base_codec::json_obj([("thread", base_codec::json_int(id.to_int()))])))
       }
@@ -747,11 +764,20 @@ fn StationEvents::apply_one_sse_event(
       match j_opt_u64(payload, "thread") {
         Some(th) => {
           let tid = th.to_int()
-          self.dirty_threads.set(tid, true)
-          newly_dirty.push(tid)
+          if tid > 0 && th == tid.to_int64() {
+            let key = th.to_string()
+            match store::upsert_station_doc_in_burst(b, self.station, "memory\nattachmentPending/" + key, "[0,0]") {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              _ => ()
+            }
+          }
         }
         None => ()
       }
+      // It writes no row: as `sync.ts` has it, the rows change only as its summary and marks are read again
+      // (`on_marks_dirty`, the attachment check above), each telling what it wrote.
+      marks_dirty.push((ev_name, payload))
+      return sql::SqlResult::Ok(1)
     }
     marks_dirty.push((ev_name, payload))
     let tag = match j_opt_str(payload, "session") {

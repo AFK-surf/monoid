@@ -81,6 +81,24 @@ export const LISTED_CHAT: readonly string[] = [
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
 ];
 
+const ATTACHMENT: Parameters<typeof struct>[0] = [
+  ["name", "String", { said: true }],
+  ["path", "String"],
+  ["size", "i64", { client: "I54" }],
+  ["width", opt("i64"), { client: opt("I54") }],
+  ["height", opt("i64"), { client: opt("I54") }],
+  ["thumbhash", opt("String"), { doc: "An image's ThumbHash (base64): a blurred likeness of it, shown until it loads." }],
+  ["duration", opt("i64"), { client: opt("I54"), doc: "A film's length in ms, as the station read it from its header: said before the film is read." }],
+  ["frames", opt("i64"), { client: opt("I54"), doc: "How many frames a film's picture has, as the station read them from its header." }],
+  ["owner", opt("String"), { doc: "In a chat's page: the session whose workspace keeps it (its agent's, else the chat's first agent's), which\nits preview and download go through. Absent elsewhere." }],
+  ["upload", opt("String"), { doc: "In a chat's page: the id of this device's upload it is (`composer.add`), while this device still has its\npicture; absent for every other file." }],
+  ["sub", opt("String"), { doc: "Whose: the account of its workspace." }],
+  ["unsigned", opt("bool"), { doc: "Granted before signatures: nothing lends on it until it is signed." }],
+  ["join", opt("bool"), { doc: "Waiting, and this device is off that account's own lock (outside it, or the lock begun again elsewhere):\nit is approved before it allows. Absent with no lock yet: allowing begins it." }],
+  ["oldStation", opt("bool"), { doc: "Its station is from before signatures: nothing allowed there lends." }],
+  ["held", opt("bool"), { doc: "In a chat's page: its picture (an image's thumbnail, a video's still) is kept on this device, a decode away\n(the app's first page waits for it); absent for every other file." }],
+];
+
 export const CHAT_SHAPES: Record<string, Shape> = {
   RowAgent: struct([
     ["runtime", "RuntimeKind"],
@@ -191,22 +209,10 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["chats", vec("InterruptedChat")],
   ], { doc: "A station's chats cut off by a non-update restart awaiting manual resume or dismissal." }),
   Lead: words(["agents","people"], { doc: "Whose pictures lead the rows of a list (`ChatsView::leading`)." }),
-  Attachment: struct([
-    ["name", "String", { said: true }],
-    ["path", "String"],
-    ["size", "i64", { client: "I54" }],
-    ["width", opt("i64"), { client: opt("I54") }],
-    ["height", opt("i64"), { client: opt("I54") }],
-    ["thumbhash", opt("String"), { doc: "An image's ThumbHash (base64): a blurred likeness of it, shown until it loads." }],
-    ["duration", opt("i64"), { client: opt("I54"), doc: "A film's length in ms, as the station read it from its header: said before the film is read." }],
-    ["frames", opt("i64"), { client: opt("I54"), doc: "How many frames a film's picture has, as the station read them from its header." }],
-    ["owner", opt("String"), { doc: "In a chat's page: the session whose workspace keeps it (its agent's, else the chat's first agent's), which\nits preview and download go through. Absent elsewhere." }],
-    ["upload", opt("String"), { doc: "In a chat's page: the id of this device's upload it is (`composer.add`), while this device still has its\npicture; absent for every other file." }],
-    ["sub", opt("String"), { doc: "Whose: the account of its workspace." }],
-    ["unsigned", opt("bool"), { doc: "Granted before signatures: nothing lends on it until it is signed." }],
-    ["join", opt("bool"), { doc: "Waiting, and this device is off that account's own lock (outside it, or the lock begun again elsewhere):\nit is approved before it allows. Absent with no lock yet: allowing begins it." }],
-    ["oldStation", opt("bool"), { doc: "Its station is from before signatures: nothing allowed there lends." }],
-    ["held", opt("bool"), { doc: "In a chat's page: its picture (an image's thumbnail, a video's still) is kept on this device, a decode away\n(the app's first page waits for it); absent for every other file." }],
+  Attachment: struct(ATTACHMENT),
+  ChatAttachment: struct([
+    ...ATTACHMENT,
+    ["pv", opt("String"), { doc: "On the chat page only, a placed preview's first eight SHA-256 bytes in unpadded base64, even if its text did not fit. For cache equality only." }],
   ]),
   Quote: struct([
     ["author", "String"],
@@ -264,7 +270,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["text", "String"],
     ["md", opt("Value"), { doc: "An agent's words read as Markdown (markdown.ts), its runs of words in `text`: what the clients draw. Absent for a\nperson's, drawn as they wrote it, and for still.fail's notice (its `notice` has its words')." }],
     ["words", opt("Value"), { doc: "A person's words in runs (refLinks.ts personWords: as written, a bare web address `link`, a reference to a chat\n`ref`, the few of Markdown's marks they wrote read as how a run is set: `b`, `i`, `s`, `code`, `pre`): what the clients draw. Absent for others' and from a core from before." }],
-    ["attachments", vec("Attachment")],
+    ["attachments", vec("ChatAttachment")],
     ["quotes", vec("Quote")],
     ["ending", opt("String"), { doc: "all_done, need_decision, need_help: how the post ended its agent's turn. A station yet to update says nothing." }],
     ["createdAt", "i64", { client: "I54" }],
