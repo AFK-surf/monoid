@@ -1654,10 +1654,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // the page before asked of the core as the list nears its top (list_after's: once for each first entry it has, not
   // while the core reads one, nor while it waits after a read that failed: it says when to ask again; asked again
   // where the read failed), chat_grow_rows more each time; not while it stands where a go-to put it (ChatJump's
-  // `put`: only once the reader moves it)
+  // `put`: only once the reader moves it), but where all it holds is in sight (`fits`: nothing to move it by)
   let wants_older = fn() {
     let now = (here.view)()
-    now.more && now.older == "" && now.thread is Some(_) && jump.put.get() == 0
+    now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get())
   }
   let asked_from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   // (a read that failed asked again a while after, longer each time it fails again, while it is still wanted)

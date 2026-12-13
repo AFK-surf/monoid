@@ -46,6 +46,18 @@ fn parked_owner_set(owned : Source, owner : ViewSourceOwner, on : Bool) -> Unit 
 }
 
 ///|
+/// The source `src` was made of where `src` is a view's (Source::owned_by_parkable, its view still live): a panel's
+/// sources owned by its nodes read up to the page's, whose kept chat view they show too (page_chat_view_kept).
+fn source_owner_parent(src : Source) -> Option[Source] {
+  for p in parked_owners.v {
+    if physical_equal(p.0, src) {
+      return Some(p.1.base)
+    }
+  }
+  Option::None
+}
+
+///|
 fn source_parked_raw_blocked(src : Source, name : String) -> Bool {
   for p in parked_owners.v {
     if physical_equal(p.0, src) && p.1.parked {

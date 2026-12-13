@@ -1053,12 +1053,32 @@ fn page_chat_view_read(source : Source, chat : ChatRef, value : Option[ChatView]
 ///|
 /// The view of chat `chat` that page source `source` last read, where it is a page's (page_entry_source) and still
 /// live: what a page taken back from the stack's kept left shows while its chat, asked again, waits for the core's
-/// first answer (chat_view_now). None for a page that never read it (one opened cold).
+/// first answer (chat_view_now). None for a page that never read it (one opened cold). A source owned by a node of
+/// the page (its panel's, a panel tab's: Source::owned_by_parkable) reads what its page kept: by its own alone it
+/// would find none, and the panel woken with the page would show no tab and nothing while the page shows what it kept.
 fn page_chat_view_kept(source : Source, chat : ChatRef) -> Option[ChatView] {
+  let mut at = source
+  // (bounded: a chain of owned sources is as deep as the nodes that own them, never a loop)
+  for _ in 0..<16 {
+    match page_chat_view_kept_at(at, chat) {
+      Some(found) => return found
+      Option::None => ()
+    }
+    match source_owner_parent(at) {
+      Some(parent) => at = parent
+      Option::None => return Option::None
+    }
+  }
+  Option::None
+}
+
+///|
+/// Some(what live page source `source` kept of chat `chat`) where it is a page's that read it, else None.
+fn page_chat_view_kept_at(source : Source, chat : ChatRef) -> Option[Option[ChatView]] {
   { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((_, sources)) => {
     for current in sources {
       if current.active && physical_equal(current.source, source) && page_source_read_page(current, .Chat(chat)) {
-        return current.chat_view
+        return Some(current.chat_view)
       }
     }
   }, None => break } } }

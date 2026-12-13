@@ -3752,6 +3752,13 @@ fn h_item() -> ui::Style {
 // origin: history_steps_node.mbt:4847:5:36:36
 pub let steps_marked_ms : Double = 1600.0
 
+// (an agent's history's page before asked again after an answer that brought nothing, at the least: history_steps_node)
+pub let steps_older_retry_ms : Double = 500.0
+
+// (the most 详情 pressed in an agent's history's head waits for what its details read before it unfolds them as they
+// are: longer than a card's (@sf.open_hold_ms), as the head stays as it was till they come whole, never for ever)
+pub let history_details_hold_ms : Double = 3000.0
+
 // origin: history_steps_node.mbt:4852:1:26:26
 fn h_turn() -> ui::Style {
   css_kept("row w=Full pt=S1 justify=JCenter align=ACenter")

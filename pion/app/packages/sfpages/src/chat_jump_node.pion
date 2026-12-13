@@ -49,6 +49,7 @@ struct ChatJump {
   latest_asked : signals::Signal[Bool]
   sight : signals::Signal[Option[(String, String, Int)]]
   put : signals::Signal[Int]
+  fits : signals::Signal[Bool]
   mut went : (Double, Double)
   mut stand : Option[(String, Int, ChatStandAt, Bool)]
   mut stand_cover : Double
@@ -95,6 +96,7 @@ fn ChatJump::new() -> ChatJump {
     latest_asked: signals::signal(false, same=fn(a, b) { a == b }),
     sight: signals::signal(Option::None, same=fn(a, b) { a == b }),
     put: signals::signal(0, same=fn(a, b) { a == b }),
+    fits: signals::signal(false, same=fn(a, b) { a == b }),
     went: (-1.0, 0.0),
     stand: Option::None,
     stand_cover: 0.0,
@@ -457,6 +459,10 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // (scrolled by the hand once it was in sight, shown: what floats over its foot comes and goes on its way; as it is
     // first in sight, at once, @view.transition)
     let away_now = !at_foot && s.from_foot > to_newest_away
+    // (all it holds in sight, nothing to scroll by: a reader can move it nowhere, so where the page put it holds the
+    // page before back no longer (chat_body_node's wants_older), else a chat opened short at what is unread waits at
+    // its top for ever)
+    jump.fits.set(s.from_top <= 0.5 && at_foot)
     let sight_now = Some((s.first, s.last, s.last_slice))
     if stop_gliding || away_now != jump.away.untracked() || sight_now != jump.sight.untracked() {
       if v.cause_at() > jump.sight_from && signals::untracked(shows) {
