@@ -509,12 +509,15 @@ fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String
       Err(reason) => Some("The sign-in request "+id+" was approved, but its state could not be installed in this chat's browser: "+reason)
     }
   } else { decided.text }
+  tell_decided(self.box, decided.session, notice)
+  db.close()
+}
+
+// What a request decided says to its agent (secrets.ts `#settle`: `hub.notify`, the agent's station notice alone),
+// queued on the sessions actor before the decision is answered (vault_mcp.pion `Member`), never dropped.
+fn tell_decided(box : host_runtime::Mailbox[Request], session : String, notice : Option[String]) -> Unit {
   match notice {
-    Some(text) => {
-      notify_session(w, db, decided.session, text)
-      if self.box.try_send(Request::Notified(decided.session)) { wake() }
-    }
+    Some(text) => if box.send(Request::StationNotice(session, text)) { wake() }
     None => ()
   }
-  db.close()
 }

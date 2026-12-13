@@ -77,6 +77,8 @@ test("a failed turn's notice is said in its Slack thread, marked as the station'
     assert.equal(kept.length, 1, JSON.stringify(kept));
     assert.equal(kept[0].text + MARK, notice.params.text, "kept as said, unmarked");
     assert.match(kept[0].notice, /"station\.notice\.modelWhy"/);
+    // A Slack thread is no session's own chat (hub.ts `openSlackThread`, store.ts `openThread`): no home, no title.
+    assert.deepEqual(rows<Json>(st.data, "SELECT home, title FROM threads WHERE surface = 'slack:T1'").map((r) => [r.home, r.title]), [[null, null]]);
   } finally {
     await s.stop();
     await fake.close();
@@ -98,6 +100,8 @@ test("a failed turn's notice is said in its Feishu thread, marked as the station
     const kept = rows<Json>(st.data, "SELECT e.text FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface LIKE 'feishu:%' AND e.author_kind = 'station' AND e.text LIKE '%502%'");
     assert.equal(kept.length, 1, JSON.stringify(kept));
     assert.ok(!kept[0].text.endsWith(MARK), "kept unmarked");
+    // A Feishu thread is no session's own chat (conversations.ts `openThread`): no home, no title.
+    assert.deepEqual(rows<Json>(st.data, "SELECT home, title FROM threads WHERE surface LIKE 'feishu:%'").map((r) => [r.home, r.title]), [[null, null]]);
   } finally {
     await s.stop();
     await feishu.close();

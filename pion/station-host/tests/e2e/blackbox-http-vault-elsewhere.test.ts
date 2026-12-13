@@ -54,7 +54,7 @@ test("blackbox: a grant asked for another station runs its commands there, in th
     assert.ok(card.text.includes("curl …"), card.text);
     assert.equal(JSON.parse(card.card).assignee, "bob@x.com");
     assert.equal((await s.call(s.bob, "POST", "/vault/plain/grants", { request: id, scope: "hour" })).status, 200);
-    assert.match(await given("the agent told it is granted", () => s.told(`Granted: %${id}%`), s.two.stations[0].err), new RegExp(`Run with secret_run \\{grant: "${id}"`));
+    assert.match(await given("the agent told it is granted", () => s.told(new RegExp(`^Granted: [\\s\\S]*${id}`)), s.two.stations[0].err), new RegExp(`Run with secret_run \\{grant: "${id}"`));
 
     // Run there: in the chat's directory on orchard, the value in its variable, hidden in what comes back.
     const out = await s.mcp("secret_run", { grant: id, command: 'pwd; echo "token=$ROUTER_TOKEN"' });
@@ -108,7 +108,7 @@ test("blackbox: the card of a use asked for another station says where its comma
     assert.match(card.text, /运行在：orchard/);
     // And the agent told, once granted, where its commands run.
     assert.equal((await s.call(s.bob, "POST", "/vault/plain/grants", { request: id, scope: "hour" })).status, 200);
-    assert.match(await given("the agent told it is granted", () => s.told(`Granted: %${id}%`), s.two.stations[0].err), /Its commands run on orchard/);
+    assert.match(await given("the agent told it is granted", () => s.told(new RegExp(`^Granted: [\\s\\S]*${id}`)), s.two.stations[0].err), /Its commands run on orchard/);
   } finally {
     await s.close();
   }

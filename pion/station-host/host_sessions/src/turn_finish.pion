@@ -93,8 +93,9 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
     None => return Ok(())
   }
   let turn_tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+  // (a title turn said no working, so it clears none: Node's status lines are its messages' threads alone, `working_for`)
   match (w_opt, group_bridge) {
-    (Some(w), Some(gb)) if data != "" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
+    (Some(w), Some(gb)) if data != "" && text_column(row, "kind") != "title" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
     _ => ()
   }
   let decl = text_column(row,"declared")

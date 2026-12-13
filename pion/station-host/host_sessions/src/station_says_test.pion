@@ -128,7 +128,6 @@ test "the station's own entries are written through station_says_in_tx, but for 
   // - lead_notice.pion, machine_sessions.pion: in a still.fail chat alone (`lead_here`; a chat continued on the machine).
   // - relay.pion: the opening and the word back are posted first and kept with their platform `ts` (relay.ts).
   // - cc.pion: copies posted first and kept with their `ts`; a failed copy's note noted by `note_station_said_in_tx`.
-  // - managed_mcp_door.pion: a word for the session's agent (hub.ts `notify`: the actor's `notices`), never posted.
   // - asks_store.pion (host_plugins): a plugin ask's outcome for its asking session, whose card is in a still.fail chat.
   let allowed : Map[String, Int] = Map::new()
   allowed.set("station_says.pion", 1)
@@ -136,7 +135,6 @@ test "the station's own entries are written through station_says_in_tx, but for 
   allowed.set("machine_sessions.pion", 1)
   allowed.set("relay.pion", 2)
   allowed.set("cc.pion", 1)
-  allowed.set("managed_mcp_door.pion", 1)
   allowed.set("asks_store.pion", 1)
   for e in ss_station_entries() {
     match allowed.get(e.0) {
