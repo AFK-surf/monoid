@@ -63,7 +63,7 @@ export type Call =
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
   | { kind: "widgetState"; op: ops.Request; key: string; path: string; state: unknown | undefined }
-  | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean }
+  | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean; idleMs?: number | null }
   | { kind: "stationJoin"; workspace: string; station: string; name: string | null; mode?: "full" | "tasks" }
   | { kind: "chatSend"; station: string; thread: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
   | { kind: "chatCreate"; station: string; ask: Record<string, unknown>; key?: string }
@@ -1169,8 +1169,18 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["thread", "u64", "opt"],
         ["to", "strings", "req"],
         ["write", "bool", "default"],
+        ["idleMs", "u64", "opt"],
       ]);
-      return { kind: "chatXshare", station: p.station as string, workspace: p.workspace as string | null, session: p.session as string, thread: p.thread as number | null, to: [...new Set(p.to as string[])], write: p.write as boolean };
+      return {
+        kind: "chatXshare",
+        station: p.station as string,
+        workspace: p.workspace as string | null,
+        session: p.session as string,
+        thread: p.thread as number | null,
+        to: [...new Set(p.to as string[])],
+        write: p.write as boolean,
+        ...(p.idleMs !== null ? { idleMs: p.idleMs as number } : {}),
+      };
     }
     case "station.join": {
       const p = read(params, [

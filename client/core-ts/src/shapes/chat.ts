@@ -510,6 +510,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["write", "bool", { doc: "Their agents may send messages in it, not only read it." }],
     ["may", "bool", { doc: "The viewer may change it (the chat's starter, or an owner or admin of its workspace); else it is only shown." }],
     ["places", vec("ChatSharePlace"), { doc: "The viewer's other workspaces, to tick (`chat.xshare` takes those ticked)." }],
+    ["idleMs", opt("i64"), { client: opt("I54"), doc: "Idle expiry in milliseconds (0 = never expires; absent from stations before configurable duration)." }],
   ], { doc: "A chat's sharing with other workspaces, for its \"…\": its line, and what changing it offers." }),
   ChatShareTo: struct([
     ["workspace", "String"],
