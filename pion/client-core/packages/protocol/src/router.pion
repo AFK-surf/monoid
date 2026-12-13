@@ -819,6 +819,15 @@ pub fn Slice1Router::refresh_topics_matching(
   self.refresh_candidates(self.subs.all(), include, timing, deferred_only)
 }
 
+/// Snapshot owners across distinct topic names in registration order before any callback runs.
+pub fn Slice1Router::refresh_names_matching(self : Slice1Router, names : Array[String], include : (Topic) -> Bool) -> Array[(Topic, CoreEvent)] {
+  let candidates : Array[ActiveSub] = []
+  for id in self.ids_for_names(names) {
+    if self.subs.get(id) is Some(sub) { candidates.push(sub) }
+  }
+  self.refresh_candidates(candidates, include, None, false)
+}
+
 fn Slice1Router::refresh_candidates(
   self : Slice1Router, candidates : Array[ActiveSub], include : (Topic) -> Bool,
   timing : Option[RefreshTiming], deferred_only : Bool,

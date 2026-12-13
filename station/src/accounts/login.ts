@@ -156,6 +156,12 @@ const AGY_NO_LICENCE_THERE = "No license available for this project and location
 const AGY_ASKS = ["Can't find your subscription?", "Pay only for the tokens you use", "Choose region:", AGY_NO_LICENCE_THERE, "Provide Google Cloud project"];
 /// Its screens once its code went in: seen, the code was taken (a wait that runs out after is not the code's).
 const AGY_PAST_CODE = ["Select billing model", "Pay only for the tokens you use", "Fetching licenses", "Can't find your subscription?", "Provide Google Cloud project", "Choose region:", AGY_NO_LICENCE_THERE];
+/// What its unified sign-in asks, which this station does not answer: how to sign in (its title, and either choice), and
+/// once the code went in, which plan.
+const AGY_UNIFIED_TITLE = "Sign in to your account";
+const AGY_UNIFIED_CHOICES = ["Continue with Google", "Use enterprise SSO"];
+const AGY_PLAN_ASKS = ["Select a plan:", "Select a plan for "];
+const agyUnifiedMenu = (said: string) => said.includes(AGY_UNIFIED_TITLE) && AGY_UNIFIED_CHOICES.some((c) => said.includes(c));
 /// What it asks the terminal as a remote session's (its primary attributes, `ESC [ c`), and the answer it is given: a
 /// VT100 with advanced video (and, for the secondary attributes it asks with it, a VT220's).
 const AGY_TERMINAL_ASKED = "\u001b[c";
@@ -1057,6 +1063,11 @@ export class LoginManager {
       steps.terminal = true;
       write(AGY_TERMINAL_ANSWER);
     }
+    // Its unified menu (what it shows where `AGY_UNIFIED_LOGIN=0` is not heeded) is none this station answers: said at
+    // once, not left to wait out `AGY_WAIT_MS`.
+    if (running.job.state === "starting" && !running.chose && !running.output.includes("Select login method") && agyUnifiedMenu(running.output)) {
+      return this.finish(profile, "failed", tr(running.lang, "station.login.agyUnsupportedMenu", { screen: agyScreen(running.output) }));
+    }
     if (running.job.state === "starting" && !running.chose && running.output.includes("Select login method")) {
       running.chose = true;
       if (steps.enterprise) second();
@@ -1078,6 +1089,10 @@ export class LoginManager {
     if (failed !== undefined && (running.job.state === "verifying" || running.job.state === "needs_project")) {
       const line = failed.trim().replace(/^\[Auth Error\]\s*/, "").trim();
       return this.finish(profile, "failed", tr(running.lang, "station.login.agyFailed", { error: line.slice(0, 300) }));
+    }
+    // A plan to pick once its code went in (the unified sign-in's) is none this station answers either.
+    if ((running.job.state === "verifying" || running.job.state === "needs_project") && AGY_PLAN_ASKS.some((s) => said.includes(s))) {
+      return this.finish(profile, "failed", tr(running.lang, "station.login.agyUnsupportedMenu", { screen: agyScreen(said) }));
     }
     if (AGY_PAST_CODE.some((s) => said.includes(s))) steps.accepted = true;
     if (said.includes("Fetching licenses")) steps.fetched = true;

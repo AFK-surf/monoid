@@ -155,13 +155,14 @@ fn ClientCore::station_display_name(self : ClientCore, st : String) -> String {
     i if i >= 0 => st.slice(i + 1, st.length())
     _ => st
   }
-  let listed = list_workspace_stations(self.db, ws)
-  for i in 0..<listed.length() {
-    if listed[i].id == sid && listed[i].name.length() > 0 {
-      return listed[i].name
-    }
+  if ws.length() == 0 || self.db.is_closed() { return sid }
+  self.ensure_search_chat_observer()
+  // A name can be requested during page assembly. On an unchecked
+  // database read the row again even if the page holds a previous copy.
+  match self.station_searches.workspace_kept(self.db, ws, use_held=false) {
+    sql::SqlResult::Ok(record) => record.display_name(ws, sid)
+    sql::SqlResult::Err(_) => sid
   }
-  sid
 }
 
 /// `^station\.[a-zA-Z]+\.[a-zA-Z.]+$` (`requests.ts` `httpError`).

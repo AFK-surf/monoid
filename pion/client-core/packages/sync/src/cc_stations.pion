@@ -106,6 +106,7 @@ pub fn ClientCore::attach_station_transport(
     Some(es) => Some(es.with_build(self.build_said).with_client_trace(station, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(station) })))
     None => None
   }
+  self.project_transport_changed(target_ws, station)
   self.local_outbox.register_traced_station_transport(station, transport)
   match streams {
     Some(x) => self.set_station_streams(station, x)
@@ -722,6 +723,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
   let st_ws = self.resolve_station_workspace(station)
+  self.project_transport_changed(st_ws, station)
   self.profiles_overview.forget_station(st_ws, station)
   self.forget_profile_rows_workspace(st_ws)
   self.profile_parts.forget_station(station)
@@ -834,6 +836,8 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
+  self.puts_let_go(self.drop_project_lanes(None))
+  self.projects_info.clear()
   self.minute_clock.on = false
   self.minute_clock.let_go()
   self.hub_samplers_let_go()
@@ -887,6 +891,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None
   self.on_station_shown = None
+  self.frame_driven = None
   // (nothing waits behind the workspace in view once the session stops)
   self.in_view_waits_let_go()
   // (the jobs' count lets go of its way back to this core: `start` arms it again)

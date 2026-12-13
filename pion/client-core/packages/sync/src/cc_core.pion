@@ -252,6 +252,7 @@ pub struct ClientCore {
   login_relays : LoginRelays
   // the host's picked files, read a part at a time as they go up (`picked.*`, composer_picked.pion)
   picked : PickedFiles
+  project_lanes : Map[String, ProjectLane]
   // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
   projects_info : Map[String, ProjectsInfoWs]
   // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
@@ -360,6 +361,9 @@ pub struct ClientCore {
   /// (`station_activity.pion`).
   mut runtime_topics : Option[(String) -> Bool]
   mut on_station_shown : Option[(Option[String]) -> Unit]
+  /// Whether a host drains `outbox` frames via `station_tally_refresh` (`core_runtime` / `parity_cli`):
+  /// when true, station row/overview hooks skip standalone direct pushes and let the frame drain run once.
+  mut frame_driven : Option[() -> Bool]
   pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
@@ -691,6 +695,7 @@ pub fn ClientCore::new(
     station_measurers: Map::new(),
     login_relays: LoginRelays::new(),
     picked: PickedFiles::new(),
+    project_lanes: Map::new(),
     projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
@@ -764,6 +769,7 @@ pub fn ClientCore::new(
     uploaded_here_order: [],
     runtime_topics: None,
     on_station_shown: None,
+    frame_driven: None,
     lock_pairing_prompts: [],
     pair: PairState::new(),
     vault_key_asks: [],
@@ -1095,6 +1101,18 @@ fn ClientCore::resolve_composer_alias(self : ClientCore, st : String, sess : Str
 
 fn ClientCore::composer_pending_made(self : ClientCore, st : String, want_sess : String, _made_sess : String) -> Unit {
   self.composers.made(st, want_sess)
+}
+
+/// Declare whether the host drives refreshes from `outbox` frames (`station_tally_refresh`).
+pub fn ClientCore::set_frame_driven(self : ClientCore, f : () -> Bool) -> Unit {
+  self.frame_driven = Some(f)
+}
+
+fn ClientCore::is_frame_driven(self : ClientCore) -> Bool {
+  match self.frame_driven {
+    Some(f) => f()
+    None => false
+  }
 }
 
 /// Override the clock used by `timed_part` (used by deterministic tests; `None` restores `self.rt.now()`).

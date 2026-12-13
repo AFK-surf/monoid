@@ -3173,6 +3173,40 @@ test("a company's sign-in that `agy` refuses after its code ends at once saying 
   }
 });
 
+test("a sign-in menu this station does not answer (`agy`'s unified one, or a plan asked after its code) fails at once saying what it shows, its clock never moved, its HOME gone", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
+  const time = testClock();
+  const left = join(data, "run", "agy-login");
+  const stages = (id: string) => (existsSync(left) ? readdirSync(left).filter((n) => n.startsWith(`${id}-`)) : []);
+  const [prefix, suffix] = tr("en", "station.login.agyUnsupportedMenu", { screen: "\u0000" }).split("\u0000");
+  for (const [id, mode, enterprise, shown] of [
+    ["um", "menu", false, /Sign in to your account.*Continue with Google.*Use enterprise SSO/],
+    ["ue", "menu", true, /Sign in to your account.*Use enterprise SSO/],
+    ["up", "plan", false, /Select a plan:/],
+    ["uf", "plan-for", false, /Select a plan for lin@example\.com:/],
+  ] as const) {
+    const env = { ...process.env, PATH: fake, FAKE_DUMP: join(data, `${id}-dump`), FAKE_AGY_UNIFIED: mode } as Record<string, string>;
+    const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env, time.clock);
+    try {
+      await logins.start({ id, runtime: "agy", home: join(data, id), enterprise }, "en");
+      if (mode !== "menu") {
+        await until(() => logins.get(id)?.state === "needs_code");
+        await logins.submitCode(id, "4/0Ab-plan", "en");
+      }
+      await until(() => logins.get(id)?.state === "failed");
+      const error = logins.get(id)!.error ?? "";
+      assert.ok(error.startsWith(prefix) && error.endsWith(suffix), error);
+      const screen = error.slice(prefix.length, error.length - suffix.length);
+      assert.match(screen, shown);
+      assert.ok([...screen].length <= 301, screen);
+      // (no sign-in written in the profile)
+      assert.equal(existsSync(agyToken(join(data, id))), false);
+      await until(() => stages(id).length === 0);
+    } finally {
+      await logins.close();
+    }
+  }
+});
+
 test("a Google account's tier, as people know its plan; a sign-in's file whole only with a company's licence or project; renewed and lent with what it holds", async () => {
   const plans = [
     ["free-tier", "Free"],

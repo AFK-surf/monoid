@@ -817,6 +817,13 @@ function outlinedEntry(now: number, n: number, at = now - (OUTLINED_ENTRIES - n 
   return { ...head, authorKind: "person", ...who, text };
 }
 
+/// The same two corrected entries for the sync write and both Pion replays.
+export function outlinedRevision(base: number) {
+  const file = { name: "report.html", path: ".stillfail/uploads/report.html", size: 3, inlinePreview: "new" };
+  const entries = [1, OUTLINED_ENTRIES - 2].map((n) => ({ ...outlinedEntry(base, n), attachments: [file] }));
+  return { last: OUTLINED_ENTRIES, entries, revisedThrough: 2 };
+}
+
 /// What the device holds of the long chat (made at `now`): its entries by number.
 export function outlinedLog(now: number): [number, J][] {
   return Array.from({ length: OUTLINED_ENTRIES }, (_, i) => [i + 1, outlinedEntry(now, i + 1)]);

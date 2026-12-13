@@ -208,10 +208,7 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       await station.heard(e => e.path === "/events");
       let callId = 100;
       const seqs = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
-      const commit = async (ns, held) => {
-        state.step = "commit " + ns[0] + " through " + ns.at(-1);
-        station.threadPage = { last: 400, entries: ns.map(n => ({ thread: 1, n, kind: "message", text: "Line " + n })) };
-        station.pushSse("chat-changed", { thread: 1 }, "abc." + held);
+      const waitHeld = async (held) => {
         // Wait until the core itself sees this batch in SQLite before replacing the station reply.
         for (;;) {
           const reply = await core.call(callId++, "chat.find", { ...target, query: "" });
@@ -219,7 +216,15 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
           if (reply.ok.held === held) break;
         }
       };
-      await commit(seqs(50, 110), 61);
+      const commit = async (ns, held) => {
+        state.step = "commit " + ns[0] + " through " + ns.at(-1);
+        station.threadPage = { last: 400, entries: ns.map(n => ({ thread: 1, n, kind: "message", text: "Line " + n })) };
+        station.pushSse("chat-changed", { thread: 1 }, "abc." + held);
+        await waitHeld(held);
+      };
+      state.step = "commit 50 through 110";
+      station.pushSse("thread", { id: 1, entries: seqs(50, 110).map(n => ({ thread: 1, n, kind: "message", text: "Line " + n })) }, "abc.61");
+      await waitHeld(61);
       assert.equal((await core.call(3, "chat.place", { ...target, seq: 100, offset: 2 })).ok, null);
       const subscribe = id => core.send({ id, subscribe: { topic: "chat", ...target } });
       subscribe(10);

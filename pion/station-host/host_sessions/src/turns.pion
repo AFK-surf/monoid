@@ -9,6 +9,10 @@ import "station_sessions"
 import "station_store"
 import "station_tools"
 
+let DIRECT_ACK_WRITTEN : Int = 1
+let DIRECT_ACK_READ : Int = 2
+let DIRECT_ACK_BOTH : Int = 3
+
 struct Running {
   mut progress_post : Bool
   mut progress_seq : Int64
@@ -29,6 +33,40 @@ struct Running {
   // True from turn start until `Request::Written` is acknowledged (`acknowledge`); distinguishes in-flight opens
   // aborted by handover from already-running turns (hub.ts `abortedHandoverOpens`).
   mut opening : Bool
+  // Bitmask of outstanding runner receipts for a direct station reminder (`active_progress_live`,
+  // `poll_mid_turn_waits`, `handle_compacted`) pushed onto `input`: 0 = none, 1 = written, 2 = read, 3 = both.
+  mut direct_ack : Int
+}
+
+fn Running::direct_in_flight(self : Running) -> Bool {
+  self.direct_ack != 0
+}
+
+fn Running::has_direct_written(self : Running) -> Bool {
+  (self.direct_ack & DIRECT_ACK_WRITTEN) != 0
+}
+
+fn Running::has_direct_read(self : Running) -> Bool {
+  (self.direct_ack & DIRECT_ACK_READ) != 0
+}
+
+fn Running::clear_direct_written(self : Running) -> Unit {
+  self.direct_ack = self.direct_ack & DIRECT_ACK_READ
+}
+
+fn Running::clear_direct_read(self : Running) -> Unit {
+  self.direct_ack = self.direct_ack & DIRECT_ACK_WRITTEN
+}
+
+fn Running::can_steer_now(self : Running) -> Bool {
+  self.steerable && !self.opening && self.pending.is_none() && !self.unread && !self.direct_in_flight()
+}
+
+fn Running::steer_direct(self : Running, line : String, now_ms : Int64, try_only~ : Bool = false) -> Bool {
+  if !self.can_steer_now() { return false }
+  let sent = if try_only { self.try_steer(line, now_ms) } else { self.steer(line, now_ms) }
+  if sent { self.direct_ack = DIRECT_ACK_BOTH }
+  sent
 }
 
 // What a relaunch of this turn (its `prompt` again: on another account, afresh, after a recheck) acknowledges once
@@ -472,7 +510,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   prior.push(profile_id)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
-  let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
+  let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}

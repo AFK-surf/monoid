@@ -611,6 +611,7 @@ let READ_INDEXES_MADE : AtomicInt = AtomicInt::new(0)
 // chats before is filled lazily/in-background by ReadIndexBuilder without blocking startup or hot handover.
 pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match install_progress_last_post(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_attachment_changes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_list_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_binding_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }

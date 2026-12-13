@@ -617,10 +617,13 @@ fn ClientCore::choose_overview_or_null(self : ClientCore, station : String) -> b
 /// The workspace's record as the cloud said it (`store.value({ topic: "workspace" })`): none where it is not the
 /// account's to read.
 fn ClientCore::choose_workspace(self : ClientCore, ws : String) -> Option[base_codec::Json] {
-  if ws.length() == 0 || !self.can_read_confirmed_key(ws, "workspace:" + ws) {
-    return None
-  }
+  if !self.may_choose_workspace(ws) { return None }
   self.workspace_doc_or_none(ws)
+}
+
+/// Check the same read gate for the record and for any index of it.
+fn ClientCore::may_choose_workspace(self : ClientCore, ws : String) -> Bool {
+  ws.length() > 0 && self.can_read_confirmed_key(ws, "workspace:" + ws)
 }
 
 /// The workspace's stations as its record lists them (`ws.ok.stations`).

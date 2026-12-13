@@ -271,6 +271,8 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
             None => panic("expected mid-turn waiting steer after busy-retried chat_state(waiting)")
           }
           rig_assert(steer_msg.contains("waiting on work you started"), "busy-retried waiting armed mid-turn timer steer: " + steer_msg)
+          t1.mark_written()
+          t1.mark_read()
         } else if step_kind == "waiting_armed" {
           // Advance only 10s so the 60s timer is still armed when all_done runs next.
           rig.advance_ms(10000L)
@@ -446,6 +448,8 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         for _ in 0..<8 { if st600_opt is Some(_) { break }; rig.advance_ms(100L); st600_opt = t1.take_steer(w, timeout_ms=250L) }
         let st600 = match st600_opt { Some(v) => v; None => panic("expected 600s steer from external chat_post") }
         rig_assert(st600.contains("600 seconds"), "external chat_post 600s timer steered once: " + st600)
+        t1.mark_written()
+        t1.mark_read()
       }
 
       // (d4) in-flight chat.postMessage turn-end race + stale PostProgress(turn_id) cannot clear turn 2's progress_post!

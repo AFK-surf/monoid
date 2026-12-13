@@ -261,24 +261,20 @@ fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, 
   finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say)
 }
 
-// A person's change of a chat's run from the app while a turn ran (lifecycle.ts `configure` with `now`): its runtime,
-// model, effort or speed changed, that turn is stopped as by their stop, though what waits to be handed stays, and is
-// taken up again on the new run as it ends (`switched_go_on`). Whether one was.
-fn switch_now(db : sql_db::Db, owner : TurnOwner, key : String, before : base_codec::Json, after : base_codec::Json) -> Bool {
-  let mut changed = chosen_speed(before) != chosen_speed(after) ||
-  (field(after,"runtime") == "acp" && field(before,"profile") != field(after,"profile"))
-  for name in ["runtime","model","effort"] {
-    if base_codec::json_stringify(prop(before,name)) != base_codec::json_stringify(prop(after,name)) { changed = true }
-  }
-  if !changed { return false }
+fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let run = match owner.active.get(key) { Some(r) => r; None => return false }
   if owner.stopping.get(key) == Some(run.turn) || owner.suspending.contains(key) { return false }
   // (a compaction under way is left to finish, as the Node station's actor leaves one: `compacting`)
   match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) if text_column(r, "kind") == "compact" => return false
-    Ok(_) => ()
-    Err(_) => return false
+    Ok(Some(r)) if text_column(r, "kind") == "compact" => false
+    Ok(_) => true
+    Err(_) => false
   }
+}
+
+fn stop_for_switch_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if !can_switch_now_run(db, owner, key) { return false }
+  let run = match owner.active.get(key) { Some(r) => r; None => return false }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)
   let _ = owner.failover.tools.cancel_retry(key)
@@ -288,6 +284,19 @@ fn switch_now(db : sql_db::Db, owner : TurnOwner, key : String, before : base_co
   if owner.failover.deferred_runner_launches.contains(key) { wake() }
   if run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
   true
+}
+
+// A person's change of a chat's run from the app while a turn ran (lifecycle.ts `configure` with `now`): its runtime,
+// model, effort or speed changed, that turn is stopped as by their stop, though what waits to be handed stays, and is
+// taken up again on the new run as it ends (`switched_go_on`). Whether one was.
+fn switch_now(db : sql_db::Db, owner : TurnOwner, key : String, before : base_codec::Json, after : base_codec::Json) -> Bool {
+  let mut changed = chosen_speed(before) != chosen_speed(after) ||
+  (field(after,"runtime") == "acp" && field(before,"profile") != field(after,"profile"))
+  for name in ["runtime","model","effort","tui"] {
+    if base_codec::json_stringify(prop(before,name)) != base_codec::json_stringify(prop(after,name)) { changed = true }
+  }
+  if !changed { return false }
+  stop_for_switch_now(db, owner, key)
 }
 
 // A run's speed as model-speed.ts `chosenSpeed` reads it: its `speed`, else Fast on or off, else none.

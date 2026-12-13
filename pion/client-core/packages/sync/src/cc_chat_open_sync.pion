@@ -856,6 +856,7 @@ fn ClientCore::run_chat_open_batch_k(
     }
     _ => ()
   }
+  let cut = self.revision_cut(st)
   let apply_item = fn(idx : Int, item_j : base_codec::Json) -> Unit {
     if idx < 0 || idx >= paths.length() || !stands() {
       bad[0] = true
@@ -875,7 +876,7 @@ fn ClientCore::run_chat_open_batch_k(
     let p = paths[idx]
     if p.contains("/entries") {
       match self.station_events(st) {
-        Some(ev) => match ev.apply_thread_entries(th, b_json, quiet=true) {
+        Some(ev) => match ev.apply_thread_entries(th, b_json, quiet=true, cut=cut) {
           sql::SqlResult::Ok(_) => {
             match base_codec::json_get(b_json, "last") {
               Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
@@ -888,7 +889,7 @@ fn ClientCore::run_chat_open_batch_k(
         None => bad[0] = true
       }
     } else {
-      if !self.put_station_thread_summary(st, th, b_json) { bad[0] = true }
+      if !self.put_station_thread_summary(st, th, b_json, cut=cut) { bad[0] = true }
     }
   }
   let fiber = self.rt.fork_quiet_named("chat-open-batch:" + st + ":" + th.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -1110,6 +1111,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
     }
     _ => ()
   }
+  let summary_cut = self.revision_cut(st)
   if need_summary {
     let sent_sum = self.station_get_k(st, "/threads/" + th.to_string(), "chat-open-thread", fn(got : StationGot) -> Unit {
       if settled[0] {
@@ -1120,7 +1122,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
         return
       }
       match got {
-        StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => if !self.put_station_thread_summary(st, th, body) { bad[0] = true }
+        StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => if !self.put_station_thread_summary(st, th, body, cut=summary_cut) { bad[0] = true }
         StationGot::Answered(404, _) => ()
         _ => bad[0] = true
       }
@@ -1136,6 +1138,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
       bad[0] = true
     }
   }
+  let cut = self.revision_cut(st)
   let sent_ent = self.station_get_k(st, entries_path(th, TRead::Latest), "chat-open-entries", fn(got : StationGot) -> Unit {
     if settled[0] {
       return
@@ -1147,7 +1150,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         let applied = match self.station_events(st) {
-          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
+          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true, cut=cut) {
             sql::SqlResult::Ok(_) => true
             sql::SqlResult::Err(_) => false
           }
@@ -1230,6 +1233,7 @@ fn ClientCore::schedule_chat_open_range(
       _ => None
     }
   }
+  let cut = self.revision_cut(st)
   let sent = self.station_get_k(st, path, "chat-open-range", fn(got : StationGot) -> Unit {
     let cur = match mine() {
       Some(s) => s
@@ -1245,9 +1249,13 @@ fn ClientCore::schedule_chat_open_range(
     }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
+        if self.station_events(st) is Some(ev) && ev.revisions.stale(th, cut) {
+          self.schedule_chat_open_range(st, th, from, to, weighted, _at, _at_offset, jump_to_latest, read_parent=read_parent)
+          return
+        }
         let held_before = self.entry_window_numbers(st, th, from, to, false).length()
         let applied = match self.station_events(st) {
-          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
+          Some(ev) => match ev.apply_thread_entries(th, body, quiet=true, cut=cut) {
             sql::SqlResult::Ok(_) => true
             sql::SqlResult::Err(_) => false
           }

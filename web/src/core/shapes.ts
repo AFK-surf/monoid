@@ -2488,6 +2488,48 @@ export interface PrefsView {
 	experimentalItems?: ExperimentalItem[];
 }
 
+export interface ChatAttachment {
+	name: string;
+	path: string;
+	size: number;
+	width?: number;
+	height?: number;
+	/** An image's ThumbHash (base64): a blurred likeness of it, shown until it loads. */
+	thumbhash?: string;
+	/** A film's length in ms, as the station read it from its header: said before the film is read. */
+	duration?: number;
+	/** How many frames a film's picture has, as the station read them from its header. */
+	frames?: number;
+	/**
+	 * In a chat's page: the session whose workspace keeps it (its agent's, else the chat's first agent's), which
+	 * its preview and download go through. Absent elsewhere.
+	 */
+	owner?: string;
+	/**
+	 * In a chat's page: the id of this device's upload it is (`composer.add`), while this device still has its
+	 * picture; absent for every other file.
+	 */
+	upload?: string;
+	/** Whose: the account of its workspace. */
+	sub?: string;
+	/** Granted before signatures: nothing lends on it until it is signed. */
+	unsigned?: boolean;
+	/**
+	 * Waiting, and this device is off that account's own lock (outside it, or the lock begun again elsewhere):
+	 * it is approved before it allows. Absent with no lock yet: allowing begins it.
+	 */
+	join?: boolean;
+	/** Its station is from before signatures: nothing allowed there lends. */
+	oldStation?: boolean;
+	/**
+	 * In a chat's page: its picture (an image's thumbnail, a video's still) is kept on this device, a decode away
+	 * (the app's first page waits for it); absent for every other file.
+	 */
+	held?: boolean;
+	/** On the chat page only, a placed preview's first eight SHA-256 bytes in unpadded base64, even if its text did not fit. For cache equality only. */
+	pv?: string;
+}
+
 /**
  * A runtime the station does not have (a chat's notice says so, or a plan's sign-in needs it), and installing it there
  * (core present.ts `installView`): once installed, the station gives the chat's waiting messages to the agent.
@@ -3105,7 +3147,7 @@ export interface ChatMessage {
 	 * `ref`, the few of Markdown's marks they wrote read as how a run is set: `b`, `i`, `s`, `code`, `pre`): what the clients draw. Absent for others' and from a core from before.
 	 */
 	words?: unknown;
-	attachments: Attachment[];
+	attachments: ChatAttachment[];
 	quotes: Quote[];
 	/** all_done, need_decision, need_help: how the post ended its agent's turn. A station yet to update says nothing. */
 	ending?: string;

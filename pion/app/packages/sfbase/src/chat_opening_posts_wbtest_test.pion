@@ -237,7 +237,7 @@ test "inline preview selects one recent placed file with the same owner as the m
     #|{"authorKind":"agent","text":"old","placed":["old.html"],"attachments":[{"name":"old.html","path":"old.html"}]}
   )
   let recent = op_json(
-    #|{"authorKind":"agent","text":"overview and board","placed":["overview.html","board.mbui"],"attachments":[{"name":"overview.html","path":"overview"},{"name":"board.mbui","owner":"owner","path":"first","size":20},{"name":"board.mbui","path":"second"}]}
+    #|{"authorKind":"agent","text":"overview and board","placed":["overview.html","board.mbui"],"attachments":[{"name":"overview.html","path":"overview"},{"name":"board.mbui","owner":"owner","path":"first","size":20,"pv":"99smG6XQB1w"},{"name":"board.mbui","path":"second"}]}
   )
   let skip = op_json(
     #|{"authorKind":"agent","text":"other","placed":["quote.html","data.txt","big.wasm","missing.mbui"],"quotes":[{"file":"quote.html"}],"attachments":[{"name":"else.mbui","path":"unplaced"},{"name":"quote.html","path":"quoted"},{"name":"data.txt","path":"text"},{"name":"big.wasm","path":"big","size":16777217},{"name":"missing.mbui","path":""}]}
@@ -247,11 +247,11 @@ test "inline preview selects one recent placed file with the same owner as the m
   )
   let chat = op_chat([old, recent, skip, person])
   if opening_preview(r, chat, 2) is Some(_) { panic("read outside the opening window or a file not drawn as a preview") }
-  if opening_preview(r, chat, 4) != Some(("owner", "first", 20.0, None)) { panic("wrong file or owner") }
+  if opening_preview(r, chat, 4) != Some(("owner", "first", 20.0, None, "99smG6XQB1w")) { panic("wrong file or owner") }
   guard op_chat([old]) is .Object(o) else { panic("expected chat") }
-  if opening_preview(r, codec::Json::Object(o), 1) != Some(("chat", "old.html", 0.0, None)) { panic("missing chat fallback") }
+  if opening_preview(r, codec::Json::Object(o), 1) != Some(("chat", "old.html", 0.0, None, "")) { panic("missing chat fallback") }
   o.set("agents", op_json("[{\"session\":{\"key\":\"agent\"}}]"))
-  if opening_preview(r, codec::Json::Object(o), 1) != Some(("agent", "old.html", 0.0, None)) { panic("missing agent fallback") }
+  if opening_preview(r, codec::Json::Object(o), 1) != Some(("agent", "old.html", 0.0, None, "")) { panic("missing agent fallback") }
   o.set("agents", op_json("[{\"session\":{\"key\":\"\"}}]"))
   if opening_preview(r, codec::Json::Object(o), 1) is Some(_) { panic("an empty agent key fell back to the chat") }
 }
@@ -272,7 +272,7 @@ test "inline preview accepts only bounded text matching the selected attachment"
     let raw = codec::Json::Object(o)
     let a = message_of(msg).attachments[0]
     let cv = chat_view_made(raw)
-    if opening_preview(r, raw, 1) != Some(("chat", a.path, a.size, want)) || cv.preview_text(a) != want {
+    if opening_preview(r, raw, 1) != Some(("chat", a.path, a.size, want, "")) || cv.preview_text(a) != want {
       panic("preview at the read position does not match the placement")
     }
     for bad in [Attachment::{ ..a, size: 0.0 }, Attachment::{ ..a, size: 8.0 }, Attachment::{ ..a, name: "board.wasm" }, Attachment::{ ..a, name: "board.bin" }] {

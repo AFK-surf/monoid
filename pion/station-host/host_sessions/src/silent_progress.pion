@@ -157,7 +157,7 @@ fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home :
   }
   ap.open_tools = kept
   if !closed || ap.open_tools.length() != 0 { return }
-  if !run.steerable || run.unread || run.pending.is_some() || owner.rooms.held(key) || owner.waiting.contains(key) || owner.stopping.contains(key) || owner.archived.contains(key) { return }
+  if !run.can_steer_now() || owner.rooms.held(key) || owner.waiting.contains(key) || owner.stopping.contains(key) || owner.archived.contains(key) || moving_here(owner, key) { return }
   if ap.checked_at > 0L && now_wall - ap.checked_at < ACTIVE_PROGRESS_CHECK_GAP_MS { return }
   ap.checked_at = now_wall
   // Do not nudge an archived session (sessions_actors `archived_k`) or a turn that has already declared its end
@@ -171,7 +171,7 @@ fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home :
     _ => ()
   }
   match active_progress(db,key,home(),now_wall,owner.progress_reminded.get(key).unwrap_or(0L)) {
-    Some(words) => if run.steer(user_line(words), now_wall) { owner.progress_reminded.set(key,now_wall) }
+    Some(words) => if run.steer_direct(user_line(words), now_wall) { owner.progress_reminded.set(key,now_wall) }
     None => ()
   }
 }

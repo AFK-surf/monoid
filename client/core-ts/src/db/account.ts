@@ -1,3 +1,4 @@
+import { copyMdPart, mdLayout, MD_LAYOUT } from "./md-layout.ts";
 import { ENTRY_THING_FILL_KEY, entryThingStep, openEntryThings } from "./entry-things.ts";
 // One signed-in account's database: the tables of db/schema.ts, read by indexed queries, written by
 // one writer. Everything here is synchronous (the host's SQLite is), on the core's one thread.
@@ -60,7 +61,7 @@ import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, c
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { CHAT_COUNTS_REMAKE } from "./chat-counts.ts";
-import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, dropLogCountCursor, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureMdKeptBytes, ensureThreadUnreadOnOpen, mdKeptTriggers, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
@@ -182,6 +183,7 @@ export class AccountDb {
   /// Whether a resumable background `said.fill` backfill is pending (`meta`).
   #pendingSaidFill = false;
   #pendingEntryThings = false;
+  #pendingMd: ReturnType<typeof mdLayout> = null;
   #legacyEntryThings = false;
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive, now?: () => number) {
@@ -261,6 +263,10 @@ export class AccountDb {
         readRows: (station, thread, n) => this.#chats.readRows(station, thread, n),
         tellLog: (table, station, id, put) => this.#logs.tellLog(table, station, id, put),
         forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
+        forgetRevisions: (station, thread) => {
+          this.dropStationDoc(station, `memory\nattachmentRevision/${thread}`, null);
+          this.dropStationDoc(station, `memory\nattachmentPending/${thread}`, null);
+        },
       });
 
       this.#using = opening;
@@ -400,6 +406,7 @@ export class AccountDb {
       this.#pendingSlackIdentity = slackIdentityPending || slackOpened.backfillIdentity;
       timed("openEvicted", () => this.#logs.openEvicted(snapshot));
       timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
+      this.#pendingMd = mdLayout(snapshot.tables, snapshot.indexes);
       timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
     } else {
       if (snapshot.tables.has("meta")) {
@@ -817,6 +824,22 @@ export class AccountDb {
       return { more: w.done };
     } });
     this.#pendingEntryThings = false;
+    const layout = this.#pendingMd;
+    this.#pendingMd = null;
+    if (layout === "copy") out.push({ name: "md.copy", step: (ctx) => {
+      const w = ctx.within(() => copyMdPart(this.sql, ctx.n, () => this.#switchMd(true)));
+      if (!("done" in w)) return w;
+      return { more: w.done };
+    } });
+    if (layout) out.push({ name: "md.swap", step: (ctx) => {
+      const w = ctx.within(() => {
+        if (layout === "index") this.sql.exec(MD_LAYOUT.MD_REINDEX);
+        // A failed or refused copy can also release the dependency. Only a committed end marker permits the switch.
+        else if (this.sql.all(MD_LAYOUT.MD_CURSOR)[0]?.[0] === 1) this.#switchMd(false);
+      });
+      if (!("done" in w)) return w;
+      return { more: false };
+    } });
     if (this.#pendingSaidFill) out.push({ name: "said.fill", step: (ctx) => this.#saidFillStep(ctx) });
     if (this.#pendingSlackFill) out.push({ name: "slack.fill", step: (ctx) => this.#slackFillStep(ctx) });
     if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
@@ -1069,6 +1092,24 @@ export class AccountDb {
     return { more: res.status === "more" };
   }
 
+  // The old table is the sole source of counts until this transaction. A completed count stays
+  // exact across the switch. A partial one loses its cursor and starts over under log.bytes.
+  // Where the counts' tables could not be made (openLogBytes), only the table moves.
+  #switchMd(empty: boolean): void {
+    const sql = this.sql;
+    const counts = sql.all(MD_LAYOUT.MD_COUNTS)[0]?.[0] === 2;
+    const counted = counts && !empty && sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'md_kept' AND station = ''").length > 0;
+    dropLogCountCursor(sql, "md_kept");
+    sql.exec(empty ? "DROP TABLE md_kept; " + MD_LAYOUT.MD_TABLE : MD_LAYOUT.MD_SWITCH);
+    if (!counts) return;
+    if (counted) {
+      for (const [, stmt] of mdKeptTriggers()) sql.exec(stmt);
+    } else {
+      ensureMdKeptBytes(sql, new Map());
+      this.#keptCache.forgetMdCount();
+    }
+  }
+
   /// The logs not counted yet counted, `n` rows of one station's a step (kept-cache.ts `countLogsStep`).
   logBytesTask(): Task | null {
     if (this.readOnly || this.#closed || !this.#keptCache.logsToCount()) return null;
@@ -1285,12 +1326,33 @@ export class AccountDb {
 
   /// Whether a station's list has been read (else it is not known: undefined, not empty).
   listed(station: string, list: ListKind, withPart = false): boolean {
+    return this.#hasList(station, list, withPart);
+  }
+
+  #hasList(station: string, list: ListKind | "attachmentRevisions", withPart = false): boolean {
     const key = K("listed", station, list);
     if (this.#cache.has(key)) return this.#cache.get(key) === true;
     const joined = withPart && list === "chats" ? this.#docs.chatListWithPart(station) : undefined;
     const known = joined ?? this.sql.all("SELECT 1 FROM list WHERE station = ? AND list = ?", [station, list]).length > 0;
     this.#cache.set(key, known);
     return known;
+  }
+
+  /// A core that kept a cursor before it knew about attachment revisions could already
+  /// have acknowledged a correction. Only a station with cached messages needs a check.
+  needsAttachmentCheck(station: string): boolean {
+    return this.listed(station, "threads") && !this.#hasList(station, "attachmentRevisions") &&
+      (this.sql.all("SELECT 1 FROM entry WHERE station = ? LIMIT 1", [station]).length > 0 ||
+       this.sql.all("SELECT 1 FROM letter WHERE station = ? LIMIT 1", [station]).length > 0);
+  }
+
+  /// Keep this with the list's pending revisions, without announcing a new list to views.
+  checkedAttachments(station: string): void {
+    if (this.#lost.has(null) || this.#lost.has(station) || this.#hasList(station, "attachmentRevisions")) return;
+    this.#write(() => {
+      this.#run("INSERT INTO list (station, list) VALUES (?, 'attachmentRevisions')", [station]);
+      this.#cache.set(K("listed", station, "attachmentRevisions"), true);
+    });
   }
 
   /// How often a station's sidebar rows changed (what a change made here waits on: views/local.ts).
@@ -1571,7 +1633,11 @@ export class AccountDb {
   logSpanKept(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null | undefined { return this.#logs.logSpanKept(table, station, id); }
   entryPresent(station: string, id: string, from: number, to: number): boolean { return this.#logs.entryPresent(station, id, from, to); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
-  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
+  putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false, replaced?: (n: number) => void): void { this.#logs.putLog(table, station, id, items, cutAfter, keep, false, replaced); }
+  rewriteOf(table: string, station: string, id: string): number { return this.#logs.rewriteOf(table, station, id); }
+  reviseHeld(table: "entry" | "letter", station: string, id: string, items: [number, J][]): void {
+    this.#logs.putLog(table, station, id, items, null, false, true);
+  }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).
   putLogSoon(ms: number, table: LogTable, station: string, id: string, items: [number, J][]): void { this.soon(ms, () => this.#logs.putLog(table, station, id, items, null)); }
   discardTranscriptFrom(ms: number, station: string, id: string, start: number): void {

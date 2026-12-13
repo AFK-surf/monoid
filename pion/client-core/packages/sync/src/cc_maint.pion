@@ -23,6 +23,8 @@ pub enum MaintJob {
   SlackWho
   SlackIdentity
   SlackBot
+  MdCopy
+  MdSwap
   LogRecount
   LogBytes
   Prune
@@ -175,6 +177,12 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_entry_thing_pending(db) {
     self.maint_add(maint_task("entry.things", MaintJob::EntryThings))
+  }
+  if db.tasks_later.contains("md.copy") {
+    self.maint_add(maint_task("md.copy", MaintJob::MdCopy))
+  }
+  if db.tasks_later.contains("md.swap") {
+    self.maint_add(maint_task("md.swap", MaintJob::MdSwap))
   }
   if store::maint_said_fill_pending(db) {
     self.maint_add(maint_task("said.fill", MaintJob::SaidFill))
@@ -698,6 +706,12 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
         self.maint_count_logs()
       }
       s
+    }
+    MaintJob::MdCopy => store::maint_md_copy(db, b, n)
+    MaintJob::MdSwap => {
+      let result = store::maint_md_swap(db, b)
+      if result is store::MaintStepped::More(false) { self.maint_count_logs() }
+      result
     }
     MaintJob::LogBytes => store::maint_log_bytes(db, b, n)
     MaintJob::Prune => {

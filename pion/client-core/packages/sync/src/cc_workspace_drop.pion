@@ -117,6 +117,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.search_drop_workspace(ws)
+  self.puts_let_go(self.drop_project_lanes(Some(ws)))
   self.projects_info.remove(ws)
   // (what was said of its stations' screens and terminals, held or kept, let go of with it; and the words of the
   // messages sent to them as files, and which of them carried its settings this run)

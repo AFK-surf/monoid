@@ -403,7 +403,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
 // running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
 fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.steerable && run.pending.is_none() && !run.opening && !run.unread && has_pending_delivery(db, key, notices=Some(owner.notices))
+  run.can_steer_now() && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
 // Handles `Request::Written(key, turn)`: acknowledges pending input for the active turn, clears failure/long-chat
@@ -411,6 +411,10 @@ fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : Strin
 fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms : Int64) -> Result[Bool, sql_db::SqlError] {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
+      if r.direct_in_flight() {
+        r.clear_direct_written()
+        return Ok(should_deliver_after_turn_ack(db, owner, key, r))
+      }
       acknowledge(db, owner, key, r, at_ms)?
       let _ = owner.failed_input.remove(key)
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
@@ -426,12 +430,19 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
 fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
-      r.clear_unread()
-      cancel_mid_turn_wait(owner, key)
-      let _ = db.run(
-        "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
-        [base_codec::json_str(turn), base_codec::json_str(key)],
-      )
+      if r.direct_in_flight() {
+        r.clear_direct_read()
+        return should_deliver_after_turn_ack(db, owner, key, r)
+      }
+      // A runner can report Read before Written. Consume it once, but wait for both before steering again.
+      if r.unread {
+        r.clear_unread()
+        cancel_mid_turn_wait(owner, key)
+        let _ = db.run(
+          "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
+          [base_codec::json_str(turn), base_codec::json_str(key)],
+        )
+      }
       should_deliver_after_turn_ack(db, owner, key, r)
     }
     _ => false
@@ -838,7 +849,7 @@ fn deliver_pending_with(
     let running = owner.active.get(key)
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)
-    match running { Some(r) if r.pending.is_some() || r.opening || r.unread || !r.steerable => continue; _ => () }
+    match running { Some(r) if !r.can_steer_now() => continue; _ => () }
     // (a turn being stopped is given nothing more: what came after waits for the next one)
     if running.is_some() && owner.stopping.contains(key) { continue }
     let rt = text_column(row, "runtime")

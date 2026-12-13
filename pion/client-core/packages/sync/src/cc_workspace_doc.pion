@@ -9,13 +9,14 @@
 // it. Kept a workspace; let go of with the database it was read of, and as the workspace is dropped.
 
 import "base_codec"
+import "form"
 import "present"
 import "sql"
 import "store"
 
 /// A workspace's record as read last: its text (none kept: none), what it parses to (none where it is not JSON), the
 /// database and the `workspace` table's generation it was read at, its revision (one more each time it parses anew)
-/// and its members' index once asked (`workspace_members`).
+/// and the indexes built on first use for members, station names and project confirmations.
 struct KeptWorkspace {
   text : Option[String]
   doc : Option[base_codec::Json]
@@ -23,6 +24,8 @@ struct KeptWorkspace {
   mut gen : Int64
   rev : Int64
   mut members : Option[views::Members]
+  mut display_names : Option[Map[String, String]]
+  mut project_roster : Option[form::OrderedMap[Bool]]
 }
 
 /// `ws`'s kept record parsed: `Ok(None)` where none is kept or it is not JSON, `Err` where it could not be read (never
@@ -43,8 +46,8 @@ fn ClientCore::workspace_kept(self : ClientCore, ws : String) -> sql::SqlResult[
 
 /// `ws`'s record as `db` keeps it, as read now: the one read last where `db` is trusted to have written every change
 /// of its table and it is not written since, or where its text is the same; else read and parsed anew.
-fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : String) -> sql::SqlResult[KeptWorkspace] {
-  let trusted = self.workspace_docs_held > 0 || workspace_db_trusted(db)
+fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : String, use_held : Bool = true) -> sql::SqlResult[KeptWorkspace] {
+  let trusted = (use_held && self.workspace_docs_held > 0) || workspace_db_trusted(db)
   let gen = db.table_generation("workspace")
   match self.workspace_docs.get(ws) {
     Some(k) if trusted && k.db_id == db.id && k.gen == gen => return sql::SqlResult::Ok(k)
@@ -63,9 +66,28 @@ fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : S
     _ => ()
   }
   self.workspace_parses += 1L
-  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None }
+  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None, display_names: None, project_roster: None }
   self.workspace_docs.set(ws, k)
   sql::SqlResult::Ok(k)
+}
+
+/// Keep only the first nonempty name for each id. Use the id as listed,
+/// including any workspace prefix, just as a scan of the station list does.
+fn KeptWorkspace::display_name(self : KeptWorkspace, ws : String, sid : String) -> String {
+  match self.display_names {
+    Some(names) => return names.get(sid).unwrap_or(sid)
+    None => ()
+  }
+  let doc = match self.doc { Some(j) => j; None => return sid }
+  let listed = match stations_from_workspace_doc(ws, doc) { Some(xs) => xs; None => return sid }
+  let names : Map[String, String] = Map::new()
+  for station in listed {
+    if station.name.length() > 0 && !names.contains(station.id) {
+      names.set(station.id, station.name)
+    }
+  }
+  self.display_names = Some(names)
+  names.get(sid).unwrap_or(sid)
 }
 
 /// `ws`'s members found by e-mail (`views::Members`), made once of its record as read and kept with it; none where

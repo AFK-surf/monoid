@@ -17,20 +17,30 @@ import "view"
 /// tall as it says, a whole page 16:9 of its width; its view ui's native, kept past its node (the chat keeps its pages
 /// as it is left: viz_chat_left lets them go), one of its own for each copy drawn at once (viz_frame_of); under it the
 /// ways to open it on its own (their tips in `tips`). What it cannot read, drawn by `failed` (its file's card).
-fn message_viz_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, failed : (view::View) -> Unit, carried? : () -> Option[String]) -> Unit {
+fn message_viz_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, failed : (view::View) -> Unit, carried? : () -> Option[String], version? : () -> String, origin~ : String = "", slot? : view::View) -> Unit {
   let file = sfbase::viz_attachment_node(parent, src, station, key, a.path, size=a.size, carried?=carried)
-  let load = fn() { file.inline_preview(a.name) }
+  let load = fn() {
+    let result = file.inline_preview(a.name)
+    if version is Some(get) && !file.matches(get()) { Some(Err(())) } else { result }
+  }
   let which = fn() {
     match load() {
-      Option::None => 0
-      Some(Err(_)) => 1
-      Some(Ok(_)) => 2
+      Option::None => (0, "")
+      Some(Err(_)) => (1, "")
+      Some(Ok((html, _))) => (2, html)
     }
   }
-  parent.pick(which, fn(q, k) {
-    match (k, signals::untracked(load)) {
+  // Keep the resize on the node that survives a retry. The wait, file
+  // card and new page can follow one another before the previous move
+  // settles. A fresh container at each change loses that move's velocity.
+  let shown = signals::signal(signals::untracked(which))
+  parent.reacts(which, fn(now) {
+    viz_resize(slot.unwrap_or(parent), fn() { shown.set(now) })
+  }, at_start=false)
+  parent.pick(at_once=true, fn() { shown.get() }, fn(q, k) {
+    match (k.0, signals::untracked(load)) {
       (1, _) => failed(q)
-      (2, Some(Ok((html, widget)))) => viz_shown_node(q, src, tips, station, session, key, ts, a, html, widget, file)
+      (2, Some(Ok((html, widget)))) => viz_shown_node(q, src, tips, station, session, key, ts, a, html, widget, file, origin)
       _ =>
       // its place, breathing as every wait's shapes, till the page comes
       q.box(fn(w) {
@@ -47,11 +57,22 @@ fn message_viz_node(parent : view::View, src : sfbase::Source, tips : sf::TipLay
 }
 
 ///|
+/// The placement survives a path change or withdrawal. Keep just its
+/// height moving while the previous controls disappear immediately.
+fn viz_resize(slot : view::View, replace : () -> Unit) -> Unit {
+  slot.hold_position(fn() {
+    slot.resizes(loc="src/sfpages/message_viz_node.pion@stillfail") |> ignore
+    replace()
+  })
+}
+
+///|
 /// The loaded preview and the actions beneath it.
-fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, html : String, widget : Option[sfbase::VizMbuiWidget], file : sfbase::VizLoad) -> Unit {
+fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, station : String, session : String, key : String, ts : String, a : sfbase::Attachment, html : String, widget : Option[sfbase::VizMbuiWidget], file : sfbase::VizLoad, origin : String) -> Unit {
   parent.box(fn(b) {
     sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/message_viz_node.pion@stillfail")
-    let place = "chat/" + station + ":" + session + "/" + ts + "/" + a.path
+    let place = "chat/" + station + ":" + session + "/" + ts + "/" + (if key == session { "" } else { key + "/" }) + a.path
+    file.shown_at(place)
     let hears = sfbase::VizHears::{
       keep: Some(fn(s) { sfbase::viz_keep(src, station, key, a.path, s, inline_widget=widget.is_some()) }),
       failed: Option::None,
@@ -64,13 +85,13 @@ fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer
     // under the page, out of its way: the ways to open it on its own
     b.box(fn(ways) {
       sf::style_node(ways, fn() { viz_node_ways() }, loc="src/sfpages/message_viz_node.pion@stillfail")
-      sf::icon_button_node(ways, "expand", fn() { sfbase::viz_tr("android-misc.viz.fullscreen") }, fn() { sfbase::viz_open_full(a.name, station, key, a.path, session) }, tips=tips, size=viz_way_px, icon_size=14.0, loc="src/sfpages/message_viz_node.pion@stillfail")
+      sf::icon_button_node(ways, "expand", fn() { sfbase::viz_tr("android-misc.viz.fullscreen") }, fn() { sfbase::viz_open_full(a.name, station, key, a.path, session, origin=origin) }, tips=tips, size=viz_way_px, icon_size=14.0, loc="src/sfpages/message_viz_node.pion@stillfail")
       |> ignore
       sf::icon_button_node(ways, "panel-open", fn() { sfbase::viz_tr("android-misc.viz.openAside") }, fn() {
         if sfbase::is_mbui_viz(a.name) {
-          sfbase::open_preview(station, key, a, steps=sfbase::Stepping::InChat(Option::None, session), beside=true)
+          sfbase::open_preview(station, key, a, steps=sfbase::Stepping::InChat(Option::None, session), beside=true, at=origin)
         } else {
-          sfbase::open_page(sfbase::Page::PreviewFile(station, key, a.path, a.name))
+          sfbase::viz_open_side(station, key, a.path, a.name, origin, false)
         }
       }, tips=tips, size=viz_way_px, icon_size=14.0, loc="src/sfpages/message_viz_node.pion@stillfail")
       |> ignore

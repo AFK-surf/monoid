@@ -386,8 +386,8 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
 
 // ── its lists, then its history ──
 
-/// A station's stream resumed from its event cursor (`stillfail-resumed: 1`, `sync.ts` `#goesOn`): skip re-listing
-/// `GET /threads` and `GET /sessions`; when restored across restarts, sweep any history still behind from kept rows.
+/// A resumed stream keeps its lists. Across restarts, sweep from kept rows and
+/// check the thread list once if the previous core could not apply revisions.
 pub fn ClientCore::history_stream_resumed(
   self : ClientCore,
   st : String,
@@ -400,9 +400,11 @@ pub fn ClientCore::history_stream_resumed(
     Some(sy) => sy.lane.on_idle(fn() -> Unit { self.history_lull(st) })
     None => return
   }
+  self.resume_revisions(st)
   self.history_catching_from(st, true)
   if restored {
     self.history_start(st)
+    self.check_legacy_attachment_list(st)
   }
   self.history_tally(st)
 }
@@ -417,6 +419,7 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     Some(sy) => sy.lane.on_idle(fn() -> Unit { self.history_lull(st) })
     None => return
   }
+  self.resume_revisions(st)
   self.history_catching_from(st, false)
   let link = self.history_link(st)
   link.lists_turn += 1
@@ -453,7 +456,7 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     }
     self.history_tally(st)
   }
-  self.read_threads_list(st, f, turn, heard_epoch, 0, listed)
+  self.read_threads_list(st, f, turn, Some(heard_epoch), 0, listed)
   self.sessions_read(st, done=Some(fn(ok : Bool) -> Unit {
     heard("sessions", ok)
     listed(ok)
@@ -461,9 +464,10 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
 }
 
 /// A transient thread list failure leaves the cursor owed and retries under the same roster and account.
-fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFence, turn : Int, heard_epoch : Int, attempt : Int, listed : (Bool) -> Unit) -> Unit {
-  let stream = match self.station_events(st) { Some(ev) => ev.stream_no(); None => 0 }
+fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFence, turn : Int, heard_epoch : Option[Int], attempt : Int, listed : (Bool) -> Unit) -> Unit {
+  let stream = self.station_stream_no(st)
   let current = fn() -> Bool {
+    if heard_epoch.is_none() && self.station_stream_no(st) != stream { return false }
     match self.history.links.get(st) {
       Some(link) if link.lists_turn == turn => {
         let now = self.history_fence(st, link.sweep)
@@ -475,8 +479,9 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   }
   let finish = fn(ok : Bool, retry : Bool) -> Unit {
     if !current() { return }
+    guard heard_epoch is Some(epoch) else { listed(ok); return }
     match self.station_events(st) {
-      Some(ev) => ev.heard_list_read("threads", heard_epoch, ok)
+      Some(ev) => ev.heard_list_read("threads", epoch, ok)
       None => ()
     }
     if attempt == 0 {
@@ -500,12 +505,13 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       })
     }
   }
+  let summary_cut = self.revision_cut(st)
   let sent = self.station_get_k(st, "/threads", "threads", fn(got : StationGot) -> Unit {
     if !current() { return }
     match got {
       StationGot::Answered(status, body) if status >= 200 && status < 300 => {
-        let list = match body { base_codec::Json::Arr(xs) => xs; _ => present::hw_arr(body, "threads") }
-        let ok = match self.station_events(st) { Some(ev) => ev.put_threads_listed(list); None => false }
+        guard thread_list_items(body) is Some(list) else { finish(false, false); return }
+        let ok = match self.station_events(st) { Some(ev) => ev.put_threads_listed(list, cut=summary_cut); None => false }
         if ok {
           // The thread list advances last even when only a page is open.
           self.chat_page_reads.deps.changed("station:" + self.page_station(st))
@@ -819,6 +825,7 @@ fn ClientCore::history_apply_entries_group(
   st : String,
   group : Array[(Int, TRead, base_codec::Json)],
   idle : Bool,
+  cut : Int64 = -1L,
   window : Array[Bool] = [false],
 ) -> Array[HistoryRead] {
   let follow : Array[HistoryRead] = []
@@ -841,6 +848,7 @@ fn ClientCore::history_apply_entries_group(
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for g in group {
       let (id, path, body) = g
+      if ev.revisions.stale(id, cut) { continue }
       match ev.apply_thread_entries_in_burst(b, id, body, quiet=true) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok((_, entries, _)) => {
@@ -867,6 +875,9 @@ fn ClientCore::history_apply_entries_group(
       for page in span_updates { threads.push(page.0) }
       (ev.on_entries_committed)(before_entry_gen, after_entry_gen, threads)
       self.entry_span_committed(st, before_entry_gen, after_entry_gen, span_updates)
+      for g in group {
+        if ev.revisions.stale(g.0, cut) { follow.push(self.history_superseded(st, HistoryRead::Entries(g.0, g.1))) }
+      }
       for c in committed_entries {
         ev.commit_thread_entries_side_effects(c.0, c.2, before, after, true, [])
         match self.history_finish_entries_page(st, c.0, c.1, c.2, idle, window) {
@@ -878,7 +889,7 @@ fn ClientCore::history_apply_entries_group(
     sql::SqlResult::Err(_) => {
       ev.burst_rolled_back()
       for g in group {
-        match self.history_apply(st, HistoryRead::Entries(g.0, g.1), 200, g.2, idle=idle, window=window) {
+        match self.history_apply(st, HistoryRead::Entries(g.0, g.1), 200, g.2, idle=idle, window=window, cut=cut) {
           Some(next_r) => follow.push(next_r)
           None => ()
         }
@@ -891,7 +902,7 @@ fn ClientCore::history_apply_entries_group(
 /// One answer of a batch put in as it comes (`#history`'s `onItem`): a page of entries (the next asked while it brought
 /// some), a session's detail (`#took`). A thread's that failed is not waited on while catching up; one gone (404)
 /// left behind.
-fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead, status : Int, body : base_codec::Json, idle : Bool = false, window : Array[Bool] = [false]) -> Option[HistoryRead] {
+fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead, status : Int, body : base_codec::Json, idle : Bool = false, window : Array[Bool] = [false], cut : Int64 = -1L) -> Option[HistoryRead] {
   match read {
     HistoryRead::Entries(id, path) => {
       if status < 200 || status >= 300 {
@@ -906,6 +917,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
           return None
         }
       }
+      if ev.revisions.stale(id, cut) { return Some(self.history_superseded(st, read)) }
       let before = self.db.write_generation()
       let before_entry_gen = self.db.table_generation("entry")
       let burst = sql::Burst::new(self.db)
@@ -943,7 +955,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       if status >= 200 && status < 300 {
         self.transcripts.detail_refused.remove(tkey)
         let changed = store::session_detail_put(self.db, st, key, body)
-        let threads_changed = self.session_detail_threads_put(st, body)
+        let threads_changed = self.session_detail_threads_put(st, body, cut=cut)
         if changed { self.session_jobs_told(st, key) }
         let anchor = views::conversation_of_session(self.db, st, key)
         if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
@@ -1058,13 +1070,14 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   // (the read in a task of its own: cut as the batch ends before it, so the station stops sending what is not taken)
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
+  let cut = self.revision_cut(st)
   let take_many = fn(items : Array[base_codec::Json]) -> Unit {
     let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
     let flush_entries = fn() -> Unit {
       if pending_entries.length() == 0 {
         return
       }
-      let nexts = self.history_apply_entries_group(st, pending_entries, idle, window=window)
+      let nexts = self.history_apply_entries_group(st, pending_entries, idle, window=window, cut=cut)
       pending_entries.clear()
       for after in nexts {
         if self.history_stands(st, f) && link.asked.get(after.path()).is_none() {
@@ -1091,7 +1104,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         }
         _ => {
           flush_entries()
-          match self.history_apply(st, batch[at], st_code, answer, idle=idle, window=window) {
+          match self.history_apply(st, batch[at], st_code, answer, idle=idle, window=window, cut=cut) {
             Some(after) => if self.history_stands(st, f) && link.asked.get(after.path()).is_none() { queue.push(after) }
             None => ()
           }
@@ -1361,11 +1374,12 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
         return
       }
       self.history.asked_log.push("get:" + read.path())
+      let cut = self.revision_cut(st)
       let sent = self.station_get_k(st, read.path(), "history", fn(got : StationGot) -> Unit {
         if self.history_stands(st, f) {
           match got {
             StationGot::Answered(status, body) =>
-            match self.history_apply(st, read, status, body, idle=priority == effect::priority_idle()) {
+            match self.history_apply(st, read, status, body, idle=priority == effect::priority_idle(), cut=cut) {
               // (each read once a sweep: a station saying the same again is not asked again)
               Some(after) => if link.asked.get(after.path()).is_none() {
                 if priority == effect::priority_idle() { link.rest.push(after) } else { link.first.push(after) }

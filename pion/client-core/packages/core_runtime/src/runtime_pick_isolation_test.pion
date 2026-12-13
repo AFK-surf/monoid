@@ -485,7 +485,7 @@ test "runtime: inline overview write, multi-write SSE burst, reset_state, and sa
   let part_frames_hook = emitted("\"id\":103,")
   rpi_flush(h, sess)
   let part_frames_total = emitted("\"id\":103,")
-  rpi_must(part_frames_hook >= 1 && part_frames_total >= 1, "burst [overview, volatile patch] updates stationPart(machineLogins) in write hook")
+  rpi_must(part_frames_hook == 0 && part_frames_total == 1, "burst [overview, volatile patch] updates stationPart(machineLogins) once in frame drain (hook=" + part_frames_hook.to_string() + ", total=" + part_frames_total.to_string() + ")")
   rpi_must(sess.core.overview_cache.pick_runs >= 1, "burst [overview(sharing=false), volatile patch] wakes other-station pick")
   rpi_must(seen.contains("POST /profiles/p-unchecked/check"), "burst triggers profile.check for unchecked profile: " + seen.join(","))
 

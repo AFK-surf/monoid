@@ -88,9 +88,12 @@ const CLOUD = {
 const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
 const agentRuntimeTs = read("station/src/agents/runtime.ts");
 const eventRoutesTs = read("station/src/api/routes/events.ts");
+const chatRoutes = read("station/src/api/routes/chats.ts");
 const stationRequestsTs = read("client/core-ts/src/station/requests.ts");
 const stationLinkTs = read("client/core-ts/src/station/link.ts");
 const STATION = {
+  entries: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/entries$/`),
+  letters: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/letters$/`),
   oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
@@ -113,6 +116,10 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["station/src/api/routes/chats.ts", chatRoutes, [
+    'read(r, "entries", { viewer: r.viewer, thread: Number(id), params: r.query })',
+    'read(r, "letters", { viewer: r.viewer, thread: Number(id), params: r.query })',
+  ]],
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
@@ -876,6 +883,25 @@ class Loopback {
         return;
       }
     }
+    if (this.revisions && method === "GET") {
+      const { thread, page } = this.revisions;
+      if (p === "/threads") return this.#json(res, 200, [thread], headers);
+      if (p === "/threads/1") return this.#json(res, 200, thread, headers);
+      if (p === "/sessions") return this.#json(res, 200, [], headers);
+      for (const log of ["entries", "letters"]) {
+        if (STATION[log].exec(p)?.[1] !== "1") continue;
+        if (url.searchParams.has("revisedAfter")) {
+          const through = log === "entries" ? thread.entryRevision : thread.letterRevision;
+          if (!through || url.search !== "?revisedAfter=0&limit=8" || req.headers["idempotency-key"] || req.headers["stillfail-wake"]) {
+            return this.#refuse(res, "invalid revision read " + p + url.search, 400, "bad_request");
+          }
+          return this.#json(res, 200, { ...page(log, "new"), revisedThrough: through }, headers);
+        }
+        if (url.search === "?after=1&limit=50") return this.#json(res, 200, { last: 1, [log]: [] }, headers);
+        if (url.search === "?limit=50" || url.search === "?from=1&to=1") return this.#json(res, 200, page(log, "old"), headers);
+        return this.#refuse(res, "invalid history read " + p + url.search, 400, "bad_request");
+      }
+    }
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
     if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, [], headers);
     if (this.history && method === "POST" && p === "/batch") {
@@ -912,6 +938,9 @@ class Loopback {
       }
     }
     if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
+    if (method === "GET" && p === "/threads/1" && this.threadPage) {
+      return this.#json(res, 200, { id: 1, last: this.threadPage.last }, headers);
+    }
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
@@ -1295,6 +1324,81 @@ test("live contract: telemetry splits UTF-8 request bodies before the Cloud limi
     await core.stop();
     await cloud.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: attachment revisions update an open chat and its letters", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-revisions-"));
+  signedIn(dir, station);
+  const thread = { id: 1, last: 1, read: 1, unread: 0, letters: 1, lettersLast: 1, sessions: [{ thread: 1, session: "s-1", connect: "ember", joinedAt: 1 }] };
+  const entry = { thread: 1, n: 1, kind: "message", ts: "1.0", authorKind: "agent", author: "s-1", text: "[report](a.html)", at: 1 };
+  const letter = { ...entry, ts: "l1", letter: { way: "out", title: "Notes", link: null }, text: "Notes\n\nSee attached" };
+  const page = (log, version) => {
+    const file = log === "entries" ? { name: "a.html", inlinePreview: version } : { name: "note.txt" };
+    const attachments = [{ ...file, path: "/" + version + "/" + file.name, size: 3 }];
+    return { last: 1, [log]: [{ ...(log === "entries" ? entry : letter), attachments }] };
+  };
+  station.revisions = { thread, page };
+  let core = new Core(dir, "");
+  const requests = () => station.seen.filter((e) => e.path.startsWith("/threads")).map((e) => e.path + e.url.search);
+  const state = { step: "connect", dump: () => JSON.stringify(requests()) };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally { db.close(); }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD })).error);
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.connecting, true);
+    assert.equal(ok.station, `${WS}/${STATION_ID}`);
+    await station.heard((e) => e.path === "/events");
+    await station.heard((e) => e.path === "/threads");
+    for (const [id, topic] of [[10, "chat"], [11, "chatLetters"]]) {
+      core.send({ id, subscribe: { topic, station: ok.station, thread: 1 } });
+    }
+    const shown = async (version) => {
+      for (const [id, name] of [[10, "a.html"], [11, "note.txt"]]) {
+        state.step = version + " " + name;
+        const path = "/" + version + "/" + name;
+        const message = () => {
+          const v = viewOf(core, id);
+          return id === 10 ? v?.messages?.[0] : v?.chats?.[0]?.letters?.[0];
+        };
+        const frame = await core.waitFor((m) => m.id === id && (m.error || message()?.attachments?.[0]?.path === path), state.step);
+        assert.ok(!frame.error, JSON.stringify(frame));
+        assert.equal(message().seq, 1);
+        assert.ok(!message().said);
+        if (id === 11) assert.equal(message().attachments[0].pv, undefined);
+        if (id === 10 && version === "new") {
+          const pv = createHash("sha256").update(version).digest().subarray(0, 8).toString("base64").replace(/=$/, "");
+          assert.equal(message().attachments[0].pv, pv);
+        }
+      }
+    };
+    await shown("old");
+    assert.ok(!requests().some((p) => p.includes("revisedAfter")));
+    Object.assign(thread, { entryRevision: 11, letterRevision: 19 });
+    station.pushSse("chat-changed", { thread: 1 }, "abc.1");
+    await shown("new");
+    assert.deepEqual(requests().filter((p) => p.includes("revisedAfter")).sort(), [
+      "/threads/1/entries?revisedAfter=0&limit=8", "/threads/1/letters?revisedAfter=0&limit=8",
+    ]);
+    assert.ok(!station.seen.some((e) => /\/(files|parts|peek|open)$/.test(e.path)));
+    assert.deepEqual(station.broken, []);
+  } finally {
+    console.log("revision requests", requests());
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

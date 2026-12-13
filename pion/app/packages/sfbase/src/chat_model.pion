@@ -512,6 +512,7 @@ pub struct Message {
   pub ending : String
   pub elsewhere : Array[Elsewhere]
   pub placed : Array[String]
+  preview_versions : Array[String]
   pub said : Bool
   pub outgoing : String
   pub reportable : Bool
@@ -789,6 +790,7 @@ pub fn message_of(m : codec::Json) -> Message {
     asked: settings::flag(s, "asked"),
     ending: settings::text(s, "ending"),
     elsewhere: collections::arr_map(settings::items(s, "elsewhere"), elsewhere_of),
+    preview_versions: collections::arr_map(settings::items(s, "attachments"), fn(a) { settings::text(Some(a), "pv") }),
     placed: collections::arr_map(settings::items(s, "placed"), fn(n) {
       match n {
         codec::Json::String(x) => x

@@ -32,7 +32,7 @@ import type { Owner } from "../core/routing.ts";
 import { managedUploadOwner } from "./attachment-owner.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
-import { inlinePreviews, previewFiles, type PreviewChat, type PreviewRow } from "../inline-previews.ts";
+import { inlinePreviews, previewFiles, previewRow, type PreviewChat, type PreviewRow } from "../inline-previews.ts";
 import { merge } from "../entries.ts";
 import { lowerBound } from "../ordered.ts";
 import { CoreError } from "../error.ts";
@@ -8988,12 +8988,14 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     if (keyed.size > 0) md.preload([...keyed.values()]);
   }
   let previews: PreviewRow[] | undefined;
-  const messages: J[] = arr(view.messages).map((m, index) => {
+  const forChat = (m: J, out: J): J => {
+    if (!chat || m.authorKind !== "agent" || !out.placed || !Array.isArray(m.attachments)) return out;
+    const row = previewRow(out, previewFiles(m.attachments) ?? m.attachments);
+    (previews ??= []).push(row);
+    return row.message;
+  };
+  const messages: J[] = arr(view.messages).map((m) => {
     if (!isObject(m)) return m;
-    if (chat && m.authorKind === "agent" && Array.isArray(m.attachments) && m.attachments.length && !isObject(m.notice)) {
-      const files = previewFiles(m.attachments);
-      if (files) (previews ??= []).push({ index, files });
-    }
     // Drawn before (`was`, by the message, the same object while it does not change): what it is drawn with that is as
     // it was is what it was drawn with then, not made again, so that it is known the same by its reference (a file's
     // copy, its links, who it is by): one change of a chat made every message's anew and walked them all to find them
@@ -9020,7 +9022,7 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
           : mdForOrigin(markdown(words, md, keyed.get(words)), origin);
     // Drawn as before while what it is drawn with is (its files, its links, who it is by, its words as read): the
     // same object.
-    if (was !== undefined && was.origin === origin && ((was.files === files && was.chats === chats && was.by === by && was.tree === tree) || equal([was.files, was.chats, was.by, was.tree], [files, chats, by, tree]))) return was.out;
+    if (was !== undefined && was.origin === origin && ((was.files === files && was.chats === chats && was.by === by && was.tree === tree) || equal([was.files, was.chats, was.by, was.tree], [files, chats, by, tree]))) return forChat(m, was.out);
     const out: J = { ...m, by, attachments: files };
     if (chats.length > 0) out.chats = chats;
     if (isObject(m.notice)) out.notice = { ...m.notice, md: tree };
@@ -9031,11 +9033,11 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
       if (placed.length > 0) out.placed = placed;
     }
     drawnMade.set(m, { files, fileParts: parts, chats, by, byHere, tree, origin, out: sharedValue(out) });
-    return out;
+    return forChat(m, out);
   });
   view.messages = messages;
   if (chat && previews) {
-    const sources = inlinePreviews(previews, messages, u64(view.at), chat);
+    const sources = inlinePreviews(previews, u64(view.at), chat);
     if (sources) view.inlinePreviews = sources;
   }
   if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp(wordsAsFile({ ...errorSaid(o), attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text, origin) } : {}) })) : o));

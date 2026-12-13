@@ -262,6 +262,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
       None => ()
     }
   }
+  if is_projects_call(call_name) {
+    return self.call_projects(id, call_name, params)
+  }
   // (a write its engine did not show at once goes as any write: under way on `doing`)
   self.doing_not_shown_at_once(id, call_name, params)
   if is_picker_call(call_name) {
@@ -284,9 +287,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if is_credential_changing_op(call_name) && call_name != "signin.fill" {
     return self.call_direct_profile_login_op(req, id, call_name, params)
-  }
-  if is_projects_call(call_name) {
-    return self.call_projects(id, call_name, params)
   }
   if is_adb_call(call_name) {
     return self.call_adb(id, call_name, params)

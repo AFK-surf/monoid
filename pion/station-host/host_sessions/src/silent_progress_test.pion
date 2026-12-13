@@ -60,6 +60,7 @@ test "active_progress_live stays off by default and steers between tool calls wh
     turn: "t_live",
     thread_id: 0L,
     trigger_ts: "", opening: false,
+    direct_ack: 0,
   })
   let start_ev = fn(id : String) { "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + id + "\"}}" }
   let end_ev = fn(id : String) { "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"" + id + "\"}}" }
@@ -80,6 +81,8 @@ test "active_progress_live stays off by default and steers between tool calls wh
     _ => panic("expected active progress steer")
   }
   debug_assert(owner.progress_reminded.get("s1") == Some(1000000L + 11L * min), "reminded timestamp recorded")
+  debug_assert(handle_turn_written(db, owner, "s1", "t1", 1000000L + 11L * min + 1L).is_ok(), "ack active progress direct written")
+  let _ = handle_turn_read(db, owner, "s1", "t1")
 
   // Tool end 5 minutes later does not repeat within the 10-minute interval.
   active_progress_live(db, owner, "s1", fn() -> String { "w1" }, start_ev("c3"), 1000000L + 15L * min)
@@ -137,6 +140,7 @@ test "active_progress_live reads nothing for streamed text, idle sessions or arc
     turn: "t_live",
     thread_id: 0L,
     trigger_ts: "", opening: false,
+    direct_ack: 0,
   })
   // Streamed text during an active turn is dropped before it is parsed (no tracking state is made for it).
   for i = 0; i < 50; i = i + 1 { active_progress_live(db, owner, "s1", home, delta, 1000000L + 12L * min) }

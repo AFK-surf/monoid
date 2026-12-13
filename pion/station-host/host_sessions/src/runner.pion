@@ -195,6 +195,9 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   }
+  // A requesting status also accompanies the initial prompt and tool results.
+  // Only a successful steer write gives the next such status a Read to report.
+  let mut awaiting_request = false
   let live = parse_claude::Live::new()
   let mut refused = false
   let mut limited = false
@@ -209,7 +212,14 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         write(interrupt_request(input.turn))?
       } else if now - asked_stop > STOP_GRACE_MS { return Err("agent stopped") }
     }
-    match input.inbox.receive() { Some(line) => { write(line)?; if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") } }; None => () }
+    match input.inbox.receive() {
+      Some(line) => {
+        write(line)?
+        if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+        awaiting_request = true
+      }
+      None => ()
+    }
     match read()? {
       ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
       Out(bytes) => {
@@ -277,7 +287,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
             session_id = id
           }
-          if kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+          if awaiting_request && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+            awaiting_request = false
             if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
           }
           match js_json::parse(raw) {

@@ -1381,8 +1381,6 @@ export class Data {
     const slackStations = new Set<string>();
     for (const [table, station, id] of changes.logs.values()) {
       this.#tellQuery({ topic: "$log", table, station, id });
-      // (what is found of what was said on the station: a search's)
-      if (table === "entry") this.#tellQuery({ topic: "$said", station });
       if (table === "slack") {
         this.#tellQuery({ topic: "$slack-said", station, session: id });
         slackStations.add(station);
@@ -4251,7 +4249,8 @@ export class Data {
     this.#maints.set(db, maint);
     for (const task of db.maintTasks()) {
       if (task.name === "chat.find" && this.#chatFind !== null) continue;
-      maint.add(task);
+      if (task.name === "md.swap") maint.add({ ...task, ended: () => maint.add(db.logBytesTask()) });
+      else maint.add(task);
     }
     if (this.#chatFind !== null && !db.readOnly && db.chatFindVerified && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
       maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));
@@ -4720,8 +4719,8 @@ export class Data {
   }
 
   /// Items into a log, by number (an entry's `n`, a transcript item's index). `cutAfter`: nothing past it is kept.
-  putItems(table: LogTable, station: string, id: string, items: [number, unknown][], cutAfter: number | null = null): void {
-    this.of(station)?.putLog(table, station, id, items, cutAfter);
+  putItems(table: LogTable, station: string, id: string, items: [number, unknown][], cutAfter: number | null = null, replaced?: (n: number) => void): void {
+    this.of(station)?.putLog(table, station, id, items, cutAfter, false, replaced);
   }
 
   /// Items onto a transcript as the sync brings them: where nothing reads it, their commit may wait
