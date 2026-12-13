@@ -36,6 +36,7 @@ fn Mesh::dial_main_raced_k(
 ) -> Unit {
   self.dialling_main += 1
   let dial_wake_gen = self.woke.gen
+  let ep = self.endpoint
   self.open_k(
     place,
     credentials,
@@ -55,7 +56,7 @@ fn Mesh::dial_main_raced_k(
             Some((connected, frozen)) =>
             if !frozen && self.woke.gen == dial_wake_gen {
               if !connected {
-                self.stuck = true
+                self.mark_stuck(ep, dial_wake_gen)
               }
               self.note_dial(place, true)
             }
