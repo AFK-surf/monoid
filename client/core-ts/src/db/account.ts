@@ -59,10 +59,10 @@ import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { type KeptHost, KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
 import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
-import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
+import { type CacheChat, type CacheUsageRead, cacheTitles, clearAllKept, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { CHAT_COUNTS_REMAKE } from "./chat-counts.ts";
-import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, dropLogCountCursor, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureMdKeptBytes, ensureThreadUnreadOnOpen, mdKeptTriggers, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { CreatingAccount, type ChatColumnsMade, chatCountsMatch, rebuildChatCounts, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, dropLogCountCursor, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureMdKeptBytes, ensureThreadUnreadOnOpen, mdKeptTriggers, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumAgainWorth, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
@@ -1244,6 +1244,33 @@ export class AccountDb {
     };
   }
 
+  /// The database rewritten (`room.vacuum`, `whole`) after chats were let go of, where most of it is free (schema.ts
+  /// `vacuumAgainWorth`): again where it keeps its free pages at its end (`cache.clear`, `cache.clearAll`), a first time
+  /// too where every chat was let go of (`first`: `cache.clearAll`, its free pages kept at its end from then on). A few
+  /// MB written where cutting the free pages off a part at a time (`room.trim`) moves each page in use. Interrupted
+  /// once, it is let go of (refused): `room.trim`, which waits on it, gives the room back instead.
+  roomAgainTask(web: boolean, first = false): Task | null {
+    if (this.readOnly || this.#closed || !vacuumAgainWorth(this.sql, web, first)) return null;
+    return {
+      name: "room.vacuum",
+      step: (ctx) => {
+        if (!vacuumAgainWorth(this.sql, web, first)) return { more: false };
+        if (!roomRewritten(this.sql)) this.sql.exec("PRAGMA auto_vacuum = INCREMENTAL");
+        const w = ctx.alone("VACUUM");
+        if ("preempted" in w) return { refused: "preempted" };
+        if (!("done" in w)) return w;
+        try {
+          this.sql.all("PRAGMA wal_checkpoint(TRUNCATE)");
+        } catch {
+          // The log is truncated at the next checkpoint.
+        }
+        this.#logs.invalidateUsed();
+        this.#keptCache.invalidate();
+        return { more: false };
+      },
+    };
+  }
+
   /// The free pages at the file's end cut off, `n` a step, the log truncated once none is left, where at least
   /// `minFree` are free (schema.ts `trimRoomStep`).
   trimTask(minFree: number): Task | null {
@@ -1767,6 +1794,27 @@ export class AccountDb {
   /// The titles of `chats[from, from + most)` read (`cacheTitles`).
   cacheTitles(chats: readonly CacheChat[], from: number, most: number): void { cacheTitles(this.sql, chats, from, most); }
   forgetChat(station: string, thread: number): void { this.#keptCache.forgetChat(station, thread); }
+  /// What every chat keeps let go of at once (`cache.clearAll`): the burst settled first, then all of it in a
+  /// transaction of its own (kept-cache.ts `clearAllKept`: the tables emptied whole, or with every trigger standing
+  /// where one is not known, `md.copy` under way), what was held of it let go of once it is committed; nothing of it, an
+  /// error answered, where it could not be written. A database only read keeps what it keeps.
+  clearAllKept(): "cleared" | "kept" | SqlError {
+    if (this.readOnly || this.#closed) return "kept";
+    this.settle();
+    let done: ReturnType<typeof clearAllKept>;
+    try {
+      done = clearAllKept(this.sql);
+    } catch (e) {
+      if (!(e instanceof SqlError)) throw e;
+      return e;
+    }
+    this.#cache.clear();
+    this.#logs.clearedAll(done.things);
+    this.#keptCache.clearedAll(done.counted);
+    // (the backfill's cursor gone with the tables: none left to fill; kept where they were emptied row by row)
+    if (done.whole) this.#pendingSaidFill = false;
+    return "cleared";
+  }
 
   // ── what goes ──
 

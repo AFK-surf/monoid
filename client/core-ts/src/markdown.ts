@@ -178,6 +178,13 @@ const KEPT_CHARS = 2_000_000;
 const kept = new Map<string, { md: Md; cost: number }>();
 let keptChars = 0;
 
+/// The trees kept here let go of (every chat kept on the device let go of: `cache.clearAll`), read again as they are
+/// next shown, and kept on the device then as any read anew.
+export function forgetMarkdown(): void {
+  kept.clear();
+  keptChars = 0;
+}
+
 /// Parsed afresh (`markdown` keeps it).
 export function parse(text: string): Md {
   const root = read(text);

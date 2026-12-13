@@ -232,6 +232,26 @@ export class LogsStore {
     for (const key of [...this.#logGrown.keys()]) if (key.split("\u0001")[1] === station) this.#logGrown.delete(key);
   }
 
+  /// Every log's items let go of at once (`cache.clearAll`, committed): what was held of any of them let go, as
+  /// `forgetStation` lets go of a station's (but what was let go for room, `log_use`, which `forgetChat` keeps too); no
+  /// log told, its readers told by the core (data.ts `clearAllKept`). `things`: `entry_thing` stands, nothing left for
+  /// `entry.things` to fill: read of it from now on.
+  clearedAll(things: boolean): void {
+    this.#saidRev++;
+    this.#saidFound.clear();
+    this.logPutsForgotten();
+    this.#logCache.clear();
+    this.#logIndices.clear();
+    this.#logSpans.clear();
+    this.#thingsRead.clear();
+    this.#unbrokenLow.clear();
+    this.#probing.clear();
+    this.#rewrites.clear();
+    this.#logGrown.clear();
+    this.#used = null;
+    if (things) this.#entryThingsReady = true;
+  }
+
   /// A log changed: `put` the numbers put in it, null for anything else.
   tellLog(table: string, station: string, id: string, put: number[] | null = null, attachmentsOnly = false): void {
     if (table === "entry" && !attachmentsOnly) {

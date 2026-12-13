@@ -1221,6 +1221,15 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     store.openMediaTables();
     return store;
   };
+  const { clearAllKept } = await import("../../../client/core-ts/src/db/kept-cache.ts");
+  const { vacuumAgainWorth } = await import("../../../client/core-ts/src/db/schema.ts");
+  const { MD_LAYOUT } = await import("../../../client/core-ts/src/db/md-layout.ts");
+  const dumpAll = (sql) => {
+    const out = {};
+    for (const [name] of sql.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")) out[name] = sql.all(`SELECT * FROM "${name}"`).map((r) => JSON.stringify(r.map(num))).sort();
+    out["(triggers)"] = sql.all("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").map((r) => JSON.stringify(r));
+    return out;
+  };
   const dump = (sql) => Object.fromEntries(["entry", "entry_preview", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
   const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
   for (let seed = 1; seed <= 12; seed++) {
@@ -1273,6 +1282,23 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
       assert.deepEqual(dump(b), dump(a), `forgotten alike ${seed} ${station} ${thread}`);
       assert.deepEqual(await pion.call(b, "l5real.cache", { what: "usage" }), counted().cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes })), `usage after ${seed}`);
     }
+    // Every chat let go of at once (`cache.clearAll`): what is left, table by table and trigger by trigger, whichever
+    // core; a station counted in parts on some seeds (its cursor's triggers standing), the trees being copied on others
+    // (`md.copy`'s triggers: every table emptied with every trigger standing).
+    const copying = seed % 4 === 0;
+    for (const db of [a, b]) {
+      if (seed % 3 === 0) {
+        db.exec(LOG_COUNT_CURSOR);
+        db.run("INSERT OR REPLACE INTO pc_log_count (tbl, station, k, n) VALUES ('transcript', 'w/b', 's3', 1)");
+        for (const [, statement] of logCountCursorTriggers("transcript")) db.exec(statement);
+      }
+      if (copying) db.exec(MD_LAYOUT.MD_START);
+    }
+    const tsDone = clearAllKept(a).whole ? "whole" : "triggers";
+    assert.equal(await pion.call(b, "l5real.cache", { what: "clearAll" }), tsDone, `the same way ${seed}`);
+    assert.equal(tsDone, copying ? "triggers" : "whole", `emptied whole unless copying ${seed}`);
+    assert.deepEqual(dumpAll(b), dumpAll(a), `cleared alike ${seed}`);
+    for (const web of [false, true]) for (const first of [false, true]) assert.equal(await pion.call(b, "l5real.cache", { what: "vacuumAgain", web, first }), vacuumAgainWorth(a, web, first), `vacuum again ${seed} ${web} ${first}`);
     a.close();
     b.close();
   }

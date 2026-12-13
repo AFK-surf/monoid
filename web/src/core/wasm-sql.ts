@@ -63,8 +63,10 @@ function configureWasmDb(db: WasmDb, capi: WasmCapi | undefined): WasmSql {
   try {
     // One worker holds the pool's files (worker.ts): the lock is ours alone; no WAL (no shared memory here).
     // Cap page cache to 16 MiB: a large sync rereads fewer pages, and WASM linear memory stays bounded. Keep the journal
-    // file left between transactions to 4 MiB. TRUNCATE measured faster than PERSIST on OPFS.
-    db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 4194304;");
+    // file left between transactions to 4 MiB. TRUNCATE measured faster than PERSIST on OPFS. Temporary tables and a
+    // `VACUUM`'s copy in memory (the build's default, `TEMP_STORE=2`, said here): what a rewrite may take is bounded by
+    // what it uses (maintenance.json `vacuumWorth.againWebMost`, schema.ts `vacuumAgainWorth`).
+    db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;");
     return new WasmSql(db, capi);
   } catch (error) {
     try { db.close() } catch {}

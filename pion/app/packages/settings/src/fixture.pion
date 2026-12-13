@@ -4341,6 +4341,12 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(codec::Json::Null))
     }
+    // every chat's kept let go of, and the drives' files with them
+    "cache.clearAll" => {
+      fx.drive_kept = 0.0
+      fx_changed()
+      Some(Ok(codec::Json::Null))
+    }
     "cache.file.clear" => {
       fx.kept_cleared.push(text(p, "name"))
       fx_changed()

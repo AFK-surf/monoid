@@ -813,6 +813,18 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       }
       return Some(ok_resp(base_codec::json_arr(out)))
     }
+    // (every chat let go of at once, `clearAllKept`: whole, or with every trigger standing where one is not known)
+    if j_s(args, "what") == "clearAll" {
+      return match store::clear_all_kept(db) {
+        Ok(plan) => Some(ok_resp(base_codec::json_str(if plan.whole { "whole" } else { "triggers" })))
+        Err(e) => Some(err_resp(e))
+      }
+    }
+    if j_s(args, "what") == "vacuumAgain" {
+      let web = match base_codec::json_get(args, "web") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+      let first = match base_codec::json_get(args, "first") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+      return Some(ok_resp(base_codec::json_bool(store::vacuum_again_worth(db, web, first=first))))
+    }
     return match store::forget_chat_kept(db, j_s(args, "station"), j_i(args, "thread").to_int64()) {
       Ok(sessions) => {
         let out : Array[base_codec::Json] = []

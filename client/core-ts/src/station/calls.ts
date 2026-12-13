@@ -912,17 +912,37 @@ export function install(): void {
       return { chats: answered, count: chats.length, messages, opened, drive, loose };
     });
   };
-  // A chat's files kept go with what is kept of its messages.
+  // A chat's files kept go with what is kept of its messages; its page, open, read again from its station.
   handlers.cacheClear = (inner, call) => {
     const c = call as Extract<Call, { kind: "cacheClear" }>;
     return Effect.gen(function* () {
       // (its sessions by its key: what it keeps is not counted for it)
       const sessions = inner.data.threadSessions(c.station, c.thread);
       inner.data.forgetChat(c.station, c.thread);
+      inner.stationTopics.forgotten((at) => at === c.station, c.thread, sessions);
       yield* inner.driveKept.forgetChat(c.station, sessions);
       return null;
     });
   };
+  // What every chat keeps let go of at once (the page of what is kept's 全部清除), of every station of each account
+  // signed in (`Data.clearAllKept`: each database whole, in a transaction of its own, or nothing of it and
+  // `storage_error`); the pages of chats open read again from their stations; once any is let go of (or none failed),
+  // every chat's files kept and those asked to load let go of, then the drives' (`drive.kept.clear`), but what is being
+  // written, and only then a failure answered. Only of an account signed in.
+  handlers.cacheClearAll = (inner) =>
+    Effect.gen(function* () {
+      if (inner.accounts.list().length === 0) return yield* Effect.fail(new CoreError("unauthenticated", "account not signed in"));
+      const { failed, any, cleared } = inner.data.clearAllKept();
+      // (the pages of a database let go of alone: one rolled back keeps what it showed)
+      if (any) inner.stationTopics.forgotten(cleared, null);
+      if (failed === null || any) {
+        yield* inner.fill.stopChats();
+        yield* inner.driveKept.clearChats();
+        yield* inner.driveKept.clear();
+      }
+      if (failed !== null) return yield* Effect.fail(new CoreError("storage_error", failed.message));
+      return null;
+    });
   handlers.stationPreview = (inner, call, progress, _a, ctx) => {
     const c = call as Extract<Call, { kind: "stationPreview" }>;
     return Effect.flatMap(parse(c.station), (addr) => {

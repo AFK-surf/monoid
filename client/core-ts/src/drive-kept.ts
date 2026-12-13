@@ -711,6 +711,20 @@ export class DriveKept {
     });
   }
 
+  /// Every chat's files kept let go of (`cache.clearAll`), and those asked to load (`wanted`) no longer: what is being
+  /// written stays (`forgetChat`'s), and the drives' with `clear`.
+  clearChats(): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const sql = yield* this.#db();
+      if (sql === null) return;
+      for (const r of sql.all("SELECT id FROM kept WHERE kind = 'chat'")) {
+        const id = String(r[0]);
+        if (!this.#writing.has(id)) yield* this.#drop(sql, id);
+      }
+      sql.run("DELETE FROM wanted WHERE kind = 'chat'");
+    });
+  }
+
   /// The chats' files kept, the most lately read first.
   chatFiles(): Effect.Effect<ChatKept[]> {
     return Effect.map(this.#db(), (sql) => {

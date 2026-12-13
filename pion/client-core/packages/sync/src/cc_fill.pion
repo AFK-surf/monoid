@@ -723,9 +723,22 @@ pub fn ClientCore::fill_bring_now(self : ClientCore, id : String) -> Unit {
   }
 }
 
+/// Every chat's file no longer brought (`stopChats`, `cache.clearAll`: what was kept of them goes), the one coming
+/// stopped first.
+pub fn ClientCore::fill_stop_chats(self : ClientCore) -> Unit {
+  let ids : Array[String] = []
+  for f in self.fill.list {
+    if f.id.starts_with("chat\n") {
+      ids.push(f.id)
+    }
+  }
+  self.fill_stop(Some(ids), any_station=true)
+}
+
 /// Not brought any more, what was kept of it kept (`stop`); all of those listed (None: `fill.stopAll`). Only files of
-/// stations of a workspace the account holds.
-pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]]) -> Unit {
+/// stations of a workspace the account holds, but where every chat's go (`any_station`: `fill_stop_chats`, every one
+/// listed, as `stopChats` stops them, whatever workspace or station it is of now).
+pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]], any_station : Bool = false) -> Unit {
   let f = self.fill
   let those : Array[String] = []
   match ids {
@@ -742,7 +755,7 @@ pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]]) -> 
   }
   for i in 0..<those.length() {
     let id = those[i]
-    if !self.station_is_accounts(fill_station_of(id)) {
+    if !any_station && !self.station_is_accounts(fill_station_of(id)) {
       continue
     }
     match f.going {

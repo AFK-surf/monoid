@@ -2222,6 +2222,26 @@ export function vacuumWorth(sql: Sql): boolean {
   return free * n("PRAGMA page_size") >= VACUUM_FREE_BYTES || free * VACUUM_FREE_OF >= n("PRAGMA page_count");
 }
 
+/// A database rewritten after chats were let go of (`room.vacuum`: account.ts `roomAgainTask`) only where most of it is
+/// free: its free pages come to `VACUUM_FREE_BYTES` and to `VACUUM_AGAIN_OF` times the pages it uses, and what it uses
+/// to `VACUUM_AGAIN_WEB_MOST` bytes at most on the web (`web`: its worker's SQLite), `VACUUM_AGAIN_MOST` natively: each
+/// copies it in memory (`PRAGMA temp_store = MEMORY`, web/src/core/wasm-sql.ts, client/shell/src/sql.rs). Again where it keeps its free pages at its end (`roomRewritten`); a first time too (`first`: every
+/// chat let go of at once, `cache.clearAll`). Else its free pages are cut off a part at a time (`room.trim`), as ever.
+export const VACUUM_AGAIN_OF = (TASKS_JSON as { vacuumWorth: { againOf: number } }).vacuumWorth.againOf;
+export const VACUUM_AGAIN_WEB_MOST = (TASKS_JSON as { vacuumWorth: { againWebMost: number } }).vacuumWorth.againWebMost;
+export const VACUUM_AGAIN_MOST = (TASKS_JSON as { vacuumWorth: { againMost: number } }).vacuumWorth.againMost;
+export function vacuumAgainWorth(sql: Sql, web: boolean, first = false): boolean {
+  if (!first && !roomRewritten(sql)) return false;
+  const n = (q: string) => Number(sql.all(q)[0]?.[0] ?? 0);
+  const free = n("PRAGMA freelist_count");
+  return vacuumAgainWorthOf(free, n("PRAGMA page_size"), n("PRAGMA page_count") - free, web);
+}
+
+/// `vacuumAgainWorth` of a database's pages: `free` free, `used` in use, of `page` bytes each.
+export function vacuumAgainWorthOf(free: number, page: number, used: number, web: boolean): boolean {
+  return free * page >= VACUUM_FREE_BYTES && free >= VACUUM_AGAIN_OF * used && used * page <= (web ? VACUUM_AGAIN_WEB_MOST : VACUUM_AGAIN_MOST);
+}
+
 /// One step of cutting off the free pages at the file's end, `pages` of them in a step of the caller's own (`within`),
 /// the log truncated once none is left (`alone`): whether more are left (account.ts `trimTask`).
 export function trimRoomStep(sql: Sql, pages: number, ctx: Pick<StepCtx, "within">): Stepped {
