@@ -834,3 +834,53 @@ test("a TypeScript core's write on thread drops the digests it makes stale, and 
   assert.deepEqual(badOf(plan), [], `the cold start's read is by key: ${JSON.stringify(plan.map((r) => r.detail))}`);
   sql.close();
 });
+
+// Physical SQLite write-amplification and real COMMIT regression gates (Wave-2 G1):
+// runs on a real file-backed WAL SQLite database (`parity_cli`'s `sql_phys_meter.c`, matching
+// `client/shell/src/sql.rs` PRAGMAs) and measures `SQLITE_DBSTATUS_CACHE_WRITE` (`dirtyPages`)
+// and `sqlite3_commit_hook` (`commits`).
+test("physical SQLite dirty_pages and real COMMIT regression gates", async () => {
+  const dbPath = path.join(dir, "physical-write-gate.db");
+  const { ok } = await pion.call(
+    null,
+    "perf.physicalWriteGate",
+    {
+      dbPath,
+      workspace: WS,
+      station: `${WS}/st-phys`,
+      replayCount: 30,
+      summaryUpdates: 20,
+      detailBytes: 122880,
+      burstEntries: 50,
+    },
+    false,
+  );
+  if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ physicalWriteGate: ok }, null, 1));
+
+  // (a) Identical replay zero-dirty-pages gate: replaying 30 identical entry/letter/job/thread records
+  // must write 0 physical dirty pages (guarded writes + targeted thread updates).
+  for (const kind of ["entry", "letter", "job", "thread"]) {
+    const r = ok.replay[kind];
+    assert.equal(r.dirtyPages, 0, `identical ${kind} replay must dirty 0 physical pages, got ${JSON.stringify(r)}`);
+  }
+
+  // (b) session_detail split-table write-amplification gate: with a 120 KB session_detail present,
+  // 20 consecutive session.summary updates must stay far below an inline rewrite (~30+ pages/update).
+  // Baseline measured: 40 dirty pages across 20 updates (2.00 pages/update); ceiling: <= 5 pages/update (100 total).
+  const sd = ok.sessionDetailSplit;
+  assert.equal(sd.inlineIsNull, true, `session.detail must remain NULL on split write: ${JSON.stringify(sd)}`);
+  assert.ok(sd.detailLen >= 122880, `session_detail must hold >=120 KB payload: ${JSON.stringify(sd)}`);
+  assert.equal(sd.commits, 20, `expected 20 real commits across 20 flushed summary updates: ${JSON.stringify(sd)}`);
+  const pagesPerUpdate = sd.dirtyPages / sd.updates;
+  assert.ok(
+    sd.dirtyPages > 0 && pagesPerUpdate <= 5,
+    `session.summary updates with 120 KB session_detail must dirty <= 5 pages/update, got ${pagesPerUpdate.toFixed(2)} (${JSON.stringify(sd)})`,
+  );
+
+  // (c) Batch sync real COMMIT coalescing gate: 50 new entries in one burst must commit in O(1) real commits.
+  // Baseline measured: 1 real commit, 12 dirty pages; ceiling: <= 2 commits, <= 24 dirty pages.
+  const bc = ok.burstCommit;
+  assert.equal(bc.entriesStored, 50, `all 50 burst entries must be stored: ${JSON.stringify(bc)}`);
+  assert.ok(bc.dirtyPages > 0 && bc.dirtyPages <= 24, `50-entry burst must flush 1..24 physical dirty pages, got ${JSON.stringify(bc)}`);
+  assert.ok(bc.commits >= 1 && bc.commits <= 2, `50-entry burst must coalesce into O(1) real commits (<=2), got ${JSON.stringify(bc)}`);
+});
