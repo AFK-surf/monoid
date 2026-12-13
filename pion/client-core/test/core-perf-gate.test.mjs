@@ -63,6 +63,12 @@ const KNOWN_PLAN_GAPS = {
 /// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
 const KNOWN_CHAT_PLAN_GAPS = {
   "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #948c60": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #18244e": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #675305": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #72171d": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #9ab169": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #d5f795": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #e5aeb2": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637": "USE TEMP B-TREE FOR ORDER BY",

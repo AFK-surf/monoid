@@ -86,8 +86,9 @@ export type Call =
   | { kind: "chatLatest"; station: string; thread: number }
   | { kind: "chatPlace"; station: string; thread: number; seq: number | null; offset: number | null }
   | { kind: "chatCc"; station: string; thread: number; to: number; on: boolean }
-  /// How many of a chat list's rows go out (views.ts `chatsWindow`): the list as its topic `chats` names it, its rows.
-  | { kind: "chatsWindow"; list: Topic; rows: number }
+  /// How many of a chat list's rows go out (views.ts `chatsWindow`): the list as its topic `chats` names it, its rows;
+  /// and, grouped by project, how many rows one of its groups shows (`group`, `groupRows`: said together or not at all).
+  | { kind: "chatsWindow"; list: Topic; rows: number; group?: string; groupRows?: number }
   /// How many of a chat's messages its page opens on at its end (views.ts `chatFirstRows`): the chat as its topic
   /// `chat` names it (its thread, or its agent's session), its rows.
   | { kind: "chatWindow"; station: string; thread: number | null; session: string | null; rows: number }
@@ -391,6 +392,8 @@ export function counts(call: Call, name: string): boolean {
 }
 
 const S = "string" as const;
+/// How long a project group's key may be (`prefs.ts` `groupCollapsedOf`): what `chats.window`'s `group` is held to.
+const GROUP_KEY_MOST = 120;
 /// What a part of a file a message names (`file.open` with `offset`) is when no `length` is asked.
 const FILE_OPEN_PART = 4 * 1024 * 1024;
 
@@ -989,6 +992,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["tag", S, "opt"],
         ["groupBy", S, "opt"],
         ["rows", "u32", "req"],
+        ["group", S, "opt"],
+        ["groupRows", "u32", "opt"],
       ]);
       const list = parseTopic({
         topic: "chats",
@@ -1003,7 +1008,11 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ...(p.groupBy !== null ? { groupBy: p.groupBy } : {}),
       });
       if (list === null || p.scope === "") throw CoreError.invalid(t("core-misc.params.missing", { field: "scope" }));
-      return { kind: "chatsWindow", list, rows: p.rows as number };
+      // (a group's rows go with the group they are of: one without the other, an empty group or one longer than a group
+      // key may be, `prefs.ts` `groupCollapsedOf`, is refused)
+      if ((p.group === null) !== (p.groupRows === null)) throw CoreError.invalid(t("core-misc.params.missing", { field: p.group === null ? "group" : "groupRows" }));
+      if (p.group !== null && ((p.group as string) === "" || (p.group as string).length > GROUP_KEY_MOST)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "group" }));
+      return { kind: "chatsWindow", list, rows: p.rows as number, ...(p.group !== null ? { group: p.group as string, groupRows: p.groupRows as number } : {}) };
     }
     case "chat.window": {
       const p = read(params, [

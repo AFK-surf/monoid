@@ -38,6 +38,11 @@ struct ListReads {
   told : Map[String, Option[base_codec::Json]]
   told_seen : Map[String, Bool]
   opener_keys : Map[String, Bool]
+  emitted_groups : Map[String, Bool]
+  expanded_groups : Map[String, Bool]
+  mut open_chat_station : String
+  mut open_chat_thread : Option[Int]
+  mut open_chat_session : Option[String]
   slack_users : Map[String, Array[String]]
 }
 
@@ -68,6 +73,11 @@ fn ListReads::new() -> ListReads {
     told: Map::new(),
     told_seen: Map::new(),
     opener_keys: Map::new(),
+    emitted_groups: Map::new(),
+    expanded_groups: Map::new(),
+    open_chat_station: "",
+    open_chat_thread: None,
+    open_chat_session: None,
     slack_users: Map::new(),
   }
 }
@@ -268,6 +278,11 @@ fn ListReads::drop_window(self : ListReads) -> Unit {
 fn ListReads::drop_reads(self : ListReads) -> Unit {
   self.drop_window()
   self.drop_counts()
+  self.emitted_groups.clear()
+  self.expanded_groups.clear()
+  self.open_chat_station = ""
+  self.open_chat_thread = None
+  self.open_chat_session = None
 }
 
 fn ListReads::drop_counts(self : ListReads) -> Unit {
@@ -396,6 +411,7 @@ pub struct ListCountRow {
   pub ask : Bool
   pub done : Bool
   pub alert : Bool
+  pub active : Bool
   pub latest : Int64
 }
 
@@ -464,7 +480,7 @@ fn change_group(sums : Array[store::ChatGroupSum], groups : GroupIndex, project 
   let index = positions.get(project).unwrap_or(-1)
   let prev = if index < 0 {
     if old.is_some() { return false }
-    store::ChatGroupSum::{ unclassified: project == "", project, chat_count: 0, running: 0, asking: 0, unread: 0, alert: 0, latest: 0L }
+    store::ChatGroupSum::{ unclassified: project == "", project, chat_count: 0, running: 0, asking: 0, unread: 0, alert: 0, active: 0, latest: 0L }
   } else { sums[index] }
   let n = chat_count_after(prev.chat_count, old.is_some(), next.is_some())
   if n < 0 { return false }
@@ -497,7 +513,8 @@ fn change_group(sums : Array[store::ChatGroupSum], groups : GroupIndex, project 
   let asking = updated(prev.asking, fn(r) { r.ask })
   let unread = updated(prev.unread, fn(r) { r.done })
   let alert = updated(prev.alert, fn(r) { r.alert })
-  if running < 0 || asking < 0 || unread < 0 || alert < 0 { return false }
+  let active_n = updated(prev.active, fn(r) { r.active })
+  if running < 0 || asking < 0 || unread < 0 || alert < 0 || active_n < 0 { return false }
   if n == 0 {
     sums[index] = sums[sums.length() - 1]
     positions.set(sums[index].project, index)
@@ -505,7 +522,7 @@ fn change_group(sums : Array[store::ChatGroupSum], groups : GroupIndex, project 
     positions.remove(project)
     let _ = sums.pop()
   } else {
-    let sum = store::ChatGroupSum::{ ..prev, chat_count: n, running, asking, unread, alert, latest }
+    let sum = store::ChatGroupSum::{ ..prev, chat_count: n, running, asking, unread, alert, active: active_n, latest }
     if index < 0 { positions.set(project, sums.length()); sums.push(sum) } else { sums[index] = sum }
   }
   true
@@ -541,7 +558,7 @@ fn ListReads::apply_counts(list : ListReads, station : String, old : Option[List
   if a == b {
     match (old, next) {
       (Some(x), Some(y)) if x.group_run == y.group_run && x.ask == y.ask &&
-      x.done == y.done && x.alert == y.alert && x.latest == y.latest => return
+      x.done == y.done && x.alert == y.alert && x.active == y.active && x.latest == y.latest => return
       _ => ()
     }
   }
@@ -609,6 +626,56 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
   list.apply_counts(station, old, next)
   // A snapshot may contain every record. Hold only a window's worth until its next read, while updating existing entries.
   if list.told.contains(dk) || list.told.length() < q.limit { list.told.set(dk, after) }
+  // Grouped by project, a window's last row is no foot of the list (each group is read of its own first rows): a row
+  // below it may still be one a group shows, and one leaving it leaves no slot one read fills (`tail_blocks`,
+  // `leave_slot`). Its counts and groups' sums are kept as they were changed; an in-place update inside an unemitted
+  // group past the frontier cannot change any emitted group or `more`, so `list.body` stays cached for that fast path.
+  if list.group_by_project {
+    let matches_open = fn(r : ListCountRow) -> Bool {
+      if list.open_chat_station.length() == 0 || station != list.open_chat_station { return false }
+      match list.open_chat_thread {
+        Some(t) => r.thread == Some(t.to_int64())
+        None => match list.open_chat_session {
+          Some(s) => r.session == Some(s) || id == s
+          None => false
+        }
+      }
+    }
+    let gkey_of = fn(r : ListCountRow) -> String {
+      match r.project { Some(p) if p.length() > 0 => "project:" + p; _ => "unclassified" }
+    }
+    let mut keep_body = false
+    let mut keep_window = false
+    if list.emitted_groups.length() > 0 && !list.has_pending && !list.has_changing {
+      match (old, next) {
+        (Some(a), Some(b)) => {
+          let ga = gkey_of(a)
+          let gb = gkey_of(b)
+          if ga == gb && a.active == b.active {
+            if !list.emitted_groups.contains(ga) {
+              keep_window = true
+              keep_body = true
+            } else if !a.active && !b.active && !list.expanded_groups.contains(ga) && !matches_open(a) && !matches_open(b) {
+              // Stopped-to-stopped update in an emitted unexpanded non-openChat group cannot change visible rows,
+              // but must still rebuild `list.body` when any group header aggregate (unread/alert/latest/etc.) moves.
+              keep_window = true
+              keep_body = a.group_run == b.group_run && a.ask == b.ask && a.done == b.done && a.alert == b.alert && a.latest == b.latest
+            }
+          }
+        }
+        (Some(a), None) => {
+          keep_window = !a.active && !list.expanded_groups.contains(gkey_of(a)) && !matches_open(a)
+        }
+        (None, Some(b)) => {
+          keep_window = !b.active && !list.expanded_groups.contains(gkey_of(b)) && !matches_open(b)
+        }
+        _ => ()
+      }
+    }
+    if !keep_window { list.window = None }
+    if !keep_body { list.body = None }
+    return
+  }
   match (old, next) {
     (Some(a), None) if !now_apart && !list.has_pending && !list.has_changing && !list.had_outbox &&
     list.count_gen >= 0L && list.counts.contains(station) => {
@@ -875,8 +942,9 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
   base_codec::json_obj(view_fields)
 }
 
-fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, limit : Int, day : Int64) -> String {
-  let parts = [base_codec::json_str(ws_key),base_codec::json_bool(f.unread),base_codec::json_bool(f.unclassified),base_codec::json_bool(f.group_by_project),
+fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, limit : Int, day : Int64, paging_key~ : String = "") -> String {
+  // (`paging_key`: the groups collapsed, the chat open in one and each group's rows told, `GroupPaging`)
+  let parts = [base_codec::json_str(ws_key),base_codec::json_str(paging_key),base_codec::json_bool(f.unread),base_codec::json_bool(f.unclassified),base_codec::json_bool(f.group_by_project),
     base_codec::json_bool(mine),base_codec::json_bool(watching),base_codec::json_int(hidden),base_codec::json_int(limit),base_codec::json_int64(day)]
   for value in [f.project,f.tag] { parts.push(match value { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null }) }
   for st in stations {

@@ -251,6 +251,7 @@ pub fn ClientCore::answer_chats_topic(
     }),
     out_unknown_runtimes=unknown,
     fails_gone_by_station=self.current_fails_gone_by_station(ws_scope, briefs),
+    paging=self.chats_paging_of(ws_scope, filter, topic),
   ) {
     sql::SqlResult::Ok(j) => {
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
