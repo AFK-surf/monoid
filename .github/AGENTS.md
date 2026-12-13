@@ -1,36 +1,16 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks, including the ARM64 shell for
-  portable tests. Forks use `contributions`. Drafts skip pipeline. The queue (`merge_group`) tests the combined
-  tree on Linux, Mac and Windows, including release smoke tests. Both stages require `gate`. Main pushes only
-  publish beta. Use `workflow_dispatch` for manual checks. `scripts/plan.sh` selects parts and checks.
-- `scripts/wait-shell.sh` and `scripts/acquire-*` find runs by head SHA (push only on main). Verify receipts
-  against the artifact suffix (PR merge SHA). Keep checkout, OIDC and uploads on `github.sha`.
-- `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`,
-  `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use
-  `push: [main]` + `pull_request: [main]` (same `paths`, PR-number concurrency, draft/fork job guards; L4ES excludes
-  `pull_request`; `pion-station*` pass `PIPELINE_HEAD_SHA` for `pipeline.yml` natives). `workflows/cache-prune.yml`
-  uses schedule/dispatch. Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll at 15 s (skip
-  `/artifacts` while queued), save caches on change only.
-- Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
+- `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks (incl. ARM64 shell for portable tests); forks use `contributions`; drafts skip. Queue (`merge_group`) tests the combined tree on Linux/Mac/Windows + release smoke. Both require `gate`. Main pushes publish beta only. Use `workflow_dispatch` for manual checks; `scripts/plan.sh` selects parts/checks.
+- `scripts/wait-shell.sh` and `scripts/acquire-*` find runs by head SHA (`event=push` on main, `event=merge_group` in queue, else PR/push); verify receipts by artifact suffix (PR merge SHA) and keep checkout/OIDC/uploads on `github.sha`.
+- `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`, `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use `push: [main]` + `pull_request: [main]` (matching `paths` except `pion-ui.yml` omits `pull_request.paths` for Ruleset `pion-ui-gate`, PR concurrency, draft/fork guards; L4ES excludes `pull_request`; `pion-station*` pass `PIPELINE_HEAD_SHA`). `pion-ui.yml` adds `merge_group`, 4h cache-warm `schedule`, PR tiering, `main` `tree_id`/skip reuse, and `pion-ui-gate`; `pion-station-main.yml` adds `main` PR `tree_id`/diff reuse and 5d idle-skip `schedule`. `workflows/cache-prune.yml` uses schedule/dispatch. Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll 15 s (skip `/artifacts` while queued), save caches on change only.
+- Every job sets `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
   `security-checks.yml` `codeql`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
-  (`if: always()`). Jobs needing longer are made faster,
-  never finished over several pushes or reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build or `pion-client-core-test` may save partial CAS as `<prefix>-<run_id>-<attempt>` (`chk cache-prune`'s `kind_of` of the full key) against cold-cache starvation, `main` left red; branches never save). Minutes are whole (the runner cut a
-  step's 3.8 at 3): a step that
-  must end some seconds before its job, for the caches saved after it, runs under `scripts/with-timeout.sh`
-  `@$((JOB_END - 35))` (by what follows it), JOB_END written by the
-  job's first step, less its 5 s of setting up (preview's ios and windows 8). Linux and iOS (`xcode-27`) unit stores
+  (`if: always()`). Speed up slow jobs instead of spanning pushes/reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build or `pion-client-core-test` may save partial CAS as `<prefix>-<run_id>-<attempt>` (`chk cache-prune`'s `kind_of` of the full key) against cold-cache starvation, leaving `main` red; branches never save). Minutes are whole (the runner cuts 3.8 to 3): steps needing trailing cache saves run under `scripts/with-timeout.sh`
+  `@$((JOB_END - 35))` (by what follows it), `JOB_END` set by the first step minus 5 s setup (preview ios/windows 8). Linux and iOS (`xcode-27`) unit stores
   key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
-- Pion station jobs use `actions/pion-cas` before builds. Give each writer one CAS slot (`pion-cas-v2-*`).
-  All `station-host-e2e` shards build the same host and read one slot. Only `faults-0` writes it.
-  Share `pion.lock` checkouts per scope (`pion-station-git-v2-*` for station/station-main/harness,
-  `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`). Drop bare mirrors before saving.
-  Save only on main with `reserve` seconds left before `JOB_END`. Skip caches on persistent self-hosted runners.
-  The Pion station's real-process closed loop
-  (`station/side/pion-station-sessions-host-e2e.test.ts`) runs in `check-base` (`scripts/check.sh` part station,
-  `g3_paths`; `test/g3-gate-plan.test.ts`), not as its own job.
+- Pion station jobs use `actions/pion-cas` before builds (one CAS slot `pion-cas-v2-*` per writer; all `station-host-e2e` shards read one slot, only `faults-0` writes it). Share `pion.lock` checkouts (`pion-station-git-v2-*` for station/station-main/harness, `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`); drop bare mirrors before saving; save only on main with `reserve` seconds before `JOB_END`; skip caches on persistent self-hosted runners. `station/side/pion-station-sessions-host-e2e.test.ts` runs in `check-base` (`scripts/check.sh` part station, `g3_paths`; `test/g3-gate-plan.test.ts`), not as its own job.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
   (Linux jobs except JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`, `pion-client-core-test`) and
   `workflows/pion-station-main.yml` (Linux jobs; `actions/ensure-sqlite-dev` installs `libsqlite3-dev` when absent)
