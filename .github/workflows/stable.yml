@@ -615,10 +615,13 @@ jobs:
       - run: bash scripts/git-history.sh # its build is the commits in the history
       - id: made
         run: |
-          if grep -q 'desktop-win-arm64' scripts/release.sh; then echo "made=1" >> "$GITHUB_OUTPUT"
-          else echo "::notice::this release is from before Windows on ARM64's app: none made"; fi
-          # (a release from before the native apps dropped the Hermes core: as desktop-win's `legacy`)
-          if [ -f client/hermes-host/win_core.c ]; then echo "legacy=1" >> "$GITHUB_OUTPUT"; fi
+          if grep -q 'desktop-win-arm64' scripts/release.sh; then
+            echo "made=1" >> "$GITHUB_OUTPUT"
+            # (a release from before the native apps dropped the Hermes core: as desktop-win's `legacy`)
+            if [ -f client/hermes-host/win_core.c ]; then echo "legacy=1" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "::notice::this release is from before Windows on ARM64's app: none made"
+          fi
       - if: steps.made.outputs.made == '1'
         uses: ./.github/actions/node
       - if: steps.made.outputs.made == '1'
@@ -674,24 +677,24 @@ jobs:
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-      - if: steps.made.outputs.legacy == '1'
+      - if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1'
         uses: actions/cache/restore@v4
         with:
           path: .ci/hbc
           key: mbui-win-hbc-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-hbc-
       - name: The core's bytecode, kept?
-        if: steps.made.outputs.legacy == '1'
+        if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1'
         id: hbc
         run: |
           export MBUI_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.made.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
+      - if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
         uses: ./.github/actions/setup
       - name: The core's packages
-        if: steps.made.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
+        if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1' && steps.hbc.outputs.kept != 'true'
         run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
       - name: Build, pack and sign the stable Windows app for ARM64
         if: steps.made.outputs.made == '1'
