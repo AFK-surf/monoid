@@ -351,9 +351,11 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.ask_clear == b.ask_clear &&
   a.archived == b.archived &&
   a.archivable == b.archivable &&
+  a.muted == b.muted &&
   a.pending == b.pending &&
   a.key == b.key &&
   physical_equal(a.asks, b.asks) &&
+  physical_equal(a.mine_asks, b.mine_asks) &&
   physical_equal(a.station_update, b.station_update) &&
   a.me == b.me &&
   physical_equal(a.tabs, b.tabs) &&
@@ -362,7 +364,12 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   physical_equal(a.opener, b.opener) &&
   physical_equal(a.openers, b.openers) &&
   physical_equal(a.opened, b.opened) &&
-  a.opened_text == b.opened_text
+  a.opened_text == b.opened_text &&
+  a.project == b.project &&
+  a.project_locked == b.project_locked &&
+  a.tags == b.tags &&
+  a.projects == b.projects &&
+  a.projects_writable == b.projects_writable
 }
 
 ///|
