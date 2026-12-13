@@ -2,6 +2,7 @@
 // Tracks RFC 8878 frame and block boundaries so `whole` matches libzstd (`client/shell/src/zstd_ops.rs`)
 // for both finite responses (requiring a finished frame at EOF) and live SSE streams (flushed mid-frame blocks).
 import { Decompress } from "fzstd";
+import type { ShellZstd } from "./pion-shell.ts";
 
 const ZSTD_MAGIC = 0xfd2fb528;
 const SKIPPABLE_MAGIC_MASK = 0xfffffff0;
@@ -201,3 +202,8 @@ export function unpackZstd(input: Uint8Array, most: number): Uint8Array<ArrayBuf
   if (!whole) throw new Error("truncated zstd frame");
   return bytes;
 }
+
+export const pionZstd: ShellZstd = {
+  unpack: unpackZstd,
+  open: () => new ZstdStream(),
+};

@@ -1,10 +1,12 @@
 // Production web-worker bridge that runs compiled `pion/client-core` wasm32 inside `worker.ts`'s
 // Web Lock + BroadcastChannel multi-tab leader/follower protocol.
 // Zero imports from `client/core-ts/`: all SQLite, IndexedDB, collation, and network IO stay in `web/src/core/`.
+import { pionCrypto } from "./pion-crypto.ts";
 import { loadAsyncPionCore, type PionMemory } from "./pion-host.ts";
 import type { LoadIroh } from "./pion-iroh.ts";
 import { pionShell } from "./pion-shell.ts";
 import { pionSqliteOwner } from "./pion-sqlite.ts";
+import { pionZstd } from "./pion-zstd.ts";
 import { SqlMeter } from "./sql-meter.ts";
 import { WebStorage } from "./web-idb.ts";
 
@@ -137,6 +139,8 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     const shell = pionShell(mem, dir, storage, name => owner.open(name), meter, runWake, pendingStorage, {
       ...(loadIroh ? { loadIroh } : {}),
       deleteDatabase: owner.deleteDatabase,
+      crypto: pionCrypto,
+      zstd: pionZstd,
     });
     shellShutdown = shell.shutdown;
     const directoryImports = owner.imports(mem, storage);
