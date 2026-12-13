@@ -109,6 +109,8 @@ enum OpenFailure {
   StreamOpenFailed
   // its transport let it go unasked (a new one opening in the place of one open)
   Interrupted
+  // its transport failed it with one of `client_allowed_error_type`'s codes (`link.ts`: `error.type` is its code)
+  Coded(String)
 }
 
 fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
@@ -118,14 +120,22 @@ fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
     OpenFailure::StationTooOld => "station_too_old"
     OpenFailure::StreamOpenFailed => "stream_open_failed"
     OpenFailure::Interrupted => "interrupted"
+    OpenFailure::Coded(code) => code
   }
   t.put("error.type", base_codec::json_str(code))
 }
 
 /// What failed an opening its transport failed: a station too old as the transports themselves say it, before any head
-/// is told (`link_426_old`), or anything else (an app too old among it).
+/// is told (`link_426_old`); its code where it is one of the codes a span may say (`client_error_type_of`: the mesh's,
+/// the Hub's, `station_sleeping`, …, as `link.ts` says `error.code`); or anything else (an app too old among it).
 fn open_failed_of(e : effect::EffectError) -> OpenFailure {
-  if link_426_old(e) == Some("station") { OpenFailure::StationTooOld } else { OpenFailure::StreamOpenFailed }
+  if link_426_old(e) == Some("station") {
+    return OpenFailure::StationTooOld
+  }
+  match client_error_type_of(e) {
+    Some(code) => OpenFailure::Coded(code)
+    None => OpenFailure::StreamOpenFailed
+  }
 }
 
 struct ProbeSink {
@@ -324,6 +334,8 @@ fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : S
     p.cancelled = true
     stop_fiber(p.fiber)
     p.fiber = None
+    // (not opened on its P2P link in time: that way taken for gone, never one a Hub carried it on, `link.ts` `reset`)
+    self.way_gone_silent(p.hub)
   }
   stop_fiber(p.deadline)
   p.deadline = None
@@ -483,5 +495,60 @@ pub fn ended_code(ended : Int, failed : Bool) -> String {
     "failed"
   } else {
     "ended"
+  }
+}
+
+/// A stream silent past its deadline on its P2P link (`hub`: the Hub carried it): the way it came on taken for gone,
+/// never asked again on the same (`link.ts` `lost`, `reset`: `Mesh::drop_way`); a stream the Hub carried touches none.
+fn StationEvents::way_gone_silent(self : StationEvents, hub : Bool) -> Unit {
+  if hub {
+    return
+  }
+  match self.woke.way_idle_reset {
+    Some(reset) => reset()
+    None => ()
+  }
+}
+
+/// A stream open on its P2P link watched for that link being replaced (`link.ts` `wire.replaced`): let go of then and
+/// opened again on the new one at once (`ENDED_REPLACED`), never waiting out `STREAM_IDLE_MS` on a link with nothing
+/// more to say. The watch is the stream's own, interrupted as it ends or the Hub takes it.
+fn StationEvents::watch_replaced(
+  self : StationEvents,
+  rt : effect::Runtime,
+  my_epoch : Int64,
+  hub_watched : Array[Bool],
+  aborted : Array[Bool],
+  ended : Array[Int],
+  done_sig : effect::Deferred[Bool],
+) -> Option[effect::Fiber[Unit]] {
+  let watch = match self.woke.mesh_replaced_k {
+    Some(w) => w
+    None => return None
+  }
+  Some(rt.fork_quiet_named("sse-replaced:" + self.station, fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    watch(fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => wk(effect::Exit::Interrupted)
+        _ => {
+          if ex is effect::Exit::Succeeded(_) && !aborted[0] && !hub_watched[0] && !self.stopped && self.stream_epoch == my_epoch {
+            ended[0] = ENDED_REPLACED
+            aborted[0] = true
+            self.cancel_active_stream()
+            let _ = done_sig.succeed(true)
+          }
+          wk(effect::Exit::Succeeded(()))
+        }
+      }
+    })
+  }))
+}
+
+/// A loop is told it was let go of only as it next runs (an interrupt wakes it in a later turn): by then a stream started
+/// in its place may say the link, and this one says nothing over it (`link.ts`: a follow its successor took over from
+/// touches nothing of the link).
+fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
+  if !self.paused_for_admission && self.stopped && self.stream_fiber.is_none() {
+    self.set_state(ConnectionState::Disconnected("stopped"))
   }
 }
