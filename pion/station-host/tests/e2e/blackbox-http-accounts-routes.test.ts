@@ -921,7 +921,7 @@ test("blackbox HTTP: API keys against a stand-in Anthropic: one PUT makes turned
 /// Stand-in login commands (accounts-fakes.ts `fakeLogin`, the Node rig's): Claude's prints a link and reads a code
 /// (`good-code#y` or its page's address signs in, one with no `#` it would not take, any other fails); Codex's prints a
 /// device link and code and signs in once `$FAKE_OUT/approve` is there (taken), writing its home's auth.json. Each
-/// `claude auth login` is kept in `$FAKE_OUT/args.log`. `codex login status` says signed out where its home has
+/// `claude auth login` is kept in `$FAKE_OUT/args.log`, each `claude auth status` in `$FAKE_OUT/claude-status.log`. `codex login status` says signed out where its home has
 /// `signed-out`; its app-server refuses a renewal (`account/read`); `claude --version` says 2.1.321.
 function signInCommands(): string {
   const path = binOf("a-reply");
@@ -931,6 +931,7 @@ case "$(basename "$0")" in
 claude)
   if [ "$1" = "--version" ]; then [ -e "$FAKE_OUT/no-claude" ] && exit 127; echo "2.1.321 (Claude Code)"; exit 0; fi
   if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+    echo "$(/bin/date +%s%3N) [$*] ppid=$PPID $CLAUDE_CONFIG_DIR" >> "$FAKE_OUT/claude-status.log"
     if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
     echo '{"loggedIn":false}'; exit 1
   fi
@@ -1112,7 +1113,11 @@ const case5 = lane(async () => {
   const chatgpt = await upstream((req) => (req.url.startsWith("/backend-api/wham/usage") ? usage : [404, {}]));
   let extra: boolean | undefined;
   let grantLeft = 1;
+  // (Anthropic refusing `cc-over`'s token alone, once its login is over: `cc` and `cf` are read as before)
+  let claudeOver = false;
   const anthropic = await upstream((req) => {
+    const over = claudeOver && req.headers.authorization === "Bearer claude-over-token";
+    if (over && (req.url.startsWith("/api/oauth/usage") || req.url.startsWith("/v1/models"))) return [401, { error: { type: "authentication_error" } }];
     if (req.url.startsWith("/api/oauth/usage")) {
       return [200, {
         seven_day: { utilization: grantLeft > 0 ? 100 : 3, resets_at: null },
@@ -1132,21 +1137,25 @@ const case5 = lane(async () => {
   });
   const codexAuth = JSON.stringify({ tokens: { access_token: "fake-access", account_id: "acct" } });
   const claudeCredentials = JSON.stringify({ claudeAiOauth: { accessToken: "claude-token", refreshToken: "r", expiresAt: 4102444800000 } });
+  // (no refresh token: a refused token is not renewed, so its login is over)
+  const claudeOverCredentials = JSON.stringify({ claudeAiOauth: { accessToken: "claude-over-token", refreshToken: "", expiresAt: 4102444800000 } });
   const s = await station({
     language: "zh",
     profiles: [
       { id: "cx", runtime: "codex", home: "homes/cx", access: { kind: "subscription" } },
       { id: "cc", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } },
       { id: "cf", runtime: "claude", home: "homes/cf", access: { kind: "subscription" } },
+      { id: "cc-over", runtime: "claude", home: "homes/cc-over", access: { kind: "subscription" } },
     ],
   }, { path: signInCommands(), env: { HOME: fresh("home"), STILLFAIL_CHATGPT_API: chatgpt.base, STILLFAIL_ANTHROPIC_API: anthropic.base } });
-  for (const [home, file, text] of [["cx", "auth.json", codexAuth], ["linked", "auth.json", codexAuth], ["cc", ".credentials.json", claudeCredentials], ["cf", ".credentials.json", claudeCredentials]]) {
+  for (const [home, file, text] of [["cx", "auth.json", codexAuth], ["linked", "auth.json", codexAuth], ["cc", ".credentials.json", claudeCredentials], ["cf", ".credentials.json", claudeCredentials], ["cc-over", ".credentials.json", claudeOverCredentials]]) {
     mkdirSync(join(s.data, "homes", home!), { recursive: true });
     writeFileSync(join(s.data, "homes", home!, file!), text!);
   }
   try {
     const { owner, view } = s;
     const checks = () => (existsSync(join(s.out, "codex-status.log")) ? readFileSync(join(s.out, "codex-status.log"), "utf8").split("\n").filter((l) => l.endsWith("/homes/cx")).length : 0);
+    const claudeChecks = () => (existsSync(join(s.out, "claude-status.log")) ? readFileSync(join(s.out, "claude-status.log"), "utf8").split("\n").filter((l) => l.endsWith("/homes/cc-over")).length : 0);
     const usageAsked = () => chatgpt.count((u) => u.startsWith("/backend-api/wham/usage"));
     // (what a count that fails says: each status command run, when and as what, the station's last words, the allowance
     // reads asked)
@@ -1156,18 +1165,36 @@ const case5 = lane(async () => {
       JSON.stringify(chatgpt.asked.map((x) => x.url)),
     ].join("\n---\n");
 
-    // "a login its allowance's reading finds over is checked again, once, and the check says to sign in"
+    // "a login its allowance's reading finds over is checked again, once, and the check says to sign in" (a Claude
+    // subscription, as the Node case's `cc`)
+    const claudeSaid = async () => [
+      existsSync(join(s.out, "claude-status.log")) ? readFileSync(join(s.out, "claude-status.log"), "utf8") : "(no status run)",
+      String(await s.run().err()).slice(-4000),
+      JSON.stringify(anthropic.asked.map((x) => x.url)),
+    ].join("\n---\n");
+    assert.equal((await owner("POST", "/profiles/cc-over/check"))[0], 200);
+    assert.equal((await owner("POST", "/profiles/cc-over/quota"))[0], 200);
+    assert.equal(claudeChecks(), 1, await claudeSaid());
+    claudeOver = true;
+    await owner("POST", "/profiles/cc-over/quota");
+    await given("checked again", async () => (await view("cc-over")).check?.state === "login", async () => JSON.stringify([await view("cc-over"), claudeChecks()]));
+    await given("checked again, once", () => claudeChecks() === 2, claudeSaid);
+    assert.ok(!("signedOut" in (await view("cc-over")).quota), "not kept");
+    assert.equal((await owner("POST", "/profiles/cc-over/quota"))[0], 200);
+    assert.equal(claudeChecks(), 2, `said already: reading it again does not check it again\n${await claudeSaid()}`);
+
+    // A Codex subscription's login found over is said to sign in at once (`codexRevoked`) and never checked again
+    // (accounts/index.ts `readQuota`: `codexLogin`, no `check`), so no app-server is started for a revoked login.
     assert.equal((await owner("POST", "/profiles/cx/check"))[0], 200);
     assert.equal((await owner("POST", "/profiles/cx/quota"))[0], 200);
     assert.equal(checks(), 1, await said());
     usage = [401, { error: { code: "token_revoked" } }];
     await owner("POST", "/profiles/cx/quota");
-    await given("checked again", async () => (await view("cx")).check?.state === "login", async () => JSON.stringify([await view("cx"), checks(), chatgpt.asked.map((a) => a.url)]));
-    await given("checked again, once", () => checks() === 2, said);
+    await given("said to sign in", async () => (await view("cx")).check?.state === "login", async () => JSON.stringify([await view("cx"), checks(), chatgpt.asked.map((a) => a.url)]));
     assert.ok(!("signedOut" in (await view("cx")).quota), "not kept");
-    await owner("POST", "/profiles/cx/quota");
+    assert.equal(checks(), 1, `a revoked Codex login is not checked again\n${await said()}`);
     assert.equal((await owner("POST", "/profiles/cx/quota"))[0], 200);
-    assert.equal(checks(), 2, `said already: reading it again does not check it again\n${await said()}`);
+    assert.equal(checks(), 1, `said already: reading it again does not check it again\n${await said()}`);
 
     // "a revoked Codex login stays in the account check until the provider accepts it again" (all but the models its
     // check read, which a Codex subscription's check here reads of no app-server)
