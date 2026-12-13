@@ -60,6 +60,7 @@ fn filter_live_restore(folded : Folded, files : Files, data : String, dir : Stri
   if !hash_ok(digest) || !hash_ok(live_text(f, "revision")) || pages < 1.0 || pages != floor_double(pages) || pages > 2147483647.0 {
     return Err("Invalid S3 deletion ledger")
   }
+  folded.flush()?
   let db = folded.db
   live_db(db.exec("CREATE TEMP TABLE restore_deleted(tag TEXT PRIMARY KEY) WITHOUT ROWID"))?
   live_db(db.exec("CREATE TEMP TABLE departed(thread INTEGER,session TEXT,workspace TEXT,PRIMARY KEY(thread,session)) WITHOUT ROWID"))?
@@ -127,6 +128,7 @@ fn live_upload_dir(files : Files, data : String, key : String, workspace : Strin
 }
 
 fn live_shared_uploads(folded : Folded, files : Files, from : String, data : String, ws : String) -> Result[Unit,String] {
+  folded.flush()?
   let db = folded.db
   let tbl = fn(name : String) -> base_codec::Json { base_codec::json_int(order_of(name)) }
   // A NULL workspace belongs to the old head. An explicit empty workspace stays distinct.
@@ -148,6 +150,8 @@ fn live_shared_uploads(folded : Folded, files : Files, from : String, data : Str
   let end = base_codec::json_int64(folded.seq)
   let mut cursor = 0L
   while true {
+    // A page's replacement rows are written before the next page is read.
+    folded.flush()?
     let rows = live_db(db.all(
       "SELECT r.seq,r.line,r.thread FROM rows r WHERE r.seq>? AND r.seq<=? AND r.tbl IN (?,?) AND EXISTS (SELECT 1 FROM successors s WHERE s.thread=r.thread) "+
       "AND EXISTS (SELECT 1 FROM attached a WHERE a.tbl=r.tbl AND a.k=r.k) ORDER BY r.seq LIMIT 64",

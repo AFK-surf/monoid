@@ -3505,6 +3505,7 @@ fn Exporter::write_head(self : Exporter, dir : String, head : js_json::JValue) -
 
 fn Exporter::drop_foreign_files(self : Exporter, folded : Folded, ws : String, paths : Map[String,Bool],
   thread_roots : Map[String,ExportThreadRoots]) -> Result[Unit,String] {
+  folded.flush()?
   for path in paths.keys() {
     let param = base_codec::json_str(path)
     // Use the path index. A missing snapshot for any reference keeps the record.
