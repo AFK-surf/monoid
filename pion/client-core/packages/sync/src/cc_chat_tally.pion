@@ -104,8 +104,8 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
         t.threads.set(tk, true)
         t.chats = true
         t.marks = true
-        match store::get_chat_by_thread(self.db, st, th) {
-          sql::SqlResult::Ok(Some(rec)) => t.key(st, rec.id)
+        match store::get_chat_id_by_thread(self.db, st, th) {
+          sql::SqlResult::Ok(Some(id)) => t.key(st, id)
           _ => t.all_dirty = true
         }
       }
@@ -155,10 +155,10 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
       t.chats = true
       t.subchats_unscoped = true
       t.marks = true
-      match store::get_chat_by_thread(self.db, st, th) {
-        sql::SqlResult::Ok(Some(rec)) => {
-          self.workspace_marks_changed(st, [rec.id])
-          t.key(st, rec.id)
+      match store::get_chat_id_by_thread(self.db, st, th) {
+        sql::SqlResult::Ok(Some(id)) => {
+          self.workspace_marks_changed(st, [id])
+          t.key(st, id)
         }
         _ => {
           t.all_dirty = true

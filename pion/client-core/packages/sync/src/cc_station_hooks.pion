@@ -828,8 +828,8 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
         return true
       }
       if sc.has_unfound_ids {
-        match store::get_chat_by_thread(self.db, res_st, res_th) {
-          sql::SqlResult::Ok(Some(rec)) => return sc.batch_sessions.get(rec.id).is_some()
+        match store::get_chat_id_by_thread(self.db, res_st, res_th) {
+          sql::SqlResult::Ok(Some(id)) => return sc.batch_sessions.get(id).is_some()
           _ => ()
         }
       }

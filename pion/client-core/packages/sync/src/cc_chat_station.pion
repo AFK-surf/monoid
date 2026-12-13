@@ -537,7 +537,7 @@ pub fn ClientCore::check_restores(
             }
             if present_on_st {
               let listed = match current.resolved_thread {
-                Some(th) => match store::get_chat_by_thread(self.db, st, th) {
+                Some(th) => match store::get_chat_id_by_thread(self.db, st, th) {
                   sql::SqlResult::Ok(Some(_)) => true
                   _ => false
                 }
