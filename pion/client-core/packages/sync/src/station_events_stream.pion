@@ -61,8 +61,7 @@ pub fn StationEvents::apply_marks_to_db(
   let staged_ids : Array[String] = []
   let staged_first = [false]
   self.rows_told_clear()
-  let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
     let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
     let targets = if is_whole {
       match self.apply_whole_marks_in_burst(b, payload, affected, seen) {
@@ -388,6 +387,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let hold_shared = self.marks_pending || self.shared_refetch || (self.shared_viewer.is_none() && self.is_running())
   // (where the device is, as it was before this burst: put back where its writes are rolled back)
   self.heard_sync_soon_losses()
+  self.mirror_sync_soon_losses()
   let cursor_was = self.cursor.copy()
   let deferred_heard : Array[Option[String]] = [None]
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
@@ -433,8 +433,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   } else {
     coalesce_sse_burst_parsed(valid_events)
   }
-  let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let burst_wrote = [false]
+  let mirror_losses_before = self.mirror.soon_losses
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let held_marks = HeldMarksCache::new()
     let mut applied = 0
     for i in 0..<told.length() {
       let item = match told[i] {
@@ -494,7 +496,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         (self.on_searched)()
       }
       let first = replaced.length()
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, live_moves=if ev_again { None } else { moves_told }) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
@@ -585,6 +587,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         sql::SqlResult::Ok(l) => unlisted[0] = !l
       }
     }
+    burst_wrote[0] = b.is_open()
     sql::SqlResult::Ok(applied)
   })
   // Only an empty burst can defer its position. A failed write must take
@@ -603,7 +606,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       self.partial_reads.clear()
       self.told_reads.clear()
       self.clear_overview_baselines()
-      self.cursor.put_back(cursor_was)
+      if self.mirror.soon_losses == mirror_losses_before { self.cursor.put_back(cursor_was) }
       self.rows_told_clear()
       // (its readings held in memory: as they were before it, whatever it moved of them)
       self.readings_batch_ended(false)
@@ -611,7 +614,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
-      if burst.committed() > 0 { self.heard_pending_commit = false }
+      self.note_sse_burst_written(burst_wrote[0])
       let after_entry = self.db.table_generation("entry")
       if before_entry != after_entry {
         let threads = removed_peek_threads.copy()
@@ -1265,6 +1268,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     child.interrupt()
   } else {
     self.active_stream_fiber = Some(child)
+    self.arm_stream_sql_fail(aborted, my_epoch, done_sig)
     // (silent `STREAM_IDLE_MS`, it is let go and opened again: `idle`)
     self.stop_idle_watch()
     if !hub_watched[0] || !established[0] {
@@ -1315,6 +1319,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     stop_local_health()
     self.active_stream_fiber = None
     self.active_cancel = None
+    self.mirror.on_stream_sql_fail = None
     // (a new one opening in its place let go of with it: the next opened asks for what is wanted now, from where this
     // one was, and what it held is told again on it)
     self.handoff_drop()

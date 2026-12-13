@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "host_mesh"
@@ -968,8 +969,8 @@ fn slack_call_post(
 }
 
 fn connect_relay_via(data : String, local : String, kind : String, feishu_domain : String) -> Option[RelayVia] {
-  let raw = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => return None }
+  let raw = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return None }
     Err(_) => return None
   }
   match prop(raw, "connects") {

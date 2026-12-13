@@ -29,7 +29,7 @@ import {
   currentLang, holdLanguage, applyKeyed, MOVE_PAGE, MOVE_SHOWN_MOST, moveLimit, Attend, askAnswers, keepOs, fetchProjectsInfo,
   NET_EVERY_MS, StationTopics, Runner, FakeHost, TestTime, OwnHeld, marksOf, mineFor, rowShared, rowWords, rowsMemo, rowsShared,
   sharedPlace, sidecarOf, digest, threadAfter, LAST_SEEN, chatPeekKey, topicKey, workloadWindow,
-  ASKED, CAUSES, LONG, WINDOWS, WINDOW_STEP, held, topicOf,
+  ASKED, CAUSES, LONG, WINDOWS, WINDOW_GROUPS, WINDOW_STEP, held, topicOf,
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, CHAT_MESSAGES, JOB, JOB_LOG_LINES, LETTERS_COUNT, MOVES_ASKED, OUTLINED, PEOPLE, STATIONS, UP,
   changelogFeed, chatPage, devicesSaid, fixture, jobLogOf, jobsMoved, lettersHeld, thingsHeld, liveStepped, messageAdded, more, othersPresetsOf,
   outlinedEdit, outlinedRevision, outlinedSaid, outlinedWorking, records, screensMoved, screensOf, sessionMade, thingSaid, usageRead, workloadOf, cardCame,
@@ -972,7 +972,7 @@ const TOLD = {
   // (the chats' lists scrolled near their foot: each told a window a step more, as the app calls `chats.window`)
   grown: () => Object.entries(WINDOWS).map(([name, rows], i) => {
     const { topic, ...params } = ASKED[name];
-    return { op: "core.wire", args: { msg: { id: 9100 + i, call: "chats.window", params: { ...params, rows: rows + WINDOW_STEP } } } };
+    return { op: "core.wire", args: { msg: { id: 9100 + i, call: "chats.window", params: { ...params, rows: rows + WINDOW_STEP, ...(WINDOW_GROUPS[name] ?? {}) } } } };
   }),
   // (a cold start's `POST /changed/shared` answered with nothing changed: no rows, none gone)
   sharedDelta: () => [{ op: "budget.sharedDelta", args: { station: CHAT.station, rows: [], gone: [] } }],

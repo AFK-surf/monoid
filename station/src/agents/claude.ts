@@ -94,14 +94,14 @@ export const normalizeMcpUrl = (url: string): string => url.replace(/\/mcp\/core
 /// The third-party MCP servers a process mounts apart from `stillfail` (`/mcp/core`), one a display, from the session's
 /// `[<display>=]<server>[@<station>]` (another station's server, its route pinned to that station for this process's
 /// life): Claude Code names each `sf-<display>`, Pi `piMountName(display)`.
-export function mcpMounts(baseMcpUrl: string, servers: readonly string[]): { display: string; url: string }[] {
-  const out: { display: string; url: string }[] = [];
+export function mcpMounts(baseMcpUrl: string, servers: readonly string[]): { display: string; url: string; server: string }[] {
+  const out: { display: string; url: string; server: string }[] = [];
   const seen = new Set<string>();
   for (const srv of servers) {
     const display = srv.split("@")[0]!.split("=")[0]!;
     if (!display || display === "stillfail" || seen.has(display)) continue;
     seen.add(display);
-    out.push({ display, url: `${baseMcpUrl}/x/${encodeURIComponent(srv)}` });
+    out.push({ display, url: `${baseMcpUrl}/x/${encodeURIComponent(srv)}`, server: srv });
   }
   return out;
 }

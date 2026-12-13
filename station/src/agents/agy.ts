@@ -27,7 +27,7 @@ import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
 import { AGY_BRAIN_WALK, AGY_SCRATCH, type AgyKept, agyKept, agyLetGo, agyRemoveOneFs, withAgyLock } from "./agy-kept.ts";
-import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
+import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, splitMcpServers, type AcpStart } from "./acp.ts";
 import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
 import { runnerId } from "./process.ts";
@@ -1976,6 +1976,13 @@ export class AgyDriver extends AcpDriver<AgySession> {
       };
     }
     return { command: this.command, args, env, opening: agyOpening(options.instructions) };
+  }
+
+  /// `stillfail` and each third-party server apart (acp.ts `splitMcpServers`), on `session/new` and `session/load` alike:
+  /// in one server, `AGY_TOOL_BUDGET` pushed a session server's every tool behind `station_tool`, whose count-only
+  /// form named none of them, and the model took the server for not mounted.
+  protected override toolServers(url: string, options: OpenOptions): Json[] {
+    return splitMcpServers(url, options.mcpToken, options.noLocalTools ? [] : (options.mcpServers ?? []));
   }
 
   protected override async initialized(session: AgySession, answer: Json, options: OpenOptions): Promise<void> {

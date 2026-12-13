@@ -33,6 +33,7 @@ struct DsHeldReq {
 }
 
 struct DsFaults {
+  mut task_gets : Option[base_codec::Json]
   mut no_bytes : Bool
   mut legacy_no_dirsync : Bool
   mut before_safe : Bool
@@ -56,6 +57,7 @@ struct DsFaults {
 
 fn DsFaults::new() -> DsFaults {
   DsFaults::{
+    task_gets: None,
     no_bytes: false,
     legacy_no_dirsync: false,
     before_safe: false,
@@ -328,6 +330,12 @@ fn DsHarness::dispatch_to_target(
   reply : host_mesh::Reply,
 ) -> Unit {
   let method = match base_codec::json_get(req, "method") { Some(Str(m)) => m; _ => "" }
+  if method == "task.gets" {
+    match self.faults.task_gets {
+      Some(answer) => { reply.tell(Ok(host_mesh::PeerAnswer::of(answer, None))); return }
+      None => ()
+    }
+  }
   if method == "describe" {
     let include_sync = !(target.id == "station-B" && self.faults.legacy_no_dirsync)
     let desc = match ds_describe_row(target.id, include_sync) {

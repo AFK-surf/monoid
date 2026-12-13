@@ -148,7 +148,7 @@ SHA=$(command -v sha256sum > /dev/null && echo sha256sum || echo "shasum -a 256"
 # apps, and the four change about twice a day (station/package.json's packages, 2026-11) without changing the core.
 # One that does change it ships with the next release, its core made anew because the key changed. Do not make the
 # two agree: a file the bundle takes goes in both, a config file here alone (decided in #6106, 2026-11-14).
-HBC_TREES="client/core-ts client/i18n shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json package.json tsconfig.json"
+HBC_TREES="client/core-ts client/base64.ts client/calendar.ts client/client-auth.ts client/collate.ts client/delta-apply.ts client/device-topics.ts client/format.ts client/host-sql.ts client/json.ts client/whitespace.ts client/i18n shared web/public/avatars/index.json package.json tsconfig.json"
 # What the key is of in the checkout: HBC_TREES and, for each of them and for this module's core/ where it lies in the
 # checkout, the package.json, tsconfig.json and jsconfig.json of every directory above it, up to the checkout's own:
 # every place the config esbuild makes a file of theirs by can be, now or after a later commit. Worked out of
@@ -423,7 +423,7 @@ hermes_apple() {
   if [ ! -f $cache/destroot/include/hermes/hermes.h ]; then
     mkdir -p "$(dirname $cache)"
     local tmp=$(mktemp -d "$cache.XXXXXX")
-    curl -fsSL --retry 3 -o $tmp/hermes.tgz $HERMES_APPLE_URL || { rm -rf $tmp; echo "hermes-apple: download failed"; return 1; }
+    curl -fsSL --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors -o "$tmp/hermes.tgz" "$HERMES_APPLE_URL" || { rm -rf "$tmp"; echo "hermes-apple: download failed"; return 1; }
     local sum=$(shasum -a 256 $tmp/hermes.tgz | cut -d' ' -f1)
     [ "$sum" = $HERMES_APPLE_SHA256 ] || { rm -rf $tmp; echo "hermes-apple: sha256 $sum, not $HERMES_APPLE_SHA256"; return 1; }
     tar -xzf $tmp/hermes.tgz -C $tmp && rm $tmp/hermes.tgz

@@ -1,4 +1,4 @@
-import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import type { ModelSpeed } from "../../../shared/model-speed.ts";
 // The store's rows (the Rust station's store.rs `// ── rows`), camelCase, and how they are read from and written to the database.
 // Option is `T | null`; where the Rust leaves a None Value out (EntryRow's agentIdentity, options, card) it is undefined.
 // The readers (read/store.ts) read rows with these same conversions, leaving out what is not for the pages (tokens).

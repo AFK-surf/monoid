@@ -42,8 +42,11 @@ test "fleet running ids follow complete commits and recheck missing facts" {
   check("one net stop", 0)
   ts_must(events.apply_sse_batch([run]) is sql::SqlResult::Ok(_), "restart")
   check("start", 0)
+  let _ = core.db.flush_soon()
   s.fail_commits = 1
-  ts_must(events.apply_sse_batch([stop]) is sql::SqlResult::Err(_), "rollback")
+  ts_must(events.apply_sse_batch([stop]) is sql::SqlResult::Ok(_), "buffered before deferred commit")
+  ts_must(core.db.flush_soon() is sql::SqlResult::Err(_), "rollback")
+  events.handle_deferred_commit_loss()
   check("rollback invalidates every table generation", 1)
   check("warm after rollback", 0)
   ts_must(events.apply_sse_batch([gone]) is sql::SqlResult::Ok(_), "delete")

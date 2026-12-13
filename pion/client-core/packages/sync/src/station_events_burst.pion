@@ -147,6 +147,187 @@ struct ChatPut {
   counts : Option[views::ListCountDelta]
 }
 
+let chat_target_columns : String = ", made, thread, session, client_key, last_active, state, watched, waiting, hidden, led, title, archived_mark, archived_at, project, origin_thread"
+
+let chat_target_columns_c : String = ",c.made,c.thread,c.session,c.client_key,c.last_active,c.state,c.watched,c.waiting,c.hidden,c.led,c.title,c.archived_mark,c.archived_at,c.project,c.origin_thread"
+
+let sql_chat_update_json : String = "UPDATE chat SET json = ?1, made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE station = ?2 AND archived = ?3 AND id = ?4 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?2 AND session = ?5)"
+
+let sql_chat_update_json_active : String = "UPDATE chat SET json = ?1, last_active = ?2, made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE station = ?3 AND archived = ?4 AND id = ?5 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?3 AND session = ?6)"
+
+let sql_chat_update_json_status : String = "UPDATE chat SET json = ?1, state = ?2, running = ?3, waiting = ?4, tone = ?5, asks = ?6, made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE station = ?7 AND archived = ?8 AND id = ?9 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?7 AND session = ?10)"
+
+let sql_chat_update_json_active_status : String = "UPDATE chat SET json = ?1, last_active = ?2, state = ?3, running = ?4, waiting = ?5, tone = ?6, asks = ?7, made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE station = ?8 AND archived = ?9 AND id = ?10 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?8 AND session = ?11)"
+
+let sql_chat_update_json_unread : String = "UPDATE chat SET json = ?1, unread = ?2, made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE station = ?3 AND archived = ?4 AND id = ?5 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?3 AND session = ?6)"
+
+let sql_chat_update_json_active_unread : String = "UPDATE chat SET json = ?1, last_active = ?2, unread = ?3, made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE station = ?4 AND archived = ?5 AND id = ?6 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?4 AND session = ?7)"
+
+fn strict_col_opt_double(row : Array[base_codec::Json], i : Int) -> Option[Option[Double]] {
+  if i < 0 || i >= row.length() { return None }
+  match row[i] {
+    base_codec::Json::Null => Some(None)
+    base_codec::Json::Num(n, _) => Some(Some(n))
+    _ => None
+  }
+}
+
+fn strict_col_opt_int64(row : Array[base_codec::Json], i : Int) -> Option[Option[Int64]] {
+  if i < 0 || i >= row.length() { return None }
+  match row[i] {
+    base_codec::Json::Null => Some(None)
+    base_codec::Json::Num(n, _) => {
+      let iv = n.to_int64()
+      if iv.to_double() == n { Some(Some(iv)) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn strict_col_opt_str(row : Array[base_codec::Json], i : Int) -> Option[Option[String]] {
+  if i < 0 || i >= row.length() { return None }
+  match row[i] {
+    base_codec::Json::Null => Some(None)
+    base_codec::Json::Str(s) => Some(Some(s))
+    _ => None
+  }
+}
+
+fn pick_targeted_chat_update(
+  existing : Option[Array[base_codec::Json]],
+  station : String,
+  archived : Int,
+  cid : String,
+  merged : base_codec::Json,
+  raw : String,
+  ord : Double,
+  thread : Option[Int64],
+  session : Option[String],
+  client_key : Option[String],
+  last_active : Int64,
+  pinned_at : Option[Int64],
+  unread : Option[Int64],
+  mine : Int,
+  running : Int,
+  tone : Option[String],
+  asks : Int,
+  desk : Int,
+  state : Option[String],
+  watched : Bool,
+  waiting : Bool,
+) -> Option[(String, Array[base_codec::Json])] {
+  let r = match existing {
+    Some(row) if row.length() >= 25 => row
+    _ => return None
+  }
+  let base = r.length() - 15
+  // Gate: only rows already derived by this core (`made IN (5, -5)`) may take targeted UPDATE.
+  match strict_col_opt_int64(r, base) {
+    Some(Some(m)) if m == 5L || m == -5L => ()
+    _ => return None
+  }
+  // 1:1 mirror of `store::chat_columns` (chat_tag.pion:9-24).
+  let derived_hidden : Int64 = match base_codec::json_get(merged, "hidden") {
+    Some(base_codec::Json::Bool(true)) => 1L
+    _ => 0L
+  }
+  let derived_led : Int64 = match base_codec::json_get(merged, "opener") {
+    Some(opener) => match base_codec::json_get(opener, "led") {
+      Some(base_codec::Json::Bool(true)) => 1L
+      _ => 0L
+    }
+    None => 0L
+  }
+  let derived_title : Option[String] = match base_codec::json_get(merged, "title") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+  let derived_archived_mark : Int64 = match base_codec::json_get(merged, "archived") {
+    Some(base_codec::Json::Obj(_)) => 1L
+    _ => 0L
+  }
+  let derived_archived_at : Option[Double] = match base_codec::json_get(merged, "archived") {
+    Some(arch_obj) if arch_obj is base_codec::Json::Obj(_) => match base_codec::json_get(arch_obj, "at") {
+      None | Some(base_codec::Json::Null) => match base_codec::json_get(merged, "lastActiveAt") {
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      Some(base_codec::Json::Num(n, _)) => Some(n)
+      _ => None
+    }
+    _ => None
+  }
+  let derived_project : Option[String] = match base_codec::json_get(merged, "project") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+  let derived_origin_thread : Option[Double] = match base_codec::json_get(merged, "origin") {
+    Some(orig) => match base_codec::json_get(orig, "thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n)
+      _ => None
+    }
+    None => None
+  }
+  // All 15 stable columns must match strictly.
+  let watched_i64 : Int64 = if watched { 1L } else { 0L }
+  if strict_col_opt_double(r, 0) != Some(Some(ord)) ||
+  strict_col_opt_int64(r, 2) != Some(Some(mine.to_int64())) ||
+  strict_col_opt_int64(r, 3) != Some(pinned_at) ||
+  strict_col_opt_int64(r, 7) != Some(Some(desk.to_int64())) ||
+  strict_col_opt_int64(r, base + 1) != Some(thread) ||
+  strict_col_opt_str(r, base + 2) != Some(session) ||
+  strict_col_opt_str(r, base + 3) != Some(client_key) ||
+  strict_col_opt_int64(r, base + 6) != Some(Some(watched_i64)) ||
+  strict_col_opt_int64(r, base + 8) != Some(Some(derived_hidden)) ||
+  strict_col_opt_int64(r, base + 9) != Some(Some(derived_led)) ||
+  strict_col_opt_str(r, base + 10) != Some(derived_title) ||
+  strict_col_opt_int64(r, base + 11) != Some(Some(derived_archived_mark)) ||
+  strict_col_opt_double(r, base + 12) != Some(derived_archived_at) ||
+  strict_col_opt_str(r, base + 13) != Some(derived_project) ||
+  strict_col_opt_double(r, base + 14) != Some(derived_origin_thread) {
+    return None
+  }
+  // Strict type check on dynamic columns before diffing.
+  let prev_unread = match strict_col_opt_int64(r, 1) { Some(v) => v; None => return None }
+  let prev_running = match strict_col_opt_int64(r, 4) { Some(v) => v; None => return None }
+  let prev_tone = match strict_col_opt_str(r, 5) { Some(v) => v; None => return None }
+  let prev_asks = match strict_col_opt_int64(r, 6) { Some(v) => v; None => return None }
+  let prev_last_active = match strict_col_opt_int64(r, base + 4) { Some(v) => v; None => return None }
+  let prev_state = match strict_col_opt_str(r, base + 5) { Some(v) => v; None => return None }
+  let prev_waiting = match strict_col_opt_int64(r, base + 7) { Some(v) => v; None => return None }
+
+  let waiting_int = if waiting { 1 } else { 0 }
+  let active_changed = prev_last_active != Some(last_active)
+  let unread_changed = prev_unread != unread
+  let status_changed = prev_state != state ||
+  prev_running != Some(running.to_int64()) ||
+  prev_waiting != Some(waiting_int.to_int64()) ||
+  prev_tone != tone ||
+  prev_asks != Some(asks.to_int64())
+
+  if status_changed && unread_changed {
+    return None
+  }
+  let j_raw = base_codec::json_str(raw)
+  let j_st = base_codec::json_str(station)
+  let j_arch = base_codec::json_int(archived)
+  let j_cid = base_codec::json_str(cid)
+  let j_sess = opt_str_json(session)
+  if !active_changed && !status_changed && !unread_changed {
+    Some((sql_chat_update_json, [j_raw, j_st, j_arch, j_cid, j_sess]))
+  } else if active_changed && !status_changed && !unread_changed {
+    Some((sql_chat_update_json_active, [j_raw, base_codec::json_int64(last_active), j_st, j_arch, j_cid, j_sess]))
+  } else if !active_changed && status_changed && !unread_changed {
+    Some((sql_chat_update_json_status, [j_raw, opt_str_json(state), base_codec::json_int(running), base_codec::json_int(waiting_int), opt_str_json(tone), base_codec::json_int(asks), j_st, j_arch, j_cid, j_sess]))
+  } else if active_changed && status_changed && !unread_changed {
+    Some((sql_chat_update_json_active_status, [j_raw, base_codec::json_int64(last_active), opt_str_json(state), base_codec::json_int(running), base_codec::json_int(waiting_int), opt_str_json(tone), base_codec::json_int(asks), j_st, j_arch, j_cid, j_sess]))
+  } else if !active_changed && !status_changed && unread_changed {
+    Some((sql_chat_update_json_unread, [j_raw, opt_i64_json(unread), j_st, j_arch, j_cid, j_sess]))
+  } else {
+    Some((sql_chat_update_json_active_unread, [j_raw, base_codec::json_int64(last_active), opt_i64_json(unread), j_st, j_arch, j_cid, j_sess]))
+  }
+}
+
 // Keep the JSON and the other prior columns at their existing offsets. State
 // and watched can predate derivation, so read their SQL predicates directly.
 let count_flags : String = ", CASE WHEN coalesce(c.hidden,0) IN (0,1) THEN (c.state IS 'run') + 2*(c.state IS NULL) + 4*(c.watched IS 1) + 8*(c.hidden IS 1) + 16*(coalesce(c.led,0) <> 0) + 32*(c.session IS c.id) + 64*(c.waiting IS 1) END"
@@ -193,7 +374,8 @@ fn old_count_row(r : Array[base_codec::Json], id : String, read : views::CountRe
     views::CountRead::Window(check) => (5, check)
     views::CountRead::TagWindow => (5, true)
   }
-  if r.length() != at + width + (if tags { 1 } else { 0 }) { return None }
+  let expected = at + width + (if tags { 1 } else { 0 })
+  if r.length() != expected && r.length() != expected + 15 { return None }
   let flags = match sql::col_opt_int64(r, at) { Some(n) => n.to_int(); None => return None }
   let latest = if width == 1 { 0L } else { match sql::col_opt_int64(r, at + 1) { Some(n) => n; None => return None } }
   let run = (flags & 1) != 0
@@ -214,6 +396,7 @@ fn old_count_row(r : Array[base_codec::Json], id : String, read : views::CountRe
     ask: sql::col_opt_int64(r, 6) == Some(1L),
     done: sql::col_opt_text(r, 5) == Some("done"),
     alert: sql::col_opt_text(r, 5) == Some("alert"),
+    active: (flags & 2) == 0 || sql::col_opt_int64(r, 6) == Some(1L) || sql::col_opt_int64(r, 3).is_some(),
     latest,
   })
 }
@@ -423,10 +606,12 @@ fn upsert_chat_change_in_burst(
     (None, Some(k)) if k.holds(archived, cid) => k.take(archived, cid)
     _ => {
       let read = if archived == 0 && b.db.verified_tables.contains("chat_row") {
-        "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key" + (if count_active { count_columns(need_counts) } else { "" }) + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=? AND c.archived=? AND c.id=?"
+        "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key" + (if count_active { count_columns(need_counts) } else { "" }) + chat_target_columns_c + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=? AND c.archived=? AND c.id=?"
       } else if count_active {
-        "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(need_counts) + " FROM chat c WHERE station = ? AND archived = ? AND id = ?"
-      } else { "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat WHERE station = ? AND archived = ? AND id = ?" }
+        "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(need_counts) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?"
+      } else {
+        "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = ? AND id = ?"
+      }
       match b.all(read, params=[base_codec::json_str(station), base_codec::json_int(archived), base_codec::json_str(cid)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
@@ -621,31 +806,39 @@ fn upsert_chat_change_in_burst(
       ord, pinned_at, project: j_opt_str(merged, "project"), session, thread, unread: unread == Some(1L),
       mine: mine == 1, watched, waiting, old_tags: None, hidden: j_bool(merged, "hidden"), led: is_led,
       run: state == Some("run"), group_run: state == Some("run") || (state.is_none() && running == 1),
-      ask: asks == 1, done: tone == Some("done"), alert: tone == Some("alert"), latest: last_active,
+      ask: asks == 1, done: tone == Some("done"), alert: tone == Some("alert"),
+      active: state.is_some() || asks == 1 || pinned_at.is_some(), latest: last_active,
     })
     Some(views::ListCountDelta::{ old, next })
   }
-  match b.run(sql_chat_upsert(), params=[
-    base_codec::json_str(station),
-    base_codec::json_str(cid),
-    base_codec::json_int(archived),
-    base_codec::json_num(ord),
-    opt_i64_json(thread),
-    opt_str_json(session),
-    opt_str_json(client_key),
-    base_codec::json_int64(last_active),
-    opt_i64_json(pinned_at),
-    opt_i64_json(unread),
-    base_codec::json_int(mine),
-    base_codec::json_int(running),
-    opt_str_json(tone),
-    base_codec::json_int(asks),
-    base_codec::json_int(desk),
-    base_codec::json_str(raw),
-    opt_str_json(state),
-    base_codec::json_int(if watched { 1 } else { 0 }),
-    base_codec::json_int(if waiting { 1 } else { 0 }),
-  ]) {
+  let write_res = match pick_targeted_chat_update(
+    existing, station, archived, cid, merged, raw, ord, thread, session, client_key,
+    last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting,
+  ) {
+    Some((stmt, params)) => b.run(stmt, params=params)
+    None => b.run(sql_chat_upsert(), params=[
+      base_codec::json_str(station),
+      base_codec::json_str(cid),
+      base_codec::json_int(archived),
+      base_codec::json_num(ord),
+      opt_i64_json(thread),
+      opt_str_json(session),
+      opt_str_json(client_key),
+      base_codec::json_int64(last_active),
+      opt_i64_json(pinned_at),
+      opt_i64_json(unread),
+      base_codec::json_int(mine),
+      base_codec::json_int(running),
+      opt_str_json(tone),
+      base_codec::json_int(asks),
+      base_codec::json_int(desk),
+      base_codec::json_str(raw),
+      opt_str_json(state),
+      base_codec::json_int(if watched { 1 } else { 0 }),
+      base_codec::json_int(if waiting { 1 } else { 0 }),
+    ])
+  }
+  match write_res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(writes) => {
       if writes > 0 {
@@ -978,6 +1171,9 @@ pub fn StationEvents::switch_db(self : StationEvents, new_db : sql::Sql) -> Unit
   self.stop()
   self.reset_state()
   self.db = new_db
+  self.heard_soon_losses = new_db.soon_rollback_count()
+  self.mirror.soon_commits = new_db.soon_commit_count()
+  self.mirror.soon_losses = new_db.soon_rollback_count()
 }
 
 /// The rows of a station's `chat` a burst of rows will write, read once for all of them before (one statement: the
@@ -1029,9 +1225,9 @@ fn StationEvents::chat_rows_known_in_burst(self : StationEvents, b : sql::Burst,
   let extra = count_columns(self.old_columns())
   let kept = b.db.verified_tables.contains("chat_row")
   let read = if kept {
-    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key,c.archived,c.id" + extra + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=?1 AND c.archived IN (0, 1) AND c.id IN (SELECT value FROM json_each(?2))"
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key,c.archived,c.id" + extra + chat_target_columns_c + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=?1 AND c.archived IN (0, 1) AND c.id IN (SELECT value FROM json_each(?2))"
   } else {
-    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL, archived, id" + extra + (if extra == "" { " FROM chat" } else { " FROM chat c" }) + " WHERE station = ?1 AND archived IN (0, 1) AND id IN (SELECT value FROM json_each(?2))"
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL, archived, id" + extra + chat_target_columns + (if extra == "" { " FROM chat" } else { " FROM chat c" }) + " WHERE station = ?1 AND archived IN (0, 1) AND id IN (SELECT value FROM json_each(?2))"
   }
   match b.all(read, params=[base_codec::json_str(station), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

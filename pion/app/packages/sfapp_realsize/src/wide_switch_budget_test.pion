@@ -777,9 +777,14 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
     if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at wide_switch_budget_test.mbt:884: 0 parked timers on hot return to \{tab}") }
     if !(t.unasked_faults() == []) { panic("assert_eq failed at wide_switch_budget_test.mbt:885: 0 unasked faults on hot return to \{tab}") }
   }
-  // Clear side panel and verify all parked passive branches are released with 0 residual timers.
+  // Clear side panel: passive tabs stay parked at rest with 0 residual timers and hot-return on reopen without rebuilding body.
   let cleared = wide_budget_step(t, fn() { sfdesk::side_change(src, chat_ref, "clear", Option::None) })
-  if !(cleared.1 > 50) { panic("assertion failed at wide_switch_budget_test.mbt:889: clearing side panel must dispose parked passive tabs (let_go=\{cleared.1})") }
+  if !(cleared.1 <= 60) { panic("assertion failed at wide_switch_budget_test.mbt:889: clearing side panel must park passive tabs rather than destroy them (let_go=\{cleared.1})") }
+  if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at wide_switch_budget_test.mbt:890: 0 parked timers after clearing side panel") }
+  let reopen_tab = passive_tabs[passive_tabs.length() - 1]
+  let reopened = wide_budget_step(t, fn() { sfdesk::side_change(src, chat_ref, "open", Some(reopen_tab)) })
+  if !(reopened.0 <= 60) { panic("assertion failed at wide_switch_budget_test.mbt:890b: reopening parked passive tab must not rebuild body (made=\{reopened.0})") }
+  wide_budget_step(t, fn() { sfdesk::side_change(src, chat_ref, "clear", Option::None) }) |> ignore
   t.run_for(sfapptest::kept_glide_over_ms)
   if !(tree.parked_retired_count() == 0) { panic("assert_eq failed at wide_switch_budget_test.mbt:891: dim 5b parked_retired_count must be 0") }
   if !(t.at_rest()) { panic("assertion failed at wide_switch_budget_test.mbt:892: dim 5b at_rest") }

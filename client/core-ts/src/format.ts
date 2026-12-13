@@ -6,8 +6,11 @@ import * as model from "./shapes/model.ts";
 import * as reasoning from "./shapes/reasoning.ts";
 import * as plain from "./plain.ts";
 import * as titles from "./titles.ts";
-import { get, local, localDay, remEuclid, str } from "./util.ts";
+import { get, local, localDay, str } from "./util.ts";
 
+import * as format from "../../format.ts";
+import { clock, fixed1, round } from "../../format.ts";
+export { absoluteTime, bytes, clock, fixed1, round } from "../../format.ts";
 export { local, localDay };
 export { dateClockSeconds } from "./error.ts";
 
@@ -19,23 +22,9 @@ export function said(key: string): string {
   return tr(current(), key);
 }
 
-/// Rust's `{:.1}`: one decimal, rounded half to even on the binary value as Rust's formatting does.
-export function fixed1(v: number): string {
-  return v.toFixed(1);
-}
-
-/// Rust's `as i64` of a rounded f64: `f64::round` rounds half away from zero.
-export function round(v: number): number {
-  return v < 0 ? -Math.round(-v) : Math.round(v);
-}
-
-function monthDay(lang: Lang, month: number, day: number): string {
-  return tr(lang, `core-logic.format.date.${month}`, { day });
-}
-
 /// A day (YYYY-MM-DD) as people read a date: 11月2日, Nov 2.
 export function monthDayOf(day: string): string {
-  return monthDay(current(), Number(day.slice(5, 7)), Number(day.slice(8, 10)));
+  return format.monthDay(tr.bind(null, current()), Number(day.slice(5, 7)), Number(day.slice(8, 10)));
 }
 
 /// 950, 1.2K, 3.4M, 2.4B.
@@ -67,26 +56,13 @@ export function duration(ms: number): string {
 }
 
 export function durationIn(lang: Lang, ms: number): string {
-  if (ms < 1000) return `${round(ms)}ms`;
-  const s = round(ms / 1000);
-  if (s < 60) return tr(lang, "core-logic.format.duration.s", { s });
-  const m = Math.trunc(s / 60);
-  if (m < 60) return tr(lang, "core-logic.format.duration.ms", { m, s: s % 60 });
-  return tr(lang, "core-logic.format.duration.hm", { h: Math.trunc(m / 60), m: m % 60 });
-}
-
-const two = (n: number) => String(n).padStart(2, "0");
-
-/// 14:05, local.
-export function clock(ms: number, offsetMin: number): string {
-  const [, , , , h, m] = local(ms, offsetMin);
-  return `${two(h)}:${two(m)}`;
+  return format.durationIn(tr.bind(null, lang), ms);
 }
 
 /// 10月26日 04:12, local: a moment said whole, for what is shared of it.
 export function dateClock(ms: number, offsetMin: number): string {
   const [, month, day] = local(ms, offsetMin);
-  return tr(current(), "core-logic.format.date_time", { date: monthDay(current(), month, day), time: clock(ms, offsetMin) });
+  return tr(current(), "core-logic.format.date_time", { date: format.monthDay(tr.bind(null, current()), month, day), time: clock(ms, offsetMin) });
 }
 
 /// 14:05 today, 9/27 14:05 before.
@@ -102,24 +78,7 @@ export function relativeTime(ms: number, now: number, offsetMin: number): string
 }
 
 export function relativeTimeIn(lang: Lang, ms: number, now: number, offsetMin: number): string {
-  const seconds = round((now - ms) / 1000);
-  if (seconds < 45) return tr(lang, "core-logic.format.ago.now");
-  const minutes = round(seconds / 60);
-  if (minutes < 60) return tr(lang, "core-logic.format.ago.minutes", { n: minutes });
-  const hours = round(minutes / 60);
-  if (hours < 24) return tr(lang, "core-logic.format.ago.hours", { n: hours });
-  const [, month, day] = local(ms, offsetMin);
-  const time = clock(ms, offsetMin);
-  // Yesterday is the calendar day before today, not 24 to 48 hours ago: 11/3 18:12 seen on 11/5 at noon is two days back.
-  if (localDay(now, offsetMin) - localDay(ms, offsetMin) === 1) return tr(lang, "core-logic.format.ago.yesterday", { time });
-  return tr(lang, "core-logic.format.date_time", { date: monthDay(lang, month, day), time });
-}
-
-/// 9/20 14:05:09, local: a time in full, for a tip.
-export function absoluteTime(ms: number, offsetMin: number): string {
-  const [, month, day, , h, m] = local(ms, offsetMin);
-  const s = remEuclid(Math.floor(ms / 1000), 60);
-  return `${month}/${day} ${two(h)}:${two(m)}:${two(s)}`;
+  return format.relativeTimeIn(tr.bind(null, lang), ms, now, offsetMin);
 }
 
 /// 1 分钟内, 40 分钟后, 3 小时后, 2 天后.
@@ -128,11 +87,7 @@ export function timeUntil(ms: number, now: number): string {
 }
 
 export function timeUntilIn(lang: Lang, ms: number, now: number): string {
-  const minutes = Math.max(round((ms - now) / MINUTE), 0);
-  if (minutes < 60) return minutes <= 1 ? tr(lang, "core-logic.format.until.minute") : tr(lang, "core-logic.format.until.minutes", { n: minutes });
-  const hours = round(minutes / 60);
-  if (hours < 48) return tr(lang, "core-logic.format.until.hours", { n: hours });
-  return tr(lang, "core-logic.format.until.days", { n: round(hours / 24) });
+  return format.timeUntilIn(tr.bind(null, lang), ms, now);
 }
 
 /// A deadline's remaining time, to the minute, without a unit that is zero: 3 天 5 小时后, 3 天后, 6 小时 35 分钟后,
@@ -366,18 +321,6 @@ export function gb1(bytes: number): string {
   return bytes >= 100 * 1024 ** 3 ? `${round(g)} GB` : `${fixed1(g)} GB`;
 }
 
-/// Bytes in the unit that suits them, one decimal below 10.
-export function bytes(value: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let n = Math.max(value, 0);
-  let unit = 0;
-  while (n >= 1000 && unit < units.length - 1) {
-    n /= 1024;
-    unit++;
-  }
-  return unit === 0 || n >= 10 ? `${round(n)} ${units[unit]}` : `${fixed1(n)} ${units[unit]}`;
-}
-
 /// Bytes as whole gigabytes.
 export function gb(value: number): string {
   return `${round(value / 1024 ** 3)} GB`;
@@ -389,12 +332,7 @@ export function dayLabel(ms: number, now: number, offsetMin: number): string {
 }
 
 export function dayLabelIn(lang: Lang, ms: number, now: number, offsetMin: number): string {
-  const diff = localDay(now, offsetMin) - localDay(ms, offsetMin);
-  if (diff === 0) return tr(lang, "core-logic.format.day.today");
-  if (diff === 1) return tr(lang, "core-logic.format.day.yesterday");
-  const [, month, day, weekday] = local(ms, offsetMin);
-  if (diff < 7) return tr(lang, `core-logic.format.weekday.${weekday}`);
-  return monthDay(lang, month, day);
+  return format.dayLabelIn(tr.bind(null, lang), ms, now, offsetMin);
 }
 
 /// Slack mentions and spacing out, for a title.
@@ -455,7 +393,7 @@ export function threadName(threads: unknown[], channel: string, threadTs: string
   const made = get(thread, "createdAt");
   const started = Number.isFinite(parsed) && threadTs.trim() !== "" ? parsed * 1000 : typeof made === "number" ? made : 0;
   const [, month, day] = local(started, offsetMin);
-  const when = tr(current(), "core-logic.format.date_time", { date: monthDay(current(), month, day), time: clock(started, offsetMin) });
+  const when = tr(current(), "core-logic.format.date_time", { date: format.monthDay(tr.bind(null, current()), month, day), time: clock(started, offsetMin) });
   return [threadWhere(thread, channel), when];
 }
 

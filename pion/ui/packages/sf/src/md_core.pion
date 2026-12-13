@@ -226,16 +226,31 @@ fn core_blocks(nodes : Array[codec::Json], text : String) -> Array[MdBlock] {
 }
 
 ///|
+/// How many blocks `core_blocks` reads `nodes` as, counted from its shape alone with no words read.
+fn core_block_count(nodes : Array[codec::Json]) -> Int {
+  let mut n = 0
+  for j in nodes {
+    let (name, kids, _) = md_parts(j)
+    match name {
+      "p" | "h" | "pre" | "quote" | "list" | "table" | "hr" => n = n + 1
+      _ => if kids.length() > 0 { n = n + core_block_count(kids) }
+    }
+  }
+  n
+}
+
+///|
 /// The pieces a list draws the core's tree `nodes` in (markdown_pieces'), worked out of its shape alone: the blocks
-/// core_blocks reads it as, counted as it counts them (a table's rows, its head one, and a list's items by their
-/// nodes), none of their words read, so how many rows a message is in costs its blocks' count and no reading of it.
+/// core_blocks reads it as, counted as it counts them (a table's rows, its head one, a list's items by their
+/// nodes, and a quote's child blocks by core_block_count), none of their words read, so how many rows a message is in
+/// costs its blocks' count and no reading of it.
 fn core_pieces(nodes : Array[codec::Json], at : signals::Ref[Int], out : Array[MdPiece]) -> Unit {
   for j in nodes {
     let (name, kids, a) = md_parts(j)
     match name {
       "p" => md_pieces_put(out, at, 1, 1, kind=0)
       "h" => md_pieces_put(out, at, 1, 1, kind=1)
-      "quote" => md_pieces_put(out, at, 1, 1, kind=2)
+      "quote" => md_pieces_put(out, at, core_block_count(kids), md_quote_piece_blocks, kind=2)
       "list" => md_pieces_put(out, at, kids.length(), md_list_piece_items, kind=3)
       "pre" => md_pieces_put(out, at, 1, 1, kind=if math_field(a, "math") == codec::Json::True { 5 } else { 4 })
       "hr" => md_pieces_put(out, at, 1, 1, kind=6)

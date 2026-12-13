@@ -6,7 +6,7 @@
 // functions). What the hub reads of an actor at once (where it stands, its queue run out) is what the program last
 // told of it (`mirror`). Its time is the hub's clock: said with every line (`now`), its waits that clock's (`after`,
 // told `due`), so a test's TestClock moves them as the rest.
-import { MINUTES_LEAST } from "../../../client/core-ts/src/progress-prefs.ts";
+import { MINUTES_LEAST } from "../../../shared/progress-prefs.ts";
 import { Clock, Effect, Fiber } from "effect";
 import { log } from "../ops/log.ts";
 import { Said, stationLang } from "../ops/i18n.ts";
@@ -627,7 +627,8 @@ export class MbActor {
   /// Its runtime sessions, by the number the program knows each by.
   /// `heard`: how many requests its token had made of the station's tools as it was opened (none for one taken up).
   /// `nudgeHeard`: how many requests its token had made when the previous undeclared turn ended (checked after a nudge).
-  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; heard?: number; nudgeHeard?: number }>();
+  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; model: string | null; turnStartedAt?: number; heard?: number; nudgeHeard?: number }>();
+  #turnStartedAt?: number;
   #generation = 0;
   #closed = false;
   #draining = false;
@@ -912,6 +913,7 @@ export class MbActor {
         generation: this.#generation,
         session: agent,
         profile,
+        model: snap.identity?.model ?? null,
         ...(heard === undefined ? {} : { heard }),
         ...(nudgeHeard === undefined ? {} : { nudgeHeard }),
       });
@@ -1018,6 +1020,14 @@ export class MbActor {
     return true;
   }
 
+  /// A turn of the process of `generation` completed: told with the profile and model that process ran on (the
+  /// session's row may already name the next).
+  #succeeded(generation: number) {
+    const agent = [...this.#agents.values()].find((a) => a.generation === generation);
+    if (agent === undefined) this.#deps.turnSucceeded?.(this.key);
+    else this.#deps.turnSucceeded?.(this.key, agent.profile, agent.model, agent.turnStartedAt);
+  }
+
   #event(generation: number, event: RuntimeEvent) {
     if (this.#closed) return;
     if (this.#adopting?.generation === generation) {
@@ -1034,7 +1044,7 @@ export class MbActor {
           this.#routing.cleared = true;
         }
       } else if (event.type === "turnEnded") {
-        if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
+        if (event.outcome.kind === "completed") this.#succeeded(generation);
         this.#routing.outcome = event.outcome;
       }
       return;
@@ -1058,7 +1068,7 @@ export class MbActor {
       return;
     }
     if (event.type === "turnEnded") {
-      if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
+      if (event.outcome.kind === "completed") this.#succeeded(generation);
       // What it wrote last is read (off the main thread) and told before the turn is said to be over.
       const read = ++this.#next;
       this.#reads.set(read, this.#deps.live?.turnEnded(this.key));
@@ -1127,6 +1137,7 @@ export class MbActor {
     const [part, name] = dot < 0 ? [f, ""] : [f.slice(0, dot), f.slice(dot + 1)];
     if (part === "store") {
       if (typeof store[name] !== "function") return null;
+      if (name === "startTurn") this.#turnStartedAt = this.#program.now();
       if (name === "markDelivered" || name === "markUndelivered") {
         return store[name](args[0], args[1]);
       }
@@ -1155,6 +1166,10 @@ export class MbActor {
           return null;
         default:
           if (typeof session[name] !== "function") return null;
+          if (name === "send" || name === "compact") {
+            const entry = this.#agents.get(handle);
+            if (entry) entry.turnStartedAt = this.#turnStartedAt ?? this.#program.now();
+          }
           return (await session[name](...rest)) ?? null;
       }
     }
@@ -1271,16 +1286,18 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, ...(heard === undefined ? {} : { heard }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }) });
         this.#route(opened.session, generation);
         const { session: _, ...rest } = opened;
         return { ...rest, handle, runtime };
       }
       case "retune": {
         const [handle, profile, restart, holding] = args;
-        const session = this.#agents.get(handle)?.session;
-        if (!session) return null;
-        return retuneAgent(deps, this.key, session, this.runtime, profile, restart, holding);
+        const entry = this.#agents.get(handle);
+        if (!entry) return null;
+        const retuned = await retuneAgent(deps, this.key, entry.session, this.runtime, profile, restart, holding);
+        if (retuned !== null) entry.model = retuned.model;
+        return retuned;
       }
       case "profileId": return (deps.acquireRunOn ? await deps.acquireRunOn(this.key, args[0] === true, true, args[1] === true) : deps.runOn(this.key, args[0] === true, true, args[1] === true)).id;
       // A process this station opened whose turn ended saying nothing, that never once reached the station's tools

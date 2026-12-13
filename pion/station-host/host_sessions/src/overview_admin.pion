@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "builders_requested"
 import "host_connects"
@@ -7,7 +8,6 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
-import "station_sys"
 
 extern "C" fn host_disk_space(path : Ptr, out_free : Ptr, out_total : Ptr) -> Int
 
@@ -30,7 +30,7 @@ fn disk_space_json(data : String) -> base_codec::Json {
 }
 
 fn read_cloud_doc(w : World, data : String) -> base_codec::Json {
-  match fs_read(w, data + "/mesh/cloud.json") {
+  match host_native::station_text(w, data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }
@@ -147,30 +147,59 @@ fn build_overview_fields(
     Err(e) if e == SESSION_COUNTS_NOT_READY => return OverviewBuild::NotReady
     Err(e) => return OverviewBuild::Err(e)
   }
+  let mut loaded_statuses : Option[Map[String, (base_codec::Json, base_codec::Json)]] = match batch {
+    Some(b) => Some(b.statuses)
+    None => None
+  }
   let connects_arr : Array[base_codec::Json] = []
   match connects {
     Some(h) => {
       // (with each, the decision models its automatic run may ask in its workspace, model_tiers.pion: api/overview.ts
       // `autoModels`, read once a workspace)
+      let connect_by_id : Map[String, base_codec::Json] = Map::new()
+      for e in connects_of(cfg) {
+        let eid = field(e, "id")
+        if !connect_by_id.contains(eid) { connect_by_id.set(eid, e) }
+      }
       let auto_models : Map[String, Array[base_codec::Json]] = Map::new()
+      let mut cached_home : Option[Option[String]] = None
       for c in host_connects::build_connects_overview(w, data, h, counts_map) {
-        if !seen_connects.contains(field(c, "id")) { continue }
+        let cid = field(c, "id")
+        if !seen_connects.contains(cid) { continue }
         let mut at = ""
         // (whether its new conversations show in the lists, default_hidden.pion: api/overview.ts `defaultVisibility`)
         let mut visibility = "show"
         let mut entry = base_codec::json_null()
-        for e in connects_of(cfg) {
-          if field(e, "id") == field(c, "id") {
+        match connect_by_id.get(cid) {
+          Some(e) => {
             at = field(e, "workspace")
             let v = field(e, "defaultVisibility")
             if v == "hide" || v == "auto" { visibility = v }
             entry = e
-            break
           }
+          None => ()
         }
         if !auto_models.contains(at) {
+          let home = match cached_home {
+            Some(h_ws) => h_ws
+            None => {
+              let h_ws = home_workspace(w, data)
+              cached_home = Some(h_ws)
+              h_ws
+            }
+          }
+          let sts = match loaded_statuses {
+            Some(s) => s
+            None => {
+              let s = statuses_kept(db)
+              loaded_statuses = Some(s)
+              s
+            }
+          }
           let ms : Array[base_codec::Json] = []
-          for m in dec_models_list(w, db, data, ws=Some(optional(at))) { ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))])) }
+          for m in dec_models_in(db, data, cfg, Some(optional(at)), home, fn() -> Int64 { clock_now_ms(w) }, statuses=Some(sts)) {
+            ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))]))
+          }
           auto_models.set(at, ms)
         }
         match c {
@@ -233,7 +262,7 @@ fn build_overview_fields(
     ("disabledRuntimes", disabled_runtimes_view(cfg)),
     ("automaticDecisions", overview_decisions_view_cached(
       db, data, viewer, cloud, match batch { Some(b) => b.decisions; None => OverviewDecisions::new(cfg) },
-      clock_now_ms(w), fn() -> Array[base_codec::Json] { dec_models_in(db, data, cfg, None, None, fn() -> Int64 { clock_now_ms(w) }) }, fn(msg : String) -> Unit { io_eprintln(w, msg) },
+      clock_now_ms(w), fn() -> Array[base_codec::Json] { dec_models_in(db, data, cfg, None, None, fn() -> Int64 { clock_now_ms(w) }, statuses=loaded_statuses) }, fn(msg : String) -> Unit { io_eprintln(w, msg) },
     )),
     ("mesh", base_codec::json_obj([
       ("state", base_codec::json_str("running")),

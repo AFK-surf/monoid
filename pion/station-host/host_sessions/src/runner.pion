@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_runtime"
 import "proc"
@@ -156,8 +157,8 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
 // setup token's), one lent here by another station (its lender's to renew: borrow.pion, not reached from a runner's
 // thread), or another runtime's or kind's.
 fn claude_login_renews(data : String, machine_dir : String, home : String) -> Option[(String, Bool)] {
-  let cfg = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => return None }
+  let cfg = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return None }
     Err(_) => return None
   }
   let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }

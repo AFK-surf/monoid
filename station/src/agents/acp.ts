@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { chars } from "./live.ts";
+import { mcpMounts, normalizeMcpUrl } from "./claude.ts";
 import type { Heard } from "./mb-agents.ts";
 import { type Events, type Hosting, type ProcessSnapshot, type Replayed, OwnProcessDriver, OwnProcessSession, parseLine } from "./own-process.ts";
 import { profileModel } from "./profiles.ts";
@@ -69,6 +70,33 @@ export const rpc = (id: string, method: string, params: Json) => JSON.stringify(
 
 /// The station's tools as ACP gives an MCP server.
 export const mcpServers = (url: string, token: string) => [{ type: "http", name: "stillfail", url, headers: [{ name: "Authorization", value: `Bearer ${token}` }] }];
+
+/// The header naming which of the station's MCP scopes a request on `/mcp` asks for (`core`, `x:<encoded server>`,
+/// `plugins`): a `unix://` server is always reached at `POST /mcp`, so its mounts are told apart by it (tools/http.ts
+/// `parseMcpScope`, Pion `routes.pion` `register_mcp`).
+export const MCP_SCOPE_HEADER = "X-Stillfail-Mcp-Scope";
+
+/// The station's tools as ACP gives them apart, as Claude Code mounts them (claude.ts): `stillfail` its own (`/mcp/core`)
+/// and each third-party server the session is given (`servers`, `[<display>=]<server>[@<station>]`) as `sf-<display>`
+/// (`/mcp/x/<server>`), so no one budget pushes a server's tools behind `station_tool`. Over `unix://` (Antigravity's
+/// proxied processes, which always `POST /mcp`) each keeps the socket's URL and names its scope in `MCP_SCOPE_HEADER`.
+export function splitMcpServers(url: string, token: string, servers: readonly string[]): Json[] {
+  const auth = { name: "Authorization", value: `Bearer ${token}` };
+  const unix = url.startsWith("unix://");
+  const base = unix ? url : normalizeMcpUrl(url);
+  const mount = (name: string, path: string, scope: string) => ({
+    type: "http",
+    name,
+    url: unix ? url : `${base}${path}`,
+    headers: unix ? [auth, { name: MCP_SCOPE_HEADER, value: scope }] : [auth],
+  });
+  const out: Json[] = [mount("stillfail", "/core", "core")];
+  for (const { display, server } of mcpMounts(base, servers)) {
+    const encoded = encodeURIComponent(server);
+    out.push(mount(`sf-${display}`, `/x/${encoded}`, `x:${encoded}`));
+  }
+  return out;
+}
 
 /// What an error answer says: its message, and its data's.
 export function errorText(error: Json): string {
@@ -1035,9 +1063,15 @@ export abstract class AcpDriver<S extends AcpSession> extends OwnProcessDriver<S
     return session;
   }
 
+  /// The MCP servers session/new and session/load are given for the station's tools at `url`: `stillfail` alone, but
+  /// where a runtime mounts them apart (agy.ts).
+  protected toolServers(url: string, options: OpenOptions): Json[] {
+    return mcpServers(url, options.mcpToken);
+  }
+
   protected async openSession(session: S, options: OpenOptions, start: AcpStart, probe: boolean, meta: Json) {
     const mcpUrl = probe || options.textOnly || options.mcpUrl === "" ? "" : (start.mcpUrl ?? options.mcpUrl);
-    const opening = { cwd: options.cwd, mcpServers: mcpUrl === "" ? [] : mcpServers(mcpUrl, options.mcpToken), ...start.opening, ...meta };
+    const opening = { cwd: options.cwd, mcpServers: mcpUrl === "" ? [] : this.toolServers(mcpUrl, options), ...start.opening, ...meta };
     let opened: Json;
     if (options.resume !== undefined) {
       session.named(options.resume);

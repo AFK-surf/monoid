@@ -3,7 +3,7 @@ import "base_codec"
 import "sql"
 
 fn part_fields(cold : Bool) -> Array[String] {
-  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin"] }
+  if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
 }
 
 fn part_of(column : String, j : String) -> String {
@@ -83,6 +83,46 @@ fn part_of(column : String, j : String) -> String {
     "CASE WHEN json_type(" + j + ", '$.mesh.origin') = 'text' AND coalesce(" + j + " ->> '$.mesh.state', '') <> 'removed'\n" +
     "    THEN " + j + " -> '$.mesh.origin'\n" +
     "    END"
+    "alerts" =>
+    "CASE WHEN json_type(" + j + ") = 'object'\n" +
+    "    THEN json_object(\n" +
+    "      'connects', CASE WHEN json_type(" + j + ", '$.connects') = 'array'\n" +
+    "        THEN json((SELECT json_group_array(json_object(\n" +
+    "            'id', c.value -> '$.id',\n" +
+    "            'name', c.value -> '$.name',\n" +
+    "            'kind', c.value -> '$.kind',\n" +
+    "            'state', c.value -> '$.connection.state',\n" +
+    "            'error', CASE json_type(c.value, '$.connection.error') WHEN 'text' THEN c.value -> '$.connection.error' ELSE c.value -> '$.connection.lastError' END)\n" +
+    "          ORDER BY c.key)\n" +
+    "          FROM json_each(" + j + ", '$.connects') AS c\n" +
+    "          WHERE c.type = 'object'\n" +
+    "            AND json_type(c.value, '$.enabled') = 'true'\n" +
+    "            AND json_type(c.value, '$.connection') = 'object'\n" +
+    "            AND ((c.value ->> '$.connection.state') = 'error'\n" +
+    "              OR ((c.value ->> '$.connection.state') = 'reconnecting' AND json_type(c.value, '$.connection.lastError') = 'text'))))\n" +
+    "        ELSE json_array() END,\n" +
+    "      'profiles', CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n" +
+    "        THEN json((SELECT json_group_array(json_object(\n" +
+    "            'id', p.value -> '$.id',\n" +
+    "            'name', p.value -> '$.name',\n" +
+    "            'runtime', p.value -> '$.runtime',\n" +
+    "            'state', p.value -> '$.check.state',\n" +
+    "            'at', CASE WHEN json_type(p.value, '$.check.checkedAt') IN ('integer', 'real') THEN p.value -> '$.check.checkedAt' ELSE p.value -> '$.check.at' END,\n" +
+    "            'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)\n" +
+    "          ORDER BY p.key)\n" +
+    "          FROM json_each(" + j + ", '$.profiles') AS p\n" +
+    "          WHERE p.type = 'object'\n" +
+    "            AND coalesce(p.value ->> '$.share.role', '') <> 'user'\n" +
+    "            AND coalesce(json_type(p.value, '$.enabled'), 'true') <> 'false'\n" +
+    "            AND coalesce(json_type(p.value, '$.machine'), 'false') <> 'true'\n" +
+    "            AND (coalesce(json_type(p.value, '$.access'), '') <> 'object'\n" +
+    "              OR (p.value ->> '$.access.kind') IN ('subscription', 'service')\n" +
+    "              OR json_type(p.value, '$.access.login') = 'true')\n" +
+    "            AND ((p.value ->> '$.check.state') = 'login'\n" +
+    "              OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')\n" +
+    "              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))\n" +
+    "        ELSE json_array() END)\n" +
+    "    ELSE json_object('connects', json_array(), 'profiles', json_array()) END"
     _ => "NULL"
   }
 }
@@ -386,6 +426,48 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   match db.all(q, params=params) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok((Some(sql::col_text(rows[0], 0)), false))
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok((None, false))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Batch-read `alerts` JSON strings for all stations in workspace `ws` (`address` in `[ws + "/", ws + "0")`).
+/// Matches `station_part_source(db, addr, "alerts")` semantics 1:1, including projected `station_part` rows,
+/// orphaned `station_part` rows, and unprojected `station` overview fallback.
+pub fn station_part_alerts_for_ws(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, String]] {
+  if ws.length() == 0 {
+    return sql::SqlResult::Ok(Map::new())
+  }
+  let lo = ws + "/"
+  let hi = ws + "0"
+  let params = [base_codec::json_str(lo), base_codec::json_str(hi)]
+  if db.verified_tables.contains("station_part") {
+    let q = "SELECT p.address, p.alerts FROM station_part p WHERE p.address >= ?1 AND p.address < ?2 AND p.alerts IS NOT NULL" +
+    " UNION ALL " +
+    "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+    " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2" +
+    " AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.alerts IS NOT NULL)" +
+    " AND json_valid(s.json)"
+    match db.all(q, params=params) {
+      sql::SqlResult::Ok(rows) => {
+        let out : Map[String, String] = Map::new()
+        for row in rows {
+          out.set(sql::col_text(row, 0), sql::col_text(row, 1))
+        }
+        return sql::SqlResult::Ok(out)
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  let fallback = "SELECT s.address, (" + part_of("alerts", "s.json") + ") FROM station s" +
+  " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2 AND json_valid(s.json)"
+  match db.all(fallback, params=params) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Map[String, String] = Map::new()
+      for row in rows {
+        out.set(sql::col_text(row, 0), sql::col_text(row, 1))
+      }
+      sql::SqlResult::Ok(out)
+    }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }

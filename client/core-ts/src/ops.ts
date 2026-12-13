@@ -64,7 +64,7 @@ export function encode(text: string): string {
   return out;
 }
 
-const CLOUD_SERVICES = ["workspace", "invitation", "loginSession", "account", "admin"];
+const CLOUD_SERVICES = ["workspace", "invitation", "loginSession", "account"];
 
 /// What each operation takes (`field:type`, `field?:type` when it may be left out; types: string, number, boolean,
 /// strings, json), station operations first: the contract the UIs' bindings are made from (scripts/operations.ts:
@@ -318,31 +318,6 @@ export const PARAMS: Record<string, string> = {
   "account.removePicture": "",
   "account.referral": "",
   "account.claimReferral": "code:string",
-  "admin.me": "",
-  "admin.createCode": "note?:string days?:number beta?:boolean",
-  "admin.revokeCode": "code:string",
-  "admin.setBeta": "user:string on?:boolean",
-  "admin.setMayCreate": "user:string on?:boolean",
-  "admin.block": "user:string on?:boolean",
-  "admin.setPending": "email:string beta?:boolean may_create?:boolean",
-  "admin.removePending": "email:string",
-  "admin.deleteWorkspace": "workspace:string",
-  "admin.createWorkspace": "name:string owners:strings members:number stations:number",
-  "admin.setLimits": "workspace:string members?:number stations?:number reset?:boolean",
-  "admin.addOwners": "workspace:string emails:strings",
-  "admin.removeAdded": "workspace:string email:string",
-  "admin.enroll": "workspace:string name:string",
-  "admin.feedbackStatus": "id:string status?:string",
-  "admin.feedbackReply": "id:string text:string",
-  "admin.relayToken": "name:string url?:string target?:string",
-  "admin.relayTokenRevoke": "id:string",
-  "admin.relayPut": "url:string name:string target?:string",
-  "admin.relayRemove": "url:string",
-  "admin.createKey": "name:string days?:number scopes?:strings",
-  "admin.revokeKey": "id:string",
-  "admin.hubSet": "url?:string mode?:string",
-  "admin.hubRotateKey": "",
-  "admin.workspaceSetHub": "workspace:string enabled:boolean",
 };
 
 type HubFields = Record<string, unknown>;
@@ -1221,62 +1196,6 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("GET", () => "/v1/me/referral", null);
     case "account.claimReferral":
       return op("POST", () => "/v1/me/referral/claim", p.pick(["code"]));
-    case "admin.me":
-      return op("GET", () => "/v1/admin/me", null);
-    case "admin.createCode":
-      return op("POST", () => "/v1/admin/invite-codes", p.pick(["note", "days", "beta"]));
-    case "admin.revokeCode":
-      return op("POST", () => `/v1/admin/invite-codes/${p.at("code")}/revoke`, null);
-    case "admin.setBeta":
-      return op("POST", () => `/v1/admin/users/${p.at("user")}/beta`, { on: p.bool("on") });
-    case "admin.setMayCreate":
-      return op("POST", () => `/v1/admin/users/${p.at("user")}/may-create`, { on: p.bool("on") });
-    case "admin.block":
-      return op("POST", () => `/v1/admin/users/${p.at("user")}/block`, { on: p.bool("on") });
-    case "admin.setPending":
-      return op("POST", () => "/v1/admin/pending", p.pick(["email", "beta", "may_create"]));
-    case "admin.removePending":
-      return op("POST", () => "/v1/admin/pending/remove", p.pick(["email"]));
-    case "admin.deleteWorkspace":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/delete`, null);
-    case "admin.createWorkspace":
-      return op("POST", () => "/v1/admin/workspaces", p.pick(["name", "owners", "members", "stations"]));
-    case "admin.setLimits":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/limits`, p.pick(["members", "stations", "reset"]));
-    // Owners the admin puts in (a company whose owner left); an email added not signed in yet taken back.
-    case "admin.addOwners":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/owners`, p.pick(["emails"]));
-    case "admin.removeAdded":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/added/remove`, p.pick(["email"]));
-    case "admin.enroll":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/enrollments`, { ...p.pick(["name"]), lang: current() });
-    case "admin.feedbackStatus":
-      return op("POST", () => `/v1/admin/feedback/${p.at("id")}/status`, p.pick(["status"]));
-    // The team's reply to the chat a report came from (shown to its people, never to a station or its agents).
-    case "admin.feedbackReply":
-      return op("POST", () => `/v1/admin/feedback/${p.at("id")}/reply`, p.pick(["text"]));
-    // The cloud's list of relays (cloud/src/relay-registry.ts): a token for a relay to put itself on it with, and the
-    // command its machine runs; one taken off it, the ways into it with it.
-    case "admin.relayToken":
-      return op("POST", () => "/v1/admin/relays/token", p.pick(["name", "url", "target"]));
-    case "admin.relayTokenRevoke":
-      return op("POST", () => "/v1/admin/relays/token/revoke", p.pick(["id"]));
-    case "admin.relayPut":
-      return op("POST", () => "/v1/admin/relays/put", p.pick(["url", "name", "target"]));
-    case "admin.relayRemove":
-      return op("POST", () => "/v1/admin/relays/remove", p.pick(["url"]));
-    case "admin.createKey": {
-      const body = p.pick(["name", "days", "scopes"]);
-      return op("POST", () => (body.scopes !== undefined ? "/v1/admin/keys/scoped" : "/v1/admin/keys"), body);
-    }
-    case "admin.revokeKey":
-      return op("POST", () => `/v1/admin/keys/${p.at("id")}/revoke`, null);
-    case "admin.hubSet":
-      return op("POST", () => "/v1/admin/hub", p.pick(["url", "mode"]));
-    case "admin.hubRotateKey":
-      return op("POST", () => "/v1/admin/hub/rotate-key", null);
-    case "admin.workspaceSetHub":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/hub`, { enabled: p.bool("enabled") });
     default:
       return null;
   }

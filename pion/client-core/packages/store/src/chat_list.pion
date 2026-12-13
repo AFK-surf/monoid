@@ -555,21 +555,17 @@ pub fn list_all_outbox(db : sql::Sql) -> sql::SqlResult[Array[OutboxRow]] {
 
 /// List all local pending-chat overlays across all stations.
 pub fn list_all_pending(db : sql::Sql) -> sql::SqlResult[Array[PendingRow]] {
-  match db.all(sql_pending_all()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[PendingRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(PendingRow::{
-          key: sql::col_text(r, 0),
-          station: sql::col_text(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
+  read_pending_rows(db.all(sql_pending_all()))
+}
+
+/// List local pending-chat overlays not yet marked `listed: true` across all stations,
+/// using the `pending_unlisted` partial index when verified on this open (falling back to
+/// `list_all_pending` on older read-only DBs or stand-ins without that index).
+pub fn list_pending_unlisted(db : sql::Sql) -> sql::SqlResult[Array[PendingRow]] {
+  if !db.verified_tables.contains("pending_unlisted") {
+    return list_all_pending(db)
   }
+  read_pending_rows(db.all(sql_pending_unlisted()))
 }
 
 /// List all local optimistic `changing` overlays across all stations.

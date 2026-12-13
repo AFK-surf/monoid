@@ -38,9 +38,13 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     }
   }
   let shares = t.shares.copy()
+  let shares_seen : Map[String, Bool] = Map::new()
+  for s in shares {
+    shares_seen.set(s, true)
+  }
   for k in order {
     match rows.get(k) {
-      Some(r) => match r.share_id { Some(s) => pc_push_new(shares, s); None => () }
+      Some(r) => match r.share_id { Some(s) => pc_push_new(shares, shares_seen, s); None => () }
       None => ()
     }
   }
@@ -100,7 +104,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
   }
   for x in gone {
     let (key, m) = x
-    pc_push_new(keys, key)
+    pc_push_new(keys, t.keys_seen, key)
     match store::pc_drop_member(b, m.address, m.pid) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
@@ -124,7 +128,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     }
     let was = previous.get(k)
     match was {
-      Some((w, _)) => pc_push_new(keys, w)
+      Some((w, _)) => pc_push_new(keys, t.keys_seen, w)
       None => ()
     }
     let p = parse_of(r)
@@ -143,7 +147,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     }
     match key {
       Some((x, k)) => {
-        pc_push_new(keys, k)
+        pc_push_new(keys, t.keys_seen, k)
         let m = store::PcMember::{ address: r.address, pid: r.pid, ord: x.ord * 65536 + r.at, owns: present::account_owns(p), twin: 1 }
         // (kept of this account at this place already: not written again; how many of the account its station has is
         // counted with the account, `pc_account_again`)

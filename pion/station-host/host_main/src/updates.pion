@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
@@ -191,7 +192,7 @@ fn said(key : String, args : Array[(String, String)]) -> host_upkeep::Said { hos
 
 // The config as it is now (host_upkeep's one writer keeps it).
 fn config_now(w : World, data : String) -> base_codec::Json {
-  match fs_read(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }; Err(_) => base_codec::json_obj([]) }
+  match host_native::station_text(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }; Err(_) => base_codec::json_obj([]) }
 }
 
 fn Updates::channel(self : Updates, w : World) -> String {

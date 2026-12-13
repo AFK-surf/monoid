@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { signedBytes } from "../../../../client/core-ts/src/rig-form.ts";
+import { signedBytes } from "../../../../shared/rig-form.ts";
 import { type Entry, endpointBytes, entryHash } from "../../../../shared/lock.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";

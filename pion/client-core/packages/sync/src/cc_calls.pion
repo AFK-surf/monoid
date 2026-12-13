@@ -241,6 +241,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
     "drive.transfer" => return self.call_drive_transfer_start(id, params)
     "progress.set" => return self.call_progress_set(id, params)
+    "inbox.dismiss" => return self.call_inbox_dismiss(id, params)
+    "inbox.snooze" => return self.call_inbox_snooze(id, params)
     "board.drafts" => return self.call_board_drafts(id, params)
     "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
     "notice.claim" => return self.call_notice_claim(id, params)

@@ -103,7 +103,7 @@ pub fn HandoffCache::put(self : HandoffCache, ws : String, by : String, key : St
   }
   self.order.push(k)
   self.entries.set(k, entry)
-  while self.entries.keys().length() > handoffs_kept && self.order.length() > 0 {
+  while self.entries.length() > handoffs_kept && self.order.length() > 0 {
     let oldest = self.order[0]
     let next_order : Array[String] = []
     for i in 1..<self.order.length() {

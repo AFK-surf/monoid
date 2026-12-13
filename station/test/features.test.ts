@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { FeatureSpec } from "../../client/core-ts/src/features.ts";
+import type { FeatureSpec } from "../../shared/features.ts";
 import { GRADUATED_SAID, stationFeature, stationFeatures } from "../src/features.ts";
 
 const REGISTRY: Record<string, FeatureSpec> = {

@@ -26,7 +26,7 @@ import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-kno
 import { Replay, loadRealSize, seedOf } from "./real-size-replay.mjs";
 import { migrate, ensureChatColumns } from "../../../client/core-ts/src/db/schema.ts";
 import { projectCounts, listCounts } from "../../../client/core-ts/src/db/chat-counts.ts";
-import { countBuckets, byChatBuckets } from "../../../client/core-ts/test/chat-counts-scale.ts";
+import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");

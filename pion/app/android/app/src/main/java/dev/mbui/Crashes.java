@@ -99,7 +99,8 @@ final class Crashes {
 
     /**
      * Failure classes since the previous scan. Only the core sends them, subject to its reporting switch.
-     * bit 0 (1) = crash / native crash, bit 1 (2) = ANR / watchdog hang, bit 2 (4) = MemoryRunaway / OOM kill.
+     * bit 0 (1) = crash / native crash, bit 1 (2) = ANR / watchdog hang, bit 2 (4) = MemoryRunaway / OOM kill;
+     * bits 4 (16) and 5 (32) qualify bit 0 as Java and/or native crashes.
      */
     static int pendingCrashMask(Context context) {
         if (!reporting(context)) return 0;
@@ -107,7 +108,7 @@ final class Crashes {
         int mask = 0;
         SharedPreferences p = prefs(context);
         if (p.getBoolean(MEMORY_RUNAWAY_PENDING, false)) {
-            mask |= 4;
+            mask |= CrashBits.PENDING_MEMORY;
             p.edit().remove(MEMORY_RUNAWAY_PENDING).apply();
         }
         long now = System.currentTimeMillis();
@@ -118,7 +119,7 @@ final class Crashes {
             for (File f : files) {
                 String n = f.getName();
                 if (n.equals("java-crash")) {
-                    if (f.lastModified() > since) mask |= 1;
+                    if (f.lastModified() > since) mask |= CrashBits.PENDING_CRASH | CrashBits.PENDING_JAVA_CRASH;
                     f.delete();
                     continue;
                 }
@@ -127,7 +128,7 @@ final class Crashes {
                 try {
                     long at = Long.parseLong(n.substring(0, n.length() - 5));
                     if (at > since) {
-                        mask |= 1;
+                        mask |= CrashBits.PENDING_CRASH | CrashBits.PENDING_JAVA_CRASH;
                     }
                     f.delete();
                 } catch (NumberFormatException ignored) {
@@ -141,18 +142,7 @@ final class Crashes {
                 List<ApplicationExitInfo> exits = am.getHistoricalProcessExitReasons(context.getPackageName(), 0, 0);
                 for (ApplicationExitInfo exit : exits) {
                     if (exit.getTimestamp() <= since) continue;
-                    int r = exit.getReason();
-                    if (r == ApplicationExitInfo.REASON_CRASH || r == ApplicationExitInfo.REASON_CRASH_NATIVE) {
-                        mask |= 1;
-                    } else if (r == ApplicationExitInfo.REASON_ANR) {
-                        mask |= 2;
-                    } else if (killedInSight(exit)) {
-                        if (r == ApplicationExitInfo.REASON_LOW_MEMORY || r == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE) {
-                            mask |= 4;
-                        } else {
-                            mask |= 1;
-                        }
-                    }
+                    mask |= CrashBits.pendingCrashBits(exit.getReason(), exit.getImportance());
                 }
             }
         } catch (Exception ignored) {
@@ -174,32 +164,5 @@ final class Crashes {
         cachedReporting = on;
         prefs(context).edit().putBoolean(REPORTING, on).remove(MEMORY_RUNAWAY_PENDING)
                 .putLong(SINCE, System.currentTimeMillis()).apply();
-    }
-
-    /** The reasons the system ends a process for that the person sees as a crash when the app is in front of them (it
-     *  vanishes to the home screen) and the app itself never gets to tell: out of memory, an OEM's resource manager. */
-    private static String killed(int reason) {
-        switch (reason) {
-            case ApplicationExitInfo.REASON_LOW_MEMORY: return "low_memory";
-            case ApplicationExitInfo.REASON_SIGNALED: return "signaled";
-            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "excessive_resource_usage";
-            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "initialization_failure";
-            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "dependency_died";
-            case ApplicationExitInfo.REASON_OTHER: return "other";
-            default: return null;
-        }
-    }
-
-    /** Killed for one of {@link #killed}'s reasons while on screen (killed in the background is how Android works).
-     *  Must match IMPORTANCE_FOREGROUND (100) or IMPORTANCE_VISIBLE (200) explicitly rather than <= IMPORTANCE_VISIBLE,
-     *  because IMPORTANCE_FOREGROUND_SERVICE (125) lies between them and would misreport OEM background kills while a
-     *  foreground service such as AdbShareService keeps the process alive off-screen. */
-    static boolean killedInSight(int reason, int importance) {
-        return killed(reason) != null && (importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-                || importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE);
-    }
-
-    private static boolean killedInSight(ApplicationExitInfo exit) {
-        return killedInSight(exit.getReason(), exit.getImportance());
     }
 }

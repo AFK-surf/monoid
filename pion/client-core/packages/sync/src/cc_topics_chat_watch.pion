@@ -77,12 +77,16 @@ fn ClientCore::set_chat_watch_sources(self : ClientCore, topic : protocol::Topic
 
 fn ClientCore::chat_watch_open_keys(self : ClientCore, st : String) -> Array[String] {
   let keys : Array[String] = []
-  if self.can_read_station_key(st, "chats:" + st) {
+  if self.transcripts.watch_sources.readers.stations.contains(st) && self.can_read_station_key(st, "chats:" + st) {
+    let seen : Map[String, Bool] = Map::new()
     for name in self.transcripts.watch_sources.keys() {
       match self.transcripts.watch_sources.get(name) {
         Some((station, sources)) if station == st => {
           for key in sources {
-            if !keys.contains(key) { keys.push(key) }
+            if !seen.contains(key) {
+              seen.set(key, true)
+              keys.push(key)
+            }
           }
         }
         _ => ()

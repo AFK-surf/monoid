@@ -13,6 +13,7 @@ import type { Value } from "../store.ts";
 import { arr as arrU, get as getU, isObject } from "../util.ts";
 import { work } from "../work.ts";
 import { PENDING_PREFIX, type Local } from "./local.ts";
+import { applyInboxPhase2Mark, collectSystemInboxItems } from "./inbox-marks.ts";
 import type { Views } from "./views.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -658,6 +659,9 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   let elsewhere = 0;
   let itemCount = 0;
   let itemTone: string | null = null;
+  const inboxState = views.inboxStateOf?.(id);
+  const hasInboxState = inboxState !== undefined && (Object.keys(inboxState.dismissed).length > 0 || Object.keys(inboxState.snoozed).length > 0);
+  const needDetails = !summary || hasInboxState;
   const items: J[] = [];
   const unsentTail: J[] = [];
   // (their addresses and names alone: not each one's link, which comes and goes: Views `stationsNamed`)
@@ -698,7 +702,7 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
     elsewhere += slice.elsewhere;
     itemCount += slice.itemCount;
     if (slice.itemTone !== null) itemTone = mergeItemTone(itemTone, slice.itemTone);
-    if (!summary) {
+    if (needDetails) {
       const { markedItems, unsentItems } = slice.details.get();
       for (let j = 0; j < markedItems.length; j++) items.push(markedItems[j]);
       for (let j = 0; j < unsentItems.length; j++) unsentTail.push(unsentItems[j]);
@@ -708,16 +712,18 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
     const active = new Set(stations.map((s) => s.address));
     for (const addr of byStation.keys()) if (!active.has(addr)) byStation.delete(addr);
   }
-  if (!summary) {
+  if (needDetails) {
     for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
-    // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
-    if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
-    // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
-    let quick = 0;
-    for (let j = 0; j < items.length; j++) {
-      if (items[j].options === undefined) continue;
-      if (quick < decisions.QUICK_ITEMS) quick++;
-      else items[j] = withoutOptions(items[j]);
+    if (!summary) {
+      // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
+      if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
+      // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
+      let quick = 0;
+      for (let j = 0; j < items.length; j++) {
+        if (items[j].options === undefined) continue;
+        if (quick < decisions.QUICK_ITEMS) quick++;
+        else items[j] = withoutOptions(items[j]);
+      }
     }
   }
   const badge = badgeOf(prefs, fresh, said);
@@ -743,6 +749,11 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   if (watching.tone() !== null) mark.watchingTone = watching.tone();
   const chat = lastChat(prefs, id);
   if (chat !== null) mark.chat = chat;
+  if (inboxState !== undefined) {
+    const inboxOn = views.inboxEnabled?.() === true;
+    const sysItems = inboxOn ? collectSystemInboxItems(views.systemInboxInputs(id, stations)) : [];
+    return applyInboxPhase2Mark(mark, inboxState, sysItems, prefs, views.nowMs(), summary);
+  }
   return mark;
 }
 

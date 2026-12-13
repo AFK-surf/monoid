@@ -144,8 +144,10 @@ fn chats_band(n : Int) -> String {
 /// of them parsed while a finger dragged, `moved_core_*`) beside the frames a finger moved in (`moved_frames`, below); `scale`
 /// the stations and chats the workspace in view has (sfbase's chats_scale_seen), said in bands alone; `system` what the
 /// host says of the system (hang_summary_system: its major version, Low Power Mode 2 on, 1 off; 0 not said). So a
-/// scroll that stalls can be set against what the core said as it scrolled and how large the workspace is.
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0)) -> codec::Json {
+/// scroll that stalls can be set against what the core said as it scrolled and how large the workspace is. `moved_top`
+/// and `moved_max` what those parsed while a finger dragged were (core::parsed_moved_top: the topics and calls of the
+/// most bytes, the largest message), each said only where there was one.
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -166,6 +168,12 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     ("moved_core_msgs", codec::Json::Number(wire.2.to_double(), Option::None)),
     ("moved_core_bytes", codec::Json::Number(wire.3.to_double(), Option::None)),
   ])
+  if moved_top != "" {
+    attrs.set("moved_core_top", codec::Json::String(moved_top))
+  }
+  if moved_max > 0 {
+    attrs.set("moved_core_max_bytes", codec::Json::Number(moved_max.to_double(), Option::None))
+  }
   let stations = stations_band(scale.0)
   if stations != "" {
     attrs.set("stations_bucket", codec::Json::String(stations))
@@ -627,7 +635,19 @@ fn report_crash_pending() -> Unit {
   // (each with the host's sanitized detail where it has one: Windows' exception, module offsets and frames)
   if (mask & 1) != 0 {
     let detail = host_detail("native_crash")
-    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    // Android's Crashes.pendingCrashMask can find both kinds across several exits.
+    let msg = if detail != "" {
+      detail
+    } else if ui::platform() == 2 {
+      match (mask & 48) {
+        16 => "java_crash_detected_on_launch"
+        32 => "native_crash_detected_on_launch"
+        48 => "java_and_native_crashes_detected_on_launch"
+        _ => "detected_on_launch"
+      }
+    } else {
+      "detected_on_launch"
+    }
     core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("native_crash")), ("message", codec::Json::String(msg))])))
   }
   if (mask & 2) != 0 {
@@ -678,8 +698,10 @@ fn reports_start() -> Unit {
         _ => ()
       }
       dragged_at.set(id, (x, y))
-    } else {
+    } else if collections::ordered_map_contains_mapkey(dragged_at, id) {
       dragged_at.remove(id)
+      // (a pressed mouse let go: what waited for the drag is taken in the next turn)
+      core::clear_wire_moving()
     }
   })
   // what a call in flight as the core failed says (StillFailCore.restartedText)
@@ -750,6 +772,9 @@ fn reports_start() -> Unit {
   // (a chat opened, from its page entered till its words show or it is left: ui.chat_open; cold, the process's first
   // or opened within chat_open_cold_ms of these reports being set up as the app starts)
   let reports_from = core::monotonic_ms()
+  sfpages::chat_open_sub_id.v = Some(fn(r) {
+    core::sub_id("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(r)))
+  })
   sfpages::chat_open_timing.v = Some(fn(o) {
     if reporting_allowed() {
       let cold = o.first || core::monotonic_ms() - o.duration_ms - reports_from < chat_open_cold_ms
@@ -762,6 +787,9 @@ fn reports_start() -> Unit {
         ("waiting_seen", flag(o.waiting_seen)),
         ("cancelled", flag(o.cancelled)),
       ])
+      if o.open_id > 0 {
+        attrs.set("open_id", codec::Json::Number(o.open_id.to_double(), Option::None))
+      }
       let kind = active_core_kind()
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))
@@ -820,8 +848,9 @@ fn reports_start() -> Unit {
     hang_decode_start_ms.v = decode_now
     // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
     let wire = core::parsed_said()
+    let (moved_top, moved_max) = core::parsed_moved_top()
     if hang_summary_should_send(s) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system()))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max))
     }
   }))
   if !has_host { return }
