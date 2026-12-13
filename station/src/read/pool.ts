@@ -208,13 +208,9 @@ function pagePriority(op: "entries" | "letters", params: unknown): Asked["priori
 
 function priority(ask: Ask): Asked["priority"] {
   if (INTERACTIVE.has(ask.op) || ask.op === CHECKPOINT) return "interactive";
-  if (ask.op === "changed") {
-    const sub = (ask.args as { op?: unknown } | null)?.op;
-    if (sub === "sharedChats") return "interactive";
-    if (sub === "chats" || sub === "sessions" || sub === "threads") return "bounded";
-  }
+  if (ask.op === "changed" && (ask.args as { op?: unknown } | null)?.op === "sharedChats") return "interactive";
   if (ask.op === "openJobs" && ask.args?.chats === false) return "interactive";
-  if (ask.op === "sessions" || ask.op === "threads" || ask.op === "policyChecks") return "bounded";
+  if (ask.op === "sessions" || ask.op === "threads") return "bounded";
   if (ask.op === "entries" || ask.op === "letters") return pagePriority(ask.op, ask.args?.params);
   return "bulk";
 }
@@ -712,29 +708,80 @@ export class Readers {
     if (args === null || typeof args !== "object" || Array.isArray(args)) {
       return this.saidRead("threads", args, lang, false, false, signal);
     }
+    for (const k of Object.keys(args)) {
+      if (k !== "viewer" && k !== "session" && k !== "lang") {
+        return this.saidRead("threads", args, lang, false, false, signal);
+      }
+    }
     const a = args as { viewer?: unknown; session?: unknown; lang?: unknown };
     const rawViewer = a.viewer;
     if (rawViewer === null || rawViewer === undefined || typeof rawViewer !== "object" || Array.isArray(rawViewer)) {
       return this.saidRead("threads", args, lang, false, false, signal);
     }
-    const viewer = rawViewer as { workspace?: unknown; home?: unknown; member?: unknown; role?: unknown };
+    for (const k of Object.keys(rawViewer)) {
+      if (
+        k !== "sub" &&
+        k !== "email" &&
+        k !== "name" &&
+        k !== "role" &&
+        k !== "workspace" &&
+        k !== "device" &&
+        k !== "lockDevice" &&
+        k !== "home" &&
+        k !== "lockId"
+      ) {
+        return this.saidRead("threads", args, lang, false, false, signal);
+      }
+    }
+    const viewer = rawViewer as {
+      sub?: unknown;
+      email?: unknown;
+      name?: unknown;
+      role?: unknown;
+      workspace?: unknown;
+      device?: unknown;
+      lockDevice?: unknown;
+      home?: unknown;
+      lockId?: unknown;
+    };
+    const isOptStr = (v: unknown): v is string | null | undefined => v === undefined || v === null || typeof v === "string";
+    const isValidLockDevice = (v: unknown): boolean => {
+      if (v === undefined) return true;
+      if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+      for (const k of Object.keys(v)) {
+        if (k !== "base" && k !== "proof") return false;
+      }
+      const ld = v as { base?: unknown; proof?: unknown };
+      return typeof ld.base === "string" && typeof ld.proof === "string";
+    };
     if (
-      (viewer.workspace !== undefined && viewer.workspace !== null && typeof viewer.workspace !== "string") ||
+      !isOptStr(viewer.sub) ||
+      !isOptStr(viewer.email) ||
+      !isOptStr(viewer.name) ||
+      !isOptStr(viewer.role) ||
+      !isOptStr(viewer.workspace) ||
+      !isOptStr(viewer.device) ||
+      !isOptStr(viewer.lockId) ||
+      !isValidLockDevice(viewer.lockDevice) ||
       (viewer.home !== undefined && typeof viewer.home !== "boolean") ||
-      (viewer.member !== undefined && viewer.member !== null && typeof viewer.member !== "string") ||
-      (viewer.role !== undefined && viewer.role !== null && typeof viewer.role !== "string") ||
-      (a.session !== undefined && a.session !== null && typeof a.session !== "string") ||
+      !isOptStr(a.session) ||
       (a.lang !== undefined && typeof a.lang !== "string")
     ) {
       return this.saidRead("threads", args, lang, false, false, signal);
     }
     const resolvedLang = typeof a.lang === "string" ? installerLang(langOf(a.lang)) : installerLang(lang);
+    const optStr = (v: string | null | undefined) => (typeof v === "string" ? `s:${v}` : v === null ? "n" : "u");
+    // Coalesce key matches `Viewer` (`credential.ts`) and `viewer_scope_of` (`s1a_etag.pion`), excluding device-only
+    // fields (`device`, `lockId`, `lockDevice`) so the same user on multiple devices still coalesces while different
+    // users never share a response.
     const key = JSON.stringify([
-      typeof viewer.workspace === "string" ? `s:${viewer.workspace}` : "n",
+      optStr(viewer.workspace),
       viewer.home !== false ? "1" : "0",
-      typeof viewer.member === "string" ? `s:${viewer.member}` : "n",
-      typeof viewer.role === "string" ? `s:${viewer.role}` : "n",
-      typeof a.session === "string" ? `s:${a.session}` : "n",
+      optStr(viewer.sub),
+      optStr(viewer.email),
+      optStr(viewer.name),
+      optStr(viewer.role),
+      optStr(a.session),
       resolvedLang,
     ]);
     return this.coalesce(this.inFlightThreads, key, (sharedSignal) => this.saidRead("threads", args, lang, false, false, sharedSignal), signal);

@@ -591,7 +591,7 @@ pub fn LocalOutbox::ask_new_chat(
   now : Int64,
   station : String,
 ) -> Result[Unit, String] {
-  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.chat_of_client_key(station, key).is_some() {
+  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.chat_of_client_key(station, key).is_some() || self.pending_row_from_db(station, key).is_some() {
     return Err("newChat.create: a key already used")
   }
   let op = PendingChatOp::{ station, client_key: key, title: "", created_at: now, ask: Some(ask), made: None, failed: None, failed_code: None, listed: false, making: true, unsent: false, queue: [] }
@@ -637,6 +637,14 @@ pub fn LocalOutbox::pending_row_from_db(self : LocalOutbox, station : String, ke
       base_codec::JsonParseResult::Err(_) => None
     }
     _ => None
+  }
+}
+
+/// O(1) primary-key lookup for a historical `listed: true` pending row's `made` target `(session, thread)`.
+pub fn LocalOutbox::pending_made_from_db(self : LocalOutbox, station : String, key : String) -> Option[(String, Int)] {
+  match self.pending_row_from_db(station, key) {
+    Some(op) => op.made
+    None => None
   }
 }
 

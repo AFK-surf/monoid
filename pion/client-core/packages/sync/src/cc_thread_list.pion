@@ -326,14 +326,12 @@ fn ClientCore::apply_thread_whole_k(
     done(effect::Exit::Succeeded(()))
     return
   }
-  if self.db.table_generation("thread") != s.prev_gen {
-    match store::thread_since(self.db, s.st, s.prev_gen) {
-      Some(more) => merge_thread_writes(s.ext_writes, more)
-      None => {
-        (s.finish)(false, true)
-        done(effect::Exit::Succeeded(()))
-        return
-      }
+  match store::thread_since(self.db, s.st, s.prev_gen) {
+    Some(more) => merge_thread_writes(s.ext_writes, more)
+    None => {
+      (s.finish)(false, true)
+      done(effect::Exit::Succeeded(()))
+      return
     }
   }
   let total = s.delta.rows.length()
