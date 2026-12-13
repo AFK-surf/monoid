@@ -177,6 +177,8 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
             const same = connectsRaw(doc).find((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && ofViewer(r, c));
             if (same !== undefined) throw new TelegramReuse(same.id);
             if (inUse(doc)) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
+            // (this route only adds: another connect that took the id meanwhile is never taken for an edit and written over, as the Pion station's put_new_connect)
+            if (connectsRaw(doc).some((c: Json) => c?.id === id)) throw new Refused(409, `connect ${id} is there already`);
           });
         } catch (e) {
           if (e instanceof TelegramReuse) {

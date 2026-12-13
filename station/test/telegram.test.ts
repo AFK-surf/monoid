@@ -1334,6 +1334,25 @@ describe("telegram routes", () => {
     });
   });
 
+  it("a create whose id another connect of the workspace took while the station asked who holds the bot is 409 and overwrites nothing", async () => {
+    await withWorld({ connects: false }, async (w) => {
+      const a = { ...viewer, workspace: "wsA" };
+      const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+      const slack = { id: "my-bot", kind: "slack", mode: "multi-session", bind: { runtime: "claude" }, workspace: "wsA", slack: { botToken: "xoxb-1" } };
+      // (the first look at who holds the bot picks the id; the second, as the connect is put, runs after another connect took it)
+      let asked = 0;
+      const heldBy = async () => {
+        if (asked++ === 1) w.config.update((doc) => void (doc.connects = [slack]));
+        return null;
+      };
+      const routes = route(w.parts, w, { heldBy });
+      const made = await call(routes, "POST", "/telegram/connects", body, a);
+      assert.equal(made.status, 409);
+      assert.equal(made.body.error, "connect my-bot is there already");
+      assert.deepEqual(w.config.raw().connects, [slack], "the other connect was not overwritten");
+    });
+  });
+
   it("two creates of one bot in one workspace at once give one connect and the same id", async () => {
     const codes = ["CCCC4444", "DDDD5555"];
     await withWorld({ connects: false, newCode: () => codes.shift()! }, async (w) => {
