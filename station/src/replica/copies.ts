@@ -1579,16 +1579,21 @@ export class Copies {
           this.#peerAccepts.set(peer, false);
           this.#refusedAt.set(peer, this.#hellosAsked);
         }
+        const notLan = e instanceof NotLan;
         const { reason, answers } = await this.#failedWhy(ws, peer, e, wasError !== null && prevReason === "offline");
         if (span && traces) {
-          const msg = ((e as Error).message ?? "").toLowerCase();
-          const errType = msg.includes("enoent") || msg.includes("no such") ? "enoent" : reason === "offline" || answers || msg.includes("network") || msg.includes("timeout") || msg.includes("unreached") || msg.includes("reset") ? "network" : reason === "old" ? "old" : "other";
-          traces.endInternal(span, "replica.level", [["stillfail.target_kind", "station"], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
+          if (notLan) {
+            traces.endInternal(span, "replica.level", [["stillfail.target_kind", "station"], ["stillfail.not_lan", true]], false, { alwaysKeep: false, slowMs: 500 });
+          } else {
+            const msg = ((e as Error).message ?? "").toLowerCase();
+            const errType = msg.includes("enoent") || msg.includes("no such") ? "enoent" : reason === "offline" || answers || msg.includes("network") || msg.includes("timeout") || msg.includes("unreached") || msg.includes("reset") ? "network" : reason === "old" ? "old" : "other";
+            traces.endInternal(span, "replica.level", [["stillfail.target_kind", "station"], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
+          }
         }
         // (one from before copies, which knows no `replica.*`: nothing to say or retry until it says it is up, as
         // share/memory.ts does; 15 stations said so 49 times an hour, 2026-11-18)
         if (reason === "old") this.#old.add(peer);
-        else if (keeping.error === null) log.warn("copies", "a place not brought level", { ws, place: peer, error: (e as Error).message });
+        else if (!notLan && keeping.error === null) log.warn("copies", "a place not brought level", { ws, place: peer, error: (e as Error).message });
         if (this.#closed) keeping.failedAtClose = true;
         keeping.error = (e as Error).message;
         keeping.reason = reason;
