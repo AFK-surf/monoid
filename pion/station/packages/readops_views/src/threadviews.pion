@@ -1622,7 +1622,7 @@ pub fn session_page(
       Err(e) => return Err(e)
     }
   } else {
-    match db.all(readops_core::SESSION_JOBS_SQL, [base_codec::json_str(key)]) {
+    match db.all(readops_core::SESSION_JOBS_SQL, [base_codec::json_str(key), base_codec::json_int(readops_core::SESSION_JOBS_DEFAULT_LIMIT)]) {
       Ok(rs) => rs
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }

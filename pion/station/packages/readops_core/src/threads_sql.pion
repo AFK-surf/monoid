@@ -18,4 +18,6 @@ pub let UP_JOBS_OF_SQL : String = "SELECT * FROM jobs INDEXED BY jobs_up WHERE s
 
 pub let PREPARED_UP_JOBS_OF_SQL : String = "SELECT j.* FROM session_up_job_rows i CROSS JOIN jobs j ON j.rowid = i.job_rowid\n  WHERE i.session = ? ORDER BY (j.state <> 'running'), j.port, j.rowid"
 
-pub let SESSION_JOBS_SQL : String = "SELECT * FROM jobs WHERE session_key = ? ORDER BY started_at DESC"
+pub let SESSION_JOBS_DEFAULT_LIMIT : Int = 100
+
+pub let SESSION_JOBS_SQL : String = "SELECT * FROM jobs WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2"

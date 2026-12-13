@@ -105,8 +105,6 @@ CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE arch
 CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;
 -- The sessions running (store.ts ANY_RUNNING, RUNNING_SESSIONS).
 CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;
--- The sessions someone started lately (store.ts modelsUsedBy: the models they chose, as a chat is opened for them).
-CREATE INDEX IF NOT EXISTS sessions_by_creator ON sessions (created_by, created_at);
 CREATE TABLE IF NOT EXISTS threads (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   surface TEXT NOT NULL,
@@ -1787,6 +1785,12 @@ export function addWorkspaceColumns(db: DatabaseSync): void {
   // took the join of legacy-decision-session-store.test.ts's sessions by key from its index).
   db.exec("DROP INDEX IF EXISTS sessions_by_ws");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_of_ws ON sessions (COALESCE(ws, ''), key)");
+  // Drop retired indexes only when present so clean stores do not take a write lock at open:
+  // - `sessions_by_creator` is strictly covered by `sessions_models (created_by, created_at, runtime, model)`.
+  // - `jobs_ended` is replaced by `job_workload_ended` and must never be built synchronously at open.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN ('sessions_by_creator', 'jobs_ended') LIMIT 1").get() !== undefined) {
+    db.exec("DROP INDEX IF EXISTS sessions_by_creator; DROP INDEX IF EXISTS jobs_ended;");
+  }
 }
 
 /// Conversation anchor column (`sessions.conv`) and its lookup indexes.

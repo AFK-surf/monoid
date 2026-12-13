@@ -1342,17 +1342,86 @@ pub fn Store::search_chat_threads(
   }
   let offset = if filter.offset > 0 { filter.offset } else { 0 }
   let q_lower = jscase::lower(query)
-  let rows = match self.db.all(
-    "SELECT t.*, CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text," +
-    " (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text" +
+  let has_model_filter = match filter.model { Some(m) => m.length() > 0, None => false }
+  let has_creator_filter = match filter.created_by { Some(c) => c.length() > 0, None => false }
+  let scope_where =
+  "?1 IS NULL OR CASE" +
+  " WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1" +
+  " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1" +
+  " ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1) END"
+  // Empty-query fast path (`chat-list.ts` `SEARCH_CHAT_PAGE`): count and page in SQL without
+  // reading `merged` texts or per-thread `thread_sessions` rows outside the returned page.
+  if q_lower.length() == 0 && !has_model_filter && !has_creator_filter && limit <= 500 {
+    let archived_param = match filter.archived {
+      Some(true) => base_codec::json_int(1)
+      Some(false) => base_codec::json_int(0)
+      None => base_codec::json_null()
+    }
+    let page_sql =
+    "WITH scoped AS MATERIALIZED (" +
+    " SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at" +
     " FROM threads t" +
     " LEFT JOIN sessions h ON h.key = t.home" +
     " LEFT JOIN thread_state s ON s.thread = t.id" +
     " LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'" +
-    " WHERE ?1 IS NULL OR CASE" +
-    "  WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1" +
-    "  WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1" +
-    "  ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1) END" +
+    " WHERE (" + scope_where + ")" +
+    "  AND (?3 IS NULL OR (CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?3)" +
+    "  AND (?4 IS NULL OR (t.hidden_at IS NOT NULL OR" +
+    "    (h.archived_at IS NOT NULL AND EXISTS (" +
+    "      SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?4)" +
+    "), page AS MATERIALIZED (" +
+    " SELECT p.* FROM scoped p ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC LIMIT ?5 OFFSET ?6" +
+    ")" +
+    " SELECT c.page_total, t.*" +
+    " FROM (SELECT COUNT(*) AS page_total FROM scoped) c" +
+    " LEFT JOIN page p ON TRUE" +
+    " LEFT JOIN threads t ON t.id = p.id" +
+    " ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC"
+    let rows = match self.db.all(
+      page_sql,
+      [
+        opt_str_to_json(ws),
+        opt_str_to_json(home_ws),
+        opt_str_to_json(filter.project),
+        archived_param,
+        base_codec::json_int(limit),
+        base_codec::json_int(offset),
+      ],
+    ) {
+      Ok(r) => r
+      Err(e) => return Err(e)
+    }
+    let matched : Array[ThreadRow] = []
+    let mut total = 0
+    for i in 0..<rows.length() {
+      let r = rows[i]
+      total = row_i64(r, "page_total", 0L).to_int()
+      if row_i64_opt(r, "id").is_some() {
+        matched.push(decode_thread_row(r))
+      }
+    }
+    return Ok((matched, total))
+  }
+  // Filtered / text-search path: aggregate members via `json_group_array` in the primary query
+  // (matching `chat-list.ts` `SEARCH_CHAT_MEMBERS`), eliminating per-thread N+1 queries.
+  let members_sql =
+  "(SELECT json_group_array(json_object('session', x.session, 'title', x.title, 'archived_at', x.archived_at, 'model', x.model, 'created_by', x.created_by))" +
+  " FROM (SELECT m.session, a.title, a.archived_at, a.model, a.created_by" +
+  "  FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id" +
+  "  ORDER BY m.joined_at, m.rowid) x) AS members"
+  let text_cols = if q_lower.length() > 0 {
+    ", CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text" +
+    ", (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text"
+  } else {
+    ""
+  }
+  let rows = match self.db.all(
+    "SELECT t.*" + text_cols + ", " + members_sql +
+    " FROM threads t" +
+    " LEFT JOIN sessions h ON h.key = t.home" +
+    " LEFT JOIN thread_state s ON s.thread = t.id" +
+    " LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'" +
+    " WHERE " + scope_where +
     " ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC",
     [opt_str_to_json(ws), opt_str_to_json(home_ws)],
   ) {
@@ -1364,32 +1433,58 @@ pub fn Store::search_chat_threads(
   for i in 0..<rows.length() {
     let r = rows[i]
     let thread = decode_thread_row(r)
-    let mrows = match self.db.all(
-      "SELECT m.session, a.title, a.archived_at, a.model, a.created_by FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = ?1 ORDER BY m.joined_at, m.rowid",
-      [sql_db::int64_to_json(thread.id)],
-    ) {
-      Ok(ms) => ms
-      Err(e) => return Err(e)
-    }
     let m_sessions : Array[String] = []
     let m_archived : Array[Bool] = []
     let m_models : Array[Option[String]] = []
     let m_creators : Array[Option[String]] = []
     let hay_sb = StringBuilder::new()
-    match thread.title { Some(t) => { hay_sb.write_string(t); hay_sb.write_string(" ") }, None => () }
-    match thread.auto_title { Some(t) => { hay_sb.write_string(t); hay_sb.write_string(" ") }, None => () }
-    match row_str_opt(r, "said_text") { Some(st) => { hay_sb.write_string(st); hay_sb.write_string(" ") }, None => () }
-    match row_str_opt(r, "first_text") { Some(ft) => { hay_sb.write_string(ft); hay_sb.write_string(" ") }, None => () }
-    for j in 0..<mrows.length() {
-      let mr = mrows[j]
-      let sk = row_str(mr, "session", "")
-      m_sessions.push(sk)
-      m_archived.push(match row_i64_opt(mr, "archived_at") { Some(_) => true, None => false })
-      m_models.push(row_str_opt(mr, "model"))
-      m_creators.push(row_str_opt(mr, "created_by"))
-      match row_str_opt(mr, "title") { Some(mt) => { hay_sb.write_string(mt); hay_sb.write_string(" ") }, None => () }
-      hay_sb.write_string(sk)
-      hay_sb.write_string(" ")
+    if q_lower.length() > 0 {
+      match thread.title { Some(t) => { hay_sb.write_string(t); hay_sb.write_string(" ") }, None => () }
+      match thread.auto_title { Some(t) => { hay_sb.write_string(t); hay_sb.write_string(" ") }, None => () }
+      match row_str_opt(r, "said_text") { Some(st) => { hay_sb.write_string(st); hay_sb.write_string(" ") }, None => () }
+      match row_str_opt(r, "first_text") { Some(ft) => { hay_sb.write_string(ft); hay_sb.write_string(" ") }, None => () }
+    }
+    let members_raw = row_str(r, "members", "[]")
+    match base_codec::json_parse(members_raw) {
+      Ok(Arr(items)) => {
+        for j in 0..<items.length() {
+          let mo = items[j]
+          match mo {
+            Obj(fields) => {
+              let mut sk = ""
+              let mut is_arch = false
+              let mut model_opt : Option[String] = None
+              let mut creator_opt : Option[String] = None
+              let mut title_opt : Option[String] = None
+              for k in 0..<fields.length() {
+                let (fk, fv) = fields[k]
+                if fk == "session" {
+                  match fv { Str(s) => sk = s, _ => () }
+                } else if fk == "archived_at" {
+                  match fv { Num(_, _) => is_arch = true, _ => () }
+                } else if fk == "model" {
+                  match fv { Str(s) => model_opt = Some(s), _ => () }
+                } else if fk == "created_by" {
+                  match fv { Str(s) => creator_opt = Some(s), _ => () }
+                } else if fk == "title" {
+                  match fv { Str(s) => title_opt = Some(s), _ => () }
+                }
+              }
+              m_sessions.push(sk)
+              m_archived.push(is_arch)
+              m_models.push(model_opt)
+              m_creators.push(creator_opt)
+              if q_lower.length() > 0 {
+                match title_opt { Some(mt) => { hay_sb.write_string(mt); hay_sb.write_string(" ") }, None => () }
+                hay_sb.write_string(sk)
+                hay_sb.write_string(" ")
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
     }
     if !matches_chat_filter(thread.hidden_at, thread.home, thread.created_by, thread.project, m_sessions, m_archived, m_models, m_creators, filter) {
       continue

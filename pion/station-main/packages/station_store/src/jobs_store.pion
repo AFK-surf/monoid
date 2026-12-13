@@ -365,6 +365,61 @@ fn job_workload_ended_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlErro
   }
 }
 
+/// Whether `job_workload_ended` (`job_workload_meta.complete = 1`) is installed and complete.
+pub fn job_workload_ended_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_meta = db.has_schema("table", "job_workload_meta")?
+  let has_ended = db.has_schema("table", "job_workload_ended")?
+  let has_by_id = db.has_schema("table", "job_workload_by_id")?
+  if !has_meta || !has_ended || !has_by_id {
+    return Ok(false)
+  }
+  match db.first("SELECT version, complete FROM job_workload_meta WHERE id = 1", []) {
+    Ok(Some(r)) => Ok(row_i64(r, "version", -1L) == 1L && row_i64(r, "complete", -1L) == 1L)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn has_any_job_ended_time_object(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  match db.first(
+    "SELECT 1 FROM sqlite_master WHERE (type = 'trigger' AND name GLOB 'job_ended_time_*') OR (type = 'table' AND name IN ('job_ended_by_time', 'job_ended_time_by_id', 'job_ended_time_replaced', 'job_ended_time_meta')) LIMIT 1",
+    [],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// Safely retire the transitional `job_ended_by_time` tables and triggers once `job_workload_ended`
+/// (`job_workload_meta.complete = 1`) has taken over `usageWorkload`. Leaves databases still
+/// backfilling (`complete = 0` or missing) untouched (`job-ended-time.ts` `retireJobEndedTime`).
+pub fn retire_job_ended_time(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !job_workload_ended_ready(db)? || !has_any_job_ended_time_object(db)? {
+    return Ok(false)
+  }
+  with_write_tx(db, "st_retire_job_ended_time", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if !job_workload_ended_ready(t)? || !has_any_job_ended_time_object(t)? {
+      return Ok(false)
+    }
+    t.exec(
+      "DROP TRIGGER IF EXISTS job_ended_time_before_add;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_add;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_before_change;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_change;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_drop;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_id_add;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_id_drop;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_id_change;" +
+      "DROP TABLE IF EXISTS job_ended_by_time;" +
+      "DROP TABLE IF EXISTS job_ended_time_by_id;" +
+      "DROP TABLE IF EXISTS job_ended_time_replaced;" +
+      "DROP TABLE IF EXISTS job_ended_time_meta;",
+    )?
+    Ok(true)
+  })
+}
+
 /// Install covering `job_workload_ended` / `job_workload_by_id` WITHOUT ROWID lookup tables and O(log N) triggers (`job-workload-ended.ts`).
 pub fn install_job_workload_ended(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = job_workload_ended_installed(db)?

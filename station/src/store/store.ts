@@ -28,7 +28,7 @@ import {
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, AUTOMATED_PERSON, AUTOMATED_TURN_KINDS, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
-  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
+  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
@@ -57,8 +57,8 @@ import { HAS_ACTIVE_WATCH, HAS_SESSION_ACTIVE_WATCH, HAS_ACTIVE_WATCH_BEFORE_UPG
 import { AWAKE_JOBS, REMOTE_QUEUE_JOBS, RUNNING_LIMIT, RUNNING_JOB_SESSIONS, RUNNING_WAIT_JOBS, UP_JOBS_OF_SESSION, AWAKE_JOBS_BEFORE_UPGRADE, REMOTE_QUEUE_BEFORE_UPGRADE, RUNNING_LIMIT_BEFORE_UPGRADE, RUNNING_JOB_SESSIONS_BEFORE_UPGRADE, RUNNING_WAIT_JOBS_BEFORE_UPGRADE, UP_JOBS_BEFORE_UPGRADE, installOtherActiveJobs, installRemoteQueueIndex } from "./active-jobs.ts";
 import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-upgrade.ts";
 import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
-import { installJobEndedTime } from "./job-ended-time.ts";
-import { installJobWorkloadEnded } from "./job-workload-ended.ts";
+import { installJobEndedTime, retireJobEndedTime } from "./job-ended-time.ts";
+import { installJobWorkloadEnded, jobWorkloadEndedReady } from "./job-workload-ended.ts";
 import { installTurnWorkloadEnded } from "./turn-workload-ended.ts";
 import { installUsageFilesSession } from "./usage-files-session.ts";
 import { agentWriters, installAgentWriters } from "./agent-writers.ts";
@@ -250,20 +250,61 @@ export const SESSION_HOME_THREAD = `SELECT t.*, ts.connect FROM threads t INDEXE
   ORDER BY ts.joined_at DESC, ts.rowid DESC LIMIT 1`;
 // Ordering still considers every thread, but it reads only its latest message's time; people and full summaries are
 // needed only after the limit. Applying the connect filter outside the limit preserves the prior cross-connect order.
+const RECENT_ORDER_READY = `SELECT (SELECT version FROM recent_chat_versions WHERE part = 'global') = 1
+  AND (SELECT complete FROM recent_chat_meta WHERE id = 1) = 1 AND NOT EXISTS (SELECT 1 FROM recent_chat_dirty) AS ready`;
+const RECENT_SAID_ORDER = `SELECT thread FROM recent_chat_rows INDEXED BY recent_chat_order
+  WHERE at > 0 AND said_at > 0 ORDER BY at DESC, said_at DESC, created_at DESC, thread DESC LIMIT ?1`;
+const RECENT_CONNECT_OF = `SELECT t.id, t.surface FROM json_each(?1) j CROSS JOIN threads t ON t.id = j.value
+  WHERE EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.connect = ?2) ORDER BY j.key`;
+const RECENT_CONNECT_FIRSTS = `SELECT j.value AS thread, (SELECT MIN(connect) FROM thread_sessions WHERE thread = j.value) AS c FROM json_each(?1) j`;
+const RECENT_CONNECT_AUTHORS = `SELECT p.thread, p.author FROM json_each(?1) j CROSS JOIN thread_people p ON p.thread = j.value ORDER BY j.key, p.first_n`;
+
 /// The people of a connect's recent threads (`RECENT_CONNECT_THREADS`) as its platform names them: a reader's
 /// (connects/part.ts asks it as a connect connects), as it goes through the station's threads by when they were said.
 export function recentConnectPeople(db: DatabaseSync, connect: string, limit: number): { thread: number; people: string[] }[] {
+  if (limit === 0) return [];
+  // Short-circuit before scanning `threads` if this connect has no associated threads at all.
+  if (db.prepare("SELECT 1 FROM thread_sessions WHERE connect = ? LIMIT 1").get(connect) === undefined) return [];
+  let rows: Json[] | null = null;
+  if (Number.isInteger(limit) && limit >= 1 && limit <= 1_000_000) {
+    try {
+      const ready = (db.prepare(RECENT_ORDER_READY).get() as { ready?: number } | undefined)?.ready === 1;
+      if (ready) {
+        const said = db.prepare(RECENT_SAID_ORDER).all(limit) as { thread: number }[];
+        if (said.length === limit) {
+          rows = db.prepare(RECENT_CONNECT_OF).all(JSON.stringify(said.map((r) => r.thread)), connect) as Json[];
+        }
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "";
+      if (!msg.includes("no such table")) throw error;
+    }
+  }
+  rows ??= db.prepare(RECENT_CONNECT_THREADS).all(limit, connect) as Json[];
+  if (rows.length === 0) return [];
+  const idsJson = JSON.stringify(rows.map((r) => r.id));
+  const firsts = new Map<number, string | null>();
+  for (const r of db.prepare(RECENT_CONNECT_FIRSTS).all(idsJson) as { thread: number; c: string | null }[]) {
+    firsts.set(r.thread, r.c);
+  }
+  const authorsByThread = new Map<number, string[]>();
+  for (const r of db.prepare(RECENT_CONNECT_AUTHORS).all(idsJson) as { thread: number; author: string }[]) {
+    let list = authorsByThread.get(r.thread);
+    if (!list) { list = []; authorsByThread.set(r.thread, list); }
+    list.push(r.author);
+  }
   const prefix = `slack:${connect}:`;
-  return (db.prepare(RECENT_CONNECT_THREADS).all(limit, connect) as Json[]).map((r) => ({ thread: r.id, people: threadPeople(db, r.id, r.surface)
-    .flatMap((person) => person.startsWith(prefix) ? [person.slice(prefix.length)] : []) }));
-}
-
-/// Who spoke in a thread, as its people are named (`slack:<connect>:<user>` on a platform's).
-function threadPeople(db: DatabaseSync, thread: number, surface: string): string[] {
-  const connect = (db.prepare("SELECT MIN(connect) AS c FROM thread_sessions WHERE thread = ?").get(thread) as Json).c as string | null;
-  const authors = (db.prepare("SELECT author FROM thread_people WHERE thread = ? ORDER BY first_n").all(thread) as Json[]).map((r) => r.author as string);
-  if (surface === STILLFAIL_SURFACE) return authors;
-  return connect === null ? [] : authors.map((a) => `slack:${connect}:${a}`);
+  return rows.map((r) => {
+    const authors = authorsByThread.get(r.id) ?? [];
+    let people: string[];
+    if (r.surface === STILLFAIL_SURFACE) {
+      people = authors.flatMap((person) => person.startsWith(prefix) ? [person.slice(prefix.length)] : []);
+    } else {
+      const first = firsts.get(r.id) ?? null;
+      people = first === connect ? authors : [];
+    }
+    return { thread: r.id, people };
+  });
 }
 
 export const RECENT_CONNECT_THREADS = `WITH recent AS MATERIALIZED (
@@ -986,7 +1027,6 @@ export class Store {
       installActiveWatches(db);
       installOtherActiveJobs(db);
       installJobEnds(db);
-      installJobEndedTime(db);
       installUsageFilesSession(db);
       installRemoteQueueIndex(db);
       addQueueColumns(db);
@@ -994,6 +1034,8 @@ export class Store {
       addSmallJobColumn(db);
       addJobRanAtColumn(db);
       installJobWorkloadEnded(db);
+      if (jobWorkloadEndedReady(db)) retireJobEndedTime(db);
+      else installJobEndedTime(db);
       installTurnWorkloadEnded(db);
       addWaitWatchColumn(db);
       addWorkspaceColumns(db);
@@ -1206,12 +1248,30 @@ export class Store {
     } finally { this.db.exec(`PRAGMA busy_timeout=${timeout}`); }
   }
 
+  static readonly STATEMENT_CACHE_LIMIT = 512;
+
+  get statementCacheSize(): number {
+    return this.#statements.size;
+  }
+
+  prepareCached(sql: string): StatementSync {
+    return this.#stmt(sql);
+  }
+
   #stmt(sql: string): StatementSync {
     let s = this.#statements.get(sql);
-    if (s === undefined) {
-      s = this.db.prepare(sql);
+    if (s !== undefined) {
+      // LRU refresh: move accessed statement to most-recently-used tail.
+      this.#statements.delete(sql);
       this.#statements.set(sql, s);
+      return s;
     }
+    s = this.db.prepare(sql);
+    if (this.#statements.size >= Store.STATEMENT_CACHE_LIMIT) {
+      const oldest = this.#statements.keys().next().value;
+      if (oldest !== undefined) this.#statements.delete(oldest);
+    }
+    this.#statements.set(sql, s);
     return s;
   }
   #one(sql: string, ...args: Arg[]): Json | undefined {
@@ -6666,11 +6726,15 @@ export class Store {
     return r ? { id: r.id, name: r.name, port: r.port } : null;
   }
 
-  /// A session's jobs (all sessions' with null), newest first. A session's by its index: asked as one statement for
-  /// both (`?1 IS NULL OR session_key = ?1`), each read every job the station ever ran (5 s on a station with its pages put
-  /// out, 2026-10-25).
-  listJobs(session: string | null): JobRow[] {
-    return (session === null ? this.#all("SELECT * FROM jobs ORDER BY started_at DESC") : this.#all(SESSION_JOBS, session)).map(toJob);
+  /// A session's jobs (all sessions' with null), newest first, bounded by `limit` (default 100) and `offset`.
+  /// A session's by its index: asked as one statement for both (`?1 IS NULL OR session_key = ?1`), each read every job
+  /// the station ever ran (5 s on a station with its pages put out, 2026-10-25).
+  listJobs(session: string | null, limit = SESSION_JOBS_DEFAULT_LIMIT, offset = 0): JobRow[] {
+    const boundLimit = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 0), SESSION_JOBS_MAX_LIMIT) : SESSION_JOBS_DEFAULT_LIMIT;
+    const boundOffset = Number.isFinite(offset) ? Math.max(Math.trunc(offset), 0) : 0;
+    if (boundLimit === 0) return [];
+    if (session === null) return this.#all(ALL_JOBS_PAGE, boundLimit, boundOffset).map(toJob);
+    return (boundOffset === 0 ? this.#all(SESSION_JOBS, session, boundLimit) : this.#all(SESSION_JOBS_PAGE, session, boundLimit, boundOffset)).map(toJob);
   }
 
   /// The jobs running now, as listJobs gives them, by the index on their state.
