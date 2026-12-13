@@ -635,7 +635,19 @@ fn report_crash_pending() -> Unit {
   // (each with the host's sanitized detail where it has one: Windows' exception, module offsets and frames)
   if (mask & 1) != 0 {
     let detail = host_detail("native_crash")
-    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    // Android's Crashes.pendingCrashMask can find both kinds across several exits.
+    let msg = if detail != "" {
+      detail
+    } else if ui::platform() == 2 {
+      match (mask & 48) {
+        16 => "java_crash_detected_on_launch"
+        32 => "native_crash_detected_on_launch"
+        48 => "java_and_native_crashes_detected_on_launch"
+        _ => "detected_on_launch"
+      }
+    } else {
+      "detected_on_launch"
+    }
     core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("native_crash")), ("message", codec::Json::String(msg))])))
   }
   if (mask & 2) != 0 {
