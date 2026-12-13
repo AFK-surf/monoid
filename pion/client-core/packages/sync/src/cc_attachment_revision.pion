@@ -500,7 +500,7 @@ fn StationEvents::replacements_committed(self : StationEvents, rows : Array[(Int
 fn update_last_attachments(b : sql::Burst, st : String, th : Int, old : base_codec::Json, next : base_codec::Json) -> sql::SqlResult[Unit] {
   if physical_equal(old, next) { return sql::SqlResult::Ok(()) }
   let raw = base_codec::json_stringify(j_without_keys(next, ["last", "read", "unread"]))
-  match b.run("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(raw), base_codec::json_str(st), base_codec::json_int(th)]) {
+  match store::thread_run(b, st, th, "row", "UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[base_codec::json_str(raw), base_codec::json_str(st), base_codec::json_int(th)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())
   }

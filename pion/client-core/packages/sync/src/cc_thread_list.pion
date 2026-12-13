@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "sql"
 import "store"
 
 fn HistoryLink::clear_thread_list(self : HistoryLink) -> Unit {
@@ -83,20 +84,21 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
     return
   }
   // A one-time legacy attachment-revision check (heard_epoch is None) must read the whole list.
+  let refused = match link.thread_refused {
+    Some(at) => self.rt.now() - at < CHANGES_RETRY_MS
+    None => false
+  }
   let held = if heard_epoch.is_none() {
     None
   } else {
     match link.thread_held {
-      Some(h) if self.thread_held_valid(st, h) => match link.thread_refused {
-        Some(at) if self.rt.now() - at < CHANGES_RETRY_MS => None
-        _ => Some(h)
-      }
+      Some(h) if self.thread_held_valid(st, h) => if refused { None } else { Some(h) }
       _ => { link.thread_held = None; None }
     }
   }
   // Freeze exactly the keys we can offer. The answer must supply every other listed row.
-  let gen = self.db.table_generation("thread")
-  let offered = match held {
+  let mut gen = self.db.table_generation("thread")
+  let mut offered = match held {
     Some(h) => match store::thread_since(self.db, st, h.gen) {
       Some(writes) => {
         for id in writes.rows.keys() { h.sums.remove(id) }
@@ -112,6 +114,16 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   link.clear_thread_list()
   let watch = store::watch_thread_list(self.db, st)
   link.thread_watch = watch
+  if offered.is_none() && attempt == 0 && heard_epoch.is_some() && !refused && watch.is_some() {
+    let gen_now = self.db.table_generation("thread")
+    match self.load_persisted_thread_held(st, link, gen_now) {
+      Some(h) => {
+        offered = Some(h)
+        gen = gen_now
+      }
+      None => ()
+    }
+  }
   self.ask_thread_list(st, link, offered, gen, watch, valid, connected, finish)
 }
 
@@ -177,6 +189,17 @@ fn ClientCore::ask_thread_list(
     finish(false, true)
   }
   let summary_cut = self.revision_cut(st)
+  let parse_reply = fn(status : Int) -> Bool {
+    if !valid() || !writable() { return false }
+    if status == 401 || status == 403 { return false }
+    if status < 200 || status >= 300 {
+      return body.is_some() && status == 404
+    }
+    match watch {
+      Some(_) => store::thread_covered(self.db, st, gen)
+      None => false
+    }
+  }
   let sent = self.station_read_k(st, path, "threads", fn(got : StationGot) -> Unit {
     if !valid() || !writable() { finish(false, false); return }
     let ev = match self.station_events(st) { Some(e) => e; None => { finish(false, false); return } }
@@ -246,7 +269,7 @@ fn ClientCore::ask_thread_list(
         finalize()
       }
     }
-  }, held=body, may=may, on_drop=dropped, on_lost_post=Some(lost))
+  }, held=body, may=may, on_drop=dropped, on_lost_post=Some(lost), parse_reply=parse_reply)
   if !sent { finish(false, false) }
 }
 
@@ -501,7 +524,8 @@ fn ClientCore::prepare_thread_held(
     }
   }
   let _ = self.rt.fork_quiet_named("thread-digests", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.thread_digests_k(st, link, next, rows, 0, current, fn(ex : effect::Exit[Unit]) -> Unit {
+    let fresh_sums : Array[(Int, String)] = []
+    self.thread_digests_k(st, link, next, rows, fresh_sums, 0, current, fn(ex : effect::Exit[Unit]) -> Unit {
       if link.thread_held.is_none() {
         match watch { Some(w) => w.release(); None => () }
       }
@@ -516,6 +540,7 @@ fn ClientCore::thread_digests_k(
   link : HistoryLink,
   next : ThreadHeld,
   rows : Array[base_codec::Json],
+  fresh_sums : Array[(Int, String)],
   start : Int,
   valid : () -> Bool,
   done : (effect::Exit[Unit]) -> Unit,
@@ -547,7 +572,11 @@ fn ClientCore::thread_digests_k(
     }
     bytes += size
     match thread_row_id(row) {
-      Some(id) => next.sums.set(id, protocol::digest(row))
+      Some(id) => {
+        let dig = protocol::digest(row)
+        next.sums.set(id, dig)
+        fresh_sums.push((id, dig))
+      }
       None => { done(effect::Exit::Succeeded(())); return }
     }
     // Only the digest builder owns the fresh array. Drop each row in its turn.
@@ -556,14 +585,108 @@ fn ClientCore::thread_digests_k(
   }
   if at == rows.length() {
     link.thread_held = Some(next)
+    if fresh_sums.length() > 0 && store::thread_list_trusted(self.db) {
+      self.persist_thread_digests(st, next, fresh_sums, valid)
+    }
     done(effect::Exit::Succeeded(()))
     return
   }
   effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
     if ex is effect::Exit::Succeeded(_) {
-      self.thread_digests_k(st, link, next, rows, at, valid, done)
+      self.thread_digests_k(st, link, next, rows, fresh_sums, at, valid, done)
     } else {
       done(ex)
     }
+  })
+}
+
+fn ClientCore::persist_thread_digests(
+  self : ClientCore,
+  st : String,
+  next : ThreadHeld,
+  fresh_sums : Array[(Int, String)],
+  valid : () -> Bool,
+) -> Unit {
+  let ev = match self.station_events(st) { Some(e) => e; None => return }
+  let _ = ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if !valid() || !self.thread_held_valid(st, next) {
+      return sql::SqlResult::Ok(())
+    }
+    let writes = match store::thread_since(self.db, st, next.gen) {
+      Some(w) => w
+      None => return sql::SqlResult::Ok(())
+    }
+    let st_json = base_codec::json_str(st)
+    let mut params : Array[base_codec::Json] = []
+    for pair in fresh_sums {
+      let (id, dig) = pair
+      if writes.rows.contains(id) || writes.water.contains(id) || writes.absent.contains(id) {
+        continue
+      }
+      params.push(st_json)
+      params.push(base_codec::json_int(id))
+      params.push(base_codec::json_str(dig))
+      if params.length() == 64 * 3 {
+        match insert_thread_digests(b, params) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => { params = [] }
+        }
+      }
+    }
+    insert_thread_digests(b, params)
+  })
+}
+
+fn insert_thread_digests(b : sql::Burst, params : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
+  if params.length() == 0 { return sql::SqlResult::Ok(()) }
+  let groups : Array[String] = []
+  for _ in 0..<(params.length() / 3) { groups.push("(?, ?, ?)") }
+  let statement = "INSERT OR REPLACE INTO thread_digest(station, id, digest) VALUES " + groups.join(", ")
+  match b.run(statement, params=params) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn ClientCore::load_persisted_thread_held(
+  self : ClientCore,
+  st : String,
+  link : HistoryLink,
+  gen_now : Int64,
+) -> Option[ThreadHeld] {
+  if !store::thread_list_trusted(self.db) { return None }
+  let owner = match self.db_account_sub { Some(sub) if sub.length() > 0 => sub; _ => return None }
+  let fence = self.history_fence(st, link.sweep)
+  if fence.ws.length() == 0 || self.membership.station_workspace(st) != fence.ws ||
+  self.membership.account_sub != owner || !self.history_read_permitted(st, fence) {
+    return None
+  }
+  let rows = match self.db.all(
+    "SELECT d.id, d.digest FROM thread_digest d JOIN thread t ON t.station = d.station AND t.id = d.id AND t.listed = 1 WHERE d.station = ? ORDER BY d.id LIMIT 8192",
+    params=[base_codec::json_str(st)],
+  ) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => return None
+  }
+  if rows.length() == 0 { return None }
+  let sums : Map[Int, String] = Map::new()
+  for row in rows {
+    if row.length() >= 2 {
+      let id = sql::col_int(row, 0)
+      let dig = sql::col_text(row, 1)
+      if id > 0 && dig.length() > 0 {
+        sums.set(id, dig)
+      }
+    }
+  }
+  if sums.length() == 0 { return None }
+  Some(ThreadHeld::{
+    owner,
+    db: self.db.id,
+    run: self.run_epoch,
+    fence,
+    gen: gen_now,
+    partial: true,
+    sums,
   })
 }

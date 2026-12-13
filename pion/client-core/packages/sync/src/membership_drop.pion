@@ -36,6 +36,7 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "slack_who",
     "moved",
     "shared_sidecar",
+    "thread_digest",
     "shared_meta",
     "shared_mark",
     "sync_tag",
@@ -53,7 +54,7 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
 /// - `draft` workspace-level new-chat draft (`WHERE station = ? AND chat = 'new'`)
 /// - `station` (`WHERE address = ?`, NEVER `station`!)
 /// - All 15 per-station base tables (`WHERE station = ?` and exact `substr(station, ...)` prefix)
-/// - All present optional tables (`md_kept`, `log_use`, `shared_sidecar`, `shared_meta`,
+/// - All present optional tables (`md_kept`, `log_use`, `shared_sidecar`, `thread_digest`, `shared_meta`,
 ///   `shared_mark`, `letter`, and `moved` strictly scoped to source `station` owned by `ws` —
 ///   NEVER deleting `moved` rows whose source `station` belongs to another workspace!)
 pub fn drop_workspace_sql_plan(
@@ -76,7 +77,7 @@ pub fn drop_workspace_sql_plan(
     } else if ot == "profile_pace" {
       has_profile_pace = true
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
-    ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" ||
+    ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "thread_digest" ||
     ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" {
       push_unique_str_ma(opt_station_tables, ot)
     }

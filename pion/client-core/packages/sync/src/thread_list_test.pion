@@ -1176,8 +1176,8 @@ test "thread list isolates a late loss and bounds consecutive lost posts" {
   let stale = tl_read_at(core, DL_ST, fs, "af.2", "POST /changed/threads")
   let late = fs.held[fs.next]
   fs.next += 1
-  let fresh = tl_read_at(core, DL_ST, fs, "af.3", "GET /threads")
-  fs.reply(200, [], "[{\"id\":11}]".to_bytes())
+  let fresh = tl_read_at(core, DL_ST, fs, "af.3", "POST /changed/threads")
+  fs.reply(200, [], "{\"order\":[11],\"rows\":[{\"id\":11}]}".to_bytes())
   let _ = rt.run_ready()
   late(effect::Exit::Failed(effect::EffectError::Custom("offline")))
   let _ = rt.run_ready()

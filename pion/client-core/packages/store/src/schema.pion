@@ -256,6 +256,28 @@ pub fn sql_ensure_shared_sidecar() -> String {
   ") WITHOUT ROWID;"
 }
 
+/// DDL for `thread_digest` sidecar table and its atomic invalidation triggers on `thread`.
+pub fn sql_ensure_thread_digest() -> String {
+  "CREATE TABLE IF NOT EXISTS thread_digest (\n" +
+  "  station TEXT NOT NULL,\n" +
+  "  id INTEGER NOT NULL,\n" +
+  "  digest TEXT NOT NULL,\n" +
+  "  PRIMARY KEY (station, id)\n" +
+  ") WITHOUT ROWID;\n" +
+  "CREATE TRIGGER IF NOT EXISTS thread_digest_drop_ins AFTER INSERT ON thread\n" +
+  "BEGIN\n" +
+  "  DELETE FROM thread_digest WHERE station = NEW.station AND id = NEW.id;\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS thread_digest_drop_upd AFTER UPDATE ON thread\n" +
+  "BEGIN\n" +
+  "  DELETE FROM thread_digest WHERE station = OLD.station AND id = OLD.id;\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS thread_digest_drop_del AFTER DELETE ON thread\n" +
+  "BEGIN\n" +
+  "  DELETE FROM thread_digest WHERE station = OLD.station AND id = OLD.id;\n" +
+  "END;"
+}
+
 /// DDL adding derived `chat` columns and covering partial `chat_recent` index (schema.ts `ensureChatColumns`).
 pub fn sql_ensure_chat_window_indexes() -> String {
   "DROP INDEX IF EXISTS chat_recent;\n" +
@@ -280,6 +302,10 @@ pub fn ensure_shared_sidecar(db : sql::Sql) -> sql::SqlResult[Unit] {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ensure_sync_tag(db)
   }
+}
+
+pub fn ensure_thread_digest(db : sql::Sql) -> sql::SqlResult[Unit] {
+  db.exec(sql_ensure_thread_digest())
 }
 
 pub fn ensure_sync_tag(db : sql::Sql) -> sql::SqlResult[Unit] {
