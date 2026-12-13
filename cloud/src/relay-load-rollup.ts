@@ -45,6 +45,14 @@ export const ROLLUP_SQL = {
   daily: "SELECT bytes, frames FROM relay_daily WHERE relay = ? AND day = ?",
 } as const;
 
+/** Reads of a relay's samples, each by their primary key for relay-load.ts (test/relay-rollup.test.ts holds their plans). */
+export const LOAD_SQL = {
+  /** A relay's newest sample (by the key's `at`, backwards: one row read). */
+  latest: "SELECT at FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1",
+  /** The relays with samples kept: those whose rollup is kept or marked to be made again (this file's, the triggers on `samples`). */
+  known: "SELECT relay FROM relay_rollup_meta UNION SELECT relay FROM relay_rollup_dirty UNION SELECT relay FROM probes",
+} as const;
+
 type Meta = { max_raw_at: number; sample_count: number; last_eff_at: number; last_load: string };
 /** A sample as it came (`raw`, its row's `at`) and as it is read (`at`). */
 type Read = Sample & { raw: number };
@@ -138,11 +146,27 @@ export function samplesGone(sql: SqlStorage, gone: Map<string, number>, relay: s
   for (const r of new Set([relay, ...gone.keys()])) if (!dirty.has(r)) sql.exec("DELETE FROM relay_rollup_dirty WHERE relay = ?", r);
 }
 
-/** What is kept of buckets and days older than every sample kept (`oldest`), and of relays with none left, gone. */
+/**
+ * What pruneRollup deletes, each relay's along its primary key: a bucket or day ends no later than `oldest` where its
+ * index is at most floor(oldest / its length) - 1 (`(bucket + 1) * step <= oldest`, kept bare so the key bounds it).
+ */
+export const PRUNE_SQL = {
+  buckets: "DELETE FROM relay_buckets WHERE relay = ? AND step = ? AND bucket <= ?",
+  daily: "DELETE FROM relay_daily WHERE relay = ? AND day <= ?",
+} as const;
+
+/**
+ * What is kept of buckets and days older than every sample kept (`oldest`), and of relays with none left, gone. A
+ * relay has buckets or days only with its `relay_rollup_meta` row (both written and taken out together: putPair,
+ * rebuildRelayRollup), so those rows name every relay to prune.
+ */
 export function pruneRollup(sql: SqlStorage, oldest: number): void {
-  for (const step of STEPS) sql.exec("DELETE FROM relay_buckets WHERE step = ? AND (bucket + 1) * ? <= ?", step, step, oldest);
-  sql.exec("DELETE FROM relay_daily WHERE (day + 1) * ? <= ?", DAY, oldest);
-  for (const { relay } of sql.exec<{ relay: string }>("SELECT relay FROM relay_rollup_meta WHERE sample_count <= 0").toArray()) rebuildRelayRollup(sql, relay);
+  const relays = sql.exec<{ relay: string; sample_count: number }>("SELECT relay, sample_count FROM relay_rollup_meta").toArray();
+  for (const { relay } of relays) {
+    for (const step of STEPS) sql.exec(PRUNE_SQL.buckets, relay, step, Math.floor(oldest / step) - 1);
+    sql.exec(PRUNE_SQL.daily, relay, Math.floor(oldest / DAY) - 1);
+  }
+  for (const { relay, sample_count } of relays) if (sample_count <= 0) rebuildRelayRollup(sql, relay);
 }
 
 /**

@@ -8,6 +8,7 @@ import { seedScale, type ScaleSpec } from "./admin-scale-seed.ts";
 import { codesByMade, pendingByMade, usersByMade, usersBySeen, workspacesByActive, workspacesByMade, workspacesUnseenByMade, RUN_BY_MACHINE, RUN_VERSIONS, type Query } from "../src/directory/admin-pages";
 import { GAP, relayLoadView } from "../src/relay-load-view";
 import type { Load } from "../src/relay-metrics";
+import type { HubLoad } from "../src/hub-load";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
 import { sockets, type Delivery } from "../src/directory";
 import type { Role, WorkspaceView } from "../src/types";
@@ -57,6 +58,24 @@ export class TelemetryLimiter extends ProductionTelemetryLimiter {
 }
 
 export class RelayLoad extends ProductionRelayLoad {
+  /** A query of a test's own on this object's tables, its rows. */
+  sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
+  }
+  /** How many rows of `hub_slots` the report wrote (each insert and each update of one counted). */
+  async hubSlotWrites(load: HubLoad): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS test_slot_writes (n INTEGER NOT NULL);
+      DELETE FROM test_slot_writes;
+      CREATE TRIGGER IF NOT EXISTS test_slot_insert AFTER INSERT ON hub_slots BEGIN INSERT INTO test_slot_writes (n) VALUES (1); END;
+      CREATE TRIGGER IF NOT EXISTS test_slot_update AFTER UPDATE ON hub_slots BEGIN INSERT INTO test_slot_writes (n) VALUES (1); END;`);
+    try {
+      await this.recordHubLoad(load);
+      return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM test_slot_writes").one().n;
+    } finally {
+      sql.exec("DROP TRIGGER test_slot_insert; DROP TRIGGER test_slot_update; DROP TABLE test_slot_writes;");
+    }
+  }
   hubRows() {
     const sql = this.ctx.storage.sql;
     return {
