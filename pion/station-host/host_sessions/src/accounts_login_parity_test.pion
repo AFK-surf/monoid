@@ -197,6 +197,29 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
+test "parity(accounts-login): only agy sign-ins select the Google OAuth menu in agy 1.5.30" {
+  let root = "/tmp/sf-login-agy-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  for scenario in [("agy", false), ("agy", true), ("codex", false)] {
+    let (runtime, enterprise) = scenario
+    for inherited in ["AGY_UNIFIED_LOGIN=1", ""] {
+      let env : Array[String] = []
+      if inherited != "" { env.push(inherited) }
+      match prepare_cli_login_spec(root, "profile", runtime, root + "/home", "", "", enterprise, 1L, env, words) {
+        Ok((_, _, _, kiro, agy)) => profile_login_finalize_pty_parts(kiro, agy, false)
+        Err((_, e)) => panic("prepare " + runtime + " sign-in: " + e)
+      }
+      let flags : Array[String] = []
+      for entry in env {
+        if entry.starts_with("AGY_UNIFIED_LOGIN=") { flags.push(entry) }
+      }
+      let expected = if runtime == "agy" { "AGY_UNIFIED_LOGIN=0" } else { inherited }
+      debug_assert(flags.join(",") == expected, runtime + " sign-in expected " + expected + ", got " + flags.join(","))
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
 test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI stripping, and Claude --claudeai --email" {
   let root = "/tmp/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
@@ -433,17 +456,41 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   debug_assert(field(garbled, "state") == "failed" && field(garbled, "detail").contains("Command failed: pi auth check --provider google-ai-ultra --json") && field(garbled, "detail").contains("TypeError: boom"), "anything else fails with its output")
   debug_assert(field(check(None), "state") == "failed", "a check that could not run")
 
-  // No quota endpoint: unsupported, as Devin's; a Pi subscription naming no plan is the plan's.
+  // No quota endpoint: unsupported with no detail; a Pi subscription naming no plan is the plan's.
   for plan in ["", "google-ai-ultra"] {
     match check_quota_static_dispatch("subscription", "pi", "", words, now, plan=plan) {
-      Some(q) => debug_assert(field(q, "state") == "unsupported" && field(q, "detail") == words.tr("station.quota.ultraUnsupported", []), "pi quota unsupported: " + plan)
+      Some(q) => debug_assert(field(q, "state") == "unsupported" && prop(q, "detail") is Null, "pi quota unsupported: " + plan)
       None => panic("pi subscription quota not answered")
     }
   }
   match check_quota_static_dispatch("subscription", "pi", "", words, now, plan="another") {
-    Some(q) => debug_assert(field(q, "detail") != words.tr("station.quota.ultraUnsupported", []), "another plan is not the Google AI Ultra plan's")
+    Some(q) => debug_assert(field(q, "state") == "unsupported", "another plan unsupported")
     None => ()
   }
+  // Email resolution from pi/auth.json + 7-day reauthAt in account.json and check result.
+  let _ = host_upkeep::write_private(phome + "/pi/auth.json", "{\"google-ai-ultra\":{\"access\":\"tok-pi\"}}\n")
+  // Real stat_raw parsing on an actual temp file + missing path.
+  let real_stat = ultra_stat_signed_in_ms(phome + "/pi/auth.json")
+  debug_assert(match real_stat { Some(ms) if ms > 0L => true; _ => false }, "ultra_stat_signed_in_ms reads real file mtime_ms")
+  debug_assert(ultra_stat_signed_in_ms(phome + "/pi/missing.json").is_none(), "ultra_stat_signed_in_ms returns None for missing file")
+  let mut got_tok = ""
+  let (resolved_email, resolved_reauth) = ultra_resolve_account_with(
+    pi,
+    phome,
+    fn(tok : String) -> Option[String] { got_tok = tok; Some("user@example.com") },
+    ultra_stat_signed_in_ms,
+  )
+  debug_assert(got_tok == "tok-pi" && resolved_email == Some("user@example.com"), "ultra email resolved")
+  let expected_reauth = match real_stat { Some(ms) => Some(ms + station_drivers::ULTRA_REAUTH_MS); None => None }
+  debug_assert(resolved_reauth == expected_reauth, "ultra 7-day reauthAt seeded from real auth.json mtime")
+  let ready_with_acct = ultra_check_with(now, pi, fn(_args : Array[String]) -> Option[(Int, String, String)] { Some((0, "{\"status\":\"ready\",\"provider\":\"google-ai-ultra\"}\n", "")) }, words, account=Some((resolved_email, resolved_reauth)))
+  debug_assert(field(ready_with_acct, "detail") == words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + "user@example.com", "check detail carries email")
+  debug_assert(match prop(ready_with_acct, "reauthAt") { Num(n, _) => Some(n.to_int64()) == expected_reauth; _ => false }, "check carries reauthAt")
+  // ultra_note_account creates parent dir before writing account.json.
+  let fresh_home = root + "/fresh-ultra-home"
+  let (noted_email, noted_at) = ultra_note_account(pi, fresh_home, Some("lin@example.com"), Some(now))
+  debug_assert(noted_email == Some("lin@example.com") && noted_at == Some(now), "ultra_note_account creates missing parent dir")
+  debug_assert(ultra_read_account(pi, fresh_home) == (Some("lin@example.com"), Some(now)), "ultra_read_account reads newly created account.json")
   match base_codec::json_parse("{\"id\":\"u\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}") {
     Ok(j) => debug_assert(host_upkeep::share_refusal(j).is_some(), "a pi subscription with no plan is not shared")
     Err(e) => panic(e)
@@ -503,4 +550,14 @@ test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follo
   debug_assert(field(at(Some("stale")), "detail") == words.tr("station.profile.ultraRefreshFailed", [("runtime", "Hermes Agent")]) + "\nstale", "could not renew names it")
   debug_assert(ultra_too_old(h, words) == words.tr("station.login.ultraTooOld", [("runtime", "Hermes Agent"), ("version", "2.0")]), "too old")
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "overview base profiles reuse only the same workspace, role and home scope" {
+  let a = host_mesh::Viewer::{ sub: "a", email: "a@example.com", name: "A", role: "owner", workspace: "one", home: true, device: "d", lock_base: None, lock_proof: None }
+  let key = profile_projection_key(Some(a))
+  debug_assert(key == profile_projection_key(Some(host_mesh::Viewer::{..a, device: "other"})), "same profiles across devices")
+  debug_assert(key != profile_projection_key(None), "station view")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, role: "member"})), "member view")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, workspace: "two"})), "other workspace")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, home: false})), "joined workspace")
 }

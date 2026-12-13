@@ -5,6 +5,10 @@ import "effect"
 import "sql"
 import "store"
 
+// Loading previews cannot be evicted. Every transition to Failed
+// touches the LRU, so none can survive above this capacity.
+let CHAT_PEEK_CAPACITY : Int = 64
+
 enum ChatPeekState {
   Idle
   Loading(Int64, Int64, Bool) // (run_version, start_delete_seq, dirty_refetch)
@@ -81,7 +85,7 @@ fn ChatPeekStore::touch_lru(self : ChatPeekStore, sk : String) -> Unit {
   for i in 0..<next.length() {
     self.order.push(next[i])
   }
-  while self.order.length() > 64 {
+  while self.order.length() > CHAT_PEEK_CAPACITY {
     let mut victim = -1
     for i in 0..<self.order.length() {
       match self.slots.get(self.order[i]) {
@@ -630,32 +634,7 @@ fn ClientCore::refresh_chat_peek_subs(
   final_st : String,
   final_sess : String,
 ) -> Unit {
-  let subs = self.router.active_subs_snapshot()
-  for i in 0..<subs.length() {
-    let (sid, topic) = subs[i]
-    if topic.name != "chatPeek" {
-      continue
-    }
-    let st = match topic.param("station") {
-      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
-      _ => self.station
-    }
-    let sess = match topic.param("session") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let (fst, fsess) = self.resolve_chat_peek_target(st, sess)
-    if (st == orig_st && sess == orig_sess) || (fst == final_st && fsess == final_sess) {
-      self.router.invalidate_sub_cache_by_id(sid)
-      match self.router.refresh_sub_force(sid) {
-        Some((t, sev)) => {
-          let (j, b) = self.encode_sub_event(t, sev)
-          self.emit_wire_out(j, bytes=b)
-        }
-        None => ()
-      }
-    }
-  }
+  self.refresh_peek_ids(self.peek_matching(orig_st, orig_sess, final_st, final_sess))
 }
 
 fn ClientCore::refresh_chat_peek_subs_for_station(
@@ -663,48 +642,7 @@ fn ClientCore::refresh_chat_peek_subs_for_station(
   station : String,
   only_keys : Option[Array[String]] = None,
 ) -> Unit {
-  let subs = self.router.active_subs_snapshot()
-  for i in 0..<subs.length() {
-    let (sid, topic) = subs[i]
-    if topic.name != "chatPeek" {
-      continue
-    }
-    let st = match topic.param("station") {
-      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
-      _ => self.station
-    }
-    let sess = match topic.param("session") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let (fst, fsess) = self.resolve_chat_peek_target(st, sess)
-    if fst != station && st != station {
-      continue
-    }
-    let matches_key = match only_keys {
-      None => true
-      Some(ks) => {
-        let mut hit = false
-        for j in 0..<ks.length() {
-          if ks[j] == fsess || ks[j] == sess {
-            hit = true
-            break
-          }
-        }
-        hit
-      }
-    }
-    if matches_key {
-      self.router.invalidate_sub_cache_by_id(sid)
-      match self.router.refresh_sub_force(sid) {
-        Some((t, sev)) => {
-          let (j, b) = self.encode_sub_event(t, sev)
-          self.emit_wire_out(j, bytes=b)
-        }
-        None => ()
-      }
-    }
-  }
+  self.refresh_peek_ids(self.peek_for_station(station, only_keys))
 }
 
 fn ClientCore::handle_chat_peek_sse_invalidate(
@@ -739,26 +677,8 @@ fn ClientCore::has_active_chat_peek_sub(
   final_st : String,
   final_sess : String,
 ) -> Bool {
-  let subs = self.router.active_subs_snapshot()
-  for i in 0..<subs.length() {
-    let (_sid, topic) = subs[i]
-    if topic.name != "chatPeek" {
-      continue
-    }
-    let st = match topic.param("station") {
-      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
-      _ => self.station
-    }
-    let sess = match topic.param("session") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let (fst, fsess) = self.resolve_chat_peek_target(st, sess)
-    if (st == orig_st && sess == orig_sess) || (fst == final_st && fsess == final_sess) {
-      return true
-    }
-  }
-  false
+  self.peek_readers.original_held(orig_st, orig_sess, self.station) ||
+  self.peek_destination_held(final_st, final_sess, None)
 }
 
 fn ClientCore::schedule_cold_chat_peek_fetch(

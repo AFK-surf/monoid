@@ -86,6 +86,9 @@ test "a rolling cache's kind" {
   k("natives-shell-apple-darwin-arm64-f4c138fb22fd25afa10653dc", "Some(natives-shell-apple-darwin-arm64)")
   k(h24 + "-" + h24, "Some(" + h24 + ")")
   k("mbui-ios-build-39731343052-1", "Some(mbui-ios-build)")
+  // the scale gate's corpus (pion/client-core/test/pion-scale-corpus.mjs --key): main's newest kept, the one before
+  // it pruned
+  k("pion-scale-corpus-v1-00de59052be45cd955e9b633", "Some(pion-scale-corpus-v1)")
   k("warp-1.0.21", "None")
   k("android-image-36-google_apis-x86_64-7", "None")
   k("android-ndk-28.2.13676358-Linux-X64", "None")
@@ -586,4 +589,85 @@ test "an old pin's toolchain saved back on main by an older commit's run leaves 
   let back = Cache::{ ..c, id: "old-2", key: pin_old, created: at("2026-12-10T14:45:00Z"), accessed: at("2026-12-10T14:45:00Z") }
   let second = select_prune_targets([current, back], main, heads, at("2026-12-10T14:52:00Z"), never_missing)
   cache_prune_must(ids_opt(second) == "Some([])", "14:52 " + ids_opt(second))
+}
+
+test "the scale gate's corpus keeps main's two newest, every other kind its newest" {
+  let heads = heads_of(["refs/heads/main"])
+  let t = iso_s("2026-12-10T20:00:00Z")
+  let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 30000000L, created: t, accessed: t }
+  let caches = [
+    Cache::{ ..c, id: "sc-1", key: "pion-scale-corpus-v1-111111111111111111111111", created: t - 900.0, accessed: t - 900.0 },
+    Cache::{ ..c, id: "sc-2", key: "pion-scale-corpus-v1-222222222222222222222222", created: t - 600.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "sc-3", key: "pion-scale-corpus-v1-333333333333333333333333", created: t, accessed: t },
+    Cache::{ ..c, id: "ml-1", key: "mbui-linux-moon-arm64-1111111111111111", created: t - 600.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "ml-2", key: "mbui-linux-moon-arm64-2222222222222222", created: t, accessed: t },
+  ]
+  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([ml-1, sc-1])", ids_opt(gone))
+  cache_prune_must(kept_of("pion-scale-corpus-v1") == 2 && kept_of("mbui-linux-moon-arm64") == 1, "kept_of")
+}
+
+test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfile and toolchain changes" {
+  let sha1 = "b48602f7ae6f199883e42c732efb1fad2bb82a0b"
+  let sha2 = "5ae7ac92ee606101a8dbb419a6a653334b9ed7ee"
+  let lock1 = "0edf13257d8a3389ed05320fd427cfa1b11ed01ca9e5345a2a54c9cdcd17797f"
+  let lock2 = "5dc4efd0fd061011e6c1dac6214e41fff054b5a7b269d862858e2e2a2dabeb94"
+  let locks1 = "e51722fc16772448"
+  let locks2 = "a1b2c3d4e5f60718"
+  let src1 = "3fc7e98fa4fe1e9b"
+  let src2 = "ef888aef42879f80"
+  let k = fn(key : String, want : String) { cache_prune_must(kind_str(kind_of(key)) == want, key + ": " + kind_str(kind_of(key))) }
+  let f = fn(key : String, want : String) { cache_prune_must(fam_str(family_of(key)) == want, key + ": " + fam_str(family_of(key))) }
+  // 1. <16-hex locks>-<YYYYMMDD>-<bucket>
+  let desktop_a = "pion-ui-cas-desktop-win-x64-win-x64-v2-" + sha1 + "-" + locks1 + "-20261213-0"
+  let desktop_b = "pion-ui-cas-desktop-win-x64-win-x64-v2-" + sha1 + "-" + locks2 + "-20261213-1"
+  k(desktop_a, "Some(pion-ui-cas-desktop-win-x64-win-x64-v2-" + sha1 + ")")
+  f(desktop_a, "Some(pion-ui-cas-desktop-win-x64-win-x64, true)")
+  // 2. <16-hex locks>-<run_id>-<attempt>
+  let preview_a = "pion-ui-cas-preview-ios-darwin-arm64-v2-" + sha1 + "-" + locks1 + "-49065559304-1"
+  let preview_b = "pion-ui-cas-preview-ios-darwin-arm64-v2-" + sha1 + "-" + locks2 + "-49065559305-1"
+  k(preview_a, "Some(pion-ui-cas-preview-ios-darwin-arm64-v2-" + sha1 + ")")
+  f(preview_a, "Some(pion-ui-cas-preview-ios-darwin-arm64, true)")
+  // 3. <64-hex lock_hash>-<16-hex src_hash>
+  let host_a = "pion-ui-cas-host-win-x64-v2-" + sha1 + "-" + lock1 + "-" + src1
+  let host_b = "pion-ui-cas-host-win-x64-v2-" + sha1 + "-" + lock2 + "-" + src2
+  let ui_win = "pion-ui-cas-ui-win-arm64-v2-" + sha1 + "-" + lock1 + "-" + src1
+  k(host_a, "Some(pion-ui-cas-host-win-x64-v2-" + sha1 + ")")
+  k(ui_win, "Some(pion-ui-cas-ui-win-arm64-v2-" + sha1 + ")")
+  f(host_a, "Some(pion-ui-cas-host-win-x64, true)")
+  f(ui_win, "Some(pion-ui-cas-ui-win-arm64, true)")
+  // Existing 1-hash and 2-part run_id forms still fold to the same kind.
+  k("pion-ui-cas-client-core-linux-x64-v2-" + sha1 + "-49065559304-1", "Some(pion-ui-cas-client-core-linux-x64-v2-" + sha1 + ")")
+  k("pion-ui-cas-linux-x64-v10-" + sha1 + "-" + lock1, "Some(pion-ui-cas-linux-x64-v10-" + sha1 + ")")
+  // Regression: non-pion-ui-cas keys keep their exact existing kind and family behavior.
+  k("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677)")
+  f("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677, false)")
+  // End-to-end select_prune_targets: same pion_sha with rotated lockfile hashes immediately prunes older entries.
+  let h = 3600.0
+  let mb = 1000000L
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let t = iso_s("2026-12-13T04:00:00Z")
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 70L * mb, created: t, accessed: t }
+  let same_sha = [
+    Cache::{ ..c, id: "d1", key: desktop_a, created: t - 600.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "d2", key: desktop_b, created: t, accessed: t },
+    Cache::{ ..c, id: "p1", key: preview_a, created: t - 600.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "p2", key: preview_b, created: t, accessed: t },
+    Cache::{ ..c, id: "h1", key: host_a, created: t - 600.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "h2", key: host_b, created: t, accessed: t },
+  ]
+  let gone = select_prune_targets(same_sha, main, heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([p1, h1, d1])", ids_opt(gone))
+  // End-to-end stale_family_caches: changing pion_sha or v<N> retires the old composite variant after 12h idle.
+  let desktop_new_sha = "pion-ui-cas-desktop-win-x64-win-x64-v2-" + sha2 + "-" + locks2 + "-20261213-1"
+  let host_new_ver = "pion-ui-cas-host-win-x64-v3-" + sha2 + "-" + lock2 + "-" + src2
+  let family_roll = [
+    Cache::{ ..c, id: "d-old", key: desktop_a, created: t - 24.0 * h, accessed: t - 12.0 * h },
+    Cache::{ ..c, id: "d-new", key: desktop_new_sha, created: t - 60.0, accessed: t - 60.0 },
+    Cache::{ ..c, id: "h-old", key: host_a, created: t - 24.0 * h, accessed: t - 12.0 * h },
+    Cache::{ ..c, id: "h-new", key: host_new_ver, created: t - 60.0, accessed: t - 60.0 },
+  ]
+  let retired = select_prune_targets(family_roll, main, heads, t, never_missing)
+  cache_prune_must(ids_opt(retired) == "Some([h-old, d-old])", ids_opt(retired))
 }

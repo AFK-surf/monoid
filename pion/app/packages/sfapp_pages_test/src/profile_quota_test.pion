@@ -12,13 +12,12 @@ import "signals"
 import "ui"
 import "utf16"
 
-// A profile in the sidebar, with its station offline and three allowance windows.
+// A profile in the sidebar, with its station offline and three allowance windows; its card shows the tightest of them.
 
 ///|
-fn profile_quota_tester(platform : Int, maximum? : Bool, wider_digits? : Double, two? : Bool, fourth? : Bool, own? : Bool) -> (ui::Tester, signals::Signal[Bool]) {
+fn profile_quota_tester(platform : Int, maximum? : Bool, wider_digits? : Double, fourth? : Bool, own? : Bool) -> (ui::Tester, signals::Signal[Bool]) {
   let maximum = match maximum { Some(v) => v, None => false }
   let wider_digits = match wider_digits { Some(v) => v, None => 0.0 }
-  let two = match two { Some(v) => v, None => false }
   let fourth = match fourth { Some(v) => v, None => false }
   let own = match own { Some(v) => v, None => false }
 
@@ -28,9 +27,6 @@ fn profile_quota_tester(platform : Int, maximum? : Bool, wider_digits? : Double,
   let windows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("5H")), ("left", codec::Json::Number(if maximum { 100.0 } else { 62.0 }, Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("W")), ("left", codec::Json::Number(if maximum { 100.0 } else { 19.0 }, Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("M")), ("left", codec::Json::Number(if maximum { 100.0 } else { 97.0 }, Option::None)), ("level", codec::Json::String("ok"))]))]
   if fourth {
     windows.push(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("2D")), ("left", codec::Json::Number(100.0, Option::None)), ("level", codec::Json::String("ok"))])))
-  }
-  if two {
-    windows.pop() |> ignore
   }
   // (a model's own week in the month's place: marked by the model, wider than a length's mark)
   if own {
@@ -52,121 +48,109 @@ fn profile_quota_tester(platform : Int, maximum? : Bool, wider_digits? : Double,
 }
 
 ///|
-test "two allowance windows keep their marks beside their figures when they fit" {
-  let (t, _) = profile_quota_tester(2, wider_digits=0.3, two=true)
-  sfdesk::wide.side_w.set(sfdesk::side_min)
-  t.draw()
-  let runs = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
-  let shown = collections::arr_map(runs, fn(r) { r.text })
-  for words in ["5h", "62%", "周", "19%"] {
-    if !(shown.contains(words)) { panic("assertion failed at profile_quota_test.mbt:76: \{words}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
+/// The words drawn on `title`'s card in the sidebar (`side`: where its titles start): those whose middle is on its
+/// title's line or the card's, between its title's top and the next title's (`next`, none: the window's foot).
+fn card_runs(t : ui::Tester, title : String, next? : String) -> Array[ui::TextRun] {
+  let next = match next { Some(x) => x, None => "" }
+  let runs = t.text_runs()
+  let named = fn(name : String) {
+    let found = collections::arr_filter(runs, fn(r) {
+      r.text == name ||
+      (r.text.ends_with("…") && utf16::len(r.text) > 4 && name.starts_with(utf16::slice(r.text, 0, utf16::len(r.text) - 1)))
+    })
+    if found.length() == 0 { Option::None } else { Some(collections::arr_fold(found, found[0], fn(a, r) { if r.x0 < a.x0 { r } else { a } })) }
   }
-  let chip_words = collections::arr_filter(runs, fn(r) { ["5h", "62%", "周", "19%"].contains(r.text) })
-  if !(collections::arr_iter(chip_words).all(fn(r) { r.top == chip_words[0].top })) { panic("assertion failed at profile_quota_test.mbt:79: \{repr_array(collections::arr_map(chip_words, fn(x) { invar_dbg_text_run(x) }))}") }
-  if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:80") }
+  let own = match named(title) {
+    Some(r) => r
+    Option::None => halt::saying("no \{title} in \{repr_array(collections::arr_map(runs, fn(r) { utf16::debug_quote(r.text) }))}", loc="src/sfapp_pages_test/profile_quota_test.mbt:card_runs@stillfail")
+  }
+  let foot = if next == "" { t.h } else { collections::opt_map(named(next), fn(r) { r.top }).unwrap_or(t.h) }
+  let right = own.x0 + sfdesk::wide.side_w.get() - 30.0
+  // (a card of two bars stands taller than its title's line: what is over it from its top)
+  collections::arr_filter(runs, fn(r) { r.top >= own.top - 12.0 && r.top < foot - 12.0 && r.x0 > own.x0 && r.x1 <= right })
 }
 
 ///|
-test "three full allowance windows still fit in the narrowest sidebar" {
-  for pair in [(0, 0.0), (2, 0.0), (2, 0.3)] { let (platform, digits) = pair;
-    let (t, _) = profile_quota_tester(platform, maximum=true, wider_digits=digits)
-    sfdesk::wide.side_w.set(sfdesk::side_min)
-    t.draw()
-    let runs = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
-    let shown = collections::arr_map(runs, fn(r) { r.text })
-    if !(collections::arr_filter(shown, fn(s) { s == "100%" }).length() == 3) { panic("assert_eq failed at profile_quota_test.mbt:91: \{platform}, \{dmath::format_double_shortest(digits)}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
-    let marks = ["5h", "周", "月"]
-    for mark in marks {
-      if !(shown.contains(mark)) { panic("assertion failed at profile_quota_test.mbt:94: \{platform}, \{dmath::format_double_shortest(digits)}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
-    }
-    // Every window keeps its mark beside its figure in a standard capsule, wrapping to a second line when the
-    // narrowest sidebar cannot hold all three on one line.
-    let mks = collections::arr_filter(runs, fn(r) { marks.contains(r.text) })
-    let values = collections::arr_filter(runs, fn(r) { r.text == "100%" })
-    for i in 0..<3 {
-      if !(mks[i].top == values[i].top) { panic("assert_eq failed at profile_quota_test.mbt:101: \{platform}, \{dmath::format_double_shortest(digits)}: \{repr_array(collections::arr_map(mks, fn(x) { invar_dbg_text_run(x) }))} \{repr_array(collections::arr_map(values, fn(x) { invar_dbg_text_run(x) }))}") }
-    }
-    if !(values[0].top <= values[1].top && values[1].top <= values[2].top &&
-      (if digits == 0.0 { values[0].top == values[1].top } else { true })) { panic("assertion failed at profile_quota_test.mbt:103: \{platform}, \{dmath::format_double_shortest(digits)}: \{repr_array(collections::arr_map(values, fn(x) { invar_dbg_text_run(x) }))}") }
-    if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:108") }
-  }
-}
-
-///|
-test "a model's own week, marked by the model, still fits beside the account's windows in the narrowest sidebar" {
-  for pair in [(0, 0.0), (2, 0.0), (2, 0.3)] { let (platform, digits) = pair;
-    let (t, _) = profile_quota_tester(platform, maximum=true, wider_digits=digits, own=true)
-    sfdesk::wide.side_w.set(sfdesk::side_min)
-    t.draw()
-    let runs = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
-    let shown = collections::arr_map(runs, fn(r) { r.text })
-    let marks = ["5h", "周", "Fable"]
-    for mark in marks {
-      if !(collections::arr_filter(shown, fn(s) { s == mark }).length() == 1) { panic("assert_eq failed at profile_quota_test.mbt:122: \{platform}, \{dmath::format_double_shortest(digits)}: \{mark}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
-    }
-    let mks = collections::arr_filter(runs, fn(r) { marks.contains(r.text) })
-    let values = collections::arr_filter(runs, fn(r) { r.text == "100%" })
-    if !(values.length() == 3) { panic("assert_eq failed at profile_quota_test.mbt:126: \{platform}, \{dmath::format_double_shortest(digits)}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
-    for i in 0..<3 {
-      if !(mks[i].top == values[i].top) { panic("assert_eq failed at profile_quota_test.mbt:128: \{platform}, \{dmath::format_double_shortest(digits)}: \{repr_array(collections::arr_map(mks, fn(x) { invar_dbg_text_run(x) }))} \{repr_array(collections::arr_map(values, fn(x) { invar_dbg_text_run(x) }))}") }
-    }
-    if !(values[0].top <= values[1].top && values[0].top < values[2].top &&
-      (if digits == 0.0 { values[0].top == values[1].top } else { true })) { panic("assertion failed at profile_quota_test.mbt:130: \{platform}, \{dmath::format_double_shortest(digits)}: \{repr_array(collections::arr_map(values, fn(x) { invar_dbg_text_run(x) }))}") }
-    if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:135") }
-  }
-}
-
-///|
-test "four allowance windows stay readable in the narrowest sidebar" {
-  let (t, _) = profile_quota_tester(2, maximum=true, wider_digits=0.3, fourth=true)
-  sfdesk::wide.side_w.set(sfdesk::side_min)
-  t.draw()
-  let runs = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
-  let shown = collections::arr_map(runs, fn(r) { r.text })
-  for mark in ["5h", "周", "月", "2d"] {
-    if !(shown.contains(mark)) { panic("assertion failed at profile_quota_test.mbt:147: \{mark}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
-  }
-  if !(collections::arr_filter(shown, fn(s) { s == "100%" }).length() == 4) { panic("assert_eq failed at profile_quota_test.mbt:149: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
-  let values = collections::arr_filter(runs, fn(r) { r.text == "100%" })
-  if !(values[0].top <= values[1].top && values[1].top <= values[2].top && values[2].top <= values[3].top &&
-    values[0].top < values[3].top) { panic("assertion failed at profile_quota_test.mbt:151: \{repr_array(collections::arr_map(values, fn(x) { invar_dbg_text_run(x) }))}") }
-  if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:156") }
-}
-
-///|
-test "a profile's offline state and its three allowance windows each have room to read" {
-  for platform in [0, 2] {
-    let (t, online) = profile_quota_tester(platform)
-    // Read the lines actually drawn in the sidebar. The alternative placements of the chips are built too, but only
-    // one is drawn; looking up the first text node could inspect an alternative that was left out.
-    let sidebar_runs = fn() { collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 }) }
-    let whole = fn(phase : String) {
-      let shown = collections::arr_map(sidebar_runs(), fn(r) { r.text })
-      for words in ["5h", "62%", "周", "19%", "月", "97%"] {
-        if !(shown.contains(words)) { panic("assertion failed at profile_quota_test.mbt:169: \{platform}: \{phase}: \{words}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
-      }
-    }
-    whole("offline")
-    // The state is not beside the figures: even a long station name cannot squeeze the three chips.
-    let state = collections::arr_filter(sidebar_runs(), fn(r) { r.text == "Willow 离线" })[0]
-    let first = collections::arr_filter(sidebar_runs(), fn(r) { r.text == "5h" })[0]
-    if !(first.top >= state.bottom) { panic("assertion failed at profile_quota_test.mbt:176: state \{invar_dbg_text_run(state)}, first chip \{invar_dbg_text_run(first)}") }
-    if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:177") }
-    // Coming back takes the state line away: where the account can be used is its page's, not the row's (the user,
-    // 2026-11-14), so the allowance comes up under its name.
+test "an account's card shows the tightest of its windows on its name's line, at each sidebar width" {
+  for case in [(0, 0.0), (2, 0.0), (2, 0.3)] {
+    let (platform, digits) = case
+    let (t, online) = profile_quota_tester(platform, wider_digits=digits)
     online.set(true)
     t.draw()
     t.run_for(ui::move_most_ms)
-    if !(collections::arr_iter(sidebar_runs()).all(fn(r) { r.text != "Willow 可用" && r.text != "Willow 离线" })) { panic("assertion failed at profile_quota_test.mbt:183: expected true") }
-    whole("online")
-    let title = collections::arr_filter(sidebar_runs(), fn(r) { r.text == "lin@example.com" })[0]
-    let up = collections::arr_filter(sidebar_runs(), fn(r) { r.text == "5h" })[0]
-    if !(up.top < first.top && up.top >= title.bottom) { panic("assertion failed at profile_quota_test.mbt:187: title \{invar_dbg_text_run(title)}, first chip \{invar_dbg_text_run(up)}") }
-    // The person's narrowest sidebar still keeps all three windows whole.
+    for side in [sfdesk::wide.side_w.get(), sfdesk::side_min, sfdesk::side_max] {
+      sfdesk::wide.side_w.set(side)
+      t.draw()
+      let at = "\{platform} \{dmath::format_double_shortest(digits)} \{dmath::format_double_shortest(side)}"
+      let title = collections::arr_filter(t.text_runs(), fn(r) { r.text == "lin@example.com" || r.text.starts_with("lin@") })[0]
+      let on = collections::arr_map(card_runs(t, "lin@example.com"), fn(r) { r.text })
+      // (周 has least left of 5h's 62, 周's 19 and 月's 97: it alone, whole)
+      if !(on.contains("周") && on.contains("19%")) { panic("assertion failed at profile_quota_test.mbt:tightest: \{at}: \{repr_array(collections::arr_map(on, fn(x) { utf16::debug_quote(x) }))}") }
+      for other in ["5h", "62%", "月", "97%"] {
+        if on.contains(other) { panic("assertion failed at profile_quota_test.mbt:others: \{at}: \{other} on the card") }
+      }
+      // (on its name's line, after its name's start)
+      for r in collections::arr_filter(card_runs(t, "lin@example.com"), fn(r) { r.text == "周" || r.text == "19%" }) {
+        let middle = (r.top + r.bottom) / 2.0
+        if !(middle > title.top && middle < title.bottom && r.x0 > title.x0) { panic("assertion failed at profile_quota_test.mbt:line: \{at}: \{invar_dbg_text_run(r)} by \{invar_dbg_text_run(title)}") }
+      }
+      if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:squeeze: " + at) }
+    }
+  }
+}
+
+///|
+test "an account with every window whole shows the first of them, however many it has" {
+  for fourth in [false, true] {
+    let (t, online) = profile_quota_tester(2, maximum=true, wider_digits=0.3, fourth=fourth)
+    online.set(true)
+    t.draw()
+    t.run_for(ui::move_most_ms)
     sfdesk::wide.side_w.set(sfdesk::side_min)
     t.draw()
-    whole("narrow")
-    if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:192") }
+    let on = collections::arr_map(card_runs(t, "lin@example.com"), fn(r) { r.text })
+    if !(collections::arr_filter(on, fn(s) { s == "100%" }).length() == 1 && on.contains("5h")) { panic("assertion failed at profile_quota_test.mbt:whole: \{fourth}: \{repr_array(collections::arr_map(on, fn(x) { utf16::debug_quote(x) }))}") }
+    for other in ["周", "月", "2d"] {
+      if on.contains(other) { panic("assertion failed at profile_quota_test.mbt:whole-others: \{fourth}: \{other}") }
+    }
+    if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:whole-squeeze") }
+  }
+}
+
+///|
+test "a model's own week stays off the card: the account's own windows' tightest shows" {
+  for platform in [0, 2] {
+    let (t, online) = profile_quota_tester(platform, own=true)
+    online.set(true)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let shown = collections::arr_map(collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 }), fn(r) { r.text })
+    if !(shown.contains("周") && shown.contains("19%")) { panic("assertion failed at profile_quota_test.mbt:own: \{platform}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
+    if shown.contains("Fable") || shown.contains("46%") { panic("assertion failed at profile_quota_test.mbt:own-fable: \{platform}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
+  }
+}
+
+///|
+test "a profile whose station is offline says so at its card's end, its bar back as it comes back" {
+  for platform in [0, 2] {
+    let (t, online) = profile_quota_tester(platform)
+    let side = fn() { collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 }) }
+    // (its name cut short where touch's words are wider: a run says the whole of it)
+    let title = collections::arr_filter(side(), fn(r) { r.text == "lin@example.com" })[0]
+    let state = collections::arr_filter(side(), fn(r) { r.text == "Willow 离线" })
+    if !(state.length() == 1 && (state[0].top - title.top).abs() <= 2.0 && state[0].x0 > title.x0) { panic("assertion failed at profile_quota_test.mbt:offline: \{platform}: \{repr_array(collections::arr_map(state, fn(x) { invar_dbg_text_run(x) }))} by \{invar_dbg_text_run(title)}") }
+    if collections::arr_iter(side()).any(fn(r) { r.text.ends_with("%") }) { panic("assertion failed at profile_quota_test.mbt:offline-bar: \{platform}") }
+    if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:offline-squeeze") }
+    online.set(true)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let shown = collections::arr_map(side(), fn(r) { r.text })
+    if shown.contains("Willow 离线") || shown.contains("Willow 可用") { panic("assertion failed at profile_quota_test.mbt:online-state: \{platform}") }
+    if !(shown.contains("周") && shown.contains("19%")) { panic("assertion failed at profile_quota_test.mbt:online: \{platform}: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
+    sfdesk::wide.side_w.set(sfdesk::side_min)
+    t.draw()
+    if !(collections::arr_map(side(), fn(r) { r.text }).contains("19%")) { panic("assertion failed at profile_quota_test.mbt:online-narrow: \{platform}") }
+    if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:online-squeeze") }
   }
 }
 
@@ -245,209 +229,40 @@ fn several_tester(platform : Int, digits : Double, row? : String, left? : Int, a
 }
 
 ///|
-/// Each row with an allowance in the sidebar of several_tester, from the top: where its first capsule starts (its box,
-/// none where it has none) and how tall it is; the words of every chip drawn in those rows (nothing else is under a
-/// fine account's title); where the titles start; the widest room between two capsules side by side in each row.
-fn several_rows(t : ui::Tester) -> (Array[Option[Double]], Array[Double], Array[String], Double, Array[Double]) {
-  let titles = [
-    "claude1@example.com", "claude2@example.com", "claude3@example.com", "claude4@example.com", "claude5@example.com",
-    "ChatGPT 团队", "备用 key",
-  ]
-  let runs = t.text_runs()
-  // (the sidebar's: the title furthest left, a page beside it may say it again; whole, or cut to … where narrow)
-  // (the last, 备用 key, only where the row above it ends: under the window's foot where the rows above are tall)
-  let titled = fn(title : String) {
-    collections::arr_filter(runs, fn(r) {
-      r.text == title ||
-      (r.text.ends_with("…") && utf16::len(r.text) > 4 && title.starts_with(utf16::slice(r.text, 0, utf16::len(r.text) - 1)))
-    })
-  }
-  // (where the sidebar's titles start: the first's furthest left; a page beside drawing one again is not the sidebar's)
-  let side_x = collections::arr_fold(titled(titles[0]), dmath::inf(), fn(a, r) { if r.x0 < a { r.x0 } else { a } })
-  let title_runs = collections::arr_mapi(titles, fn(i, title) {
-    let found = collections::arr_filter(titled(title), fn(r) { (r.x0 - side_x).abs() < 0.5 })
-    if found.length() == 0 && i == titles.length() - 1 {
-      return None
-    }
-    if found.length() > 0 {
-
-      Some(collections::arr_fold(found, found[0], fn(a, r) { if r.x0 < a.x0 { r } else { a } }))
-    } else { halt::saying("no \{title} in \{repr_array(collections::arr_map(collections::arr_map(runs, fn(r) { r.text }), fn(e) { utf16::debug_quote(e) }))}", loc="src/sfapp_pages_test/profile_quota_test.mbt:317:37-317:103@stillfail") }
-  })
-  let tops = collections::arr_map(title_runs, fn(r) {
-    match r {
-      Some(r) => r.top
-      None => t.h
-    }
-  })
-  let first_title = collections::opt_unwrap(title_runs[0])
-  let right = first_title.x0 + sfdesk::wide.side_w.get() - 30.0
-  let boxes = t.boxes_held()
-  let starts : Array[Option[Double]] = []
-  let heights : Array[Double] = []
-  let words : Array[String] = []
-  let gaps : Array[Double] = []
-  for k in 0..<(titles.length() - 1) {
-    let (top, next) = (tops[k], tops[k + 1])
-    heights.push(next - top)
-    let in_row = collections::arr_filter(runs, fn(r) { r.top > top && r.top < next && r.x1 < right })
-    // (the chips' words, not the next group's heading)
-    for r in in_row {
-      if !["ChatGPT 订阅", "API key"].contains(r.text) {
-        words.push(r.text)
-      }
-    }
-    let mut first : Option[Double] = Option::None
-    let capsules : Array[(Double, Double, Double)] = []
-    for r in collections::arr_filter(in_row, fn(r) { r.text.ends_with("%") }) {
-      // (its capsule: the narrowest round box of a chip's height round it, not its fill's square parts)
-      let middle = (r.top + r.bottom) / 2.0
-      let around = collections::arr_filter(boxes, fn(b) {
-        (b.h - sf::fill_chip_small_h).abs() < 0.01 &&
-        b.radius > 0.0 &&
-        b.x <= r.x0 &&
-        b.x + b.w >= r.x1 &&
-        b.y <= middle &&
-        b.y + b.h >= middle
-      })
-      if around.length() > 0 {
-
-        let capsule = collections::arr_fold(around, around[0], fn(a, b) { if b.w < a.w { b } else { a } })
-        let x = capsule.x
-        capsules.push((capsule.y, capsule.x, capsule.x + capsule.w))
-        first = Some(match first {
-          Some(f) => if x < f { x } else { f }
-          Option::None => x
-        })
-      } else { { panic("abort: fail at profile_quota_test.mbt:356: \{titles[k]}: \{r.text} in no capsule") } }
-    }
-    starts.push(first)
-    // (the widest room between two capsules side by side in a line of the row)
-    collections::arr_sort_by(capsules, fn(a, b) { if a.0 != b.0 { a.0.compare(b.0) } else { a.1.compare(b.1) } })
-    let mut widest = 0.0
-    for i in 1..<capsules.length() {
-      if capsules[i].0 == capsules[i - 1].0 {
-        widest = sf::dmax(widest, capsules[i].1 - capsules[i - 1].2)
-      }
-    }
-    gaps.push(widest)
-  }
-  (starts, heights, words, first_title.x0, gaps)
-}
-
-///|
-test "a list of five accounts' allowances: every row's chips start where its mark does, at each sidebar width, whatever is spent" {
+test "a list of accounts' cards: one bar each, one a pool of Antigravity's, spent ones barless, at each sidebar width" {
   for case in [(0, 0.0), (2, 0.3)] {
     let (platform, digits) = case
-    let t = several_tester(platform, digits)
+    let t = several_tester(platform, digits, agy=true)
     let own = sfdesk::wide.side_w.get()
-    // (what a person can drag it to, side_min to side_max)
-    let widths = [own, (own + sfdesk::side_min) / 2.0, sfdesk::side_min, own + 60.0, sfdesk::side_max]
-    let seen : Array[(Array[Option[Double]], Array[Double])] = []
-    for side in widths {
+    for side in [own, (own + sfdesk::side_min) / 2.0, sfdesk::side_min, own + 60.0, sfdesk::side_max] {
       sfdesk::wide.side_w.set(side)
       t.draw()
-      let (starts, heights, words, text_x, gaps) = several_rows(t)
       let at = "\{platform} \{dmath::format_double_shortest(digits)} \{dmath::format_double_shortest(side)}"
-      // (a) the rows with a leading 5h window (claude1, claude2, claude5, ChatGPT) start at the mark's left edge;
-      // claude3 and claude4 omit 5h and show its dashed slot so their first capsule (周) aligns in column 2.
-      let shown = collections::arr_filter_map(starts, fn(s) { s })
-      if !(shown.length() == 6) { panic("assert_eq failed at profile_quota_test.mbt:396: \{at}: \{repr_array(collections::arr_map(starts, fn(x) { match (x) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" } }))}") }
-      // (the mark's left edge: the text is the mark and the row's gap, S2, in from it)
-      let mark_x = text_x - sf::nav_mark_side - ui::Space::S2.px()
-      for idx in [0, 1, 4, 5] {
-        if !((shown[idx] - mark_x).abs() < 0.01) { panic("assertion failed at profile_quota_test.mbt:400: \{at}: row \{idx} first capsule starts at \{dmath::format_double_shortest(shown[idx])}, the mark at \{dmath::format_double_shortest(mark_x)} (\{repr_array(collections::arr_map(starts, fn(x) { match (x) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" } }))})") }
+      let figures = fn(title : String, next : String) { collections::arr_filter(card_runs(t, title, next=next), fn(r) { r.text.ends_with("%") }) }
+      // (those that can be used: one bar, its window marked beside its figure, whole)
+      for pair in [("claude4@example.com", "claude1@example.com"), ("claude1@example.com", "claude2@example.com"), ("ChatGPT 团队", "agy@example.com")] {
+        let (title, next) = pair
+        let figs = figures(title, next)
+        let on = card_runs(t, title, next=next)
+        if !(figs.length() == 1 && on.length() == 2) { panic("assertion failed at profile_quota_test.mbt:one-bar: \{at}: \{title}: \{repr_array(collections::arr_map(on, fn(x) { invar_dbg_text_run(x) }))}") }
+        if !(on[0].top == on[1].top) { panic("assertion failed at profile_quota_test.mbt:one-line: \{at}: \{title}") }
       }
-      if !((shown[2] - shown[3]).abs() < 0.01 &&
-        shown[2] >= mark_x - 0.01 &&
-        (if platform == 0 && side >= own { shown[2] > mark_x + 20.0 } else { true })) { panic("assertion failed at profile_quota_test.mbt:405: \{at}: claude3/claude4 missing 5h alignment vs mark_x (\{dmath::format_double_shortest(mark_x)}): \{repr_array(collections::arr_map(starts, fn(x) { match (x) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" } }))}") }
-      // (one way for a list's rows: claude1 and claude2 have three windows, claude3 and claude4 two, each pair as tall)
-      if !(heights[0] == heights[1] && heights[2] == heights[3]) { panic("assertion failed at profile_quota_test.mbt:412: \{at}: rows \{repr_array(collections::arr_map(heights, fn(x) { dmath::format_double_shortest(x) }))}") }
-      // (each way of a row's chips from the start, never spread to the row's ends: no more room between two side by
-      // side than a mark wider than its chip leaves)
-      if !(collections::arr_iter(gaps).all(fn(g) { g < 16.0 })) { panic("assertion failed at profile_quota_test.mbt:415: \{at}: room between capsules \{repr_array(collections::arr_map(gaps, fn(x) { dmath::format_double_shortest(x) }))}") }
-      // (b) every chip whole
-      if !(collections::arr_iter(words).all(fn(w) { !w.ends_with("…") })) { panic("assertion failed at profile_quota_test.mbt:417: \{at}: \{repr_array(collections::arr_map(words, fn(x) { utf16::debug_quote(x) }))}") }
-      if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:418: " + at) }
-      seen.push((starts, heights))
-    }
-    // (c) an account's figures all spent or all left: every row still starts where it did, at each width, and the
-    // list's rows still take one way (each pair of as many windows as tall)
-    for change in [(0, "ws1/st1/cc", 100), (0, "ws1/st1/cc", 0), (2, "ws1/st1/claude-3", 100), (4, "ws1/st1/claude-5", 0)] {
-      let (_, row, left) = change
-      let t = several_tester(platform, digits, row=row, left=left)
-      for i, side in widths {
-        sfdesk::wide.side_w.set(side)
-        t.draw()
-        let (starts, heights, _, _, _) = several_rows(t)
-        let at = "\{platform} \{dmath::format_double_shortest(digits)} \{dmath::format_double_shortest(side)}: \{row} all \{left}"
-        // Rows with a leading 5h window keep their exact start at mark_x; claude3/claude4 (missing 5h) stay aligned
-        // with each other in the group's 周 column (which legitimately widens when a sibling reaches 100%).
-        for idx in [0, 1, 4, 5] {
-          if !(starts[idx] == seen[i].0[idx]) { panic("assert_eq failed at profile_quota_test.mbt:434: \{at}: row \{idx} start") }
-        }
-        if !(starts[2] == starts[3]) { panic("assert_eq failed at profile_quota_test.mbt:436: \{at}: claude3/claude4 alignment") }
-        // (claude3/claude4's missing 5h a dashed slot as wide and high as the column's chips: where the narrowest
-        // sidebar puts each chip on a line of its own, theirs as tall as the rows with all three)
-        if !(heights[0] == heights[1] && heights[2] == heights[3] && heights[0] == heights[2]) { panic("assertion failed at profile_quota_test.mbt:439: \{at}: rows \{repr_array(collections::arr_map(heights, fn(x) { dmath::format_double_shortest(x) }))}") }
+      // (Antigravity's two pools: a bar each, one over the other, by the pools' names)
+      let agy = card_runs(t, "agy@example.com", next="备用 key")
+      let marks = collections::arr_filter(agy, fn(r) { r.text == "Gemini" || r.text == "C/G" })
+      if !(marks.length() == 2 && marks[0].top != marks[1].top && figures("agy@example.com", "备用 key").length() == 2) { panic("assertion failed at profile_quota_test.mbt:pools: \{at}: \{repr_array(collections::arr_map(agy, fn(x) { invar_dbg_text_run(x) }))}") }
+      // (those spent whole: no bar)
+      for pair in [("claude2@example.com", "claude3@example.com"), ("claude3@example.com", "claude5@example.com"), ("claude5@example.com", "ChatGPT 团队")] {
+        let (title, next) = pair
+        if figures(title, next).length() > 0 { panic("assertion failed at profile_quota_test.mbt:spent: \{at}: \{title}") }
       }
+      // (no model's own window on a card, nothing cut short)
+      let side_runs = collections::arr_filter(t.text_runs(), fn(r) { r.x1 <= 90.0 + side })
+      if collections::arr_iter(side_runs).any(fn(r) { r.text == "Fable" }) { panic("assertion failed at profile_quota_test.mbt:fable: \{at}") }
+      if collections::arr_iter(side_runs).any(fn(r) { r.text.ends_with("%…") }) { panic("assertion failed at profile_quota_test.mbt:cut: \{at}") }
+      if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:list-squeeze: " + at) }
     }
   }
-}
-
-///|
-test "allowance layout is chosen per provider: a four-window vendor does not shrink another vendor's rows" {
-  let t = several_tester(0, 0.0, agy=true)
-  let row_in_line = fn(from_title : String, to_title : String, marks : Array[String]) -> Bool {
-    let runs = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < sfdesk::wide.side_w.get() })
-    let find_top = fn(title : String) -> Option[Double] {
-      let found = collections::arr_filter(runs, fn(r) {
-        r.text == title ||
-        (r.text.ends_with("…") && utf16::len(r.text) > 4 && title.starts_with(utf16::slice(r.text, 0, utf16::len(r.text) - 1)))
-      })
-      if found.length() == 0 {
-        Option::None
-      } else {
-        Some(collections::arr_fold(found, found[0], fn(a, r) { if r.x0 < a.x0 { r } else { a } }).top)
-      }
-    }
-    match find_top(from_title) {
-      Some(top) => {
-
-        let next = find_top(to_title).unwrap_or(t.h)
-        let in_row = collections::arr_filter(runs, fn(r) { r.top > top && r.top < next })
-        let figs = collections::arr_filter(in_row, fn(r) { r.text.ends_with("%") })
-        let mks = collections::arr_filter(in_row, fn(r) { marks.contains(r.text) })
-        if figs.length() > 0 && mks.length() == marks.length() {
-
-          collections::arr_iter(mks).all(fn(m) { m.top == figs[0].top })
-        } else {
-          panic("abort: fail at profile_quota_test.mbt:470: \{from_title}: figs=\{repr_array(collections::arr_map(figs, fn(x) { invar_dbg_text_run(x) }))} mks=\{repr_array(collections::arr_map(mks, fn(x) { invar_dbg_text_run(x) }))}")
-        }
-      }
-      _ => { { panic("abort: fail at profile_quota_test.mbt:464: no \{from_title}") } }
-    }
-  }
-  // At the default desktop sidebar width, an Antigravity CLI row with four wide windows wraps its two model pools
-  // onto two lines, while the five Claude rows (aligned across three-window and two-window accounts) and ChatGPT
-  // keep their marks beside their figures on one line.
-  if !(row_in_line("claude1@example.com", "claude2@example.com", ["5h", "周", "Fable"])) { panic("assertion failed at profile_quota_test.mbt:477: expected true") }
-  if !(row_in_line("claude3@example.com", "claude4@example.com", ["周", "Fable"])) { panic("assertion failed at profile_quota_test.mbt:478: expected true") }
-  if !(row_in_line("ChatGPT 团队", "agy@example.com", ["5h", "周"])) { panic("assertion failed at profile_quota_test.mbt:479: expected true") }
-  if row_in_line("agy@example.com", "备用 key", ["Gemini", "Claude / GPT"]) { panic("assertion failed at profile_quota_test.mbt:480: expected false") }
-  if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:481") }
-  // At the narrowest sidebar width, Claude's three-window rows wrap onto two lines (including two-window claude3
-  // keeping its aligned dashed 5h slot), while ChatGPT's two-window row still keeps its marks beside its figures
-  // on one line.
-  sfdesk::wide.side_w.set(sfdesk::side_min)
-  t.draw()
-  if row_in_line("claude1@example.com", "claude2@example.com", ["5h", "周", "Fable"]) { panic("assertion failed at profile_quota_test.mbt:487: expected false") }
-  if row_in_line("claude3@example.com", "claude4@example.com", ["周", "Fable"]) { panic("assertion failed at profile_quota_test.mbt:488: expected false") }
-  if !(row_in_line("ChatGPT 团队", "agy@example.com", ["5h", "周"])) { panic("assertion failed at profile_quota_test.mbt:489: expected true") }
-  if !(t.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:490") }
-  // On touch with wider digits, ChatGPT still stays single-line with zero squeeze faults even if wider providers wrap.
-  let t_touch = several_tester(2, 0.3, agy=true)
-  if !(t_touch.squeeze_faults() == []) { panic("assert_eq failed at profile_quota_test.mbt:493") }
 }
 
 ///|
@@ -467,7 +282,8 @@ test "profiles list and sidebar show non-window quota explanations and uninspect
   let t_desk = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/profile_quota_test.mbt:594:16-594:106@stillfail")
   sfbase::app.nav.replace(.Place("profiles"))
   t_desk.run_for(ui::move_most_ms)
-  if !(t_desk.find("Devin 不向 station 提供套餐用量") is Some(_)) { panic("assertion failed at profile_quota_test.mbt:597: expected true") }
+  // (Devin's why in the card over it, its card saying it has no API to read; Cursor's not read yet; Grok's state)
+  if !(t_desk.find("无额度接口") is Some(_)) { panic("assertion failed at profile_quota_test.mbt:597: expected true") }
   if !(t_desk.find("尚未查询额度") is Some(_)) { panic("assertion failed at profile_quota_test.mbt:598: expected true") }
   if !(t_desk.find("尚未检查") is Some(_)) { panic("assertion failed at profile_quota_test.mbt:599: expected true") }
 

@@ -19,6 +19,8 @@
 // its own), every case above runs over the Pion core the switch chose, and then:
 // - a push's core that answered, the app behind: `pending` cleared, no fallback; the app's start keeps it again;
 // - a push's core that said `fatal`: this build falls back to Hermes;
+// - iOS's default (Pion on every channel, `stillfail_host_dual.c`'s): the switch left at default runs Pion; a process
+//   killed before healthy, no cause known, counted, the third in a row Hermes;
 // - a process that runs Hermes: the push is apple_core.mm's (`hermes_mb_core_pushed`), Pion's never started or entered.
 // cc -Wall -Wextra -Werror -fobjc-arc -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC \
 //   [-DSTILLFAIL_CORE_DUAL -I../../../native] stillfail_host_pushed_apple_test.m -framework Foundation \
@@ -35,7 +37,11 @@
 
 static char mode_dir[256];
 static int pion_readies, hermes_pushes, prewarm;
-core_engine stillfail_host_dual_engine(void) { return core_mode_rt_choose_ex(mode_dir, "100", 0, NULL, prewarm); }
+// (the channel's default as `stillfail_host_dual.c` gives it: 1 on iOS, the cases before it as stable's)
+static int pion_default;
+core_engine stillfail_host_dual_engine(void) {
+  return core_mode_rt_choose_ex(mode_dir, "100", pion_default, NULL, prewarm);
+}
 void stillfail_host_dual_pion_ready(void) { pion_readies++; }
 void hermes_mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away,
                            void (^finish)(BOOL)) {
@@ -386,6 +392,24 @@ int main(void) {
     stillfail_host_ios_core_stop();
     CHECK(mode_kept().pending == 0, "stopped: cleared");
     prewarm = 0;
+
+    // iOS's default: the switch at default runs Pion; killed before healthy (no stop), counted, the third Hermes
+    pion_default = 1;
+    reset();
+    mode_fresh(CORE_WANT_DEFAULT);
+    CHECK(stillfail_host_dual_engine() == CORE_ENGINE_PION && mode_kept().pending == 1, "iOS's default: Pion, pending");
+    CHECK(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_ON), "shown on: %d",
+          core_mode_rt_status());
+    for (int k = 1; k < CORE_MODE_UNVERIFIED_CRASH_LIMIT; k++) {
+      core_mode_rt_reset();
+      CHECK(stillfail_host_dual_engine() == CORE_ENGINE_PION && mode_kept().crash_streak == k,
+            "killed %d in a row: Pion still (%d)", k, mode_kept().crash_streak);
+    }
+    core_mode_rt_reset();
+    CHECK(stillfail_host_dual_engine() == CORE_ENGINE_TS && mode_kept().fallback_reason == CORE_REASON_CRASH &&
+              mode_kept().want == CORE_WANT_DEFAULT,
+          "the third: Hermes, the switch left at default");
+    pion_default = 0;
 
     // a process that runs Hermes: the push is apple_core.mm's, the Pion core never started or entered
     reset();

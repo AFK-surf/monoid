@@ -1,36 +1,34 @@
 # Working in `client/hermes-host` (for agents)
 
-The client core (`client/core-ts`) as the native apps run it: in Hermes, on the Rust shell (`client/shell`), behind one C
-interface the UI links (`core_api.h`). It knows no UI: `pion/app` links it through
-`pion/app/scripts/link-stillfail-ts.sh` (`STILLFAIL_CORE=ts`, the default), and `pion/client-core`'s `core_runtime`
-answers the same header for `STILLFAIL_CORE=pion`.
+The client core (`client/core-ts`) as iOS runs it beside the Pion core: in Hermes, on the Rust shell (`client/shell`),
+behind one C interface the UI links (`core_api.h`). It knows no UI: `pion/app` links it on iOS alone
+(`STILLFAIL_CORE=dual`, `pion/app/scripts/ios.sh`); every other native app runs `pion/client-core`'s `core_runtime`,
+which answers the same header.
 
 ## Its parts
 
 - `core_api.h`: the one contract between a UI and a core (`mb_core_start`, `mb_core_send`, `mb_core_stop`, screen
-  acks and media). A change to it changes every core that answers it (here, `pion/client-core/packages/core_abi`) and
-  `pion/app/packages/stillfail_host_ts` in the same change.
-- `apple_core.mm` (macOS, iOS), `win_core.c`, `linux_core.c`, `android_core.c`: each platform's core host over the
-  engine, with `apple_collate.h` / `win_collate.h` (the system's collation, the core's `collate`), `core_client.h`
-  and `listen_api.h`. Each built `-DSTILLFAIL_CORE_DUAL` answers `core_api.h` as `hermes_mb_core_*` beside the Pion core
-  in one program (`pion/app/packages/stillfail_host_dual`): `android_core.c` by `MB_CORE_API` and with no JNI natives of
-  its own (`hermes_android_*`); `apple_core.mm` (iOS's silent push too), `linux_core.c` and `win_core.c` by naming them
-  before `core_api.h` is included, so their own calls (`stop_at_exit`'s) stop this core, never the Pion one. Apple's is
-  `core.sh engine-dual`'s `libmbui_core_dual.a`, beside `ts`'s `libmbui_core.a`.
-- `engine/`: Hermes and the core's loop (`engine.h`), prebuilt for every target by `scripts/native.ts` part `engine`
-  (its inputs: this directory). Any edit here, a comment too, changes the engine's key: run `prebuild.yml` for the
-  branch before CI can fetch it.
+  acks and media). A change to it changes every core that answers it (here, `pion/client-core/packages/core_abi`) in
+  the same change.
+- `apple_core.mm` (iOS; its tests in `core/` run it on macOS): the core host over Hermes, with `apple_collate.h` (the
+  system's collation, the core's `collate`), `core_client.h` and `listen_api.h`. Built `-DSTILLFAIL_CORE_DUAL` it
+  answers `core_api.h` as `hermes_mb_core_*` beside the Pion core in one program (`pion/app/packages/stillfail_host_dual`),
+  naming them before `core_api.h` is included, so its own calls (`stop_at_exit`'s) stop this core, never the Pion one:
+  `core.sh engine-dual`'s `libmbui_core_dual.a`.
+- `win_collate.h` and the headers in `pion/app/native` stay for `pion/client-core`'s Windows host, which includes them.
+- `engine/`: what `apple_core.mm` shares of the core's loop (`ready_queue.h`, `fatal.h`) and their tests.
 - `core/`: the entry the core is bundled from (`hermes.ts`, `clock.ts`) and the programs that check or time it on a
   machine (`smoke.m`, `chatopen.m`, `wsswitch.m`, `*_test*.{m,c,js}`).
 
 ## Building and checking
 
-- `pion/app/scripts/core.sh` bundles the core and compiles its bytecode (`hermes`, `hermes-kept`), builds the engine
-  where no prebuilt one is used, and runs the programs in `core/` (`smoke`, `listen`, `exit`, `collate`, `chat-open`,
-  `ws-switch`, `mermaid-smoke`, …); `pion/app/scripts/win.sh` runs Windows' (`collate`, `sealed`, `hello`,
-  `engine-sync`), as `preview.yml`'s `windows` job does.
-- No C++ exception leaves a core into C, Rust or the UI: every C entry and callback runs its body under `sf_guard`
+- `pion/app/scripts/core.sh` bundles the core and compiles its bytecode (`hermes`, `hermes-kept`), builds Apple's
+  engine, and runs the programs in `core/` (`smoke`, `listen`, `exit`, `fairness`, `collate`, `chat-open`, `ws-switch`,
+  `mermaid-smoke`, …); `pion/app/scripts/win.sh` runs Windows' header checks (`collate`, `sealed`, `hello`), as
+  `preview.yml`'s `windows` job does.
+- `apple_core.mm` calls the Keychain only through its `kc_*` helpers, never `SecItem*` directly: macOS's legacy keychain ignores `kSecUseAuthenticationUIFail` for an item another build made and asks the person, so each call runs with its user interaction off.
+- No C++ exception leaves the core into C, Rust or the UI: every C entry and callback runs its body under `sf_guard`
   (`engine/fatal.h`), and a fatal said where memory ran out is `fatalNoThrow`'s fixed buffer, never a `std::string`
   built inside a `catch` (a second `std::bad_alloc` there is `std::terminate`, a crash with nothing reported).
-- Nothing here is MoonBit or Pion: C, C++ and Objective-C on the system's headers, `core_api.h` and `engine.h`, and the
-  headers the UI's native code shares (`pion/app/native`).
+- Nothing here is MoonBit or Pion: C, C++ and Objective-C on the system's headers and `core_api.h`, and the headers
+  the UI's native code shares (`pion/app/native`).

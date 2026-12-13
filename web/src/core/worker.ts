@@ -3,12 +3,13 @@
 // OPFS, whose access handles only one worker can hold. The other tabs' workers relay their page's messages to it over
 // a BroadcastChannel and what it says back; when the tab running the core goes, the lock goes to another worker, which
 // starts the core from the same databases, and every page subscribes again (`rejoin`).
-// A worker that holds the lock answers a starting worker's `hello` at once; one that answers nothing for a while is
-// frozen (its page kept in the back/forward cache) and would hold the lock for good, so the lock is taken from it.
+// The holder announces the grant and answers each `hello` while the core starts. A page can freeze after any reply.
+// A worker busy in SQLite can miss a hello. Its page can ask for more time, up to 15 seconds in all.
 // The core is the TypeScript one (client/core-ts, its web host); of Rust only iroh is left,
 // client/iroh-wasm, loaded once the mesh is first needed while the core starts from its database.
 import { checkShared, startWeb, type WasmSqlite, wasmCapiOf, type WebCore } from "@stillfail/core-ts/web";
 import { BUILT_AT } from "./built.ts";
+import { pageChannel } from "./worker-page.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
 import type { WorkerFault } from "./client.ts";
 
@@ -32,17 +33,18 @@ const scope = globalThis as unknown as Port & {
 const tab = crypto.randomUUID();
 /** The lock the worker running the core holds; each worker holds one of its own for as long as it lives. */
 const CORE_LOCK = "stillfail-core";
-const tabLock = (id: string) => `stillfail-tab-${id}`;
+const TAB_LOCK = "stillfail-tab-";
+const tabLock = (id: string) => TAB_LOCK + id;
 // The channel the workers of this origin and build talk on (another build's workers retire, below).
 const relay = new BroadcastChannel(`stillfail-core-${BUILT_AT}`);
 
 /// What the workers say to each other: a worker started (`hello`); who runs the core (`leader`, to one or all); who
-/// holds the lock while its core starts (`holder`, to the worker that said hello); a page's message to the core (`up`),
+/// holds the lock while its core starts (`holder`, to one or all); a page's message to the core (`up`),
 /// and the core's to a page (`down`).
 type Relayed =
   | { hello: string }
   | { leader: string; to?: string }
-  | { holder: string; to: string }
+  | { holder: string; to?: string }
   | { from: string; to: string; up: unknown }
   | { from: string; to: string; down: unknown };
 
@@ -97,6 +99,7 @@ function gone(client: number): void {
 function fatal(reason: string): void {
   if (dead) return;
   dead = true;
+  closeProbe();
   console.error("still.fail core: fatal:", reason);
   toPage({ fatal: reason });
   relay.close();
@@ -143,6 +146,7 @@ builds.postMessage({ built: BUILT_AT });
 function retire(): void {
   if (dead) return;
   dead = true;
+  closeProbe();
   toPage({ retired: true });
   builds.close();
   relay.close();
@@ -165,15 +169,32 @@ const loadSqlite = async (): Promise<WasmSqlite> => {
     console.error("still.fail core: no OPFS pool:", error);
     return null;
   });
-  const noPool = () => {
-    throw new Error("OPFS is not available here");
-  };
+  // A freeze can leave the pool smaller than its initial capacity. Each database needs
+  // a slot for its journal even before the first write creates it.
+  const files = new Set(pool?.getFileNames());
+  let ready = Promise.resolve();
   return {
-    open: (path) => (pool ? new pool.OpfsSAHPoolDb(path) : noPool()) as never,
+    open(path) {
+      const result = ready.then(async () => {
+        if (!pool) throw new Error("OPFS is not available here");
+        const journal = path + "-journal";
+        const extra = Number(!files.has(path)) + Number(!files.has(journal));
+        await pool.reserveMinimumCapacity(files.size + extra);
+        const db = new pool.OpfsSAHPoolDb(path);
+        files.add(path).add(journal);
+        return db;
+      });
+      // The next open waits for this one. A failed open can still leave a file in the pool.
+      ready = result.then(() => {}, () => {
+        for (const name of pool?.getFileNames() ?? []) files.add(name);
+      });
+      return result;
+    },
     memory: () => new sqlite3.oo1.DB(":memory:") as never,
-    unlink: (path) => pool?.unlink(path) ?? false,
-    reserve: async (files) => {
-      if (pool) await pool.reserveMinimumCapacity(pool.getFileCount() + files);
+    unlink(path) {
+      const removed = pool?.unlink(path) ?? false;
+      files.delete(path);
+      return removed;
     },
     capi: wasmCapiOf(sqlite3),
   };
@@ -229,7 +250,7 @@ function local(data: unknown): void {
 
 // ── the other workers ──
 
-relay.onmessage = (event: MessageEvent) => {
+function relayed(event: MessageEvent): void {
   const data = event.data as Relayed;
   if (dead || typeof data !== "object" || data === null) return;
   if ("hello" in data) {
@@ -239,7 +260,10 @@ relay.onmessage = (event: MessageEvent) => {
     return;
   }
   if ("holder" in data) {
-    if (data.to === tab) heardHolder = true;
+    if (data.to === undefined || data.to === tab) {
+      holderReplies++;
+      closeProbe();
+    }
     return;
   }
   if ("leader" in data) {
@@ -254,11 +278,12 @@ relay.onmessage = (event: MessageEvent) => {
     // What the core running elsewhere says to this page.
     toPage(data.down);
   }
-};
+}
 
 /** The core runs in worker `id`: what was queued goes to it; when it is another than before, the page subscribes anew. */
 function follow(id: string): void {
   if (core !== null || id === leader) return;
+  closeProbe();
   const before = leader;
   leader = id;
   if (before !== null) {
@@ -317,36 +342,161 @@ function fromTab(id: string, message: unknown): void {
 let ready: Promise<WebCore> | null = null;
 /** This worker holds the lock (its core starting or running). */
 let holding = false;
-/** The worker holding the lock answered this one's hello: alive, its core coming. */
-let heardHolder = false;
+/** Each hello counts only the holder announcements and replies that follow it. */
+let holderReplies = 0;
 
 /**
- * How long a worker waits to hear from the one holding the lock before taking it: a holder answers a hello at once,
- * its core started or not, so one silent this long is frozen (iOS keeps a home-screen app's page in the back/forward
- * cache, worker and lock with it, as the app comes back from Google's sign-in) and would keep every page waiting.
+ * Give the holder this long to answer each hello. SQLite can take longer to start.
+ * On iOS, the back/forward cache can freeze the worker with its lock when the app returns from sign-in.
  */
 const SILENT_HOLDER_MS = 3000;
+const BUSY_HOLDER_MS = 15_000;
 
-// This worker's own lock, held as long as it lives (the worker running the core hears when it is gone).
-void navigator.locks.request(tabLock(tab), () => new Promise<void>(() => {}));
-// Asks who runs the core; one that does answers.
-relay.postMessage({ hello: tab } satisfies Relayed);
 /** The lock taken from this worker by another that heard nothing from it: this core is done, and its page starts a worker that follows that one. */
 const lost = (error: unknown) => {
   if ((error as { name?: unknown } | null)?.name === "AbortError") fatal("core lock taken by another tab");
   else fault(error);
 };
-// Runs the core once the lock is this worker's: at once when no other tab runs one, else when it goes.
-navigator.locks.request(CORE_LOCK, lead).catch(lost);
-// Taken from a holder that says nothing.
-setTimeout(() => {
-  if (dead || holding || heardHolder || leader !== null) return;
-  navigator.locks.request(CORE_LOCK, { steal: true }, lead).catch(lost);
-}, SILENT_HOLDER_MS);
+
+const waiting = () => !dead && !holding && leader === null;
+
+const TAKEOVER_LOCK = "stillfail-core-takeover";
+const ATTEMPT = "stillfail-attempt-";
+let round = 0;
+let probe: BroadcastChannel | undefined;
+
+function closeProbe() {
+  probe?.close();
+  probe = undefined;
+}
+
+// The core lock and the tab lock belong to the same worker. Only compare client IDs in memory.
+function lockOf(held: Map<string, string>, owner: string, prefix: string) {
+  for (const [name, id] of held) if (id === owner && name.startsWith(prefix)) return name.slice(prefix.length);
+}
+
+// Compare lock owners only within one hello window. A frozen worker can hold a takeover lock too.
+async function owners(): Promise<Map<string, string> | undefined> {
+  try {
+    const held = new Map<string, string>();
+    for (const { name, clientId } of (await navigator.locks.query()).held ?? []) {
+      if (name === CORE_LOCK || name?.startsWith(TAKEOVER_LOCK) || name?.startsWith(ATTEMPT) || name?.startsWith(TAB_LOCK)) {
+        if (!clientId) return undefined;
+        held.set(name, clientId);
+      }
+    }
+    return held;
+  } catch {
+    return undefined;
+  }
+}
+
+function ask(previous?: { owner: string; until: number }): void {
+  const replies = holderReplies;
+  const serial = `${tab}-${++round}`;
+  const until = Date.now() + BUSY_HOLDER_MS;
+  let listening = true, answered = false;
+  let budget: typeof previous;
+  const before = owners();
+  void before.then((held) => {
+    if (!held || !listening || !waiting() || holderReplies !== replies) return;
+    const owner = held.get(CORE_LOCK);
+    if (!owner) return;
+    budget = previous?.owner === owner ? previous : { owner, until };
+    const id = lockOf(held, owner, TAB_LOCK);
+    if (!id) return;
+    try {
+      const channel = probe = pageChannel(id);
+      channel.onmessage = ({ data }) => {
+        if (probe !== channel || data?.reply !== serial) return;
+        answered = true;
+        closeProbe();
+      };
+      channel.postMessage({ ask: serial });
+    } catch {
+      closeProbe();
+    }
+  });
+  relay.postMessage({ hello: tab } satisfies Relayed);
+  setTimeout(async () => {
+    listening = false;
+    closeProbe();
+    if (!waiting()) return;
+    if (holderReplies !== replies) return ask();
+    if (answered && budget && Date.now() < budget.until) return ask(budget);
+    // A late reply counts even during the check. Only one of the check and its deadline can end this round.
+    let expired = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = (action: "take" | "retry") => {
+      if (expired || !waiting()) return;
+      expired = true;
+      clearTimeout(timer);
+      if (holderReplies !== replies) return ask();
+      if (action === "retry") return ask(budget);
+      navigator.locks.request(CORE_LOCK, { steal: true }, lead).catch(lost);
+    };
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(() => { resolve(); finish("take"); }, SILENT_HOLDER_MS);
+    });
+    const first = await Promise.race([before, deadline]);
+    if (expired || !waiting()) return;
+    if (holderReplies !== replies) return finish("retry");
+    if (!first && typeof navigator.locks.query === "function") return;
+    // Tabs can start in different rounds. Use the first free lock in the snapshot they saw at hello.
+    const skipped: string[] = [];
+    let guard = TAKEOVER_LOCK;
+    while (first?.has(guard)) {
+      skipped.push(guard);
+      guard = `${TAKEOVER_LOCK}-${skipped.length}`;
+    }
+    try {
+      // The same worker can release a guard and get it again between snapshots. Mark each grant separately.
+      const retry = await navigator.locks.request(ATTEMPT + serial, { ifAvailable: true }, (marker) => {
+        if (!marker || expired || !waiting()) return;
+        if (holderReplies !== replies) return true;
+        return navigator.locks.request(guard, { ifAvailable: true }, async (permit) => {
+          if (expired || !waiting()) return;
+          if (holderReplies !== replies) return true;
+          if (!first) {
+            if (permit) finish("take");
+            return;
+          }
+          if (!permit) return true;
+          const current = await Promise.race([owners(), deadline]);
+          if (!current || !waiting()) return;
+          // A tab that saw a lower lock free can take it. Defer if any skipped lock changed hands.
+          for (const name of skipped) {
+            const owner = first.get(name)!;
+            if (owner !== current.get(name) || lockOf(first, owner, ATTEMPT) !== lockOf(current, owner, ATTEMPT)) return true;
+          }
+          if (first.get(CORE_LOCK) !== current.get(CORE_LOCK)) return true;
+          if (current.has(CORE_LOCK)) finish("take");
+        });
+      });
+      // Let the guard go before the next snapshot. Never wait for lead, which runs for the tab's lifetime.
+      if (retry) finish("retry");
+    } catch {
+      // A browser that refuses the short lock still has the deadline.
+    }
+  }, SILENT_HOLDER_MS);
+}
+
+// The leader watches this lock to disconnect the client. If we speak before the grant, it can think we already left.
+void navigator.locks.request(tabLock(tab), () => {
+  if (dead) return;
+  relay.onmessage = relayed;
+  ask();
+  navigator.locks.request(CORE_LOCK, lead).catch(lost);
+  return new Promise<void>(() => {});
+}).catch(() => fatal("could not hold the tab lock"));
 
 async function lead(): Promise<void> {
   if (dead || holding) return;
   holding = true;
+  closeProbe();
+  toPage({ coreHolder: tab });
+  // Other workers can send all their hellos before this grant. Let them wait for SQLite.
+  relay.postMessage({ holder: tab } satisfies Relayed);
   const followed = leader !== null;
   // On the test channel the page names the worker so (core/client.ts workerName): the core's words say youdid.wtf.
   // A defect's stack goes to error tracking first (as a fault): the fatal the pages hear is its message only. What the
@@ -359,6 +509,7 @@ async function lead(): Promise<void> {
   }, loadSqlite, fault, typeof __BUILD__ === "string" ? __BUILD__ : "", import.meta.env.DEV ? 0 : BUILT_AT);
   ready.catch((error: unknown) => fatal(`core failed to start: ${String(error)}`));
   const running = await ready;
+  if (dead) return;
   core = running;
   leader = tab;
   relay.postMessage({ leader: tab } satisfies Relayed);

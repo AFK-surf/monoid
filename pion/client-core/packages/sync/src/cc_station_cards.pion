@@ -943,7 +943,7 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
             }
           }
           effect::Exit::Failed(e) => {
-            let err = host_failure(self.lang, effect_error_text(e))
+            let err = station_transport_failure(e, self.lang, self.cloud_origin)
             self.preview_load_end(load, Some(err.message))
             self.open_call_answer(c, protocol::CoreEvent::Err(id, err))
           }

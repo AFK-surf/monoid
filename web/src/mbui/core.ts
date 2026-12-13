@@ -4,6 +4,7 @@
 // on the native hosts (src/core/core_native.c there); what the worker says back goes to mbui's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
 import { BUILT_AT } from "../core/built.ts";
+import { workerPage } from "../core/worker-page.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
@@ -17,7 +18,7 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, type DriveCall } from "./drive-held.ts";
-import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset, fetchedAhead } from "./boot.ts";
+import { appFile, bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
@@ -36,7 +37,8 @@ interface MbHost {
 const host = (): MbHost | undefined => (globalThis as { __mbhost?: MbHost }).__mbhost;
 
 /// The core's worker, one at a time, each handed the accounts signed in on the sign-in page since (core-worker.ts).
-const cores = new CoreWorker<Worker>();
+type PageWorker = ReturnType<typeof workerPage>;
+const cores = new CoreWorker<PageWorker>();
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -86,7 +88,7 @@ function hearErrors(): void {
 }
 
 /// What worker `from` says, to the app: its JSON without the bytes, and those beside it.
-function toApp(data: unknown, from: Worker): void {
+function toApp(data: unknown, from: PageWorker): void {
   if (typeof data !== "object" || data === null) return;
   // (the handover's answer; a `fatal` ends the worker, a `rejoin` hands the accounts again: then the app's, as all)
   if (cores.heard(data, from)) return;
@@ -128,11 +130,12 @@ function startWorker(): void {
   cores.start(() => {
     void navigator.storage?.persist?.().catch(() => false);
     // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
-    const started = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
+    const worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
     // (a core another than before: its authorization heard anew)
     referral.reset();
-    started.onmessage = (event: MessageEvent) => toApp(event.data, started);
-    started.onerror = (event) => {
+    const started = workerPage(worker, (data) => toApp(data, started));
+    worker.onerror = (event) => {
+      if (cores.current !== started) return;
       cores.ended(started);
       host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
     };
@@ -205,7 +208,7 @@ function stop(): void {
   cores.stop();
 }
 
-installWebReports(String(BUILT_AT));
+installWebReports();
 
 (globalThis as { __mbcore?: unknown }).__mbcore = {
   start: (_dataDir: string, _cloud: string, _beta: boolean) => start(),
@@ -219,20 +222,22 @@ installWebReports(String(BUILT_AT));
     return true;
   },
 };
-// Hidden, the page lets go of what it asked of the core; shown again from the browser's back/forward cache, it asks
-// again (`rejoin`, as when another tab's worker takes the core over) what the core let go of then (page-life.ts).
-pageLife(globalThis, {
-  bye: () => {
+pageLife(globalThis, document, {
+  leave: () => {
     peripherals.stop();
-    const worker = cores.current;
-    if (!worker) return false;
-    worker.postMessage({ bye: true });
-    return true;
+    cores.current?.postMessage({ bye: true });
   },
-  rejoin: () => {
-    // Tell the app to enter `awaiting_auth_sync` BEFORE posting `{ join: true }` to the worker so the fresh `{ auth }` snapshot cannot race ahead of `rejoin`.
-    host()?.post("core", JSON.stringify({ rejoin: true }));
-    cores.rejoined();
+  suspend: () => {
+    peripherals.stop();
+    cores.suspend();
+  },
+  resume: () => {
+    try {
+      // Let the app wait for auth before the new worker can answer join.
+      cores.resume(() => host()?.post("core", JSON.stringify({ rejoin: true })));
+    } catch (error) {
+      host()?.post("core", JSON.stringify({ fatal: error instanceof Error ? error.message : String(error) }));
+    }
   },
 });
 
@@ -249,7 +254,7 @@ function load(src: string): Promise<void> {
 
 /// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
 /// (handover.ts), once the accounts are handed (below).
-const referral = new ReferralClaimer(kept, handedOn(), (message) => cores.current?.postMessage(message), () => Date.now());
+const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 startWorker();
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
@@ -261,17 +266,12 @@ startWorker();
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
 const assets: Record<string, Uint8Array> = {};
 (globalThis as { __mbassets?: Record<string, Uint8Array> }).__mbassets = assets;
-const fetchCarried = async (name: string, url = `/mbui/assets/${name}?b=${BUILT_AT}`) => {
+const fetchCarried = async (name: string, url = appFile(`assets/${name}`)) => {
   const bytes = await fetchOptionalAsset(url);
   if (bytes !== null) assets[name] = bytes;
 };
 const starting = fetchCarried("inter.woff2", interLatin);
-// the app's script fetched beside the host's, run only once the mark has gone (boot.ts)
-const appScript = `/mbui/app.js?b=${BUILT_AT}`;
-const appFetched = fetchedAhead(appScript);
-
-// (named by this build: a page of a newer build never runs an older app's script from the browser's cache)
-await load(`/mbui/host.js?b=${BUILT_AT}`);
+await load(appFile("host.js"));
 // mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
 let firstFrameDrawn = false;
 bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
@@ -282,33 +282,28 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
   const h = host() as { openUrl?(url: string): boolean } | undefined;
   if (h) h.openUrl = open;
 });
-await starting;
-await cores.handOver;
-referral.want();
-await appFetched;
-// Keep the boot mark visible and `bootWaits()` armed while `app.js` downloads and instantiates the Pion Wasm module,
-// fade the mark right before Wasm `main()` runs, and await full async boot so failures reject into `start.ts`'s
-// `bootFailed()` instead of hanging or registering the Service Worker `stillfailShowing` handler on a dead page.
-let markOut: Promise<void> | null = null;
-const fadeMark = () => (markOut ??= bootMarkOut());
+// Compile Wasm while the font and accounts arrive. Only main needs both. The script and the fallback share one wait.
+async function prepareMain(): Promise<void> {
+  await starting;
+  await cores.handOver;
+  referral.want();
+  await bootMarkOut();
+  bootWaits();
+}
+let ready: Promise<void> | undefined;
+const beforeRun = () => (ready ??= prepareMain());
 let appBoot: Promise<unknown> | null = null;
 const bootGlobal = globalThis as {
   __mbappBoot?: (p: Promise<unknown>) => void;
   __mbBeforeRun?: () => Promise<void>;
 };
 bootGlobal.__mbappBoot = (p) => { appBoot = p; };
-bootGlobal.__mbBeforeRun = async () => {
-  await fadeMark();
-  bootWaits();
-};
+bootGlobal.__mbBeforeRun = beforeRun;
 try {
-  await load(appScript);
-  if (appBoot !== null) {
-    await appBoot;
-  } else {
-    await fadeMark();
-    bootWaits();
-  }
+  await load(appFile("app.js"));
+  // A failed boot must reach start.ts before this page answers the service worker.
+  if (appBoot !== null) await appBoot;
+  else await beforeRun();
 } finally {
   delete bootGlobal.__mbappBoot;
   delete bootGlobal.__mbBeforeRun;

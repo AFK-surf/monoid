@@ -156,8 +156,8 @@ fn cards_in_messages(
 
 /// `question`: what a post asks, in a line: its first line, else its line as a list says it.
 fn ask_question(text : String, lang : String) -> String {
-  let first = decision_first_line(text)
-  if first.length() == 0 { decision_line(text, lang) } else { first }
+  let first = decision_first_line(text, lang)
+  if first.length() == 0 { i18n::tr(lang, "core-logic.decisions.line.empty") } else { first }
 }
 
 /// What a chat asks that no one has decided and the viewer has not let go (`views.ts` `#chat`'s `asks`: of its row,

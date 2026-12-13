@@ -358,6 +358,7 @@ fn Sharing::copilot_exchanged(self : Sharing, w : Option[World], identity : Stri
           continue
         }
         match self.lendable(w, pend.share_id, pend.req.peer, pend.req.workspace, as_ws=req_as(pend.req)) {
+          Ok(cur) if !policy_allows_peer(cur, pend.req) => pend.req.answer(Err(HOST_DISABLED))
           Ok(cur) if jstr(cur, "id") == pend.profile_id && !(jget(cur, "enabled") is Bool(false)) => {
             self.copilot_leases.put(pend.profile_id, pend.login, lease)
             // (to a pool's target: within Copilot's own, share_pool.pion `pool_lent_ok`)
@@ -407,6 +408,8 @@ fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id :
   let ws = self.ask_in(w, share_id)
   let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("share.copilotLease")),
+    ("caps", MODEL_POLICY_CAPS),
+    ("policyFingerprint", base_codec::json_str(policy_fingerprint(p))),
     ("id", base_codec::json_str(share_id)),
   ]
   if rejected != "" { fields.push(("rejected", base_codec::json_str(rejected))) }

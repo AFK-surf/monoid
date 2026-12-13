@@ -1,5 +1,9 @@
 // Core SQLite table and index DDL extracted from `schema.pion`.
 
+// A member's keyed message's answer, kept with the message (host_mesh member_once_store.pion), read by both stations as
+// they take a station up: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
   "CREATE TABLE IF NOT EXISTS archive_suggestions (" +
@@ -21,7 +25,7 @@ pub fn core_schema_ddl() -> String {
   "  context_before INTEGER, compactions INTEGER, runtime_session_id TEXT, workspace TEXT NOT NULL," +
   "  token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL," +
   "  last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER," +
-  "  cwd TEXT, original_runtime TEXT, conv TEXT, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT" +
+  "  cwd TEXT, original_runtime TEXT, conv TEXT, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER" +
   ");" +
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
@@ -32,7 +36,7 @@ pub fn core_schema_ddl() -> String {
   "  title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT," +
   "  hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER," +
   "  auto_title_changes INTEGER NOT NULL DEFAULT 0, links TEXT, project TEXT," +
-  "  project_locked INTEGER NOT NULL DEFAULT 0, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0," +
+  "  project_locked INTEGER NOT NULL DEFAULT 0, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER," +
   "  UNIQUE (surface, channel, thread_ts)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS thread_sessions (" +
@@ -167,6 +171,7 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS kept_chats (" +
   "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
   ");" +
+  KEPT_SENDS_DDL +
   "CREATE TABLE IF NOT EXISTS closed_cards (" +
   "  thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n)" +
   ");" +
@@ -184,6 +189,7 @@ pub fn core_schema_ddl() -> String {
   "  fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
   "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
   "  calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER" +
+  ", rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0" +
   ");" +
   "CREATE INDEX IF NOT EXISTS usage_at ON usage (at);" +
   "CREATE INDEX IF NOT EXISTS usage_session ON usage (session, at);" +
@@ -271,6 +277,9 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
   "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +
   ");" +
+  "CREATE TABLE IF NOT EXISTS cap_admitted (" +
+  "  session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL" +
+  ") WITHOUT ROWID;" +
   "CREATE TABLE IF NOT EXISTS moved_in_sessions (" +
   "  session TEXT PRIMARY KEY" +
   ") WITHOUT ROWID;" +

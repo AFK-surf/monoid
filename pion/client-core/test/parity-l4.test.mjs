@@ -70,8 +70,8 @@ class ParityClient {
     this.proc.stderr.on("data", (d) => {
       this.stderr += d.toString("utf8");
     });
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       let nl;
       while ((nl = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, nl);
@@ -124,17 +124,21 @@ const counts = {
 };
 
 before(() => {
-  builtBin = path.join(os.tmpdir(), `pion-client-core-parity-l4-${process.pid}`);
-  execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/parity_cli"], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
+  // (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
+  if (process.env.PION_PARITY_BIN) builtBin = process.env.PION_PARITY_BIN;
+  else {
+    builtBin = path.join(os.tmpdir(), `pion-client-core-parity-l4-${process.pid}`);
+    execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/parity_cli"], {
+      cwd: repoRoot,
+      stdio: "inherit",
+    });
+  }
   rpc = new ParityClient(builtBin);
 });
 
 after(() => {
   if (rpc) rpc.close();
-  if (builtBin && fs.existsSync(builtBin)) fs.unlinkSync(builtBin);
+  if (builtBin && builtBin !== process.env.PION_PARITY_BIN && fs.existsSync(builtBin)) fs.unlinkSync(builtBin);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   console.log(
     `[parity-l4] total=${total} suite1=(handover:${counts.suite1LockHandover}, movedState:${counts.suite1MovedState}, statements:${counts.suite1Statements}) suite2=${counts.suite2Stage} suite3=(ranges:${counts.suite3Ranges}, sharedReads:${counts.suite3SharedReads}, titleOf:${counts.suite3TitleOf}) suite4=(moved:${counts.suite4Moved}, outbox:${counts.suite4Outbox}) diffs=0`,

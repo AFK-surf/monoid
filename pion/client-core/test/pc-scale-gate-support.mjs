@@ -148,7 +148,7 @@ export async function read(pion, db, topic) {
 let snapId = 0;
 /// The instructions SQLite runs for each of `logs`' statements, run again on one copy of `db` as it stands (it stands
 /// the same for each: reads write nothing, as each is held to), each log's apart.
-async function vmStepsOf(dir, db, logs) {
+export async function vmStepsOf(dir, db, logs) {
   const snap = path.join(dir, `snap-${process.pid}-${workerTag()}-${++snapId}.sqlite`);
   fs.writeFileSync(snap, db.raw.serialize());
   const run = promisify(execFile)("python3", ["-I", "-c", VM_STEPS, snap]);

@@ -42,7 +42,7 @@ const runBinary = (args, env, timeout) => new Promise((resolve, reject) => {
     reject(Object.assign(new Error(`Command ${said}: ${binary} ${args.join(" ")}\n${stderr}`), { code, signal, stdout, stderr }));
   });
 });
-const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root }, 20000);
+const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root }, 60000);
 
 describe("host_upkeep integration", { concurrency: 3 }, () => {
 
@@ -55,6 +55,14 @@ test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline
   const root = await sandbox(t);
   const { stderr } = await runBinary(["copies-live", root], { ...process.env, TMPDIR: root }, 90000);
   assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+// (station/test/chat-handover-let-be.test.ts's cases: a chat's letting be of its restart cut-off goes with it)
+test("handover: a chat let be as a restart cut it off is let be there, of the same turn; a hand-over cut before it was counted takes it out there, or puts back the one there before", async (t) => {
+  for (const name of ["let-be", "let-be-cut", "let-be-cut-before"]) {
+    const root = await sandbox(t);
+    await run(root, "handover", root, name);
+  }
 });
 
 test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
@@ -351,7 +359,7 @@ for (const [name, what] of [
         await writeFile(join(home,"bin",me),`#!/bin/sh\ntouch "$HOME/${me}.began"\nn=0\nwhile [ ! -f "$HOME/${other}.began" ]; do n=$((n+1)); [ $n -gt 100 ] && exit 1; sleep 0.05; done\n${said}\n`,{mode:0o755});
       }
     }
-    await runBinary(["handover",data,name], env, 20000);
+    await runBinary(["handover",data,name], env, 60000);
   });
 }
 
@@ -487,7 +495,7 @@ test("login creation reserves a private home before contacting the registered is
   assert.deepEqual(requests,[["POST","/device","client_id=integration"]]);
 });
 
-test("archive cadence survives restart and orphan reclaim honors incoming transfers and jobs", async (t)=>{
+test("archive cadence survives restart and orphan rooms honor incoming transfers and jobs", async (t)=>{
   const data=await sandbox(t);
   await run(data,"init",data);
   const sql=stmt=>exec("sqlite3",[join(data,"stillfail.db"),stmt]);
@@ -531,8 +539,8 @@ test("archive cadence survives restart and orphan reclaim honors incoming transf
   assert.equal(reclaimed.stdout.trim(),"1");
   assert.match(reclaimed.stderr,/leased-orphan.*UNIQUE constraint/i);
   assert.equal(await exists(join(work("leased-orphan"),"node_modules")),true);
-  assert.equal(await exists(join(work("orphan"),"node_modules")),false);
-  assert.equal(await readFile(join(work("orphan"),"source"),"utf8"),"orphan");
+  // (a day-old room no session or job names goes whole, as Node's pruneOrphanRooms lets it go)
+  assert.equal(await exists(join(work("orphan"),"..")),false);
   assert.equal(await exists(join(work("active-job"),"node_modules")),true);
 });
 

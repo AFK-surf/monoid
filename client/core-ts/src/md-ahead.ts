@@ -165,7 +165,7 @@ export class MdAhead {
   /// station/topics.ts `#opening`), the page about there too.
   thread(station: string, thread: number): void {
     const id = String(thread);
-    const span = this.#data.logSpan("entry", station, id);
+    const span = this.#data.logEnds("entry", station, id);
     const store = this.#data.mdStore(station, `t:${thread}`);
     if (span === null || store === undefined) return;
     const ranges: [number, number][] = [[Math.max(1, span.max - PAGE + 1), span.max]];

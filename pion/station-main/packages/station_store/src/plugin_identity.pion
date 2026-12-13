@@ -210,7 +210,13 @@ pub fn external_plugin_session(db : sql_db::Db, session : String) -> Bool {
       Err(_) => Err(())
     }
   }
-  let (by, threads) = match (has("SELECT 1 FROM pragma_table_info('sessions') WHERE name='created_by'"), has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'"), has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_sessions'")) {
+  let has_table = fn(name : String) -> Result[Bool, Unit] {
+    match db.has_schema("table", name) {
+      Ok(b) => Ok(b)
+      Err(_) => Err(())
+    }
+  }
+  let (by, threads) = match (has("SELECT 1 FROM pragma_table_info('sessions') WHERE name='created_by'"), has_table("threads"), has_table("thread_sessions")) {
     (Ok(b), Ok(t), Ok(m)) => (b, t && m)
     _ => return true
   }

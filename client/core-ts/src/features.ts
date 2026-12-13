@@ -23,12 +23,13 @@ export interface FeatureSpec {
 
 export const FEATURES = {
   board: { stage: "experimental" },
-  selectionIntent: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
   plugins: { stage: "experimental" },
   rateOverlay: { stage: "experimental" },
   commaLook: { stage: "experimental" },
   winTextPolish: { stage: "experimental" },
+  telegram: { stage: "experimental" },
+  inbox: { stage: "experimental" },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },
 } as const satisfies Record<string, FeatureSpec>;

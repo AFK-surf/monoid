@@ -151,7 +151,7 @@ describe("launcher-install-guards-parity", () => {
     const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push");
     const prPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "pull_request");
     assert.ok(pushPaths.length > 0, "pion-station-main.yml must declare on.push.paths");
-    assert.equal(prPaths.length, 0, "pion-station-main.yml must not declare on.pull_request");
+    assert.deepEqual(prPaths, pushPaths, "pion-station-main.yml on.pull_request.paths must match on.push.paths");
 
     const baseTree = tree(ROOT);
     const target = "linux-x64" as const;

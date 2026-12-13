@@ -98,7 +98,10 @@ fn colab_row(box : base_codec::Json, host : String, host_name : String) -> base_
 fn Remoting::ask_colab(self : Remoting, ws : Option[String], host : String, name : String, request : base_codec::Json, bytes : Option[Bytes], done : (Result[host_mesh::PeerAnswer,String]) -> Unit) -> Unit {
   let workspace = ws.unwrap_or(field(self.cloud_state(),"workspace"))
   if field(request,"method") == "describe" {
-    let plain = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(workspace))])
+    // (rebuilt with only what the host station needs, keeping `wake`: work asked of the sandbox wakes its host)
+    let plain_fields = [("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(workspace))]
+    if station_common::json_bool_field(request,"wake").unwrap_or(false) { plain_fields.push(("wake",base_codec::json_bool(true))) }
+    let plain = base_codec::json_obj(plain_fields)
     self.ask(Some(workspace),host,plain,None,fn(result : Result[host_mesh::PeerAnswer,String]) -> Unit {
       match result {
         Ok(answer) => match colab_name(values(prop(answer.json(),"sandboxes")),name) {

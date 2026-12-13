@@ -107,6 +107,7 @@ test("storage refused is not known, never signed out", async () => {
   const idb: IdbFactory = { open: () => { opened++; throw new Error("not asked"); } };
   const refused = () => { throw new DOMException("denied", "SecurityError"); };
   assert.equal(await probeAuth({ readHanded: refused, indexedDB: idb }), "unknown");
+  assert.equal(await probeAuth({ readHanded: () => null, indexedDB: idb }), "unknown");
   assert.equal(opened, 0);
   assert.equal(await probeAuth({ readHanded: none, indexedDB: undefined }), "unknown");
 });

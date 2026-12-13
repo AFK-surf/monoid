@@ -35,7 +35,7 @@ test("a_beta_feature_follows_the_station_s_channel", () => {
   assert.equal(stationFeature("sampleBeta" as never, { updateChannel: "stable" }, beta, REGISTRY), false);
   // what is no station's beta feature is never one here
   assert.equal(stationFeature("board", {}, beta, REGISTRY), false);
-  assert.equal(stationFeature("selectionIntent", { updateChannel: "beta" }, beta, REGISTRY), false);
+  assert.equal(stationFeature("selectionIntent" as never, { updateChannel: "beta" }, beta, REGISTRY), false);
 });
 
 test("the_overview_says_what_is_on_and_graduated_features_on_every_channel", () => {

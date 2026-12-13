@@ -1227,6 +1227,33 @@ test "P0: update --replace-prepare validates sources, stages bundle & overlay, c
   assert_true(ports.fs.exists("/stage5/bin/stillfail"))
 }
 
+test "validate_bundle takes a package with a station runtime and refuses one with only stillfail-reader" {
+  let mem = MemFs::new()
+  let ports = make_test_ports(mem, dummy_http, fn() -> Int64 { 1800000000000L })
+  let runtimes = ["main.js", "stillfail-pion", "stillfail-pion.exe", "stillfail-station-pion", "stillfail-station-pion.exe"]
+  for name in runtimes {
+    let dir = "/pkg-" + name
+    let _ = mem.put_dir(dir)
+    let _ = mem.put_dir(dir + "/bin")
+    let _ = mem.put_dir(dir + "/station")
+    let _ = mem.put_text(dir + "/bin/stillfail", "#!/bin/sh\n")
+    let _ = mem.put_text(dir + "/station/" + name, "runtime")
+    assert_true(validate_bundle(ports.fs, dir) is Ok(_))
+  }
+  for name in ["stillfail-reader", "stillfail-reader.exe"] {
+    let dir = "/old-" + name
+    let _ = mem.put_dir(dir)
+    let _ = mem.put_dir(dir + "/bin")
+    let _ = mem.put_dir(dir + "/station")
+    let _ = mem.put_text(dir + "/bin/stillfail", "#!/bin/sh\n")
+    let _ = mem.put_text(dir + "/station/" + name, "reader")
+    match validate_bundle(ports.fs, dir) {
+      Err(e) => assert_true(e.contains("invalid station bundle"))
+      Ok(_) => panic("a package with only " + name + " was taken")
+    }
+  }
+}
+
 fn make_malicious_delta(made_size : Int64) -> Bytes {
   let old_bytes = "abc".to_bytes()
   let arr : Array[Byte] = []

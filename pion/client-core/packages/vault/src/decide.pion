@@ -156,12 +156,12 @@ fn js_set(r : base_codec::Json, k : String) -> Bool {
   }
 }
 
-/// Whether the station offers sharing a request's grant with its owner's other chats (`mineOffered`): `mine` true on a
-/// use of an item of an encrypted vault of this workspace, never the plain library's, another workspace's, or one to
-/// keep, rename, delete or browse.
+/// Whether the station offers sharing a request's grant with its owner's other chats (`mineOffered`): `mine` (or
+/// `mineAsk`, its item not shared so yet: `approve` shares it first) true on a use of an item of an encrypted vault of
+/// this workspace, never the plain library's, another workspace's, or one to keep, rename, delete or browse.
 pub fn mine_offered(r : base_codec::Json) -> Bool {
-  match base_codec::json_get(r, "mine") {
-    Some(base_codec::Json::Bool(true)) => ()
+  match (base_codec::json_get(r, "mine"), base_codec::json_get(r, "mineAsk")) {
+    (Some(base_codec::Json::Bool(true)), _) | (_, Some(base_codec::Json::Bool(true))) => ()
     _ => return false
   }
   let text = fn(k : String) -> Option[String] {
@@ -193,7 +193,8 @@ pub fn mine_own_vault(v : base_codec::Json, sub : String, r : base_codec::Json) 
 }
 
 /// Whether item `i`'s own listing, as this device verified it, shares its approval across its owner's chats
-/// (`approve`'s third `mine` check, `found.listing?.mine === true`): the station's offer alone is never enough.
+/// (`item.listing?.mine === true`): the station's offer alone is never enough; `approve` with `mine` shares one that
+/// does not yet first.
 pub fn mine_listed(i : base_codec::Json) -> Bool {
   match base_codec::json_get(i, "listing") {
     Some(l) => base_codec::json_get(l, "mine") is Some(base_codec::Json::Bool(true))

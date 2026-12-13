@@ -31,6 +31,7 @@ pub fn SyncScheduler::prefetch_idle_k(
         tk(effect::Exit::Failed(effect::EffectError::Custom("preempted")))
         return
       }
+      let cut = self.events.revisions.cut
       let start_link_uid_box : Array[Int] = [0]
       let start_admitted_box : Array[Int64] = [0L]
       let start_acct_box : Array[Int64] = [0L]
@@ -104,7 +105,7 @@ pub fn SyncScheduler::prefetch_idle_k(
         if !is_valid_thread_entries_payload(j, thread) {
           return Err("malformed_thread_entries")
         }
-        match self.events.apply_thread_entries(thread, j) {
+        match self.events.apply_thread_entries(thread, j, cut=cut) {
           sql::SqlResult::Err(e) => Err(e.to_string())
           sql::SqlResult::Ok(n) => {
             self.pending_refresh.remove(key)

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bodyKept, calm, diffLines, holdsLocal, machineName, makeLines, markOf, maxBytesOf, parse, pathAliases, pathMappings, sameRun, stringify } from "./trace.mjs";
+import { bodyKept, calm, diffLines, holdsLocal, machineName, makeLines, markOf, maxBytesOf, parse, pathAliases, pathMappings, presentStalls, sameRun, stringify } from "./trace.mjs";
 
 const HOST = 'CORETRACE {"host":{"localStation":null}}';
 
@@ -171,4 +171,24 @@ test("rule 1: where it was recorded goes first, with the window as the app last 
   const lines = makeLines(log, { recorded: { host: "linux", load: 0.4, cores: 16 } });
   assert.equal(lines[0], '{"recorded":{"host":"linux","load":0.4,"cores":16,"window":{"w":390,"h":844,"scale":1,"inset":0}}}');
   assert.equal(makeLines(log).length, 2);
+});
+
+test("stalls: a frame whose present held the app over the bar is found; one held by its own work, or under the bar, is not", () => {
+  const log = [
+    "CORETRACE {\"frame\":1,\"w\":2}",
+    "HANG trigger=stall sealed=presented phase=steady page=Home arranged=Small window=390x844 active=2106.8ms stall=2099.1ms work=2103.7ms busy=100% pieces=3 small=1/0ms lost=0 by: present 2099.1ms on present/host 2099.1ms, cpu 2093ms",
+    "HANG trigger=stall sealed=presented phase=steady page=Home arranged=Small window=390x844 active=361.9ms stall=352.4ms work=355ms busy=97% pieces=2 small=1/0ms lost=0 by: present 352.4ms on present/host 352.4ms, cpu 340ms",
+    "HANG trigger=stall sealed=presented phase=steady page=Home arranged=Small window=390x844 active=951.6ms stall=950.2ms work=951.2ms busy=99% pieces=2 small=2/0.5ms lost=0 by: frame 950.2ms (tree=0.1 layout=941.9) on tree layout 923.2ms, cpu 946.5ms",
+    "HANG trigger=late_frame sealed=presented phase=steady page=Chat arranged=Small window=390x844 active=35.8ms stall=23.2ms work=31.3ms busy=87% pieces=3 small=1/1",
+  ].join("\n");
+  assert.deepEqual(presentStalls(log, 500), [{ page: "Home", phase: "steady", ms: 2099.1 }]);
+  assert.deepEqual(presentStalls(log, 300).map((s) => s.ms), [2099.1, 352.4]);
+  assert.deepEqual(presentStalls("", 500), []);
+});
+
+test("stalls: multi-contributor `by:` checks each `|` segment's own duration for `present`", () => {
+  const over = "HANG trigger=stall sealed=presented phase=steady page=Chat arranged=Small window=390x844 active=3050.0ms stall=3049.3ms work=950.2ms busy=31% pieces=2 small=0/0ms lost=0 by: frame 950.2ms (tree=0.1 layout=941.9) | present 2099.1ms on present/host 2099.1ms";
+  const under = "HANG trigger=stall sealed=presented phase=steady page=Chat arranged=Small window=390x844 active=1100.0ms stall=1070.7ms work=950.2ms busy=86% pieces=2 small=0/0ms lost=0 by: frame 950.2ms (tree=0.1 layout=941.9) | present 120.5ms on present/host 120.5ms";
+  assert.deepEqual(presentStalls(over, 500), [{ page: "Chat", phase: "steady", ms: 2099.1 }]);
+  assert.deepEqual(presentStalls(under, 500), []);
 });

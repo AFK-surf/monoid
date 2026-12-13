@@ -143,8 +143,10 @@ fn vm_body(w : VmWorld, id : String) -> base_codec::Json {
 
 fn vm_says_mine(j : base_codec::Json) -> Bool { base_codec::json_get(j, "mine") is Some(Bool(true)) }
 
-// A grant of request `id` signed by `seed`: `timeout` its kind ("" none) for 3600 seconds, `mine` what it says of it.
-fn vm_grant(w : VmWorld, id : String, seed : Bytes, lasts : String = "chat", timeout : String = "idle", mine : form::Json = form::Json::Bool(true)) -> base_codec::Json {
+fn vm_says_mine_ask(j : base_codec::Json) -> Bool { base_codec::json_get(j, "mineAsk") is Some(Bool(true)) }
+
+// A grant of request `id` signed by `seed`: `timeout` its kind ("" none) for `seconds`, `mine` what it says of it.
+fn vm_grant(w : VmWorld, id : String, seed : Bytes, lasts : String = "chat", timeout : String = "idle", mine : form::Json = form::Json::Bool(true), seconds : Int64 = 3600L) -> base_codec::Json {
   let r = vm_body(w, id)
   let aad = station_vault::TAG_GRANT + "\x00" + VM_WS + "\x00" + id
   let sealed = match seal_to_box(field(r, "box"), aad, ("{\"kind\":\"token\",\"name\":\"GitHub\",\"fields\":{\"value\":\"" + VM_TOKEN + "\"}}").to_bytes()) { Ok(s) => s; Err(e) => panic(grant_error(e)) }
@@ -153,10 +155,10 @@ fn vm_grant(w : VmWorld, id : String, seed : Bytes, lasts : String = "chat", tim
   let fields : Array[(String, form::Json)] = [
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(VM_WS)), ("request", form::Json::Str(id)),
     ("vault", form::Json::Str(field(r, "vault"))), ("item", form::Json::Str(field(r, "item"))), ("mode", form::Json::Str(field(r, "mode"))),
-    ("hosts", form::Json::Arr(hosts)), ("scope", form::Json::Str(lasts)), ("exp", form::Json::Num((w.now + 3600L).to_double())),
+    ("hosts", form::Json::Arr(hosts)), ("scope", form::Json::Str(lasts)), ("exp", form::Json::Num((w.now + seconds).to_double())),
     ("secret", form::Json::Str(sealed)), ("at", form::Json::Num(w.now.to_double())),
   ]
-  if timeout != "" { fields.push(("timeout", form::Json::Obj([("kind", form::Json::Str(timeout)), ("seconds", form::Json::Num(3600.0))]))) }
+  if timeout != "" { fields.push(("timeout", form::Json::Obj([("kind", form::Json::Str(timeout)), ("seconds", form::Json::Num(seconds.to_double()))]))) }
   match mine { form::Json::Null => (); m => fields.push(("mine", m)) }
   test_sign_vault_record(form::Json::Obj(fields), station_vault::TAG_GRANT, seed)
 }
@@ -170,11 +172,11 @@ fn vm_refused(r : Result[Unit, GrantError], why : String) -> Bool {
 }
 
 // alice's chat `session` asks and she approves it for all her chats: the source.
-fn vm_approved(w : VmWorld, session : String = "s1", timeout : String = "idle", more : Array[(String, base_codec::Json)] = []) -> String {
+fn vm_approved(w : VmWorld, session : String = "s1", timeout : String = "idle", more : Array[(String, base_codec::Json)] = [], seconds : Int64 = 3600L) -> String {
   vm_open(w, session, "alice@x.com", ["alice@x.com"])
   let asked = vm_asked(w, session, "GitHub", more=more)
   debug_assert(asked.reply.starts_with("Asked for 「GitHub」") && asked.mine, "offered: " + asked.reply)
-  match vm_approve(w, vm_grant(w, asked.request, w.alice_seed, timeout=timeout)) { Ok(_) => (); Err(e) => panic("approve: " + grant_error(e)) }
+  match vm_approve(w, vm_grant(w, asked.request, w.alice_seed, timeout=timeout, seconds=seconds)) { Ok(_) => (); Err(e) => panic("approve: " + grant_error(e)) }
   asked.request
 }
 
@@ -213,15 +215,25 @@ test "parity(vault-mine): offered only when every condition holds" {
   let w = vm_world("vault_mine_offer")
   vm_open(w, "ok", "alice@x.com", ["alice@x.com"])
   let offered = vm_asked(w, "ok", "GitHub")
-  debug_assert(offered.mine && offered.reused == "" && vm_says_mine(vm_body(w, offered.request)), "offered and kept so")
+  debug_assert(offered.mine && !offered.mine_ask && offered.reused == "" && vm_says_mine(vm_body(w, offered.request)) && !vm_says_mine_ask(vm_body(w, offered.request)), "offered and kept so")
 
   // Each condition broken once.
   let not_offered = fn(a : UseAsked, why : String) -> Unit {
-    debug_assert(!a.mine && a.reply.starts_with("Asked for") && !vm_says_mine(vm_body(w, a.request)), why)
+    let body = vm_body(w, a.request)
+    debug_assert(!a.mine && !a.mine_ask && a.reply.starts_with("Asked for") && !vm_says_mine(body) && !vm_says_mine_ask(body), why)
   }
+  // The item not shared with its owner's chats yet: offered all the same as `mineAsk`, never as `mine`.
   vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", false)
   vm_open(w, "off", "alice@x.com", ["alice@x.com"])
-  not_offered(vm_asked(w, "off", "GitHub"), "the item is not shared with its owner's chats")
+  let asked_off = vm_asked(w, "off", "GitHub")
+  let off_body = vm_body(w, asked_off.request)
+  debug_assert(!asked_off.mine && asked_off.mine_ask && !vm_says_mine(off_body) && vm_says_mine_ask(off_body), "an item not shared yet is offered as mineAsk")
+  vm_open(w, "two_off", "alice@x.com", ["alice@x.com", "bob@x.com"])
+  not_offered(vm_asked(w, "two_off", "GitHub"), "not shared yet, and someone else wrote in it")
+  vm_open(w, "team_off", "alice@x.com", ["alice@x.com"])
+  vm_put_item(w, VM_SHARED, VM_SHARED_ITEM, "Team GitHub", false)
+  not_offered(vm_asked(w, "team_off", "Team GitHub"), "not shared yet, in a shared workspace vault")
+  vm_put_item(w, VM_SHARED, VM_SHARED_ITEM, "Team GitHub", true)
   vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", true)
   vm_open(w, "team", "alice@x.com", ["alice@x.com"])
   not_offered(vm_asked(w, "team", "Team GitHub"), "a shared workspace vault")
@@ -274,6 +286,39 @@ test "parity(vault-mine): approved for all their chats only as offered, for the 
   vm_close(w)
 }
 
+test "parity(vault-mine): offered as mineAsk: approved for all their chats only once the item is shared, then reused" {
+  let w = vm_world("vault_mine_ask")
+  vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", false)
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let asked = vm_asked(w, "s1", "GitHub")
+  debug_assert(asked.mine_ask && !asked.mine, "offered as mineAsk")
+  // The app has not shared the item yet: a grant for all their chats is refused, the request still waits.
+  debug_assert(vm_refused(vm_approve(w, vm_grant(w, asked.request, w.alice_seed)), "not shared with its owner's chats"), "listing not mine yet")
+  debug_assert(vm_refused(vm_approve(w, vm_grant(w, asked.request, w.bob_seed), viewer="bob"), "not shared with its owner's chats"), "bob, not shared")
+  // The app shares it (the item written with listing.mine), then signs: taken, for all her chats.
+  vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", true)
+  debug_assert(vm_refused(vm_approve(w, vm_grant(w, asked.request, w.bob_seed), viewer="bob"), "only the vault's owner"), "bob, shared")
+  match vm_approve(w, vm_grant(w, asked.request, w.alice_seed)) { Ok(_) => (); Err(e) => panic("approve: " + grant_error(e)) }
+  debug_assert(match vm_lease(w, asked.request) { Some((l, _)) => l.mine; None => false }, "held for all her chats")
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let reused = vm_asked(w, "s2", "GitHub")
+  debug_assert(reused.reused == asked.request && reused.reply.starts_with("Granted at once"), "another chat reuses it: " + reused.reply)
+  vm_close(w)
+}
+
+test "parity(vault-mine): a mineAsk request approved without mine: for this chat alone, the item not shared" {
+  let w = vm_world("vault_mine_ask_plain_grant")
+  vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", false)
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let asked = vm_asked(w, "s1", "GitHub")
+  match vm_approve(w, vm_grant(w, asked.request, w.alice_seed, mine=form::Json::Null)) { Ok(_) => (); Err(e) => panic(grant_error(e)) }
+  debug_assert(match vm_lease(w, asked.request) { Some((l, _)) => !l.mine; None => false }, "held for this chat alone")
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let again = vm_asked(w, "s2", "GitHub")
+  debug_assert(again.reused == "" && again.mine_ask && again.reply.starts_with("Asked for"), "s2 asks")
+  vm_close(w)
+}
+
 test "parity(vault-mine): another chat of the owner's uses it at once: no card, reused, audited, its own grant" {
   let w = vm_world("vault_mine_reuse")
   let source = vm_approved(w)
@@ -319,18 +364,94 @@ test "parity(vault-mine): no reuse for another member's chat, a chat someone els
   vm_close(w)
 }
 
-test "parity(vault-mine): a reused grant is itself a source once the first chat is archived" {
-  let w = vm_world("vault_mine_chain")
+// Chat `session` archived: its row, and the vault told (what archiving a chat does, keeper.ts `end`).
+fn vm_archive(w : VmWorld, session : String) -> Unit {
+  let _ = vm_ok(w.db.run("UPDATE sessions SET archived_at=1 WHERE key=?", [text(session)]), "archive " + session)
+  w.door.end_session(session)
+}
+
+// How many shared grants the station keeps.
+fn vm_pooled(w : VmWorld) -> Int {
+  let _ = w.actor.held.lock()
+  let pool = w.actor.handover.pool.lock()
+  let mut n = 0
+  for _ in pool.keys() { n = n + 1 }
+  w.actor.handover.pool.unlock()
+  w.actor.held.unlock()
+  n
+}
+
+test "parity(vault-mine): the station keeps its shared grant when the chats that used it are archived, and its chats' own end with them" {
+  let w = vm_world("vault_mine_pool_archived")
   let source = vm_approved(w)
+  vm_archive(w, "s1")
+  debug_assert(vm_lease(w, source) is None, "the approving chat's own grant ends with it")
   vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
-  let second = vm_asked(w, "s2", "GitHub").request
-  let _ = vm_ok(w.db.run("UPDATE sessions SET archived_at=1 WHERE key='s1'", []), "archive s1")
+  let second = vm_asked(w, "s2", "GitHub")
+  debug_assert(second.reused == source && field(vm_body(w, second.request), "reused") == source, "taken from the station's shared grant")
+  debug_assert(match vm_lease(w, second.request) { Some((l, _)) => l.mine_end == VM_T0 + 2592000L; None => false }, "it carries its approval's end")
+  vm_archive(w, "s2")
+  // Unarchived: nothing of its own comes back.
+  let _ = vm_ok(w.db.run("UPDATE sessions SET archived_at=NULL WHERE key IN ('s1','s2')", []), "unarchive")
+  debug_assert(vm_lease(w, source) is None && vm_claim_refused(w, "s1", source, "no such grant"), "s1's own stays gone")
+  debug_assert(vm_lease(w, second.request) is None && vm_claim_refused(w, "s2", second.request, "no such grant"), "s2's own stays gone")
   vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
   let third = vm_asked(w, "s3", "GitHub")
-  debug_assert(third.reused == second && field(vm_body(w, third.request), "reused") == second, "reused the second chat's")
-  debug_assert(vm_lease(w, source) is None, "the archived chat's grant was let go as the source was looked for")
+  debug_assert(third.reused == source, "still from the station's shared grant: " + third.reply)
   debug_assert(vm_claim(w, "s3", third.request) is Ok(_), "s3's own grant")
+  // The pool holds one grant an item however many chats took theirs from it, and carries it so.
+  debug_assert(vm_pooled(w) == 1, "one shared grant")
+  let carried = match w.actor.carried_json() { Some(j) => j; None => panic("nothing carried") }
+  let keeper = base_codec::json_get(carried, "keeper").unwrap_or(base_codec::json_null())
+  debug_assert(match base_codec::json_get(keeper, "pool") { Some(Arr(xs)) => xs.length() == 1 && field(base_codec::json_get(xs[0], "request").unwrap_or(base_codec::json_null()), "id") == source; _ => false }, "carried as one")
   vm_close(w)
+}
+
+test "parity(vault-mine): approved for 7 days: idle, each use keeps it another timeout; never past 30 days from its approval; fixed ends at its end" {
+  let day = 86400L
+  let week = 7L * day
+  let month = VM_T0 + 30L * day
+  let w = vm_world("vault_mine_pool_week")
+  let source = vm_approved(w, seconds=week)
+  vm_archive(w, "s1")
+  // Six days on, unused: still there.
+  w.now = VM_T0 + 6L * day
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let second = vm_asked(w, "s2", "GitHub")
+  debug_assert(second.reused == source, "six days on: " + second.reply)
+  // A use renews the shared grant too: two more days on, past the first week, a new chat still takes it.
+  debug_assert(vm_claim(w, "s2", second.request) is Ok(_), "used")
+  w.now = VM_T0 + 8L * day
+  vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
+  let third = vm_asked(w, "s3", "GitHub")
+  debug_assert(third.reused == source, "past the first week: " + third.reply)
+  debug_assert(vm_claim(w, "s3", third.request) is Ok(_), "used again")
+  // Used every few days, it still ends 30 days after its approval.
+  let mut n = 0
+  while w.now + 5L * day < month {
+    w.now = w.now + 5L * day
+    let k = "d" + n.to_string()
+    vm_open(w, k, "alice@x.com", ["alice@x.com"])
+    let asked = vm_asked(w, k, "GitHub")
+    debug_assert(asked.reused == source, k + ": " + asked.reply)
+    debug_assert(vm_claim(w, k, asked.request) is Ok(_), k + " used")
+    debug_assert(match vm_lease(w, asked.request) { Some((_, until)) => until <= month; None => false }, "never past 30 days")
+    n = n + 1
+  }
+  w.now = month
+  vm_open(w, "late", "alice@x.com", ["alice@x.com"])
+  debug_assert(vm_asked(w, "late", "GitHub").reply.starts_with("Asked for"), "30 days on: a card")
+  vm_close(w)
+
+  let f = vm_world("vault_mine_pool_week_fixed")
+  let _ = vm_approved(f, timeout="fixed", seconds=week)
+  f.now = VM_T0 + week - 1L
+  vm_open(f, "s2", "alice@x.com", ["alice@x.com"])
+  debug_assert(vm_asked(f, "s2", "GitHub").reply.starts_with("Granted at once"), "until its end")
+  f.now = VM_T0 + week
+  vm_open(f, "s3", "alice@x.com", ["alice@x.com"])
+  debug_assert(vm_asked(f, "s3", "GitHub").reply.starts_with("Asked for"), "at its end: a card")
+  vm_close(f)
 }
 
 test "parity(vault-mine): the item no longer shared: reused grants end at once, none is reused, the approval is its own chat's for good" {

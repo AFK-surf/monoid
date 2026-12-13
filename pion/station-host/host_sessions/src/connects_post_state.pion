@@ -283,6 +283,22 @@ fn connect_post_record_turn_state_in_tx(
   created_new : Bool,
   require_pending_card : Bool = false,
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+  let out = connect_post_record_state_in_tx(t, job, parsed_args, default_tid, default_n, default_ts, target_label, created_new, require_pending_card=require_pending_card)?
+  // (conversations.ts: what its `title` named, after what was posted and recorded)
+  Ok(ConnectPostCommitted::{ ..out, text: out.text + post_titled(t, Some(job.box), default_tid, parsed_args) })
+}
+
+fn connect_post_record_state_in_tx(
+  t : sql_db::Db,
+  job : ConnectPostJob,
+  parsed_args : base_codec::Json,
+  default_tid : Int64,
+  default_n : Int64,
+  default_ts : String,
+  target_label : String,
+  created_new : Bool,
+  require_pending_card : Bool = false,
+) -> Result[ConnectPostCommitted, sql_db::SqlError] {
   let mut decl_seq = 0L
   let mut progress_seq = 0L
   let mut state_recorded = false

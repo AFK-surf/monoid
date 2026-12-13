@@ -132,17 +132,17 @@ pub fn card_posts_step(
   if at == 2 {
     return Ok(true)
   }
-  let indexes = match db.all(
-    "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name IN ('entries_cards','entries_options')",
-    [],
-  ) {
-    Ok(r) => r
+  let has_cards = match db.has_schema("index", "entries_cards") {
+    Ok(b) => b
     Err(e) => return Err(StepError::Sql(e))
   }
-  let indexed = indexes.length() > 0 &&
-  match indexes[0].get("n") {
-    Some(base_codec::Json::Num(n, _)) => n == 2.0
-    _ => false
+  let indexed = if has_cards {
+    match db.has_schema("index", "entries_options") {
+      Ok(b) => b
+      Err(e) => return Err(StepError::Sql(e))
+    }
+  } else {
+    false
   }
   if !indexed && at != 3 {
     return db.tx_err(

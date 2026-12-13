@@ -44,7 +44,7 @@ extern "C" fn complete(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize,
 impl Fixture {
     /// `op` on the fixture's database, as a core asks it (`call_sync`'s envelope).
     fn ask(&self, op: &str, mut a: Value) -> Value {
-        if a.get("id").is_none() && !matches!(op, "sql.meter" | "sql.turn") {
+        if a.get("id").is_none() && !matches!(op, "sql.meter" | "sql.turn" | "sql.total") {
             a["id"] = json!(self.id);
         }
         serde_json::from_slice(&self.shell.call_sync(op, a.to_string().as_bytes())).unwrap()
@@ -271,6 +271,20 @@ fn sql_turn_tells_the_statements_of_the_most_steps() {
     let top = f.ask("sql.turn", json!({ "ms": 60_000 }))["value"].clone();
     let many = top["top"].as_array().unwrap().iter().find(|e| e["text"] == "SELECT k FROM t WHERE k = ?").cloned().unwrap();
     assert_eq!(many["calls"], 50, "{top}");
+}
+
+#[test]
+fn sql_total_only_grows_by_every_statement_run() {
+    // (the process's: other tests' statements count too, so what this one ran is at least what it adds)
+    let f = fixture();
+    let before = f.ask("sql.total", json!({}))["value"].clone();
+    for i in 0..2_000 {
+        f.ask("sql.all", json!({ "sql": "SELECT k FROM t WHERE k = ?", "params": [i.to_string()] }));
+    }
+    let after = f.ask("sql.total", json!({}))["value"].clone();
+    let calls = after["calls"].as_u64().unwrap() - before["calls"].as_u64().unwrap();
+    assert!(calls >= 2_000, "{before} {after}");
+    assert!(after["us"].as_u64().unwrap() >= before["us"].as_u64().unwrap(), "{before} {after}");
 }
 
 #[test]
@@ -511,4 +525,175 @@ fn sql_bench_open_trace() {
         d as f64 * 100.0 / ns[0] as f64,
         d / asks.len().max(1) as i128
     );
+}
+
+#[test]
+fn sql_binary_positional_rows_and_empty_results() {
+    let f = fixture();
+    let query = |sql: &str, params: Value| {
+        f.shell.call_sync("sql.all.bin", &serde_json::to_vec(&json!({"id": f.id, "sql": sql, "params": params})).unwrap())
+    };
+    let text = "引号\"\\\n中文\0";
+    let values = [0i64, -1, 9007199254740993, i64::MIN, i64::MAX];
+    let sql = "SELECT NULL, 0, -1, 9007199254740993, -9223372036854775808, 9223372036854775807, 1.5, -0.0, ?, X'00FF', CAST(X'FF' AS TEXT), 1e999";
+    let mut want = vec![0, 1, 0, 0, 0, 12, 0, 0, 0, 0];
+    for i in values {
+        want.push(1);
+        want.extend(i.to_le_bytes());
+    }
+    for x in [1.5f64, -0.0] {
+        want.push(2);
+        want.extend(x.to_le_bytes());
+    }
+    want.push(3);
+    want.extend((text.len() as u32).to_le_bytes());
+    want.extend(text.as_bytes());
+    want.extend([4, 2, 0, 0, 0, 0, 255, 3, 3, 0, 0, 0, 0xef, 0xbf, 0xbd, 0]);
+    assert_eq!(query(sql, json!([text])), want);
+    // SQLite itself changes NaN to NULL before the row is read.
+    let mut nan = Vec::new();
+    crate::sql::binary_cell(&mut nan, rusqlite::types::ValueRef::Real(f64::NAN)).unwrap();
+    assert_eq!(nan, [0]);
+    assert_eq!(query("SELECT k,n FROM t", json!([])), [0, 0, 0, 0, 0, 2, 0, 0, 0]);
+    assert_eq!(query("SELECT NULL UNION ALL SELECT X''", json!([])), [0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 4, 0, 0, 0, 0]);
+    let named = json!({"sql":"SELECT 1 AS n", "named":true});
+    assert_eq!(f.ask("sql.all.bin", named.clone()), json!({"refused":"named"}));
+    assert_eq!(f.ask("sql.all", named)["value"], json!({"columns":["n"],"rows":[[1]]}));
+    let bad = json!({"sql":"SELECT missing FROM t"});
+    assert_eq!(f.ask("sql.all.bin", bad.clone()), f.ask("sql.all", bad));
+}
+
+#[test]
+fn sql_binary_uses_the_same_budget_and_step() {
+    let f = fixture();
+    for op in ["sql.all", "sql.all.bin"] {
+        for (b, by) in [(json!({"steps": 3000}), "steps"), (json!({"ms": 0}), "ms"), (json!({"yield":true}), "yield")] {
+            f.ask("sql.meter", json!({"waiting":by == "yield"}));
+            assert_eq!(f.ask(op, json!({"sql": ENDLESS, "budget": b}))["preempted"]["by"], by);
+        }
+        f.ask("sql.meter", json!({"waiting":false, "strict":3000}));
+        assert!(f.ask(op, json!({"sql":ENDLESS}))["error"].as_str().unwrap().starts_with("over the test budget of 3000 steps"));
+        f.ask("sql.meter", json!({"strict":0}));
+        assert_eq!(f.ask(op, json!({"sql":"SELECT 1; DELETE FROM t", "budget":{"steps":3000}}))["refused"], "multiple_statements");
+        f.ask("sql.exec", json!({"sql":"BEGIN IMMEDIATE"}));
+        assert_eq!(f.ask(op, json!({"sql":"DELETE FROM t RETURNING k", "budget":{"steps":3000}}))["refused"], "in_transaction");
+        f.ask("sql.exec", json!({"sql":"ROLLBACK"}));
+        assert_eq!(f.ask("sql.begin", json!({"budget":{"steps":3000}})), json!({"value":null}));
+        f.ask("sql.run", json!({"sql":"INSERT INTO t(k) VALUES ('pending')"}));
+        assert_eq!(f.ask(op, json!({"sql":"SELECT 1", "budget":{"steps":1}}))["refused"], "step_open");
+        let stopped = f.ask(op, json!({"sql":ENDLESS}));
+        assert_eq!(stopped["preempted"]["by"], "steps");
+        assert_eq!(f.ask(op, json!({"sql":"SELECT 1"})), stopped);
+        assert_eq!(f.ask("sql.end", json!({"commit":true}))["value"], stopped);
+        assert_eq!(f.count(), 0);
+    }
+}
+
+#[test]
+fn sql_binary_counts_once_under_the_same_fingerprint() {
+    let f = fixture();
+    let args = json!({"id":f.id,"sql":"SELECT k FROM t WHERE n = ?", "params":[1]}).to_string();
+    f.ask("sql.meter", json!({"take":true}));
+    let mut first = None;
+    for op in ["sql.all", "sql.all.bin"] {
+        let before = f.ask("sql.total", json!({}));
+        let answer = f.shell.call_sync(op, args.as_bytes());
+        assert_eq!(answer[0], if op == "sql.all" { b'{' } else { 0 });
+        let after = f.ask("sql.total", json!({}));
+        // The totals include concurrent tests.
+        assert!(after["value"]["calls"].as_u64().unwrap() > before["value"]["calls"].as_u64().unwrap());
+        assert!(after["value"]["us"].as_u64().unwrap() >= before["value"]["us"].as_u64().unwrap());
+        let turn = f.ask("sql.turn", json!({"ms":60_000}));
+        let meter = f.ask("sql.meter", json!({"take":true}));
+        let entry = &meter["value"]["entries"][0];
+        assert_eq!(entry["calls"], 1);
+        assert_eq!(turn["value"]["top"][0]["calls"], 1);
+        assert_eq!(turn["value"]["top"][0]["fp"], entry["fp"]);
+        assert_eq!(turn["value"]["top"][0]["steps"], entry["steps"]);
+        let counters = ["fp", "steps", "sorts", "fullscan", "autoindex"].map(|key| entry[key].clone());
+        if let Some(previous) = first {
+            assert_eq!(previous, counters);
+        }
+        first = Some(counters);
+    }
+}
+
+#[test]
+fn sql_exec_drains_incremental_vacuum_pages() {
+    let f = fixture();
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;" })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA auto_vacuum" }))["value"], json!([[2]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA journal_mode" }))["value"], json!([["wal"]]));
+
+    // Populate and delete enough rows to produce 500..=512 freelist pages (default 4 KB page size).
+    assert_eq!(
+        f.ask(
+            "sql.exec",
+            json!({
+                "sql": "CREATE TABLE bloat (id INTEGER PRIMARY KEY, pad BLOB); \
+                        INSERT INTO bloat (pad) \
+                        WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 504) \
+                        SELECT zeroblob(3500) FROM r; \
+                        DELETE FROM bloat;"
+            })
+        ),
+        json!({ "value": null })
+    );
+    let before = f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"][0][0].as_i64().unwrap();
+    assert!((500..=512).contains(&before), "expected 500..=512 freelist pages, got {before}");
+
+    // Single `sql.exec` must drain all 256 pages, not stop after 1 page.
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA incremental_vacuum(256)" })), json!({ "value": null }));
+    let after_one = f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"][0][0].as_i64().unwrap();
+    assert_eq!(after_one, before - 256, "before={before}, after_one={after_one}");
+
+    // Inside a budgeted `sql.begin` / `sql.end(commit=true)` step, one more call drains all remaining pages.
+    assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 1_000_000 } })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA incremental_vacuum(256)" })), json!({ "value": null }));
+    let end = f.ask("sql.end", json!({ "commit": true }));
+    assert!(end["value"]["steps"].is_u64(), "{end}");
+    let after_two = f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"][0][0].as_i64().unwrap();
+    assert_eq!(after_two, 0, "before={before}, after_one={after_one}, after_two={after_two}");
+}
+
+#[test]
+fn sql_exec_batch_comments_nul_and_budget_preemption() {
+    let f = fixture();
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;" })), json!({ "value": null }));
+
+    // Multi-statement batch combining DDL, DML and multi-row PRAGMA incremental_vacuum runs to completion.
+    assert_eq!(
+        f.ask(
+            "sql.exec",
+            json!({
+                "sql": "CREATE TABLE batch_t (id INTEGER PRIMARY KEY, pad BLOB); \
+                        INSERT INTO batch_t (pad) VALUES (zeroblob(3500)), (zeroblob(3500)), (zeroblob(3500)), (zeroblob(3500)); \
+                        DELETE FROM batch_t; \
+                        PRAGMA incremental_vacuum(16); \
+                        INSERT INTO batch_t (pad) VALUES (X'0102');"
+            })
+        ),
+        json!({ "value": null })
+    );
+    assert_eq!(f.ask("sql.all", json!({ "sql": "SELECT count(*) FROM batch_t" }))["value"], json!([[1]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA freelist_count" }))["value"], json!([[0]]));
+
+    // Empty string, whitespace, and comment-only inputs succeed cleanly.
+    for noop in ["", "   \n\t  ", "-- noop", "/* block */ -- noop\n"] {
+        assert_eq!(f.ask("sql.exec", json!({ "sql": noop })), json!({ "value": null }), "noop={noop:?}");
+    }
+
+    // Interior NUL byte returns a structured error rather than panicking.
+    let nul = f.ask("sql.exec", json!({ "sql": "SELECT 1\0; SELECT 2" }));
+    assert!(nul["error"].is_string(), "{nul}");
+
+    // Budgeted `sql.begin` running a multi-row `sql.exec` triggers preemption and rolls back cleanly.
+    assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 5_000 } })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k) VALUES ('in-exec-step')" }))["value"], 1);
+    let out = f.ask("sql.exec", json!({ "sql": "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT x FROM r" }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    let end = f.ask("sql.end", json!({ "commit": true }));
+    assert_eq!(end["value"]["preempted"]["by"], "steps", "{end}");
+    assert_eq!(f.count(), 0);
+    assert_eq!(f.ask("sql.inTransaction", json!({}))["value"], false);
 }

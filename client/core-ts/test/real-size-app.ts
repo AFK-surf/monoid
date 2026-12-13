@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { holdLanguage } from "../src/i18n.ts";
+import { frameBytes, logicalFrame } from "./inline-preview-wire.ts";
 import { ASKED, LONG, causesOfAll, firstOfAll } from "./real-size-asked.ts";
 
 holdLanguage();
@@ -143,7 +144,7 @@ export async function checkRealSizeApp(): Promise<void> {
     if (LONG.has(name)) continue;
     const m = first.get(name);
     assert.ok(m !== undefined && "value" in m, `${name}: no value came`);
-    want.set(fileOf(name), source(name, ASKED[name], steady(m.value)));
+    want.set(fileOf(name), source(name, ASKED[name], steady(logicalFrame(m).value)));
     stubs.set(fileOf(name), stub(fileOf(name), name));
   }
   const faults: string[] = [];
@@ -157,7 +158,7 @@ export async function checkRealSizeApp(): Promise<void> {
       if (LONG.has(name)) continue;
       const at = `${name}/${cause}`;
       seen.add(at);
-      const heaviest = Math.max(...sentTo.map((x) => Buffer.byteLength(JSON.stringify(x))));
+      const heaviest = Math.max(...sentTo.map(frameBytes));
       if (heaviest > LEFT_OUT_KB * 1024) {
         left.add(at);
         if (LEFT_OUT[at] === undefined) faults.push(`${at}: a message of ${heaviest} B, over ${LEFT_OUT_KB} KB: list it in LEFT_OUT at ${tableKb(heaviest)}`);
@@ -166,11 +167,11 @@ export async function checkRealSizeApp(): Promise<void> {
       }
       if (LEFT_OUT[at] !== undefined) faults.push(`${at}: its messages ${LEFT_OUT_KB} KB or under now: write it, take it out of LEFT_OUT`);
       const m = before.get(name);
-      const messages = sentTo.slice(0, FIRST_MESSAGES).map((x) => ("value" in x ? { value: x.value } : x.delta));
+      const messages = sentTo.slice(0, FIRST_MESSAGES).map((x) => logicalFrame(x)).map((x) => ("value" in x ? { value: x.value } : x.delta));
       if (messages.some((x) => x === undefined)) faults.push(`${name}/${cause}: a message neither a value nor ops`);
       const made = new Map<string, string>();
-      const was = steady(m?.value, made);
-      if (JSON.stringify(was) !== JSON.stringify(steady(first.get(name)?.value))) faults.push(`${name}/${cause}: its value before the cause is not v_'s`);
+      const was = steady(logicalFrame(m).value, made);
+      if (JSON.stringify(was) !== JSON.stringify(steady(logicalFrame(first.get(name)).value))) faults.push(`${name}/${cause}: its value before the cause is not v_'s`);
       const text = changesSource(name, cause, ASKED[name], steady(messages, made) as unknown[]);
       want.set(changesFile(name, cause), text);
       stubs.set(changesFile(name, cause), stub(changesFile(name, cause), name, cause));

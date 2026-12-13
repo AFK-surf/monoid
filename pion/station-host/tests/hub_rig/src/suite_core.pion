@@ -257,6 +257,7 @@ fn suite_long_chat(w : World) -> Unit {
     rig_assert(steer.contains("This chat is long"), "steer has long-chat prefix: " + steer)
     rig_assert(steer.contains("read back what people said in it"), "steer tells read back: " + steer)
     rig_assert(steer.contains("chat_history for CHAT/"), "steer names chat_history: " + steer)
+    t1.mark_written()
     t1.mark_read()
 
     // (a1) Post-steer next-turn suppression: after a clean mid-turn steer, the next turn must NOT repeat the reminder!

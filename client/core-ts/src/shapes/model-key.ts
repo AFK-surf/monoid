@@ -7,6 +7,10 @@ const isAlpha = (s: string) => s.length > 0 && /^[A-Za-z]+$/.test(s);
 const KEY_CACHE_MOST = 2048;
 const keyCache = new Map<string, string>();
 
+/// The two spellings of a Claude version, without changing any other part of the ID.
+export const claudeVersionKey = (id: string): string =>
+  id.startsWith("claude-") ? id.replace(/(\d)\.(?=\d)/g, "$1-") : id;
+
 /// What a model is, however it is spelled: lower case, without its provider's prefix, region, version stamp or date.
 export function key(id: string): string {
   const cached = keyCache.get(id);
@@ -26,7 +30,7 @@ export function key(id: string): string {
   }
   // Claude's version said with a dot (OpenRouter's anthropic/claude-opus-5.5) is Anthropic's claude-opus-5-5: apart,
   // a session's model was found on no gateway account, and none took it on once its subscriptions ran out.
-  if (m.startsWith("claude-")) m = m.replace(/(\d)\.(?=\d)/g, "$1-");
+  m = claudeVersionKey(m);
   const v = m.lastIndexOf("-v");
   if (v >= 0 && stamp(m.slice(v + 2))) m = m.slice(0, v);
   const parts = m.split("-");

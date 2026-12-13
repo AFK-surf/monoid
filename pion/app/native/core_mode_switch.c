@@ -63,6 +63,28 @@ static int core_mode_is(const char *p, size_t n, const char *word) {
   return n == w && memcmp(p, word, w) == 0;
 }
 
+/* `p`'s `n` bytes as a decimal number no more than `max`: 0, or -1 (empty, a sign, not a digit, too large). */
+static int core_mode_num(const char *p, size_t n, int64_t max, int64_t *out) {
+  if (n == 0 || n > 19) return -1;
+  int64_t v = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (p[i] < '0' || p[i] > '9') return -1;
+    int d = p[i] - '0';
+    if (v > (max - d) / 10) return -1;
+    v = v * 10 + d;
+  }
+  *out = v;
+  return 0;
+}
+
+static int64_t core_mode_current_pid(void) {
+#ifdef _WIN32
+  return (int64_t)GetCurrentProcessId();
+#else
+  return (int64_t)getpid();
+#endif
+}
+
 int core_mode_parse(const char *buf, size_t len, core_mode_state *out) {
   core_mode_state s;
   core_mode_state_default(&s);
@@ -90,6 +112,12 @@ int core_mode_parse(const char *buf, size_t len, core_mode_state *out) {
       if (vn != 1 || (v[0] != '0' && v[0] != '1')) return -1;
       if (line[0] == 'p') s.pending = v[0] == '1';
       else s.notice_shown = v[0] == '1';
+    } else if (core_mode_is(line, kn, "pending_pid")) {
+      if (core_mode_num(v, vn, INT64_MAX, &s.pending_pid) != 0) return -1;
+    } else if (core_mode_is(line, kn, "crash_streak")) {
+      int64_t k = 0;
+      if (core_mode_num(v, vn, CORE_MODE_STREAK_MAX, &k) != 0) return -1;
+      s.crash_streak = (int)k;
     } else if (core_mode_is(line, kn, "pending_ver")) {
       if (!core_mode_ver_ok(v, vn)) return -1;
       memcpy(s.pending_ver, v, vn);
@@ -115,10 +143,13 @@ int core_mode_format(const core_mode_state *s, char *buf, size_t cap) {
   size_t vn = strnlen(s->fallback_ver, CORE_MODE_VER_MAX);
   size_t pn = strnlen(s->pending_ver, CORE_MODE_VER_MAX);
   if (!core_mode_ver_ok(s->fallback_ver, vn) || !core_mode_ver_ok(s->pending_ver, pn)) return -1;
+  if (s->pending_pid < 0 || s->crash_streak < 0 || s->crash_streak > CORE_MODE_STREAK_MAX) return -1;
   int n = snprintf(buf, cap,
-                   "want=%s\npending=%d\npending_ver=%s\nfallback_ver=%s\nfallback_reason=%s\nnotice_shown=%d\n",
-                   core_mode_want_name(s->want), s->pending ? 1 : 0, s->pending_ver, s->fallback_ver,
-                   core_mode_reason_name(s->fallback_reason), s->notice_shown ? 1 : 0);
+                   "want=%s\npending=%d\npending_ver=%s\npending_pid=%lld\ncrash_streak=%d\nfallback_ver=%s\n"
+                   "fallback_reason=%s\nnotice_shown=%d\n",
+                   core_mode_want_name(s->want), s->pending ? 1 : 0, s->pending_ver, (long long)s->pending_pid,
+                   s->crash_streak, s->fallback_ver, core_mode_reason_name(s->fallback_reason),
+                   s->notice_shown ? 1 : 0);
   return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
@@ -241,28 +272,37 @@ int core_mode_store(const char *dir, const core_mode_state *s) {
 #endif
 
 static int core_mode_desired(const core_mode_state *s, int is_beta) {
-  /* Both channels default to Hermes until pion/client-core runs all signed-in accounts concurrently. */
-  (void)is_beta;
-  return s->want == CORE_WANT_PION;
+  /* A beta's default is the Pion core; stable's stays Hermes until opened to it. */
+  return s->want == CORE_WANT_PION || (s->want == CORE_WANT_DEFAULT && is_beta);
 }
 
+/* (`crash_streak` left as it is: the caller's) */
 static void core_mode_pend(core_mode_state *s, const char *build) {
   s->pending = 1;
   snprintf(s->pending_ver, sizeof s->pending_ver, "%s", build);
+  s->pending_pid = core_mode_current_pid();
 }
 
 static void core_mode_unpend(core_mode_state *s) {
   s->pending = 0;
   s->pending_ver[0] = '\0';
+  s->pending_pid = 0;
+  s->crash_streak = 0;
 }
 
-/* (this build fell back: kept so, `pending` cleared, the person to be told; a switch turned on shown off) */
+/* (this build fell back: kept so, `pending` cleared, the person to be told; a switch turned on falls back to the
+ * channel's default, shown off here: stable's is Hermes still, a beta's next build tries Pion again) */
 static void core_mode_fall(core_mode_state *s, const char *build, core_reason why) {
   snprintf(s->fallback_ver, sizeof s->fallback_ver, "%s", build);
   s->fallback_reason = why;
   core_mode_unpend(s);
   s->notice_shown = 0;
-  if (s->want == CORE_WANT_PION) s->want = CORE_WANT_TS;
+  if (s->want == CORE_WANT_PION) s->want = CORE_WANT_DEFAULT;
+}
+
+/* (whether `s`'s `pending` is this build's: one kept before its build was is taken as this build's) */
+static int core_mode_pending_here(const core_mode_state *s, const char *build) {
+  return s->pending && (s->pending_ver[0] == '\0' || strcmp(s->pending_ver, build) == 0);
 }
 
 core_engine core_mode_decide(const char *dir, const char *build, int is_beta, const char *env_override, int *forced) {
@@ -271,12 +311,43 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
 
 core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
                                 int defer_pending) {
+  return core_mode_decide_opts(dir, build, is_beta, env_override, forced, defer_pending, 1);
+}
+
+core_engine core_mode_decide_opts(const char *dir, const char *build, int is_beta, const char *env_override,
+                                  int *forced, int defer_pending, int allow_pion) {
+  return core_mode_decide_full(dir, build, is_beta, env_override, forced, defer_pending, allow_pion, NULL);
+}
+
+/* How the process that left `pending=1` ended: asked of `fn` (`asked_pid`/`asked` already asked of it, outside the
+ * process's lock, for that process). */
+typedef struct {
+  core_mode_prev_exit_fn fn;
+  int64_t asked_pid;
+  core_mode_prev_exit asked;
+} core_mode_exit_ask;
+
+static core_mode_prev_exit core_mode_exit_of(const core_mode_exit_ask *a, int64_t pid) {
+  if (pid <= 0) return CORE_EXIT_UNKNOWN;
+  if (a->asked_pid > 0) return a->asked_pid == pid ? a->asked : CORE_EXIT_UNKNOWN;
+  if (!a->fn || pid == core_mode_current_pid()) return CORE_EXIT_UNKNOWN;
+  core_mode_prev_exit ex = a->fn(pid);
+  return ex == CORE_EXIT_CLEAN || ex == CORE_EXIT_CRASH ? ex : CORE_EXIT_UNKNOWN;
+}
+
+/* `core_mode_decide_full`, with `*streak` (may be NULL) the `crash_streak` a deferred `pending` is to be written with
+ * as its core first starts. */
+static core_engine core_mode_decide_in(const char *dir, const char *build, int is_beta, const char *env_override,
+                                       int *forced, int defer_pending, int allow_pion, const core_mode_exit_ask *ask,
+                                       int *streak) {
   if (forced) *forced = 0;
+  if (streak) *streak = 0;
   if (env_override && strcmp(env_override, "ts") == 0) {
     if (forced) *forced = 1;
     return CORE_ENGINE_TS;
   }
   if (env_override && strcmp(env_override, "pion") == 0) {
+    if (!allow_pion) return CORE_ENGINE_TS;
     if (forced) *forced = 1;
     return CORE_ENGINE_PION;
   }
@@ -298,17 +369,57 @@ core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta,
     }
     return CORE_ENGINE_TS;
   }
-  if (s.pending && (s.pending_ver[0] == '\0' || strcmp(s.pending_ver, build) == 0)) {
-    /* (the last process's Pion core never became healthy and did not stop: it died) */
-    core_mode_fall(&s, build, CORE_REASON_CRASH);
-    (void)core_mode_store(dir, &s);
-    return CORE_ENGINE_TS;
+  int next_streak = 0;
+  if (core_mode_pending_here(&s, build)) {
+    /* (the last process's Pion core never became healthy and did not stop: how it ended asked of the system) */
+    core_mode_prev_exit ex = core_mode_exit_of(ask, s.pending_pid);
+    if (ex == CORE_EXIT_CRASH) {
+      core_mode_fall(&s, build, CORE_REASON_CRASH);
+      (void)core_mode_store(dir, &s);
+      return CORE_ENGINE_TS;
+    }
+    if (ex == CORE_EXIT_UNKNOWN) {
+      /* (died with no cause known: counted, the last of `CORE_MODE_UNVERIFIED_CRASH_LIMIT` in a row falls back) */
+      next_streak = s.crash_streak + 1;
+      if (next_streak >= CORE_MODE_UNVERIFIED_CRASH_LIMIT) {
+        core_mode_fall(&s, build, CORE_REASON_CRASH);
+        (void)core_mode_store(dir, &s);
+        return CORE_ENGINE_TS;
+      }
+    }
+    /* (a clean end, swiped away or killed behind: no crash, the count starts again) */
   }
-  /* (none left, or another build's, which says nothing of this one: this build tries; deferred, its `pending` is written
-   * as its core first starts) */
-  if (defer_pending) return CORE_ENGINE_PION;
+  /* (`pre_init` skipped `pion_enter_mt()` before `init_consts()`, e.g. transient lock or `want=ts` at pre-init:
+   * keep Hermes without writing `pending=1` or recording a bogus fallback) */
+  if (!allow_pion) return CORE_ENGINE_TS;
+  /* (none left, or another build's, which says nothing of this one: this build tries; deferred, its `pending` (and the
+   * count) is written as its core first starts, the one found left as it is till then, so a prewarm taken away unseen
+   * counts nothing) */
+  if (defer_pending) {
+    if (streak) *streak = next_streak;
+    return CORE_ENGINE_PION;
+  }
+  s.crash_streak = next_streak;
   core_mode_pend(&s, build);
   return core_mode_store(dir, &s) == 0 ? CORE_ENGINE_PION : CORE_ENGINE_TS;
+}
+
+core_engine core_mode_decide_full(const char *dir, const char *build, int is_beta, const char *env_override,
+                                  int *forced, int defer_pending, int allow_pion, core_mode_prev_exit_fn prev_exit_fn) {
+  core_mode_exit_ask ask = {prev_exit_fn, 0, CORE_EXIT_UNKNOWN};
+  return core_mode_decide_in(dir, build, is_beta, env_override, forced, defer_pending, allow_pion, &ask, NULL);
+}
+
+core_engine core_mode_peek(const char *dir, const char *build, int is_beta, const char *env_override) {
+  if (env_override && strcmp(env_override, "ts") == 0) return CORE_ENGINE_TS;
+  if (env_override && strcmp(env_override, "pion") == 0) return CORE_ENGINE_PION;
+  if (!dir || !build || !core_mode_ver_ok(build, strlen(build)) || !*build) return CORE_ENGINE_TS;
+  core_mode_state s;
+  if (core_mode_load(dir, &s) < 0) return CORE_ENGINE_TS;
+  if (!core_mode_desired(&s, is_beta) || strcmp(s.fallback_ver, build) == 0) return CORE_ENGINE_TS;
+  /* (as `core_mode_decide` with no cause known: only the start that would be the last of the count falls back) */
+  return core_mode_pending_here(&s, build) && s.crash_streak + 1 >= CORE_MODE_UNVERIFIED_CRASH_LIMIT ? CORE_ENGINE_TS
+                                                                                                    : CORE_ENGINE_PION;
 }
 
 /* ── The process's choice and watchdog: one lock and one condition, a thread of its own; POSIX's (pthreads,
@@ -344,13 +455,15 @@ static struct {
   int front_was;
   int64_t front_seen;
   int64_t front_ms;
-  /* healthy (10 s after `boot_ready`): a later `fatal` falls back no more, whether or not it is kept yet */
+  /* healthy (`CORE_MODE_HEALTHY_MS` after `boot_ready`): a later `fatal` falls back no more, kept yet or not */
   int healthy;
   int ready;
   int64_t ready_at;
   int done;  /* healthy, or fallen back: nothing more watched */
   int foreground_entered;  /* invar_main entered: blocks background pending clear and re-pends if cleared */
+  int pending_streak;  /* (deferred) the `crash_streak` this process's first `pending=1` is written with */
   core_mode_front_fn front;
+  core_mode_prev_exit_fn prev_exit;
   core_mode_clock_fn clock;
   int manual;  /* (tests: no thread, `core_mode_rt_tick` by hand) */
   int thread_up;
@@ -426,6 +539,8 @@ static int core_mode_rt_commit(void) {
   s.fallback_ver[0] = '\0';
   s.fallback_reason = CORE_REASON_NONE;
   if (core_mode_store(R.dir, &s) != 0) return -1;
+  fprintf(stderr, "[core] pion core healthy\n");
+  fflush(stderr);
   R.done = 1;
   if (R.thread_up) core_mode_signal();
   R.armed = 0;
@@ -547,15 +662,39 @@ core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta,
 
 core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
                                    int defer_pending) {
+  return core_mode_rt_choose_opts(dir, build, is_beta, env_override, defer_pending, 1);
+}
+
+core_engine core_mode_rt_choose_opts(const char *dir, const char *build, int is_beta, const char *env_override,
+                                     int defer_pending, int allow_pion) {
+  /* (how the last process ended asked before the lock is taken: the host's answer may take a while (a binder call)
+   * and must never hold up, or re-enter, the switch's lock; the choice below uses it only for that same process) */
+  core_mode_exit_ask ask = {NULL, 0, CORE_EXIT_UNKNOWN};
+  core_mode_lock();
+  int ask_now = R.chosen < 0 && R.prev_exit != NULL;
+  core_mode_prev_exit_fn fn = R.prev_exit;
+  core_mode_unlock();
+  int overridden = env_override && (strcmp(env_override, "ts") == 0 || strcmp(env_override, "pion") == 0);
+  if (ask_now && !overridden && dir && build && *build && core_mode_ver_ok(build, strlen(build))) {
+    core_mode_state seen;
+    if (core_mode_load(dir, &seen) == 1 && core_mode_pending_here(&seen, build) && seen.pending_pid > 0 &&
+        seen.pending_pid != core_mode_current_pid()) {
+      core_mode_prev_exit ex = fn(seen.pending_pid);
+      ask.asked_pid = seen.pending_pid;
+      ask.asked = ex == CORE_EXIT_CLEAN || ex == CORE_EXIT_CRASH ? ex : CORE_EXIT_UNKNOWN;
+    }
+  }
   core_mode_lock();
   if (R.chosen < 0) {
     snprintf(R.dir, sizeof R.dir, "%s", dir ? dir : "");
     snprintf(R.build, sizeof R.build, "%s", build ? build : "");
     R.is_beta = is_beta;
-    int forced = 0;
-    R.chosen = (int)core_mode_decide_ex(dir, build, is_beta, env_override, &forced, defer_pending);
+    int forced = 0, streak = 0;
+    R.chosen = (int)core_mode_decide_in(dir, build, is_beta, env_override, &forced, defer_pending, allow_pion, &ask,
+                                        &streak);
     R.forced = forced;
     R.pending_on = R.chosen == CORE_ENGINE_PION && !forced && !defer_pending;
+    R.pending_streak = R.chosen == CORE_ENGINE_PION && !forced && defer_pending ? streak : 0;
   }
   core_engine e = (core_engine)R.chosen;
   core_mode_unlock();
@@ -583,16 +722,23 @@ int core_mode_rt_engine(void) {
   return e;
 }
 
+/* (under R.lock) This process's `pending=1` kept: the first with the count `core_mode_decide` left to it (deferred),
+ * any after a clean stop or a background answer with none. */
+static void core_mode_rt_repend(void) {
+  core_mode_state s;
+  if (core_mode_rt_load(&s) != 0) return;
+  s.crash_streak = R.pending_streak;
+  core_mode_pend(&s, R.build);
+  R.pending_on = core_mode_store(R.dir, &s) == 0;
+  if (R.pending_on) R.pending_streak = 0;
+}
+
 void core_mode_rt_pion_started(int foreground) {
   core_mode_lock();
   if (core_mode_rt_tracked()) {
     if (!R.pending_on && !R.done) {
       /* (started again after a clean stop: died before healthy, the next process falls back) */
-      core_mode_state s;
-      if (core_mode_rt_load(&s) == 0) {
-        core_mode_pend(&s, R.build);
-        R.pending_on = core_mode_store(R.dir, &s) == 0;
-      }
+      core_mode_rt_repend();
     }
     if (foreground && !R.done && !R.armed) {
       R.armed = 1;
@@ -622,13 +768,7 @@ void core_mode_rt_background_ready(void) {
 void core_mode_rt_foreground_enter(void) {
   core_mode_lock();
   R.foreground_entered = 1;
-  if (core_mode_rt_tracked() && !R.done && !R.pending_on) {
-    core_mode_state s;
-    if (core_mode_rt_load(&s) == 0) {
-      core_mode_pend(&s, R.build);
-      R.pending_on = core_mode_store(R.dir, &s) == 0;
-    }
-  }
+  if (core_mode_rt_tracked() && !R.done && !R.pending_on) core_mode_rt_repend();
   core_mode_unlock();
 }
 
@@ -690,9 +830,11 @@ int core_mode_rt_set(int on) {
   if (R.dir[0] && core_mode_rt_load(&s) == 0) {
     if (on) {
       /* (turned on again: this build tried again, its fallback said; a `pending` not this process's own running Pion
-       * core's is no crash of the next start's) */
-      s.want = CORE_WANT_PION;
+       * core's is no crash of the next start's, nor its count. A beta's default is Pion already: kept as the default,
+       * so a later fallback leaves it to the channel) */
+      s.want = R.is_beta ? CORE_WANT_DEFAULT : CORE_WANT_PION;
       if (!R.pending_on) core_mode_unpend(&s);
+      s.crash_streak = 0;
       s.fallback_ver[0] = '\0';
       s.fallback_reason = CORE_REASON_NONE;
       s.notice_shown = 1;
@@ -733,6 +875,12 @@ size_t core_mode_rt_fallback(char *buf, size_t cap) {
 void core_mode_rt_front(core_mode_front_fn front) {
   core_mode_lock();
   R.front = front;
+  core_mode_unlock();
+}
+
+void core_mode_rt_prev_exit(core_mode_prev_exit_fn fn) {
+  core_mode_lock();
+  R.prev_exit = fn;
   core_mode_unlock();
 }
 
@@ -777,6 +925,8 @@ void core_mode_rt_reset(void) {
   R.healthy = 0;
   R.done = 0;
   R.foreground_entered = 0;
+  R.pending_streak = 0;
   R.front = NULL;
+  R.prev_exit = NULL;
   core_mode_unlock();
 }

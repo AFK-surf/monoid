@@ -31,6 +31,18 @@ fn cd_decision(m : base_codec::Json) -> base_codec::Json {
   base_codec::json_get(m, "decision").unwrap_or(base_codec::Json::Null)
 }
 
+test "card previews use only the first nonblank source line, even when its marks leave no words" {
+  for marker in ["##   ", "- ", "1. ", "---"] {
+    let text = marker + "\r\nDetails"
+    cd_must(ask_question(text, "en") == "Needs attention", "no question after " + marker)
+    cd_must(decision_line(text, "en") == "Needs attention", "no details after " + marker)
+  }
+  let nested = "\u{FEFF}\u{3000}\r\n\u{A0}## **[Run `**test**`](https://example.com) now?**\r\nDetails"
+  cd_must(ask_question(nested, "en") == "Run **test** now?", "the question keeps the code literal")
+  cd_must(decision_line(nested, "en") == "Needs attention · Run **test** now?", "the row adds its lead")
+  cd_must(ask_question("Open [](https://example.com)", "en") == "Open [link]", "localized empty link")
+}
+
 test "a card is chosen only by a reply quoting it with an option's words, else replied (decisions.ts inMessages)" {
   let quoted = [cd_card(1), cd_person(2, "可以", quotes="[{\"ts\":\"t1\"}]")]
   cards_in_messages(quoted, Some(None), [], "zh")

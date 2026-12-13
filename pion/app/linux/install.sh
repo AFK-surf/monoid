@@ -13,6 +13,10 @@
 # where GStreamer is, its base and good plugins with a decoder of H.264, which most phones' videos are (gst-libav's or
 # openh264's); one it cannot play the app says so of.
 set -e
+clear_quarantine_flag=
+for arg in "$@"; do
+  [ "$arg" = "--clear-quarantine" ] && clear_quarantine_flag="--clear-quarantine"
+done
 from=$(cd "$(dirname "$0")" && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 id=fail.still.mbui
@@ -153,10 +157,10 @@ fi
 if [ "$slot_identical" = 1 ]; then
   rm -rf "$slot_stage"
   # shellcheck disable=SC2086
-  "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --exe stillfail
+  "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --exe stillfail $clear_quarantine_flag
 else
   # shellcheck disable=SC2086
-  if ! "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --promote-from "$slot_stage" --exe stillfail; then
+  if ! "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --promote-from "$slot_stage" --exe stillfail $clear_quarantine_flag; then
     rm -rf "$slot_stage"
     exit 1
   fi

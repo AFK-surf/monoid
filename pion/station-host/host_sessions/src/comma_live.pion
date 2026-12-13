@@ -265,9 +265,11 @@ pub fn comma_capabilities_reply(
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+// A Task's count (a Message's seq, a file's index or size) as Comma gives it: surface.ts `count`, a non-negative safe
+// integer, else `def` (a fraction or a number past 2^53 - 1 is none, never rounded into one).
 fn json_i64_or(obj : base_codec::Json, key : String, def : Int64) -> Int64 {
   match base_codec::json_get(obj, key) {
-    Some(Num(d, _)) => d.to_int64()
+    Some(Num(d, _)) if d >= 0.0 && d <= 9007199254740991.0 && d.to_int64().to_double() == d => d.to_int64()
     _ => def
   }
 }
@@ -419,6 +421,25 @@ fn handle_comma_put(
     if sess_exists.is_none() && creator.is_none() { return Ok(()) }
     if sess_exists.is_none() {
       began = true
+      let acp_run = if req_rt == "acp" || (req_rt == "" && bind_runtime == "acp") {
+        let cfg = base_codec::json_obj(read_config_obj(w,data))
+        let bind = local_connect_bind(cfg,connect_id).unwrap_or(base_codec::json_null())
+        if field(bind,"runtime") != "acp" { return Err(reject("The ACP connect must bind one enabled profile")) }
+        let chosen_bind = if req_rt != "" && req_model != "" {
+          match bind {
+            Obj(fields) => {
+              let updated = fields.copy()
+              base_codec::json_obj_set(updated,"model",base_codec::json_str(req_model))
+              base_codec::json_obj(updated)
+            }
+            _ => bind
+          }
+        } else { bind }
+        match acp_connect_run(t,cfg,data,target_ws,optional(home_ws),chosen_bind) {
+          Some(r) => Some(r)
+          None => return Err(reject("The bound ACP profile is not available"))
+        }
+      } else { None }
       let (rt, prof, prof_model) = if req_rt != "" {
         resolve_connect_profile(data, req_rt, "")
       } else {
@@ -440,10 +461,15 @@ fn handle_comma_put(
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create comma workspace")) }
       // (a Task's session as Node makes it of its first Message heard, surface.ts `put`, hub.ts:1841 `createSession`: of
       // its thread, no title of its own, begun by who said that Message)
-      station_store::insert_session_in(t, station_store::NewSession::{
-        ..station_store::new_session(key, connect_id, "thread", rt, prof, wd, token, now, told_now()),
-        created_by: creator, model: chosen_model, ws: row_text(ws_json),
-      })?
+      match acp_run {
+        Some(run) => inbound_session_made(t,key,connect_id,"thread",creator.unwrap_or(""),run,wd,token,now,ws_json)?
+        None => {
+          station_store::insert_session_in(t, station_store::NewSession::{
+            ..station_store::new_session(key, connect_id, "thread", rt, prof, wd, token, now, told_now()),
+            created_by: creator, model: chosen_model, ws: row_text(ws_json),
+          })?
+        }
+      }
     }
     // Ensure thread row exists and session is actively joined (clearing `left_at` on re-invite!).
     let at = sql_db::int64_to_json(now)

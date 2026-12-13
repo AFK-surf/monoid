@@ -12,7 +12,6 @@ type J = any;
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const trimmed = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
-const lines = (text: string): string[] => text.split("\n").map((l) => l.replace(/\r$/, "").trim());
 
 /// Which of the station's own approval cards `card` is (an MCP server change, a station's retirement, moving all of a
 /// station), or null: their options are the station's words, said again here in the viewer's language.
@@ -84,6 +83,54 @@ export function optionsShown(options: J, card?: J): J[] {
     all.push(shown);
   }
   return [...all.filter((o) => o.recommended === undefined), ...all.filter((o) => o.recommended !== undefined)];
+}
+
+/// The most answers, and the longest one, a card may have to be answered in 待处理's row (`quickOptions`).
+export const QUICK_MOST = 4;
+export const QUICK_LONGEST = 24;
+/// The longest an answer's `detail` is said in 待处理's row (`quickOptions`' `details`), in UTF-16 units: what it would do,
+/// read before it is pressed there; whole on the card, in its chat.
+export const QUICK_DETAIL = 60;
+/// How many of a workspace's 待处理 carry their answers, the first as it lists them: what a page of it shows, the rest
+/// answered as they come up or in their chat, so the marks the app holds whole keep to their bar (each answer's
+/// detail beside it at most `QUICK_DETAIL`: 6 × 4 × 60 units at most).
+export const QUICK_ITEMS = 6;
+
+/// A detail as 待处理's row says it: at most `QUICK_DETAIL` UTF-16 units, cut short with "…" and never between the two
+/// halves of a character (pion `quick_detail`).
+export function quickDetail(detail: string): string {
+  if (detail.length <= QUICK_DETAIL) return detail;
+  let end = QUICK_DETAIL - 1;
+  const c = detail.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return detail.slice(0, end) + "…";
+}
+
+/// A card's answers in 待处理's row (`quickOptions`) and, where any says more of itself, each one's detail.
+export type Quick = { labels: string[]; details?: string[] };
+
+/// A card's answers as 待处理 offers them in its row (`MarkItem.options`), or null where it is answered in its chat: an
+/// agent's own options card (none of a station's approvals, nor an ask of a vault item, a password, a sign-in, a phone,
+/// a rig or a plugin) of 1 to `QUICK_MOST` labelled answers each at most `QUICK_LONGEST` long, as its chat shows them
+/// (`optionsShown`: the recommended last). Where any says more of itself (a `detail`: what it would do), `details`
+/// says each one's (`quickDetail`, "" for one that says none), so it is read before it is pressed
+/// (`MarkItem.optionDetails`).
+export function quickOptions(card: J): Quick | null {
+  if (kind(card) !== "options" || systemCardKind(card) !== null) return null;
+  for (const ask of ["vault", "password", "signin", "adb", "rig", "plugin"]) if (isObject(get(card, ask))) return null;
+  const shown = optionsShown(get(card, "options"));
+  if (shown.length === 0 || shown.length > QUICK_MOST) return null;
+  const labels: string[] = [];
+  const details: string[] = [];
+  let said = false;
+  for (const o of shown) {
+    if (o.label.length > QUICK_LONGEST) return null;
+    labels.push(o.label);
+    const detail = typeof o.detail === "string" ? quickDetail(o.detail) : "";
+    if (detail !== "") said = true;
+    details.push(detail);
+  }
+  return said ? { labels, details } : { labels };
 }
 
 export function kind(card: J): string {
@@ -216,8 +263,12 @@ function vaultAsk(v: J): J | null {
   }
   const command = trimmed(get(v, "command"));
   if (command !== null) out.command = command;
-  // The station offers sharing the grant with its owner's other chats there (a use only).
-  if (get(v, "mine") === true && get(v, "save") === undefined && get(v, "describe") === undefined && get(v, "remove") === undefined && get(v, "browse") === undefined && get(v, "cross") === undefined) out.mine = true;
+  // The station offers sharing the grant with its owner's other chats there (a use only): `mineAsk` where its item is
+  // not shared so yet (approving so shares it first).
+  if ((get(v, "mine") === true || get(v, "mineAsk") === true) && get(v, "save") === undefined && get(v, "describe") === undefined && get(v, "remove") === undefined && get(v, "browse") === undefined && get(v, "cross") === undefined) {
+    out.mine = true;
+    if (get(v, "mine") !== true) out.mineAsk = true;
+  }
   // Another station its commands run on (or a secret to keep was read on), by name.
   const station = trimmed(get(v, "station"));
   if (station !== null) out.station = station;
@@ -385,19 +436,35 @@ export function led(row: J): boolean {
   return get(get(row, "opener"), "led") === true;
 }
 
-export function forViewer(row: J, me: J): J | null {
+// Public answers are independent copies. A view reading a frozen row can borrow its nested values.
+type Access = "read" | "copy";
+
+function openAsk(d: J): J | null {
+  return d !== null && !dismissed(d) ? d : null;
+}
+
+function viewerAsk(row: J, me: J, access: Access): J | null {
   if (led(row)) return null;
-  const d = asked(row);
-  if (d === null || dismissed(d)) return null;
+  const d = openAsk(selectAsk(row, access));
+  if (d === null) return null;
   const who = decider(d.card, get(row, "creator"));
   return who !== null && present.isViewer(me, who, []) ? d : null;
+}
+
+export function forViewer(row: J, me: J): J | null {
+  return viewerAsk(row, me, "copy");
+}
+
+/// For workspace marks only. The card belongs to the row and is read-only, including its options.
+export function readForViewer(row: J, me: J): { readonly seq: number; readonly card: unknown } | null {
+  return viewerAsk(row, me, "read");
 }
 
 /// What a chat asks that no one has decided and the viewer has not let go, the oldest first: its card still waiting,
 /// else the message one of its agents needs a person with. A station gives one at most.
 export function undecided(row: J): J[] {
-  const d = asked(row);
-  return d === null || dismissed(d) ? [] : [d];
+  const d = openAsk(asked(row));
+  return d === null ? [] : [d];
 }
 
 /// One of them for the bar above the chat's composer (`ChatView.asks`): the post it is about, whether it is a card
@@ -413,11 +480,15 @@ export function askOf(row: J, d: J, me: J): J {
 }
 
 export function asked(row: J): J | null {
-  const card = ofRow(row);
+  return selectAsk(row, "copy");
+}
+
+function selectAsk(row: J, access: Access): J | null {
+  const card = selectCard(row, access);
   if (card !== null) return card;
   const need = get(row, "need");
   if (u64(get(need, "seq")) === undefined || !isObject(get(need, "message"))) return null;
-  const v = structuredClone(need);
+  const v = access === "copy" ? structuredClone(need) : { ...need };
   // (whom its agent asks: the person it answered, as its station says, `decider`; else whoever started the chat)
   const asks = trimmed(get(need, "decider"));
   v.card = asks !== null ? { type: "text", assignee: asks } : { type: "text" };
@@ -443,24 +514,31 @@ export function line(text: string): string {
 }
 
 function firstLine(text: string): string {
-  const first = lines(text).find((l) => l !== "") ?? "";
-  const clean = format.cleanText(first).replaceAll("**", "").replaceAll("__", "").replaceAll("`", "");
-  return clean.replace(/^[#>\-* ]+/, "").trim();
+  // Choose the source line before removing marks. An empty heading or list item still needs its trailing space.
+  const start = text.trimStart();
+  const end = start.indexOf("\n");
+  const first = (end < 0 ? start : start.slice(0, end)).replace(/\r$/, "");
+  return format.cleanText(format.plainText(first));
 }
 
 export function question(text: string): string {
   const first = firstLine(text);
-  return first === "" ? line(text) : first;
+  return first === "" ? t("core-logic.decisions.line.empty") : first;
 }
 
 /// The card a row waits on, as its station gives it.
 export function ofRow(row: J): J | null {
-  const hasSeq = (v: J) => u64(get(v, "seq")) !== undefined;
+  return selectCard(row, "copy");
+}
+
+function selectCard(row: J, access: Access): J | null {
   const card = get(row, "card");
-  if (card !== undefined && hasSeq(card) && isObject(get(card, "card"))) return structuredClone(card);
+  if (u64(get(card, "seq")) !== undefined && isObject(get(card, "card"))) return access === "copy" ? structuredClone(card) : card;
   const decision = get(row, "decision");
-  if (decision === undefined || !hasSeq(decision)) return null;
+  if (u64(get(decision, "seq")) === undefined) return null;
+  if (access === "read") return isObject(decision.card) ? decision : { ...decision, card: optionsCard(decision.options) };
   const v = structuredClone(decision);
+  // Legacy callers can edit the two lists independently.
   if (!isObject(v.card)) v.card = optionsCard(structuredClone(decision.options ?? null));
   return v;
 }
@@ -478,18 +556,22 @@ export function dismissed(card: J): boolean {
 }
 
 export function pending(row: J): J | null {
-  const c = ofRow(row);
-  return c !== null && !dismissed(c) ? c : null;
+  return openAsk(ofRow(row));
+}
+
+/// For the row's state line only. Borrow the pending card's words without copying its message. A need is not a card.
+export function readPending(row: J): { readonly text?: unknown; readonly message?: unknown } | null {
+  return openAsk(selectCard(row, "read"));
 }
 
 export function waits(row: J): boolean {
-  return pending(row) !== null;
+  return readPending(row) !== null;
 }
 
 /// The viewer let go of what the chat asks (its card, or what its agent needs a person for): nothing in it waits for
 /// them, though its agent still stands asking.
 export function letGo(row: J): boolean {
-  const d = asked(row);
+  const d = selectAsk(row, "read");
   return d !== null && dismissed(d);
 }
 
@@ -525,11 +607,11 @@ export function startedBy(row: J, me: J): boolean {
 /// `state` is its agents' (present.rowState), before a let-go ask is taken off it. With `asks` false what it asks is
 /// left out, as though let go (the bell's after an answer from here; the `chat.tone` column, made with no viewer).
 export function attention(row: J, me: J, state: string | null = present.rowState(arr(get(row, "agents"))), asks = true): "alert" | "wait" | "busy" | "done" | null {
-  if (asks && forViewer(row, me) !== null) return "wait";
+  if (asks && readForViewer(row, me) !== null) return "wait";
   const mine = get(row, "mine") === true;
   if (state === "failed" && mine && startedBy(row, me)) return "alert";
-  if (state === "block") return asks && undecided(row).length > 0 ? "busy" : null;
-  if (state === "run" || (asks && undecided(row).length > 0)) return "busy";
+  if (state === "run" || (asks && openAsk(selectAsk(row, "read")) !== null)) return "busy";
+  if (state === "block") return null;
   return mine && get(row, "unread") === true ? "done" : null;
 }
 

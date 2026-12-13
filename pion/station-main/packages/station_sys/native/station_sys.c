@@ -4821,7 +4821,7 @@ void *sts_env_get(const char *name, int64_t *out_len) {
 int32_t sts_is_executable(const char *path) {
     if (path == NULL || path[0] == '\0') return 0;
     struct stat st;
-    return (stat(path, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0111) != 0) ? 1 : 0;
+    return (stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, X_OK) == 0) ? 1 : 0;
 }
 
 void *sts_disk_of(const char *path, int64_t *out_len) {

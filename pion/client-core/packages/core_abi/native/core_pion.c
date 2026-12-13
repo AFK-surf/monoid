@@ -32,7 +32,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef PION_CORE_TEST_HOST
 #include "core_api.h"
+#endif
 
 // ── Internal driver slot API (for Pion core or C test harness) ──
 

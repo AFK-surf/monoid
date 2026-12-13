@@ -38,6 +38,16 @@ function asked(res, dir) {
   }
 }
 
+// The host can reuse an idle HTTP connection just as Node closes it. WebSocket upgrades use a separate event.
+function createControlPlane(handle) {
+  return createHttpServer((req, res) => {
+    res.setHeader("connection", "close");
+    if (handle) return handle(req, res);
+    res.statusCode = 404;
+    res.end();
+  });
+}
+
 // How many requests station_use's `done` says it handed back (rigs/module.ts `done`: "Handed back: a (id), b (id).").
 function handedBack(res) {
   const text = res.content?.[0]?.text ?? "";
@@ -430,7 +440,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     const st = makeState();
     return { type: "state", ...st, workspaces: st.joined };
   };
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   let liveWs = null;
   wss.on("connection", (ws) => {
@@ -826,7 +836,7 @@ while True:
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
@@ -1248,7 +1258,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
     joined: [{ workspace: "ws-joined", workspace_name: "Joined", peers: peersList, rig: rigSelf }],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({
@@ -1457,7 +1467,7 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
     grant_keys: null,
     joined: [{ workspace: "ws-rig", workspace_name: "Joined Rig", peers: peersList, rig: rigSelf }],
   };
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({
@@ -1591,7 +1601,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
@@ -1634,8 +1644,8 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   };
 
   // NOTE: Intentionally NO `rig/grants.json` on disk at startup!
-  let child = spawnRig();
-  let ended = once(child, "exit");
+  const child = spawnRig();
+  const ended = once(child, "exit");
   try {
     await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
 
@@ -1719,50 +1729,46 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
       const keptRev = await peerRpcOn(rpcConn, { method: "file.get", session: "s-r9", key: "k-rev", path: "kept.txt", whole: true });
       assert.equal(keptRev.head.error, undefined);
       assert.equal(keptRev.body.toString("utf8"), "REVOKED-KEPT");
-    } finally {
-      try { rpcConn.close(0, "done"); } catch {}
-    }
 
-    // 4. P1-3: Idle grant busy renewal (60s idle grant with only 4s left runs a 7s task without premature kill).
-    child.kill("SIGTERM");
-    assert.deepEqual(await ended, [0, null]);
-
-    const now2 = Math.floor(Date.now() / 1000);
-    const gIdleBusy = owner.signRig("grant", {
-      v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
-      request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
-      timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
-    });
-    await mkdir(join(rigDir, "rig"), { recursive: true });
-    await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
-      chains: { [owner.genesis]: owner.chain },
-      devices: { "ws-r9": {} },
-      scopedGrants: {
-        "ws-r9": {
-          "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
+      // 4. P1-3: The 7s task must outlast the 4s left on the idle grant.
+      // Reload the grant on the live rig so startup and reconnect cannot use up those 4s.
+      await mkdir(join(rigDir, "rig"), { recursive: true });
+      const grantsTmp = join(rigDir, "rig/grants.json.tmp");
+      const now2 = Math.floor(Date.now() / 1000);
+      const gIdleBusy = owner.signRig("grant", {
+        v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
+        request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
+        timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
+      });
+      await writeFile(grantsTmp, JSON.stringify({
+        chains: { [owner.genesis]: owner.chain },
+        devices: { "ws-r9": {} },
+        scopedGrants: {
+          "ws-r9": {
+            "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
+          },
         },
-      },
-    }));
+      }));
+      await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+      await until(async () => {
+        const d = await ask({ method: "rig.describe" });
+        assert.equal(d.error, undefined);
+        assert.ok(d.result?.rig?.grants?.some((g) => g.request === "req-r9-idle-busy"), "rig.describe must show the idle-busy grant");
+      }, 5000, 100);
 
-    child = spawnRig();
-    ended = once(child, "exit");
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
-    const rpcConn2 = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
-    const ask2 = async (req) => (await peerRpcOn(rpcConn2, req)).head;
-    try {
-      const prepBusy = await ask2({ method: "task.prepare", session: "s-idle-busy", key: "k-busy", spec: { name: "busy", command: "sleep 7; echo BUSY-RENEWED-OK", small: true } });
+      const prepBusy = await ask({ method: "task.prepare", session: "s-idle-busy", key: "k-busy", spec: { name: "busy", command: "sleep 7; echo BUSY-RENEWED-OK", small: true } });
       assert.equal(prepBusy.error, undefined, `task.prepare idle-busy failed: ${JSON.stringify(prepBusy)}`);
-      const startBusy = await ask2({ method: "task.start", session: "s-idle-busy", key: "k-busy" });
+      const startBusy = await ask({ method: "task.start", session: "s-idle-busy", key: "k-busy" });
       assert.equal(startBusy.error, undefined, `task.start idle-busy failed: ${JSON.stringify(startBusy)}`);
       await until(async () => {
-        const g = await ask2({ method: "task.get", session: "s-idle-busy", key: "k-busy" });
+        const g = await ask({ method: "task.get", session: "s-idle-busy", key: "k-busy" });
         assert.equal(g.error, undefined);
         assert.notEqual(g.result?.job?.state, "stopped", `idle grant must NOT kill active running task: ${JSON.stringify(g)}`);
         assert.equal(g.result?.job?.state, "exited");
         assert.equal(g.result?.job?.exitCode, 0);
       }, 15000, 200);
     } finally {
-      try { rpcConn2.close(0, "done"); } catch {}
+      try { rpcConn.close(0, "done"); } catch {}
     }
   } finally {
     acceptRunning = false;
@@ -1867,7 +1873,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -2165,7 +2171,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
 
   let enrollRequests = [];
   const rigJoinedWorkspaces = [];
-  const httpServer = createHttpServer((req, res) => {
+  const httpServer = createControlPlane((req, res) => {
     if (req.method === "POST" && req.url === "/v1/stations/join") {
       const chunks = [];
       req.on("data", (c) => chunks.push(c));
@@ -2514,7 +2520,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     const wholeState = { workspace: "ws-r12a", workspace_name: "R12A", name: "pion-whole", peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, joined: [] };
     const rigState = { workspace: "ws-r12a", workspace_name: "R12A", name: "pion-rig", peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, rig: rigSelfB, joined: [] };
 
-    const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const httpServer = createControlPlane();
     const wss = new WebSocketServer({ server: httpServer });
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
@@ -2697,7 +2703,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     const wholeState = { workspace: "ws-r12b", workspace_name: "R12B Locked", name: "pion-whole", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, joined: [] };
     const rigState = { workspace: "ws-r12b", workspace_name: "R12B Locked", name: "vouched-rig", locked: true, peers: [{ id: rigId, name: "vouched-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, rig: rigSelfB, joined: [] };
 
-    const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const httpServer = createControlPlane();
     const wss = new WebSocketServer({ server: httpServer });
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
@@ -2864,7 +2870,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   const wholeState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3074,7 +3080,7 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
   const wholeState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3396,7 +3402,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   const wholeState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "pion-whole", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "fresh-rig", locked: true, peers: [{ id: rigId, name: "fresh-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3567,7 +3573,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
   const whole2State = { ...baseWs, name: "whole-2" };
   const rigState = { ...baseWs, name: "rig-1", peers: [{ id: rigId, name: "rig-1", ips: [rigAddr] }, ...peersList], rig: rigSelf };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");

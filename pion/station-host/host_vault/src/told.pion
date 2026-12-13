@@ -116,7 +116,7 @@ fn VaultDoor::grant_of(self : VaultDoor, db : sql_db::Db, ws : String, id : Stri
 
 // The request `id` of `ws` as decided now: None while it waits (or there is none).
 pub fn VaultDoor::decided(self : VaultDoor, ws : String, id : String) -> Option[Decided] {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return None }
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return None }
   let out = self.decided_in(db, ws, id)
   db.close()
   out

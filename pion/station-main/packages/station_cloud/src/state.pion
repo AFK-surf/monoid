@@ -1537,7 +1537,8 @@ pub struct CloudStore {
   pub mut plane_lock_seq : Option[Int64]
   pub mut plane_lock_seqs : Map[String, Option[Int64]]
   pub mut plane_lock_hashes : Map[String, String]
-  pub mut plane_parted : Map[String, String]
+  pub mut plane_lock_sent : Map[String, String]
+  pub mut warn_lock : (String) -> Unit
   // presence.ts `planeTeller`'s `told`: how far each workspace's chain went as the plane was last told of it on this
   // socket (`plane_tell`).
   pub mut plane_told : Map[String, Int64]
@@ -1632,7 +1633,8 @@ pub fn CloudStore::open(
     plane_lock_seq: None,
     plane_lock_seqs: Map::new(),
     plane_lock_hashes: Map::new(),
-    plane_parted: Map::new(),
+    plane_lock_sent: Map::new(),
+    warn_lock: fn(_ : String) -> Unit { () },
     plane_told: Map::new(),
     home_plane: None,
     moved_offered: Map::new(),

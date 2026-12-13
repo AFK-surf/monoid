@@ -36,10 +36,43 @@ struct StreamHandoff {
   mut previous : Option[(String, Int64)]
   // the last event the one taken over from told: what the new one tells again up to it is not told twice
   mut skip_through : Option[String]
+  // what the stream opening or open asks for (`events_path` without its `since`): a change back to it is none
+  mut wants_said : String
+  // this try of the stream did its first round (it opened and `on_connected` ran, or it took over from one open, or
+  // it went on from where it was): only then may it be taken over for a change of what it is wanted for; set false as
+  // each try begins (`stream_loop_k`, a quick reopen too, whose outward state stays `Connected`)
+  mut first_done : Bool
+  // where a host takes turns, the stations whose wants changed this turn (`ClientCore`'s, shared): each looked at once
+  // at the end of it (`ClientCore::settle_station_wants`); none: looked at at once
+  mut wants_queue : Option[Array[String]]
+  mut wants_queued : Bool
 }
 
 fn StreamHandoff::new() -> StreamHandoff {
-  StreamHandoff::{ recent: [], probe: None, retry: None, tries: 0, first: false, previous: None, skip_through: None }
+  StreamHandoff::{
+    recent: [],
+    probe: None,
+    retry: None,
+    tries: 0,
+    first: false,
+    previous: None,
+    skip_through: None,
+    wants_said: "",
+    first_done: false,
+    wants_queue: None,
+    wants_queued: false,
+  }
+}
+
+/// What a stream's path asks for, its `since` left out (it is the last of its query, `events_path`).
+fn wants_of_path(path : String) -> String {
+  let i = path.index_of("&since=")
+  if i >= 0 { path.slice(0, i) } else { path }
+}
+
+/// What a stream opened now would ask for.
+fn StationEvents::wants_now(self : StationEvents) -> String {
+  events_path(self.wants_host, self.wants_open, None, logins=self.wants_logins, logs=self.wants_logs)
 }
 
 /// A new stream opening in the place of one open: what came of it until the stream loop takes it. Each reference it
@@ -61,6 +94,38 @@ struct StreamProbe {
   mut epoch : Int64
   // its opening's span (`station.connect`), begun as it is asked for: the loop that takes it ends it as it opens
   mut trace : Option[(ClientReports, ClientSpan)]
+}
+
+/// What failed a stream's opening, said as its span's `error.type` (`station.connect`, `station.reconnect`): one of these
+/// words alone, never what a station or an error said. An opening let go of says none.
+enum OpenFailure {
+  // not opened within `STREAM_IDLE_MS` (or the grace after a freeze)
+  Timeout
+  // its transport ended before its head or a first chunk came
+  Eof
+  // its head said a station older than `OLDEST_STATION`
+  StationTooOld
+  // its transport failed it
+  StreamOpenFailed
+  // its transport let it go unasked (a new one opening in the place of one open)
+  Interrupted
+}
+
+fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
+  let code = match self {
+    OpenFailure::Timeout => "timeout"
+    OpenFailure::Eof => "eof"
+    OpenFailure::StationTooOld => "station_too_old"
+    OpenFailure::StreamOpenFailed => "stream_open_failed"
+    OpenFailure::Interrupted => "interrupted"
+  }
+  t.put("error.type", base_codec::json_str(code))
+}
+
+/// What failed an opening its transport failed: a station too old as the transports themselves say it, before any head
+/// is told (`link_426_old`), or anything else (an app too old among it).
+fn open_failed_of(e : effect::EffectError) -> OpenFailure {
+  if link_426_old(e) == Some("station") { OpenFailure::StationTooOld } else { OpenFailure::StreamOpenFailed }
 }
 
 struct ProbeSink {
@@ -189,7 +254,13 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       None => {
         p.ended = Some(ex)
         p.fiber = None
-        if !p.opened && !p.cancelled { self.probe_failed(rt, p, false) }
+        if !p.opened && !p.cancelled {
+          self.probe_failed(rt, p, match ex {
+            effect::Exit::Succeeded(_) => OpenFailure::Eof
+            effect::Exit::Failed(e) => open_failed_of(e)
+            effect::Exit::Interrupted => OpenFailure::Interrupted
+          })
+        }
       }
     }
   }
@@ -213,7 +284,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       match sex {
         effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
         _ => {
-          if !p.opened && !p.cancelled { self.probe_failed(rt, p, true) }
+          if !p.opened && !p.cancelled { self.probe_failed(rt, p, OpenFailure::Timeout) }
           dk(effect::Exit::Succeeded(()))
         }
       }
@@ -252,9 +323,9 @@ fn StationEvents::probe_opened(self : StationEvents, rt : effect::Runtime, p : S
 /// The new one could not open (or not within `STREAM_IDLE_MS`): its opening said failed, the one open goes on as it
 /// was, and the new one is tried again after a while, as a stream that could not open is
 /// (`reconnect_backoff_1based_ms`), while it is still wanted.
-fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : StreamProbe, timed_out : Bool) -> Unit {
+fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : StreamProbe, why : OpenFailure) -> Unit {
   let mine = match self.handoff.probe { Some(q) => physical_equal(q, p); None => false }
-  if timed_out {
+  if why is OpenFailure::Timeout {
     p.cancelled = true
     stop_fiber(p.fiber)
     p.fiber = None
@@ -265,7 +336,7 @@ fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : S
     Some((r, t)) => {
       p.trace = None
       t.failed = true
-      if timed_out { t.put("stillfail.cancelled", base_codec::json_bool(true)) }
+      why.put(t)
       r.end_span(t)
     }
     None => ()
@@ -322,6 +393,7 @@ fn StationEvents::probe_cancel(self : StationEvents, p : StreamProbe) -> Unit {
   match p.trace {
     Some((r, t)) => {
       p.trace = None
+      t.failed = true
       t.put("stillfail.cancelled", base_codec::json_bool(true))
       r.end_span(t)
     }

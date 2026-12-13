@@ -46,6 +46,11 @@ pub(crate) type QuickMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Qui
 const EVERY: u64 = 1000;
 /// Fingerprints kept apart in a meter; past them a statement counts in `other`.
 const ENTRIES_MOST: usize = 512;
+/// Every statement this process's connections ran and the µs they took, only ever growing (`sql.total`): a turn of the
+/// core's takes them as it begins and as it ends, so what it ran is known however many ran (the ring below keeps 1,024).
+pub(crate) static TOTAL_CALLS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static TOTAL_US: AtomicU64 = AtomicU64::new(0);
+
 /// The statements remembered for `sql.turn` (the last ones run, by when each ended).
 const RECENT_MOST: usize = 1024;
 /// The longest text kept of a fingerprint (its hash is of the whole).
@@ -381,6 +386,8 @@ impl ConnMeter {
     /// A statement of `print` counted at `slot` (its entry as last looked up, made again where a take has begun a
     /// generation since): the slot it was counted at.
     pub(crate) fn count(&mut self, print: &Print, slot: MeterSlot, cost: &Cost, preempted: bool, ended: Instant) -> MeterSlot {
+        TOTAL_CALLS.fetch_add(1, Ordering::Relaxed);
+        TOTAL_US.fetch_add(cost.us, Ordering::Relaxed);
         let slot = if slot.generation == self.generation { slot } else { self.entry(print) };
         match self.entries.get_mut(slot.index as usize) {
             Some(e) => e.add(cost, preempted),

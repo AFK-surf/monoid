@@ -229,6 +229,21 @@ fn handle_vault_op(op : String, args : base_codec::Json) -> Option[String] {
     }
     "vc.verifiedKey" =>
     ok_resp(base_codec::json_str(vault_core::verified_key(get_str(args, "alg"), pv_hex(args, "pubHex"), pv_hex(args, "sigHex"), pv_hex(args, "msgHex"))))
+    "vc.keptOrder" => {
+      let most = match base_codec::json_get(args, "most") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => vault_core::verified_kept_most
+      }
+      let order = vault_core::KeptOrder::new(most)
+      for key in get_str_arr(args, "read") {
+        order.read(key)
+      }
+      for key in get_str_arr(args, "written") {
+        let _ = order.written(key)
+      }
+      ok_resp(pv_strs(order.kept()))
+    }
+    "vc.keptMost" => ok_resp(base_codec::json_num(vault_core::verified_kept_most.to_double()))
     "vc.oauthBackOk" => pv_bool(vault_core::oauth_back_ok(get_str(args, "back")))
     "vc.oauthStateText" => ok_resp(base_codec::json_str(vault_core::oauth_state_text(get_str(args, "n"), get_str(args, "w"), get_str(args, "b"))))
     "vc.oauthStateOf" =>

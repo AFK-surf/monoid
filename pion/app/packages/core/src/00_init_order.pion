@@ -13,9 +13,6 @@ pub let auth_stale_message : signals::Ref[() -> String] = signals::ref_new(fn() 
   "Authorization or lock state changed; please retry"
 })
 
-// origin: client.mbt:1923:1:23:23
-let gone_kept : Int = 64
-
 // origin: client.mbt:2032:1:33:33
 let max_safe_wire_int : Int64 = 9007199254740991L
 
@@ -107,7 +104,7 @@ let parsed_moved : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 let wire_moving_at : signals::Ref[Double] = signals::ref_new(-1.0)
 
 // origin: core.pion: wire_moving_ms
-/// How long after a finger was said to drag what the core says is counted as said while it dragged: two frames.
+/// Inclusive window after the last move on the decode clock, in milliseconds.
 let wire_moving_ms : Double = 100.0
 
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.

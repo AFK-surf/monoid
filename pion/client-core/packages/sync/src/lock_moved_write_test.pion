@@ -475,18 +475,18 @@ test "moved write: plan says again whom a removal would take out besides, and re
     Err(e) => panic(e)
   }
   let now = w.rt.now().to_double() / 1000.0
-  match statement_plan(LW_WS, w.fx.root, logs, bodies, own, [MovedSaid::StationRemove(mv_st2())], now, Some(w.fx.chain), false) {
+  match statement_plan(LW_WS, w.fx.root, logs, bodies, own, [MovedSaid::StationRemove(mv_st2())], now, Some(w.fx.chain), false, native_person_crypto()) {
     Ok(says) => mw_must(says.length() >= 1 && said_kind(says[says.length() - 1]) == "station.remove", "the removal planned")
     Err(e) => panic("plan: " + e)
   }
   // (taking out a station the list does not name changes nothing: refused)
-  match statement_plan(LW_WS, w.fx.root, logs, bodies, own, [MovedSaid::Station(mv_st())], now, Some(w.fx.chain), false) {
+  match statement_plan(LW_WS, w.fx.root, logs, bodies, own, [MovedSaid::Station(mv_st())], now, Some(w.fx.chain), false, native_person_crypto()) {
     Ok(says) => mw_must(says.length() == 1, "saying a station again that is in is harmless")
     Err(_) => ()
   }
   // (another's log as own: nothing held of it)
   let other = StatementOwn::{ genesis: "00", sub: "u-alice", key: own.key }
-  match statement_plan(LW_WS, w.fx.root, logs, bodies, other, [MovedSaid::Off], now, Some(w.fx.chain), false) {
+  match statement_plan(LW_WS, w.fx.root, logs, bodies, other, [MovedSaid::Off], now, Some(w.fx.chain), false, native_person_crypto()) {
     Ok(_) => panic("planned without this device's log")
     Err(_) => ()
   }
@@ -607,7 +607,7 @@ test "moved write: plan refuses a change the rules would not make, as the TypeSc
     Err(e) => panic(e)
   }
   // (the root's person taken out where no station reads `rootout`: it would do nothing)
-  match statement_plan(LW_WS, w.fx.root, logs, bodies, own, [MovedSaid::MemberRemove("u-alice")], 0.0, Some(w.fx.chain), false) {
+  match statement_plan(LW_WS, w.fx.root, logs, bodies, own, [MovedSaid::MemberRemove("u-alice")], 0.0, Some(w.fx.chain), false, native_person_crypto()) {
     Ok(_) => panic("planned a removal that does nothing")
     Err(_) => ()
   }

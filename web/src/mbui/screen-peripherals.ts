@@ -23,6 +23,9 @@ export const DEAD_ZONE = 0.06;
 /// The most a controller's state is sent a second while it does not change (a stick held over).
 export const PAD_MS = 1000 / 60;
 
+// PointerEvent.button indexes left, middle, right. PointerEvent.buttons uses these bits.
+const POINTER_BUTTON_BITS = [1, 4, 2] as const;
+
 /// A view of a screen as the app and its core said it.
 export type ViewSaid = {
   view: string;
@@ -198,7 +201,7 @@ export class ScreenPeripherals {
   #keysLocked = false;
   #locked: string | null = null;
   /// the buttons #held sent down and not up yet, the view and place they went to: sent up as the lock ends
-  #heldDown: { view: string; x: unknown; y: unknown } | null = null;
+  #heldDown: { view: string; x: number; y: number; buttons: number } | null = null;
   #heard = false;
 
   readonly #reach: Reach;
@@ -340,16 +343,20 @@ export class ScreenPeripherals {
     if (!v || !driving(v)) return;
     e.stopImmediatePropagation();
     e.preventDefault();
-    const kind = e.type === "pointerdown" ? "down" : e.type === "pointerup" ? "up" : "move";
-    const input: Record<string, unknown> = { t: "pointer", kind, x: v.at.x, y: v.at.y, buttons: e.buttons & 7, relative: true };
-    if (kind === "move") {
-      // (a move of nothing: none sent)
-      if (e.movementX === 0 && e.movementY === 0) return;
-      input.dx = e.movementX;
-      input.dy = e.movementY;
+    const { view, at: { x, y } } = v;
+    const buttons = e.buttons & 7;
+    const input = { t: "pointer", x, y, buttons, relative: true };
+    if (e.type === "pointermove") {
+      // With another button held, the browser reports presses and releases as pointermove, even without movement.
+      const bit = POINTER_BUTTON_BITS[e.button] ?? 0;
+      const { movementX: dx, movementY: dy } = e;
+      if (bit !== 0) this.#call("screen.input", { view, input: { ...input, kind: (buttons & bit) !== 0 ? "down" : "up" } });
+      if (dx !== 0 || dy !== 0) this.#call("screen.input", { view, input: { ...input, kind: "move", dx, dy } });
+      else if (bit === 0) return;
+    } else {
+      this.#call("screen.input", { view, input: { ...input, kind: e.type === "pointerdown" ? "down" : "up" } });
     }
-    this.#call("screen.input", { view: v.view, input });
-    this.#heldDown = (e.buttons & 7) === 0 ? null : { view: v.view, x: v.at.x, y: v.at.y };
+    this.#heldDown = buttons === 0 ? null : { view, x, y, buttons };
   };
 
   /// The lock ended (the browser's Esc, the window out of focus, the app's own let go) with buttons #held sent down: the
@@ -357,7 +364,13 @@ export class ScreenPeripherals {
   #heldLetGo(): void {
     const down = this.#heldDown;
     this.#heldDown = null;
-    if (down) this.#call("screen.input", { view: down.view, input: { t: "pointer", kind: "up", x: down.x, y: down.y, buttons: 0, relative: true } });
+    if (!down) return;
+    let { buttons } = down;
+    // The screen's input handlers release one button per event.
+    while (buttons !== 0) {
+      buttons &= buttons - 1;
+      this.#call("screen.input", { view: down.view, input: { t: "pointer", kind: "up", x: down.x, y: down.y, buttons, relative: true } });
+    }
   }
 
   // ---- keyboard lock in full screen

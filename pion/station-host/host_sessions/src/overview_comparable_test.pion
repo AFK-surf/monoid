@@ -4,6 +4,10 @@
 
 import "base_codec"
 
+fn compute_overview_patch(before : String, after : String, profile_patch~ : Bool = false, now~ : Option[Int64] = None) -> Option[String] {
+  match compare_overview(before, after, now).patch(profile_patch, false) { Some((wire, _)) => Some(wire); None => None }
+}
+
 let OC_GIB : Int64 = 1073741824L
 
 fn oc_overview(free : Int64, total : Int64, sessions~ : Int = 1, rss~ : Int = 100, machine~ : String = "m1", copies~ : String = "{\"to\":10,\"chats\":3,\"keepers\":[{\"id\":\"k\",\"to\":10,\"at\":600000}]}") -> String {
@@ -43,4 +47,17 @@ test "parity(events): a patch sets what changed as compared, never disk drift wi
   // A disk that crosses into low space is set with its exact bytes.
   let low = match compute_overview_patch(before, oc_overview(9L * OC_GIB, 651L * OC_GIB)) { Some(p) => p; None => panic("expected a disk patch") }
   debug_assert(low.contains("\"disk\":{\"freeBytes\":" + (9L * OC_GIB).to_string()), low)
+}
+
+test "account checks share a bounded publication deadline even with only local streams" {
+  let o = OverviewsTold::new()
+  o.accounts_changed(5000L)
+  for i in 1..<200 { o.accounts_changed(5000L + i.to_int64()) }
+  debug_assert(o.due == 5250L, "the first deadline stands")
+  o.due = 5100L
+  o.accounts_changed(5001L)
+  debug_assert(o.due == 5100L, "earlier work still wins")
+  o.due = 15000L
+  o.accounts_changed(5002L)
+  debug_assert(o.due == 5252L, "a later background update joins this one")
 }

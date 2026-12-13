@@ -12,16 +12,16 @@ Keep every listener local. Check the request authority and Origin before dispatc
 the advertised resource exists. An HTTP door is one actor: a handler waiting on another actor (`/mcp`,
 `POST /admin-api/updates/check` on an `AdminPool` thread) answers through `Handler::Later`, never by blocking it.
 
-Rules only: a file's Node source (`station/src/…`) is its head comment's and
-`scripts/parity_audit_lib/part_a_map.py`'s to say; what this host lacks, the parity audit's (below). No per-file
-inventory, "not here yet" list or wave's progress.
+Rules only: a file's Node source is its head comment's and `scripts/parity_audit_lib/part_a_map.py`'s to say; what
+this host lacks, the parity audit's (below).
 
 ## Actors and threads
 
-- The sessions actor (host_sessions) is the store's one writer. It never blocks and never asks a model: what blocks (a
-  model, a CLI probe, another station, Slack or Feishu, a file copy, a profile check) runs on its fixed pools
-  (`WaitPool`, `connect_pool`), refused once full, never a thread a call, and comes back as a typed `Request`. A pool's
-  job names what it answers by a token alone; an answer to an ask a newer one or login generation replaced is dropped.
+- The sessions actor (host_sessions) is the store's one writer; members' reads run on the read lane's `query_only`
+  connections, the actor reading only its gate and own routes. It never blocks or asks a model: what blocks (a
+  model, a CLI probe, another station, Slack or Feishu, a file copy, a profile check) runs on its fixed pools, refused
+  once full, never a thread a call, and comes back as a typed `Request`, each sent with its own wake. A pool's job
+  names what it answers by a token alone; an answer to an ask a newer one or login generation replaced is dropped.
 - Other long-lived work (updates, share, copies, managed MCP, memory, process watch, mesh directory, xshare, Comma
   indexes, mover) is an actor or thread owning its state: what others tell it is kept under a lock and wakes it once.
   Nothing waits on another actor's thread.
@@ -187,5 +187,5 @@ The native stream contract (small socket buffers, real OS threads, a child proce
 Station tests take the built host's absolute path in `STILLFAIL_MB_STATION_BIN`. `tests/e2e/` holds the multi-station
 black-box suites restored, assertions unchanged, from the deleted `station/test/mb-*` files. Node's reader is given in
 the release's `main.js`, never as `STILLFAIL_PION_READER`, which the launcher takes for a front's. Never weaken one to
-make this host pass: skip it by name until the host does it. Which CI job and shard runs which suite is
-`.github/workflows/pion-station-main.yml`'s and `pipeline.yml`'s.
+make this host pass: skip it by name until the host does it. Keep TAP inputs and counts in
+`tests/ci-tap-suites.json` with the tests on the PR head.

@@ -40,16 +40,14 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-cli",
     "natives/stillfail-cli.exe",
     "natives/still.fail Helper.app/Contents/MacOS/helper",
-    "pion/rules/js/rules-wasm.mjs",
-    "pion/rules/js/pion_wasm_rt.mjs",
-    "pion/rules/js/rules.wasm",
-    "dist/admin/posthog.json",
+    "station/dist/pion-rules/rules.wasm",
     "station/dist/main.js",
   ]) {
     file(rel);
   }
   const fakeStationPionUnix = file("natives/stillfail-station-pion", "orig-station-pion-unix");
   const fakeStationPionWin = file("natives/stillfail-station-pion.exe", "orig-station-pion-win32");
+  file("natives/mar", "orig-mar");
 
   // Mock `node` honoring STILLFAIL_STATION_PION for `native.ts file station-pion <target>`.
   file(
@@ -67,6 +65,7 @@ case "$1" in
       helper) name='still.fail Helper.app' ;;
       pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;;
       cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;;
+      mar) name=mar ;;
       station-pion)
         if [ -n "\${STILLFAIL_STATION_PION:-}" ]; then
           printf '%s\\n' "$STILLFAIL_STATION_PION"
@@ -112,6 +111,13 @@ test("station-bundle.sh bundles stillfail-station-pion for every platform includ
     assert.equal(readFileSync(bundled, "utf8"), isWin ? "orig-station-pion-win32" : "orig-station-pion-unix", `${platform}: bytes`);
     const bundledRescue = join(out, "stillfail/rescue", isWin ? "stillfail-rescue.exe" : "stillfail-rescue");
     assert.ok(existsSync(bundledRescue), `${platform}: expected ${bundledRescue}`);
+    const bundledMar = join(out, "stillfail/station/mar");
+    if (isWin) {
+      assert.equal(existsSync(bundledMar), false, `${platform}: unexpected ${bundledMar}`);
+    } else {
+      assert.ok(existsSync(bundledMar), `${platform}: expected ${bundledMar}`);
+      assert.equal(readFileSync(bundledMar, "utf8"), "orig-mar", `${platform}: mar bytes`);
+    }
   }
 });
 
@@ -146,6 +152,8 @@ done
   assert.ok(pairs.includes(expectedTarget), `expected ${expectedTarget} in sign-station.sh args:\n${pairs.join("\n")}`);
   const expectedRescue = `${join(outOk, "stillfail/rescue/stillfail-rescue")}|fail.still.rescue`;
   assert.ok(pairs.includes(expectedRescue), `expected ${expectedRescue} in sign-station.sh args:\n${pairs.join("\n")}`);
+  const expectedMar = `${join(outOk, "stillfail/station/mar")}|fail.still.mar`;
+  assert.ok(pairs.includes(expectedMar), `expected ${expectedMar} in sign-station.sh args:\n${pairs.join("\n")}`);
 
   // 2. Failed signing after mutating the target binary: fallback branch must re-copy the original ad-hoc binary.
   file(
@@ -153,7 +161,7 @@ done
     `#!/bin/sh
 set -eu
 while [ $# -ge 2 ]; do
-  if [ "$2" = "fail.still.station-pion" ]; then
+  if [ "$2" = "fail.still.station-pion" ] || [ "$2" = "fail.still.mar" ]; then
     printf 'corrupted-partial-signature' > "$1"
   fi
   shift 2
@@ -167,6 +175,11 @@ exit 1
     readFileSync(join(outFail, "stillfail/station/stillfail-station-pion"), "utf8"),
     "orig-station-pion-unix",
     "signing failure fallback must restore original station-pion binary",
+  );
+  assert.equal(
+    readFileSync(join(outFail, "stillfail/station/mar"), "utf8"),
+    "orig-mar",
+    "signing failure fallback must restore original mar binary",
   );
 });
 
@@ -222,8 +235,24 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   const tmp = mkdtempSync(join(tmpdir(), "native-base-keys-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const baseScript = keying(tmp, "native-base.ts", show.stdout);
+  // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
+  // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
+  const SUMMARY = [
+    "pion/rules/packages/usage_summary",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/*_test.pion",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/AGENTS.md",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/CLAUDE.md",
+    ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",
+  ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
+  let readerScript = baseScript;
+  if (!show.stdout.includes('"pion/rules/packages/usage_summary"')) {
+    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(show.stdout)?.[0];
+    assert.ok(list?.includes('  "pion/station/packages",\n'), "the merge base's PION_READER_INPUTS lists pion/station/packages");
+    readerScript = keying(tmp, "native-base-reader.ts", show.stdout.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
+  }
   for (const [part, target] of KEYED) {
-    assert.equal(key(part, target as never), keyBy(baseScript, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
+    const script = part === "pion-reader" ? readerScript : baseScript;
+    assert.equal(key(part, target as never), keyBy(script, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
   }
 });
 

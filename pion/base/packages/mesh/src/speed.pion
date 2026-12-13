@@ -267,7 +267,7 @@ pub fn Mesh::note_speed(self : Mesh, peer : String, relay : String, bytes : Int,
   if !slower {
     return
   }
-  let lks = self.links.keys()
+  let lks = self.peer_keys(peer)
   for i in 0..<lks.length() {
     match self.links.get(lks[i]) {
       Some(op) =>
@@ -371,7 +371,10 @@ fn Mesh::count(self : Mesh, peer : String, link : Link) -> Unit {
 }
 
 fn Mesh::count_open(self : Mesh, peer : Option[String] = None) -> Unit {
-  let ks = self.links.keys()
+  let ks = match peer {
+    Some(p) => self.peer_keys(p)
+    None => self.links.keys()
+  }
   for i in 0..<ks.length() {
     match self.links.get(ks[i]) {
       Some(opening) =>

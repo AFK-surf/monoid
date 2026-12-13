@@ -106,18 +106,30 @@ fn with_rail_view(v : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 ///|
-/// Older runs used one full jobs subscription for both the bar and the sheet. New runs keep each separately.
+/// Older runs shared the full view between the jobs bar and its sheet, or the shell and its attention panel.
 // kept across runs: Flow::start says which the next recording has before its first frame
-// moved to 00_init_order.pion: legacy_chat_jobs
+// moved to 00_init_order.pion: legacy_chat_jobs, legacy_workspace_marks
 
 ///|
-/// Match the jobs read by the replay to what this recording's core could say.
-pub fn use_recorded_jobs(r : core::Replay) -> Unit {
+/// Share subscriptions only for topics this recording asked in full alone.
+pub fn use_recorded_summaries(r : core::Replay) -> Unit {
   legacy_chat_jobs.v = !r.has_jobs_summary()
+  legacy_workspace_marks.v = !r.has_marks_summary()
+}
+
+///|
+/// A pending account page has no value yet. Only older recordings need the whole profile.
+fn use_recorded_account_pages(r : core::Replay) -> Unit {
+  legacy_account_pages.v = !r.has_account_pages()
 }
 
 ///|
 fn replay_topic_params(name : String, params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+  if name == "workspaceMarks" && legacy_workspace_marks.v && params.contains("summary") {
+    let full = params.copy()
+    full.remove("summary")
+    return full
+  }
   let out = sfbase::core_topic_params(name, params)
   if name == "chatJobs" && legacy_chat_jobs.v {
     out.remove("summary")
@@ -475,7 +487,7 @@ pub fn source() -> sfbase::Source {
   sfbase::Source::{
     topic_read: fn(name, params) {
       // (an account's bounded page, of a run from before it was asked: made of what the run said of its account)
-      if (name == "profileDetail" || name == "profilePlaces") && core::follow_topic(name, params=replay_topic_params(name, params)).value is Option::None {
+      if legacy_account_pages.v && (name == "profileDetail" || name == "profilePlaces") {
         return replay_account_page(name, params)
       }
       if chat_rows_listed() && name == "chatRow" {
@@ -632,9 +644,9 @@ pub fn source() -> sfbase::Source {
       image(station, id, "station.file", codec::Json::Object(params), "mem:chat-file/\{ui::stable_hash(id)}/\{utf16::len(id)}/\{name}", going=true)
     },
     poster: fn(station, key, name) {
-      let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name))])
-      let id = sfbase::poster_image_id(station, key, name)
-      image(station, id, "station.poster", codec::Json::Object(params), "mem:chat-poster/\{ui::stable_hash(id)}/\{utf16::len(id)}/\{name}")
+      images.poster(station, key, name, fn(params, done) {
+        core::call_bytes("station.poster", params=params, on_done=done)
+      })
     },
     draft_picture: fn(key, id) {
       let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String(key)), ("id", codec::Json::String(id))])
@@ -761,6 +773,8 @@ fn replay_kept(name : String, params : codec::Json) -> Int {
   let policy = sfcore::trace_switch("MBUI_TOPIC_POLICY")
   let on = if name == "chat" {
     sfcore::trace_switch("MBUI_KEEP_CHAT")
+  } else if name == "status" || name == "doing" {
+    sfcore::trace_switch("MBUI_HOME_DELTA")
   } else if sfbase::home_lasting_of(name) {
     sfcore::trace_switch("MBUI_HOME_SAME")
   } else if sfbase::topic_policy_show_kept_by(name, params, views, policy) {

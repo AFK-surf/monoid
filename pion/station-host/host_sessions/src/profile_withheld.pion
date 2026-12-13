@@ -1,4 +1,5 @@
 import "base_codec"
+import "locate"
 import "station_drivers"
 
 // What an edit leaves of a profile's `enabled` and `withheld` (accounts/index.ts `putProfile`): `withheld` given is kept
@@ -98,13 +99,7 @@ fn station_workspaces_of(data : String) -> Array[String] {
 
 // An id PUT /profiles/:id may make a profile of: a home `homes/<id>` that stays in `homes`.
 fn new_profile_id_ok(id : String) -> Bool {
-  if id == "" || id == "." || id == ".." || id.length() > 128 { return false }
-  for i in 0..<id.length() {
-    let c = id.code_unit_at(i)
-    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
-    if !ok { return false }
-  }
-  true
+  locate::acp_profile_id(id)
 }
 
 // A runtime as the machine's refusals name it (accounts/index.ts `named`: runtimeLabel).

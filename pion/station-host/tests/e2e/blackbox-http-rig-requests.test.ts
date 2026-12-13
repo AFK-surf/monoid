@@ -200,12 +200,14 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
     };
     const decide = (c: typeof lee, rid: string, op: unknown) => ask(c, "POST", `/rigs/requests/${rid}/decide`, op);
     const one = { id, chat: rig.chat, timeout: rig.timeout };
-    const refusedWith = async (c: typeof lee, rid: string, op: unknown, why: RegExp) => {
+    const refusedWith = async (c: typeof lee, rid: string, op: unknown, why: RegExp, key?: string) => {
       const r = await decide(c, rid, op);
       assert.equal(r.status, 422, r.text);
       assert.match(r.json?.error ?? "", why, r.text);
+      // (the words say what they said; their code is beside them, and only the words a table knows have one)
+      assert.equal(r.json?.errorCode?.key, key, r.text);
     };
-    await refusedWith(lee, id, { allow: true, signed: grant(one) }, /^only the rig's owner decides who uses it$/);
+    await refusedWith(lee, id, { allow: true, signed: grant(one) }, /^only the rig's owner decides who uses it$/, "station.refused.rig.ownerOnly");
     await refusedWith(pat, id, { allow: true, signed: grant(one, { session: "other" }) }, /^signed for something else than this request$/);
     await refusedWith(pat, id, { allow: true, signed: grant(one, { exp: secs() + 40 * 86400 }) }, /^not a rig's grant$/);
     await refusedWith(pat, id, { allow: true, signed: { body: {}, sig: {} } }, /^not a rig's grant$/);
@@ -218,15 +220,16 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
     assert.deepEqual([ok.json.request.status, ok.json.request.delivered], ["granted", false]);
     assert.deepEqual((await cardsOf(id))[0].card.rig.outcome, { status: "granted", timeout: { kind: "fixed", seconds: 7200 }, delivered: false, until: ok.json.request.until });
     assert.match((await toldOf()).at(-1)!, new RegExp(`Your request ${id} for the tasks-only station build-box was approved by pat@example\\.com, but it is not reached now`));
-    await refusedWith(pat, id, { allow: true, signed: grant(one) }, /^the request is granted already$/);
+    await refusedWith(pat, id, { allow: true, signed: grant(one) }, /^the request is granted already$/, "station.refused.request.granted");
 
     // 4. Taken back by its person, on what they signed: only theirs, only for this grant.
     const revoke = (rid: string) => { const b = { v: 1, sub: "pat", ws: "w1", rig: RIG_ID, request: rid, at: secs() }; return { body: b, sig: { key: key.id, sig: key.sign(signedBytes("revoke", b, sha256)) } }; };
     const revokes = async (c: typeof lee, op: unknown) => ask(c, "POST", `/rigs/requests/${id}/revoke`, op);
-    for (const [c, op, why] of [[lee, { signed: revoke(id) }, /^only the rig's owner takes a grant of it back$/], [pat, { signed: revoke("other") }, /^signed for something else than this grant$/], [pat, {}, /^not a rig's revoke$/]] as const) {
+    for (const [c, op, why, key] of [[lee, { signed: revoke(id) }, /^only the rig's owner takes a grant of it back$/, "station.refused.rig.ownerOnly"], [pat, { signed: revoke("other") }, /^signed for something else than this grant$/, undefined], [pat, {}, /^not a rig's revoke$/, undefined]] as const) {
       const r = await revokes(c, op);
       assert.equal(r.status, 422, r.text);
       assert.match(r.json?.error ?? "", why, r.text);
+      assert.equal(r.json?.errorCode?.key, key, r.text);
     }
     const back = await revokes(pat, { signed: revoke(id) });
     assert.equal(back.status, 200, back.text);

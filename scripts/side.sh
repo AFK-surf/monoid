@@ -10,7 +10,7 @@
 #   sh scripts/side.sh core-ts   one part's
 set -u
 cd "$(dirname "$0")/.."
-parts=${*:-core-ts station station-pion pion-scale rust locks locks-moved locks-as-moved rigs rigs-as-moved move cloud}
+parts=${*:-core-ts core-abi station station-pion pion-scale rust locks locks-moved locks-as-moved rigs rigs-as-moved move cloud}
 status=0
 for part in $parts; do
   echo "· side: $part"
@@ -108,6 +108,16 @@ for part in $parts; do
       E2E_RELAY=28909 bash scripts/e2e-local.sh rigs-all) || status=1 ;;
     rigs-as-moved-pion) (STILLFAIL_CORE=pion E2E_LOCKS_MOVED=1 E2E_WORK=${RUNNER_TEMP:-/tmp}/side-rigs-as-moved-pion E2E_STATION=/tmp/side-rigsmoved-pion-$(id -u) \
       E2E_PORT=28920 E2E_RELAY=28929 bash scripts/e2e-local.sh rigs-all) || status=1 ;;
+    # The Pion core's C bridge to `core_api.h` (pion/client-core/packages/core_abi/native/core_abi_test.c): its threads,
+    # wakes and timers on real time, each held to a bound of milliseconds (a timer fires in under 1000, a stop ends in
+    # under 200), so a loaded machine can miss one.
+    core-abi) (
+      d=$(mktemp -d) || exit 1
+      trap 'rm -rf "$d"' EXIT
+      n=pion/client-core/packages/core_abi/native &&
+        cc -O1 -Wall -Wextra -Werror -I client/hermes-host -I "$n" -o "$d/core_abi_test" "$n/core_abi_test.c" "$n/core_pion.c" -lpthread &&
+        "$d/core_abi_test"
+    ) || status=1 ;;
     # The Pion core's thread replayed at real size, each step it takes held to CORE_STEP_BUDGET_MS (8 by default): a
     # machine's CPU time, so here and never in CI (pion/client-core/packages/core_runtime/src/runtime_step_replay_test.pion).
     core-steps) (CORE_STEP_BUDGET_MS=${CORE_STEP_BUDGET_MS:-8} "${PIONC:-pionc}" test --release --filter "step replay" \

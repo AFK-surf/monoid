@@ -149,7 +149,7 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
     changes.push(present::NoticeRow::{ id: r.id, before: r.before, after: r.after })
   }
   let slack_users : Array[String] = []
-  for u in present::cj_arr(self.choose_overview_or_null(station), "slackUsers") {
+  for u in present::cj_arr(self.chat_overview_warm(station).unwrap_or(base_codec::Json::Null), "slackUsers") {
     match u {
       base_codec::Json::Str(s) => slack_users.push(s)
       _ => ()
@@ -157,7 +157,7 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   }
   let look = present::NoticesLook::{
     email: if self.viewer_marks.me.length() > 0 { Some(self.viewer_marks.me) } else { None },
-    members: self.live_members(ws),
+    members: self.live_members_index(ws),
     slack_users,
     now: self.choose_now(),
     lang: self.lang,
