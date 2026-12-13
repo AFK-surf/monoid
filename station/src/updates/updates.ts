@@ -65,7 +65,7 @@ import { type Back, applyApart, backTo, earlierIn, planBack, planUpdate, readFee
 import { allowed, type Release } from "../../../shared/release-signed.ts";
 import {
   type AutoUpdateWhen, type OverrideMeta, type ReleaseIncluded, type WaitCondition,
-  conditionsMet, formatWaitCondition, needsIncluded, parseAutoUpdateWhen, parseWaitCondition, readOverrideSoon, readOverrideSync,
+  conditionsMet, formatWaitCondition, needsIncluded, nextUntil, parseAutoUpdateWhen, parseWaitCondition, readOverrideSoon, readOverrideSync,
 } from "./override.ts";
 import { sdkPrefix as cursorPrefix, sdkVersionSoon as cursorVersionSoon } from "../agents/cursor.ts";
 import { sdkPrefix as copilotPrefix, sdkVersionSoon as copilotVersionSoon } from "../agents/copilot.ts";
@@ -551,7 +551,11 @@ export class Updates {
     if (this.tick) void Effect.runFork(Fiber.interrupt(this.tick));
     // Not read yet (the first reading failed): tried again within a minute, not hours later.
     const every = this.checkedAt === null ? Math.min(FIRST_RETRY_MS, this.timing.every) : this.timing.every;
-    const due = this.lastCheck === null ? 0 : Math.max(0, this.lastCheck + every - this.fibers.now());
+    const now = this.fibers.now();
+    let due = this.lastCheck === null ? 0 : Math.max(0, this.lastCheck + every - now);
+    // An observation window's end (`until`) is looked at as it comes, not at the next reading hours later.
+    const until = nextUntil(this.autoWhen()?.wait ?? [], now);
+    if (until !== null) due = Math.min(due, until - now);
     this.tick = this.fibers.fork(Effect.sleep(due).pipe(Effect.andThen(Effect.promise(() => this.look()))));
   }
 
@@ -564,6 +568,9 @@ export class Updates {
       if (this.checking) await this.checking;
       else if (this.lastCheck === null || this.items.station.channel === null) await this.check();
       else if (this.fibers.now() - this.lastCheck >= every) await this.check(false);
+      // An observation window just over with no newer release known: the feed read again now, as what was read before
+      // it ended may be hours old.
+      if ((await this.reconcileOverrideWait()) && !this.checking && this.toUpdateTo() === null) await this.check();
       this.autoUpdate("a newer release read");
     } catch (e) {
       // Not read: tried again when the next reading is due (within a minute while none was), not at once.
@@ -1062,13 +1069,13 @@ export class Updates {
       if (when === null || when.wait.length === 0) return null;
       if (this.latestRelease === null || this.latestRelease.version !== item.latest) return null;
       if (!allowed(this.latestRelease, buildOf(item.version), this.channel(), this.installed, this.override.baseBuild)) return null;
-      if (!conditionsMet(when.wait, this.latestRelease, this.latestIncluded)) return null;
+      if (!conditionsMet(when.wait, this.latestRelease, this.latestIncluded, this.fibers.now())) return null;
       return this.tried !== item.latest || this.retryDue === item.latest ? item.latest : null;
     }
     if (when !== null) {
       if (when.wait.length === 0) return null;
       if (this.latestRelease === null || this.latestRelease.version !== item.latest) return null;
-      if (!conditionsMet(when.wait, this.latestRelease, this.latestIncluded)) return null;
+      if (!conditionsMet(when.wait, this.latestRelease, this.latestIncluded, this.fibers.now())) return null;
       const [isNewer] = offer(item.version, item.latest, this.channel(), this.installed);
       return isNewer && (this.tried !== item.latest || this.retryDue === item.latest) ? item.latest : null;
     }
@@ -1078,19 +1085,23 @@ export class Updates {
   }
 
   /// Clears `autoUpdateWhen` and restores `restoreAuto` once an override is gone or a non-override wait condition is
-  /// already satisfied by the running official version.
-  private async reconcileOverrideWait() {
-    if (this.override !== null) return;
+  /// already satisfied by the running official version (an observation window's `until` by the clock alone).
+  private async reconcileOverrideWait(): Promise<boolean> {
+    if (this.override !== null) return false;
     const when = this.autoWhen();
-    if (when === null) return;
+    if (when === null) return false;
     let satisfied = when.forOverride === true;
     if (!satisfied && when.wait.length > 0) {
       const version = this.items.station.version;
       const curBuild = buildOf(version);
-      if (version !== null && this.latestRelease !== null && this.latestRelease.version === version && conditionsMet(when.wait, this.latestRelease, this.latestIncluded)) {
+      if (version !== null && this.latestRelease !== null && this.latestRelease.version === version && conditionsMet(when.wait, this.latestRelease, this.latestIncluded, this.fibers.now())) {
         satisfied = true;
-      } else if (curBuild !== null && !needsIncluded(when.wait)) {
+      } else if (!needsIncluded(when.wait)) {
+        // An observation window (`until`) is met by the clock alone, whether or not a release came out meanwhile.
+        const now = this.fibers.now();
         satisfied = when.wait.every((c) => {
+          if (c.kind === "until") return now >= c.value;
+          if (curBuild === null) return false;
           if (c.kind === "version") {
             const n = buildOf(c.value);
             return n !== null && curBuild >= n;
@@ -1103,7 +1114,7 @@ export class Updates {
         });
       }
     }
-    if (!satisfied) return;
+    if (!satisfied) return false;
     await this.config.updateSoon((raw) => {
       delete raw.autoUpdateWhen;
       if (when.restoreAuto) raw.autoUpdate = true;
@@ -1111,6 +1122,7 @@ export class Updates {
     this.lastSetting = this.setting();
     log.info("updates", "auto-update wait settled on official release", { restoredAuto: when.restoreAuto, forOverride: when.forOverride === true });
     this.changed();
+    return true;
   }
 
   /// Updating by itself, turned off as the station went back (backStation), on again once its channel's latest is
