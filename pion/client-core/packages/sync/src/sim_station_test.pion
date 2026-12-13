@@ -3414,22 +3414,27 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       None => ()
     }
   } else if stmt.starts_with("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity") && stmt.contains("FROM slack_said WHERE station = ? AND session = ?") {
+    let union_at = stmt.index_of(" UNION ALL ")
+    let head_stmt = if union_at >= 0 { stmt.slice(0, union_at) } else { stmt }
+    let tail_stmt = if union_at >= 0 { stmt.slice(union_at, stmt.length()) } else { "" }
     let mut pi = 2
-    let min_at : Option[Double] = if stmt.contains(" AND at >= ?") {
+    let min_at : Option[Double] = if head_stmt.contains(" AND at >= ?") {
       let v = match p[pi] { base_codec::Json::Num(n, _) => Some(n); _ => None }
       pi += 1
       v
     } else { None }
-    let max_at : Option[Double] = if stmt.contains(" AND at < ?") {
+    let max_at : Option[Double] = if head_stmt.contains(" AND at < ?") {
       let v = match p[pi] { base_codec::Json::Num(n, _) => Some(n); _ => None }
       pi += 1
       v
     } else { None }
-    let own : Option[String] = if stmt.contains(" AND dest != ?") {
+    let own : Option[String] = if head_stmt.contains(" AND dest != ?") {
       let v = Some(p_str(p, pi))
       pi += 1
       v
     } else { None }
+    let has_neg_tail = tail_stmt.contains(" AND at < 0")
+    let has_high_tail = tail_stmt.contains(" AND at >= ?")
     let pfx = p_str(p, 0) + "\n" + p_str(p, 1) + "\n"
     for k in self.slack_said_keys {
       if k.starts_with(pfx) {
@@ -3439,7 +3444,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
             let ok_lo = match min_at { Some(lo) => at >= lo; None => true }
             let ok_hi = match max_at { Some(hi) => at < hi; None => true }
             let ok_own = match own { Some(o) => sql::col_text(r, 7) != o; None => true }
-            if ok_lo && ok_hi && ok_own {
+            let in_main = ok_lo && ok_hi
+            let in_tail = (has_neg_tail && at < 0.0) || (has_high_tail && at >= 10000000000000.0)
+            if (in_main || in_tail) && ok_own {
               rows.push(base_codec::json_arr(r))
             }
           }
